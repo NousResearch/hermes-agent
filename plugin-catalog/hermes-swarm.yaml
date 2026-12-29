@@ -1,15 +1,17 @@
 name: hermes-swarm
 title: "hermes-swarm"
 repo: https://github.com/mtlam1028/hermes-swarm
-sha: d2ceeeb0e72b768d17d595445ca56a1322883f40
+sha: af8f42dfc1fa84ced0c1a92522f4db200e57a7e8
 description: >-
   Antigravity-style /swarm for Hermes: a coordinator splits a task across named
   workers with clean context, a public append-only board carries every handoff,
   mentions route to wake/steer deliveries, @verifier checks workers, a
   deterministic @monitor posts a stall nudge, kill is a permanent tombstone and
   per-worker share/branch worktrees land with conflict-safe abort (failed
-  commits/merges preserve worker edits). The optional Desktop pane animates live
-  swarm worker activity and message flow while a swarm is active.
+  commits/merges preserve worker edits). The optional Desktop pane shows an
+  animated swarm stage plus Board / Members / Graph tabs (board search, filter,
+  follow and unread divider; Active/Standing-by/Retired member grouping; and a
+  weighted mention graph with replay).
   Disclosure — adds /swarm commands and five swarm_* tools; injects a coordinator
   turn on /swarm <task> (needs plugins.entries.hermes-swarm.allow_gateway_injection:
   true on gateway-backed surfaces); adds a system-prompt section to every new
@@ -33,13 +35,16 @@ description: >-
   are profile-confined and each profile opens its own swarm.db, so a cross-profile
   worker would bind without swarm_post/swarm_read; a public seam issue is filed
   (#178579). Board schema v2 (swarms.card_id/board_slug) is additive and refuses
-  downgrade by an older plugin.
+  downgrade by an older plugin. 0.3.0 upgrades the optional Desktop pane to
+  Antigravity-style Board / Members / Graph tabs (search/filter/follow/unread
+  divider, member grouping, weighted mention graph with replay step/play/Live);
+  desktop-only, core swarm logic and the 191-test Python suite unchanged.
 maintainer: mtlam1028
 tier: community
 category: automation
 requires_hermes: ">=1.1.1"
 docs_url: https://github.com/mtlam1028/hermes-swarm#readme
-version: "0.2.0"
+version: "0.3.0"
 readme: true
 platforms: [linux, macos]
 known_issues:
@@ -47,7 +52,7 @@ known_issues:
   - "Repo name collides with bwotec/hermes-swarm (catalog key swarm-board); not a fork. A future core /swarm command (#156407) would collide with this plugin's /swarm command."
   - "Branch worktrees and land require a persistent local checkout; non-local terminal backends refuse branch mode. Core delegation.worktree_isolation downgrades branch to share with a warning."
   - "Gateway-backed surfaces need plugins.entries.hermes-swarm.allow_gateway_injection: true for /swarm <task> to inject the coordinator turn. One-shot/cron sessions join children inline."
-  - "Optional Desktop pane (desktop/plugin.js) is syntax- and validate-checked and its read-only backend was exercised against a real swarm.db, but it was not loaded inside the Electron Desktop app in the build environment."
+  - "Optional Desktop pane (desktop/plugin.js) is syntax- and validate-checked; its pure tab/animation logic is covered by Node tests in the bootstrap/CI gate and its read-only backend was exercised against a real swarm.db, but it was not loaded inside the Electron Desktop app in the build environment (pixel render not runtime-verified). Board/Members/Graph replay operate over the latest 200 posts (API cap). Click-a-member-to-open-its-conversation is omitted: no public SDK surface (disclosed seam gap)."
   - "Profile-pinned workers (B2) are CUT in 0.2.0: plugin tools are profile-confined (tools/registry.py) and each profile opens its own profile-local swarm.db, so a worker delegated to another profile would bind but have no swarm_post/swarm_read (silent board failure). Cross-profile board access is undesigned; a public seam issue is filed (#178579; see docs/seam-issues.md)."
   - "From a kanban-worker coordinator, kanban_comment on a card other than its own task is refused by core (agent/subagents/routes.py _refuse_under_worker_snapshot); swarm_admin sync surfaces the refusal as an error and leaves the swarm intact."
   - "Per-task profile routing (future B2) is accepted only when the delegation backend DECLARES it (advanced-delegation profile_routes); a vanilla default backend refuses the parameter."

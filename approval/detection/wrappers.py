@@ -397,7 +397,6 @@ def _find_action_payloads(command: str):
     program, except as the file of `-fprintf FILE FORMAT`; one followed by anything else makes find
     reject the command, so reading it as an action only refuses what would not run. find rejects
     the whole command when an action has no program or no terminator, so nothing after one is read."""
-    command = expand_ansi_c_quotes(command)  # `$';'` is find's `;`, as `$'-exec'` is its -exec
     words = _command_words(command)  # words[0] is find
     action = 1
     while action + 1 < len(words):
@@ -439,6 +438,7 @@ def _carried_payloads(command: str):
         _shell_segment_tokens,
     )
 
+    command = expand_ansi_c_quotes(command)  # `env -S $'cmd'`; `$';'` is find's `;`, as `$'-exec'` is its -exec
     for _, payload in _execution_flag_findings(command):
         if payload:
             yield payload

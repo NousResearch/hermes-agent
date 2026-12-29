@@ -18,6 +18,9 @@ def _nest(command: str, levels: int) -> str:
 
 @pytest.mark.parametrize("command", [
     "watch reboot",
+    "watch $'reboot'",
+    "env -S $'nice reboot'",
+    "env --split \"reboot $X\"",
     "watch -n1 reboot",
     "watch -n 1 -d reboot",
     "watch -q 3 -x reboot",

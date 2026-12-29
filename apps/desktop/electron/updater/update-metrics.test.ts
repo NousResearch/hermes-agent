@@ -136,7 +136,8 @@ test.each([
   [[], 'other', 'closed_before_install'],
   [['fetch'], 'download', 'closed_before_install'],
   [['fetch', 'prepare'], 'prepare', 'closed_before_install'],
-  [['fetch', 'prepare', 'restart'], 'apply', 'install_not_applied']
+  [['fetch', 'restart'], 'apply', 'closed_before_install'],
+  [['fetch', 'prepare', 'install', 'restart'], 'apply', 'install_not_applied']
 ])(
   'a run that ended with the app after %j is told apart from a failed install',
   (stages, stage, failureClass): void => {

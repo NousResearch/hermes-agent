@@ -72,6 +72,28 @@ describe('AppInstallerStrategy.apply', () => {
     expect(progress.some(message => message.includes('Reopen Hermes'))).toBe(true)
   })
 
+  it('marks the pinned download before it starts and the install only once Hermes has stopped', async () => {
+    const { deps, calls } = makeDeps({
+      feedBaseUrl: 'https://updates.example',
+      appVersion: '0.0.1.0',
+      emitUpdateProgress: event => {
+        calls.push(`ui:${event.stage}`)
+      },
+      feed: {
+        url: 'https://updates.example/releases/channel-builds/abc/win32/update.appinstaller',
+        version: '0.0.2.0',
+        verifyPrepared: async () => {
+          calls.push('verify')
+        }
+      }
+    })
+
+    await new AppInstallerStrategy(deps).apply({ onStep: step => calls.push(`step:${step}`) })
+
+    const order = ['step:fetch', 'prepare', 'verify', 'ui:restart', 'teardown', 'step:install', 'open']
+    expect(calls.filter(call => order.includes(call))).toEqual(order)
+  })
+
   it('uses the package registered source when no feed override is configured', async () => {
     const prepared: string[] = []
 

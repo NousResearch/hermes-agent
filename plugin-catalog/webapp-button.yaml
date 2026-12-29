@@ -1,0 +1,22 @@
+# Webapp Button — one-click access to the Hermes Webapp from Desktop.
+name: webapp-button
+title: Webapp Button
+repo: https://github.com/g3org3yo/webapp-button
+sha: 4535a479251f0f27022bce60a0e52bd9596787b3
+description: "One-click access to the Hermes Webapp (or standalone Dashboard) from Hermes Desktop: a \"Webapp\" statusbar chip with a live liveness dot and a \"Webapp\" sidebar launcher that opens the configured Webapp URL in your default browser via ordinary navigation (`os.openExternal`, with `ctx.runAction('nav.settings')` shortcut when Web Access is disabled). Backend `GET /api/plugins/webapp-button/status` uses only the public `hermes_cli.config.load_config_readonly()` API and performs a read-only unauthenticated `GET /api/status` probe, and opens the resolved URL in the default browser via ordinary navigation — no launch-ticket minting, no private gateway control, no host credentials, and zero private core imports; when Web Access authentication is enabled the browser shows Webapp's normal sign-in screen. Automatically migrates `hermes.plugin.dashboard-button.autoOpen` and `plugins.entries.dashboard-button.settings` from the old `dashboard-button` plugin ID. Disclosure — Checks the status address of your configured Hermes Webapp or Dashboard and opens it in your default browser; it can open automatically if you turn that on."
+maintainer: g3org3yo
+tier: community
+category: desktop
+requires_hermes: ">=1.0.1"
+version: "1.4.1"
+docs_url: https://github.com/g3org3yo/webapp-button/blob/4535a479251f0f27022bce60a0e52bd9596787b3/README.md
+platforms: [linux, macos, windows]
+readme: true
+known_issues:
+  - "Hermes Webapp sets `Content-Security-Policy: frame-ancestors 'none'`, so the launcher opens an ordinary full browser tab instead of embedding in an iframe; if Web Access authentication is enabled, sign in through Webapp's normal login flow."
+  - "The sidebar row and statusbar chip appear after one desktop restart because desktop plugins load from `<HERMES_HOME>/desktop-plugins/` at app startup."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

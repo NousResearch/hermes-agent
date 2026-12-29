@@ -1,0 +1,16 @@
+name: cairn
+repo: https://github.com/Cairn-ink/cairn-memory
+sha: 1868ce862e1836065d567c43578efeca224f9233
+subdir: integrations/hermes/cairn
+version: "0.5.0"
+description: "Cairn memory provider — looks up your saved notes on non-trivial turns, and saves, finds or forgets a note when you ask. Hosted mode uses your Cairn account over HTTPS with a memory-only token; a local mode uses a Cairn you installed on the same machine. Maintained by Cairn. Disclosure — Only for private default-profile CLI sessions. Setup can require removing extra profiles and even disabled or default plugins, and stopping services and Desktop. It does not do that automatically. Hosted mode sends the current message and conversation ID to the configured server (default cairn.ink) for recall and sends explicit tool arguments. Hermes stores the token in the profile .env. Local mode starts separately installed Node and Cairn with profile SQLite storage. A dedicated optional key can send memory content to OpenAI for billed operations."
+maintainer: Cairn-ink
+tier: community
+category: memory
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/Cairn-ink/cairn-memory/tree/main/integrations/hermes/cairn#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

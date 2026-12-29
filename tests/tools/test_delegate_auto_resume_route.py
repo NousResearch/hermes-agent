@@ -25,12 +25,14 @@ DEFAULT_ROUTE = {"model": "default-model", "provider": "custom", "base_url": "ht
                  "api_key": "test-key"}
 
 
-def _limited_child_of_session(tmp_path, model=None):
+def _limited_child_of_session(tmp_path, model=None, toolsets=None):
     from gateway.session_context import clear_session_vars, set_session_vars
     from agent.subagents.spawn import delegate_task
     from tools.terminal_tool import record_session_cwd
     _enable()
     parent = _parent()
+    if toolsets is not None:
+        parent.enabled_toolsets = toolsets
     parent._current_task_id = "parent-task"
     record_session_cwd("parent-task", str(_repo(tmp_path, "repo")))
     model = model or _AlwaysLimited()
@@ -78,6 +80,17 @@ def test_the_stand_in_parent_keeps_the_sessions_model_override(tmp_path):
         resumed = tick(start, capacity=3)
     assert [kw["provider"] for kw in built] == ["openrouter"] and built[0]["model"] == "parent-model"
     assert resumed == [sid], _db_rows(parent)[sid][2].get("auto_note")
+
+
+def test_a_child_without_toolsets_resumes_without_any(tmp_path):
+    """The stand-in is what the rebuilt child inherits from: ``None`` there would give it every tool."""
+    from agent.subagents.auto_resume import tick
+    _, model, sid = _limited_child_of_session(tmp_path, toolsets=[])
+    built = []
+    factory, start = _start(_runner(), model, built)
+    with patch("run_agent.AIAgent", side_effect=factory):
+        assert tick(start, capacity=3) == [sid]
+    assert built[0]["enabled_toolsets"] == []
 
 
 def test_stand_in_uses_the_same_provider_routing_as_a_normal_turn(tmp_path):

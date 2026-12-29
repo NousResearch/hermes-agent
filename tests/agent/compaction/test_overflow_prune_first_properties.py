@@ -45,7 +45,9 @@ _SUMMARY = "## Goal\nCount the rows.\n## Progress\nThe files were read.\n" + "de
 class Provider:
     """Chat completions. The prompt is ``floor`` + bytes/4 of the messages; above ``window`` it is rejected with the
     context-length 400. A main request (tools present) is answered with the next ``read_file`` call from ``paths``,
-    then with a plain reply. The summariser's request gets a fixed summary. No usage is returned."""
+    then with a plain reply. The summariser's request gets a fixed summary. ``usage`` reports that prompt count on
+    every answer up to the first rejection (else none; a provider that omits usage on some replies);
+    ``quote_scale`` makes the rejection quote ``prompt * quote_scale`` as its size."""
 
     floor: int
     window: int = _WINDOW
@@ -53,6 +55,8 @@ class Provider:
     events: list[str] = field(default_factory=list)  # "summary" / "overflow" / "reply", in arrival order
     bodies: list[list[dict[str, Any]]] = field(default_factory=list)  # each main request's messages
     statuses: list[int] = field(default_factory=list)  # each main request's answer status, aligned with bodies
+    usage: bool = False
+    quote_scale: float | None = None
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -90,7 +94,8 @@ class Provider:
                     {"id": "m", "object": "chat.completion.chunk", "model": "m",
                      "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
                     {"id": "m", "object": "chat.completion.chunk", "model": "m",
-                     "choices": [{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}]},
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}],
+                     **({"usage": payload["usage"]} if "usage" in payload else {})},
                 ):
                     self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.wfile.write(b"data: [DONE]\n\n")
@@ -109,14 +114,16 @@ class Provider:
             else:
                 if "tools" in body:
                     self.bodies.append(body["messages"])
-                over = self.floor + len(json.dumps(body["messages"])) // 4 > self.window
+                prompt = self.floor + len(json.dumps(body["messages"])) // 4
+                over = prompt > self.window
                 if "tools" in body:
                     self.statuses.append(400 if over else 200)
                 if over:
                     self.events.append("overflow")
+                    quoted = "more" if self.quote_scale is None else str(int(prompt * self.quote_scale))
                     return 400, {"error": {
                         "message": f"This model's maximum context length is {self.window} tokens. "
-                                   "However, your messages resulted in more tokens.",
+                                   f"However, your messages resulted in {quoted} tokens.",
                         "type": "invalid_request_error", "code": "context_length_exceeded"}}
                 self.events.append("reply")
                 message = {"role": "assistant", "content": "done"}
@@ -125,8 +132,11 @@ class Provider:
                         "id": f"call_{len(self.bodies)}", "type": "function",
                         "function": {"name": "read_file", "arguments": json.dumps({"path": self.paths.pop(0)})}}]}
         finish = "tool_calls" if message.get("tool_calls") else "stop"
-        return 200, {"id": "x", "object": "chat.completion", "created": 0, "model": body.get("model", "m"),
-                     "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
+        payload: dict[str, Any] = {"id": "x", "object": "chat.completion", "created": 0, "model": body.get("model", "m"),
+                                   "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
+        if self.usage and "tools" in body and "overflow" not in self.events:
+            payload["usage"] = {"prompt_tokens": prompt, "completion_tokens": 5, "total_tokens": prompt + 5}
+        return 200, payload
 
     def close(self) -> None:
         self._server.shutdown()
@@ -228,6 +238,94 @@ def test_overflow_resends_the_pruned_turn_without_a_summary(tmp_path: Path, prov
                 assert path.read_bytes() == body.encode()
                 archived += 1
         assert archived >= len(originals) - 2, stored  # the newest reads may stay whole inside the protected tail
+        assert db.coordination.get_compression_lock_holder(session_id="s") is None  # the prune let its lock go
+    finally:
+        agent.close()
+        db.close()
+
+
+def _issue_geometry(tmp_path: Path, provider_factory: Any, sid: str, *, reads: int = 5, chars: int = 28_000,
+                    summary_cooldown: bool = False, **provider: Any) -> tuple[Provider, Any, Any, list[dict]]:
+    """The first test's turn (sequential large reads; the last request crosses the window) on session *sid*."""
+    per_read = chars // 4 + 100
+    p = provider_factory(floor=_WINDOW - per_read * reads + per_read // 2, paths=_files(tmp_path, [chars] * reads),
+                         **provider)
+    db, history = _store(tmp_path, sid, [("user", "hello"), ("assistant", "hi")])
+    if summary_cooldown:  # a summary failed a moment ago: elective passes wait; a provider-proven overflow does not
+        import time
+
+        db.messages.record_compression_cooldown(sid, time.time() + 600, "summary provider unavailable")
+    return p, db, _agent(p, db, sid, max_iterations=reads + 4), history
+
+
+def test_a_quoted_prompt_size_the_prune_cannot_close_goes_straight_to_the_summary(
+        tmp_path: Path, provider_factory: Any) -> None:
+    """The provider quotes the rejected prompt's size: twice the window here, far more than the prune frees. The
+    fit is measured from that figure, so the summary pass answers the rejection and no prune-only resend is
+    tried. The same turn with an honest quote still recovers with the prune alone."""
+    provider, db, agent, history = _issue_geometry(tmp_path, provider_factory, "q", quote_scale=2.0)
+    try:
+        agent.run_conversation("read every file and count the rows", conversation_history=history)
+        events = provider.events
+        assert "overflow" in events and events[events.index("overflow") + 1] == "summary", events
+    finally:
+        agent.close()
+        db.close()
+
+    (tmp_path / "honest").mkdir()
+    honest, db, agent, history = _issue_geometry(tmp_path / "honest", provider_factory, "h", quote_scale=1.0)
+    try:
+        result = agent.run_conversation("read every file and count the rows", conversation_history=history)
+        assert honest.statuses.count(400) == 1 and "summary" not in honest.events, honest.events
+        assert result.get("completed"), result.get("final_response")
+    finally:
+        agent.close()
+        db.close()
+
+
+def test_the_prune_never_rewrites_history_under_another_compression_lock(tmp_path: Path, provider_factory: Any) -> None:
+    """Another writer holds the session's compression lock when the provider rejects the request: the prune does
+    not run (the summary path's contention handling answers), no tool row is stubbed or archived, and the other
+    holder still has the lock."""
+    provider, db, agent, history = _issue_geometry(tmp_path, provider_factory, "l")
+    try:
+        assert db.coordination.try_acquire_compression_lock(session_id="l", holder="other-writer", ttl_seconds=300.0)
+        archives = _archives()
+        agent.run_conversation("read every file and count the rows", conversation_history=history)
+        assert "overflow" in provider.events, provider.events
+        rejected = provider.bodies[provider.statuses.index(400)]
+        originals = {m["tool_call_id"]: m["content"] for m in rejected if m.get("role") == "tool"}
+        stored = {m["tool_call_id"]: m["content"] for m in _stored(db, "l") if m.get("role") == "tool"}
+        assert {k: stored.get(k) for k in originals} == originals
+        assert _archives() == archives
+        assert db.coordination.get_compression_lock_holder(session_id="l") == "other-writer"
+    finally:
+        agent.close()
+        db.close()
+
+
+def test_with_real_usage_the_prune_reprices_every_recorded_size(tmp_path: Path, provider_factory: Any) -> None:
+    """The provider reports usage up to the rejection, and a summary-failure cooldown holds elective passes back
+    while that usage climbs past the threshold. The overflow prune rewrites rows that usage priced, so it must
+    re-price the anchor and the last real prompt size the way the elective projection does. Left stale, that
+    size (over the threshold) floors every later rough estimate, and the first preflight past the cooldown buys
+    the summary the prune made unnecessary."""
+    from agent.compaction.context_accounting import anchored_context_tokens
+
+    provider, db, agent, history = _issue_geometry(tmp_path, provider_factory, "r", usage=True, summary_cooldown=True)
+    try:
+        result = agent.run_conversation("read every file and count the rows", conversation_history=history)
+        events = provider.events
+        assert events.count("overflow") == 1, (events, provider.statuses, result.get("final_response"))
+        assert "summary" not in events, events
+        assert result.get("completed"), result.get("final_response")
+        engine = agent.context_compressor
+        assert 0 < engine.last_real_prompt_tokens < _THRESHOLD, engine.last_real_prompt_tokens
+        # The anchor still prices the stored rows, at the re-priced (shortened) prompt size.
+        anchor = agent._usage_anchor
+        stored = [m.as_openai_message() for m in db.messages.read_conversation("r")]
+        assert anchored_context_tokens(stored, anchor) is not None, anchor
+        assert anchor["prompt_tokens"] == engine.last_real_prompt_tokens
     finally:
         agent.close()
         db.close()
@@ -286,7 +384,36 @@ def _transcripts(draw: Any) -> tuple[list[tuple[str, str]], int, int]:
         size = draw(st.sampled_from([200, 2_500, 12_000, 40_000]))
         rows.append(("call", tool))
         rows.append(("tool", f"{tool} {i} " + draw(st.sampled_from("abcxyz")) * size))
+    # Optionally end on one parallel round the model has not answered yet, often over the tail's hard share.
+    if draw(st.booleans()):
+        width = draw(st.integers(2, 4))
+        rows.append(("parallel", str(width)))
+        for k in range(width):
+            rows.append(("ptool", f"parallel {k} " + "p" * draw(st.sampled_from([2_500, 30_000, 60_000]))))
     return rows, draw(st.integers(1, 20)), draw(st.integers(0, 60_000))
+
+
+def _call(cid: str, tool: str) -> dict[str, Any]:
+    args = {"command": f"cat {cid}.txt"} if tool == "terminal" else {"path": f"{cid}.txt"}
+    return {"id": cid, "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+
+
+def _spec_messages(spec: list[tuple[str, str]]) -> Iterator[dict[str, Any]]:
+    """The stored rows a ``_transcripts`` spec describes: ``call`` (one tool call), ``tool`` (its result),
+    ``parallel`` (one assistant row with N calls), ``ptool`` (the next of those results), or a plain role."""
+    ids: list[str] = []
+    for kind, value in spec:
+        if kind in ("call", "parallel"):
+            width = 1 if kind == "call" else int(value)
+            new = [f"c{len(ids) + k + 1}" for k in range(width)]
+            ids += new
+            tool = value if kind == "call" else "read_file"
+            yield {"role": "assistant", "content": "", "tool_calls": tuple(_call(cid, tool) for cid in new)}
+            unanswered = list(new)
+        elif kind in ("tool", "ptool"):
+            yield {"role": "tool", "content": value, "tool_call_id": unanswered.pop(0)}
+        else:
+            yield {"role": kind, "content": value}
 
 
 def _seeded(home: Path, spec: list[tuple[str, str]]) -> tuple[Any, Any, list[dict]]:
@@ -297,21 +424,20 @@ def _seeded(home: Path, spec: list[tuple[str, str]]) -> tuple[Any, Any, list[dic
 
     db = open_persistence(profile_scope(home=home / "state"), eager=True)
     db.sessions.create(NewSession(session_id="p", source="cli"))
-    n = 0
-    for kind, value in spec:
-        if kind == "call":
-            n += 1
-            args = json.dumps({"path": f"f{n}.txt"} if value == "read_file" else {"command": f"cat f{n}.txt"})
-            db.messages.append("p", NewMessage(role="assistant", content="", tool_calls=(
-                {"id": f"c{n}", "type": "function", "function": {"name": value, "arguments": args}},)))
-        elif kind == "tool":
-            db.messages.append("p", NewMessage(role="tool", content=value, tool_call_id=f"c{n}"))
-        else:
-            db.messages.append("p", NewMessage(role=kind, content=value))
+    for message in _spec_messages(spec):
+        db.messages.append("p", NewMessage(**message))
     engine = ContextCompressor(model="m", quiet_mode=True, config_context_length=_WINDOW)
     engine.bind_session_state(session_db=db, session_id="p", persistence=db)
     rows = [m.as_openai_message() for m in db.messages.read_conversation("p", ConversationRequest(include_row_ids=True))]
     return db, engine, rows
+
+
+def _pending_round(rows: list[dict]) -> range:
+    """The tool results the transcript ends with (the round the model has not answered)."""
+    start = len(rows)
+    while start and rows[start - 1].get("role") == "tool":
+        start -= 1
+    return range(start, len(rows))
 
 
 def _archives() -> set[Path]:
@@ -349,6 +475,8 @@ def test_prune_for_overflow_commits_only_an_accepted_archived_subset_of_the_comp
             pruned, count = engine.prune_for_overflow(rows, accept=accept)
 
             event("committed" if count else "nothing committed")
+            pending_tokens = sum(len(json.dumps(rows[i])) // 4 for i in _pending_round(rows))
+            event("pending round over the hard share" if pending_tokens > _WINDOW // 5 else "pending round small")
             if not count:
                 assert pruned is rows
                 assert _stored(db, "p") == before_store
@@ -360,6 +488,8 @@ def test_prune_for_overflow_commits_only_an_accepted_archived_subset_of_the_comp
             assert _fingerprint(pruned) == _fingerprint(rows)
             changed = [i for i, (o, p) in enumerate(zip(rows, pruned)) if o.get("content") != p.get("content")]
             assert changed and count <= len(changed)
+            # The round the model has not read yet reaches it whole: no summary will carry it.
+            assert not set(changed) & set(_pending_round(rows)), changed
             for i in changed:
                 assert rows[i]["role"] == "tool" and i in plan_changed
                 paths = _archive_paths(pruned[i]["content"])
@@ -390,3 +520,22 @@ def test_a_refused_fit_writes_nothing(case: Any) -> None:
             assert _archives() == archives
         finally:
             db.close()
+
+
+@settings(max_examples=300, deadline=None)
+@given(prompt=st.integers(1_000, 9_999_999), maximum=st.integers(1_000, 9_999_999), out=st.integers(1, 99_999),
+       commas=st.booleans(), wording=st.integers(0, 3))
+def test_the_quoted_prompt_size_is_the_prompt_never_the_maximum(
+        prompt: int, maximum: int, out: int, commas: bool, wording: int) -> None:
+    from agent.turn_overflow import _quoted_prompt_tokens
+
+    n = f"{prompt:,}" if commas else str(prompt)
+    message = (
+        f"prompt is too long: {n} tokens > {maximum} maximum",
+        f"input length and `max_tokens` exceed context limit: {n} + {out} > {maximum}, decrease input length",
+        f"This model's maximum context length is {maximum} tokens. However, your messages resulted in {n} tokens.",
+        f"This model's maximum context length is {maximum} tokens. However, you requested {prompt + out} tokens "
+        f"({n} in the messages, {out} in the completion).",
+    )[wording]
+    assert _quoted_prompt_tokens(message) == prompt
+    assert _quoted_prompt_tokens(f"This model's maximum context length is {maximum} tokens.") == 0

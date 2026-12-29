@@ -738,17 +738,21 @@ class ProactivePruneMixin:
         The plan is ``compress()``'s own (``_plan_compaction_window``: token-budget tail, every deterministic
         pass, the protected head kept whole), so the committed rows are a subset of what that pass would have
         rewritten. Unlike the proactive prune it reaches into the running turn: the provider already refused it
-        whole. Signed-reasoning replay rows stay as the model saw them, and every shortened original is archived
-        first (``_commit_prune``). A transcript already pruned this way plans nothing new, so a second rejection
-        of the same request reaches the summary pass."""
+        whole. Two kinds of row stay as they are: signed-reasoning replay rows (the model saw them so), and the
+        pending tool round, which the model has not read yet. ``compress()`` may excerpt an oversized pending round
+        because its summary reads the originals; a resend with no summary would leave the model to ask for the same
+        output again, and the next round would overflow the same way. Every shortened original is archived first
+        (``_commit_prune``). A transcript already pruned this way plans nothing new, so a second rejection of the
+        same request reaches the summary pass."""
         if self._session_db is None or not self._session_id:  # the originals would live nowhere else
             return messages, 0
         pruned_msgs, pruned_count = self._prune_outside_protected_head(
             messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
             allow_oversized_head=False,
         )
-        pruned_msgs, restored_signed = keep_frozen_rows(messages, pruned_msgs, signed_replay_span(messages))
-        pruned_count = max(0, pruned_count - restored_signed)
+        frozen = {*signed_replay_span(messages), *_cc()._pending_tool_round(messages)}
+        pruned_msgs, restored = keep_frozen_rows(messages, pruned_msgs, frozen)
+        pruned_count = max(0, pruned_count - restored)
         if not pruned_count:
             return messages, 0
         _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens

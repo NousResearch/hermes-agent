@@ -7153,8 +7153,8 @@ def _prepare_aux_request(
         resolved_api_mode=resolved_api_mode, main_runtime=main_runtime, async_mode=async_mode,
     )
     request_provider = effective_provider or resolved_provider
-    # A configured fallback entry standing in for a credential-less primary keeps its own ``timeout`` (#62452).
-    effective_timeout = _fallback_entry_timeout(task, request_provider) or _effective_aux_timeout(task, timeout)
+    # A fallback entry standing in for a credential-less primary keeps its own ``timeout``, unless the caller set one (#62452).
+    effective_timeout = (_fallback_entry_timeout(task, request_provider) if timeout is None else None) or _effective_aux_timeout(task, timeout)
     # Codex-Responses-only: real SDK clients reject an unrecognized ``no_progress_timeout``
     # kwarg, so only resolve/forward it when the route is actually a Codex stream (#108104).
     no_progress_timeout = (

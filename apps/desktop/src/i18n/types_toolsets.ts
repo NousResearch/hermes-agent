@@ -32,6 +32,9 @@ export interface ToolsetTranslations {
   nousAuthFailed: string
   nousAuthFailedMessage: string
   nousAuthTryAgain: string
+  oauthAuthDoneTitle: (provider: string) => string
+  oauthAuthDoneMessage: string
+  oauthAuthFailed: (provider: string) => string
   noApiKeyRequired: string
   postSetupHint: (step: string) => string
   postSetupInstalledHint: string
@@ -95,20 +98,43 @@ export interface ToolsetTranslations {
     disabledTitle: string
     disabledMessage: string
     failedSave: string
+    /** Shown, with the switch off, when the machine running Hermes has no default Chromium. */
+    unavailable: string
+    /** Shown instead when that machine's default Chromium has never been launched (no profile yet). */
+    unavailableNoProfile: string
+    reimportSignins: string
+    /** In place of the re-import action while an import runs (it starts a browser, so it takes seconds). */
+    importingSignins: string
+    signinsImportedTitle: string
+    signinsImported: (count: number) => string
+    signinsRemote: string
+    signinsFailed: string
+    picker: {
+      browserLabel: string
+      browserDescription: string
+      profileLabel: string
+      profileDescription: string
+      systemDefault: string
+      systemDefaultNamed: (browser: string) => string
+      lastUsed: string
+      lastUsedNamed: (profile: string) => string
+      notInstalled: string
+      noProfile: string
+      noAccess: string
+      noAccessHelp: (browser: string) => string
+      failedLoad: string
+      browsingAs: (target: string) => string
+    }
     prompt: {
       title: string
       body: string
       bulletSnapshot: string
       bulletLiveProfile: string
       bulletLocal: string
+      bulletTarget: (target: string) => string
       dontShowAgain: string
       notNow: string
       enable: string
-    },
-    reimportSignins: string
-    signinsImportedTitle: string
-    signinsImported: (count: number) => string
-    signinsRemote: string
-    signinsFailed: string
+    }
   }
 }

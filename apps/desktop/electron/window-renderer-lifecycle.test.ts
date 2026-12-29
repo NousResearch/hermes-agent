@@ -4,7 +4,6 @@ import { test } from 'vitest'
 
 import {
   installWindowRendererLifecycle,
-  pruneReloadTimes,
   shouldReloadAfterFailedLoad,
   shouldReloadAfterRendererGone
 } from './window-renderer-lifecycle'
@@ -76,13 +75,6 @@ function makeOptions(win: ReturnType<typeof makeFakeWindow>, kind = 'secondary',
 function flushDeferred(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve))
 }
-
-test('pruneReloadTimes drops timestamps outside the rolling window', () => {
-  const now = 100_000
-
-  assert.deepEqual(pruneReloadTimes([100_000, 90_000, 39_999], now, 60_000), [100_000, 90_000])
-  assert.deepEqual(pruneReloadTimes([], now, 60_000), [])
-})
 
 test('shouldReloadAfterRendererGone reloads crashed/oom/killed on a live window', () => {
   assert.deepEqual(shouldReloadAfterRendererGone({ reason: 'crashed', isDestroyed: false, recentReloadTimes: [] }), {
@@ -513,11 +505,12 @@ test('a live window whose renderer is killed reloads, then ends on the recovery 
   // #85048: an external SIGTERM reports reason=killed on a still-live window.
   const terminated: any[] = []
   const win = makeFakeWindow()
+  let nowMs = 1000
 
   const { options } = makeOptions(win, 'main', {
     reloadWindowMs: 60_000,
     reloadMax: 1,
-    now: () => 1000,
+    now: () => nowMs,
     callbacks: {
       log: () => undefined,
       reload: () => win.webContents.reload(),
@@ -540,11 +533,86 @@ test('a live window whose renderer is killed reloads, then ends on the recovery 
   assert.equal(win.reloadCalls.length, 1)
   assert.deepEqual(terminated, [{ reason: 'killed', exitCode: 15 }])
 
-  // An unrecoverable reason is surfaced without a reload.
+  // An unrecoverable reason is surfaced without a reload (after the surface
+  // cooldown: the previous surface was a moment ago).
+  nowMs += 10_000
   win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed', exitCode: 7 })
   await flushDeferred()
   assert.equal(win.reloadCalls.length, 1)
   assert.equal(terminated.length, 2)
+})
+
+test('a launch-failed cascade surfaces the recovery page once per cooldown window', async () => {
+  // A renderer that cannot launch at all (e.g. the zygote was killed) fails
+  // every load the recovery page starts, re-emitting render-process-gone with
+  // the same reason: surfacing on every event is an unbounded hot loop.
+  const terminated: any[] = []
+  const win = makeFakeWindow()
+  let nowMs = 10_000
+
+  const { options } = makeOptions(win, 'main', {
+    now: () => nowMs,
+    callbacks: {
+      log: () => undefined,
+      reload: () => win.webContents.reload(),
+      onRendererTerminated: (details: any) => {
+        terminated.push(details)
+      }
+    }
+  })
+
+  installWindowRendererLifecycle(win, options)
+
+  for (let attempt = 0; attempt < 100; attempt++) {
+    win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed', exitCode: 1002 })
+  }
+  await flushDeferred()
+  assert.equal(terminated.length, 1)
+  assert.equal(win.reloadCalls.length, 0)
+
+  // Once the cooldown has passed the next failure surfaces the page again.
+  nowMs += 10_000
+  win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed', exitCode: 1002 })
+  assert.equal(terminated.length, 2)
+
+  // A page that actually loaded ends the episode: the next loss surfaces at
+  // once, without waiting out the cooldown.
+  win.webContents.emit('did-finish-load')
+  win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed', exitCode: 1002 })
+  assert.equal(terminated.length, 3)
+})
+
+test('a crash loop that also takes the recovery page runs each recovery hook once', async () => {
+  const hooks: string[] = []
+  const win = makeFakeWindow()
+
+  const crash = () =>
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: -1073740791 })
+
+  // Both hooks may load an error page, whose renderer then crashes the same way.
+  const loadPage = (hook: string) => {
+    hooks.push(hook)
+
+    if (hooks.length < 20) {
+      crash()
+    }
+  }
+
+  const { options } = makeOptions(win, 'main', {
+    reloadMax: 0,
+    now: () => 1000,
+    callbacks: {
+      log: () => undefined,
+      reload: () => win.webContents.reload(),
+      onCrashLoopSuppressed: () => loadPage('crash-loop'),
+      onRendererTerminated: () => loadPage('terminated')
+    }
+  })
+
+  installWindowRendererLifecycle(win, options)
+  crash()
+  await flushDeferred()
+  assert.deepEqual(hooks, ['crash-loop', 'terminated'])
 })
 
 test('a killed renderer is never reloaded or surfaced after close or during an intentional quit', async () => {

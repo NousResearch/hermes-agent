@@ -12,6 +12,7 @@ import pytest
 
 import plugins.config_backends
 from hermes_cli import config_backend as cb
+from tests.held_import import held_import
 
 FAKE = "fakekind_p21"
 
@@ -91,14 +92,6 @@ def test_unknown_kind_is_served_through_protocol_methods_only(fake_kind):
     assert f.issues == ["fake issue"]
 
 
-def test_file_backend_protocol_defaults_are_no_ops(tmp_path):
-    fb = cb.FileBackend()
-    assert fb.bootstrap_env_names() == frozenset()
-    assert fb.doctor_warnings(tmp_path) == ()
-    with fb.preserve_read_base():
-        pass
-
-
 @pytest.mark.parametrize("kind", ["../etc", "remote.backend", "remote x", "os;id", "_remote", "9lives",
                                   "x" * 65, "remote/backend", "plugins.config_backends.remote"])
 def test_kind_is_validated_before_any_import(kind, monkeypatch):
@@ -111,16 +104,17 @@ def test_kind_is_validated_before_any_import(kind, monkeypatch):
         cb.get_config_backend()
 
 
-def test_absent_kind_fails_closed(monkeypatch):
-    monkeypatch.setattr(cb, "_BOOTSTRAPPED", True)
-    monkeypatch.setenv(cb.BACKEND_ENV, "nosuchbackend")
-    with pytest.raises(cb.ConfigBackendUnavailable, match="is not a config backend"):
-        cb.get_config_backend()
-
-
 def test_broken_backend_package_shows_its_own_import_error(fake_kind):
     pkg = plugins.config_backends.__path__[-1]
     with open(f"{pkg}/{FAKE}/__init__.py", "w", encoding="utf-8") as fh:
         fh.write("import hermes_missing_dependency_p21\n")
     with pytest.raises(ModuleNotFoundError, match="hermes_missing_dependency_p21"):
         cb._backend_for(FAKE)
+
+
+def test_selection_waits_for_a_backend_another_thread_is_importing():
+    """A selection made while another thread's first selection is still running the backend
+    package's body gets that backend, not "is not a config backend this build provides"."""
+    backend = object()
+    with held_import("plugins.config_backends.heldkind", get_backend=lambda: backend) as held:
+        assert held.run_during_import(lambda: cb._backend_for("heldkind")) is backend

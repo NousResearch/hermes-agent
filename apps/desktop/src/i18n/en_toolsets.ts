@@ -36,6 +36,9 @@ export const enToolsets: ToolsetTranslations = {
   nousAuthFailed: 'Nous sign-in did not complete',
   nousAuthFailedMessage: 'Try again.',
   nousAuthTryAgain: 'Try again',
+  oauthAuthDoneTitle: provider => `${provider} connected`,
+  oauthAuthDoneMessage: 'Sign-in complete. This backend is ready to use.',
+  oauthAuthFailed: provider => `${provider} sign-in did not complete`,
   noApiKeyRequired: 'No API key required.',
   postSetupHint: step =>
     `This backend needs a one-time install (${step}). Runs on this machine — may take a few minutes.`,
@@ -98,28 +101,54 @@ export const enToolsets: ToolsetTranslations = {
     switchedToLocal: 'Terminal commands now run locally. Applies to new sessions.'
   },
   browserRealProfile: {
+    unavailable:
+      'Not available: the machine running Hermes has no Chrome, Edge, Brave or Chromium set as its default browser, so there is no profile to copy. Cloud agents never have one.',
+    unavailableNoProfile:
+      'Not available yet: the default browser on the machine running Hermes has never been opened, so it has no profile to copy. Open it once to create one, then come back.',
     label: 'Use My Real Browser Profile',
     description:
-      "Copies your default browser's logins and cookies into a managed snapshot the agent browses with. Your live profile is never opened directly. Applies to new sessions.",
+      "Copies your browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",
     enabledTitle: 'Real-profile browsing on',
-    enabledMessage: 'New sessions will browse with a snapshot of your default browser profile.',
+    enabledMessage: 'New sessions will browse with a snapshot of your browser profile.',
     disabledTitle: 'Real-profile browsing off',
-    disabledMessage: 'The profile snapshot will be deleted; new sessions use a clean browser.',
+    disabledMessage:
+      'The profile snapshot will be deleted and the in-app browser signed out of it; new sessions use a clean browser.',
     failedSave: 'Could not save the real-profile setting',
+    reimportSignins: 'Re-import sign-ins',
+    importingSignins: 'Importing sign-ins…',
+    signinsImportedTitle: 'In-app browser sign-ins',
+    signinsImported: count =>
+      `Signed the in-app browser in with ${count} cookie${count === 1 ? '' : 's'} from your browser profile.`,
+    signinsRemote:
+      'This backend runs on another machine, so its browser profile is not imported into the in-app browser.',
+    signinsFailed: 'Could not import sign-ins into the in-app browser',
+    picker: {
+      browserLabel: 'Browser',
+      browserDescription: 'Which installed browser the agent borrows logins from.',
+      profileLabel: 'Browser profile',
+      profileDescription: 'Which profile in that browser. Its cookies decide who the agent is signed in as.',
+      systemDefault: 'System default',
+      systemDefaultNamed: (browser: string) => `System default (${browser})`,
+      lastUsed: 'Last used',
+      lastUsedNamed: (profile: string) => `Last used (${profile})`,
+      notInstalled: 'Not installed',
+      noProfile: 'Never launched',
+      noAccess: 'No access',
+      noAccessHelp: (browser: string) =>
+        `Hermes can't read ${browser}'s files. Fix their permissions, or pick another browser.`,
+      failedLoad: 'Could not list the installed browsers',
+      browsingAs: (target: string) => `Browsing as ${target}`
+    },
     prompt: {
       title: 'Stay signed in to your sites',
-      body: 'Let Hermes browse with a snapshot of your default browser profile, so sites open already signed in.',
+      body: 'Let Hermes browse with a snapshot of your browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.',
       bulletSnapshot: 'Cookies and logins are copied into a managed snapshot.',
       bulletLiveProfile: 'Your live browser profile is never opened directly.',
       bulletLocal: 'Nothing leaves this computer.',
+      bulletTarget: (target: string) => `Uses ${target}. Change it in Settings any time.`,
       dontShowAgain: "Don't show again",
       notNow: 'Not now',
       enable: 'Use my profile'
-    },
-    reimportSignins: 'Re-import sign-ins',
-    signinsImportedTitle: 'In-app browser sign-ins',
-    signinsImported: count => `Signed the in-app browser in with ${count} cookie${count === 1 ? '' : 's'} from your browser profile.`,
-    signinsRemote: 'This backend runs on another machine, so its browser profile is not imported into the in-app browser.',
-    signinsFailed: 'Could not import sign-ins into the in-app browser',
+    }
   }
 }

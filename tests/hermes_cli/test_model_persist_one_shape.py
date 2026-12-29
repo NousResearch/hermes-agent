@@ -174,3 +174,15 @@ def test_gateway_persists_to_the_profile_config_it_was_given(tmp_path, monkeypat
     asyncio.run(_persist_model_switch_to_config(_RESULT, profile_home / "config.yaml"))
     assert _model_block(profile_home)["default"] == "claude-haiku"
     assert _model_block(process_home)["default"] == "old"
+
+
+def test_cli_global_switch_under_ignore_user_config_holds_for_the_session_only(seeded_home, monkeypatch):
+    printed, switched = [], []
+    monkeypatch.setattr("cli.HermesCLI._persist_model_switch_to_session", lambda _cli, result: switched.append(result))
+    monkeypatch.setattr("hermes_cli.cli_model_switch_mixin._print_switch_summary", lambda *a, **k: None)
+    monkeypatch.setattr("cli._cprint", printed.append, raising=False)
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    _via_cli(seeded_home)
+    assert any("--ignore-user-config" in line for line in printed)
+    assert switched == [_RESULT]
+    assert (seeded_home / "config.yaml").read_text(encoding="utf-8") == _SEED

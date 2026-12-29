@@ -1,10 +1,40 @@
 import type { TranslationOverrides } from './define-locale'
+import { RU_PLURAL } from './ru_plural'
 
-type RuPlural = (count: number | string, one: string, few: string, many: string) => string
-
-export const ruToolsets = (
-  plural: RuPlural
-): NonNullable<TranslationOverrides['settings']>['toolsets'] => ({
+export const ruToolsets: NonNullable<TranslationOverrides['settings']>['toolsets'] = {
+  browserRealProfile: {
+    unavailable:
+      'Недоступно: на машине, где работает Hermes, браузером по умолчанию не выбран Chrome, Edge, Brave или Chromium, поэтому копировать нечего. У облачных агентов такого профиля не бывает.',
+    unavailableNoProfile:
+      'Пока недоступно: браузер по умолчанию на машине, где работает Hermes, ещё ни разу не открывали, поэтому у него нет профиля для копирования. Откройте его один раз, чтобы создать профиль, и вернитесь.',
+    reimportSignins: 'Импортировать входы заново',
+    importingSignins: 'Импорт входов…',
+    signinsImportedTitle: 'Входы во встроенном браузере',
+    signinsImported: count => `Встроенный браузер вошёл с cookie из профиля браузера: ${count}.`,
+    signinsRemote:
+      'Этот бэкенд работает на другом компьютере, поэтому его профиль браузера не импортируется во встроенный браузер.',
+    signinsFailed: 'Не удалось импортировать входы во встроенный браузер',
+    picker: {
+      browserLabel: 'Браузер',
+      browserDescription: 'Установленный браузер, входы которого использует агент.',
+      profileLabel: 'Профиль браузера',
+      profileDescription: 'Профиль в этом браузере. Его cookie определяют, под какими учётными записями работает агент.',
+      systemDefault: 'Системный по умолчанию',
+      systemDefaultNamed: (browser: string) => `Системный по умолчанию (${browser})`,
+      lastUsed: 'Последний использованный',
+      lastUsedNamed: (profile: string) => `Последний использованный (${profile})`,
+      notInstalled: 'Не установлен',
+      noProfile: 'Ни разу не открывался',
+      noAccess: 'Нет доступа',
+      noAccessHelp: (browser: string) =>
+        `Hermes не может прочитать файлы ${browser}. Исправьте права доступа или выберите другой браузер.`,
+      failedLoad: 'Не удалось получить список браузеров на этом компьютере',
+      browsingAs: (target: string) => `Работает как ${target}`
+    },
+    prompt: {
+      bulletTarget: (target: string) => `Используется ${target}. Это можно изменить в настройках в любое время.`
+    }
+  },
   loadingConfig: 'Загрузка конфигурации',
   savedTitle: 'Учётные данные сохранены',
   savedMessage: key => `${key} обновлён.`,
@@ -27,9 +57,9 @@ export const ruToolsets = (
   needsSignIn: 'Нужен вход',
   needsSetup: 'Требуется настройка',
   activeBackend: 'Активен',
+  activeBackendHint: 'Это ваш активный бэкенд',
   browserAxesHint:
     'Browser Use выбирает драйвер браузера. Провайдер определяет, где запускается браузер. Оба параметра могут быть активны одновременно.',
-  activeBackendHint: 'Это ваш активный бэкенд',
   useBackend: 'Использовать этот бэкенд',
   nousIncluded: 'Входит в подписку Nous — войдите в Nous Portal, чтобы активировать.',
   nousAuthNeededTitle: 'Войдите в Nous Portal',
@@ -38,6 +68,9 @@ export const ruToolsets = (
   nousAuthDoneTitle: 'Nous Portal подключён',
   nousAuthDoneMessage: 'Ваши бэкенды по подписке теперь активны.',
   nousAuthFailed: 'Вход в Nous Portal не завершён',
+  oauthAuthDoneTitle: provider => `${provider} подключён`,
+  oauthAuthDoneMessage: 'Вход выполнен. Этот бэкенд готов к работе.',
+  oauthAuthFailed: provider => `Вход в ${provider} не завершён`,
   noApiKeyRequired: 'API-ключ не требуется.',
   postSetupHint: step =>
     `Этому бэкенду нужна однократная установка (${step}). Выполняется на этой машине — может занять несколько минут.`,
@@ -63,7 +96,7 @@ export const ruToolsets = (
   failedSelectCapability: provider => `Не удалось настроить ${provider}`,
   loadingModels: 'Загрузка каталога моделей…',
   modelSectionTitle: 'Модель',
-  modelCount: count => `${count} ${plural(count, 'модель', 'модели', 'моделей')}`,
+  modelCount: count => `${count} ${RU_PLURAL(count, 'модель', 'модели', 'моделей')}`,
   modelInUse: 'В использовании',
   modelDefault: 'по умолчанию',
   modelInactiveHint: 'Сначала выберите этот бэкенд, чтобы изменить его модель.',
@@ -91,4 +124,4 @@ export const ruToolsets = (
       'Этот бэкенд ещё не настроен. Сеансы, запущенные после этого изменения, останутся без терминала и файловых инструментов, пока настройка не завершена.',
     needsSetupConfirmAction: 'Выбрать всё равно'
   }
-})
+}

@@ -23,9 +23,9 @@ export const esToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
   needsSignIn: 'Necesita iniciar sesión',
   needsSetup: 'Configuración requerida',
   activeBackend: 'Activo',
+  activeBackendHint: 'Este es tu backend activo',
   browserAxesHint:
     'Browser Use selecciona el controlador del navegador. El proveedor determina dónde se ejecuta. Ambos pueden estar activos a la vez.',
-  activeBackendHint: 'Este es tu backend activo',
   useBackend: 'Usar este backend',
   nousIncluded: 'Incluido con una suscripción de Nous: inicia sesión con tu cuenta de Nous para activarlo.',
   nousAuthNeededTitle: 'Inicia sesión con tu cuenta de Nous',
@@ -37,6 +37,9 @@ export const esToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
   nousAuthFailed: 'No se completó el inicio de sesión en Nous',
   nousAuthFailedMessage: 'Vuelve a intentarlo.',
   nousAuthTryAgain: 'Reintentar',
+  oauthAuthDoneTitle: provider => `${provider} conectado`,
+  oauthAuthDoneMessage: 'Inicio de sesión completado. Este backend está listo para usarse.',
+  oauthAuthFailed: provider => `No se completó el inicio de sesión en ${provider}`,
   noApiKeyRequired: 'No se requiere clave API.',
   postSetupHint: step =>
     `Este backend necesita una instalación única (${step}). Se ejecuta en esta máquina y puede tardar unos minutos.`,
@@ -101,28 +104,54 @@ export const esToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
     switchedToLocal: 'Los comandos de terminal ahora se ejecutan localmente. Se aplica a las sesiones nuevas.'
   },
   browserRealProfile: {
+    unavailable:
+      'No disponible: la máquina que ejecuta Hermes no tiene Chrome, Edge, Brave ni Chromium como navegador predeterminado, así que no hay ningún perfil que copiar. Los agentes en la nube nunca tienen uno.',
+    unavailableNoProfile:
+      'Aún no disponible: el navegador predeterminado de la máquina que ejecuta Hermes nunca se ha abierto, así que no tiene ningún perfil que copiar. Ábrelo una vez para crearlo y vuelve.',
     label: 'Usar mi perfil real del navegador',
     description:
-      'Copia los inicios de sesión y las cookies de tu navegador predeterminado en una instantánea administrada con la que navega el agente. Tu perfil en uso nunca se abre directamente. Se aplica a las sesiones nuevas.',
+      'Copia los inicios de sesión y las cookies de tu navegador en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a las sesiones nuevas.',
     enabledTitle: 'Navegación con perfil real activada',
-    enabledMessage: 'Las sesiones nuevas navegarán con una instantánea de tu perfil predeterminado del navegador.',
+    enabledMessage: 'Las sesiones nuevas navegarán con una instantánea de tu perfil del navegador.',
     disabledTitle: 'Navegación con perfil real desactivada',
-    disabledMessage: 'Se eliminará la instantánea del perfil; las sesiones nuevas usan un navegador limpio.',
+    disabledMessage:
+      'Se eliminará la instantánea del perfil y se cerrará su sesión en el navegador integrado; las sesiones nuevas usan un navegador limpio.',
     failedSave: 'No se pudo guardar el ajuste del perfil real',
+    reimportSignins: 'Volver a importar inicios de sesión',
+    importingSignins: 'Importando inicios de sesión…',
+    signinsImportedTitle: 'Inicios de sesión del navegador integrado',
+    signinsImported: count =>
+      `Se inició sesión en el navegador integrado con ${count} cookie${count === 1 ? '' : 's'} de tu perfil del navegador.`,
+    signinsRemote:
+      'Este backend se ejecuta en otro equipo, así que su perfil del navegador no se importa al navegador integrado.',
+    signinsFailed: 'No se pudieron importar los inicios de sesión al navegador integrado',
+    picker: {
+      browserLabel: 'Navegador',
+      browserDescription: 'El navegador instalado cuyos inicios de sesión usa el agente.',
+      profileLabel: 'Perfil del navegador',
+      profileDescription: 'El perfil de ese navegador. Sus cookies determinan con qué cuentas navega el agente.',
+      systemDefault: 'Predeterminado del sistema',
+      systemDefaultNamed: (browser: string) => `Predeterminado del sistema (${browser})`,
+      lastUsed: 'Último usado',
+      lastUsedNamed: (profile: string) => `Último usado (${profile})`,
+      notInstalled: 'No instalado',
+      noProfile: 'Nunca abierto',
+      noAccess: 'Sin acceso',
+      noAccessHelp: (browser: string) =>
+        `Hermes no puede leer los archivos de ${browser}. Corrige sus permisos o elige otro navegador.`,
+      failedLoad: 'No se pudieron mostrar los navegadores de este equipo',
+      browsingAs: (target: string) => `Navega como ${target}`
+    },
     prompt: {
       title: 'Mantén la sesión iniciada en tus sitios',
-      body: 'Deja que Hermes navegue con una instantánea de tu perfil predeterminado del navegador, para que los sitios se abran con la sesión ya iniciada.',
+      body: 'Deja que Hermes navegue con una instantánea de tu perfil del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.',
       bulletSnapshot: 'Las cookies y los inicios de sesión se copian en una instantánea administrada.',
       bulletLiveProfile: 'Tu perfil del navegador en uso nunca se abre directamente.',
       bulletLocal: 'Nada sale de este equipo.',
+      bulletTarget: (target: string) => `Usa ${target}. Puedes cambiarlo en Ajustes cuando quieras.`,
       dontShowAgain: 'No volver a mostrar',
       notNow: 'Ahora no',
       enable: 'Usar mi perfil'
-    },
-    reimportSignins: 'Volver a importar inicios de sesión',
-    signinsImportedTitle: 'Inicios de sesión del navegador integrado',
-    signinsImported: count => `Se inició sesión en el navegador integrado con ${count} cookie${count === 1 ? '' : 's'} de tu perfil del navegador.`,
-    signinsRemote: 'Este backend se ejecuta en otro equipo, así que su perfil del navegador no se importa al navegador integrado.',
-    signinsFailed: 'No se pudieron importar los inicios de sesión al navegador integrado',
+    }
   }
 }

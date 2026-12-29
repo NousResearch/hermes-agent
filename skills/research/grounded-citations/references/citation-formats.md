@@ -17,7 +17,7 @@ Inline `[n]` immediately after the sentence. Block at the end:
 `--style plain` gives a bare `Sources:` header for chat replies where a
 markdown heading would be noise.
 
-## PDF via LaTeX (`latex-pdf-report` skill)
+## PDF via LaTeX
 
 Use `--style footnotes` and map each id to `\footnote{}` at first use, or keep
 numeric markers and emit an endnotes section. For a bibliography-shaped report,
@@ -32,7 +32,11 @@ Two numbering systems in one document is worse than none.
 Real footnotes are preferred over inline brackets in prose documents intended
 for human editing — reviewers expect Word footnotes. Keep the ledger ids as the
 footnote numbers so `verify` still works on a markdown source-of-truth, and
-generate the .docx from that markdown.
+generate the .docx from that markdown. The `microsoft-office` skill's
+`scripts/report_export.py` does that for Word and PDF in one step, endnote
+style: each `[n]` is a superscript link to its Sources entry and HTTP(S) links
+stay clickable (it does not create Word footnote objects). Define each id
+once; repeated citations in prose can all use that same id.
 
 ## Slides (.pptx, `microsoft-office` skill)
 

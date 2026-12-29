@@ -31,6 +31,9 @@ import pytest
 from gateway import delivery_ledger as dl
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
+from tests.fixtures.storage_holder import raw_holder
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from persistence_assembly import profile_scope
 
 SESSION_KEY = "agent:main:telegram:dm:5230977008"
 TOPIC_SESSION_KEY = "agent:main:telegram:group:-1001:topic:7"
@@ -43,7 +46,7 @@ TEXT = "**Yes.** I would make room for one island trip and one Balkan trip."
 def _fresh_db(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
-    monkeypatch.setattr(dl, "_db_path", lambda: home / "state.db")
+    monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=home))
     monkeypatch.setattr(dl, "_owner_stamp", lambda: (os.getpid(), 202))
     monkeypatch.setattr(dl, "ledger_enabled", lambda config=None: True)
     yield
@@ -53,8 +56,15 @@ _COLUMNS = ("obligation_id", "session_key", "state", "attempts", "last_error", "
             "platform")
 
 
+def _holder():
+    """The holder of the ledger's store, for rows the tests read or force by hand."""
+    return raw_holder(storage_handle(dl._scope().profile_dir))
+
+
 def _rows():
-    with dl._connect() as conn:
+    with _holder()._read_ctx() as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'delivery_obligations'").fetchone() is None:
+            return []  # the ledger creates its table on its first use of the store
         cur = conn.execute(f"SELECT {', '.join(_COLUMNS)} FROM delivery_obligations")
         return [dict(zip(_COLUMNS, r)) for r in cur.fetchall()]
 
@@ -158,6 +168,19 @@ async def test_a_flood_refused_queued_final_stays_in_the_ledger_as_failed(caplog
 
 
 @pytest.mark.asyncio
+async def test_a_reconcile_edit_that_may_show_the_whole_final_is_ledgered_not_sent_again():
+    adapter = _telegram_adapter()
+    adapter.edit_message = AsyncMock(return_value=SendResult(success=False, error="Timed out", raw_response={
+        "partial_overflow": True, "delivery_uncertain": True, "delivered_prefix": TEXT}))
+
+    await _deliver(adapter, stream_consumer=SimpleNamespace(message_id="800"))
+
+    adapter.send.assert_not_awaited()
+    rows = _rows()
+    assert len(rows) == 1 and rows[0]["state"] == "failed" and rows[0]["content"] == TEXT
+
+
+@pytest.mark.asyncio
 async def test_the_queued_final_is_sent_like_the_normal_final():
     """Reply anchor on the inbound message and a notify-worthy copy of the thread metadata."""
     adapter = _telegram_adapter()
@@ -206,6 +229,7 @@ def _chain_runner_and_ctx(followup_return):
     runner._reply_anchor_for_event = MagicMock(return_value=None)
     runner._delivery_adapter_for = MagicMock(return_value=None)
     runner._refresh_agent_cache_message_count = AsyncMock()
+    runner._is_session_run_current = MagicMock(return_value=True)  # this turn still owns the session
     topic = _source(chat_id="-1001", thread_id="7", chat_type="supergroup")
     turn_ctx = SimpleNamespace(
         source=topic, session_id="sid", session_key=TOPIC_SESSION_KEY, run_generation=1,
@@ -234,6 +258,7 @@ async def test_a_chained_queued_turn_carries_its_own_inbound_id():
     runner._reply_anchor_for_event = MagicMock(return_value=None)   # forum topic: no anchor
     runner._delivery_adapter_for = MagicMock(return_value=None)
     runner._refresh_agent_cache_message_count = AsyncMock()
+    runner._is_session_run_current = MagicMock(return_value=True)  # this turn still owns the session
     topic = _source(chat_id="-1001", thread_id="7", chat_type="supergroup")
     turn_ctx = SimpleNamespace(
         source=topic, session_id="sid", session_key=TOPIC_SESSION_KEY, run_generation=1,

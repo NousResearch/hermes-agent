@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import { renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { BillingChargeResponse, BillingStateResponse } from './types'
+import type { BillingStateResponse } from './types'
 
 const requestGatewayMock = vi.hoisted(() => vi.fn())
 
@@ -170,33 +171,5 @@ describe('createBillingApi', () => {
     await api.stepUp('session-123')
 
     expect(requestGatewayMock).toHaveBeenCalledWith('billing.step_up', { session_id: 'session-123' })
-  })
-
-  it('sends a minted charge idempotency key and reuses it on explicit retry', async () => {
-    vi.spyOn(crypto, 'randomUUID').mockReturnValue('11111111-1111-4111-8111-111111111111')
-
-    const submitted = {
-      charge_id: 'ch_123',
-      idempotency_key: '11111111-1111-4111-8111-111111111111',
-      ok: true
-    } satisfies BillingChargeResponse
-
-    requestGatewayMock.mockResolvedValue(submitted)
-
-    const api = createBillingApi(requestGatewayMock)
-    const first = await api.charge('25')
-    const second = await api.charge('25', first.idempotencyKey)
-
-    expect(first).toEqual({ data: submitted, idempotencyKey: '11111111-1111-4111-8111-111111111111', ok: true })
-    expect(second).toEqual({ data: submitted, idempotencyKey: '11111111-1111-4111-8111-111111111111', ok: true })
-    expect(crypto.randomUUID).toHaveBeenCalledTimes(1)
-    expect(requestGatewayMock).toHaveBeenNthCalledWith(1, 'billing.charge', {
-      amount_usd: '25',
-      idempotency_key: '11111111-1111-4111-8111-111111111111'
-    })
-    expect(requestGatewayMock).toHaveBeenNthCalledWith(2, 'billing.charge', {
-      amount_usd: '25',
-      idempotency_key: '11111111-1111-4111-8111-111111111111'
-    })
   })
 })

@@ -23,9 +23,9 @@ export const deToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
   needsSignIn: 'Anmeldung erforderlich',
   needsSetup: 'Setup erforderlich',
   activeBackend: 'Aktiv',
+  activeBackendHint: 'Das ist Ihr aktives Backend',
   browserAxesHint:
     'Browser Use wählt den Browser-Treiber. Der Anbieter bestimmt, wo der Browser ausgeführt wird. Beides kann gleichzeitig aktiv sein.',
-  activeBackendHint: 'Das ist Ihr aktives Backend',
   useBackend: 'Dieses Backend verwenden',
   nousIncluded: 'In einem Nous-Abo enthalten – melden Sie sich im Nous Portal an, um es zu aktivieren.',
   nousAuthNeededTitle: 'Im Nous Portal anmelden',
@@ -37,6 +37,9 @@ export const deToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
   nousAuthFailed: 'Die Nous-Portal-Anmeldung wurde nicht abgeschlossen',
   nousAuthFailedMessage: 'Versuchen Sie es erneut.',
   nousAuthTryAgain: 'Erneut versuchen',
+  oauthAuthDoneTitle: provider => `${provider} verbunden`,
+  oauthAuthDoneMessage: 'Anmeldung abgeschlossen. Dieses Backend ist einsatzbereit.',
+  oauthAuthFailed: provider => `Anmeldung bei ${provider} wurde nicht abgeschlossen`,
   noApiKeyRequired: 'Kein API-Key erforderlich.',
   postSetupHint: step =>
     `Dieses Backend braucht eine einmalige Installation (${step}). Läuft auf diesem Rechner – kann ein paar Minuten dauern.`,
@@ -99,28 +102,54 @@ export const deToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
     switchedToLocal: 'Terminalbefehle laufen jetzt lokal. Gilt für neue Sessions.'
   },
   browserRealProfile: {
+    unavailable:
+      'Nicht verfügbar: Auf dem Rechner, auf dem Hermes läuft, ist weder Chrome, Edge, Brave noch Chromium als Standardbrowser eingestellt, daher gibt es kein Profil zum Kopieren. Cloud-Agenten haben nie eines.',
+    unavailableNoProfile:
+      'Noch nicht verfügbar: Der Standardbrowser auf dem Rechner, auf dem Hermes läuft, wurde noch nie geöffnet und hat daher kein Profil zum Kopieren. Öffnen Sie ihn einmal, um eines anzulegen, und kommen Sie dann zurück.',
     label: 'Mein echtes Browser-Profil verwenden',
     description:
-      'Kopiert die Anmeldungen und Cookies Ihres Standardbrowsers in einen verwalteten Schnappschuss, mit dem der Agent browst. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Sessions.',
+      'Kopiert die Anmeldungen und Cookies Ihres Browsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Sessions.',
     enabledTitle: 'Echtes Profil-Browsen aktiv',
-    enabledMessage: 'Neue Sessions browsen mit einem Schnappschuss Ihres Standard-Browserprofils.',
+    enabledMessage: 'Neue Sessions browsen mit einem Schnappschuss Ihres Browserprofils.',
     disabledTitle: 'Echtes Profil-Browsen deaktiviert',
-    disabledMessage: 'Der Profil-Schnappschuss wird gelöscht; neue Sessions verwenden einen sauberen Browser.',
+    disabledMessage:
+      'Der Profil-Schnappschuss wird gelöscht und der In-App-Browser davon abgemeldet; neue Sessions verwenden einen sauberen Browser.',
     failedSave: 'Die Echtes-Profil-Einstellung konnte nicht gespeichert werden',
+    reimportSignins: 'Anmeldungen erneut importieren',
+    importingSignins: 'Anmeldungen werden importiert…',
+    signinsImportedTitle: 'Anmeldungen im In-App-Browser',
+    signinsImported: count =>
+      `In-App-Browser mit ${count} Cookie${count === 1 ? '' : 's'} aus Ihrem Browserprofil angemeldet.`,
+    signinsRemote:
+      'Dieses Backend läuft auf einem anderen Rechner, daher wird sein Browserprofil nicht in den In-App-Browser importiert.',
+    signinsFailed: 'Anmeldungen konnten nicht in den In-App-Browser importiert werden',
+    picker: {
+      browserLabel: 'Browser',
+      browserDescription: 'Der installierte Browser, dessen Anmeldungen der Agent verwendet.',
+      profileLabel: 'Browserprofil',
+      profileDescription: 'Das Profil in diesem Browser. Seine Cookies bestimmen, als wer der Agent angemeldet ist.',
+      systemDefault: 'Systemstandard',
+      systemDefaultNamed: (browser: string) => `Systemstandard (${browser})`,
+      lastUsed: 'Zuletzt verwendet',
+      lastUsedNamed: (profile: string) => `Zuletzt verwendet (${profile})`,
+      notInstalled: 'Nicht installiert',
+      noProfile: 'Nie geöffnet',
+      noAccess: 'Kein Zugriff',
+      noAccessHelp: (browser: string) =>
+        `Hermes kann die Dateien von ${browser} nicht lesen. Korrigieren Sie die Berechtigungen oder wählen Sie einen anderen Browser.`,
+      failedLoad: 'Die Browser auf diesem Rechner konnten nicht aufgelistet werden',
+      browsingAs: (target: string) => `Browst als ${target}`
+    },
     prompt: {
       title: 'Auf Ihren Websites angemeldet bleiben',
-      body: 'Lassen Sie Hermes mit einem Schnappschuss Ihres Standard-Browserprofils browsen, damit Websites bereits angemeldet öffnen.',
+      body: 'Lassen Sie Hermes mit einem Schnappschuss Ihres Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.',
       bulletSnapshot: 'Cookies und Anmeldungen werden in einen verwalteten Schnappschuss kopiert.',
       bulletLiveProfile: 'Ihr Live-Browserprofil wird nie direkt geöffnet.',
       bulletLocal: 'Nichts verlässt diesen Computer.',
+      bulletTarget: (target: string) => `Verwendet ${target}. Jederzeit in den Einstellungen änderbar.`,
       dontShowAgain: 'Nicht mehr anzeigen',
       notNow: 'Jetzt nicht',
       enable: 'Mein Profil verwenden'
-    },
-    reimportSignins: 'Anmeldungen erneut importieren',
-    signinsImportedTitle: 'Anmeldungen im In-App-Browser',
-    signinsImported: count => `In-App-Browser mit ${count} Cookie${count === 1 ? '' : 's'} aus Ihrem Browserprofil angemeldet.`,
-    signinsRemote: 'Dieses Backend läuft auf einem anderen Rechner, daher wird sein Browserprofil nicht in den In-App-Browser importiert.',
-    signinsFailed: 'Anmeldungen konnten nicht in den In-App-Browser importiert werden',
+    }
   }
 }

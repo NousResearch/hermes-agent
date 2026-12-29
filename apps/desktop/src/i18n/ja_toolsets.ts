@@ -23,9 +23,9 @@ export const jaToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
   needsSignIn: 'サインインが必要',
   needsSetup: 'セットアップが必要',
   activeBackend: '使用中',
+  activeBackendHint: 'これが現在アクティブなバックエンドです',
   browserAxesHint:
     'Browser Use はブラウザーのドライバーを選択します。プロバイダーはブラウザーの実行場所を決めます。両方を同時に有効にできます。',
-  activeBackendHint: 'これが現在アクティブなバックエンドです',
   useBackend: 'このバックエンドを使う',
   nousIncluded: 'Nous サブスクリプションに含まれています。有効にするには Nous Portal にサインインしてください。',
   nousAuthNeededTitle: 'Nous Portal にサインイン',
@@ -35,6 +35,9 @@ export const jaToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
   nousAuthDoneTitle: 'Nous Portal に接続しました',
   nousAuthDoneMessage: 'サブスクリプションのバックエンドが有効になりました。',
   nousAuthFailed: 'Nous Portal のサインインが完了しませんでした',
+  oauthAuthDoneTitle: provider => `${provider} に接続しました`,
+  oauthAuthDoneMessage: 'サインインが完了しました。このバックエンドを使用できます。',
+  oauthAuthFailed: provider => `${provider} のサインインが完了しませんでした`,
   noApiKeyRequired: 'API キーは不要です。',
   postSetupHint: step =>
     `このバックエンドは一度だけインストールが必要です (${step})。このマシン上で実行され、数分かかる場合があります。`,
@@ -79,28 +82,53 @@ export const jaToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
     needsSetupConfirmAction: 'それでも選択する'
   },
   browserRealProfile: {
+    unavailable:
+      '使用できません。Hermes を実行しているマシンに既定ブラウザとして Chrome、Edge、Brave、Chromium のいずれも設定されていないため、コピーするプロファイルがありません。クラウドエージェントには常にありません。',
+    unavailableNoProfile:
+      'まだ使用できません。Hermes を実行しているマシンの既定ブラウザが一度も起動されていないため、コピーするプロファイルがありません。一度起動してプロファイルを作成してから、もう一度お試しください。',
     label: '実際のブラウザプロファイルを使用',
     description:
-      '既定ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。実際のプロファイルが直接開かれることはありません。新しいセッションに適用されます。',
+      'ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいセッションに適用されます。',
     enabledTitle: '実プロファイルブラウジング：オン',
-    enabledMessage: '新しいセッションは既定ブラウザプロファイルのスナップショットでブラウジングします。',
+    enabledMessage: '新しいセッションはブラウザプロファイルのスナップショットでブラウジングします。',
     disabledTitle: '実プロファイルブラウジング：オフ',
-    disabledMessage: 'プロファイルのスナップショットは削除され、新しいセッションはクリーンなブラウザを使用します。',
+    disabledMessage:
+      'プロファイルのスナップショットは削除され、アプリ内ブラウザもそのログインから外れます。新しいセッションはクリーンなブラウザを使用します。',
     failedSave: '実プロファイル設定を保存できませんでした',
+    reimportSignins: 'ログイン情報を再インポート',
+    importingSignins: 'ログイン情報をインポート中…',
+    signinsImportedTitle: 'アプリ内ブラウザのログイン',
+    signinsImported: count => `ブラウザプロファイルの Cookie ${count} 件でアプリ内ブラウザにログインしました。`,
+    signinsRemote:
+      'このバックエンドは別のマシンで動作しているため、そのブラウザプロファイルはアプリ内ブラウザにインポートされません。',
+    signinsFailed: 'アプリ内ブラウザにログイン情報をインポートできませんでした',
+    picker: {
+      browserLabel: 'ブラウザ',
+      browserDescription: 'エージェントがログイン情報を使用する、インストール済みのブラウザ。',
+      profileLabel: 'ブラウザプロファイル',
+      profileDescription: 'そのブラウザ内のプロファイル。Cookie によって、エージェントがどのアカウントでログインするかが決まります。',
+      systemDefault: 'システムの既定',
+      systemDefaultNamed: (browser: string) => `システムの既定（${browser}）`,
+      lastUsed: '最後に使用',
+      lastUsedNamed: (profile: string) => `最後に使用（${profile}）`,
+      notInstalled: '未インストール',
+      noProfile: '未起動',
+      noAccess: 'アクセス権なし',
+      noAccessHelp: (browser: string) =>
+        `Hermes は ${browser} のファイルを読み取れません。アクセス権を修正するか、別のブラウザを選択してください。`,
+      failedLoad: 'このマシンのブラウザを一覧表示できませんでした',
+      browsingAs: (target: string) => `${target} としてブラウジング`
+    },
     prompt: {
       title: 'サイトにログインしたまま利用',
-      body: 'Hermes が既定ブラウザプロファイルのスナップショットでブラウジングできるようにすると、サイトはログイン済みの状態で開きます。',
+      body: 'Hermes がブラウザプロファイルのスナップショットでブラウジングできるようにすると、エージェントでもアプリ内ブラウザでも、サイトはログイン済みの状態で開きます。',
       bulletSnapshot: 'Cookie とログイン情報は管理されたスナップショットにコピーされます。',
       bulletLiveProfile: '実際のブラウザプロファイルが直接開かれることはありません。',
       bulletLocal: 'データがこのコンピュータの外に出ることはありません。',
+      bulletTarget: (target: string) => `${target} を使用します。設定でいつでも変更できます。`,
       dontShowAgain: '今後表示しない',
       notNow: '今はしない',
       enable: 'プロファイルを使用'
-    },
-    reimportSignins: 'ログイン情報を再インポート',
-    signinsImportedTitle: 'アプリ内ブラウザのログイン',
-    signinsImported: count => `ブラウザプロファイルの Cookie ${count} 件でアプリ内ブラウザにログインしました。`,
-    signinsRemote: 'このバックエンドは別のマシンで動作しているため、そのブラウザプロファイルはアプリ内ブラウザにインポートされません。',
-    signinsFailed: 'アプリ内ブラウザにログイン情報をインポートできませんでした',
+    }
   }
 }

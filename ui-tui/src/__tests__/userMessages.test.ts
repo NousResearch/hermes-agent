@@ -1,3 +1,4 @@
+import { type GatewayFailureKind, GatewayTransportError } from '@hermes/shared/gateway-failure'
 import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -11,6 +12,7 @@ import {
   describeTurnFailure,
   isVersionSkewError,
   lastStderrLine,
+  markFailureNoAnswer,
   promptTimeoutNotice,
   setRpcErrorLogSink,
   shouldFallbackToDispatch,
@@ -21,6 +23,19 @@ import { applyLocale, resetLocale } from '../i18n/runtime.js'
 
 // Behaviour contracts for the user-facing wording, not snapshots: each test
 // asserts the message names what happened and cites the real next step.
+
+describe('markFailureNoAnswer', () => {
+  const answer = { role: 'assistant' as const, text: 'Let me look that up first.' }
+  const failure = { role: 'assistant' as const, text: 'Provider error' }
+
+  it('tags only the trailing failure copy so /copy skips it, never a partial reply', () => {
+    const out = markFailureNoAnswer([answer, failure], { status: 'error' })
+
+    expect(out.map(m => m.noAnswer)).toEqual([undefined, true])
+    expect(markFailureNoAnswer([answer], { partial: true, status: 'error' })[0]!.noAnswer).toBeUndefined()
+    expect(markFailureNoAnswer([answer], { status: 'complete' })[0]!.noAnswer).toBeUndefined()
+  })
+})
 
 describe('describeTurnFailure', () => {
   it('turns an auth error_surface into a plain title, a Details line and the /model + /retry hint', () => {
@@ -76,6 +91,19 @@ describe('describeTurnFailure', () => {
     expect(bare).toContain('Details: boom')
   })
 
+  it('points a data-policy refusal at a no-training model or /new, never /compress or /retry', () => {
+    const text = describeTurnFailure({
+      error: "No endpoint for 'moonshotai/kimi-k3' meets this request's data-use requirement (no_training).",
+      error_surface: { code: 'data_policy_denied', layer: 'provider', provider: 'nous', retryable: false },
+      recoverable: true
+    })
+
+    expect(text.split('\n')[0]).toContain('may train on your data')
+    expect(text).toContain('/model')
+    expect(text).toContain('/new')
+    expect(text).not.toMatch(/\/compress|\/retry/)
+  })
+
   it('honours error_surface.retryable=false even though the backend always sets recoverable=true', () => {
     const notRetryable = describeTurnFailure({
       error: 'x',
@@ -108,12 +136,32 @@ describe('describeRpcError', () => {
     }
   })
 
-  it('keeps the timeout seconds but drops the method', () => {
-    const text = describeRpcError(new Error('request timed out after 120s: slash.exec'))
+  it('says a missed reply is slow, never naming the method or the timeout', () => {
+    for (const raw of ['request timed out after 120s: slash.exec', 'request timed out after 30s: session.resume']) {
+      const text = describeRpcError(new Error(raw))
 
-    expect(text).toContain('120s')
-    expect(text).not.toContain('slash.exec')
-    expect(text).toContain('/logs')
+      expect(text).not.toMatch(/slash\.exec|session\.resume|\d+s\b|timed out/)
+      expect(text).toMatch(/taking too long/)
+      expect(text).toContain('/logs')
+    }
+  })
+
+  it('names every typed transport failure in words, even when its own text is translated', () => {
+    const cases: Array<[GatewayFailureKind, RegExp]> = [
+      ['no_reply', /taking too long/],
+      ['disconnected', /Lost the connection/],
+      ['connection_changed', /reconnected while this was in progress/],
+      ['not_connected', /not connected/],
+      ['unreachable', /not reachable/],
+      ['restarting', /restarting/]
+    ]
+
+    for (const [kind, copy] of cases) {
+      const text = describeRpcError(new GatewayTransportError(kind, 'Gateway-Websocket geschlossen (1006)'))
+
+      expect(text).toMatch(copy)
+      expect(text).not.toMatch(/prompt\.submit|geschlossen|1006/)
+    }
   })
 
   it('explains a stale session id as saved-and-reopenable, not as loss', () => {
@@ -130,6 +178,15 @@ describe('describeRpcError', () => {
     expect(text).not.toContain('session_read_only')
     expect(text).toContain('/new')
     expect(describeRpcError(new JsonRpcGatewayError('session_has_children', { code: 4001 }))).toMatch(/not deleted/)
+  })
+
+  it("shows a canonical refusal's detail under its bare reason", () => {
+    const err = new JsonRpcGatewayError('mcp_servers_unavailable', {
+      code: 4001,
+      data: { detail: 'confirm prompt now off; did not connect: s1', reason: 'mcp_servers_unavailable' }
+    })
+
+    expect(describeRpcError(err)).toBe('mcp_servers_unavailable\nconfirm prompt now off; did not connect: s1')
   })
 
   it('passes ordinary domain errors through unchanged', () => {

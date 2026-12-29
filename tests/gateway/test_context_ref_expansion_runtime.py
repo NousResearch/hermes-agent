@@ -96,13 +96,14 @@ async def test_at_reference_reaches_preprocessor_with_real_context_length(
 
     captured: dict = {}
 
-    async def _fake_preprocess(message, *, cwd, context_length, url_fetcher=None, allowed_root=None):
+    async def _fake_preprocess(message, *, cwd, context_length, url_fetcher=None, allowed_root=None, **_):
         captured["message"] = message
         captured["cwd"] = cwd
         captured["context_length"] = context_length
         captured["allowed_root"] = allowed_root
+        # As the real preprocessor does: the message as typed, then what it attached.
         return ContextReferenceResult(
-            message="[expanded body]",
+            message=f"{message}\n\n[expanded body]",
             original_message=message,
             expanded=True,
         )
@@ -137,7 +138,8 @@ async def test_at_reference_reaches_preprocessor_with_real_context_length(
 
     # The expanded result from the (stubbed) preprocessor must have been
     # adopted as the final message text.
-    assert result == "[expanded body]"
+    assert captured["message"] == "please look at @file:notes.txt"
+    assert result == "please look at @file:notes.txt\n\n[expanded body]"
 
 
 @pytest.mark.asyncio

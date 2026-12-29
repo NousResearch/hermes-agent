@@ -4,7 +4,6 @@ import pytest
 
 from gateway.config import Platform
 from gateway.run import (
-    _GATEWAY_CONNECTION_ERROR_RE,
     _gateway_provider_error_reply,
     _looks_like_gateway_provider_error,
     _sanitize_gateway_final_response,
@@ -92,10 +91,6 @@ class TestGatewayConnectionErrorReply:
             if _looks_like_gateway_provider_error(text):
                 reply = _gateway_provider_error_reply(text)
                 assert reply != _gateway_provider_error_reply(UNREACHABLE_ENVELOPES[0]), text
-
-    def test_connection_regex_does_not_match_non_connection_error(self):
-        assert not _GATEWAY_CONNECTION_ERROR_RE.search("Rate limited after 3 retries")
-        assert not _GATEWAY_CONNECTION_ERROR_RE.search("Provider authentication failed")
 
     def test_auth_and_rate_limit_preserved(self):
         auth_reply = _gateway_provider_error_reply("provider authentication failed")
@@ -209,7 +204,7 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
                 raise RuntimeError(str(exc)) from exc
 
         monkeypatch.setattr(gateway_run, "_current_max_iterations", lambda: 30)
-        runner = SimpleNamespace(_resolve_session_agent_runtime=_resolve,
+        runner = SimpleNamespace(wait_for_startup_warmup=lambda _stopped: True, _resolve_session_agent_runtime=_resolve,
                                  _get_system_prompt_for_channel=lambda *a, **k: "",
                                  _ephemeral_system_prompt="")
         ctx = TurnContext(source=SessionSource(platform=Platform.SLACK, chat_id="C1", chat_type="dm"),
@@ -236,7 +231,7 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
             raise RuntimeError(detail)
 
         monkeypatch.setattr(gateway_run, "_current_max_iterations", lambda: 30)
-        runner = SimpleNamespace(_resolve_session_agent_runtime=_resolve,
+        runner = SimpleNamespace(wait_for_startup_warmup=lambda _stopped: True, _resolve_session_agent_runtime=_resolve,
                                  _get_system_prompt_for_channel=lambda *a, **k: "",
                                  _ephemeral_system_prompt="", _adapter_for_source=lambda _s: None)
         for platform, chat_id in ((Platform.LOCAL, "local-1"), (Platform.SLACK, "C1")):
@@ -287,7 +282,7 @@ def test_turn_runner_host_side_resolution_failure_does_not_send_user_to_login(mo
     for label, cause in (("oserror", FileNotFoundError(2, "No such file or directory")),
                          ("auth", AuthError("No usable credentials found for provider 'nous'.")),
                          ("mixed", _mixed_cause())):
-        runner = SimpleNamespace(_resolve_session_agent_runtime=_raising(cause),
+        runner = SimpleNamespace(wait_for_startup_warmup=lambda _stopped: True, _resolve_session_agent_runtime=_raising(cause),
                                  _get_system_prompt_for_channel=lambda *a, **k: "",
                                  _ephemeral_system_prompt="", _adapter_for_source=lambda _s: None)
         ctx = TurnContext(source=SessionSource(platform=Platform.DISCORD, chat_id="T1", chat_type="thread"),

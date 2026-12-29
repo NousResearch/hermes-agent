@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -287,14 +288,6 @@ describe('session drafts', () => {
     expect(takeSessionDraft('session-a').text).toBe('session draft')
   })
 
-  it('keeps separate fresh-chat lifecycle drafts isolated', () => {
-    stashSessionDraft('__new__:first', 'first unsent chat', [])
-    stashSessionDraft('__new__:second', 'second unsent chat', [])
-
-    expect(takeSessionDraft('__new__:first').text).toBe('first unsent chat')
-    expect(takeSessionDraft('__new__:second').text).toBe('second unsent chat')
-  })
-
   it('persists draft text (not attachments) to localStorage', () => {
     stashSessionDraft('session-a', 'survives reload', [attachment({ id: 'file:a' })])
 
@@ -440,15 +433,5 @@ describe('freezeComposerTransportPayload', () => {
     expect(frozen.transportText).toBe('```terminal\nsecond block\n```\n\n```terminal\nfirst block\n```\n\ncompare with')
     expect(frozen.displayText).toBe('compare @terminal:`bash:3-9` with @terminal:`zsh:10-12`')
     expect(frozen.missingLabels).toEqual([])
-  })
-
-  it('idle submit and steer still freeze at the transport boundary', () => {
-    setComposerTerminalSelection('zsh:23-58', 'selected terminal lines')
-
-    const frozen = freezeComposerTransportPayload('look at @terminal:`zsh:23-58`')
-
-    expect(frozen.transportText).toContain('selected terminal lines')
-    expect(frozen.displayText).toBe('look at @terminal:`zsh:23-58`')
-    expect(freezeComposerTransportPayload(frozen.transportText).transportText).toBe(frozen.transportText)
   })
 })

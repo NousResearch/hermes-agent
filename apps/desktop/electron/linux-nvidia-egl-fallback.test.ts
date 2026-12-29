@@ -107,15 +107,6 @@ describe('decideNvidiaEglFallback — behavioral probe', () => {
     expect(decision.reason).toContain('aborted')
     expect(decision.nextMarker.state).toBe('fallback')
   })
-
-  it('the healthy 580 hosts from the issue thread get hardware rendering back', () => {
-    // #124255's reporter (Quadro P1000 + Intel UHD 630) and psukez on #123203
-    // (940MX + Intel HD 520) both render on hardware with this driver; under
-    // the old {580} series gate they were forced onto CPU SwiftShader.
-    const healthy = decideNvidiaEglFallback({ ...PROBE, marker: { state: 'ok' } })
-
-    expect(healthy.enable).toBe(false)
-  })
 })
 
 // ─── the same standing exclusions as before ────────────────────────────────

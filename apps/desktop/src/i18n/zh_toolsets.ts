@@ -22,8 +22,8 @@ export const zhToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
   needsSignIn: '需要登录',
   needsSetup: '需要安装',
   activeBackend: '当前后端',
-  browserAxesHint: 'Browser Use 选择浏览器驱动程序；提供商决定浏览器的运行位置。两者可以同时启用。',
   activeBackendHint: '这是你当前使用的后端',
+  browserAxesHint: 'Browser Use 选择浏览器驱动程序；提供商决定浏览器的运行位置。两者可以同时启用。',
   useBackend: '使用此后端',
   nousIncluded: '包含在 Nous 订阅中；登录 Nous Portal 即可激活。',
   nousAuthNeededTitle: '登录 Nous Portal',
@@ -32,6 +32,9 @@ export const zhToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
   nousAuthDoneTitle: '已连接 Nous Portal',
   nousAuthDoneMessage: '订阅后端现已激活。',
   nousAuthFailed: 'Nous Portal 登录未完成',
+  oauthAuthDoneTitle: provider => `已连接 ${provider}`,
+  oauthAuthDoneMessage: '登录已完成，此后端现已可用。',
+  oauthAuthFailed: provider => `${provider} 登录未完成`,
   noApiKeyRequired: '不需要 API 密钥。',
   postSetupHint: step => `此后端需要一次性安装 (${step})。将在此机器上执行，可能需要几分钟。`,
   postSetupInstalledHint: '已安装。仅在出现问题时才需要重新运行安装。',
@@ -83,28 +86,51 @@ export const zhToolsets: NonNullable<TranslationOverrides['settings']>['toolsets
     needsSetupConfirmAction: '仍然选择'
   },
   browserRealProfile: {
+    unavailable:
+      '不可用：运行 Hermes 的机器没有将 Chrome、Edge、Brave 或 Chromium 设为默认浏览器，因此没有可复制的配置文件。云端智能体始终没有。',
+    unavailableNoProfile:
+      '暂不可用：运行 Hermes 的机器上的默认浏览器从未打开过，因此没有可复制的配置文件。请先打开一次以创建配置文件，然后再回来。',
     label: '使用我的真实浏览器配置文件',
     description:
-      '将默认浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览。绝不会直接打开你的真实配置文件。将应用于新会话。',
+      '将你浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新会话。',
     enabledTitle: '真实配置文件浏览：已开启',
-    enabledMessage: '新会话将使用默认浏览器配置文件的快照进行浏览。',
+    enabledMessage: '新会话将使用你浏览器配置文件的快照进行浏览。',
     disabledTitle: '真实配置文件浏览：已关闭',
-    disabledMessage: '配置文件快照将被删除；新会话使用干净的浏览器。',
+    disabledMessage: '配置文件快照将被删除，应用内浏览器也会退出这些登录；新会话使用干净的浏览器。',
     failedSave: '无法保存真实配置文件设置',
-    prompt: {
-      title: '让网站保持登录状态',
-      body: '让 Hermes 使用默认浏览器配置文件的快照进行浏览，网站打开时即已登录。',
-      bulletSnapshot: 'Cookie 和登录信息会复制到托管快照中。',
-      bulletLiveProfile: '绝不会直接打开你的真实浏览器配置文件。',
-      bulletLocal: '所有数据都不会离开这台电脑。',
-      dontShowAgain: '不再显示',
-      notNow: '暂不',
-      enable: '使用我的配置文件'
-    },
     reimportSignins: '重新导入登录信息',
+    importingSignins: '正在导入登录信息…',
     signinsImportedTitle: '应用内浏览器登录',
     signinsImported: count => `已使用浏览器配置文件中的 ${count} 个 Cookie 登录应用内浏览器。`,
     signinsRemote: '此后端运行在另一台机器上，因此不会将其浏览器配置文件导入应用内浏览器。',
     signinsFailed: '无法将登录信息导入应用内浏览器',
+    picker: {
+      browserLabel: '浏览器',
+      browserDescription: '代理从哪个已安装的浏览器借用登录信息。',
+      profileLabel: '浏览器配置文件',
+      profileDescription: '该浏览器中的哪个配置文件——其 Cookie 决定代理以谁的身份登录。',
+      systemDefault: '系统默认',
+      systemDefaultNamed: (browser: string) => `系统默认（${browser}）`,
+      lastUsed: '最近使用',
+      lastUsedNamed: (profile: string) => `最近使用（${profile}）`,
+      notInstalled: '未安装',
+      noProfile: '从未启动',
+      noAccess: '无访问权限',
+      noAccessHelp: (browser: string) =>
+        `Hermes 无法读取 ${browser} 的文件。请修复其权限，或选择其他浏览器。`,
+      failedLoad: '无法列出这台电脑上的浏览器',
+      browsingAs: (target: string) => `以 ${target} 身份浏览`
+    },
+    prompt: {
+      title: '让网站保持登录状态',
+      body: '让 Hermes 使用你浏览器配置文件的快照进行浏览，无论是代理还是应用内浏览器，网站打开时即已登录。',
+      bulletSnapshot: 'Cookie 和登录信息会复制到托管快照中。',
+      bulletLiveProfile: '绝不会直接打开你的真实浏览器配置文件。',
+      bulletLocal: '所有数据都不会离开这台电脑。',
+      bulletTarget: (target: string) => `使用 ${target}——可随时在设置中更改。`,
+      dontShowAgain: '不再显示',
+      notNow: '暂不',
+      enable: '使用我的配置文件'
+    }
   }
 }

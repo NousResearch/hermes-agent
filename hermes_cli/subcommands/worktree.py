@@ -41,6 +41,10 @@ def build_worktree_parser(subparsers) -> None:
     worktree_prune.add_argument(
         "--branches-only", action="store_true",
         help="Only delete merged local branches; leave worktrees alone")
+    worktree_prune.add_argument(
+        "--emergency", action="store_true",
+        help="Disk full: in every repo with Hermes worktrees, delete reinstallable dependency "
+             "folders (node_modules, .venv, caches) from idle trees, then prune trees (no --json)")
 
     worktree_restore = worktree_subparsers.add_parser(
         "restore", help="Recreate an archived worktree (tracked, staged and untracked files)")

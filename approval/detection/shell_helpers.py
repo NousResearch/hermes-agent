@@ -40,17 +40,16 @@ def _group_end(command: str, start: int) -> int | None:
 
 
 def _definitions(command: str, starts: list[int]) -> dict[str, tuple[str, bool]]:
-    """``name -> (text, is_function)`` of each alias and each function that uses its arguments
-    (without them the body is literal and is read where it stands)."""
+    """``name -> (text, is_function)`` of each function and alias."""
     found = {}
     for start in starts:
         if head := _FUNCTION_HEAD_RE.match(command, start):
             end = _group_end(command, head.end())
-            if end is not None and _PARAMETER_RE.search(command, head.end(), end):
+            if end is not None:
                 found[head[1] or head[2]] = (command[head.end() - 1:end + 1], True)
         elif alias := _ALIAS_RE.match(command, start):
             pos = alias.end()
-            while (word := _read_shell_word(command, pos))[2]:
+            while (word := _read_shell_word(command, pos))[2] and "\n" not in command[pos:word[0]]:
                 pos = word[1]
                 if value := _ALIAS_VALUE_RE.fullmatch(word[2]):
                     found[value[1]] = (_strip_shell_word_syntax(value[2]), False)
@@ -70,26 +69,42 @@ def _arguments(call: str, pos: int) -> list[str]:
         words.append(word)
 
 
+def _as_argument(word: str, filler: str) -> str:
+    """*word* as the call passes it. Text in quotes is one argument, so its ``;`` or ``|`` is no operator, also
+    where the rules lose track of the quotes (``notify "done; ..."``). Code in ``$(...)`` still runs: kept."""
+    if not re.search(r"['\"]", word) or "$(" in word or "`" in word:
+        return word
+    return re.sub(r"[\s;&|()<>]", filler, word)
+
+
 def _with_arguments(body: str, words: list[str]) -> str:
     """*body* with ``$1``, ``$@`` ... replaced by *words*. A parameter that fills its quotes (``"$@"``) becomes
-    the words as written; one inside a longer quoted text stays quoted text."""
-    parts, resume = [], 0
-    for kind, i, j, quote in _scan_shell(body):
+    the words as written; one inside a longer quoted text stays quoted text. Empty past the size limit."""
+    parts, size, resume = [], 0, 0
+    for kind, i, j, quote in _scan_shell(body, subst="uq", comments=True):
         if i < resume:
             continue
         match = _PARAMETER_RE.match(body, i) if kind == "char" and body[i] == "$" and quote != "'" else None
         name = (match[1] or match[2] or "") if match else ""
-        if match is None or (name.isdigit() and int(name) > len(words)):
+        if kind == "subst":  # quotes start afresh inside `$(...)`
+            inner = i + (1 if body[i] == "`" else 2)
+            parts.append(body[i:inner] + _with_arguments(body[inner:j - 1], words) + body[j - 1:j])
+        elif match is None or (name.isdigit() and int(name) > len(words)):
             parts.append(body[i:j])
-            continue
-        chosen = [words[int(name) - 1]] if name.isdigit() else words[int(match[3] or 1) - 1:]
-        resume = match.end()
-        if quote and parts[-1] == '"' and body.startswith('"', resume):
-            parts.pop()
-            resume += 1
-        elif quote:
-            chosen = [re.sub(r'["\\$`]', "", _strip_shell_word_syntax(word)) for word in chosen]
-        parts.append(" ".join(chosen))
+        else:
+            chosen = [words[int(name) - 1]] if name.isdigit() else words[int(match[3] or 1) - 1:]
+            # Outside quotes the shell splits an argument at its spaces; inside them it stays one word.
+            chosen = " ".join(_as_argument(word, "_" if quote else " ") for word in chosen)
+            resume = match.end()
+            if quote and parts[-1] == '"' and body.startswith('"', resume):
+                parts.pop()
+                resume += 1
+            elif quote:
+                chosen = re.sub(r'["\\`;&|()<>\n]', "", _strip_shell_word_syntax(chosen))
+            parts.append(chosen)
+        size += len(parts[-1])
+        if size > _MAX_WRITTEN_CHARS:
+            return ""
     return "".join(parts)
 
 
@@ -111,7 +126,7 @@ def _written_out(source: str, helpers: dict[str, tuple[str, bool]]):
     begins = _pipeline_starts(source, starts)
     for start, end, word in _iter_shell_command_word_spans(source):
         helper = helpers.get(_deobfuscate_shell_word_for_detection(word))
-        if helper is None:
+        if helper is None or _FUNCTION_HEAD_RE.match(source, start):
             continue
         text, is_function = helper
         call = _shell_command_segment(source, start)
@@ -119,8 +134,6 @@ def _written_out(source: str, helpers: dict[str, tuple[str, bool]]):
             text += call[end - start:]
         elif words := _arguments(call, end - start):
             text = _with_arguments(text, words)
-        else:
-            continue
         yield source[begins[bisect.bisect_right(starts, start) - 1]:start] + text
 
 

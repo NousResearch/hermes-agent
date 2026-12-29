@@ -56,6 +56,7 @@ def _make_background_cli_stub():
     cli.max_turns = 90
     cli.enabled_toolsets = []
     cli._session_db = None
+    cli.ignore_rules = False
     cli.reasoning_config = {}
     cli.service_tier = None
     cli._providers_only = None

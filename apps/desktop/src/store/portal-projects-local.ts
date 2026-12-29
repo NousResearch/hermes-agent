@@ -1,3 +1,5 @@
+import { isGatewayReauthRequired } from '@hermes/shared'
+
 import { getSession } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -238,6 +240,10 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
         if (result.status === 'fulfilled' && result.value?.id) {
           rows.set(filedId, { filedId, row: ownerRow(result.value, owner), tombstones })
         } else if (result.status === 'rejected' && !isGoneLookup(result.reason)) {
+          if (isGatewayReauthRequired(result.reason)) {
+            return
+          }
+
           const failures = (transientFailures.get(failureKey)?.failures ?? 0) + 1
 
           if (failures <= RETRY_DELAYS_MS.length) {

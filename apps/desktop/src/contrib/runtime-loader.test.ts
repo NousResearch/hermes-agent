@@ -192,7 +192,12 @@ describe('scanDiskPlugins (#66899)', () => {
 
       // Inventoried for Capabilities → Plugins with its package identity, but
       // the unified posture wins: installed-but-inert until the user toggles.
-      expect($pluginRecords.get().uni).toMatchObject({ kind: 'disk', status: 'disabled', packageName: 'uni-pkg' })
+      expect($pluginRecords.get().uni).toMatchObject({
+        kind: 'disk',
+        status: 'disabled',
+        packageName: 'uni-pkg',
+        pluginDefaultEnabled: true
+      })
       expect(register).not.toHaveBeenCalled()
 
       // The user's explicit enable still activates it.

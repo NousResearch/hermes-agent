@@ -1,19 +1,49 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import { $pluginRecords } from '@/contrib/plugins-store'
+import { $pluginRecords, enablePackageDesktopHalf, hasUndecidedPackageDesktopHalves } from '@/contrib/plugins-store'
 import { translateNow } from '@/i18n'
 import type { AgentPluginRow, GatewayRequest } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
 
-type FollowableRow = Pick<
-  AgentPluginRow,
-  'has_desktop_half' | 'installed_sha' | 'installed_source' | 'key' | 'name'
->
+type FollowableRow = Pick<AgentPluginRow, 'has_desktop_half' | 'installed_sha' | 'installed_source' | 'key' | 'name'> &
+  Partial<Pick<AgentPluginRow, 'status'>>
 
 /** Failures already told, so an unreachable repository is not announced on every reconnect. */
 const told = new Set<string>()
+
+function parseOwnerKey(ownerKey: string): [string, string] {
+  if (!ownerKey.startsWith('[')) {
+    return ['', '']
+  }
+
+  try {
+    const parsed = JSON.parse(ownerKey) as unknown
+
+    return Array.isArray(parsed) && typeof parsed[0] === 'string' && typeof parsed[1] === 'string'
+      ? [parsed[0], parsed[1]]
+      : ['', '']
+  } catch {
+    return ['', '']
+  }
+}
+
+/** True when `(ownerKey, profile)` names the agent this window is currently attached to. */
+export function isActiveWindowAgentScope(ownerKey: string | undefined, profile: null | string): boolean {
+  const connection = $connection.get()
+  const activeConnectionId =
+    connection?.mode === 'remote' && connection.connectionId ? connection.connectionId : LOCAL_CONNECTION_ID
+  const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
+
+  if (ownerKey) {
+    const [connectionId, owner] = parseOwnerKey(ownerKey)
+
+    return Boolean(connectionId) && connectionId === activeConnectionId && normalizeProfileKey(owner) === activeProfile
+  }
+
+  return profile === null || normalizeProfileKey(profile) === activeProfile
+}
 
 /** Which agent on which other machine a plugin list is asked of; null for this computer, or when the request
  *  names no agent (one connection serves several, and answers such a request for its own). Ask before sending:
@@ -21,7 +51,7 @@ const told = new Set<string>()
 export function followerFor(ownerKey: string | undefined, profile: null | string): null | string {
   if (ownerKey) {
     // `useSettingsGatewayRequest` writes [connection, profile]; any other key names nobody here.
-    const [connectionId, owner] = ownerKey.startsWith('[') ? (JSON.parse(ownerKey) as [string, string]) : ['', '']
+    const [connectionId, owner] = parseOwnerKey(ownerKey)
 
     return connectionId && connectionId !== LOCAL_CONNECTION_ID
       ? JSON.stringify([connectionId, normalizeProfileKey(owner)])
@@ -40,27 +70,59 @@ const bridge = () => (typeof window === 'undefined' ? undefined : window.hermesD
 
 /** True when this window can follow anything: native Desktop, with at least one plugin page of a package. */
 export const canFollowDesktopHalves = () =>
-  Boolean(bridge()) &&
-  Object.values($pluginRecords.get()).some(record => record.packageName)
+  Boolean(bridge()) && Object.values($pluginRecords.get()).some(record => record.packageName)
 
-/** Ask the window's own agent, by name, which commits its plugins are at, and follow them. */
+/** Turn on undecided desktop halves whose agent half is already enabled in the active profile
+ *  (CLI `hermes plugins enable`, `config.yaml` `plugins.enabled`, or another Webapp browser origin).
+ *  Leaves disabled agent packages inert (`GHSA-mcfc-hp25-cjv7`), preserves explicit user opt-outs
+ *  (`keepUserChoice`), and leaves author-opt-in halves (`plugin.defaultEnabled === false`) off. */
+export async function syncEnabledDesktopHalves(rows: readonly FollowableRow[]): Promise<void> {
+  if (!hasUndecidedPackageDesktopHalves()) {
+    return
+  }
+
+  const seen = new Set<string>()
+
+  for (const row of rows) {
+    if (row.status !== 'enabled' || row.has_desktop_half === false) {
+      continue
+    }
+
+    for (const candidate of [row.key, row.name]) {
+      if (candidate && !seen.has(candidate)) {
+        seen.add(candidate)
+        await enablePackageDesktopHalf(candidate, { keepUserChoice: true, respectPluginDefault: true })
+      }
+    }
+  }
+}
+
+/** Ask the window's own agent, by name, which commits its plugins are at (and which unified packages
+ *  are enabled), then follow commits and activate undecided desktop halves of enabled packages. */
 export async function checkDesktopHalves(request: GatewayRequest): Promise<void> {
   const profile = normalizeProfileKey($activeGatewayProfile.get())
   const follower = canFollowDesktopHalves() ? followerFor(undefined, profile) : null
+  const syncEnabled = hasUndecidedPackageDesktopHalves()
+
+  if (!follower && !syncEnabled) {
+    return
+  }
+
+  const result = await request<{ plugins?: AgentPluginRow[] }>('plugins.manage', { action: 'list', profile })
+  const rows = result?.plugins ?? []
 
   if (follower) {
-    const result = await request<{ plugins?: AgentPluginRow[] }>('plugins.manage', { action: 'list', profile })
+    await followDesktopHalves(rows, follower)
+  }
 
-    await followDesktopHalves(result?.plugins ?? [], follower)
+  if (syncEnabled || hasUndecidedPackageDesktopHalves()) {
+    await syncEnabledDesktopHalves(rows)
   }
 }
 
 /** Move the pages this app already has to the commits `rows` report, then reload the ones that changed.
  *  Electron decides whether a page follows this agent at all (`electron/desktop-plugin-follow.ts`). */
-export async function followDesktopHalves(
-  rows: readonly FollowableRow[],
-  follower: null | string
-): Promise<void> {
+export async function followDesktopHalves(rows: readonly FollowableRow[], follower: null | string): Promise<void> {
   const follow = bridge()
 
   if (!follow || !follower) {

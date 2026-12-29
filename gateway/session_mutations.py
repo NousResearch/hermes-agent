@@ -479,6 +479,9 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             # Before the projection lets a queued turn run. A rotation's child stores no prompt and builds its own.
             from agent.prompt_refresh import request_refresh_after_compaction
             await asyncio.to_thread(request_refresh_after_compaction, store, result['target_session_id'])
+        if applied and prepared is not None and operation == 'model':
+            from agent.refused_routes import forget_refusals
+            await asyncio.to_thread(forget_refusals, store, prepared['snapshot']['target'] or ref.session_id, result.get('model'))
         if applied and operation in {'archive', 'sidebar'} and 'archived' in params['payload']:
             # First, with no await since the commit: no result may find the archived chat still viewed. An
             # exact retry parks nobody, since the user may have reopened the chat meanwhile.

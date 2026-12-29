@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
 from agent.i18n_styles import styled
+from agent.refused_routes import forget_refusals
 from gateway.model_switch_mark import mark_switch
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
@@ -274,6 +275,7 @@ class GatewayModelCommandsMixin:
                     _sess_entry.session_id, result.new_model, provider=result.target_provider,
                     base_url=result.base_url, api_mode=result.api_mode,
                 )
+                await asyncio.to_thread(forget_refusals, _store, _sess_entry.session_id, result.new_model)
             except Exception as exc:
                 logger.debug("Failed to persist model switch to DB: %s", exc)
         # Prepended to the next user message (no system messages mid-history). Display form strips
@@ -824,6 +826,7 @@ class GatewayModelCommandsMixin:
             try:
                 entry = await self.async_session_store.get_or_create_session(source)
                 await _store.aio.sessions.update_model(entry.session_id, default_model, provider=default_provider or None)
+                await asyncio.to_thread(forget_refusals, _store, entry.session_id, default_model)
             except Exception:
                 logger.debug("Failed to persist model reset to DB", exc_info=True)
         if not hasattr(self, "_pending_model_notes"):

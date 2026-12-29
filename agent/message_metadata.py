@@ -14,6 +14,7 @@ from session_rules.turns import (
     RETIRED_DURABLE_ROWS, TOOL_CALL_UID, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
     _display_metadata_str, index_tool_call_uids, resolve_tool_call_uid, stamp_message_uid, withheld_prompt_text,
 )
+from session_rules.refused_routes import replay_refused_route_fields
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
 
@@ -241,8 +242,9 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
     multimodal turn's flattened injected context back), a live-voice row's spoken transcript,
-    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content), and what a
-    reply is shown with (session_rules/reply_media.py), which a compaction writes onto the row's new copy."""
+    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content), what a
+    reply is shown with (session_rules/reply_media.py), which a compaction writes onto the row's new copy,
+    and the routes that refused the turn (agent/refused_routes.py)."""
     fields = scaffolding_replay_fields(msg)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
@@ -252,6 +254,8 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     if msg.get("role") == "assistant" and isinstance(metadata, dict) and (
             shown := {key: metadata[key] for key in REPLY_DISPLAY_KEYS if metadata.get(key)}):
         fields["display_metadata"] = {**fields.get("display_metadata", {}), **shown}
+    if refused := replay_refused_route_fields(msg):
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), **refused}
     return fields
 
 

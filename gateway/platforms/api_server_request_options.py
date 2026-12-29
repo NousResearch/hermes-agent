@@ -7,7 +7,14 @@ are unaffected; the helpers those two read stay in the facade and are imported
 lazily (call time) to avoid an import cycle.
 """
 
+import logging
+import time
 from typing import Any, Dict, Optional
+
+from gateway.platforms.api_server_drain import drain_gate
+from gateway.platforms.api_server_openai_routes import _response_status
+from persistence.conversation.sessions import RuntimeLock, parse_model_config
+from persistence.gateway.routing import resume_route
 
 
 def _request_reasoning_config(model_options: Any) -> Optional[dict[str, Any]]:
@@ -81,11 +88,12 @@ def resolve_agent_runtime(
     confirmed_runtime_lock: bool = False,
 ) -> tuple:
     """The ``(model, runtime_kwargs, session_override, request_model, request_provider,
-    primary_auth_failure, resolved_route)`` an agent for this request runs with; shared by
+    primary_auth_failure, fallback_primary)`` an agent for this request runs with; shared by
     ``_create_agent`` and admission checks that must judge the same runtime (e.g. audio input)."""
     from gateway.platforms.api_server import _ProviderAuthResolutionError, _clean_request_string
     from gateway.run import _resolve_runtime_agent_kwargs, _resolve_gateway_model
-    from agent.primary_auth_fallback import RUNTIME_KEY, route_snapshot
+    from agent.primary_auth_fallback import RUNTIME_KEY, failure_for_route, route_snapshot
+    from hermes_cli.runtime_provider import _get_model_config
     # Choose the credential source before resolving auth: an unrelated default may be unavailable.
     session_override = (None if confirmed_runtime_lock else
                         adapter._session_model_override_for(gateway_session_key or session_id))
@@ -97,7 +105,6 @@ def resolve_agent_runtime(
     # RuntimeError is caught ONLY here (sole provider-auth raiser); the typed subclass keeps run_conversation() errors distinct.
     try:
         if selected_provider:
-            from hermes_cli.runtime_provider import _get_model_config
             runtime_kwargs = {"provider": _get_model_config().get("provider")}
         else:
             runtime_kwargs = _resolve_runtime_agent_kwargs()
@@ -105,7 +112,8 @@ def resolve_agent_runtime(
         raise _ProviderAuthResolutionError(str(exc)) from exc
     # A fallback runtime's own ``model`` overrides config and must not collide with the spread.
     model = runtime_kwargs.pop("model", None) or _resolve_gateway_model()
-    runtime_kwargs.pop("_fallback_notice", None)  # raw API surface: the switch is already logged
+    notice = runtime_kwargs.pop("_fallback_notice", None)
+    resolved_model = model
     primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
     model, session_override, request_model, request_provider = adapter._select_agent_runtime(
         runtime_kwargs, model,
@@ -113,4 +121,84 @@ def resolve_agent_runtime(
         session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock,
         gateway_session_key=gateway_session_key, session_id=session_id,
         require_selected_provider=bool(selected_provider))
-    return model, runtime_kwargs, session_override, request_model, request_provider, primary_auth_failure, resolved_route
+    # A route override can replace a resolution-time fallback before the agent is built.
+    primary = None
+    if notice and (model, route_snapshot(runtime_kwargs)) == (resolved_model, resolved_route):
+        config = _get_model_config()
+        primary = {"provider": config.get("provider"), "model": _resolve_gateway_model(),
+                   "base_url": config.get("base_url"), "api_mode": config.get("api_mode")}
+    failure = failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs)
+    return model, runtime_kwargs, session_override, request_model, request_provider, failure, primary
+
+
+def initial_model_config(
+    model: Optional[str], *, route_source: str, provider: Optional[str] = None,
+    model_options: Any = None, confirmed: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Store the normalized selection independently of the first accounted model."""
+    if not model and not provider:
+        return None
+    lock = RuntimeLock(model=model, provider=provider, route_source=route_source, confirmed=confirmed,
+                       model_options=model_options if isinstance(model_options, dict) else None)
+    return {"browser_model_lock": {**lock.as_mapping(), "updated_at": time.time()}}
+
+
+async def remember_chat_model(adapter: Any, ctx: dict[str, Any], result: Any) -> None:
+    """Keep the first accepted chat selection across fallback, including a first-turn fallback."""
+    model = ctx.get("initial_model")
+    if not model or not isinstance(result, dict) or _response_status(result) != "completed":
+        return
+    session_id = result.get("session_id") or ctx["session_id"]
+    request = ctx["runtime_request"]
+
+    def persist():
+        if adapter._session_model_override_for(ctx["gateway_session_key"] or ctx["session_id"]):
+            return
+        store = adapter._store_beside(adapter._ensure_store())
+        row = store.sessions.get(session_id) if store else None
+        # A /model switch or a confirmed lock may have arrived while this turn ran.
+        if not row or row.model_config.get("model") or row.model_config.get("browser_model_lock"):
+            return
+        selection = initial_model_config(model, provider=request["requested"].get("provider"),
+                                         route_source=request["route_source"])
+        # set_runtime_lock also rewrites the billing column, which may rightly name the backup.
+        store.sessions.patch_model_config(session_id, selection)
+
+    try:
+        await drain_gate(adapter).to_thread(persist)
+    except Exception:
+        logging.getLogger(__name__).warning("Failed to persist session chat model", exc_info=True)
+
+
+def fork_model_config(config: dict[str, Any], model: Optional[str], *, is_alias: bool) -> Optional[dict[str, Any]]:
+    """Inherit only a standing choice. A confirmed alias must still fail closed if its route disappears."""
+    from gateway.platforms.api_server import _coerce_request_bool
+
+    if not model:
+        return None
+    lock = config.get("browser_model_lock")
+    if isinstance(lock, dict) and lock.get("model"):
+        return initial_model_config(
+            model, provider=lock.get("provider"), route_source=lock.get("route_source") or "",
+            model_options=lock.get("model_options"), confirmed=_coerce_request_bool(lock.get("confirmed")))
+    # Legacy aliases and explicit /model picks have no Browser lock. A billing model alone is not a pick.
+    if is_alias or config.get("model") == model:
+        return initial_model_config(model, route_source="model_routes" if is_alias else "raw_request")
+    return None
+
+
+def stored_session_model(session: Any, *, virtual_model: str) -> Optional[str]:
+    """Read a standing selection for chat or a fork, excluding turn-scoped billing models (#178431)."""
+    if not isinstance(session, dict):
+        return None
+    config = parse_model_config(session.get("model_config"))
+    runtime, lock = config.get("gateway_runtime"), config.get("browser_model_lock")
+    # A route alias is the session choice even after a healthy turn stamps its resolved model.
+    stored = str(lock.get("model") or "").strip() if isinstance(lock, dict) else ""
+    if not stored:
+        if isinstance(runtime, dict) and runtime.get("fallback_active"):
+            # Without an explicit /model pick, resolve the current profile's primary afresh.
+            stored = str(config.get("model") or "").strip()
+        else:
+            stored, _ = resume_route(config, model=session.get("model"))
+    return stored if stored and stored != virtual_model else None

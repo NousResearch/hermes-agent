@@ -236,6 +236,7 @@ class AIAgent(
 
     _pre_agent_fallback: bool = False
     _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
+    _pre_agent_primary_route: dict[str, Any] | None = None
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "

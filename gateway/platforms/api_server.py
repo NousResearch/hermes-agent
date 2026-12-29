@@ -133,7 +133,7 @@ from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
 from persistence.conversation.messages import ConversationRequest, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
-    SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
+    SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict, parse_model_config
 
 
 logger = logging.getLogger(__name__)
@@ -251,7 +251,8 @@ def _clean_request_string(value: Any) -> Optional[str]:
 # model_options decoding lives in the topical sibling (line-cap offset);
 # re-exported here so importers are unaffected.
 from gateway.platforms.api_server_request_options import (
-    _request_agent_overrides, _request_reasoning_config, _request_service_tier)
+    _request_agent_overrides, _request_reasoning_config, _request_service_tier,
+    fork_model_config, initial_model_config, remember_chat_model, resolve_agent_runtime, stored_session_model)
 
 
 def _apply_runtime_agent_overrides(
@@ -1753,12 +1754,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return self._model_routes.get(model_alias) if isinstance(model_alias, str) else None
 
     def _stored_session_model(self, session: Any) -> Optional[str]:
-        """The model persisted on a session row, minus the virtual alias (replaying
-        "hermes-agent" upstream as a provider model id 400s)."""
-        stored = session.get("model") if isinstance(session, dict) else None
-        if not stored or stored == self._model_name:
-            return None
-        return stored
+        """Standing session model (skipping the virtual alias and fallback-only billing rows)."""
+        return stored_session_model(session, virtual_model=self._model_name)
 
     @staticmethod
     def _clean_runtime_id(value: Any, *, max_len: int = 200) -> str:
@@ -1864,21 +1861,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             logger.warning("[%s] failed to persist session runtime lock for %s", self.name, session_id, exc_info=True)
             return False
 
-    @staticmethod
-    def _parse_session_model_config(raw: Any) -> dict[str, Any]:
-        if isinstance(raw, dict):
-            return dict(raw)
-        if isinstance(raw, str) and raw.strip():
-            with suppress(Exception):
-                parsed = json.loads(raw)
-                return parsed if isinstance(parsed, dict) else {}
-        return {}
-
     def _runtime_request_from_persisted_session_lock(
         self, session: Optional[dict[str, Any]], body: dict[str, Any]) -> Optional[dict[str, Any]]:
         if not isinstance(session, dict):
             return None
-        model_config = self._parse_session_model_config(session.get("model_config"))
+        model_config = parse_model_config(session.get("model_config"))
         lock = model_config.get("browser_model_lock")
         if not isinstance(lock, dict) or not _coerce_request_bool(lock.get("confirmed"), default=False):
             return None
@@ -2132,10 +2119,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         from run_agent import AIAgent
         from gateway.run import _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config, GatewayRunner
         from tools.toolsets import _get_platform_tools
-        from agent.primary_auth_fallback import attach_primary_auth_failure, failure_for_route
-        from gateway.platforms.api_server_request_options import resolve_agent_runtime
+        from agent.primary_auth_fallback import attach_primary_auth_failure
         (model, runtime_kwargs, session_override, request_model, request_provider, _primary_auth_failure,
-         resolved_route) = resolve_agent_runtime(
+         fallback_primary) = resolve_agent_runtime(
             self, session_id=session_id, gateway_session_key=gateway_session_key, requested_model=requested_model,
             requested_provider=requested_provider, route=route, session_model=session_model,
             confirmed_runtime_lock=confirmed_runtime_lock)
@@ -2181,7 +2167,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if request_service_tier is not _REQUEST_OPTION_MISSING:
             agent_kwargs["service_tier"] = request_service_tier
         agent = AIAgent(**agent_kwargs)
-        attach_primary_auth_failure(agent, failure_for_route(_primary_auth_failure, resolved_route, runtime_kwargs))
+        attach_primary_auth_failure(agent, _primary_auth_failure)
+        if fallback_primary is not None:
+            agent._pre_agent_fallback = True
+            agent._pre_agent_primary_route = fallback_primary
         route_source = (
             "session_model_lock" if confirmed_runtime_lock
             else "session_model_override" if session_override
@@ -2529,14 +2518,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # The normalized requested["model"] (prefix split, virtual alias nulled) — the raw body
         # would persist "hermes-agent" and later send it to the provider literally.
         model_name = self._clean_runtime_id(requested.get("model")) or None
-        model_config = None
-        if requested.get("model") or requested.get("provider"):
-            model_config = {"browser_model_lock": {
-                "provider": requested.get("provider") or "", "model": requested.get("model") or "",
-                "model_options": runtime_request.get("model_options") or {},
-                "route_source": runtime_request.get("route_source") or "",
-                "confirmed": bool(runtime_request.get("require_model_lock")),
-                "updated_at": time.time()}}
+        model_config = initial_model_config(
+            model_name, provider=requested.get("provider"), route_source=runtime_request["route_source"],
+            model_options=runtime_request["model_options"], confirmed=runtime_request["require_model_lock"])
         try:  # one write: a racing create sees the row, and a held title keeps nothing
             session = _session_row(await store.aio.sessions.create_exclusive(
                 session_id, source=source, model=model_name, model_config=model_config, system_prompt=system_prompt,
@@ -2656,7 +2640,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         """POST /api/sessions/{session_id}/fork: branch through the storage interface."""
         source_id = request.match_info["session_id"]
         source, err = await self._get_existing_session_or_404(source_id)
-        if err:
+        if source is None:
             return err
         body, err = await self._read_json_body(request)
         if err:
@@ -2673,8 +2657,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # ``_branched_from`` is the durable branch marker (same as CLI /branch): with the child created
         # first, the timestamp fallback in _BRANCH_CHILD_SQL (child.started_at >= parent.ended_at) no
         # longer holds, and an unmarked child would vanish from default session listings.
+        model = self._stored_session_model(source)
         await sessions.create(NewSession(
-            session_id=fork_id, source="api_server", model=source.get("model"),
+            session_id=fork_id, source="api_server", model=model,
+            model_config=fork_model_config(source["model_config"], model, is_alias=self._resolve_route(model) is not None),
             system_prompt=source.get("system_prompt"), parent_session_id=source_id,
             lineage_kind=SessionLineageKind.BRANCH))
         await sessions.end(source_id, "branched")
@@ -2728,6 +2714,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return None, _error_response(
                 "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         lock_active = bool(runtime_request.get("require_model_lock"))
+        initial_model = None
         if lock_active:
             route = runtime_request.get("route")
             session_model = None
@@ -2744,6 +2731,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             route = stored_route or self._resolve_route(body.get("model"))
             session_model = stored_model if (stored_model and stored_route is None) else None
             agent_overrides = _request_agent_overrides(body, virtual_model=self._model_name)
+            if not stored_model and agent_overrides.get("requested_model"):
+                initial_model = runtime_request["requested"].get("model")
+            if stored_route:
+                agent_overrides["requested_model"] = stored_model
             selection_error = self._request_route_conflict_error(
                 session_id=session_id, gateway_session_key=gateway_session_key,
                 requested_model=agent_overrides.get("requested_model"),
@@ -2763,7 +2754,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return {
             "gateway_session_key": gateway_session_key, "session_id": session_id, "body": body,
             "user_message": user_message, "runtime_request": runtime_request,
-            "lock_active": lock_active, "run_kwargs": run_kwargs}, None
+            "lock_active": lock_active, "initial_model": initial_model, "run_kwargs": run_kwargs}, None
 
     @staticmethod
     def _session_headers(session_id: str, gateway_session_key: Optional[str]) -> dict[str, str]:
@@ -2961,6 +2952,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     conversation_history=history, resume_unanswered_turn=True, **ctx["run_kwargs"])
         except AuthorityRefusal as exc:  # e.g. a chat-platform-owned session: /v1/runs' 409, not a 500
             return store_error_response(_openai_error, exc)
+        await remember_chat_model(self, ctx, result)
         is_dict = isinstance(result, dict)
         effective_session_id = result.get("session_id") if is_dict else session_id
         final_response = _resolve_media_to_data_urls(
@@ -3038,6 +3030,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     tool_progress_callback=_tool_progress, interim_assistant_callback=_commentary,
                     active_run_id=run_id, approval_notify_callback=approval_notify,
                     approval_session_key=run_id, **ctx["run_kwargs"])
+                await remember_chat_model(self, ctx, result)
                 await events.flush()
                 is_dict = isinstance(result, dict)
                 final_response = _resolve_media_to_data_urls(result.get("final_response", "") if is_dict else "")
@@ -3499,6 +3492,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         _eff_sid = getattr(agent, "session_id", session_id)
         if isinstance(_eff_sid, str) and _eff_sid:
             result["session_id"] = _eff_sid
+        if getattr(agent, "_pre_agent_fallback", False) is True or getattr(agent, "_fallback_activated", False) is True:
+            from gateway.run_turn_prepare import sync_session_model_from_agent
+            sync_session_model_from_agent(agent.persistence, result.get("session_id") or session_id, agent, retain_billing=True)
         # _compressed: store the transcript as-is (an adopted continuation changes the id; in-place sets a flag).
         _session_rotated = isinstance(_eff_sid, str) and isinstance(session_id, str) and _eff_sid != session_id
         if getattr(agent, "_last_compaction_in_place", False) or _session_rotated:

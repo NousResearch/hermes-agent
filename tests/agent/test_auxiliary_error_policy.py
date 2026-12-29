@@ -944,13 +944,33 @@ def test_a_walk_where_every_entry_fails_tries_each_lane_once(is_async):
     assert [request for request in sent if request[0] != "sk-primary"] == _REFRESHED_WALK
 
 
+@pytest.mark.parametrize("model", ["busy", "ready"])
+def test_custom_router_discovery_skips_only_the_cooled_model(model):
+    from agent import auxiliary_client as aux
+
+    url = "https://router.example/v1"
+    router, spare = MagicMock(), MagicMock()
+    with patch.multiple(
+        aux, _current_custom_base_url=lambda: url,
+        _get_provider_chain=lambda: [
+            ("local/custom", lambda: (router, model)),
+            ("api-key", lambda: (spare, "other")),
+        ],
+        _aux_unhealthy_until={}, _aux_unhealthy_reason={}, _aux_unhealthy_logged_at={},
+    ):
+        aux._mark_provider_unhealthy("custom:router", base_url=url, model="busy", reason="rate limit", ttl=60)
+        expected = (spare, "other", "api-key") if model == "busy" else (router, model, "local/custom")
+        assert aux._try_discovery_chain() == expected
+
+
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("fallback_status,message,expected_fallbacks", [
     (429, "Rate limit exceeded, retry in 20s", ["busy", "ready"]),
     (500, "Internal server error", ["busy", "ready"]),
     (503, "Upstream overloaded", ["busy", "ready"]),
+    (200, "No completion returned", ["busy", "ready"]),
     (429, "Weekly usage limit reached", ["busy"]),
-], ids=["temporary-throttle", "server-error", "overloaded", "account-quota"])
+], ids=["temporary-throttle", "server-error", "overloaded", "malformed-200", "account-quota"])
 @pytest.mark.parametrize("primary_status", [404, 403], ids=["missing", "upstream-unavailable"])
 def test_custom_router_fallback_models_share_only_account_quarantine(
     is_async, fallback_status, message, expected_fallbacks, primary_status,
@@ -969,6 +989,8 @@ def test_custom_router_fallback_models_share_only_account_quarantine(
                      if primary_status == 403 else {"message": "model not found"})
             return httpx.Response(primary_status, json={"error": error}, request=request)
         if model == "busy":
+            if fallback_status == 200:
+                return httpx.Response(200, json={"message": message}, request=request)
             return httpx.Response(fallback_status, json={"error": {"message": message}}, request=request)
         return httpx.Response(200, json={"id": "ok", "object": "chat.completion", "created": 0, "model": model,
                               "choices": [{"index": 0, "message": {"role": "assistant", "content": "ready"},

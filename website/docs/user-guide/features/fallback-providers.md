@@ -250,7 +250,12 @@ Main provider + main model → auxiliary.<task>.fallback_chain →
 fallback_providers / fallback_model → skip the task (warn)
 ```
 
-A billing or quota failure quarantines only the failed custom endpoint for the auxiliary health cooldown, not every route registered as `custom`. A healthy local endpoint with a different base URL remains eligible for fallback and subsequent auto routing. Aliases for the same custom endpoint share its health state. Built-in providers retain their shared-account health checks.
+When several auxiliary fallback models share a custom endpoint, the cooldown depends on the failure:
+
+- **One model:** A temporary rate limit, server error, overload, or invalid response (such as HTTP 200 without a completion) puts the failed fallback model on cooldown for 60 seconds. Other models at the same URL remain eligible. Auto routing also skips the affected model during that time.
+- **Whole endpoint:** A billing failure or exhausted account quota affects every model at that URL, including routes registered under another alias. A fallback request that times out also puts the endpoint on cooldown. A different custom endpoint remains eligible.
+
+Built-in providers retain their shared-account health checks.
 
 The task-specific chain is most precise and wins when present. The top-level `fallback_providers` chain is the same policy the main agent uses, so free-only or same-provider fallback rules apply to auxiliary tasks on `auto` as well.
 

@@ -42,7 +42,8 @@ def quarantine_model(provider: str, base_url: str, reason: Optional[str], model:
     """Return the failed model for a model-specific cooldown, or None for the whole endpoint."""
     if reason in (MODEL_NOT_FOUND, MODEL_INCOMPATIBLE):
         return model
-    if reason in ("rate limit", "server error", "provider overloaded") and _custom_health_base_url(provider, base_url):
+    if (reason in ("rate limit", "server error", "provider overloaded", "invalid provider response")
+            and _custom_health_base_url(provider, base_url)):
         return model
     return None
 

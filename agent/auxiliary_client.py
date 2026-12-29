@@ -4440,7 +4440,7 @@ def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
             tried.append(f"{label} (unhealthy)")
             continue
         client, model = try_fn()
-        if client is not None:
+        if client is not None and not _is_provider_unhealthy(label, candidate_base_url, model):
             if tried:
                 logger.info("Auxiliary auto-detect: using %s (%s) — skipped: %s",
                             label, model or "default", ", ".join(tried))

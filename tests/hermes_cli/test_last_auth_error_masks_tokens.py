@@ -106,3 +106,28 @@ def test_nous_refresh_through_the_pool_saves_no_credential(monkeypatch, tmp_path
     assert marker["reason"] == "credential_pool_refresh_failure" and "was revoked" in marker["message"]
     saved = (get_hermes_home() / "auth.json").read_text()
     assert rejected not in saved and KEYED not in saved
+
+
+def test_xai_profile_falling_back_to_the_root_login_saves_no_credential(monkeypatch, tmp_path):
+    """The rejected tokens come from the root auth.json; the profile entry that records the error never held them."""
+    from hermes_cli.auth import resolve_xai_oauth_runtime_credentials
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "work"
+    profile.mkdir(parents=True)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setattr("hermes_cli.auth._global_auth_file_path", lambda: root / "auth.json")
+    for home, tokens in ((root, {"access_token": ACCESS, "refresh_token": REFRESH}), (profile, {})):
+        (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {"xai-oauth": {
+            "tokens": tokens, "discovery": {"token_endpoint": "https://auth.x.ai/oauth2/token"}}}}))
+
+    def reject(*_args, **_kwargs):
+        raise _rejected("xai-oauth", "xai_refresh_failed")
+
+    monkeypatch.setattr("hermes_cli.auth.refresh_xai_oauth_pure", reject)
+    with pytest.raises(AuthError):
+        resolve_xai_oauth_runtime_credentials(force_refresh=True)
+    saved = (profile / "auth.json").read_text()
+    assert "was revoked" in json.loads(saved)["providers"]["xai-oauth"]["last_auth_error"]["message"]
+    assert ACCESS not in saved and REFRESH not in saved

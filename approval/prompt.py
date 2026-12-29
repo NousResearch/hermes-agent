@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import threading
+from collections.abc import Callable
 from approval import context as _ctx, gateway_wait as _gw, preapproved
 from approval.human_wait import activity_heartbeat, human_wait_window
 from tools.context import is_interrupted
@@ -321,7 +322,8 @@ def _remembered_consent(session_key: str, choice, remember_key: str | None, unre
 def request_elicitation_consent(message: str, description: str, *,
                                 timeout_seconds: int | None = None,
                                 surface: str = "mcp-elicitation", title: str = "Confirm this action?",
-                                remember_key: str | None = None) -> str:
+                                remember_key: str | None = None,
+                                ended: Callable[[], bool] | None = None) -> str:
     """Route an MCP elicitation request to the surface owning the active session:
     gateway sessions through ``_await_gateway_decision``, CLI/TUI through
     ``prompt_dangerous_approval``. Always fails closed: a missing notify_cb in a
@@ -331,7 +333,11 @@ def request_elicitation_consent(message: str, description: str, *,
 
     Without *remember_key* the consent covers one call, so every surface offers only
     once/deny. With it, the session and always choices are offered and recorded under
-    that approval key; the caller checks ``approval.gate.is_approved`` before asking."""
+    that approval key; the caller checks ``approval.gate.is_approved`` before asking.
+
+    *ended* marks a form written by a server, asked for as long as its call lasts: it is always its own
+    gateway prompt, never answered through another request's, expires once *ended* turns true, and is
+    rendered as prose. Other callers' text can hold a command, which a card shows verbatim or not at all."""
     from approval import gate as _a
     try:
         session_key = _ctx.get_current_session_key()
@@ -366,7 +372,9 @@ def request_elicitation_consent(message: str, description: str, *,
                 session_key, notify_cb, {"command": message, "description": description,
                                          "pattern_key": "mcp_elicitation",
                                          "pattern_keys": ["mcp_elicitation"],
-                                         "allow_session": scoped, "allow_permanent": scoped}, surface=surface)
+                                         "allow_session": scoped, "allow_permanent": scoped,
+                                         **({"prose": True} if ended is not None else {})}, surface=surface,
+                coalesce=ended is None, ended=ended)
         except Exception as exc:
             logger.error("Elicitation gateway dispatch failed: %s", exc, exc_info=True)
             return "decline"

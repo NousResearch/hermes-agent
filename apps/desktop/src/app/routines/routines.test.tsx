@@ -20,6 +20,7 @@ import {
   settleMetrics,
   storedMetricsRecords
 } from '@/store/desktop-metrics-test-locks'
+import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
@@ -28,6 +29,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
+import { refreshCronJobs } from '../cron/cron-actions'
 
 import { $heldRoutine } from './routine-held-delete'
 import { RUNS_BATCH } from './routine-runs'
@@ -172,6 +174,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  $dismissedRoutineRuns.set({})
   localStorage.clear()
   $shellChoice.set(true)
   $profiles.set([{ name: 'default' }, { name: 'ops' }] as ProfileInfo[])
@@ -298,7 +301,7 @@ describe('the Routines page', () => {
     expect(screen.getByRole('heading', { level: 2, name: copy.groups.paused })).toBeTruthy()
     expect(heading().textContent).toContain(en.cron.title)
 
-    fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Flight price monitor/ }))
     expect(heading().textContent).toContain('Flight price monitor')
     fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
     expect(heading().textContent).toContain(en.cron.title)
@@ -332,7 +335,7 @@ describe('the Routines page', () => {
   ])('%s', (_name, next_run_at, lines) => {
     setCronJobs([{ ...failing, external_scheduler: true, next_run_at }])
     renderPage()
-    fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Flight price monitor/ }))
 
     expect(screen.queryAllByText(copy.externalSchedulerHint)).toHaveLength(lines)
     expect(screen.queryByText(/will try again/i)).toBeNull()
@@ -961,6 +964,61 @@ describe('deleting a routine', () => {
     await act(async () => unmount())
 
     expect(api.deleteCronJob).toHaveBeenLastCalledWith(brief.id, { connectionId: null, profile: 'default' })
+  })
+})
+
+describe('dismissing a failure', () => {
+  const inAttention = () =>
+    screen.queryByRole('heading', { level: 2, name: copy.groups.attention })?.closest('section')?.textContent ?? ''
+
+  const dismiss = (name: string) =>
+    fireEvent.click(screen.getByRole('button', { name: `${copy.actions.dismiss}: ${name}` }))
+
+  it('takes that run out of Needs attention only, keeps the routine listed, and brings back the next failure', () => {
+    const other = { ...failing, id: 'job-mail', latest_execution: { id: 'm1', status: 'failed' }, name: 'Mail sweep' }
+    setCronJobs([failing, other])
+    renderPage()
+    dismiss('Flight price monitor')
+
+    expect(inAttention()).toContain('Mail sweep')
+    expect(inAttention()).not.toContain('Flight price monitor')
+    expect(screen.getByRole('heading', { level: 2, name: copy.groups.scheduled }).closest('section')?.textContent).toContain(
+      'Flight price monitor'
+    )
+
+    // The dismissed routine opens without its banner; nothing was written to the backend.
+    fireEvent.click(screen.getByRole('button', { name: /^Flight price monitor/ }))
+    expect(screen.queryByRole('button', { name: copy.actions.retry })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
+    const writes = [api.updateCronJob, api.pauseCronJob, api.resumeCronJob, api.triggerCronJob, api.deleteCronJob]
+    expect(writes.flatMap(call => call.mock.calls)).toEqual([])
+
+    act(() => setCronJobs([{ ...failing, latest_execution: { id: 'e2', status: 'failed' } }, other]))
+    expect(inAttention()).toContain('Flight price monitor')
+  })
+
+  it('dismisses from the banner too, and offers nothing to dismiss on an overdue routine', () => {
+    setCronJobs([failing, { ...brief, next_run_at: '2020-01-01T07:00:00Z' }])
+    renderPage()
+    expect(screen.queryByRole('button', { name: `${copy.actions.dismiss}: Daily brief` })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Flight price monitor/ }))
+    fireEvent.click(screen.getByRole('button', { name: copy.actions.dismiss }))
+    expect(screen.queryByRole('button', { name: copy.actions.retry })).toBeNull()
+  })
+
+  it('clears an undismissed failure by itself when a refresh of the open page reads a later success', async () => {
+    api.getCronJobs.mockResolvedValue([failing])
+    setCronJobs([failing])
+    renderPage()
+    await waitFor(() => expect(inAttention()).toContain('Flight price monitor'))
+
+    const ok = { ...failing, failure_streak: 0, last_error: null, latest_execution: { id: 'e2', status: 'completed' } }
+    api.getCronJobs.mockResolvedValue([ok])
+    await act(async () => void (await refreshCronJobs('all')))
+
+    expect(inAttention()).toBe('')
+    expect($dismissedRoutineRuns.get()).toEqual({})
   })
 })
 

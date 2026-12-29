@@ -3,6 +3,7 @@ import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
+import { clearColdResumePreview, createColdResumePreview } from '@/app/chat/session-view'
 import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
 import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
@@ -161,6 +162,7 @@ import {
 import { projectPendingConnection, restorePendingConnectionFromSnapshot } from './restore-pending-connection'
 import {
   activatedTurnAdmission,
+  attachedTurnStartedAt,
   type GraftedTranscriptPage,
   graftTranscriptPage,
   prefetchServesResume,
@@ -712,8 +714,13 @@ export function useSessionActions({
       // (same contract as createBackendSessionForSend's starting tokens).
       const startingRouteToken = getRouteToken()
       const startingSelectedStoredId = selectedStoredSessionIdRef.current
-      const params = await desktopSessionCreateParams(resolveNewSessionCwd())
-      const created = await createGatewaySession(null, params, requestGateway)
+      // Capture the draft's exact owner ONCE, before the seconds-long create:
+      // reading it again after the round trip could pick up the profile the
+      // create itself moved the window to, and the prompt would then be routed
+      // on a bare/ambient door (HADESK-1362).
+      const capturedRoute = resolveNewChatOwnerRoute()
+      const params = await desktopSessionCreateParams(resolveNewSessionCwd(), capturedRoute)
+      const created = await createGatewaySession(capturedRoute, params, requestGateway)
       const stored = created.stored_session_id
 
       if (!stored) {
@@ -744,7 +751,10 @@ export function useSessionActions({
         markSessionCreatedThisRun(stored)
         runtimeIdByStoredSessionIdRef.current.set(stored, created.session_id)
         ensureSessionState(created.session_id, stored)
-        upsertOptimisticSession(created, stored, null, text.trim())
+        if (capturedRoute) {
+          setSessionOwnerHint(stored, capturedRoute)
+        }
+        upsertOptimisticSession(created, stored, null, text.trim(), null, undefined, capturedRoute)
         // The route's warm resume paints this cached state as-is, so the first
         // user message has to be in it, as a composer send seeds it.
         const firstMessageId = `user-${created.session_id}`
@@ -988,9 +998,7 @@ export function useSessionActions({
             : requestGateway('session.close', { session_id: created.session_id })
 
           await closeCreated.catch(() => undefined)
-          notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
-
-          return
+          return void notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
         }
 
         markSessionCreatedThisRun(stored)
@@ -1040,6 +1048,8 @@ export function useSessionActions({
         if (listed) {
           broadcastSessionsChanged()
         }
+
+        return { runtimeId: created.session_id, storedSessionId: stored }
       } catch (error) {
         notifyError(error, copy.createSessionFailed)
       }
@@ -1108,13 +1118,8 @@ export function useSessionActions({
 
       const resumeStartMessages = resumedSameSelectedSession ? $messages.get() : []
 
-      // Paint the click before the profile-resolve / gateway-swap awaits below,
-      // so there's zero dead air: highlight the row instantly (the sidebar reads
-      // $selectedStoredSessionId) and drop the previous session's transcript so
-      // the thread shows this session's proven warm transcript or its loader
-      // instead of the old session lingering until resume lands. Setting the
-      // ref here is also what use-route-resume's self-heal assumes ("set
-      // synchronously at resume entry").
+      // Select before awaiting profile/gateway so the sidebar and thread don't keep showing the old chat.
+      // use-route-resume's self-heal relies on setting the ref synchronously at resume entry.
       setFreshDraftReady(false)
       clearResumeToasts(options)
       $historySignIn.set(null)
@@ -1136,6 +1141,7 @@ export function useSessionActions({
       }
 
       clearResumeLatches(storedSessionId)
+      clearColdResumePreview()
 
       const takeWarmCache = () => takeWarmSessionCache(
         storedSessionId, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current,
@@ -1442,11 +1448,6 @@ export function useSessionActions({
 
               restoreSessionTodosFromSnapshot(cachedRuntimeId, activated.todo_state, running)
 
-              const activatedTurnStartedAt =
-                typeof activated.turn_started_at === 'number' && activated.turn_started_at > 0
-                  ? activated.turn_started_at * 1000
-                  : null
-
               // Settle the activation snapshot before transcript hydration.
               // Once the attached transport reports a later terminal event,
               // that live state is authoritative and must not be overwritten
@@ -1491,7 +1492,7 @@ export function useSessionActions({
                   // path must not take the "I saw it all" shortcut.
                   adoptedRunningTurn: running ? state.adoptedRunningTurn || running : false,
                   turnAdmissionId: activatedTurnAdmission(state, activateBaselineState, activated.pending),
-                  turnStartedAt: running ? (activatedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+                  turnStartedAt: running ? attachedTurnStartedAt(activated, state) : null,
                   ...(running ? {} : { streamId: null }),
                   ...(earlyClarifyProjection
                     ? {
@@ -1670,11 +1671,8 @@ export function useSessionActions({
                 pendingConnection
               )
 
-              const visibleActivatedMessages = resumedViewMessages(activatedMessages, running, [
-                pendingConnectionProjection,
-                pendingClarifyProjection,
-                clearedClarifyProjection
-              ])
+              const projections = [pendingConnectionProjection, pendingClarifyProjection, clearedClarifyProjection]
+              const visibleActivatedMessages = resumedViewMessages(activatedMessages, running, projections)
 
               if (!running) {
                 restoreSessionTodosFromHistory(cachedRuntimeId, visibleActivatedMessages)
@@ -1700,11 +1698,9 @@ export function useSessionActions({
                       ? (expectedProvenance ?? undefined)
                       : undefined,
                   ...livePromptStreamId(pendingConnectionProjection, pendingClarifyProjection),
-                  ...(clearedClarifyProjection
-                    ? {
-                        streamId: state.busy ? (clearedClarifyProjection.streamId ?? state.streamId) : null
-                      }
-                    : {})
+                  streamId: state.busy
+                    ? resumedStreamTarget(messages, cachedRuntimeId, [...projections, state])
+                    : clearedClarifyProjection ? null : state.streamId
                 }
               }
 
@@ -1807,6 +1803,7 @@ export function useSessionActions({
       const stored = findListedSession(storedSessionId)?.session ?? storedForProfile
 
       applyStoredSessionPreviewRuntimeInfo(stored, storedSessionId, { sameSession: resumedSameSelectedSession })
+      const modelPreview = createColdResumePreview(storedSessionId, isCurrentResume)
 
       if (stored) {
         applyStoredUsage(stored)
@@ -1842,10 +1839,7 @@ export function useSessionActions({
         let prefetchedTranscriptMessages: ChatMessage[] | null = null
         let prefetchedPage: GraftedTranscriptPage | null = null
 
-        // REST transcript prefetch and the gateway resume RPC are independent
-        // — run them concurrently so a big session's wall time is
-        // max(prefetch, resume) instead of their sum. The prefetch paints the
-        // transcript as soon as it lands; the RPC binds the runtime id.
+        // REST paints history and the resume reply paints the labels independently; binding waits for both.
         // Watch windows skip the prefetch — lazy resume attaches the live mirror.
         const prefetchPromise = coldTranscriptPrefetch(storedSessionId, hoistedColdPrefetch, sessionRestScope, { authoritativeSnapshot: options?.authoritativeSnapshot, watchWindow })
 
@@ -1869,6 +1863,8 @@ export function useSessionActions({
         const settleWatermark = flightPromise.settleWatermark
         const resumePromise = flightPromise.then(resumed => {
           resumeRuntimeBaselineMessages = sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages
+
+          modelPreview.paint(resumed)
 
           return resumed
         })
@@ -2106,21 +2102,11 @@ export function useSessionActions({
               Boolean(pendingConnection) ||
               (clarifyAuthoritativelyAbsent ? false : state.needsInput),
             adoptedRunningTurn: resumedRunning ? state.adoptedRunningTurn || resumedRunning : false,
-            ...(resumedRunning ? {} : { streamId: null }),
             ...recoveredTurnFields(inFlightRecovery, resumed, resumedRunning, state, statesAtResumeStart),
             ...livePromptStreamId(pendingConnectionProjection, pendingClarifyProjection),
-            ...(clearedClarifyProjection
-              ? {
-                  streamId: resumedRunning
-                    ? resumedStreamTarget(visibleMessagesForView, resumed.session_id, [
-                        clearedClarifyProjection.streamId,
-                        pendingConnectionProjection?.streamId,
-                        state.streamId,
-                        inFlightRecovery.streamId
-                      ])
-                    : null
-                }
-              : {})
+            streamId: resumedRunning
+              ? resumedStreamTarget(visibleMessagesForView, resumed.session_id, [...projections, state, inFlightRecovery])
+              : null
           }),
           storedSessionId
         )
@@ -2273,6 +2259,7 @@ export function useSessionActions({
 
         notifyResumeFailed(err, copy.resumeFailed, storedSessionId, options)
       } finally {
+        modelPreview.release()
         displayRead.release()
 
         if (isCurrentResume()) {

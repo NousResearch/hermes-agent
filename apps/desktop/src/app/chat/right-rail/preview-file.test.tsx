@@ -73,9 +73,13 @@ it("keeps a pinned note's diff and links on the note's machine while a local cha
 describe('MarkdownPreview', () => {
   afterEach(() => {
     cleanup()
+    vi.unstubAllGlobals()
   })
 
   it('renders block and inline math through KaTeX', () => {
+    // Nothing to wait for: every equation counts as in view.
+    vi.stubGlobal('IntersectionObserver', undefined)
+
     // KaTeX marks its output; raw "$" delimiters must be gone.
     const { container } = render(
       <MarkdownPreview

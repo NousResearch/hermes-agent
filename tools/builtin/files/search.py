@@ -224,8 +224,22 @@ _STDERR_RETAIN_BYTES = 64 * 1024
 _OMITTED_DIAGNOSTICS_RE = re.compile(r"^rg: \.\.\. (\d+) more diagnostic line\(s\) omitted$")
 
 
-def _omitted_diagnostics_line(count: int) -> str:
+def _omitted_diagnostics_line(count: int | str) -> str:
     return f"rg: ... {count} more diagnostic line(s) omitted"
+
+
+def _held_diagnostics_reader() -> str:
+    """Shell stage that prints its stdin (grep/find stderr) at EOF, keeping about
+    ``_STDERR_RETAIN_BYTES`` of it. Past the cap it still keeps the first permission line and the
+    first other line, and tallies the remaining permission lines. Ignoring TERM lets it report
+    after a timeout has ended the search; the subshell keeps that out of the session. A host
+    without awk keeps everything."""
+    return ("( trap '' TERM; command -v awk >/dev/null || { err=$(cat); printf '%s\\n' \"$err\"; exit; }; LC_ALL=C awk '"
+            "{ p = /^(grep|find): .+: Permission denied$/; k += length($0) + 1 } "
+            f"k <= {_STDERR_RETAIN_BYTES} || !seen[p] {{ seen[p] = 1; kept[++n] = $0; next }} "
+            "p { more++ } "
+            "END { for (i = 1; i <= n; i++) print kept[i]; "
+            f"if (more) printf \"{_omitted_diagnostics_line('%d')}\\n\", more }}' )")
 
 
 def _omitted_diagnostic_count(diagnostics: str) -> int:
@@ -422,6 +436,21 @@ def _parse_search_context_line(line: str) -> tuple[str, int, str] | None:
 
 
 _REGEX_NEWLINE_ESCAPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\n")
+# Patterns rg refused under --crlf: they name the CR themselves (``bar\\r$``, ``\\x{0D}``, ``[\\r]``,
+# the old workaround for CRLF files), which rg forbids in that mode. Bounded: cleared when full.
+_CRLF_REFUSED_PATTERNS: set[str] = set()
+
+
+def _rg_crlf_flag(pattern: str) -> str:
+    """``--crlf`` so ``$`` also matches before ``\\r\\n``: without it a Windows-line-ending file
+    misses every end-anchored match (``foo$``, ``^$``). A pattern rg refused under it keeps the
+    default flags (see ``_is_crlf_refusal``)."""
+    return "" if pattern in _CRLF_REFUSED_PATTERNS else "--crlf"
+
+
+def _is_crlf_refusal(error: Optional[str]) -> bool:
+    """rg's refusal of a pattern that matches a CR while ``--crlf`` is on."""
+    return bool(error) and 'literal "\\r" is not allowed' in error
 
 
 def _pattern_has_regex_newline(pattern: str) -> bool:
@@ -429,6 +458,27 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
     ``\\n`` escape with an ODD number of backslashes (``\\\\n`` is a literal
     backslash+n and must not count)."""
     return "\n" in pattern or bool(_REGEX_NEWLINE_ESCAPE_RE.search(pattern))
+
+
+_RG_NAME_FILTER_TYPE = "hermesglob"
+
+
+def _rg_name_filter_words(glob: str, quote) -> list[str]:
+    """rg words restricting a walk to file names matching ``glob`` WITHOUT
+    un-ignoring anything. ``--glob <pat>`` is an rg *override*: overrides beat
+    .gitignore, so ``-g '*.py'`` returned gitignored ``.py`` files and ``-g '*'``
+    walked ``node_modules``/``.git``/hidden dirs wholesale. A file *type* is a
+    basename filter applied after ignore rules, so the walk stays the same as a bare
+    ``rg`` (hidden files that match are still listed, as before). Types match
+    basenames only, so a leading ``**/`` is dropped; path-scoped (``src/*.py``),
+    negated, or colon-bearing globs (``:`` is the type-definition separator) keep
+    the override form."""
+    name = glob
+    while name.startswith("**/"):
+        name = name[3:]
+    if not name or "/" in name or ":" in name or name.startswith("!"):
+        return ["--glob", quote(glob)]
+    return ["--type-add", quote(f"{_RG_NAME_FILTER_TYPE}:{name}"), "-t", _RG_NAME_FILTER_TYPE]
 
 
 def _is_line_oriented_newline_error(error: Optional[str]) -> bool:
@@ -769,7 +819,7 @@ class Searcher:
                 exit_code = 124
                 break
         if proc.poll() is None:
-            _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
+            _kill_process_group_posix(proc, fast_poll=exit_code is None and bounded.is_set())
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -801,10 +851,14 @@ class Searcher:
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
  lane cannot express (the multi-root ``cd`` prefix); ``shell_prefix`` is shell-only."""
         if native_ok and self.shell.native_read_enabled():
-            return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
-        stderr = "" if merge_stderr else " 2>/dev/null"
-        return self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
-                          timeout=timeout)
+            result = self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
+        else:
+            stderr = "" if merge_stderr else " 2>/dev/null"
+            result = self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
+                                    timeout=timeout)
+        if "--crlf" in words and result.stdout:  # --crlf also ends rg's own rows (paths, counts, "--") in \r\n
+            result.stdout = result.stdout.replace("\r\n", "\n")
+        return result
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
@@ -1020,7 +1074,7 @@ class Searcher:
             return None
         rg = self._quote_executable(rg_executable)
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
-        glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
+        glob_expr = (" " + " ".join(_rg_name_filter_words(file_glob, self.shell.quote))) if file_glob else ""
         for flags, template in self._ZERO_MATCH_PROBES:
             if flags == "-F" and not has_meta:
                 continue
@@ -1030,7 +1084,7 @@ class Searcher:
                 glob_expr_probe = f"{glob_expr} {self._search_prune_glob_args()}"
             else:
                 glob_expr_probe = glob_expr
-            probe_words = [rg, flags, "--count-matches", glob_expr_probe,
+            probe_words = [rg, flags, _rg_crlf_flag(pattern), "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
             total, per_file = 0, []
@@ -1056,6 +1110,7 @@ class Searcher:
         path = self.shell.expand_path(path)  # the same backend root the primary search used (~ included)
         glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
         words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
+                 _rg_crlf_flag(pattern),
                  f"{glob_expr} {self._search_prune_glob_args()}",
                  "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
         bound = 1000
@@ -1373,7 +1428,8 @@ class Searcher:
         root_args = " ".join(self.shell.quote_native(root) for root in command_roots)
         cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
         # ``--`` terminates options so a dash-prefixed root is never parsed as a flag.
-        rg_cmd = (f"{rg} --files{sort_arg} -g {self.shell.quote(glob_pattern)}"
+        name_filter = " ".join(_rg_name_filter_words(glob_pattern, self.shell.quote))
+        rg_cmd = (f"{rg} --files{sort_arg} {name_filter}"
                   f"{exclusion_args} -- {root_args}")
         result = self._run_rg_bounded([rg_cmd], fetch_limit, timeout=60, native_ok=not scoped_common,
                                       merge_stderr=True,
@@ -1433,6 +1489,9 @@ class Searcher:
         if permission_only and not all_files:
             return SearchResult(files=[], total_count=0,
                                 warning=f"{warning} {_PERMISSION_SEARCH_HINT}", **skip)
+        if not all_files and not warning and not limit_reason and name_filter.startswith("--type-add"):
+            # A bare zero reads as "no such file", and a file looked up by its exact name may be an ignored one.
+            warning = "No match among the files searched. A file excluded by .gitignore or another ignore rule may still exist."
         return SearchResult(
             files=all_files[offset:offset + limit], total_count=len(all_files),
             truncated=len(all_files) > offset + limit or bool(limit_reason),
@@ -1478,10 +1537,16 @@ class Searcher:
         fetch_limit = limit + offset + 1 + (200 if context > 0 else 0)
         row_mark = _FILE_ROW_MARK if output_mode == "files_only" else ""
         if line_cap:  # grep/find pipelines: shell only, with the column cap
-            parts = cmd_parts + ["|", "head", "-n", str(fetch_limit)]
+            parts = cmd_parts + ["2>&3", "|", "head", "-n", str(fetch_limit)]
             if output_mode not in ("files_only", "count"):
                 parts += ["|", "cut", "-c1-2000"]
-            result = self.shell.run("set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark), timeout=60)
+            # Diagnostics are written piecemeal while rows are still being printed ("find: 'grep'
+            # terminated by signal 13" once a page fills), so merged live they split rows and the
+            # page looks short and final. fd 3 stays open in every row stage, so the reader sees EOF,
+            # and prints, only after the last row.
+            result = self.shell.run(
+                "set -o pipefail; { { " + " ".join(parts) + _mark_rows(row_mark)
+                + "; } 3>&1 1>&4 | " + _held_diagnostics_reader() + "; } 4>&1", timeout=60)
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
@@ -1506,11 +1571,13 @@ class Searcher:
         multiline = _pattern_has_regex_newline(pattern)
         if multiline:
             cmd_parts.append("--multiline")
+        if crlf := _rg_crlf_flag(pattern):
+            cmd_parts.append(crlf)
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
-            cmd_parts.extend(["--glob", self.shell.quote(file_glob)])
+            cmd_parts.extend(_rg_name_filter_words(file_glob, self.shell.quote))
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Quoting protects shell syntax, not rg's option parser (also on native argv).
@@ -1522,6 +1589,12 @@ class Searcher:
             "so the regex can match across line boundaries."
         ) if multiline else None
         result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        if "--crlf" in cmd_parts and _is_crlf_refusal(result.error):
+            if len(_CRLF_REFUSED_PATTERNS) >= 256:
+                _CRLF_REFUSED_PATTERNS.clear()
+            _CRLF_REFUSED_PATTERNS.add(pattern)  # the probes below then build the same command
+            cmd_parts.remove("--crlf")
+            result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
         if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
             self._window_long_matches(result, pattern, rg_executable)
         return result
@@ -1545,7 +1618,7 @@ class Searcher:
         for m in long_rows:
             path, rg_path = self.shell.quote(m.path), self.shell.quote_native(m.path)  # rg is native
             reads.append(
-                f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f"o=$({rg} -n -o -b -E none --max-columns 64 {_rg_crlf_flag(pattern)} -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self.shell.fenced_read(*reads)

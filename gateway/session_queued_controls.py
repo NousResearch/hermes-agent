@@ -20,6 +20,7 @@ from functools import partial
 from gateway.session_contract import SessionRef
 from gateway.session_operator import is_viewer_input
 from gateway.session_persistence import authority_persistence
+from gateway.session_worker_return import worker_returned
 from persistence.authority.admissions import QueuedReplacement, steer_replayed, SteerTransfers
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
@@ -186,13 +187,15 @@ def _unregister(authority, session_id, generation, admission_id):
 def _receiving_agent(authority, session_id, generation):
     """The agent the running claim adopted, while that claim still executes and has not returned
     (``_execution_returned``: its finished agent would carry the text into the next turn). None
-    before adoption (a latched text would be dropped if construction then failed), once the claim
-    failed or was cancelled (``executing`` cleared, no result: its settlement may already have read
-    the transfers, stranding the row at ``steering``), and for a turn with no steer seam."""
+    before adoption (a latched text would be dropped if construction then failed), once its worker
+    returned (``worker_returned``: only delivery is left, the finished agent never reads it), once the
+    claim failed or was cancelled (``executing`` cleared, no result: its settlement may already have
+    read the transfers, stranding the row at ``steering``), and for a turn with no steer seam."""
     adopted_generation, agent = authority.adopted.get(session_id, (None, None))
     if (adopted_generation != generation
             or authority.executing.get(session_id) != generation
             or authority._execution_returned(SessionRef(authority.profile_id, session_id), generation)
+            or worker_returned(authority, session_id, generation)
             or not callable(getattr(agent, 'steer', None))):
         return None
     return agent

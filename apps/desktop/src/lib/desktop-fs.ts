@@ -11,6 +11,7 @@ import type {
 import { translateNow } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
+import { chatRunsElsewhere } from '@/lib/profile-override'
 import {
   $remoteFsRenameByKey,
   isRemoteFsRenameSupported,
@@ -101,6 +102,12 @@ export interface DesktopFsSessionScope {
   sessionId?: null | string
 }
 
+/** A Docker chat's file as the chat names it. The preview reads it on this disk, where another sandbox's copy
+ *  can stand in for a lost one, so an edit goes to the chat's gateway: it refuses to change that copy. */
+export interface AgentFile extends DesktopFsSessionScope {
+  path: string
+}
+
 interface FsRoute {
   owner: { connectionId?: string; profile?: string }
   sessionId?: string
@@ -109,7 +116,7 @@ interface FsRoute {
 /** Where a gateway file request goes. A session id travels only with the profile (and
  *  connection) that owns it: a Bot or pooled chat's owner can differ from the window's. With
  *  no known owner the request names no session and goes to the window's profile. */
-function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
+export function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   const sessionId = scope?.sessionId || undefined
   const explicitOwner = scope?.owner?.connectionId || scope?.owner?.profile ? scope.owner : null
   const owner = explicitOwner ?? (sessionId ? sessionFileOwnerScope(sessionId) : null)
@@ -129,6 +136,11 @@ export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connecti
  *  there, so its requests go through that connection even from a local-primary window. */
 function readsThisMachine(route: FsRoute): boolean {
   return !isDesktopFsRemoteMode({ owner: route.owner })
+}
+
+/** `readsThisMachine`, plus the chat whose profile's own saved override sends it to another gateway. */
+async function usesThisDisk(route: FsRoute, scope?: DesktopFsSessionScope): Promise<boolean> {
+  return readsThisMachine(route) && !(await chatRunsElsewhere(scope))
 }
 
 /** Canonical key for the exact filesystem backend + profile that a read, write,
@@ -257,7 +269,7 @@ export async function readDesktopFileText(
   const fullHtml = options === true
   const full = fullHtml || Boolean(typeof options === 'object' && options?.full)
 
-  if (readsThisMachine(route)) {
+  if (await usesThisDisk(route, scope)) {
     const flags = typeof options === 'object' ? options : full ? { full: true } : undefined
     const result = flags ? await bridge().readFileText(path, flags) : await bridge().readFileText(path)
 
@@ -292,16 +304,18 @@ function textWriteFields(content: string, source?: TextFileSource) {
 // both modes. Stale-on-disk detection is the caller's job (re-read before save).
 // A gateway save names the session the file was read for, so it lands where that read did.
 // `source` is the read the text came from: with it, the file's own line endings are kept.
+// `agentFile` is the file's name and chat when `path` is only where this disk reads it.
 export async function writeDesktopFileText(
   path: string,
   content: string,
   scope?: DesktopFsSessionScope,
-  source?: TextFileSource
+  source?: TextFileSource,
+  agentFile?: AgentFile
 ): Promise<{ path: string }> {
   const desktop = bridge()
-  const route = fsRoute(scope)
+  const route = fsRoute(agentFile ?? scope)
 
-  if (readsThisMachine(route)) {
+  if (!agentFile && (await usesThisDisk(route, scope))) {
     if (!desktop.writeTextFile) {
       throw new Error('Saving is not available')
     }
@@ -311,7 +325,11 @@ export async function writeDesktopFileText(
 
   const result = await remoteFsApi<{ ok?: boolean; path?: string }>(
     '/api/fs/write-text',
-    { ...textWriteFields(content, source), path, ...(route.sessionId ? { session_id: route.sessionId } : {}) },
+    {
+      ...textWriteFields(content, source),
+      path: agentFile?.path ?? path,
+      ...(route.sessionId ? { session_id: route.sessionId } : {})
+    },
     route.owner
   )
 
@@ -329,7 +347,7 @@ export async function createRemoteDir(path: string, scope?: DesktopFsSessionScop
 export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
   const route = fsRoute(scope)
 
-  if (readsThisMachine(route)) {
+  if (await usesThisDisk(route, scope)) {
     const result = await bridge().readFileDataUrl(path)
 
     if (isReadFileErrorResult(result)) {

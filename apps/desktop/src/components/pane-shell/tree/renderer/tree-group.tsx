@@ -560,6 +560,60 @@ function zoneStripless(portal: boolean, headerStripless?: boolean, page?: boolea
   return portal && (Boolean(headerStripless) || Boolean(page))
 }
 
+type HeaderDragPlace = 'classic' | 'strip' | 'trailing' | null
+
+/** Where a zone header's one window-drag target goes. Classic keeps its 48px handle outside the
+ *  strip; a Portal bar shares one square between the strip and the header's outer slot. The strip
+ *  owns it when it carries the bar's trailing tools (a side panel's `+`/⋮, a split's chevron), so
+ *  the square lands before those buttons instead of leaving a dead 48px hole after them; a bar whose
+ *  tools close the row (the conversation bar, a page row, the compact picker) keeps it outside.
+ *  Only a top-edge zone gets one, and a strip-less header takes it as its last slot. */
+function zoneDragSlot(
+  topEdge: boolean,
+  portal: boolean,
+  conversationBar: boolean,
+  headerVisible: boolean,
+  pageHeader: unknown,
+  stripShown: boolean,
+  compactTabs: boolean
+): HeaderDragPlace {
+  if (!topEdge) {
+    return null
+  }
+
+  if (!portal) {
+    return 'classic'
+  }
+
+  return conversationBar || !headerVisible || !stripShown || Boolean(pageHeader) || compactTabs ? 'trailing' : 'strip'
+}
+
+/** Classic's 48px handle, or the Portal reserve in the header's outer slot (`strip` renders nothing
+ *  here: the strip owns the square). */
+function TrailingDrag({
+  headerVisible,
+  place,
+  tabsInTitlebar,
+  titlebarHeight
+}: {
+  headerVisible: boolean
+  place: HeaderDragPlace
+  tabsInTitlebar: boolean
+  titlebarHeight: number
+}) {
+  if (place === 'classic') {
+    return (
+      <ClassicTitlebarTrailing
+        headerVisible={headerVisible}
+        tabsInTitlebar={tabsInTitlebar}
+        titlebarHeight={titlebarHeight}
+      />
+    )
+  }
+
+  return place === 'trailing' ? <HeaderDragReserve /> : null
+}
+
 function ClassicTitlebarTrailing({
   headerVisible,
   tabsInTitlebar,
@@ -587,6 +641,25 @@ function ClassicTitlebarTrailing({
     </>
   )
 }
+
+/** The Portal window's drag square (the 48px Classic handle keeps outside its scrolling tabs,
+ *  HADESK-280). CSS gives it `min-inline-size` and hides it when the header's content box is too
+ *  narrow for it (right-edge WCO padding included, portal-shell.css), so a side panel or split pane
+ *  never overflows. In the conversation bar it sits between the strip and the bar tools; in every
+ *  other Portal zone it is a `PaneTabStrip` slot between the scroller (and its scroll buttons) and
+ *  the strip's own trailing tools, so those tools stay at the header's end instead of leaving a 48px
+ *  gap after them. Never inside the scroller, so an overflowing tab cannot cover it; tabs and
+ *  controls keep their own `no-drag` (HADESK-1367). */
+function HeaderDragReserve() {
+  return (
+    <div
+      aria-hidden="true"
+      className="portal-header-drag-handle shrink-0 self-stretch [-webkit-app-region:drag]"
+      data-window-drag-handle="portal"
+    />
+  )
+}
+
 function orderPinnedFirst(shown: string[], pinFirstPaneId?: string): string[] {
   return pinFirstPaneId && shown.includes(pinFirstPaneId)
     ? [pinFirstPaneId, ...shown.filter(id => id !== pinFirstPaneId)]
@@ -911,6 +984,7 @@ export function TreeGroup({
   // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const stripShown = zoneStripShown({ conversationBar, minimized: node.minimized, stripVisible })
   const headerVisible = isZoneHeaderVisible({ headerLeading, isEmpty, pageHeader, stripShown, verticalCollapse })
+  const headerDrag = zoneDragSlot(topEdge, portal, conversationBar, headerVisible, pageHeader, stripShown, compactTabs)
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.
@@ -993,6 +1067,7 @@ export function TreeGroup({
     pane: paneFor(paneId),
     paneId,
     pinned: paneId === pinFirstPaneId,
+    portal,
     tabStop: tabKeyboardProps(paneId).tabIndex === 0,
     title: tabText(paneId)
   })
@@ -1107,6 +1182,7 @@ export function TreeGroup({
                   className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}
                   // data-zone-tabstrip: a drop over here STACKS (drag-session reads it).
                   data-zone-tabstrip={node.id}
+                  dragReserve={headerDrag === 'strip' ? <HeaderDragReserve /> : undefined}
                   listRef={tabsRef}
                   onPointerDown={event => {
                     // Native titlebar gaps move the window; tabs keep their own drag.
@@ -1167,17 +1243,14 @@ export function TreeGroup({
                 </PaneTabStrip>
               </ZoneMenu>
             ) : null}
+            {<TrailingDrag
+              headerVisible={headerVisible}
+              place={headerDrag}
+              tabsInTitlebar={tabsInTitlebar}
+              titlebarHeight={titlebarHeight}
+            />}
             {/* Engineer mode: the conversation's controls close the bar, always at its far end. */}
             {conversationBar && conversationHeader}
-            {/* Keep a fixed drag handle outside scrolling Classic tabs (#112964);
-                Portal drags on the bar and reserves WCO via portal-shell.css padding. */}
-            {topEdge && !portal && (
-              <ClassicTitlebarTrailing
-                headerVisible={headerVisible}
-                tabsInTitlebar={tabsInTitlebar}
-                titlebarHeight={titlebarHeight}
-              />
-            )}
           </div>
         </HeaderContextMenu>
       )}

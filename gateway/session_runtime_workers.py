@@ -4,6 +4,7 @@ from contextlib import nullcontext, suppress
 import logging
 
 from gateway.session_authorities import all_authorities
+from gateway.session_worker_return import note_claim_worker
 
 logger = logging.getLogger(__name__)
 
@@ -299,6 +300,7 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
 
 
 def start_turn_worker(runner, worker, agent_holder, run_sync):
+    note_claim_worker(worker)  # the claim's returned mark waits for this worker's worker_done
     authority = track_turn_worker(runner, worker, agent_holder)
     worker.executor_task = asyncio.ensure_future(runner._run_in_executor_with_context(run_sync))
     if authority is not None:

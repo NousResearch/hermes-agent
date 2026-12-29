@@ -267,7 +267,7 @@ def test_user_turn_anchor_restores_intent_without_new_user_pairs(original: list,
 def test_scoped_twin_stamping_only_stamps_twins_and_never_unstamps(targets: list, source: dict) -> None:
     """A second plain pass may widen to content twins once the exact twin is stamped (by design); counting an
     already-stamped exact twin as a hit (``exact_counts_stamped``) makes the pass idempotent."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     counting = copy.deepcopy(targets)
     _stamp_scoped_twins(targets, source)

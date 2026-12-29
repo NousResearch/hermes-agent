@@ -52,8 +52,10 @@ def _build_agent_with_db(
     session_id: str,
     *,
     stub_compressor: bool = True,
+    engine_spec: bool = False,
 ):
-    """Build an AIAgent that's wired to ``db`` and pinned to ``session_id``."""
+    """Build an AIAgent that's wired to ``db`` and pinned to ``session_id``. ``engine_spec`` makes the stub a
+    ``ContextEngine`` (a plugin engine), which compaction requires before it calls the engine's session hook."""
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         from run_agent import AIAgent
 
@@ -75,7 +77,12 @@ def _build_agent_with_db(
     if not stub_compressor:
         return agent
 
-    compressor = MagicMock()
+    if engine_spec:
+        from agent.context_engine import ContextEngine
+
+        compressor = MagicMock(spec=ContextEngine)
+    else:
+        compressor = MagicMock()
 
     def _compress_with_overlap(*_a, **_kw):
         time.sleep(0.15)
@@ -569,7 +576,7 @@ def test_durable_message_committed_before_lease_is_kept(
     compacts the snapshot it holds and keeps the late-committed row live after
     the compacted set (the archive watermark is capped at the newest held row).
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     db = storage_handle(tmp_path)
     parent_sid = "PRE_LEASE_DURABLE_RACE"
@@ -981,6 +988,44 @@ def test_real_lock_api_internal_errors_fail_closed_skips_compression(
     assert agent.session_id == parent_sid
     assert _count_children(db, parent_sid) == 0
     agent.context_compressor.compress.assert_not_called()
+    # A broken lock table is not contention: no lock-skip signal, so an overflow turn cannot defer on it
+    # forever (only a lock another path really holds defers without limit).
+    assert agent._compression_skipped_due_to_lock is None
+
+def test_overflow_defers_if_winner_releases_before_holder_lookup(tmp_path: Path, monkeypatch) -> None:
+    """Healthy contention: the winner releases between our lost claim and the holder lookup. That is still a
+    lock wait (the overflow turn defers), not a broken lock table (which would exhaust and reset the session)."""
+    db = storage_handle(tmp_path)
+    sid = "lock_release_during_overflow"
+    seed_session(db, sid, "discord")
+    agent = _build_agent_with_db(db, sid, stub_compressor=False)
+    agent._compression_feasibility_checked = True
+    agent.client = MagicMock()
+
+    class PayloadTooLarge(Exception):
+        status_code = 413
+
+    agent.client.chat.completions.create.side_effect = PayloadTooLarge("Request entity too large")
+    locks = db.coordination
+    assert locks.try_acquire_compression_lock(session_id=sid, holder="winner")
+    acquire = locks.try_acquire_compression_lock
+    losses = []
+
+    def lose_then_release(**kwargs):
+        won = acquire(**kwargs)
+        if not won:
+            losses.append(kwargs["session_id"])
+            locks.release_compression_lock(session_id=sid, holder="winner")
+        return won
+
+    monkeypatch.setattr(locks, "try_acquire_compression_lock", lose_then_release)
+    history = [{"role": "user", "content": "question"}, {"role": "assistant", "content": "answer"}]
+    result = agent.run_conversation("hello", conversation_history=history)
+    assert losses == [sid]
+    assert not result.get("compression_exhausted")
+    assert result.get("compression_deferred") is True
+    assert locks.get_compression_lock_holder(session_id=sid) is None  # the re-claim did not keep the lock
+
 
 def test_review_fork_compacts_oversized_snapshot_in_memory(tmp_path: Path) -> None:
     """An oversized review snapshot replays warm on the first request, then
@@ -1256,7 +1301,7 @@ def test_review_fork_fails_closed_when_compressor_rebind_raises(
     aggregate input budget still bound it).
     """
     import agent.background_review as br
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     parent_sid = "REVIEW_FORK_REBIND_FAIL_CLOSED_93057"
 
@@ -1513,7 +1558,7 @@ def test_force_cancel_restores_newer_durable_cooldown_captured_under_lease(
 ) -> None:
     """A stale forced attempt rolls back to the lease-protected durable row."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = "FORCE_CANCEL_DURABLE_COOLDOWN"
@@ -1754,7 +1799,7 @@ def test_force_cancel_restores_exact_expired_or_expiring_cooldown_row(
 ) -> None:
     """Cancellation preserves raw cooldown columns even after their deadline."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = f"RAW_COOLDOWN_{deadline_offset}"
@@ -1842,7 +1887,7 @@ def test_cooldown_rollback_failure_surfaces_and_releases_lease(
 ) -> None:
     """A failed compensating write cannot masquerade as a mutation-free cancel."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = "COOLDOWN_ROLLBACK_WRITE_FAILURE"
@@ -1920,7 +1965,7 @@ def test_delayed_contender_adopts_unique_rotated_child(tmp_path: Path) -> None:
     ]
     db.messages.replace_transcript(child_sid, [NewMessage.from_live(message) for message in compacted], ReplaceMode.DESTRUCTIVE)
 
-    agent = _build_agent_with_db(db, parent_sid)
+    agent = _build_agent_with_db(db, parent_sid, engine_spec=True)
     stale_messages = [
         {"role": "user", "content": "stale"},
         {"role": "assistant", "content": "x" * 1000},

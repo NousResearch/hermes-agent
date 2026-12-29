@@ -223,6 +223,22 @@ class TestEscapedTextPipedToShell:
         assert _pipes_marked_text(words * 8000, _ESCAPED_OUTPUT_SHELL_RE) is False
         assert time.monotonic() - started < 2
 
+    def test_long_script_keeps_its_scan_budget(self):
+        """The extra pass once spent the budget of the scan before it, so a script that fits asked for approval."""
+        script = 'v=$(grep -o "[^\\"]*" f)\n' * 280 + "printf '\\040' | "
+        assert detect_dangerous_command(script + "cat")[0] is False
+        assert "escape-encoded" in detect_dangerous_command(script + "sh")[2]
+
+    def test_extra_pass_that_runs_out_is_reported(self, monkeypatch):
+        """Running out in the extra pass still asks, instead of passing as fully scanned."""
+        from approval.detection import escaped_output, parser_budget
+
+        def run_out(*_args):
+            raise parser_budget.ParserBudgetExceeded
+
+        monkeypatch.setattr(escaped_output, "_pipes_marked_text", run_out)
+        assert "too complex" in detect_dangerous_command(r"printf '\x41' | cat")[2]
+
 
 # ---------------------------------------------------------------------------
 # Benign commands must stay unflagged across all three additions.

@@ -9,6 +9,8 @@ other rule (inert heredoc bodies dropped, line continuations and split words joi
 import re
 from collections.abc import Callable, Iterable, Iterator
 
+from approval.detection.parser_budget import separate_budget
+
 ESCAPED_OUTPUT_TO_SHELL_DESCRIPTION = "pipe escape-encoded text to shell (possible command obfuscation)"
 
 _MARK = "\ue000"  # private use: no normalization step changes it
@@ -95,5 +97,8 @@ def escaped_output_findings(
     # The extra pass over the variants is only for the rare command that prints an escape and has a pipe.
     if "|" not in command or (marked := _ESCAPE_RE.sub(_mark, command)) == command:
         return
-    if any(_pipes_marked_text(variant, shell_re) for variant in variants(marked)):
+    # Its work has its own bound: a long script that fits the scan's budget once must not run out of it here.
+    with separate_budget(command):
+        found = any(_pipes_marked_text(variant, shell_re) for variant in variants(marked))
+    if found:
         yield ESCAPED_OUTPUT_TO_SHELL_DESCRIPTION

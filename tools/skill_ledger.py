@@ -24,7 +24,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_constants import get_hermes_home, profile_cli_selector
+from hermes_constants import ensure_private_store, get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger(__name__)
 
@@ -143,16 +143,18 @@ def _store_blob(data: bytes) -> str:
     default umask (0022) would otherwise leave every blob world-readable.
     ``write_bytes`` applies the umask at create time, so the mode is set
     explicitly on the fd rather than with a later chmod — a later chmod has a
-    window in which another local account can read the file.
+    window in which another local account can read the file. Managed installs
+    and containers keep their inherited modes (``ensure_private_store``): there
+    the home is shared across accounts on purpose and a second account must
+    still read a blob to roll back.
     """
     digest = hashlib.sha256(data).hexdigest()
     dest = blobs_dir() / digest
     if read_blob(digest) is None:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with suppress(OSError):
-            os.chmod(dest.parent, 0o700)
+        private = ensure_private_store(dest.parent) != -1
         tmp = dest.with_name(f".tmp-{uuid.uuid4().hex[:8]}-{digest}")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600 if private else 0o666)
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
@@ -161,8 +163,6 @@ def _store_blob(data: bytes) -> str:
                 tmp.unlink()
             raise
         os.replace(tmp, dest)
-        with suppress(OSError):
-            os.chmod(dest, 0o600)
     return digest
 
 

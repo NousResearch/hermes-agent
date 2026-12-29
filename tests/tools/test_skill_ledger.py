@@ -11,6 +11,7 @@ skill history), reshaped for the all-actor JSONL ledger design.
 import hashlib
 import json
 import os
+import stat
 import time
 from pathlib import Path
 
@@ -301,13 +302,29 @@ def test_blob_dedupe_same_content_one_blob(ledger_env):
     assert len(blobs) == 1  # → one blob on disk
 
 
-def test_stored_blob_is_not_world_readable(ledger_env):
+@pytest.fixture
+def shared_umask(monkeypatch):
+    """The usual 0022 umask on a host that is neither managed nor a container."""
+    import hermes_constants
+
+    for name in ("HERMES_MANAGED", "HERMES_CONTAINER", "HERMES_SKIP_CHMOD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(hermes_constants, "_detect_container", lambda: False)
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+def _mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@pytest.mark.platforms("posix")
+def test_stored_blob_is_not_world_readable(ledger_env, shared_umask):
     """A blob can hold a live credential (a skill file may embed one), so it is
     created 0600 inside a 0700 directory. `write_bytes` applies the process
     umask at create time, which under the default 0022 leaves the blob 0644 —
     readable by every local account."""
-    import stat
-
     from tools import skill_ledger
 
     d = ledger_env["skills"] / "secret-src"
@@ -320,12 +337,41 @@ def test_stored_blob_is_not_world_readable(ledger_env):
 
     blobs = list(skill_ledger.blobs_dir().iterdir())
     assert len(blobs) == 1
-    blob_mode = stat.S_IMODE(blobs[0].stat().st_mode)
+    blob_mode = _mode(blobs[0])
     assert blob_mode == 0o600, f"blob mode {oct(blob_mode)} is not 0600"
     assert not (blob_mode & stat.S_IROTH), "blob is readable by other users"
 
-    dir_mode = stat.S_IMODE(skill_ledger.blobs_dir().stat().st_mode)
+    dir_mode = _mode(skill_ledger.blobs_dir())
     assert dir_mode == 0o700, f"blobs dir mode {oct(dir_mode)} is not 0700"
+
+
+@pytest.mark.platforms("posix")
+def test_next_blob_closes_a_store_written_before(ledger_env, shared_umask):
+    """Blobs an older release wrote keep their 0644 mode, so the directory is what
+    closes them off: the next stored blob tightens an existing 0755 store."""
+    from tools import skill_ledger
+
+    store = skill_ledger.blobs_dir()
+    store.mkdir(parents=True)
+    os.chmod(store, 0o755)
+    (store / ("0" * 64)).write_bytes(b"written by an older release")
+
+    skill_ledger._store_blob(b"new")
+
+    assert _mode(store) == 0o700
+
+
+@pytest.mark.platforms("posix")
+def test_blob_keeps_inherited_modes_where_the_home_is_shared(ledger_env, shared_umask, monkeypatch):
+    """Containers and managed installs share the home across accounts on purpose
+    (another UID must read a blob to roll back), so there the umask still decides."""
+    from tools import skill_ledger
+
+    monkeypatch.setenv("HERMES_SKIP_CHMOD", "1")
+    digest = skill_ledger._store_blob(b"shared")
+
+    assert _mode(skill_ledger.blobs_dir()) == 0o755
+    assert _mode(skill_ledger.blobs_dir() / digest) == 0o644
 
 
 def test_blob_content_survives_private_mode(ledger_env):

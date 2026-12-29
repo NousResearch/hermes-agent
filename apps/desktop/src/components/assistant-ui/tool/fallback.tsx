@@ -38,6 +38,7 @@ import {
 import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { type ConnectorLogoSubject, ToolServiceLogo } from '@/components/ui/connector-logo'
 import { CopyButton } from '@/components/ui/copy-button'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { FadeText } from '@/components/ui/fade-text'
@@ -50,8 +51,10 @@ import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } f
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { toolResultRecord } from '@/lib/tool-result-metadata'
+import { toolServiceSubject } from '@/lib/tool-service-logo'
 import { type EnterAnimationRef, useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
+import { $mcpServerLogos } from '@/store/mcp-server-logos'
 import { recordPreviewArtifact } from '@/store/preview-status'
 import { sessionCommandApprovalPending } from '@/store/prompts'
 import { usePortalShell } from '@/store/shell-variant'
@@ -265,6 +268,7 @@ function ToolGlyph({
   icon,
   label,
   legendary,
+  serviceSubject,
   status
 }: {
   copy: ToolStatusCopy
@@ -274,19 +278,26 @@ function ToolGlyph({
   label?: string
   /** Landed memory write — keep the brain glyph, tint it gold→purple. */
   legendary?: boolean
+  serviceSubject?: ConnectorLogoSubject | null
   status?: ToolStatus
 }) {
-  const node = status ? (
-    statusGlyph(status, copy, label)
-  ) : filePath ? (
-    <FileTypeIcon className="text-(--ui-text-tertiary)" path={filePath} size="0.875rem" />
-  ) : icon ? (
+  const defaultIcon = icon ? (
     <ToolIcon
       className={legendary ? 'text-(--tool-memory-legendary-icon)' : 'text-(--ui-text-tertiary)'}
       name={icon}
       size="0.875rem"
     />
   ) : null
+
+  const node = status ? (
+    statusGlyph(status, copy, label)
+  ) : filePath ? (
+    <FileTypeIcon className="text-(--ui-text-tertiary)" path={filePath} size="0.875rem" />
+  ) : serviceSubject ? (
+    <ToolServiceLogo fallback={defaultIcon} size="0.875rem" subject={serviceSubject} />
+  ) : (
+    defaultIcon
+  )
 
   return node ? (
     <span className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')} data-slot="tool-glyph">
@@ -587,6 +598,11 @@ function ToolEntry({ part }: ToolEntryProps) {
   )
 
   const isPending = messageRunning && effectiveResult === undefined && completedAt === undefined
+  const mcpServerLogos = useStore($mcpServerLogos)
+  const serviceSubject = useMemo(
+    () => toolServiceSubject(toolName, innerToolName, mcpServerLogos),
+    [innerToolName, mcpServerLogos, toolName]
+  )
   const inlineDiff = inlineDiffFromResult(toolResultRecord(stablePart))
   const isFileEdit = useIsDrawnFileEdit(toolName)
   // A file edit showing its inline diff is the deliverable, not activity: it
@@ -809,6 +825,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               icon={view.icon}
               label={view.outcomeLabel}
               legendary={memoryLegendary}
+              serviceSubject={serviceSubject}
               status={leadingStatus(isPending, view.status)}
             />
             <ToolTitle

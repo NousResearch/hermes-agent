@@ -7,6 +7,7 @@ tests/hermes_cli/test_commands_execute.py).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -106,10 +107,10 @@ def _skill_commands() -> dict:
 
 
 def _exec_help(ctx: CommandContext) -> CommandReply:
-    """Core gateway /help body (pre platform mention decoration); ``/help <page>`` is one page of
-    every command and skill, ``ctx.options["page_size"]`` long (a surface parameter)."""
+    """Core gateway /help body (pre platform mention decoration); with arguments it is the
+    paged listing of :func:`_exec_commands`."""
     from hermes_cli.commands import gateway_help_lines
-    if (ctx.args or "").strip().isdigit():
+    if ctx.args.strip():
         return _exec_commands(ctx)
     # ``allowed_commands`` (gateway, non-admin caller): only the commands the slash-access
     # policy lets this user run; skill commands are hidden too since the gate refuses them.
@@ -129,33 +130,51 @@ def _exec_help(ctx: CommandContext) -> CommandReply:
     return CommandReply("\n".join(lines), format="markdown")
 
 
+def _help_words(text: str) -> str:
+    """Letters, digits, ``-`` and ``_`` only. The query is echoed in a reply the gateway scans for
+    attachments, so it must not be able to spell a file path, a ``MEDIA:`` tag or an image link."""
+    return " ".join(re.sub(r"[^\w\s-]", "", text).split())
+
+
+def _help_key(text: str) -> str:
+    """Case-folded for matching; ``-`` and ``_`` are one, since Telegram shows ``/my-skill`` as ``/my_skill``."""
+    return _help_words(text).lower().replace("_", "-")
+
+
 def _exec_commands(ctx: CommandContext) -> CommandReply:
-    """``/help <page>``: the paginated command + skill listing (``ctx.options["page_size"]``, default 20)."""
+    """``/help [skills|<text>] [<page>]``: the paginated command + skill listing, whole or only the
+    skills / the lines containing the text (``ctx.options["page_size"]``, default 20)."""
     from hermes_cli.commands import gateway_help_lines
-    try:
-        requested_page = int((ctx.args or "").strip() or 1)
-    except ValueError:
-        return CommandReply(t("gateway.commands.usage"), format="markdown")
+    words = _help_words(ctx.args).split()
+    requested_page = int(words.pop()) if words and words[-1].isdecimal() else 1
+    query = " ".join(words)
 
     allowed = ctx.options.get("allowed_commands")
-    entries = list(gateway_help_lines(allowed))
+    commands = gateway_help_lines(allowed)
     skill_cmds = _skill_commands() if allowed is None else {}
+    skills: list[str] = []
+    notes: list[str] = []
     try:
-        if skill_cmds:
-            entries.extend(["", t("gateway.commands.skill_header")])
-            for cmd in sorted(skill_cmds):
-                desc = skill_cmds[cmd].get("description", "").strip() or t("gateway.commands.default_desc")
-                entries.append(f"`{cmd}` — {desc}")
+        for cmd in sorted(skill_cmds):
+            desc = skill_cmds[cmd].get("description", "").strip() or t("gateway.commands.default_desc")
+            skills.append(f"`{cmd}` — {desc}")
         # Skills kept off the menu because a built-in owns the name (agent.skill_commands guard).
         from agent.skill_commands import skill_command_collision_note
         from tools.skills_tool import find_all_skills
-        entries.extend(f"⚠ {note}" for note in filter(None, map(
+        notes.extend(f"⚠ {note}" for note in filter(None, map(
             skill_command_collision_note, sorted(s["name"] for s in find_all_skills()))))
     except Exception:
         pass
 
+    if query:
+        listing = skills + (notes if allowed is None else [])
+        entries = listing if query.lower() in ("skills", "skill") else [
+            line for line in commands + listing if _help_key(query) in _help_key(line)]
+    else:
+        entries = commands + (["", t("gateway.commands.skill_header"), *skills] if skills else []) + notes
+    filtered_by = [t("cli.help.filtered_by", query=query)] if query else []
     if not entries:
-        return CommandReply(t("gateway.commands.none"), format="markdown")
+        return CommandReply("\n".join([t("gateway.commands.none"), *filtered_by]), format="markdown")
 
     try:
         page_size = max(1, int(ctx.options.get("page_size", 20)))
@@ -167,11 +186,13 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
     lines = [t("gateway.commands.header", total=len(entries), page=page, total_pages=total_pages),
              "", *entries[start:start + page_size]]
     if total_pages > 1:
-        nav_parts = ([t("gateway.commands.nav_prev", page=page - 1, command="help")] if page > 1 else []) + (
-            [t("gateway.commands.nav_next", page=page + 1, command="help")] if page < total_pages else [])
+        command = f"help {query}" if query else "help"
+        nav_parts = ([t("gateway.commands.nav_prev", page=page - 1, command=command)] if page > 1 else []) + (
+            [t("gateway.commands.nav_next", page=page + 1, command=command)] if page < total_pages else [])
         lines.extend(["", " | ".join(nav_parts)])
     if page != requested_page:
         lines.append(t("gateway.commands.out_of_range", requested=requested_page, page=page))
+    lines.extend(["", *filtered_by] if filtered_by else [])
     return CommandReply("\n".join(lines), format="markdown")
 
 

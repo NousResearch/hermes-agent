@@ -298,7 +298,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/update` | Update Hermes Agent to the latest version. |
 | `/restart` | Gracefully restart the gateway after draining active runs. When the gateway comes back online, it sends a confirmation to the requester's chat/thread. |
 | `/debug [upload\|local]` | Bare `/debug` shows the privacy notice and uploads nothing; `/debug local` is refused from a messaging chat, because the report cannot stay on your machine there; `/debug upload` uploads an allowlisted summary (versions, config key names, error counts; no log or message text) to a public paste and returns a shareable link; full logs go only to private storage via `hermes debug share --nous`. |
-| `/help [page]` | Show messaging help; `/help <page>` browses all commands and skills page by page |
+| `/help [page]` | Show messaging help; `/help <page>` browses all commands and skills page by page, `/help <text>` lists only those whose name or description contains the text, and `/help skills` lists the skills (add a page number for more) |
 | `/<skill-name>` | Invoke any installed skill by name. |
 
 ## Notes

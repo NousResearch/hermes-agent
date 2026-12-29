@@ -139,12 +139,12 @@ function setInstallStarting(starting: boolean): void {
   }
 }
 
-function renderPane() {
+function renderPane(withHeader = false) {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <I18nProvider>
-          <LocalModelsSettings />
+          <LocalModelsSettings header={withHeader ? <span>Pane navigation</span> : undefined} />
         </I18nProvider>
       </MemoryRouter>
     </QueryClientProvider>
@@ -204,6 +204,188 @@ afterEach(async () => {
 })
 
 describe('LocalModelsSettings', () => {
+  it('keeps navigation and hardware usable during a pending status read', async () => {
+    mocked.getLocalModelsStatus.mockImplementation(() => new Promise(() => {}))
+    renderPane(true)
+    expect(screen.getByText('Pane navigation')).toBeTruthy()
+    expect(await screen.findByText('NVIDIA GeForce RTX 5090')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /install runtime|set up for me|download/i })).toBeNull()
+    expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+  })
+
+  it('retries failed status for the current owner without exposing a backend error or starting setup', async () => {
+    mocked.getLocalModelsStatus.mockRejectedValue(new Error('private backend detail'))
+    renderPane(true)
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.queryByText(/private backend detail/)).toBeNull()
+    expect(screen.getByText('Pane navigation')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /install runtime|set up for me/i })).toBeNull()
+    const requested = mocked.getLocalModelsStatus.mock.calls.at(-1)
+    const attempts = mocked.getLocalModelsStatus.mock.calls.length
+    mocked.getLocalModelsStatus.mockResolvedValue(BASE_STATUS)
+    fireEvent.click(retry)
+    await screen.findByRole('button', { name: /set up for me/i })
+    expect(mocked.getLocalModelsStatus.mock.calls.length).toBeGreaterThan(attempts)
+    expect(mocked.getLocalModelsStatus.mock.calls.at(-1)).toEqual(requested)
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
+    expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+  })
+
+  it('does not arm setup from a failed refresh of cached status', async () => {
+    queryClient.setQueryData(localModelsKey(localModelsOwner(), 'status'), BASE_STATUS, { updatedAt: 1 })
+    mocked.getLocalModelsStatus.mockRejectedValue(new Error('offline'))
+    renderPane()
+    await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.queryByRole('button', { name: /install runtime|set up for me/i })).toBeNull()
+  })
+
+  it('retains stop but not install or update when polling a running server fails', async () => {
+    const owner = localModelsOwner()
+    const status = { ...BASE_STATUS, server_running: true, update_available: true }
+    queryClient.setQueryData(localModelsKey(owner, 'status'), status, { updatedAt: 1 })
+    mocked.getLocalModelsStatus.mockRejectedValue(new Error('private status detail'))
+    mocked.setLocalServer.mockResolvedValue({ ok: true })
+    renderPane(true)
+    await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.queryByText(/private status detail/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /install|update|set up for me|download/i })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    await waitFor(() =>
+      expect(mocked.setLocalServer).toHaveBeenCalledWith('stop', {
+        connectionId: owner.connectionId,
+        profile: owner.profile
+      })
+    )
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
+  })
+
+  it.each(['model-download', 'runtime-install', 'quickstart'] as const)(
+    'retains a paused %s without offering setup from stale status',
+    async kind => {
+      const owner = localModelsOwner()
+      const job: LocalRuntimeJob = {
+        job_id: 'paused',
+        kind,
+        target: 'Paused task',
+        model_id: FITTING_MODEL.id,
+        status: 'paused',
+        phase: 'downloading',
+        detail: '',
+        total_bytes: 100,
+        done_bytes: 62,
+        percent: 62,
+        error: null,
+        can_resume: true
+      }
+      queryClient.setQueryData(localModelsKey(owner, 'status'), BASE_STATUS, { updatedAt: 1 })
+      queryClient.setQueryData(localModelsKey(owner, 'jobs'), [job])
+      mocked.getLocalModelsStatus.mockRejectedValue(new Error('offline'))
+      renderPane()
+      await screen.findByRole('button', { name: 'Retry' })
+      expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /install|set up for me|turn on|download ·/i })).toBeNull()
+      expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps runtime controls for staged models when the catalog hangs', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      server_running: true,
+      models: [{ id: 'my-model', size_bytes: 1024, size_label: '1 KB' }]
+    })
+    mocked.getLocalCatalog.mockImplementation(() => new Promise(() => {}))
+    renderPane()
+    expect(await screen.findByRole('button', { name: 'Turn off' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /download|set up for me/i })).toBeNull()
+    expect(mocked.setLocalServer).not.toHaveBeenCalled()
+  })
+
+  it('does not install or recommend from a failed catalog and retries only that source', async () => {
+    mocked.getLocalCatalog.mockRejectedValue(new Error('private catalog detail'))
+    renderPane()
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.queryByText(/private catalog detail/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /install runtime|set up for me|download/i })).toBeNull()
+    const hardwareReads = mocked.getLocalHardware.mock.calls.length
+    mocked.getLocalCatalog.mockResolvedValue({ models: [FITTING_MODEL] })
+    fireEvent.click(retry)
+    await screen.findByRole('button', { name: /set up for me/i })
+    expect(mocked.getLocalHardware).toHaveBeenCalledTimes(hardwareReads)
+    expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
+  })
+
+  it('does not present a stale recommendation after a catalog refetch failed', async () => {
+    queryClient.setQueryData(localModelsKey(localModelsOwner(), 'catalog'), [FITTING_MODEL], { updatedAt: 1 })
+    mocked.getLocalCatalog.mockRejectedValue(new Error('offline'))
+    renderPane()
+    await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.queryByRole('button', { name: /install runtime|set up for me|download/i })).toBeNull()
+    expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+  })
+
+  it('recovers the hardware section independently of the catalog', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      models: [{ id: 'my-model', size_bytes: 1024, size_label: '1 KB' }]
+    })
+    mocked.getLocalHardware.mockRejectedValue(new Error('private hardware detail'))
+    renderPane()
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.queryByText(/private hardware detail/)).toBeNull()
+    const catalogReads = mocked.getLocalCatalog.mock.calls.length
+    mocked.getLocalHardware.mockResolvedValue(BASE_HARDWARE)
+    fireEvent.click(retry)
+    expect(await screen.findByText('NVIDIA GeForce RTX 5090')).toBeTruthy()
+    expect(mocked.getLocalCatalog).toHaveBeenCalledTimes(catalogReads)
+  })
+
+  it.each(['running', 'paused'] as const)('keeps %s download controls after a catalog failure', async state => {
+    mocked.getLocalModelsStatus.mockResolvedValue({ ...BASE_STATUS, runtime_installed: true })
+    const owner = localModelsOwner()
+    const job: LocalRuntimeJob = {
+      job_id: 'download-1',
+      kind: 'model-download',
+      target: 'Existing download',
+      model_id: FITTING_MODEL.id,
+      status: state,
+      phase: 'downloading',
+      detail: '',
+      total_bytes: 100,
+      done_bytes: 62,
+      percent: 62,
+      error: null,
+      can_pause: state === 'running',
+      can_resume: state === 'paused'
+    }
+    queryClient.setQueryData(localModelsKey(owner, 'jobs'), [job])
+    queryClient.setQueryData(localModelsKey(owner, 'catalog'), [FITTING_MODEL], { updatedAt: 1 })
+    mocked.getLocalCatalog.mockRejectedValue(new Error('offline'))
+    mocked.pauseLocalDownload.mockResolvedValue({ ok: true, paused: true })
+    mocked.resumeLocalDownload.mockResolvedValue({ ok: true, resumed: true })
+    renderPane()
+    await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.getByText('Existing download')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /set up for me|download ·/i })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: state === 'running' ? 'Pause' : 'Resume' }))
+    const send = state === 'running' ? mocked.pauseLocalDownload : mocked.resumeLocalDownload
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith(job.job_id, { connectionId: owner.connectionId, profile: owner.profile })
+    )
+    expect(mocked.downloadLocalModel).not.toHaveBeenCalled()
+  })
+
+  it('keeps a shared server controllable with zero models after a catalog failure', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({ ...BASE_STATUS, server_running: true })
+    mocked.getLocalCatalog.mockRejectedValue(new Error('offline'))
+    renderPane()
+    await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy()
+    expect(mocked.setLocalServer).not.toHaveBeenCalled()
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
+  })
+
   it('can stop a shared server while the selected engine is missing', async () => {
     mocked.getLocalModelsStatus.mockResolvedValue({
       ...BASE_STATUS,

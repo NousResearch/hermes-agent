@@ -889,6 +889,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toolViewDesc: string
       hideCodeDiffsTitle: string
       hideCodeDiffsDesc: string
+      chatLinksRequireModifierTitle: string
+      chatLinksRequireModifierDesc: string
       hideThreadTimelineTitle: string
       hideThreadTimelineDesc: string
       reasoningCollapsedTitle: string

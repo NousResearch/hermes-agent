@@ -31,8 +31,8 @@ description: >-
   best-effort bind/stop comments, all through the public kanban_comment tool
   (args task_id/body/board?). Profile-pinned workers (B2) are CUT: plugin tools
   are profile-confined and each profile opens its own swarm.db, so a cross-profile
-  worker would bind without swarm_post/swarm_read; a public seam issue is being
-  filed. Board schema v2 (swarms.card_id/board_slug) is additive and refuses
+  worker would bind without swarm_post/swarm_read; a public seam issue is filed
+  (#178579). Board schema v2 (swarms.card_id/board_slug) is additive and refuses
   downgrade by an older plugin.
 maintainer: mtlam1028
 tier: community
@@ -48,7 +48,7 @@ known_issues:
   - "Branch worktrees and land require a persistent local checkout; non-local terminal backends refuse branch mode. Core delegation.worktree_isolation downgrades branch to share with a warning."
   - "Gateway-backed surfaces need plugins.entries.hermes-swarm.allow_gateway_injection: true for /swarm <task> to inject the coordinator turn. One-shot/cron sessions join children inline."
   - "Optional Desktop pane (desktop/plugin.js) is syntax- and validate-checked and its read-only backend was exercised against a real swarm.db, but it was not loaded inside the Electron Desktop app in the build environment."
-  - "Profile-pinned workers (B2) are CUT in 0.2.0: plugin tools are profile-confined (tools/registry.py) and each profile opens its own profile-local swarm.db, so a worker delegated to another profile would bind but have no swarm_post/swarm_read (silent board failure). Cross-profile board access is undesigned; a public seam issue is being filed (see docs/seam-issues.md)."
+  - "Profile-pinned workers (B2) are CUT in 0.2.0: plugin tools are profile-confined (tools/registry.py) and each profile opens its own profile-local swarm.db, so a worker delegated to another profile would bind but have no swarm_post/swarm_read (silent board failure). Cross-profile board access is undesigned; a public seam issue is filed (#178579; see docs/seam-issues.md)."
   - "From a kanban-worker coordinator, kanban_comment on a card other than its own task is refused by core (agent/subagents/routes.py _refuse_under_worker_snapshot); swarm_admin sync surfaces the refusal as an error and leaves the swarm intact."
   - "Per-task profile routing (future B2) is accepted only when the delegation backend DECLARES it (advanced-delegation profile_routes); a vanilla default backend refuses the parameter."
   - "On non-Linux (macOS) there is no /proc, so process identity degrades to pid-only; a genuine restart that reuses the PID can leave a stale ACTIVE member until the @monitor stall nudge or an explicit stop."

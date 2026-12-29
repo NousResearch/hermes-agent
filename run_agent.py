@@ -129,10 +129,7 @@ from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.session_activity import ActivityProvenance, reset_session_activity_persist_window
 from agent.process_transport import implicit_non_stream_stale_timeout
-from agent.message_sanitization import (
-    deterministic_call_id as _codex_deterministic_call_id,
-    uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids,
-)
+from agent.message_sanitization import uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id as _sanitize_coalesce_tool_call_id
 from agent.codex_responses_adapter import (
     _derive_responses_function_call_id as _codex_derive_responses_function_call_id,
@@ -1346,9 +1343,8 @@ class AIAgent(
     _repair_tool_call = _forward("agent.agent_runtime_helpers", "repair_tool_call")
     _invalidate_system_prompt = _forward("agent.system_prompt", "invalidate_system_prompt")
 
-    # Codex Responses id policy (agent.codex_responses_adapter): deterministic call ids when the API omits one
-    # (random UUIDs would break the provider prompt cache), split stored ids, derive valid ``fc_`` ids.
-    _deterministic_call_id = staticmethod(_codex_deterministic_call_id)
+    # Codex Responses id policy (agent.codex_responses_adapter): split stored ids, derive valid ``fc_`` ids.
+    # Blank-id fallbacks are owned by agent.turn_tool_validation.fallback_call_id.
     _split_responses_tool_id = staticmethod(_codex_split_responses_tool_id)
     _derive_responses_function_call_id = staticmethod(_codex_derive_responses_function_call_id)
 

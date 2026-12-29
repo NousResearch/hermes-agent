@@ -220,9 +220,8 @@ def _soft_auth_failure_refresh(agent, retry, url):
             patch("hermes_cli.config.load_config_readonly", return_value={}):
         verdict = retry_invalid_response(
             agent, response=response, error_details=["failed"], _retry=retry, thinking_spinner=None, messages=[],
-            api_messages=[], api_kwargs={}, active_system_prompt="", conversation_history=None, retry_count=0,
-            max_retries=3, compression_attempts=0, api_call_count=1, api_request_id="r", api_start_time=0,
-            api_duration=0, effective_task_id="t", turn_id="t",
+            api_kwargs={}, conversation_history=None, retry_count=0, max_retries=3, compression_attempts=0,
+            api_call_count=1, api_request_id="r", api_start_time=0, api_duration=0, effective_task_id="t", turn_id="t",
         )
     assert verdict.action == "continue"
     assert pool.try_refresh_matching.call_count == 1

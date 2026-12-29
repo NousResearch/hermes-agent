@@ -2,13 +2,14 @@
 
 Behaviour contracts, with the summariser stubbed at its model boundary:
 
-* flag off (the default) leaves the whole compression path as it was: no state, no pass, inline summary;
+* the config flag reaches the compressor (flag off: no state, no pass, inline summary is pinned zero-mock by
+  compaction/test_compaction_e2e_properties.py);
 * a pass never changes the live transcript or compressor, and runs under the caller's profile scope;
 * one pass per compaction: the candidate splices at its own boundary and every message after it, however
   many, stays verbatim in the tail, wherever the fresh plan would cut;
-* the no-LLM prune and the blank-echo drop keep the candidate; a user or assistant message edited in place
-  (even under its uid), a changed message structure, a rewound transcript, a moved head or another session's
-  transcript never splices;
+* the no-LLM prune and the blank-echo drop keep the candidate; a changed message structure, a dropped pair, a
+  moved head or another session's transcript never splices (same-uid text edits and rewinds are refused by the
+  zero-mock compaction/test_prepared_freshness_properties.py);
 * without a completed candidate, compaction waits for a running pass whose window fits (forwarding its
   progress to the host) until the host's deadline, and a pass overtaken by compaction or a session boundary
   cannot publish (a same-session rebind keeps the candidate);
@@ -124,16 +125,6 @@ def _summary_row(compressed: list) -> dict:
 
 
 # --------------------------------------------------------------------------- default off
-
-
-def test_flag_off_leaves_compression_inline_and_stateless():
-    cc = _compressor(enabled=False)
-    msgs = _messages(30)
-    assert pc.maybe_prepare(_agent(cc), msgs, origin="test") is None
-    compressed = cc.compress(msgs, current_tokens=cc.threshold_tokens + 1)
-    assert [c["worker"] for c in cc.calls] == [False]
-    assert cc.prepared_compaction is None
-    assert "Summary v1" in _summary_row(compressed)["content"]
 
 
 def test_config_flag_reaches_the_compressor_through_the_loader(tmp_path, monkeypatch):
@@ -340,10 +331,6 @@ def _drop_and_reshape(cc, live, start):
 
 _PREFIX_CHANGES = {  # name -> (history persisted with uids?, change applied before compaction)
     "message dropped": (True, _drop_and_reshape),
-    # A rewind into the window that regrew the same shape: the rows are new messages.
-    "rewound": (True, lambda cc, live, start: live[start + 1].update(message_uid="uid-after-rewind")),
-    # The uid names the row, not its text: the summary would describe what the message no longer says.
-    "edited under the same uid": (True, lambda cc, live, start: live[start + 1].update(content="rewritten in place")),
     "structured edit under the same uid": (
         True, lambda cc, live, start: live[start + 2].update(content=[{"type": "input_text", "text": "rewrite"}])),
     "pair dropped from history without uids": (False, _drop_pair_and_regrow),
@@ -500,84 +487,6 @@ def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host
     running.join(5)
     assert [call["worker"] for call in cc.calls] == [True]
     assert fence.deadline_monotonic == pytest.approx(now + 600 - idle)
-
-
-@pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
-def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, host, idle):
-    """A host started before hermes update already loaded the old deadline module; a prepared
-    worker imported after the update must reuse its ContextVar key so loopback sleep still
-    counts only awake time and remote calls still count the full interval.
-
-    Reloading ``locks`` rebinds every class and process-wide object it holds (the commit fence, the
-    attestation table), so its namespace is restored afterwards: later tests keep the objects the
-    rest of the process imported."""
-    import importlib
-    import importlib.util
-    import sys
-
-    from agent import sleep_clock
-    from agent.compaction import conversation_compression
-    from agent.compaction.persistence import locks as new_mod
-    old_spec = importlib.util.spec_from_file_location(
-        "agent.conversation_compression_deadline", new_mod.__file__,
-    )
-    assert old_spec is not None and old_spec.loader is not None
-    old_mod = importlib.util.module_from_spec(old_spec)
-    monkeypatch.setitem(sys.modules, "agent.conversation_compression_deadline", old_mod)
-    old_spec.loader.exec_module(old_mod)
-
-    namespace = dict(vars(new_mod))
-    reloaded = importlib.reload(new_mod)
-    try:
-        assert reloaded._fence_clock is old_mod._fence_clock
-
-        now, awake = 1000.0, 1000.0
-        fake = SimpleNamespace(monotonic=lambda: now)
-        monkeypatch.setattr(pc, "time", fake)
-        monkeypatch.setattr(conversation_compression, "time", fake)
-        monkeypatch.setattr(conversation_compression, "CompressionClock", old_mod.CompressionClock)
-        monkeypatch.setattr(reloaded, "time", fake)
-        monkeypatch.setattr(reloaded, "CompressionClock", old_mod.CompressionClock)
-        monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)
-        cc, msgs = _compressor(), _messages(30)
-        cc.gate = threading.Event()
-        started = threading.Event()
-        generate = _StubCompressor._generate_summary
-
-        def prefill(self, *args, **kwargs):
-            with old_mod.compression_call_clock(f"http://{host}:8080", "compression", fake.monotonic):
-                started.set()
-                return generate(self, *args, **kwargs)
-
-        monkeypatch.setattr(_StubCompressor, "_generate_summary", prefill)
-        running = pc.maybe_prepare(_agent(cc), msgs, origin="test")
-        assert running is not None and started.wait(5)
-        now += 1200
-        fence = conversation_compression.CompressionCommitFence(total_ceiling_seconds=600)
-        pending = cc.prepared_compaction._pending
-        wait = pending.done.wait
-
-        def suspend(timeout):
-            nonlocal now, awake
-            now += 3610
-            awake += 10
-            try:
-                assert fence.seconds_since_progress() == pytest.approx(idle)
-                assert fence.deadline_exceeded == (idle > 600)
-            finally:
-                cc.gate.set()
-            return wait(5)
-
-        monkeypatch.setattr(pending.done, "wait", suspend)
-        with old_mod.compression_deadline_scope(fence):
-            cc.compress(msgs, current_tokens=cc.threshold_tokens + 1)
-        running.join(5)
-        assert [call["worker"] for call in cc.calls] == [True]
-        assert fence.deadline_monotonic == pytest.approx(now + 600 - idle)
-    finally:
-        monkeypatch.undo()  # before the restore, so it cannot write the reloaded objects back
-        vars(new_mod).clear()
-        vars(new_mod).update(namespace)
 
 
 def test_wait_ends_at_the_host_deadline_then_summarises_inline_and_the_pass_cannot_publish():

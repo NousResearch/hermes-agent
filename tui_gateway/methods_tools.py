@@ -1087,8 +1087,7 @@ def _(rid, params: dict) -> dict:
         target = base if base in _PENDING_INPUT_COMMANDS else _bundle_key_for(base)
     if target is not None:
         return _methods["command.dispatch"](rid, {"name": target.lstrip("/"), "arg": arg, "session_id": sid})
-    # Recognized skills keep the 4018 gate so clients command.dispatch. A scan exception
-    # must not fail open into the worker: return the payload or the banner swallows it.
+    # Recognized skills keep the 4018 gate: a scan exception must not fail open into the worker.
     skill_hit = _profile_skill_command(session, base)
     if skill_hit is True:
         return _err(rid, 4018, f"skill command: use command.dispatch for /{base}")
@@ -1198,10 +1197,9 @@ def _(rid, params: dict, session) -> dict:
                         raise RuntimeError(f"checkpoint restored, but session history rewind failed: {exc}") from exc
             result["history_removed"] = removed
         return result
-    # Whole-tree restore rewinds the transcript: claim the chat FIRST, else answers 4090.
-    if file_path:
+    if file_path:  # file-scoped restore touches disk only: no transcript claim, no busy gate
         return _ok(rid, _with_checkpoints(session, go))
-    with session["history_lock"]:
+    with session["history_lock"]:  # whole-tree restore claims the chat FIRST, else answers 4090
         if session.get("_closing") or session.get("_finalized"):
             return _err(rid, 4001, "session closed")  # ty: ignore[unresolved-reference]  # server globals
         if busy := _busy_error(rid, session, "rollback restore"):
@@ -1519,8 +1517,10 @@ def _(rid, params: dict) -> dict:
     configured, plugins = _mcp_server_rows()
     include_runtime = (_tools_mod("agent.secret_scope").is_multiplex_active()
                        or hc.hermes_home_key() == hc.hermes_home_key(hc.get_process_hermes_home()))
-    safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth")
-    servers = _tools_mod("tools.mcp.manager").get_mcp_status(configured, include_runtime=include_runtime)
+    safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth", "icon_url", "icon_url_dark")
+    servers = _tools_mod("tools.mcp.manager").get_mcp_status(
+        configured, include_runtime=include_runtime, include_icons=True
+    )
     return _ok(rid, {"servers": [
         {**{k: e[k] for k in safe if k in e}, "source": "plugin" if plugins[e["name"]] is not None else "config",
          "plugin": plugins[e["name"]]} for e in servers

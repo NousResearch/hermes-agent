@@ -86,8 +86,7 @@ async def prepare_compress(authority, live, payload, prepared):
     resident = cached_agent(live.route) if callable(cached_agent) else None
     # The compressing engine's agent-shaped owner: the post-commit notification reads it, and a one-off
     # engine's SessionDB lives on it until ``_end_engine``.
-    owner = SimpleNamespace(context_compressor=None, platform=_platform(live.source), _gateway_session_key=live.route,
-                            _context_engine_session_db=None)
+    owner = SimpleNamespace(context_compressor=None, platform=_platform(live.source), _gateway_session_key=live.route)
 
     def summarize():
         # No turn runs here, so no session floor is bound: the summary request needs one, as in _compress_context.

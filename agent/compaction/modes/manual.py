@@ -78,13 +78,14 @@ def parse_compress_args(raw_args: str) -> CompressRequest:
 def estimate_request_tokens(agent: Any, messages: Sequence[dict[str, Any]]) -> int:
     """Transcript + system prompt + tool schemas: a transcript-only figure understates real request pressure
     and can even appear to grow after a dense handoff summary replaces many short turns (#6217)."""
+    from agent.compaction.host_defaults import tool_schemas
     from agent.compaction.protocols import SessionContextHost
     from agent.model_metadata import estimate_request_tokens_rough
     if not messages:
         return 0
     # A gateway-backed agent carries no cached prompt (not a SessionContextHost): its owner's is not local.
     system_prompt = agent._cached_system_prompt if isinstance(agent, SessionContextHost) else None
-    return estimate_request_tokens_rough(list(messages), system_prompt=system_prompt or "", tools=agent.tools or None)
+    return estimate_request_tokens_rough(list(messages), system_prompt=system_prompt or "", tools=tool_schemas(agent) or None)
 
 
 def compress_now(
@@ -113,6 +114,7 @@ def compress_now(
     summary window exists."""
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.host_defaults import compression_report, context_engine_of
     from agent.compaction.ui.display import summarize_manual_compression
     from hermes_cli.partial_compress import (
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
@@ -128,7 +130,7 @@ def compress_now(
         report = summarize_compress_preview(before, request.partial, request.keep_last, request.focus_topic, before_tokens)
         return CompressResult("preview", before, before, before_tokens, before_tokens, request, lines=report["lines"])
 
-    compressor = agent.context_compressor
+    compressor = context_engine_of(agent)
     if skip_without_window:
         # The package re-export, which the pre-package flat ``agent.context_engine`` also defines.
         from agent.context_engine import ContextEngine
@@ -177,8 +179,8 @@ def compress_now(
     after_tokens = estimate_request_tokens(agent, compressed)
     # A gateway-backed agent compresses on its owner, whose compressor holds the abort/refusal/reason
     # flags: the owner's report is the result. Type-pinned (dict) for the MagicMock reason above.
-    summary = agent.compression_summary
-    if not isinstance(summary, dict):
+    summary = compression_report(agent)
+    if summary is None:
         summary = summarize_manual_compression(before, compressed, before_tokens, after_tokens,
                                                compression_state=compressor,
                                                outcome=agent._last_compression_outcome)

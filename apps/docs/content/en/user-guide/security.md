@@ -1196,6 +1196,11 @@ the file. The exception does not extend to a `SOUL.md` shipped by an agent distr
 install <git-url>` and `hermes profile update` copy a third party's `SOUL.md` into the agent home without
 a scan or an approval prompt, so when `distribution.yaml` owns the file a scanner hit still blocks it.
 
+Skill names and descriptions in the system prompt's skills list are scanned too. A flagged description is
+replaced by `[BLOCKED: description contained potential prompt injection]` and the skill still loads by name.
+A skill with a flagged name is listed by its path, or left out if the path cannot be used. Hermes logs a
+warning with the original text.
+
 ## Best Practices for Production Deployment
 
 ### Gateway Deployment Checklist

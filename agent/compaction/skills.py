@@ -9,10 +9,11 @@ verbatim user quotes, the session-history recovery footer, the session-log instr
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from agent.compaction.anchors import build_anchor_index
+from agent.compaction.anchors import build_anchor_index, gate_anchor_trailer
 from agent.compaction.attempt import _redact_compaction_text, _tc_get, is_demoted_stub
 from agent.compaction.assembly import (
     _ACTIVE_TASK_MAX_CHARS,
@@ -78,6 +79,7 @@ def format_user_quotes(heading: str, collected: Sequence[str], opening_only: boo
 def _collect_ghosted_skill_names(turns: list[Message]) -> list[str]:
     """Skills about to be lost in compaction, whatever their size: marked or plain ``skill_view`` stubs, raw
     ``skill_view`` bodies, and skills a ``/skill``, bundle or auto-load turn carried inline."""
+    from agent.compaction.attempt import _request_text_as_typed
     from agent.skill_commands import skills_loaded_by_scaffold
     call_id_to_skill = skill_view_names_by_call_id(turns)
     names: list[str] = []
@@ -86,7 +88,8 @@ def _collect_ghosted_skill_names(turns: list[Message]) -> list[str]:
         text = _content_text_for_contains(content)
         names += _extract_pruned_skill_names(text)
         if msg.get("role") == "user":
-            names += skills_loaded_by_scaffold(text)
+            # A skill turn restated after an earlier compaction still carries its skills.
+            names += skills_loaded_by_scaffold(_request_text_as_typed(text))
         elif msg.get("role") == "tool" and not _skill_view_failed(content) and not is_demoted_stub(text):
             names.append(call_id_to_skill.get(str(msg.get("tool_call_id") or ""), ""))
     return [name for name in dict.fromkeys(names) if name]
@@ -170,21 +173,51 @@ def _build_verbatim_user_section(turns: list[Message], *, opening_only: bool = F
     return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)
 
 
-def _build_recovery_footer(session_id: str, region_len: int) -> str:
+def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:
     """Deterministic pointer to the compacted region in session history.
     state.db keeps every pre-compaction message; naming the session_search re-access path lets the model
-    treat compaction as deferred retrieval, not loss."""
+    treat compaction as deferred retrieval, not loss. Without ``searchable`` (the session cannot call
+    ``session_search``) the footer keeps its first sentence, whose count clients read, and names no tool."""
     if not session_id:
         return ""
-    return (
+    preserved = (
         "\n\n" + _LEAN_RECOVERY_HEADING + "\n"
-        f"The {region_len} compacted message(s) remain fully preserved in "
-        "session history. If you need any detail this summary does not carry "
+        f"The {region_len} compacted message(s) remain fully preserved in session history."
+    )
+    if not searchable:
+        return preserved
+    return preserved + (
+        " If you need any detail this summary does not carry "
         "(exact command output, file contents, error text, earlier visible messages), recover it with: "
         f"session_search(query='<keywords>', session_id='{session_id}', "
         "role_filter='user,assistant,tool', detail='full') — "
         "do not guess at lost specifics when you can look them up."
     )
+
+
+def _strip_recovery_footer(text: str) -> tuple[str, int | None]:
+    """*text* without its ``## Context Recovery`` section(s) (heading to the next ``## `` heading or the end,
+    the span ``compaction_summary`` reads), and the compacted-message count the last one stated."""
+    count = None
+    while (start := text.find(_LEAN_RECOVERY_HEADING)) >= 0:
+        end = text.find("\n## ", start + len(_LEAN_RECOVERY_HEADING))
+        section = text[start:end if end >= 0 else len(text)]
+        if (match := _RECOVERY_COUNT_RE.search(section)) is not None:
+            count = int(match.group(1))
+        text = text[:start].rstrip("\n") + ("\n" + text[end:] if end >= 0 else "")
+    return text, count
+
+
+_RECOVERY_COUNT_RE = re.compile(r"The (\d+) compacted message\(s\) remain fully preserved")
+
+
+def regate_recovery_text(text: str, session_id: str, searchable: bool) -> str:
+    """Generated recovery text in *text* written for the tools the session has now: the footer is rebuilt
+    (same count, ``session_search`` instruction only when ``searchable``) and the anchor trailer rewritten."""
+    stripped, count = _strip_recovery_footer(text)
+    if count is not None:
+        stripped += _build_recovery_footer(session_id, count, searchable=searchable)
+    return gate_anchor_trailer(stripped, searchable)
 
 
 # Detailed session log comes from the SAME single summary request (one aux LLM
@@ -210,11 +243,12 @@ HARD RULES for this section:
 Spend up to ~{{log_budget}} tokens of the total here — this section is the detailed record; the sections above stay concise.]"""
 
 
-def _build_anchor_index(turns: list[Message]) -> str:
-    """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first."""
+def _build_anchor_index(turns: list[Message], *, searchable: bool = True) -> str:
+    """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first.
+    ``searchable`` says whether the index may name ``session_search`` (the session can call it)."""
     contents = (_typed_user_text(m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
     text = "\n".join(c for c in contents if isinstance(c, str) and c)
-    return build_anchor_index(text)
+    return build_anchor_index(text, searchable=searchable)
 
 
 # Message-count window (distinct from the token-based tail boundary) in which a

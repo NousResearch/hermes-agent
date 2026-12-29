@@ -776,6 +776,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugin_choices import ask_choice
         return ask_choice(question, choices)
 
+    def request_approval(self, action: str, reason: str, *, rule_key: str = "") -> bool:
+        """While a tool call runs: ask the user to allow *action* (once, session, always or deny) on Hermes' own
+        approval prompt. True only when a person allowed it; see ``plugin_choices.request_approval``."""
+        from hermes_cli.plugin_choices import request_approval
+        return request_approval(self.plugin_id, action, reason, rule_key)
+
     def _gateway_injection_allowed(self) -> bool:
         """Return whether this plugin may trigger gateway session turns (read from the plugin's
         own profile config, never the calling thread's ambient home)."""

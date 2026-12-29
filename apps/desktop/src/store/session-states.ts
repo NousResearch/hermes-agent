@@ -55,18 +55,19 @@ import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-proj
 import {
   adoptPendingRuntimeTabs,
   migratePreviewTabsForProfile,
-  rekeyPreviewTabsSession,
-  setPreviewScope
+  rekeyPreviewTabsSession
 } from './preview'
 import { forgetPendingRuntimeTabs } from './preview-ownership'
+import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
-import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { $activeGatewayProfile, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import { migrateResumeLastSessionForProfile } from './resume-last-session'
+import { roomMemberStoredId } from './room-views'
 import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
 import {
   $activeSessionId,
@@ -127,8 +128,8 @@ import {
 } from './session-tile-identity'
 import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
+import { checkLiveTurn } from './session-turn-probe'
 import { ackSessionWithOwnerHints, beginBotChatTurn, lightUnreadCompletion, rotateBotChatUnread } from './session-unread'
-import { $sessionListSpansProfiles } from './shell-policy'
 import { $portalShell } from './shell-variant'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
@@ -192,6 +193,7 @@ export {
   holdSessionOwnerUntilForeground,
   releaseSessionOwnerHold
 } from './session-owner-holds'
+export { type LiveTurnVerdict, liveTurnVerdict } from './session-turn-probe'
 import { sweepSessionOwnerHolds } from './session-owner-holds'
 
 /**
@@ -317,10 +319,14 @@ export const LIVE_TURN_PROBE_TIMEOUT_MS = 15_000
 // events/s; the old shape cleared and allocated a new timeout for every one of
 // them. The timer now stays armed and reads `lastEventAt` when it fires, so a
 // token costs a number write instead of a timer swap.
-const sessionEventSilenceTimers = new Map<string, { lastEventAt: number; timer: ReturnType<typeof setTimeout> }>()
+const sessionEventSilenceTimers = new Map<string, {
+  admissionId?: string
+  lastEventAt: number
+  timer: ReturnType<typeof setTimeout>
+}>()
 // One token per status check in flight: an event, a settle, or a newer check
 // drops it, so a late answer cannot act on a turn that moved on.
-const silentTurnChecks = new Map<string, object>()
+const silentTurnChecks = new Map<string, { admissionId?: string }>()
 
 type AmbientGatewayRequest = <R>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<R>
 
@@ -360,57 +366,6 @@ function clearEventSilence(runtimeId: string) {
 
 export function isLiveTurnAwaitingEvents(state: ClientSessionState | undefined): boolean {
   return Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
-}
-
-export type LiveTurnVerdict = 'ended' | 'running' | 'unknown'
-
-interface LiveTurnStatusResponse {
-  sessions?: { id?: string; status?: string }[]
-}
-
-/** What one `session.active_list` snapshot says about `runtimeId`'s turn. A
- *  runtime missing from a well-formed list has been reaped: its turn is over.
- *  `starting` is an agent build for a turn the backend accepted. */
-export function liveTurnVerdict(
-  response: LiveTurnStatusResponse | null | undefined,
-  runtimeId: string
-): LiveTurnVerdict {
-  if (!Array.isArray(response?.sessions)) {
-    return 'unknown'
-  }
-
-  const status = response.sessions.find(session => session.id?.trim() === runtimeId)?.status
-
-  if (status === undefined || status === 'idle') {
-    return 'ended'
-  }
-
-  return status === 'starting' || status === 'waiting' || status === 'working' ? 'running' : 'unknown'
-}
-
-async function checkLiveTurn(runtimeId: string): Promise<LiveTurnVerdict> {
-  const backend = liveTurnBackend
-
-  if (!backend) {
-    return 'unknown'
-  }
-
-  try {
-    // Owner-routed: a turn in another profile's pane is answered by the
-    // backend running it, not by whichever gateway this window shows. An
-    // unresolved owner throws, which counts as no answer.
-    const response = await requestForOwnedSession<LiveTurnStatusResponse>(
-      runtimeId,
-      backend.request,
-      'session.active_list',
-      {},
-      LIVE_TURN_PROBE_TIMEOUT_MS
-    )
-
-    return liveTurnVerdict(response, runtimeId)
-  } catch {
-    return 'unknown'
-  }
 }
 
 type StateUpdate = (state: ClientSessionState) => ClientSessionState
@@ -515,9 +470,15 @@ async function onEventSilence(runtimeId: string) {
     return
   }
 
-  const check = {}
+  const check = { admissionId: armed?.admissionId }
   silentTurnChecks.set(runtimeId, check)
-  const verdict = await checkLiveTurn(runtimeId)
+  // Ask the session's owner, never a different gateway selected in this window.
+  const request = liveTurnBackend?.request
+  const verdict = request
+    ? await checkLiveTurn(runtimeId, check.admissionId, (method, params) =>
+        requestForOwnedSession(runtimeId, request, method, params, LIVE_TURN_PROBE_TIMEOUT_MS)
+      )
+    : 'unknown'
 
   if (silentTurnChecks.get(runtimeId) !== check) {
     return
@@ -526,7 +487,7 @@ async function onEventSilence(runtimeId: string) {
   silentTurnChecks.delete(runtimeId)
 
   if (verdict !== 'ended') {
-    noteSessionEvent(runtimeId)
+    noteSessionEvent(runtimeId, armed?.admissionId)
 
     return
   }
@@ -538,13 +499,19 @@ async function onEventSilence(runtimeId: string) {
 /** Record that this session just produced an event. A live turn that then goes
  *  silent is checked against its backend; a turn still receiving events, or
  *  waiting on the user, is not. */
-export function noteSessionEvent(runtimeId: string) {
+export function noteSessionEvent(runtimeId: string, admissionId?: string) {
   if (!runtimeId) {
     return
   }
 
   const current = $sessionStates.get()[runtimeId]
   const armed = sessionEventSilenceTimers.get(runtimeId)
+
+  // A heartbeat or poll restarts the clock but does not prove a queued
+  // submission has started. Keep its receipt check until the stream arrives.
+  const pendingId = current?.awaitingResponse && !current.turnLive && !current.sawAssistantPayload
+    ? admissionId ?? armed?.admissionId ?? silentTurnChecks.get(runtimeId)?.admissionId
+    : undefined
 
   // Any real event invalidates an in-flight silence verdict, armed or not.
   silentTurnChecks.delete(runtimeId)
@@ -562,12 +529,14 @@ export function noteSessionEvent(runtimeId: string) {
   const now = performance.now()
 
   if (armed) {
+    armed.admissionId = pendingId
     armed.lastEventAt = now
 
     return
   }
 
   sessionEventSilenceTimers.set(runtimeId, {
+    admissionId: pendingId,
     lastEventAt: now,
     timer: setTimeout(() => void onEventSilence(runtimeId), LIVE_TURN_EVENT_SILENCE_MS)
   })
@@ -1564,17 +1533,6 @@ setSessionOwnerResolver(knownOwnerForSession, (id, profile) => lineageAliases(id
   row => (!row.connection_id || row.connection_id === 'local') && normalizeProfileKey(row.profile) === profile && sessionMatchesStoredId(row, id)
 )))
 
-/** The profile whose chat is on screen — the rail's scope.
- *
- *  NOT `$activeGatewayProfile`: a focused tab does not swap the gateway socket,
- *  and every bot chat is served by one pooled backend, so the socket stays on
- *  the launch profile while you read another agent's chat. Keying the rail there
- *  showed one agent's previews in every agent's chat. `bot-row.tsx` documents
- *  the same trap for the roster highlight and resolves it the same way. */
-function railScopeForActiveSession(): string {
-  return previewScopeForRuntime($activeSessionId.get() ?? undefined)
-}
-
 /** The preview-rail profile a runtime's chat belongs to — the bucket whose
  *  pins its agent may use. Same resolution as the rail's own scope, so the
  *  primary's runtime always lands on the bucket in view. */
@@ -1585,13 +1543,7 @@ export function previewScopeForRuntime(runtimeId: string | undefined): string {
   return normalizeProfileKey(profile || $activeGatewayProfile.get())
 }
 
-/** Keep the rail on the chat in view, so switching agents re-homes it. */
-function syncPreviewScope() {
-  setPreviewScope(railScopeForActiveSession())
-}
-
-$activeSessionId.subscribe(syncPreviewScope)
-syncPreviewScope()
+const syncPreviewScope = watchPreviewScope(knownOwnerForSession, previewScopeForRuntime)
 
 /** The mode of the backend that serves `owner`: the route's own `mode`, else
  *  its registry connection's kind, else the socket already dialed for it (a
@@ -1708,9 +1660,7 @@ export function storedSessionIdForRuntimeId(sessionId: string): null | string {
   // the same tick, while the resume sets the runtime active before the view
   // republishes the mirror. The composer's control read lands in that gap
   // and, with nothing to translate, never reaches the stored-id hint.
-  const selected = $selectedStoredSessionId.get()
-
-  return sessionId === $activeSessionId.get() && selected ? selected : null
+  return (sessionId === $activeSessionId.get() && $selectedStoredSessionId.get()) || roomMemberStoredId(sessionId)
 }
 
 const BOT_CHAT_SCOPE_KEY = 'hermes.desktop.botChatSessions.v1'
@@ -1768,10 +1718,10 @@ export function isBotChatSession(sessionId: null | string | undefined): boolean 
 }
 
 /** Pane/runtime caches use bare stored IDs: never retarget an open surface to another gateway's
- * same-ID session. Only the redesign's cross-profile list asks; classic opens as main does. A
- * verdict only: the internal open paths refuse quietly, the user's open says why. */
+ * same-ID session. Only a cross-profile list asks (the redesign, or classic's All Profiles); one
+ * profile's list opens as main does. A verdict only: internal opens refuse quietly, the user's says why. */
 export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute): boolean {
-  if (!owner?.connectionId || !$sessionListSpansProfiles.get()) {
+  if (!owner?.connectionId || $sessionListProfileScope.get() !== ALL_PROFILES) {
     return true
   }
 

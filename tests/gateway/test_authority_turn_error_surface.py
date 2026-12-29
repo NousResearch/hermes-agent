@@ -342,6 +342,7 @@ def test_unconfigured_profile_resolution_failure_invents_no_provider():
     surface = complete['error_surface']
     assert (surface['layer'], surface['code']) == ('auth', 'auth_permanent')
     assert 'provider' not in surface and 'auth_kind' not in surface
+    assert surface['provider_missing'] is True
 
 
 def test_oauth_auth_kind_override_survives_authority_and_managed_worker():

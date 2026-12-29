@@ -1104,6 +1104,21 @@ def _migrate_to_61(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "Set voice.gpt_live.model: gpt-live-1.1 to pin the older model everywhere.")
 
 
+def _migrate_to_63(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 62 → 63: a paste stays ordinary text up to 50 lines / 10,000 characters. Full-config saves wrote the
+    # old defaults out, so each saved value still equal to its old default moves; any other (0 = never) is the user's.
+    moved = []
+    for key, old, new in (("paste_collapse_threshold", 5, 50), ("paste_collapse_threshold_fallback", 5, 50),
+                          ("paste_collapse_char_threshold", 2000, 10_000)):
+        if config.get(key) == old:
+            config[key] = new
+            moved.append(f"{key}={new} (was: {old})")
+    if moved:
+        _record(results, quiet, ", ".join(moved),
+                "  ✓ Longer pastes now stay as text in the input (up to 50 lines or 10,000 characters). To choose your "
+                "own limits: hermes config set paste_collapse_threshold / paste_collapse_char_threshold")
+
+
 _LSP_DEFAULTS = (
     ("enabled", True, False, "disabled automatic language servers",
      "  ✓ Background language servers are off. To opt back in: hermes config set lsp.enabled true"),
@@ -1304,6 +1319,20 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (61, _migrate_to_61),
     # 61 → 62: the seeded Gemini TTS model retires 2027-01-30; follow the 3.8 default (see _migrate_to_62).
     (62, _migrate_to_62),
+    # 62 → 63: saved old paste-collapse limits follow the larger defaults (see _migrate_to_63).
+    (63, _migrate_to_63),
+    # 63 → 64: compression.hygiene_hard_message_limit defaulted to 400 until June 2026 and full-config saves
+    # wrote it out. 400 messages is a few busy turns: it compacted large-window chats far below their token
+    # threshold. Drop only that exact value; any other limit is the user's.
+    (64, _rewrite_stale_default(
+        section="compression", key="hygiene_hard_message_limit", old=400, new=None,
+        # With compression off this number is the only cap on what a turn sends: keep it.
+        extra_guard=lambda raw: str(raw.get("enabled", True)).lower() in {"true", "1", "yes"},
+        added="removed compression.hygiene_hard_message_limit: 400 (the old default)",
+        message=(
+            "  ✓ Long chats are no longer compacted at 400 messages (the old default of "
+            "compression.hygiene_hard_message_limit). They compact when the context fills up. "
+            "Set the key to a number to keep a message limit."))),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

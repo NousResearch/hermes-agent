@@ -32,7 +32,7 @@ from agent.auxiliary_client import (
     aux_interrupt_protection,
     extract_content_or_reasoning,
 )
-from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, gate_anchor_trailer
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
@@ -56,6 +56,8 @@ from agent.compaction.skills import (
     _build_verbatim_user_section,
     _collect_ghosted_skill_names,
     _reinject_pruned_skill_markers,
+    _strip_recovery_footer,
+    regate_recovery_text,
 )
 from agent.compaction.stubs import (
     _MAX_PRUNED_SKILL_MARKERS,
@@ -64,13 +66,15 @@ from agent.compaction.stubs import (
     _extract_pruned_skill_names,
     elide,
     fallback_tool_action,
+    shortened_result,
+    tool_calls_by_result_index,
     unfinished_outcome,
 )
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
-from agent.model_metadata import estimate_messages_tokens_rough
+from agent.model_metadata import CHARS_PER_TOKEN, estimate_messages_tokens_rough
 from agent.redact import redact_sensitive_text
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
@@ -87,7 +91,7 @@ from session_rules.turns import (
 )
 
 if TYPE_CHECKING:
-    from agent.context_compressor import _HandoffScan
+    from agent.compaction.context_compressor import _HandoffScan
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +149,11 @@ def label_records_before_summary(turns: Sequence[dict[str, Any]], records: Seque
     return out
 
 
+def summary_output_cap(summary_budget_tokens: int) -> int:
+    """Hard character cap on a model-written summary body asked for *summary_budget_tokens* tokens."""
+    return max(_FALLBACK_SUMMARY_MAX_CHARS, _SUMMARY_OUTPUT_BUDGET_MULTIPLE * CHARS_PER_TOKEN * max(0, summary_budget_tokens))
+
+
 def carried_task(previous_summary: Optional[str]) -> str:
     """The task the previous summary recorded, for a fallback whose window holds no newer request."""
     if not previous_summary:
@@ -156,6 +165,13 @@ def carried_task(previous_summary: Optional[str]) -> str:
 
 _SUMMARY_FAILURE_COOLDOWN_SECONDS = 600
 _FALLBACK_SUMMARY_MAX_CHARS = 8_000
+# The summary call sends no max_tokens (thinking models burn a forwarded cap), so the model can write far past
+# the budget it was asked for; every later compaction then re-reads the bloat as its previous summary. A
+# committed model-written body is capped at this multiple of its token budget.
+_SUMMARY_OUTPUT_BUDGET_MULTIPLE = 2
+# Iterative updates: the previous summary may take at most this share of ``_SUMMARY_INPUT_MAX_CHARS``; the new
+# turns get the rest, so previous summary + turns never exceed the one input cap together.
+_PREVIOUS_SUMMARY_INPUT_SHARE = 0.5
 _FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS = 3_000
 
 # Enough of the user's latest message to name its language.
@@ -496,7 +512,7 @@ def _archive_watermark_for(
             return None
         if start_watermark is None:
             start_watermark = watermark_of(session_id)
-    from agent.compaction.conversation_compression_watermark import held_archive_watermark
+    from agent.compaction.persistence.store import held_archive_watermark
 
     return held_archive_watermark(
         session_db,
@@ -572,7 +588,7 @@ def _looks_like_compaction_summary(msg: dict[str, Any], content: str) -> bool:
 
 def _salvage_reduce_todo_snapshot(out: list[dict[str, Any]]) -> None:
     """Last-resort shrink: drop the synthetic todo snapshot, keeping only a pruned-skill reload notice if present."""
-    from agent.conversation_compression import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
+    from agent.compaction.conversation_compression import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
 
     for i in range(len(out) - 1, -1, -1):
         msg = out[i]
@@ -603,13 +619,14 @@ def salvage_grown_transcript(
     out = [dict(msg) if isinstance(msg, dict) else msg for msg in candidate]
     tool_indices = [i for i, msg in enumerate(out) if isinstance(msg, dict) and msg.get("role") == "tool"]
     keep_tools = set(tool_indices[-_SALVAGE_KEEP_RECENT_TOOLS:])
+    calls = tool_calls_by_result_index(out)
     for index, msg in enumerate(out):
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "tool" and index not in keep_tools:
             content = msg.get("content")
             if isinstance(content, str) and len(content) > _PRUNE_MIN_CHARS:
-                msg["content"] = _PRUNED_TOOL_PLACEHOLDER
+                out[index] = msg = shortened_result(msg, _PRUNED_TOOL_PLACEHOLDER, calls.get(index, ("unknown", ""))[0])
         content = msg.get("content")
         if (
             isinstance(content, str)
@@ -727,11 +744,11 @@ class SummaryDispatchMixin:
         """Run the summary LLM; a cancellation rolls back the handoff scan's self-heal mutation first.
         A deterministic pin (repeated stall, #112420) skips the LLM: ``None`` lets Phase 3 insert the static
         fallback summary, or abort under ``abort_on_summary_failure`` exactly like a failed summary call."""
-        from agent.context_compressor import take_deterministic_summary_pin
+        from agent.compaction.context_compressor import take_deterministic_summary_pin
         if take_deterministic_summary_pin():
             # A detached stale attempt must not stamp error state or mutate the shared telemetry dict
             # the fallback owns; unwind as a cancellation before any write lands.
-            from agent.conversation_compression import _raise_if_stale_attempt
+            from agent.compaction.conversation_compression import _raise_if_stale_attempt
 
             _raise_if_stale_attempt(self)
             # Surfaces through the fallback summary's reason line and the host's one-shot user warning.
@@ -758,7 +775,7 @@ class SummaryDispatchMixin:
             # The caller's own generation rides a ContextVar because shared compressor attributes can
             # only name the current owner, never the caller's attempt. Working-attempt comparison (not
             # the entry generation) so a no-op claim does not suppress the owning attempt's rollback.
-            from agent.conversation_compression import _caller_attempt_is_current
+            from agent.compaction.conversation_compression import _caller_attempt_is_current
 
             if _caller_attempt_is_current(self):
                 self._previous_summary = scan.previous_summary_before
@@ -821,6 +838,8 @@ class SummaryGenerationMixin:
     """Summary LLM dispatch, prompt assembly, static fallback, and failure classification."""
 
     if TYPE_CHECKING:
+        _SUMMARY_INPUT_MAX_CHARS: int
+        _session_id: str
         _apply_summary_route: Any
         _bound_summary_input: Any
         _clear_compression_failure_cooldown: Any
@@ -863,23 +882,20 @@ class SummaryGenerationMixin:
         relevant_files: list[str] = []
         blockers: list[str] = []
         last_dropped_turns: list[str] = []
-        call_id_to_tool: dict[str, tuple[str, str]] = {}
+        # Keyed by result position: a reused tool_call_id must not label an old result with a later call.
+        call_for_result = tool_calls_by_result_index(turns_to_summarize)
         for msg in turns_to_summarize:
             if msg.get("role") != "assistant":
                 continue
             for tc in msg.get("tool_calls") or []:
-                name, raw_args = _extract_tool_call_name_and_args(tc)
-                args = _redact_compaction_text(raw_args)
-                call_id = str(_tc_get(tc, "id") or "")
-                if call_id:
-                    call_id_to_tool[call_id] = (name, args)
+                args = _redact_compaction_text(_extract_tool_call_name_and_args(tc)[1])
                 if args:
                     try:
                         parsed = json.loads(args)
                     except Exception:
                         parsed = args
                     _collect_paths_from_jsonish(parsed, relevant_files)
-        for msg in turns_to_summarize:
+        for position, msg in enumerate(turns_to_summarize):
             role = msg.get("role", "unknown")
             source = _turns.user_row_provenance(msg, for_task=True) if role == "user" else None
             synthetic_user = source is not None and source.is_synthetic
@@ -908,7 +924,8 @@ class SummaryGenerationMixin:
                 elif text:
                     assistant_actions.append(text)
             elif role == "tool":
-                tool_name, tool_args = call_id_to_tool.get(str(msg.get("tool_call_id") or ""), ("unknown", ""))
+                tool_name, raw_tool_args = call_for_result.get(position, ("unknown", ""))
+                tool_args = _redact_compaction_text(raw_tool_args)
                 tool_actions.append(fallback_tool_action(tool_name, tool_args, msg, text))
                 if re.search(r"\b(error|failed|exception|traceback|timeout|timed out|fatal)\b", text, re.IGNORECASE):
                     blockers.append(text[:500])
@@ -931,7 +948,7 @@ class SummaryGenerationMixin:
         active_task = f"User asked: {user_asks[-1]!r}" if user_asks else carried_task(self._previous_summary) or _NO_USER_TASK_SENTINEL
         previous_summary_note = ""
         if self._previous_summary:
-            previous_summary = redact_sensitive_text(self._previous_summary.strip())
+            previous_summary = redact_sensitive_text(self._carried_previous_summary().strip())
             previous_summary = elide(previous_summary, _FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS)
             previous_summary_note = (
                 "\n\n## Previous Summary Snapshot\n"
@@ -986,25 +1003,107 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, _pruned_names)
-        return self._augment_summary_lean(summary, turns_to_summarize)
+        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
+
+    # The in-flight user row compress() restates after this summary, bound only while compress() writes
+    # it. The deterministic task-snapshot and verbatim-user sections skip that row: the restatement right
+    # after the summary is its copy, so quoting it here as well would repeat it on every compaction.
+    _restated_inflight_row: Optional[dict[str, Any]] = None
+
+    def _section_turns(self, turns_to_summarize: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """*turns_to_summarize* without the row :attr:`_restated_inflight_row` names (its last equal copy)."""
+        restated = self._restated_inflight_row
+        if restated is None:
+            return turns_to_summarize
+        for idx in range(len(turns_to_summarize) - 1, -1, -1):
+            row = turns_to_summarize[idx]
+            if row is restated or (isinstance(row, dict) and row.get("role") == "user" and row == restated):
+                return [*turns_to_summarize[:idx], *turns_to_summarize[idx + 1:]]
+        return turns_to_summarize
+
+    # Reads the tool names the session's model can call now; the host binds it (``bind_tool_names``). Read at
+    # each compaction, not copied: the session's tool list changes after the compressor is built.
+    _tool_names_reader: Optional[Callable[[], Optional[frozenset[str]]]] = None
+
+    @property
+    def available_tool_names(self) -> Optional[frozenset[str]]:
+        """Tool names the session's model can call, when the host knows them; ``None`` (unknown) keeps every
+        ``session_search`` recovery pointer. A pointer to a tool the model does not have sends it to a dead call."""
+        reader = self._tool_names_reader
+        if reader is None:
+            return None
+        try:
+            names = reader()
+        except Exception:
+            logger.debug("could not read the session's tool names; keeping recovery pointers", exc_info=True)
+            return None
+        return None if names is None else frozenset(names)
+
+    @available_tool_names.setter
+    def available_tool_names(self, names: Optional[frozenset[str]]) -> None:
+        fixed = None if names is None else frozenset(names)
+        self._tool_names_reader = None if fixed is None else (lambda: fixed)
+
+    def bind_tool_names(self, reader: Optional[Callable[[], Optional[frozenset[str]]]]) -> None:
+        """Bind the host's live reader of the session's callable tool names; ``None`` unbinds (unknown)."""
+        self._tool_names_reader = reader
+
+    def _session_search_available(self) -> bool:
+        """Whether recovery text may name ``session_search``: the tool is callable, or the toolset is unknown."""
+        names = getattr(self, "available_tool_names", None)
+        return names is None or "session_search" in names
+
+    def _regate_recovery_text(self, text: str) -> str:
+        """*text*'s generated recovery footer and anchor trailer rewritten for the tools the session has now: a
+        prepared summary was written when the pass ran, maybe for another agent or a pre-gate build."""
+        return regate_recovery_text(text, self._session_id, self._session_search_available())
+
+    def _carried_previous_summary(self) -> str:
+        """The previous summary as this compaction reuses it (iterative prompt, fallback snapshot): without its
+        recovery footer, which names the earlier region's count and is rebuilt for this one, and with its anchor
+        trailer naming ``session_search`` only when the session can call it now."""
+        if not self._previous_summary:
+            return ""
+        text, _ = _strip_recovery_footer(self._previous_summary)
+        return gate_anchor_trailer(text, self._session_search_available())
+
+    def _bounded_previous_summary(self) -> str:
+        """The previous summary as the iterative prompt carries it: at most its share of the input cap."""
+        if not self._previous_summary:
+            return ""
+        return self._bound_summary_input(
+            self._carried_previous_summary(), int(self._SUMMARY_INPUT_MAX_CHARS * _PREVIOUS_SUMMARY_INPUT_SHARE))
+
+    def _turns_input_cap(self) -> int:
+        """What the new turns may use of the input cap once the previous summary took its part."""
+        return max(1, self._SUMMARY_INPUT_MAX_CHARS - len(self._bounded_previous_summary()))
 
     def _demote_stale_tail_tools(self, messages: list[dict[str, Any]], tail_start: int) -> list[dict[str, Any]]:
         """Lean mode: demote stale tail tool results to recovery stubs (``demote_stale_tail_tools``)."""
-        result, demoted = demote_stale_tail_tools(messages, tail_start, getattr(self, "_session_id", "") or "")
+        result, demoted = demote_stale_tail_tools(messages, tail_start, self._session_id,
+                                                  searchable=self._session_search_available())
         if demoted and not self.quiet_mode:
             logger.info("Lean tail: demoted %d stale tool result(s)", demoted)
         return result
 
     def _augment_summary_lean(self, summary: str, turns_to_summarize: list[dict[str, Any]]) -> str:
         """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
+        searchable = self._session_search_available()
         if getattr(self, "tail_mode", "lean") != "lean":
+            summary = self._regate_recovery_text(summary)
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
+        # A summarizer that repeats the previous summary's sections repeats its footer (the earlier region's
+        # count) and anchor trailer: drop the footer so this region's is built, and gate the trailer.
+        summary, _ = _strip_recovery_footer(summary)
+        summary = gate_anchor_trailer(summary, searchable)
         for heading, build in (
-            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
+            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(
+                turns_to_summarize, searchable=searchable))),
             (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
-            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(getattr(self, "_session_id", "") or "", len(turns_to_summarize))),
+            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(
+                self._session_id, len(turns_to_summarize), searchable=searchable)),
         ):
             if heading not in summary:
                 summary += build()
@@ -1186,19 +1285,22 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         if getattr(self, "tail_mode", "lean") == "lean":
             records = self._serialize_records_for_summary(turns_to_summarize)
             slices: list = []
-            content_to_summarize, coverage = self._sample_summary_records(records, slices)
+            searchable = self._session_search_available()
+            content_to_summarize, coverage = self._sample_summary_records(
+                records, slices, max_chars=self._turns_input_cap(), recovery_hint=searchable)
             self._record_summary_input_coverage(coverage)
             # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
             # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
             typed_turns = typed_summary_messages(
                 turns_to_summarize, records, slices,
                 lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-                self._render_tool_args_for_summary,
+                self._render_tool_args_for_summary, recovery_hint=searchable,
             )
             content_to_summarize = TYPED_TURNS_POINTER
         else:
             typed_turns = []
-            content_to_summarize = self._bound_summary_input(self._serialize_for_summary(turns_to_summarize))
+            content_to_summarize = self._bound_summary_input(
+                self._serialize_for_summary(turns_to_summarize), self._turns_input_cap())
         content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
         has_user_turn = getattr(self, "_summary_has_user_turn", None)
         if has_user_turn is None:
@@ -1213,18 +1315,21 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content = strip_think_blocks(None, content).strip() or content
             # The summarizer may echo secrets verbatim; redact the output too.
             summary = _redact_compaction_text(content.strip())
+            # Hard output cap before the deterministic sections are added (they carry their own bounds).
+            summary = elide(summary, summary_output_cap(summary_budget))
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             # Ground the snapshot first: it replaces that whole section, so a marker deduped into it would be lost.
-            summary = self._ground_historical_task_snapshot(summary, [m for m in turns_to_summarize if not is_before_summary(m)])
+            summary = self._ground_historical_task_snapshot(
+                summary, [m for m in self._section_turns(turns_to_summarize) if not is_before_summary(m)])
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
-            summary = self._augment_summary_lean(summary, turns_to_summarize)
+            summary = self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:
             # the fallback already advanced _previous_summary and owns the cooldown/error fields. The
             # candidate itself is discarded downstream by the working-attempt check; bail here so the
             # attribute writes never land. Entry-generation claims (lock sit-outs) do not count; the
             # working marker is the ownership boundary for summary state.
-            from agent.conversation_compression import _raise_if_stale_attempt
+            from agent.compaction.conversation_compression import _raise_if_stale_attempt
 
             _raise_if_stale_attempt(self)
             self._record_summary_success(summary)
@@ -1276,8 +1381,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             _session_log_section = _LEAN_SESSION_LOG_SECTION.format(log_budget=summary_budget // 3)
         _template_sections = self._summary_template_sections(_section, summary_budget, _session_log_section)
         if self._previous_summary:
-            # Iterative update. Bound the previous summary too: a rehydrated handoff can be huge.
-            _bounded_previous_summary = self._bound_summary_input(self._previous_summary)
+            # Iterative update. Bound the previous summary to its share: a rehydrated handoff can be huge,
+            # and the turns were bounded to what it leaves of the one input cap.
+            _bounded_previous_summary = self._bounded_previous_summary()
             instructions = f"""{_summarizer_preamble}
 
 You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.
@@ -1410,7 +1516,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         """Classify a summary-call failure; retry once on the main model (returning its result) or arm a cooldown (None)."""
         # A detached stale attempt must not arm a failure cooldown or stamp error state the fallback
         # attempt owns; unwind as a cancellation so none of the shared-state writes below can land.
-        from agent.conversation_compression import _raise_if_stale_attempt
+        from agent.compaction.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
         # Clear any prior server-error abort before recording this fresh attempt (cooldown bypasses this).

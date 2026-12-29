@@ -88,7 +88,7 @@ def _session_db(tmp_path, *session_ids):
 def _agent(db, session_id="s1", model="claude-opus-4-6", route=ANTHROPIC):
     from agent.agent_runtime_helpers import copy_reasoning_content_for_api
     from agent.message_sanitization import ReasoningReplayRoute
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     agent = SimpleNamespace(
         api_mode="anthropic_messages", provider=route[0], model=model, base_url=route[1],
@@ -132,8 +132,8 @@ def _patch_assembly_loop(monkeypatch, selector=None):
 
 def _compact_in_place(store, session_id, retained):
     """The in-place compaction commit: same session id, transcript replaced, the commit's model_config patch."""
-    from agent.compaction.conversation_compression_archive import commit_compaction
-    from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR
+    from agent.compaction.persistence.store import commit_compaction
+    from agent.compaction.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR
 
     commit_compaction(
         store, store, session_id, copy.deepcopy(retained),

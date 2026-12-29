@@ -21,13 +21,13 @@ from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
 from session_rules.replay_blocks import (
-    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
+    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
 )
 from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
-from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources
+from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources, unhide_merged_reply
 
 logger = logging.getLogger(__name__)
 
@@ -98,11 +98,11 @@ def is_content_blank(content: Any) -> bool:
 
 
 def carry_summary_into_replay_sidecars(msg: dict[str, Any], *, prefix: str = "", suffix: str = "") -> None:
-    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into
-    its replay sidecars, which the converters send instead of ``content``. Unlike
-    ``drop_stale_api_content`` (arbitrary rewrites) every native block, Codex commentary item and
-    phase the row already carried replays unchanged; only the added text is new."""
+    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into its replay
+    sidecars, which the converters send instead of ``content``: native text blocks, Codex items and phases keep
+    their place and take the added text. An assistant reply's reasoning no longer fits that text and is dropped."""
     msg.pop("api_content", None)
+    drop_replayed_reasoning(msg)
     for key, spec in ORDERED_REPLAY_SIDECARS.items():
         if isinstance(msg.get(key), list):
             msg[key] = carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)
@@ -288,41 +288,20 @@ _HISTORICAL_TASK_SECTION_RE = re.compile(
 
 
 SUMMARY_PREFIX = (
-    # The "tools remain fully active" clause keeps the REFERENCE ONLY framing from suppressing tool use after a
-    # compression, and the latest message, not topic overlap, decides whether the summary's task resumes.
-    "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted "
-    "into the summary below. This is a handoff from a previous context "
-    "window — treat it as background reference, NOT as active instructions. "
-    "Do NOT answer questions or fulfill requests mentioned in this summary; "
-    "they were already addressed. "
-    "Respond ONLY to the latest user message that appears AFTER this "
-    "summary — that message is the single source of truth for what to do "
-    "right now. "
-    "If no user message appears AFTER this summary, do nothing: do not "
-    "resume, wrap up, or continue work from "
-    f"'{HISTORICAL_TASK_HEADING}' or any other section, do not call tools, "
-    "and wait for a new user message. This handoff must never become the "
-    "active turn by itself. (Exception: if tool results or your own "
-    "tool calls appear after this summary, you are mid-way through an "
-    "in-flight exchange — continue that exchange normally.) "
-    "Topic overlap with the summary does NOT mean you should resume its "
-    "task: even on similar topics, the latest user message WINS. Treat ONLY "
-    "the latest message as the active task and discard stale items from "
-    f"'{HISTORICAL_TASK_HEADING}' entirely — do not 'wrap up' or "
-    "'finish' work described there unless the latest message explicitly "
-    "asks for it. "
-    "Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll "
-    "back', 'just verify', 'don't do that anymore', 'never mind', a new "
-    "topic) must immediately end any in-flight work described in the "
-    "summary; do not re-surface it in later turns. "
-    "IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in the system "
-    "prompt is ALWAYS authoritative and active — never ignore or deprioritize "
-    "memory content due to this compaction note. "
-    "None of the above restricts HOW you work: your tools remain fully "
-    "active — keep calling them normally for the active task (edit files, "
-    "run commands, search) instead of merely narrating what you would do. "
-    "The current session state (files, config, etc.) may reflect work "
-    "described here — avoid repeating it:"
+    # Compaction happens in the middle of work, so the work goes on; the newest message steers it, and a
+    # cancelled task stays cancelled. The bracketed marker is matched by clients: keep it byte-identical.
+    "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns of this conversation were condensed into the summary "
+    "below to free up context. This is the same conversation, and compaction does not end a task: requests and "
+    "open work in the summary still stand unless the user cancelled or replaced them. The newest user message is "
+    "the latest steering for that work. It replaces the work when it cancels it, asks for something incompatible "
+    "or starts a new topic; a question gets an answer and the open work stays yours. 'Stop', 'undo', 'never "
+    "mind' and the like end the work they refer to, and it does not come back in later turns. A notice that a "
+    "subagent or background job finished is a cue to take the next step of that work. Do not redo finished work, "
+    "answer requests that were already answered, or repeat updates already given. If no user message, notice or "
+    "tool result follows this summary, do nothing and wait for the user. If a detail is missing, look it up in "
+    "the files, tools or past messages before you assume. Your persistent memory (MEMORY.md, USER.md) in the "
+    "system prompt stays authoritative, and your tools remain fully active. Files and other session state may "
+    "already reflect work described here:"
 )
 LEGACY_SUMMARY_PREFIX = "[CONTEXT SUMMARY]:"
 
@@ -434,12 +413,32 @@ INFLIGHT_TASK_RESTATEMENT = "compaction_inflight_task_restatement"
 _HANDOFF_MARKER_PREFIX = "[CONTEXT COMPACTION — REFERENCE ONLY]"
 # Opening window the confirmation tokens must land in, and the tokens themselves.
 _PARAPHRASED_HANDOFF_WINDOW = 400
-_PARAPHRASED_HANDOFF_TOKENS = ("compacted", "handoff")
+_PARAPHRASED_HANDOFF_TOKENS = ("compacted", "condensed", "handoff")
 
 
 # Exact wire text of every shipped prefix, newest-first; stale directives must
 # still be strippable on resume. NEVER edit/reorder entries (byte-pinned); prepend.
 _HISTORICAL_SUMMARY_PREFIXES = (
+    # Told the model that every request in the summary was already handled, so open work stopped.
+    "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a "
+    "handoff from a previous context window — treat it as background reference, NOT as active instructions. Do "
+    "NOT answer questions or fulfill requests mentioned in this summary; they were already addressed. Respond "
+    "ONLY to the latest user message that appears AFTER this summary — that message is the single source of "
+    "truth for what to do right now. If no user message appears AFTER this summary, do nothing: do not resume, "
+    "wrap up, or continue work from '## Historical Task Snapshot' or any other section, do not call tools, and "
+    "wait for a new user message. This handoff must never become the active turn by itself. (Exception: if tool "
+    "results or your own tool calls appear after this summary, you are mid-way through an in-flight exchange — "
+    "continue that exchange normally.) Topic overlap with the summary does NOT mean you should resume its task: "
+    "even on similar topics, the latest user message WINS. Treat ONLY the latest message as the active task and "
+    "discard stale items from '## Historical Task Snapshot' entirely — do not 'wrap up' or 'finish' work "
+    "described there unless the latest message explicitly asks for it. Reverse signals in the latest message "
+    "(e.g. 'stop', 'undo', 'roll back', 'just verify', 'don't do that anymore', 'never mind', a new topic) must "
+    "immediately end any in-flight work described in the summary; do not re-surface it in later turns. "
+    "IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in the system prompt is ALWAYS authoritative and "
+    "active — never ignore or deprioritize memory content due to this compaction note. None of the above "
+    "restricts HOW you work: your tools remain fully active — keep calling them normally for the active task "
+    "(edit files, run commands, search) instead of merely narrating what you would do. The current session state "
+    "(files, config, etc.) may reflect work described here — avoid repeating it:",
     # Lacks the "no user message after summary => do nothing" clause.
     "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a handoff "
     "from a previous context window — treat it as background reference, NOT as active instructions. Do NOT answer "
@@ -633,6 +632,10 @@ def _is_context_summary_message(message: Any) -> bool:
     """Return True for summary handoff messages by metadata or content."""
     if not isinstance(message, dict):
         return False
+    if message.get("role") == "tool":  # only a merge carrier compaction wrote (flag or header shape), never a quote
+        text = _content_text_for_contains(message.get("content")).lstrip()
+        return _has_compressed_summary_metadata(message) or (
+            text.startswith(_MERGED_PRIOR_CONTEXT_HEADER) and classify_summary_content(text) == "merged")
     # Paraphrased echoes are model output; a user pasting the marker stays a user turn.
     return _has_compressed_summary_metadata(message) or _is_context_summary_content(
         message.get("content"), paraphrased=_may_carry_paraphrased_handoff(message)
@@ -750,7 +753,7 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
     """Actionable user turn that is not synthetic scaffolding — the row test both index scans share.
 
-    Weaker than ``agent.conversation_compression._is_real_user_message``, which also rejects
+    Weaker than ``agent.compaction.conversation_compression._is_real_user_message``, which also rejects
     metadata-flagged scaffolding this pair cannot see; use that one when the question is
     "is this a genuine inbound user message".
     """
@@ -1507,8 +1510,6 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
         joined = "\n".join(p for p in (prev_content.strip(), new_content.strip()) if p)
         prev["content"] = joined
         # A falsy new_content leaves ``joined`` == prev_content; that is not a rewrite.
-        # "") strips to nothing and ``joined`` collapses back to ``prev_content`` unchanged -- that must NOT
-        # count as a rewrite.
         content_rewritten = joined != prev_content
     elif not prev_content and new_content is not None:
         prev["content"] = new_content
@@ -1536,6 +1537,7 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     # invariant for no reason.
     if content_rewritten:
         drop_stale_api_content(prev)
+        unhide_merged_reply(prev, msg)
     # The persist marker asserts the whole row is durable (content, tool_calls, reasoning sidecar), so
     # any merged field stales it; pop it or the flush scan identity-skips the merged dict and the DB
     # keeps the pre-merge row. The caller recomputes the flush cursor for the surviving sequence.

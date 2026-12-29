@@ -279,7 +279,7 @@ SESSION_USAGE = {"input_tokens": 500, "output_tokens": 80, "cache_read_tokens": 
 def test_session_usage_event_feeds_mains_status_bar_attributes(make_agent):
     """The wave_a2 `session.usage` frame (session-cumulative) lands on the attributes main's status
     bar, spinner and /usage read: counters, pin, estimate marker, latency/velocity, rate limits."""
-    from agent.compaction.context_breakdown import context_display_source
+    from agent.compaction.ui.display import context_display_source
     from agent.compaction.context_accounting import is_context_pinned
     agent, _ = make_agent([frame("session.usage", {"usage": SESSION_USAGE}, admission=None),
                            frame("message.complete", {"text": "x", "outcome": "completed"})])

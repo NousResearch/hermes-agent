@@ -26,6 +26,7 @@ from pathlib import PurePosixPath
 from typing import Optional
 
 from agent.file_safety import is_project_env_basename
+from gateway.platforms.event import fit_name_component
 from gateway.platforms.base import (
     _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _MEDIA_DELIVERY_DENIED_PREFIXES, _ROOT_CREDENTIAL_PATHS)
 from gateway.session_context import scoped_current_session_id, scoped_session_key
@@ -127,7 +128,8 @@ def fetch_remote_media(path: str, session_key: str = "") -> Optional[str]:
                 or is_project_env_basename(posixpath.basename(resolved))):
             return None
         basename = re.sub(r"[^\w.\-]", "_", posixpath.basename(resolved)) or "file"
-        dest = get_document_cache_dir() / f"remote_{uuid.uuid4().hex[:12]}_{basename}"
+        dest = get_document_cache_dir() / fit_name_component(f"remote_{uuid.uuid4().hex[:12]}_", basename)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         env.fetch_file(resolved, dest, max_bytes=_FETCH_MAX_BYTES)
     except FileFetchError as exc:
         logger.warning("Remote media fetch of %s skipped: %s", _log_safe_path(candidate), exc)

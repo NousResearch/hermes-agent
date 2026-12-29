@@ -51,21 +51,11 @@ The helpers:
 | `wait_for_load()` | Wait for the page to finish loading. |
 | `page_info()` | Summarize the current page state. |
 | `js(expr)` | Evaluate JavaScript and return the value (wrap function bodies as `js('(() => {...})()')`). |
-| `page_list(find='')` | The page's visible text and its buttons, links and fields in order, each control with a ref such as `kfdqw12`. |
-| `click_ref(ref)` | Click a ref with the mouse. Returns what changed: controls, notices, the URL, new tabs, an open dialog. |
-| `fill_ref(ref, text)` | Replace a field's text or pick a select's option by label (added to the others where several are allowed). Returns what changed. |
-| `fill_input(selector, text)` | Type into an input by CSS selector. |
+| `fill_input(selector, text)` | Type into an input. |
 | `click_at_xy(x, y)` | Click viewport coordinates. |
 | `capture_screenshot()` | Save a screenshot and print its path. |
-| `cdp('Domain.method', **kwargs)` | Raw CDP, for what the helpers do not cover. |
+| `cdp('Domain.method', **kwargs)` | Raw CDP — e.g. `cdp('Accessibility.getFullAXTree')` for the accessibility tree, `cdp('DOM.getBoxModel', backendNodeId=n)` for click coordinates. |
 | `ensure_real_tab()` | Recover from a stale or internal tab. |
-
-A ref names one control and stays valid across calls until the page navigates or redraws that control;
-after that it is refused, never used on something else. `click_ref` and `fill_ref` also refuse a control that
-is hidden, disabled or covered. A click never presses another listed control inside the one named, and waits
-for a moving control to stop. A fill refuses a value the field would shorten, round or drop, and says so if the
-page changes the value afterwards. Password, card and one-time-code fields show only as `filled`. Frames from
-another site are named but not listed.
 
 The model batches a whole sub-procedure (navigate, wait, extract, act) into one
 call instead of spending a call per action:
@@ -85,12 +75,24 @@ messaging platforms you can ask the agent to send you a screenshot — it arrive
 as a native photo attachment.
 
 **Parameters.** Besides `code`, the tool takes `timeout_s` (default 300, max
-1800) and `session`. Each `session` name gets its own driver process and its
-own browser (a separate Chromium locally, a separate cloud browser on cloud
-providers), so parallel subagents or simultaneous chats don't clobber one
-shared browser. Omitting `session` uses the shared default session, which is
-fine for one-at-a-time browsing. When [real-profile browsing](#real-profile-browsing-use-your-own-logins)
-is on, the tool also exposes a `local` flag (see that section).
+1800) and `session`. Each `session` name gets its own driver process and its own
+browser (a separate Chromium locally, a separate cloud browser on cloud
+providers), or its own tab on a browser you connected, so parallel subagents or
+simultaneous chats don't clobber one shared browser. Calls without `session`
+share one driver process, and each conversation (a chat, a subagent, a cron run)
+drives its own tab there, so on one shared browser (`/browser connect`,
+`browser.cdp_url`) none of them continues on another's page. To continue on the
+same page across conversations, for example in a subagent, pass the same
+`session` name in both. On a browser you connected yourself, each conversation
+leaves its tab open when it ends. When [real-profile
+browsing](#real-profile-browsing-use-your-own-logins) is on, the tool also
+exposes a `local` flag (see that section).
+
+An [API server](./api-server.md) client that sends its own `conversation_history`
+to `/v1/responses` or `/v1/runs` starts a new conversation, and so a new tab, with
+every request, even when it repeats the same `conversation` name. Send the same
+`X-Hermes-Session-Key` header with each request (or, on `/v1/runs`, the same
+`session_id`) to stay on one tab.
 
 :::note
 `browser_exec` executes model-written Python on your machine, so it is only

@@ -162,7 +162,7 @@ def _profile_role(profile_dir: Path) -> str:
     WHO to message for a job. A friendly ``display_name`` (``hermes profile rename``) that
     differs from both the folder id and the title leads the line, so an untagged
     "talk to Scribe" maps to the folder handle without a disk search (#100671).
-    Single-line, ≤160 chars, "" when nothing. Never raises."""
+    Single-line, ≤320 chars, "" when nothing. Never raises."""
     def _role() -> str:
         data = _read_yaml_dict(profile_dir / "profile.yaml") or {}
         title = str((_bots_meta(data) or {}).get("title") or "").strip()
@@ -170,7 +170,7 @@ def _profile_role(profile_dir: Path) -> str:
         if display.lower() in (profile_dir.name.lower(), title.lower()):
             display = ""
         line = _role_line(display, title, str(data.get("description") or "").strip())
-        return " ".join(line.split())[:160]
+        return " ".join(line.split())[:320]
 
     return _swallow(_role, "")
 

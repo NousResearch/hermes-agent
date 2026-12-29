@@ -535,7 +535,7 @@ class _Resume:
             model_config, follows_profile = {}, False
         record = _deferred_session_record(
             self.target, cols=self.cols, cwd=cwd, history=history, lease=None, source=source,
-            close_on_disconnect=_flag(self.params, "close_on_disconnect"), stored_compression_count=(self.found or {}).get("compression_count"),
+            close_on_disconnect=_flag(self.params, "close_on_disconnect"), stored_row=self.found,
             profile_home=self.profile_home, explicit_cwd=bool(self.profile_resume_cwd), **extra)
         if follows_profile:
             record.update(follow_profile_config=True, composer_override_profile=(
@@ -762,7 +762,7 @@ def _resume_reuse_live_locked(ctx: _Resume, sid: str, session: dict) -> dict:
     _cancel_ws_orphan_reap(sid)  # unconditionally: the fast path must never race the reap Timer
     payload = _live_session_payload(sid, session, cols=ctx.cols, touch=True, omit_messages=ctx.omit_messages,
                                     transport=current_transport() or _stdio_transport,
-                                    inline_images=ctx.inline_images)
+                                    inline_images=ctx.inline_images, stored_row=ctx.found)
     payload["resumed"] = ctx.target
     if ctx.defer_history:
         payload.update(messages=[], hydrating=bool(session.get("resume_hydrating")),
@@ -1940,7 +1940,7 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
         tools = getattr(_agent, "tools", None) or _tools
         return estimate_request_tokens_rough(msgs, system_prompt=sys_prompt, tools=tools) if msgs else 0
     before_tokens = _tokens(before_messages)
-    with ManualCompactionEdges(lambda status: _status_update(sid, **status), before_count) as edges:
+    with ManualCompactionEdges(lambda status: _status_update(sid, **status), before_count, owner=session) as edges:
         try:
             removed, usage = _compress_session_history(session, focus_topic, approx_tokens=before_tokens,
                                                       before_messages=before_messages, history_version=history_version)

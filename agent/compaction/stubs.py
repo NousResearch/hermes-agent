@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from agent.compaction.host_views import prompt_cache_event
 from agent.compaction.protocols import ArchiveCompactor, PrunedRowRewriter, SessionBound, class_provides
-from agent.compaction.turn_state import turn_state_of
+from agent.compaction.turn_state_access import turn_state_of
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
 from session_rules.recovery import tool_may_have_side_effect
 from session_rules.tool_outcomes import is_unfinished_tool_result

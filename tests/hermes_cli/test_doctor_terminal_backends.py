@@ -22,3 +22,18 @@ def test_docker_backend_ready_when_only_podman_resolves(monkeypatch, capsys, iss
     assert "Podman (reachable)" in out
     assert not issues
     assert probed == [["/usr/bin/podman", "version"]]
+
+
+@pytest.mark.parametrize("user, host", [("", "-Eoption-shaped"), ("-Eoption-shaped", "example.com")])
+def test_ssh_probe_never_reads_the_configured_destination_as_an_option(monkeypatch, issues, user, host):
+    """ssh stops reading options at ``--``, so host and user from the settings stay a destination."""
+    monkeypatch.setenv("TERMINAL_SSH_HOST", host)
+    monkeypatch.setenv("TERMINAL_SSH_USER", user)
+    monkeypatch.setenv("TERMINAL_SSH_PORT", "2222")
+    monkeypatch.delenv("TERMINAL_SSH_KEY", raising=False)
+    probed: list[list[str]] = []
+    monkeypatch.setattr(doctor_tools, "_run_ok", lambda cmd, timeout, **kw: probed.append(cmd) or True)
+    doctor_tools._check_ssh_backend(issues)
+    [cmd] = probed
+    assert cmd[cmd.index("--") + 1:] == [f"{user}@{host}" if user else host, "echo ok"]
+    assert cmd[cmd.index("-p") + 1] == "2222"

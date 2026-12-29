@@ -29,12 +29,11 @@ from gateway.status_report.public import (
     project_gateway_platforms as _project_gateway_platforms,
 )
 from gateway.status_served import local_liveness_pid
-from hermes_cli import __release_date__
 from hermes_cli.browser_connect import real_profile_blocker
 from hermes_cli.config import get_config_path, get_env_path, is_managed
 from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import get_version_info, release_date_text
 from hermes_constants import get_process_hermes_home, profile_name_for_home
 from hermes_cli.web_models import UNSETTABLE_CONFIG_BLOCKS, CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
 from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
@@ -550,13 +549,14 @@ def _fts_rebuild_status() -> Optional[dict[str, Any]]:
 
 
 #: What the gateway's Webapp answers a caller who has not signed in: liveness, version and the
-#: sign-in shape (the native-app login probe and uptime checks read nothing else). Profile names,
+#: sign-in shape (the native-app login probe and uptime checks read nothing else), and whether it
+#: takes peer passes, which their issuer asks before it mints one. Profile names,
 #: the install id and host figures wait for sign-in, since a Webapp on a wildcard bind is reachable
 #: by everyone on the network. The standalone dashboard keeps its public body: Hermes Cloud reads
 #: the profile list there without a session (#60585).
 _WEBAPP_SIGNED_OUT_STATUS_KEYS = frozenset({
     "version", "release_date", "gateway_running", "gateway_state", "overall", "components",
-    "auth_required", "auth_providers", "auth_flows", "bound_host", "auth_provider_issuers"})
+    "auth_required", "auth_providers", "auth_flows", "peer_access", "bound_host", "auth_provider_issuers"})
 
 
 async def _status_caller_verified(request: Request) -> bool:
@@ -631,7 +631,7 @@ async def get_status(profile: Optional[str] = None,
         auth = _auth_gate_status(auth_registrations)
 
         status = {
-            "version": local["version"], "release_date": __release_date__,
+            "version": local["version"], "release_date": release_date_text(),
             # `hermes import --keep-host` and /api/ops/transfer/*: a client checks it before a transfer.
             "import_keep_host": 1,
             # One import at a time, action ids with request keys, per-import status and undo

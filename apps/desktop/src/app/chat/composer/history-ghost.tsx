@@ -42,11 +42,15 @@ const MIRRORED_STYLES = [
 function caretAtEnd(editor: HTMLElement): boolean {
   const selection = window.getSelection()
 
-  if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
+  if (!selection || selection.rangeCount === 0) {
     return false
   }
 
   const caret = selection.getRangeAt(0)
+
+  if (!caret.collapsed || (selection.rangeCount > 1 && !selection.isCollapsed)) {
+    return false
+  }
 
   if (!editor.contains(caret.endContainer)) {
     return false
@@ -76,8 +80,9 @@ function ghostFor(editor: HTMLElement, entries: readonly string[]): Ghost | null
 /**
  * The CLI's history auto-suggest for the composer: typing the start of a prompt
  * sent before (this chat's, or any surface's via the shared prompt history)
- * shows the rest as dim ghost text; Right arrow or End takes it
- * ({@link HistoryGhost} paints it and owns the keys).
+ * shows the rest as dim ghost text; Tab, Right arrow or End takes it
+ * ({@link HistoryGhost} paints it and owns the keys). Tab is taken only while a
+ * suffix is actually painted, so a second Tab moves focus as it always did.
  */
 export function useHistorySuggestion({
   enabled = true,
@@ -126,10 +131,11 @@ export function useHistorySuggestion({
   return { candidates, remember }
 }
 
-/** Right arrow / End, unmodified, outside an IME composition: the CLI's accept keys. */
+/** Plain Tab, Right arrow or End, unmodified, outside an IME gesture: the keys that complete a
+ *  painted suffix. Every other Tab (Shift/Ctrl/Alt/Meta, composing) stays the browser's own. */
 function isAcceptKey(event: KeyboardEvent): boolean {
   return (
-    (event.key === 'ArrowRight' || event.key === 'End') &&
+    (event.key === 'Tab' || event.key === 'ArrowRight' || event.key === 'End') &&
     !event.metaKey &&
     !event.ctrlKey &&
     !event.altKey &&
@@ -160,6 +166,12 @@ export function HistoryGhost({
   const suppressed = disabled || Boolean(trigger)
   const beforeAcceptRef = useRef(onBeforeAccept)
   beforeAcceptRef.current = onBeforeAccept
+  // Retract the taken suffix before the frame that would repaint it: a Tab pressed again in the
+  // same tick must fall through to focus, not re-match (or re-take) a ghost already completed.
+  const clearPainted = useCallback(() => {
+    paintedRef.current = null
+    setGhost(null)
+  }, [])
 
   useEffect(() => {
     const editor = editorRef.current
@@ -207,6 +219,7 @@ export function HistoryGhost({
       event.preventDefault()
       event.stopPropagation()
       beforeAcceptRef.current()
+      clearPainted()
       insertComposerContentsAtCaret(editor, current.suffix)
       // The composer's input path syncs the draft from the editor.
       editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
@@ -232,7 +245,7 @@ export function HistoryGhost({
         window.cancelAnimationFrame(frame)
       }
     }
-  }, [candidates, editorRef, suppressed])
+  }, [candidates, clearPainted, editorRef, suppressed])
 
   // Lay the overlay exactly over the editor's text box, scrolled with it.
   useLayoutEffect(() => {

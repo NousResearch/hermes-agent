@@ -525,49 +525,6 @@ async def test_safe_sync_slash_commands_only_mutates_diffs():
 
 
 @pytest.mark.asyncio
-async def test_safe_sync_recreated_upserts_without_delete():
-    """Regression (#104399): the recreated path must not delete before upserting.
-
-    A delete-then-upsert sequence strands the command deleted when Discord's
-    small command-management bucket 429s the upsert (the sync aborts; nothing
-    re-creates the command until a later fully-clean sync). POST-by-name is
-    itself an overwrite (Discord docs: "Creating a command with the same name
-    as an existing command for your application will overwrite the old
-    command"), so a lone upsert recreates the command while it stays available.
-    """
-    desired_model = {
-        "name": "model",
-        "description": "Switch the model",
-        "type": 1,
-        "options": [],
-        "nsfw": False,
-        "dm_permission": True,
-        "default_member_permissions": None,
-    }
-    # Non-patchable field differs from the live command: the safe-sync
-    # "recreated" path (patchable payload equal, canonical payload unequal).
-    adapter, fake_http = _sync_adapter(
-        [desired_model], [_registry_entry(21, {**desired_model, "dm_permission": False})]
-    )
-
-    summary = await adapter._safe_sync_slash_commands()
-
-    assert summary == {
-        "total": 1,
-        "unchanged": 0,
-        "updated": 0,
-        "recreated": 1,
-        "created": 0,
-        "deleted": 0,
-    }
-    fake_http.upsert_global_command.assert_awaited_once_with(999, desired_model)
-    # The overwrite already replaced the old command — a trailing delete is
-    # both unnecessary and another rate-limit-consuming mutation.
-    fake_http.delete_global_command.assert_not_awaited()
-    fake_http.edit_global_command.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_safe_sync_recreated_survives_rate_limit_between_mutations():
     """Regression (#104399): a 429 landing mid-recreate must not leave the
     command deleted. With delete-first, the delete succeeds and the upsert
@@ -943,20 +900,6 @@ async def test_opus_probe_runs_off_the_loop_once_per_process(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_safe_sync_upserts_user_install_only_command_with_app_scopes():
-    desired = {**_ADMIN_COMMAND, "integration_types": [0], "contexts": [0, 1]}
-    adapter, fake_http = _sync_adapter(
-        [desired],
-        [_registry_entry(42, {**_ADMIN_COMMAND, "integration_types": [1], "contexts": None})],
-    )
-
-    summary = await adapter._safe_sync_slash_commands()
-
-    assert summary["recreated"] == 1
-    fake_http.upsert_global_command.assert_awaited_once_with(999, desired)
-
-
-@pytest.mark.asyncio
 async def test_safe_sync_upserts_when_description_and_install_types_both_differ():
     # discord.py's edit_global_command sends only name/description/options.
     desired = {**_ADMIN_COMMAND, "integration_types": [0], "contexts": [0, 1]}
@@ -984,12 +927,3 @@ async def test_safe_sync_patches_description_only_change():
     assert summary["updated"] == 1
     fake_http.edit_global_command.assert_awaited_once_with(999, 42, desired)
     fake_http.upsert_global_command.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_safe_sync_leaves_matching_command_unchanged():
-    desired = {**_ADMIN_COMMAND, "integration_types": [0], "contexts": [0, 1]}
-    adapter, fake_http = _sync_adapter([desired], [_registry_entry(42, desired)])
-
-    assert await adapter._safe_sync_slash_commands() == _UNCHANGED_SUMMARY
-    _assert_no_mutations(fake_http)

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { fmtMsgTimestamp, MessageLine } from '../components/messageLine.js'
 import { MAX_HISTORY } from '../config/limits.js'
 import { toTranscriptMessages } from '../domain/messages.js'
-import { appendTranscriptMessage, capTranscriptHistory, upsert } from '../lib/messages.js'
+import { appendTranscriptMessage, capTranscriptHistory } from '../lib/messages.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 describe('toTranscriptMessages', () => {
@@ -26,6 +26,15 @@ describe('toTranscriptMessages', () => {
       ['user', 'second prompt']
     ])
     expect(toTranscriptMessages(rows)[1]?.tools?.[0]).toContain('Search Files')
+  })
+
+  it('marks a resumed failed-turn boundary row noAnswer so /copy skips it', () => {
+    const result = toTranscriptMessages([
+      { role: 'assistant', text: 'the real answer' },
+      { display_kind: 'failed_turn', role: 'assistant', text: 'Your request was not processed.' }
+    ])
+
+    expect(result.map(m => m.noAnswer)).toEqual([undefined, true])
   })
 
   it('skips hidden display_kind rows entirely', () => {
@@ -234,26 +243,6 @@ describe('MessageLine', () => {
 
     expect(rendered).toContain('step one')
     expect(rendered).toContain('step two')
-  })
-})
-
-describe('upsert', () => {
-  it('appends when last role differs', () => {
-    expect(upsert([{ role: 'user', text: 'hi' }], 'assistant', 'hello')).toHaveLength(2)
-  })
-
-  it('replaces when last role matches', () => {
-    expect(upsert([{ role: 'assistant', text: 'partial' }], 'assistant', 'full')[0]!.text).toBe('full')
-  })
-
-  it('appends to empty', () => {
-    expect(upsert([], 'user', 'first')).toEqual([{ role: 'user', text: 'first' }])
-  })
-
-  it('does not mutate', () => {
-    const prev = [{ role: 'user' as const, text: 'hi' }]
-    upsert(prev, 'assistant', 'yo')
-    expect(prev).toHaveLength(1)
   })
 })
 

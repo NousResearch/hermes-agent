@@ -420,6 +420,7 @@ class SubagentLifecycleService:
             record.started_at = record.updated_at = time.time()
         try:
             from agent.subagents.spawn import _run_child_lifecycle
+            from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
             raw = _run_child_lifecycle(0, goal, record.agent, parent)
             is_dict = isinstance(raw, dict)
             raw = raw if is_dict else {}
@@ -429,7 +430,9 @@ class SubagentLifecycleService:
             else:
                 state = SubagentState.SUCCEEDED if status == "completed" else SubagentState.FAILED
             fields: dict[str, Any] = dict(
-                summary=_clip(raw.get("summary")), error_message=_clip(raw.get("error") or None),
+                # The typed late steer rides after the clip, so the clip never cuts it off.
+                summary=with_missed_steer_note(_clip(raw.get("summary")), missed_steer_of(raw)),
+                error_message=_clip(raw.get("error") or None),
                 error_classification=None if state == SubagentState.SUCCEEDED else status.upper(),
                 usage_metadata={"api_calls": raw.get("api_calls", 0)} if is_dict else {},
                 tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)} if is_dict else {},

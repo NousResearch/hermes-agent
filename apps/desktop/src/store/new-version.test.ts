@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { entryModuleOf, isNewerBuild, mayApplyOnNewChat } from '@/lib/deployed-build'
 
-import { $newVersionReady, applyNewVersionOnNewChat, checkForNewVersion, watchForNewVersion } from './new-version'
+import {
+  $newVersionReady,
+  applyNewVersionOnMissingChunk,
+  applyNewVersionOnNewChat,
+  checkForNewVersion,
+  watchForNewVersion
+} from './new-version'
 import { $voiceStreamPaintOwners } from './voice-stream-paint'
 
 const index = (entry: string) =>
@@ -81,5 +87,27 @@ describe('when the new build may load', () => {
     $voiceStreamPaintOwners.set(0)
     expect(applyNewVersionOnNewChat(reload)).toBe(true)
     expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads for a missing part of the page only into a newer build, never over a spoken reply, and once', async () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    sessionStorage.clear()
+    const reload = vi.fn()
+    const running = './assets/index-A.js'
+    const newer = { running, served: async () => './assets/index-B.js' }
+
+    // The same build still served: a dropped connection, not an upgrade.
+    expect(await applyNewVersionOnMissingChunk({ running, served: async () => running }, reload)).toBe(false)
+
+    $voiceStreamPaintOwners.set(1)
+    expect(await applyNewVersionOnMissingChunk(newer, reload)).toBe(false)
+    expect($newVersionReady.get()).toBe(true)
+    expect(reload).not.toHaveBeenCalled()
+
+    $voiceStreamPaintOwners.set(0)
+    expect(await applyNewVersionOnMissingChunk(newer, reload)).toBe(true)
+    expect(await applyNewVersionOnMissingChunk(newer, reload)).toBe(false)
+    expect(reload).toHaveBeenCalledTimes(1)
+    delete document.documentElement.dataset.hermesDesktopHost
   })
 })

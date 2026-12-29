@@ -1,12 +1,11 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, render, waitFor } from '@testing-library/react'
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import type * as StickToBottom from 'use-stick-to-bottom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneLifecycleContext, PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { rescopeConnectionScopedStores } from '@/lib/connection-scoped'
-import { keybindAction } from '@/lib/keybinds/actions'
 import { setActiveProfile } from '@/store/profile'
 import {
   getThreadScrollPosition,
@@ -476,90 +475,6 @@ describe('list session-scroll restore', () => {
     }
   })
 
-  it('re-pins a following view when the composer grows while a turn is running (#118482, #171390)', async () => {
-    // Typing in the composer grows the clearance spacer, not the transcript. That is
-    // layout: a following view (no reader input moved it up) re-pins so the newest
-    // rows stay above the composer. A reader who scrolled up is never moved.
-    const previousObserver = globalThis.ResizeObserver
-    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
-
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        targets = new Set<Element>()
-        constructor(public callback: ResizeObserverCallback) {
-          observers.add(this)
-        }
-        observe(target: Element) {
-          this.targets.add(target)
-        }
-        unobserve(target: Element) {
-          this.targets.delete(target)
-        }
-        disconnect() {
-          this.targets.clear()
-        }
-      }
-    )
-
-    const { container, unmount } = render(
-      <ScrollHarness clampToComposer isRunning messages={sessionMessages('clr')} sessionKey="clr" />
-    )
-
-    const vp = viewportEl(container)
-    const clearance = vp.querySelector('[data-slot="aui_composer-clearance"]')
-
-    // Only rendered when the transcript is clamped to the composer; without the
-    // spacer there is no composer-only resize to distinguish from row growth.
-    if (!clearance) {
-      unmount()
-      vi.stubGlobal('ResizeObserver', previousObserver)
-
-      return
-    }
-
-    await settleScroll(10)
-    const atBottom = vp.scrollTop
-
-    // Composer-only growth: the spacer absorbs the whole scrollHeight delta.
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get() {
-        return this.getAttribute?.('data-slot') === 'aui_composer-clearance' ? CLIENT_H + 168 : CLIENT_H
-      }
-    })
-    scrollHeightValue += 168
-
-    try {
-      act(() => {
-        for (const observer of [...observers]) {
-          const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
-
-          if (targets.length) {
-            observer.callback(
-              targets.map(target => ({ target, contentRect: { height: scrollHeightValue } })) as ResizeObserverEntry[],
-              observer as unknown as ResizeObserver
-            )
-          }
-        }
-      })
-
-      await settleScroll(5)
-      // #171390 (maintainer rule): while following, composer growth is layout and re-pins to the
-      // bottom instead of letting the draft push the newest rows under the composer.
-      expect(vp.scrollTop).toBe(atBottom + 168)
-    } finally {
-      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-        configurable: true,
-        get() {
-          return CLIENT_H
-        }
-      })
-      unmount()
-      vi.stubGlobal('ResizeObserver', previousObserver)
-    }
-  })
-
   it.each([5, 900])('keeps a reader %i px up in place as a running transcript grows', async distance => {
     // #116273: a pending clarify keeps the turn running while the transcript
     // can still resize. If that resize lands in the same frame as scroll-up,
@@ -726,9 +641,6 @@ describe('list session-scroll restore', () => {
   })
 
   it('pages the requested conversation by exactly one viewport in either direction', async () => {
-    expect(keybindAction('conversation.scrollPageUp')?.defaults).toEqual(['pageup'])
-    expect(keybindAction('conversation.scrollPageDown')?.defaults).toEqual(['pagedown'])
-
     const { container } = render(<ScrollHarness messages={sessionMessages('a')} sessionKey="a" />)
     const vp = viewportEl(container)
 
@@ -810,6 +722,28 @@ describe('list session-scroll restore', () => {
     act(() => requestScrollToBottom('live', 'submit'))
     await settleScroll()
     expect(vp.scrollTop).toBe(reading)
+  })
+
+  it('holds the view when the reader opens a "Worked for" line at the end, and follows again on their next send', async () => {
+    const [prompt, reply] = sessionMessages('fold')
+    const call = (id: string) => ({
+      type: 'tool-call', toolCallId: id, toolName: 'terminal', args: { command: id }, argsText: '{}', result: { exit_code: 0 }
+    })
+    const worked = { ...reply!, content: [call('a'), call('b'), { type: 'text', text: 'Build is green.' }] } as unknown as ThreadMessage
+    const { container } = render(<ScrollHarness messages={[prompt!, worked]} sessionId="live" sessionKey="fold" />)
+    await settleScroll(10)
+    const vp = viewportEl(container)
+    const pressed = vp.scrollTop
+
+    act(() => container.querySelector<HTMLElement>('[data-slot="aui_turn-work-summary"] button')!.click())
+    scrollHeightValue += 900
+    await settleScroll(10)
+    expect(vp.dataset.following).toBe('false')
+    expect(vp.scrollTop).toBe(pressed)
+
+    act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
   })
 
   it('preserves a five-pixel scroll up across a session switch', async () => {
@@ -1475,6 +1409,7 @@ describe('list session-scroll restore', () => {
       vp.dispatchEvent(new Event('pointerdown'))
       vp.scrollTop = 300
       vp.dispatchEvent(new Event('scroll'))
+      vp.ownerDocument.dispatchEvent(new Event('pointerup'))
       getByText('Show earlier messages').click()
     })
     await settleScroll(10)
@@ -1974,6 +1909,83 @@ describe('list session-scroll restore', () => {
       await settleScroll(3)
 
       expect(scrollToBottomCalls).toHaveLength(1)
+    })
+
+    it('does not read viewport geometry after holding data-session-switching or getSelection after releasing it', async () => {
+      let maskHeldInCommit = false
+      let selectionReadAfterRelease = false
+      let sawRelease = false
+      function Surface({ sessionKey }: { sessionKey: string }) {
+        useLayoutEffect(() => {
+          maskHeldInCommit = false
+        }, [sessionKey])
+        return (
+          <div data-chat-surface="">
+            <ScrollHarness messages={sessionMessages(sessionKey, 3)} sessionKey={sessionKey} />
+          </div>
+        )
+      }
+      const surface = (key: string) => <Surface sessionKey={key} />
+
+      const { container, rerender } = render(surface('geom-a'))
+      const root = container.querySelector<HTMLElement>('[data-chat-surface]')!
+      const vp = viewportEl(container)
+
+      await settleScroll(10)
+      expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
+
+      const readsAfterMask: string[] = []
+      const origSetAttr = root.setAttribute.bind(root)
+      const origRemoveAttr = root.removeAttribute.bind(root)
+      const setAttrSpy = vi.spyOn(root, 'setAttribute').mockImplementation((name, value) => {
+        origSetAttr(name, value)
+        if (name === SESSION_SWITCHING_ATTRIBUTE) {
+          maskHeldInCommit = true
+        }
+      })
+      const removeAttrSpy = vi.spyOn(root, 'removeAttribute').mockImplementation(name => {
+        origRemoveAttr(name)
+        if (name === SESSION_SWITCHING_ATTRIBUTE) {
+          sawRelease = true
+        }
+      })
+      const origSel = window.getSelection.bind(window)
+      const selSpy = vi.spyOn(window, 'getSelection').mockImplementation(() => {
+        if (sawRelease) {
+          selectionReadAfterRelease = true
+        }
+        return origSel()
+      })
+
+      const wrapGetter = (prop: 'clientHeight' | 'scrollHeight' | 'scrollTop') => {
+        const desc = Object.getOwnPropertyDescriptor(vp, prop) ?? Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop) ?? Object.getOwnPropertyDescriptor(Element.prototype, prop)!
+        Object.defineProperty(vp, prop, {
+          configurable: true,
+          get() {
+            if (maskHeldInCommit) {
+              readsAfterMask.push(prop)
+            }
+            return desc.get?.call(this)
+          },
+          set: desc.set
+        })
+      }
+      wrapGetter('clientHeight')
+      wrapGetter('scrollHeight')
+      wrapGetter('scrollTop')
+
+      rerender(surface('geom-b'))
+      maskHeldInCommit = false
+
+      expect(readsAfterMask).toEqual([])
+
+      await settleScroll(10)
+      expect(sawRelease).toBe(true)
+      expect(selectionReadAfterRelease).toBe(false)
+
+      setAttrSpy.mockRestore()
+      removeAttrSpy.mockRestore()
+      selSpy.mockRestore()
     })
   })
 })

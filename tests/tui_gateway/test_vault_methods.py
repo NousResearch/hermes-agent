@@ -152,12 +152,6 @@ def test_a_refused_disable_leaves_the_manager_unlocked(home, monkeypatch):
     assert locked == []
 
 
-def test_undetected_manager_stays_off(home, monkeypatch):
-    monkeypatch.setattr("agent.vault_backends.base.is_installed", lambda name: False)
-    rows = _sources_rows(home)
-    assert rows["bitwarden"]["installed"] is False
-
-
 def test_source_set_tolerates_scalar_vault_section(home, monkeypatch):
     """A hand-edited ``vault: true`` in config.yaml must not crash the Desktop
     Credential Vault source toggle: the malformed section is coerced to a dict

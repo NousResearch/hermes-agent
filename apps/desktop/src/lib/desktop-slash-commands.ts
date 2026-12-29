@@ -84,6 +84,7 @@ export type DesktopActionId =
   | 'history'
   | 'import'
   | 'journey'
+  | 'memory'
   | 'new'
   | 'palette'
   | 'pet'
@@ -175,6 +176,9 @@ export interface DesktopCommandSpec {
   hidden?: boolean
   /** Composer behavior for text following the command token. */
   argumentMode?: DesktopSlashArgumentMode
+  /** A `mixed` command whose argument is still picked from a list, so its menu
+   *  outlives the space after the name (`options` commands always do). */
+  picksArgument?: boolean
   /**
    * Subcommands (first argument token) the desktop may forward when the
    * command is exec-routed. Absent = the whole family is allowed. Registry
@@ -265,6 +269,10 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     aliases: ['/learning', '/memory-graph'],
     surface: action('journey')
   },
+  // `/memory pending` (and bare `/memory`) opens the write-approval review;
+  // every other subcommand (`approve`, `reject`, `approval`) still runs on the
+  // backend through the handler's `runExec` fallback.
+  { name: '/memory', surface: action('memory') },
 
   // Overlay pickers
   { name: '/model', description: 'Switch the model for this session', surface: picker('model'), hidden: true },
@@ -278,7 +286,8 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     // "Browse all sessions…" action row, which meant Space-to-accept could
     // never fall through — the first space wiped the composer and threw the
     // user into the overlay.
-    argumentMode: 'mixed'
+    argumentMode: 'mixed',
+    picksArgument: true
   },
 
   // /compress must be an action (session.compress RPC), not exec: the slash
@@ -375,7 +384,13 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   // localized description is shown. Older
   // backends (no catalog `retired`) still name the flows `/export` and `/import`; a current one
   // retires them, and the dispatcher answers its notice before reaching these rows.
-  { name: '/backup', surface: action('backup'), argumentMode: 'mixed', desktopSubcommands: ['export', 'import'] },
+  {
+    name: '/backup',
+    surface: action('backup'),
+    argumentMode: 'mixed',
+    picksArgument: true,
+    desktopSubcommands: ['export', 'import']
+  },
   {
     name: '/export',
     description: 'Export a profile to a shareable archive',
@@ -991,6 +1006,14 @@ export function desktopSlashDescription(command: string, fallback = ''): string 
 
 export function desktopSlashCommandArgumentMode(command: string): DesktopSlashArgumentMode | null {
   return resolveDesktopCommand(command)?.argumentMode ?? asArgumentMode(catalogMeta(command)?.argument_mode) ?? null
+}
+
+/** Whether the slash menu stays open past `/command ` to list the choices. A
+ *  command that takes prose (`/goal`, `/loop`) closes it at the space. */
+export function desktopSlashCommandPicksArgument(command: string): boolean {
+  return (
+    desktopSlashCommandArgumentMode(command) === 'options' || Boolean(resolveDesktopCommand(command)?.picksArgument)
+  )
 }
 
 export function desktopSkinSlashCompletions(

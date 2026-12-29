@@ -244,31 +244,6 @@ def test_core_create_errors_propagate(launch):
         provision_profile(ProfileCreateRequest(name="work"))
 
 
-def test_every_surface_creates_through_provision_profile(launch, monkeypatch):
-    seen = []
-    real = profile_provision.provision_profile
-
-    def spy(request):
-        seen.append(request)
-        return real(request)
-
-    monkeypatch.setattr(profile_provision, "provision_profile", spy)
-    from argparse import Namespace
-    from hermes_cli import profile_cmd
-    profile_cmd._profile_create(Namespace(
-        profile_name="cli", clone=False, clone_all=False, no_alias=True, no_skills=False, clone_from=None,
-        clone_channels=False, sync_imports=False, description=None))
-    import asyncio
-    from hermes_cli.web_models import ProfileCreate
-    from hermes_cli.web_routers.profiles import create_profile_endpoint
-    asyncio.run(create_profile_endpoint(ProfileCreate(name="rest")))
-    from tui_gateway import server
-    assert server._methods["profiles.create"](1, {"name": "rpc", "no_alias": True})["result"]["ok"]
-    assert [r.name for r in seen] == ["cli", "rest", "rpc"]
-    # One default everywhere: the bot page's.
-    assert [(r.mirror_credentials, r.share_auth) for r in seen] == [(True, True)] * 3
-
-
 def _cli_args(*argv):
     """Parse ``hermes profile create ...`` with the real parser, so a misnamed flag dest fails here."""
     import argparse

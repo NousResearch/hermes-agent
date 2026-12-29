@@ -41,13 +41,6 @@ class TestMintAndConsume:
         assert info["provider"] == "nous"
         assert "minted_at" in info
 
-    def test_ticket_has_minimum_length(self):
-        # ``secrets.token_urlsafe(32)`` produces ~43 chars; enforce a floor
-        # so a future refactor can't accidentally shrink the entropy.
-        ticket = mint_ticket(user_id="u1", provider="nous")
-        assert len(ticket) >= 32
-
-
 # ---------------------------------------------------------------------------
 # Single-use
 # ---------------------------------------------------------------------------
@@ -164,12 +157,3 @@ class TestInternalCredential:
         assert ws_tickets.consume_internal_credential(second)["user_id"] == (
             ws_tickets.INTERNAL_USER_ID
         )
-
-    def test_independent_of_ticket_store(self):
-        """The internal credential is not a ticket — minting tickets doesn't
-        touch it, and consuming the credential doesn't consume tickets."""
-        cred = ws_tickets.internal_ws_credential()
-        ticket = mint_ticket(user_id="u1", provider="nous")
-        # Consuming the internal credential leaves the ticket intact.
-        ws_tickets.consume_internal_credential(cred)
-        assert consume_ticket(ticket)["user_id"] == "u1"

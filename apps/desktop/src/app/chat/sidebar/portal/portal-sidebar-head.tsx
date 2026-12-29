@@ -6,15 +6,16 @@ import { Codicon } from '@/components/ui/codicon'
 import { KbdCombo } from '@/components/ui/kbd'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
+import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
-import { useStoreSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
+import { $hasSidebarUnread, markSidebarRead } from '@/store/mark-all-read'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
-import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
-import { $unreadFinishedMarkers, ackAllSessionsRead } from '@/store/session-unread'
+import { $remoteLaunchActive } from '@/store/remote-launch'
+import { $gatewayState } from '@/store/session'
 
 import { PortalFilterMenu, usePortalFilterCustomized } from './portal-filter-menu'
 
@@ -74,14 +75,20 @@ function useFilterInHeader(searchOpen: boolean): boolean {
 
 /** The chats column header (HADESK-265): "Chats" heading (brand lives in the Global Nav Sidebar),
  *  with filter & search controls at the end. */
-export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
+export function PortalSidebarHead({
+  onMarkedRead,
+  search
+}: {
+  /** The chats "Mark all as read" cleared on their backend. */
+  onMarkedRead?: (rows: SessionInfo[]) => void
+  search: PortalSidebarSearch
+}) {
   const { t } = useI18n()
   const filterInHeader = useFilterInHeader(search.open)
-  const hasUnreadFinished = useStoreSelector($unreadFinishedSessionIds, ids => ids.length > 0)
-  const hasPersistedMarkers = useStoreSelector($unreadFinishedMarkers, markers =>
-    Object.values(markers).some(ids => ids.length > 0)
-  )
-  const hasUnread = hasUnreadFinished || hasPersistedMarkers
+  const hasUnread = useStore($hasSidebarUnread)
+  const gatewayState = useStore($gatewayState)
+  const remoteLaunchActive = useStore($remoteLaunchActive)
+  const showConnecting = gatewayState !== 'open' && remoteLaunchActive
 
   return (
     <div className="portal-sidebar-head" data-window-drag="">
@@ -89,15 +96,22 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
         <span className="portal-sidebar-wordmark">{t.simplifiedAgents.chats}</span>
       </div>
       <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-slot="portal-sidebar-head-actions">
+        {showConnecting ? (
+          <span
+            className="mr-1 inline-flex items-center gap-1.5 text-[length:var(--portal-type-meta-size)] text-muted-foreground"
+            data-slot="sidebar-snapshot-connecting"
+            role="status"
+          >
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-ds-warning/80" />
+            <span>{t.shell.gatewayMenu.connecting}</span>
+          </span>
+        ) : null}
         {hasUnread ? (
           <Tip label={t.sidebar.markAllRead}>
             <Button
               aria-label={t.sidebar.markAllRead}
               className="portal-sidebar-search-toggle"
-              onClick={() => {
-                markAllSessionsRead()
-                ackAllSessionsRead({ includeUnloadedProfiles: true })
-              }}
+              onClick={() => void markSidebarRead().then(onMarkedRead)}
               size="icon"
               variant="ghost"
             >

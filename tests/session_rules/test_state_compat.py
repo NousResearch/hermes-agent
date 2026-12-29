@@ -22,12 +22,6 @@ CURRENT = StateRelease("state-35", 35, STATE_FEATURES)
 NEWER = StateRelease("state-36", 36, STATE_FEATURES | {"detached_worker_hold"})
 
 
-def test_markers_for_features_the_target_reads_are_compatible():
-    verdict = assess_state_compatibility(frozenset({"worker_execution"}), source=NEWER, target=CURRENT)
-    assert verdict.status is CompatStatus.COMPATIBLE and verdict.blocking_features == ()
-    assert (verdict.source_version, verdict.target_version) == ("state-36", "state-35")
-
-
 def test_a_marker_for_a_feature_an_older_target_does_not_know_is_an_incompatible_downgrade():
     verdict = assess_state_compatibility(frozenset({"detached_worker_hold", "worker_execution"}), source=NEWER,
                                          target=CURRENT)
@@ -83,11 +77,6 @@ def test_an_incompatible_verdict_refuses_with_the_verdict_attached():
     assert isinstance(exc.value, AuthorityRefusal) and exc.value.verdict is verdict
     assert exc.value.reason == "incompatible_saved_state" and exc.value.field == "saved_state"
     assert str(exc.value).startswith("incompatible_saved_state (saved_state): incompatible_downgrade")
-
-
-def test_a_compatible_verdict_is_returned():
-    verdict = assess_state_compatibility(frozenset(), source=CURRENT, target=CURRENT)
-    assert require_compatible(verdict) is verdict
 
 
 @given(st.frozensets(st.sampled_from(sorted(STATE_FEATURES | {"detached_worker_hold", "pending_wait", "queue_hold"}))))

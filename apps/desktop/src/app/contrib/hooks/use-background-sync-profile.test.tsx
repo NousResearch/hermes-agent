@@ -19,6 +19,7 @@ import {
 import { refreshArchivedSessionsSoon } from '@/store/sidebar-archive'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
+import { SESSIONS_RETURN_MIN_GAP_MS, SESSIONS_VISIBLE_BACKSTOP_MS } from './background-sync-return'
 import { useBackgroundSync } from './use-background-sync'
 
 vi.mock('@/store/sidebar-archive', () => ({
@@ -388,5 +389,61 @@ describe('useBackgroundSync keeps a quiet working turn live', () => {
 
     expect($workingSessionIds.get()).not.toContain('s-quiet')
     expect($sessionStates.get()['rt-quiet']?.interrupted).toBeFalsy()
+  })
+})
+
+describe('useBackgroundSync session-list return and dropped-event backstop', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    Reflect.deleteProperty(window.document, 'visibilityState')
+  })
+
+  it('heals a dropped sessions.changed within SESSIONS_VISIBLE_BACKSTOP_MS while visible, resets on live ticks, and pauses when hidden', async () => {
+    vi.useFakeTimers()
+    const refreshSessions = vi.fn(async () => undefined)
+    render('default', 'local', refreshSessions)
+    await act(async () => undefined)
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    refreshSessions.mockClear()
+
+    // Dropped sessions.changed while visible (even unfocused): backstop fires at 30 s.
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(SESSIONS_VISIBLE_BACKSTOP_MS - 1_000) })
+    expect(refreshSessions).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    refreshSessions.mockClear()
+
+    // A matching sessions.changed resets the 30 s backstop timer (past the original 30 s deadline).
+    await act(async () => { await vi.advanceTimersByTimeAsync(SESSIONS_VISIBLE_BACKSTOP_MS - 5_000) })
+    act(() => { $sessionsChangeTick.set($sessionsChangeTick.get() + 1) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    refreshSessions.mockClear()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(refreshSessions).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(SESSIONS_VISIBLE_BACKSTOP_MS - 12_000) })
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    refreshSessions.mockClear()
+
+    // Hidden pauses the backstop; returning after the cooldown refreshes immediately and coalesces focus.
+    Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' })
+    act(() => { window.document.dispatchEvent(new Event('visibilitychange')) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(SESSIONS_VISIBLE_BACKSTOP_MS * 3) })
+    expect(refreshSessions).not.toHaveBeenCalled()
+
+    Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' })
+    act(() => {
+      window.document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+
+    // Focus inside cooldown does not double-refresh; after cooldown it refreshes.
+    await act(async () => { await vi.advanceTimersByTimeAsync(SESSIONS_RETURN_MIN_GAP_MS - 1_000) })
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(refreshSessions).toHaveBeenCalledTimes(2)
   })
 })

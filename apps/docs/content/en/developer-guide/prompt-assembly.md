@@ -84,10 +84,19 @@ When the user references something from a past conversation or you
 suspect relevant cross-session context exists, use session_search
 to recall it before asking them to repeat themselves.
 
-# Tool-use enforcement (for GPT/Codex models only)
-You MUST use your tools to take action — do not describe what you
-would do or plan to do without actually doing it.
+# Following through (matched model families; shorter where no
+# person asked, such as cron jobs, webhooks and subagents)
+The user wants the outcome, not a report about it. Act in the same
+turn; never end with a promise, a plan or a fix you only describe.
 ...
+
+# Answers and updates (GPT models, only in chats a person reads;
+# not one-shot runs or the API server)
+Answer the question first, then give what the user needs to act on it
+...
+# With execute_code available it also says: for many similar files or
+# records, define a helper once and pass it rows; still write each
+# reply to a person individually.
 
 # Layer 3: Honcho static block (when active)
 [Honcho personality/context data]

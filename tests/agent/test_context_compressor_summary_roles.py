@@ -1,6 +1,6 @@
 """Summarizer request roles: instructions in ``system``, compacted turns in their real roles."""
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from tests.fakes.fake_llm_provider import Text
 
 

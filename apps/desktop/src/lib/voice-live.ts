@@ -171,7 +171,7 @@ interface LiveServerEvent {
   delta?: string
   start_ms?: number
   end_ms?: number
-  delegation?: { id: string; type: string; target: string }
+  delegation?: { id: string; type: string; target: string; handoffText?: string }
   error?: { type?: string; code?: null | string; message?: string; client_event_id?: string }
   usage?: { seconds?: number }
   reason?: string
@@ -197,6 +197,8 @@ export interface LiveTranscriptFragment {
 }
 
 export interface VoiceLiveDelegationOptions {
+  /** Frameless GPT-Live: compare with the settled transcript, never substitute for user speech. */
+  handoffText?: string
   request?: string
   /** `aside`: the user spoke during the call and the voice opened no delegation for it (GPT-Live
    *  keeps a correction to the running task in its transcript); `request` is what they said. */
@@ -211,7 +213,9 @@ export interface VoiceLiveTransport {
   activeDelegationId: null | string
   start(history: LiveHistoryMessage[]): Promise<void>
   think(delegationId: null | string, content: string): void
-  speak(delegationId: null | string, content: string): void
+  /** Returns the hand-off's id when the transport reports its readings (`onSpeechHeard` /
+   *  `onSpeechUnheard`); without one the hand-off counts as heard. */
+  speak(delegationId: null | string, content: string): number | void
   /** Say one short "still working" line now, from the latest status note (null: none yet). */
   progress(delegationId: null | string, note: null | string): void
   /** The start of a long answer was spoken: close it in a sentence or two and point to the chat. */
@@ -219,8 +223,10 @@ export interface VoiceLiveTransport {
   instruct(content: string): void
   setMuted(muted: boolean): void
   close(): void
-  /** The request was replaced: drop whatever of its reply is still waiting to be said. */
-  dropQueuedSpeech?(): void
+  /** The request was replaced: drop whatever of its reply is still waiting to be said. With `ids`
+   *  (a stopped reply's own hand-offs, as `speak` returned them) only those go: another reply's
+   *  queued speech is kept. */
+  dropQueuedSpeech?(ids?: readonly number[]): void
   /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
   contextWindow(): LiveTranscriptFragment[]
   /** Every word the user said is already in `contextWindow()` when a delegation arrives: the
@@ -230,9 +236,8 @@ export interface VoiceLiveTransport {
 }
 
 export interface VoiceLiveHandlers {
-  /** Live voice model asked the backend (Hermes) for help. `context` is the recent
-   *  transcript window, newest last — GPT-Live delegations carry no text, while
-   *  Gemini Live passes the explicit request/action via `options`. */
+  /** Live voice model asked Hermes for help. `context` is the recent transcript, newest last.
+   *  GPT-Live relies on user transcripts; Gemini Live passes the explicit request/action via `options`. */
   onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => Promise<void> | void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
@@ -255,6 +260,10 @@ export interface VoiceLiveHandlers {
   onUserSpeaking?: (speaking: boolean) => void
   /** Auto moved this call off the subscription (plan refused or allowance spent) onto the API key. */
   onAuthFallback?: (fallback: LiveAuthFallback) => void
+  /** A commentary reading timed out unheard after COMMENTARY_START_MS without producing audio or transcript. */
+  onSpeechUnheard?: (ids: number[], delegationId: null | string, content: string) => void
+  /** The voice started reading the hand-offs `ids` (what `speak` returned for them). */
+  onSpeechHeard?: (ids: number[]) => void
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
@@ -596,7 +605,13 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.relayFromMs = this.callClockNow()
       this.appendCommentary(delegationId, content)
     },
-    () => this.utterances.pending
+    () => this.utterances.pending,
+    (ids, delegationId, content) => {
+      this.handlers.onSpeechUnheard?.(ids, delegationId, content)
+    },
+    ids => {
+      this.handlers.onSpeechHeard?.(ids)
+    }
   )
   sessionId: null | string = null
   /** A call on Nous credits: the gateway session the backend ends at hang-up (`release_id` in the
@@ -875,7 +890,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         if (id && !this.utterances.joinsRecovery(id)) {
           this.delegationOpened(id)
-          this.utterances.delegationCreated(id)
+          this.utterances.delegationCreated(id, event.delegation?.handoffText)
         }
 
         return
@@ -992,11 +1007,17 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
   /** A result the voice should say aloud (GPT-Live is trained to paraphrase it; the persona's
    *  result policy asks for it as given): what it says next is that result. */
-  speak(delegationId: null | string, content: string): void {
-    this.commentary.say(delegationId, content)
+  speak(delegationId: null | string, content: string): number {
+    return this.commentary.say(delegationId, content)
   }
 
-  dropQueuedSpeech(): void {
+  dropQueuedSpeech(ids?: readonly number[]): void {
+    if (ids) {
+      this.commentary.drop(ids)
+
+      return
+    }
+
     this.utterances.releaseAsides()
     this.commentary.clear()
   }

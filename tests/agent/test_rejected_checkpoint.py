@@ -8,13 +8,14 @@ import pytest
 
 from agent.compaction.persistence.store import held_message
 from persistence.conversation.messages import ConversationRequest, NewMessage, PrunedRowChange
-from persistence_assembly import open_persistence, profile_scope
+from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.agent.test_astra_oauth_native_compaction import _checkpoint_history, _CODEX
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 @pytest.mark.parametrize("case", [
+    "resume", "resume_cli", "resume_prefix", "resume_early", "resume_display", "resume_copy", "resume_foreign", "resume_reader",
     "early", "preflight", "detached", "explicit", "contradict",
     "rejected", "replacement", "aba", "parameter", "ambiguous", "route", "absent", "nested", "conflicting", "timeout",
 ])
@@ -31,6 +32,16 @@ def test_checkpoint_after_reopen(tmp_path, monkeypatch, case):
         return AIAgent(model=model, provider="openai-codex", api_mode="codex_responses", base_url=_CODEX,
                        api_key="test-key", quiet_mode=True, skip_context_files=True, skip_memory=True,
                        enabled_toolsets=[], session_id="S", persistence=store)
+
+    def resume(store):
+        if case == "resume_cli":
+            from hermes_cli.gateway_session_store import SurfaceLabelReader
+
+            return SurfaceLabelReader(store).get_resume_conversations("S")[0]
+        read = store.messages.read_resume_with_prefix if case == "resume_prefix" else store.messages.read_resume_conversations
+        result = read("S")
+        rows = result.display if case == "resume_display" else result.model
+        return [row.as_openai_message() for row in rows]
 
     def replace(other, value):
         before = conversation(other, "S", ConversationRequest(include_row_ids=True))[3]
@@ -91,14 +102,27 @@ def test_checkpoint_after_reopen(tmp_path, monkeypatch, case):
         seed_messages(db, "other", *_checkpoint_history(model))
         other_history = conversation(db, "other")
         with closing(make(db)) as agent:
-            loaded = conversation(db, "S")
+            loaded = resume(db) if case.startswith("resume") else conversation(db, "S")
+            if case == "resume_copy":
+                loaded = deepcopy(loaded)
+            if case == "resume_foreign":
+                with closing(open_persistence(scope)) as other:
+                    loaded = resume(other)
+            if case == "resume_reader":
+                with open_persistence_reader(tmp_path) as reader:
+                    loaded = resume(reader)
+                    row = loaded[-1]
+                    assert not reader.messages.checkpoint_read_matches(
+                        "S", row["message_uid"], reader.messages.conversation_revision("S").transcript_revision,
+                        row["codex_reasoning_items"],
+                    )
             if case == "detached":
                 loaded = json.loads(json.dumps(loaded))
-            if case == "early":
+            if case in ("early", "resume_early"):
                 with closing(open_persistence(scope)) as other:
                     replace(other, "new")
                     replace(other, "sealed")
-                assert loaded == conversation(db, "S")  # a new read cannot bless the earlier one
+                assert loaded == (resume(db) if case == "resume_early" else conversation(db, "S"))
             if case == "preflight":
                 from agent import checkpoint_rejection
 
@@ -120,11 +144,11 @@ def test_checkpoint_after_reopen(tmp_path, monkeypatch, case):
             assert "sealed" not in str(sent[1]) and "old reply" in str(sent[1])
     with closing(open_persistence(scope)) as db, closing(make(db)) as agent:
         assert conversation(db, "other") == other_history
-        restored = conversation(db, "S")
+        restored = resume(db) if case.startswith("resume") else conversation(db, "S")
         assert [m["content"] for m in restored[:4]] == [m["content"] for m in history]
         assert agent.run_conversation("next", conversation_history=restored)["final_response"] == "DONE"
     assert len(sent) == 3
-    if case == "rejected":
+    if case in ("rejected", "resume", "resume_cli", "resume_prefix"):
         assert "sealed" not in str(sent[2]) and "old reply" in str(sent[2])
     else:
         assert sent[2][0]["encrypted_content"] == ("new" if case == "replacement" else "sealed")

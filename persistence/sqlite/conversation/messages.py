@@ -695,7 +695,9 @@ class SQLiteMessageRepository:
     def _read_resume(self, session_id: SessionId, *, with_ancestor_prefix: bool) -> ResumeConversations:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            model, display, prefix = resume_projections(holder, session_id, with_ancestor_prefix=with_ancestor_prefix)
+            model, display, prefix = resume_projections(
+                holder, session_id, with_ancestor_prefix=with_ancestor_prefix,
+                checkpoint_reads=None if self._store.read_only else self._checkpoint_reads)
         return ResumeConversations(model=_conversation(model), display=_conversation(display),
                                    ancestor_prefix=_conversation(prefix) if prefix is not None else None)
 

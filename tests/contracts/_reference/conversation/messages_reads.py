@@ -269,8 +269,11 @@ class MessageReadsMixin(MessageBase):
                 prefix = _messages([{k: v for k, v in m.items() if k != "_row_id"} for m in dicts if m.get("_row_id") in ancestor_ids])
             else:
                 prefix = ()
+        messages = conversation_dicts(model, include_lineage=False, repair_alternation=True, include_row_ids=True,
+                                      include_summary_markers=True)
+        self._checkpoint_reads.remember(session_id, self.conversation_revision(session_id).transcript_revision, messages)
         return ResumeConversations(
-            model=_messages(conversation_dicts(model, include_lineage=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)),
+            model=_messages(messages),
             display=_messages(conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)),
             ancestor_prefix=prefix)
 

@@ -1233,8 +1233,8 @@ class MessageRepository(Protocol):
         ...
 
     def checkpoint_read_matches(self, session_id: SessionId, message_uid: str, generation: int, items: object) -> bool:
-        """Whether this exact replay list came from this handle's active, single-session read_conversation
-        at this transcript_revision. A copy or an untracked projection never proves ownership."""
+        """Whether this exact replay list came from this handle's active single-session read_conversation
+        or resume model at this transcript_revision. Copies, display and ancestor projections never qualify."""
         ...
 
     def retire_checkpoint(self, session_id: SessionId, message_uid: str, expected_items: list[JsonValue],

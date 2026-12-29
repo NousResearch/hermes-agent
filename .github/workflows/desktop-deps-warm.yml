@@ -1,0 +1,139 @@
+name: Desktop dependency cache warm
+
+# Keeps the win32-arm64 dependency caches hot on main so release builds never
+# pay the cold native build (obstore, cryptography and friends compiled from
+# Rust/C sdists: 7-18 min of "Prepare" in runs 48022218121 and 48690596348).
+#
+# The keys are the ones the release legs restore (desktop-build-cache action,
+# same runner label, cache root and producer), so a dependency-lock change, a
+# runner-image update or a new toolchain is compiled here first. Release legs
+# then hit the exact input key and skip their own multi-GB save. Candidates
+# saved here are still admitted by their owners during every preparation.
+#
+# Only win32-arm64 warms: every other target prepares in 1-3 min from its own
+# caches. Writers are main pushes, the schedule and manual dispatch of main.
+
+on:
+  schedule:
+    # Runner images roll weekly; four warms a day keep a release at most ~6 h
+    # behind a new image or toolchain.
+    - cron: '23 */6 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'uv.lock'
+      - 'pyproject.toml'
+      - 'pnpm-lock.yaml'
+      - 'pm/lock.json'
+      - 'pm/uv.lock'
+      - 'pm/pyproject.toml'
+      - 'scripts/windows-build-deps.ps1'
+      - 'scripts/build/windows-deps.ps1'
+      - 'scripts/bundles/desktop_toolchain.py'
+      - 'scripts/ci/desktop_build_cache.py'
+      - '.github/actions/desktop-build-cache/**'
+      - '.github/workflows/desktop-deps-warm.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-deps-warm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    name: warm ${{ matrix.producer }} win32-arm64
+    if: github.repository == 'NousResearch/hermes-agent' && github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The runner labels must match the consumers': the restore key carries
+          # the runner image identity.
+          - producer: desktop
+            runner: windows-latest-32-arm-core
+          - producer: payload-test
+            runner: windows-latest-8-core-arm
+    env:
+      HERMES_DESKTOP_VARIANT: bundled
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+    steps:
+      # Each consumer's exact cache and work roots (desktop-bundled-release.yml,
+      # pm-bundle.yml): the Actions cache version hashes the path list.
+      - name: Select the consumer's cache roots
+        shell: bash
+        env:
+          PRODUCER: ${{ matrix.producer }}
+        run: |
+          if [ "$PRODUCER" = desktop ]; then
+            printf 'DEPS_CACHE=%s\nDEPS_WORK=%s\n' "$GITHUB_WORKSPACE/.cache/desktop-inputs" "$RUNNER_TEMP/desktop-job" >> "$GITHUB_ENV"
+          else
+            printf 'DEPS_CACHE=%s\nDEPS_WORK=%s\n' "$RUNNER_TEMP/payload-inputs" "$RUNNER_TEMP/payload-job" >> "$GITHUB_ENV"
+          fi
+
+      - name: Exclude build write paths from Defender scanning
+        shell: powershell
+        run: |
+          foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            try { Add-MpPreference -ExclusionPath $p } catch { Write-Host "Defender exclusion not applied for $p - continuing" }
+          }
+          try { Set-MpPreference -DisableRealtimeMonitoring $true } catch { Write-Host 'Could not disable windows defender' }
+
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      # pm-bundle bootstraps with this interpreter; the desktop leg uses the image's.
+      - if: matrix.producer == 'payload-test'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      - name: Restore dependency candidates
+        id: deps-cache
+        timeout-minutes: 12
+        continue-on-error: true
+        uses: ./.github/actions/desktop-build-cache
+        with:
+          phase: restore
+          source: ${{ github.workspace }}
+          work: ${{ env.DEPS_WORK }}
+          cache: ${{ env.DEPS_CACHE }}
+          producer: ${{ matrix.producer }}
+
+      - name: Prepare dependencies
+        id: prepare
+        shell: bash
+        env:
+          PRODUCER: ${{ matrix.producer }}
+          CACHE_RESTORE_OUTCOME: ${{ steps.deps-cache.outcome }}
+          PYTHONUTF8: '1'
+        run: |
+          if [ "$CACHE_RESTORE_OUTCOME" = failure ]; then rm -rf "$DEPS_CACHE"; fi
+          if [ "$PRODUCER" = desktop ]; then
+            python scripts/bundles/desktop.py --commit "$GITHUB_SHA" --variant bundled --prepare-only \
+              --work "$DEPS_WORK" --cache "$DEPS_CACHE"
+          else
+            python -S -B scripts/bundles/native_build.py --prepare-only \
+              --source "$GITHUB_WORKSPACE" --work "$DEPS_WORK" --cache "$DEPS_CACHE" \
+              --out "$GITHUB_WORKSPACE/build/agent-payload" --ref HEAD
+          fi
+
+      - name: Save dependency candidates
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        uses: ./.github/actions/desktop-build-cache
+        with:
+          phase: save
+          source: ${{ github.workspace }}
+          work: ${{ env.DEPS_WORK }}
+          cache: ${{ env.DEPS_CACHE }}
+          producer: ${{ matrix.producer }}
+          key: ${{ steps.deps-cache.outputs.cache-key }}

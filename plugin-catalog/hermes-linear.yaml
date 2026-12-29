@@ -1,0 +1,45 @@
+name: hermes-linear
+repo: https://github.com/masha256/hermes-linear
+sha: 300b53ade416e3347da2dc3fa9a84af8916ac5aa
+description: "Work with Hermes from Linear as a native Linear agent: delegate a ticket and it gets one Hermes session for the whole ticket, with progress, approvals, questions and Stop in Linear's agent UI. Community plugin, not affiliated with Linear. Disclosure — webhook listener on 127.0.0.1:8650 you expose over HTTPS; calls api.linear.app as your own OAuth app, with read and write access including initiatives; downloads files attached to messages for the agent from uploads.linear.app into Hermes's media cache, and uploads files the agent attaches to Linear's storage. Guidance written in your Linear workspace and team settings is added to every turn. Chats without a ticket and some document events are written to the Hermes log with their content. Writes outside the session ticket ask for approval by default; nothing is deleted in Linear."
+maintainer: masha256
+tier: community
+category: platform
+requires_hermes: ">=0.23.3"
+docs_url: https://github.com/masha256/hermes-linear#readme
+version: "0.2.3"
+title: Linear
+screenshots:
+  - https://raw.githubusercontent.com/masha256/hermes-linear/300b53ade416e3347da2dc3fa9a84af8916ac5aa/docs/screenshots/hermes-linear-screenshot0.jpg
+  - https://raw.githubusercontent.com/masha256/hermes-linear/300b53ade416e3347da2dc3fa9a84af8916ac5aa/docs/screenshots/hermes-linear-screenshot1.jpg
+  - https://raw.githubusercontent.com/masha256/hermes-linear/300b53ade416e3347da2dc3fa9a84af8916ac5aa/docs/screenshots/hermes-linear-screenshot2.jpg
+  - https://raw.githubusercontent.com/masha256/hermes-linear/300b53ade416e3347da2dc3fa9a84af8916ac5aa/docs/screenshots/hermes-linear-screenshot3.jpg
+platforms: []
+capabilities:
+  provides_tools:
+    - linear_issue_get
+    - linear_issue_create
+    - linear_issue_update
+    - linear_comment
+    - linear_sync_spec
+    - linear_sync_plan
+    - linear_task_state
+    - linear_query
+    - linear_search
+    - linear_attach
+    - linear_session_link
+    - linear_relation
+    - linear_lookup
+    - linear_project
+    - linear_document
+    - linear_download
+    - linear_initiative
+  provides_hooks:
+    - pre_tool_call
+    - post_tool_call
+    - transform_tool_result
+    - pre_llm_call
+  provides_middleware: []
+  requires_env:
+    - LINEAR_CLIENT_SECRET
+    - LINEAR_WEBHOOK_SECRET

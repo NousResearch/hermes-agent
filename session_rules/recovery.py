@@ -483,7 +483,7 @@ def _rejoin_split_receipts(messages, end, calls, call_uids, marker, is_codex_int
     """A delivery mirror can land between persisted receipts of one tool batch.
 
     Only move real, owned receipts across plain assistant text. Never look
-    through a user turn, a new batch, or a live row.
+    through a model reply, a user turn, a new batch, or a live row.
     """
     gap = []
     late = []
@@ -493,7 +493,7 @@ def _rejoin_split_receipts(messages, end, calls, call_uids, marker, is_codex_int
         if not isinstance(row, dict) or not row.get(marker):
             break
         if row.get("role") == "assistant" and not row.get("tool_calls"):
-            if is_codex_interim(row) or not isinstance(row.get("content"), str):
+            if row.get("finish_reason") or is_codex_interim(row) or not isinstance(row.get("content"), str):
                 break
             gap.append(row)
         elif row.get("role") == "tool" and not is_projected_orphan(row):

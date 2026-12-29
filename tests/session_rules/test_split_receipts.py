@@ -47,3 +47,20 @@ def test_do_not_borrow_receipts_from_another_turn():
         assert projected[2]["_projected_orphan"]
         assert projected[2]["tool_call_id"] == "b"
         assert projected[-1] is rows[-1]
+
+
+def test_model_reply_ends_the_batch_even_when_late_results_exist():
+    reply = _row("assistant", "moving on", finish_reason="stop")
+    rows = [_batch(), _result("a"), reply, _result("b"), _result("c")]
+    repair_message_sequence(None, rows, store_read=True)
+    results = [row for row in rows if row["role"] == "tool"]
+    assert [row["tool_call_id"] for row in results] == ["a", "b"]
+    assert results[1]["_projected_orphan"]
+    assert rows[-1]["content"] == "moving on"
+
+
+def test_store_fold_with_a_live_reply_still_needs_saving():
+    rows = [_row("assistant", "sent"), {"role": "assistant", "content": "live"}]
+    repair_message_sequence(None, rows, store_read=True)
+    assert rows[0]["content"] == "sent\nlive"
+    assert not rows[0].get("_db_persisted")

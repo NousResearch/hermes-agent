@@ -33,8 +33,7 @@ SIDE_QUESTION_ORIGIN = "side_question"
 # Hook/usage task for plugin side questions, distinct from /btw's ``side_question``.
 PLUGIN_SIDE_QUESTION_TASK = "plugin_side_question"
 
-# Tool entries the client executes; any other ``type`` (Responses ``web_search``, Anthropic
-# ``web_search_20250305``, ...) runs server-side and could act without Hermes seeing it.
+# These types always run on the client. Responses ``video_read`` declares its execution mode separately.
 _CLIENT_TOOL_TYPES = frozenset({"function", "custom"})
 # OpenRouter request plugins that only pick the model; anything else (``web``, ...) executes.
 _ROUTING_ONLY_OPENROUTER_PLUGINS = frozenset({"pareto-router"})
@@ -122,7 +121,7 @@ def _agent_provider_refusal(agent: Any) -> Optional[str]:
 
 def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
     """True when the FINAL request asks the provider to execute something itself: a tool entry
-    with a non-client ``type`` (transports rewrite client tools, e.g. Codex/xAI swap a client
+    without a known client execution mode (transports rewrite client tools, e.g. Codex/xAI swap a client
     ``web_search`` for ``{"type": "web_search"}``), OpenAI ``web_search_options``, or an
     OpenRouter plugin other than a routing-only one."""
     raw_extra = api_kwargs.get("extra_body")
@@ -130,6 +129,8 @@ def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
     # ``request_overrides`` land in extra_body, whose ``tools`` the SDK merge sends over the top level.
     for tool in [*(api_kwargs.get("tools") or ()), *(extra_body.get("tools") or ())]:
         tool_type = tool.get("type") if isinstance(tool, dict) else None
+        if tool_type == "video_read" and tool.get("execution") == "client":
+            continue
         if tool_type and tool_type not in _CLIENT_TOOL_TYPES:
             return True
     if "web_search_options" in api_kwargs or "web_search_options" in extra_body:

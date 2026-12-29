@@ -18,12 +18,18 @@ def _client(monkeypatch, output, base_url="https://api.openai.com/v1/", model="g
     return client
 
 
-@pytest.mark.parametrize("read, answer", [({"frames": []}, "red, then blue"), ("The video is unavailable.", None)])
-def test_upload_is_read_then_deleted_and_an_unread_file_is_not_an_answer(tmp_path, monkeypatch, read, answer):
+@pytest.mark.parametrize("model, read, answer", [
+    ("gpt-6.3-astra", {"frames": []}, "red, then blue"),
+    ("gpt-6.3-astra-900k", {"frames": []}, "red, then blue"),
+    ("gpt-6.3-astra", "The video is unavailable.", None),
+])
+def test_upload_is_read_then_deleted_and_an_unread_file_is_not_an_answer(tmp_path, monkeypatch, model, read, answer):
     clip = tmp_path / "private name.mp4"
     clip.write_bytes(b"x")
-    client = _client(monkeypatch, [SimpleNamespace(type="video_read_call_output", output=read)])
+    client = _client(monkeypatch, [SimpleNamespace(type="video_read_call_output", output=read)], model=model)
     assert _hosted_read(clip, "what happens?", None) == answer
+    client.files.create.assert_called_once()
+    assert client.responses.create.call_args.kwargs["model"] == "gpt-6.3-astra"
     client.files.delete.assert_called_once_with("file-1", timeout=15)
     client.responses.create.side_effect = OpenAIError("down")
     assert _hosted_read(clip, "what happens?", None) is None

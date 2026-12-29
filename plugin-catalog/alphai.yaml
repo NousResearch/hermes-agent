@@ -1,0 +1,23 @@
+name: alphai
+title: AlphAI
+repo: https://github.com/makeev/alphai-plugin
+sha: cceb8b6371f21cb1dc78bc3ed6e4730ebfce6d0e
+subdir: hermes
+version: "1.0.0"
+description: "Stock news, SEC filings, Form 4 insider trades, earnings reads and the macro calendar through AlphAI's hosted MCP server (Streamable HTTP, OAuth 2.1 with PKCE and dynamic client registration). Every article comes with the tickers it affects, a note for each one, a category and a 1-10 relevance score. Portable Agent Plugins v1 package (plugin.json + mcp.json), no code, submitted by AlphAI. Disclosure — every tool call goes to mcp.alphai.io, signed in as the user; answers enter the session and so reach the user's model provider; the tool list is served at run time, so the pinned commit doesn't cover it. The package connects to the read-only address https://mcp.alphai.io/mcp?read_only=true: the server lists and runs only read tools there and the sign-in asks for read scopes only, so the plugin cannot change the user's account. A free account has 20 calls a minute and 100 a day; paid plans start at $2.99 a month. AlphAI keeps MCP request logs, including tool arguments, for about 90 days. No telemetry in the package, no trading, no investment advice."
+maintainer: AlphAI
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://alphai.io/mcp
+image: "https://raw.githubusercontent.com/makeev/alphai-plugin/cceb8b6371f21cb1dc78bc3ed6e4730ebfce6d0e/hermes/assets/banner.png"
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login alphai"
+  - "On a machine without a browser, use an API key instead: the README has the config.yaml entry."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

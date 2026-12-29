@@ -151,6 +151,7 @@
     "assistant.approval.denyReasonPlaceholder",
     "assistant.approval.device.allow",
     "assistant.approval.device.askBody",
+    "assistant.approval.device.askBodyUnsaved",
     "assistant.approval.device.askFailed",
     "assistant.approval.device.askTitle",
     "assistant.approval.device.badge",

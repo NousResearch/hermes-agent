@@ -168,6 +168,8 @@ export interface LightToolsHost {
 export class LightTools {
   private status: LightToolsState['status'] | null = null
   private percent: number | undefined
+  /** The user removed the tools: they come back only when the user allows an agent or asks for them. */
+  private removed = false
   private active?: LightToolName[]
   private pending?: { controller: AbortController; done: Promise<void> }
 
@@ -256,6 +258,7 @@ export class LightTools {
     const stage = path.join(this.host.root, '.partial')
     let ended: LightToolsState['status'] | null
     this.status = 'installing'
+    this.removed = false
     this.active = names
     try {
       for (const name of names) {
@@ -281,6 +284,7 @@ export class LightTools {
       // Nothing to move when an earlier try got that far: finish deleting it.
       await (existsSync(this.host.root) ? this.discard(this.host.root) : removeTree(`${this.host.root}.removed`))
       this.status = null
+      this.removed = true
     } catch (error) {
       this.status = 'removeFailed'
       this.host.log(`[light-tools] remove failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -296,13 +300,13 @@ export class LightTools {
     return done
   }
 
-  /** This build's own Git while it is still packed: where its bash will be, and whether the last try ended without it. */
+  /** This build's own Git while it is still packed: where its bash will be, and whether the user removed it or the last try ended without it. */
   packedGit(): { gaveUp: boolean; shell: string } | null {
     const pin = this.host.pins.git
 
     return pin?.bundled && this.wanted().includes('git')
       ? {
-          gaveUp: this.status === 'failed' || this.status === 'cancelled',
+          gaveUp: this.removed || this.status === 'failed' || this.status === 'cancelled',
           shell: path.join(this.host.root, `git-${pin.version}`, GIT_FILES[0])
         }
       : null

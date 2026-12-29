@@ -50,6 +50,8 @@ export const esApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `¿Dejar que ${agent} en ${machine} use este ordenador?`,
     askBody:
       'Podrá ejecutar comandos, editar archivos y usar apps aquí, con tus aprobaciones de comandos habituales. «No permitir» lo desactiva para ese agente; puedes volver a activarlo desde su página.',
+    askBodyUnsaved:
+      'Podrá ejecutar comandos, editar archivos y usar apps aquí, con tus aprobaciones de comandos habituales. Tu respuesta no se guarda: «Permitir» vale para este chat y «No permitir» solo para esta solicitud.',
     allow: 'Permitir',
     deny: 'No permitir',
     askFailed: 'No se pudo guardar tu respuesta'

@@ -104,6 +104,7 @@ function installDesktop(stub: Record<string, unknown>): void {
 }
 
 beforeEach(() => {
+  gatewayMocks.connect.mockReset().mockResolvedValue(undefined) // a refused dial must not outlive its test
   configureGatewayRegistry({ onEvent: vi.fn() } as never)
   setPrimaryGateway({ connectionState: 'open' } as never, 'default')
 })

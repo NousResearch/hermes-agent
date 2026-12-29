@@ -1,5 +1,6 @@
 'use client'
 
+import { savesUserDeviceAnswer } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type FC, useMemo, useState } from 'react'
 
@@ -13,11 +14,12 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
 import { profileLabel } from '@/store/profile'
-import { $deviceConsents, answerDeviceConsent, type DeviceConsentRequest } from '@/store/user-device'
+import { $deviceConsents, $userDevice, answerDeviceConsent, type DeviceConsentRequest } from '@/store/user-device'
 
 /**
  * "Let <agent> use this computer?": the card a remote agent's first reach for this computer parks in its chat,
- * once per agent. Allow turns it On for that agent, Don't allow turns it Off (the agent's page switches it back).
+ * once per agent. Allow turns it On for that agent, Don't allow turns it Off (the agent's page switches it back);
+ * where the answer is not kept, the card says so.
  */
 export const DeviceConsentStack: FC = () => {
   const sessionId = useStore(useSessionView().$runtimeId)
@@ -62,6 +64,7 @@ function DeviceConsentCard({ request }: { request: DeviceConsentRequest }) {
   const copy = t.assistant.approval.device
   const { machine, name } = useAgentNames(request)
   const [submitting, setSubmitting] = useState<'allow' | 'deny' | null>(null)
+  const saved = savesUserDeviceAnswer(useStore($userDevice) ?? {}, request.agent)
   const summary = request.summary.trim()
 
   const respond = async (allowed: boolean) => {
@@ -95,7 +98,7 @@ function DeviceConsentCard({ request }: { request: DeviceConsentRequest }) {
             {summary}
           </p>
         )}
-        <p className="m-0 min-w-0 text-(--ui-text-secondary)">{copy.askBody}</p>
+        <p className="m-0 min-w-0 text-(--ui-text-secondary)">{saved ? copy.askBody : copy.askBodyUnsaved}</p>
       </div>
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="device-consent-actions">
         <Button disabled={submitting !== null} onClick={() => void respond(false)} size="sm" variant="text">

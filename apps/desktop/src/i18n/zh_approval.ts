@@ -41,6 +41,8 @@ export const zhApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `允许 ${machine} 上的 ${agent} 使用这台电脑吗？`,
     askBody:
       '它可以在这里运行命令、编辑文件和使用应用，仍需经过你平常的命令审批。选择“不允许”会为该智能体关闭此功能；之后可在它的页面重新开启。',
+    askBodyUnsaved:
+      '它可以在这里运行命令、编辑文件和使用应用，仍需经过你平常的命令审批。你的回答不会保存：“允许”适用于此聊天，“不允许”仅适用于本次请求。',
     allow: '允许',
     deny: '不允许',
     askFailed: '无法保存你的选择'

@@ -1028,7 +1028,7 @@ def test_an_ordinary_distribution_keeps_its_free_form_setup_notes(profile_env, a
     ship("1.1.0")
     assert update_distribution("notes").manifest.version == "1.1.0"
     installed = read_manifest(home)
-    assert installed.version == "1.1.0" and installed.plugins == installed.mcp_servers == []
+    assert installed is not None and installed.version == "1.1.0" and installed.plugins == installed.mcp_servers == []
     assert not {"plugins", "mcp_servers"} & describe_distribution("notes").keys()
 
     # A catalog package, or one with a marketplace section, is still held to the declared shapes.
@@ -1044,4 +1044,5 @@ def test_an_ordinary_distribution_keeps_its_free_form_setup_notes(profile_env, a
         update_distribution("notes")
     with pytest.raises(PluginReviewRequired, match="studio"):
         install_distribution(str(package), name="second")
-    assert read_manifest(home).version == "1.1.0"
+    kept = read_manifest(home)
+    assert kept is not None and kept.version == "1.1.0"

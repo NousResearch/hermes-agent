@@ -337,7 +337,8 @@ def test_an_offline_agent_keeps_its_saved_recall_and_waits_before_retrying(isola
     _write_market_agent(isolated_home, "bad-agent", "", ["shipped-playbook"])
     cache = isolated_home / "cache" / "agent-catalog.json"
     cache.write_bytes(RECALL)
-    os.utime(cache, (time.time() - 90 * 86400,) * 2)
+    stale = time.time() - 90 * 86400
+    os.utime(cache, (stale, stale))
     for _ in range(3):
         sr.refresh_in_background(isolated_home)
         _join_recalls()

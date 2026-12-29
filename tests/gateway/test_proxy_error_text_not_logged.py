@@ -143,7 +143,7 @@ def test_telegram_polling_error_after_retries(monkeypatch, caplog, proxy, passwo
 
 
 @pytest.mark.parametrize("proxy, password", CASES)
-def test_standalone_telegram_sender_proxy_fallback(monkeypatch, caplog, proxy, password):
+def test_standalone_telegram_sender_proxy_failure(monkeypatch, caplog, proxy, password):
     import sys
 
     import telegram
@@ -153,9 +153,10 @@ def test_standalone_telegram_sender_proxy_fallback(monkeypatch, caplog, proxy, p
     monkeypatch.setenv("TELEGRAM_PROXY", proxy)
     monkeypatch.setattr(sys.modules["telegram"], "Bot", lambda **kw: MagicMock())
     monkeypatch.setattr(sys.modules["telegram.request"], "HTTPXRequest", _client_then_offline_request)
-    with caplog.at_level(logging.DEBUG):
+    # A selected proxy that fails is not replaced by a direct client: the error is what is shown.
+    with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError) as refused:
         send_message_senders._telegram_bot("123456:TOKEN")
-    _assert_safe(_logs(caplog), password, _offline_proxy_error(proxy))
+    _assert_safe(f"{refused.value}\n{_logs(caplog)}", password, _offline_proxy_error(proxy))
 
 
 @pytest.mark.parametrize("proxy, password", CASES)

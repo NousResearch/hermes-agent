@@ -614,8 +614,9 @@ async def get_skill_content(name: str, profile: Optional[str] = None, path: Opti
                             file: Optional[str] = None):
     """Raw SKILL.md text for the editor, or with ``file`` one supporting file
     (``references/…``, ``templates/…``, ``scripts/…``, ``assets/…``). Both carry ``files``,
-    the skill's supporting files, so the Desktop detail pane can list them."""
-    from tools.skill_manager_tool import MAX_SKILL_FILE_BYTES, _resolve_supporting_file, supporting_files
+    the supporting files this route can open, for the Desktop detail pane to list. A supporting file's
+    text keeps its BOM and line endings, so saving it back changes only what was edited."""
+    from tools.skill_manager_tool import MAX_SKILL_FILE_BYTES, _resolve_supporting_file, editable_files
 
     def _read():
         with SAVE_GATE.read():  # not an edit (a rename included) its security scan is about to undo
@@ -633,8 +634,8 @@ async def get_skill_content(name: str, profile: Optional[str] = None, path: Opti
             try:
                 if file and target.stat().st_size > MAX_SKILL_FILE_BYTES:
                     raise HTTPException(status_code=413, detail=f"{label} is larger than the 1 MiB editor limit.")
-                content = read_regular_text(target)
-                files = supporting_files(skill_dir)
+                content = target.read_bytes().decode("utf-8") if file else read_regular_text(target)
+                files = editable_files(skill_dir)
             except UnicodeDecodeError as exc:
                 raise HTTPException(status_code=415, detail=f"{label} is not a text file.") from exc
             except OSError as exc:
@@ -678,7 +679,7 @@ async def update_skill_content(body: SkillContentUpdate, profile: Optional[str] 
             target = None
         with SAVE_GATE.save():  # the write, its security scan and the undo of a blocked one
             if body.file_path:
-                return _write_file(body.name, body.file_path, body.content, skill_dir=target)
+                return _write_file(body.name, body.file_path, body.content, skill_dir=target, user_edit=True)
             return _edit_skill(body.name, body.content, skill_dir=target)
 
     result = await scoped_to_thread(body.profile or profile, _write)

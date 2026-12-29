@@ -216,6 +216,13 @@ function ScopedSkillsTab({
     }
   }, [skillEditor])
 
+  // An open still loading must never replace what the user does meanwhile.
+  const dropPendingOpen = useCallback(() => {
+    editorRequest.current += 1
+    openingName.current = null
+    setEditorLoading(false)
+  }, [])
+
   const openSkillEditor = async (name: string, inDialog: boolean, file: null | string = null, discard = false) => {
     if (saving.current) {
       return
@@ -264,24 +271,21 @@ function ScopedSkillsTab({
         notifyError(err, file ? `${name}/${file}` : name)
       }
     } finally {
-      if (openingName.current === opening) {
-        openingName.current = null
-      }
-
       if (mounted.current && request === editorRequest.current) {
+        openingName.current = null
         setEditorLoading(false)
       }
     }
   }
 
   const closeSkillEditor = useCallback(() => {
-    editorRequest.current += 1
-    openingName.current = null
-    setEditorLoading(false)
+    dropPendingOpen()
     setSkillEditor(null)
-  }, [])
+    setDiscardFor(null)
+  }, [dropPendingOpen])
 
   const changeSkillDraft = (value: string) => {
+    dropPendingOpen()
     setSkillDraft(value)
     setDraftDirty(true)
   }
@@ -292,6 +296,7 @@ function ScopedSkillsTab({
     }
 
     const editor = skillEditor
+    dropPendingOpen()
     const request = editorRequest.current
     saving.current = true
     setSkillSaving(true)

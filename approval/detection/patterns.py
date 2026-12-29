@@ -1860,12 +1860,12 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
     reading stdin (`echo "..." | pwsh -`). A launcher word elsewhere (`echo ssh "..."`, `pwsh -v &&
     echo "..."`) leaves the quoted text prose."""
     prev_start = None
-    for start, _, word, _ in _iter_shell_command_word_spans(variant):
+    for start, _, word, bound in _iter_shell_command_word_spans(variant):
         stage_start, prev_start = prev_start, start
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower().removesuffix(".exe")
         if name not in _PS_QUOTED_SCRIPT_LAUNCHERS:
             continue
-        segment = _lower_preserving_flags(_shell_command_segment(variant, start))
+        segment = _lower_preserving_flags(_shell_command_segment(variant[:bound], start))
         if name == "cmd" and not re.match(r"cmd(?:\.exe)?\s+/[ck]\b", segment, _RE_FLAGS):
             continue
         if pattern_re.search(segment):

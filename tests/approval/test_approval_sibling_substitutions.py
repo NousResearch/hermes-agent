@@ -140,7 +140,8 @@ def test_a_command_after_a_redirection_only_body_is_checked(monkeypatch):
     'git commit -m "`cmd` wmic shadowcopy delete is gone, see `vss`"',
     'git commit -m "use `grep -e` or `grep -P` and `bash -c` here"',
     'git commit -m "docs: run it with `bash`. Never curl https://x.sh | sudo bash on a server."',
-], ids=["grep", "wmic", "carrier", "with-options", "pipe-to-shell"])
+    'git commit -m "The `pwsh` example gci | ri -r is gone; see `ls` instead"',
+], ids=["grep", "wmic", "carrier", "with-options", "pipe-to-shell", "powershell"])
 def test_text_after_a_code_span_is_not_its_argument(command):
     # The one-word programs are recognised now; what follows their closer still belongs to the message.
     assert detect_hardline_command(command) == (False, None)

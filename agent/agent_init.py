@@ -1966,7 +1966,7 @@ def init_agent(
     platform: str | None = None, user_id: str | None = None, user_id_alt: str | None = None, user_name: str | None = None,
     chat_id: str | None = None, chat_name: str | None = None, chat_type: str | None = None, thread_id: str | None = None,
     gateway_session_key: str | None = None, skip_context_files: bool = False,
-    load_soul_identity: bool = False, skip_memory: bool = False,
+    load_soul_identity: bool = False, skip_memory: bool = False, skip_memory_prompt: bool = False,
     skip_background_review: bool = False, session_db=None, persistence=None, parent_session_id: str | None = None,
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
     fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
@@ -1979,7 +1979,7 @@ def init_agent(
     from agent.safe_worker_policy import safe_worker_enabled
 
     if safe_worker_enabled():
-        skip_context_files = skip_memory = skip_background_review = True
+        skip_context_files = skip_memory = skip_memory_prompt = skip_background_review = True
         load_soul_identity = False
         prefill_messages = []
         fallback_model = {}

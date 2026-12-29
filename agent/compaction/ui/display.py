@@ -647,6 +647,8 @@ def _split_tools(tools: Sequence[dict]) -> tuple[list[dict], list[dict], list[di
 def _memory_blocks(agent: Any) -> tuple[str, str]:
     from agent.compaction.host_views import compaction_config_of, memory_store
 
+    if getattr(agent, "skip_memory_prompt", False):
+        return "", ""
     memory_block = user_block = ""
     store = memory_store(agent)
     config = compaction_config_of(agent)

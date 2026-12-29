@@ -144,6 +144,7 @@ def load_picker_servers() -> tuple[PickerServer, ...]:
     from hermes_cli.mcp_config import _get_mcp_servers, _oauth_tokens_present, server_configs_with_sources
     from tools.mcp.manager import get_mcp_status
     from tools.mcp.models import mcp_server_enabled
+    from tools.mcp.url_display import mask_url_path_values
 
     servers_cfg, plugins = server_configs_with_sources(_get_mcp_servers())
     runtime_rows = {row["name"]: row for row in get_mcp_status(servers_cfg, include_runtime=True)}
@@ -156,7 +157,7 @@ def load_picker_servers() -> tuple[PickerServer, ...]:
         if not is_http and isinstance(cfg.get("args"), list) and cfg["args"]:
             raw_target = f"{raw_target} {' '.join(str(a) for a in cfg['args'])}"
         target = sanitize_display_text(
-            redact_sensitive_text(raw_target, force=True, redact_url_credentials=True),
+            mask_url_path_values(redact_sensitive_text(raw_target, force=True, redact_url_credentials=True)),
             max_chars=96,
         )
         raw_auth = str(cfg.get("auth") or "").lower().strip()

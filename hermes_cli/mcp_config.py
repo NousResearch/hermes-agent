@@ -26,6 +26,7 @@ from hermes_cli.mcp_security import validate_mcp_server_entry
 from tools.mcp.transport import _ENV_VAR_PATTERN
 from tools.mcp.models import _env_ref_name, mcp_server_enabled
 from tools.mcp.errors import liveness_for
+from tools.mcp.url_display import mask_url_path_values
 from hermes_cli.plugins import discover_plugins
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,8 @@ def redact_mcp_probe_text(text: object) -> str:
     and ``agent.redact_headers._SECRET_HEADER_NAMES``) have their complete associated
     value replaced with ``***``. Bare Bearer/Basic/Token/Digest spans are
     covered the same way. The generic secret redactor then runs with
-    ``force=True`` as defense in depth.
+    ``force=True`` as defense in depth, and a random-looking path segment
+    of a URL is replaced last.
     """
     raw = "" if text is None else str(text)
     if not raw:
@@ -135,7 +137,7 @@ def redact_mcp_probe_text(text: object) -> str:
     redacted = bare_scheme.sub(_sub_bare_scheme, redacted)
     from agent.redact import redact_sensitive_text
 
-    return redact_sensitive_text(redacted, force=True, redact_url_credentials=True)
+    return mask_url_path_values(redact_sensitive_text(redacted, force=True, redact_url_credentials=True))
 
 
 def _header_value_is_only_env_refs(value: str) -> bool:
@@ -1105,7 +1107,7 @@ def cmd_mcp_list(args=None):
                 "name": name,
                 "transport": "http" if "url" in cfg else "stdio",
                 "target": (
-                    redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True)
+                    mask_url_path_values(redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True))
                     if "url" in cfg
                     else redact_sensitive_text(str(cfg.get("command") or ""), force=True, redact_url_credentials=True)
                 ),
@@ -1135,13 +1137,13 @@ def cmd_mcp_list(args=None):
 
     for name, cfg in servers.items():
         if "url" in cfg:
-            transport = redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True)
+            transport = mask_url_path_values(redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True))
         elif "command" in cfg:
             transport = redact_sensitive_text(str(cfg["command"]), force=True, redact_url_credentials=True)
             cmd_args = cfg.get("args", [])
             if isinstance(cmd_args, list) and cmd_args:
                 redacted_args = [
-                    redact_sensitive_text(str(a), force=True, redact_url_credentials=True)
+                    mask_url_path_values(redact_sensitive_text(str(a), force=True, redact_url_credentials=True))
                     for a in cmd_args[:2]
                 ]
                 transport = f"{transport} {' '.join(redacted_args)}"
@@ -1230,7 +1232,7 @@ def cmd_mcp_test(args):
     print(color(f"  Testing '{name}'...", Colors.CYAN))
     if "url" in cfg:
         from agent.redact import redact_sensitive_text
-        _info(f"Transport: HTTP → {redact_sensitive_text(cfg['url'], force=True, redact_url_credentials=True)}")
+        _info(f"Transport: HTTP → {mask_url_path_values(redact_sensitive_text(cfg['url'], force=True, redact_url_credentials=True))}")
     else:
         _info(f"Transport: stdio → {cfg.get('command', '?')}")
 
@@ -1644,9 +1646,11 @@ def cmd_mcp_get(args):
     from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
     raw_url = cfg.get("url")
     raw_cmd = cfg.get("command")
-    safe_url = redact_sensitive_text(str(raw_url), force=True, redact_url_credentials=True) if raw_url else None
+    safe_url = (mask_url_path_values(redact_sensitive_text(str(raw_url), force=True, redact_url_credentials=True))
+                if raw_url else None)
     safe_cmd = redact_sensitive_text(str(raw_cmd), force=True, redact_url_credentials=True) if raw_cmd else None
-    safe_args = [redact_sensitive_text(str(arg), force=True, redact_url_credentials=True) for arg in (cfg.get("args") or [])]
+    safe_args = [mask_url_path_values(redact_sensitive_text(str(arg), force=True, redact_url_credentials=True))
+                 for arg in (cfg.get("args") or [])]
     payload = {
         "name": name,
         "transport": "http" if "url" in cfg else "stdio",

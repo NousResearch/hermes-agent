@@ -1041,6 +1041,8 @@ Error messages from MCP tools are sanitized before being returned to the LLM. Th
 
 Unless `security.redact_secrets` is `false`, the other key formats Hermes recognizes in tool output (AWS, Google, Slack, Zhipu and more) are masked too, and connection errors also hide credentials in the server's URL, such as `?signature=` values.
 
+Some hosted servers put the credential in the URL path (`https://host/s/<random value>/mcp`). Connection errors, `hermes mcp list`, `get`, `test` and `add`, and the `/mcp` picker show such a path segment as `***` when it looks generated (a UUID, or a long run of mixed letters and digits). Readable parts such as `/mcp`, `/sse` and version numbers stay, so a wrong endpoint can still be spotted. `config.yaml` keeps the full URL.
+
 ### Website Access Policy
 
 You can restrict which websites the agent can access through its web and browser tools. This is useful for preventing the agent from accessing internal services, admin panels, or other sensitive URLs.

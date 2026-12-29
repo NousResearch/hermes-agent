@@ -30,6 +30,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
+from tools.mcp.url_display import mask_url_path_values
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp import models as _models
@@ -498,9 +499,10 @@ _SSE_BOUNDARY_CARRY = 3
 
 
 def _shown_url(url: str) -> str:
-    """*url* for error text that reaches the model and ``hermes mcp test``: credential params masked."""
+    """*url* for error text that reaches the model and ``hermes mcp test``: credential params and
+    random-looking path segments masked."""
     from agent.redact import redact_sensitive_text
-    return redact_sensitive_text(url, redact_url_credentials=True)
+    return mask_url_path_values(redact_sensitive_text(url, redact_url_credentials=True))
 
 
 def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_HTTP_MAX_BODY_BYTES):
@@ -625,9 +627,10 @@ def _format_connect_error(exc: BaseException) -> str:
     missing = _find_missing()
     if not missing:
         from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy redactor on error path
-        # An HTTP error quotes the configured URL, whose query or userinfo may be the server's credential.
-        return redact_sensitive_text(_sanitize_error("; ".join(list(dict.fromkeys(_flatten_messages()))[:3])),
-                                     code_file=True, keep_phone_numbers=True, redact_url_credentials=True)
+        # An HTTP error quotes the configured URL, whose query, userinfo or path may be the server's credential.
+        return mask_url_path_values(redact_sensitive_text(
+            _sanitize_error("; ".join(list(dict.fromkeys(_flatten_messages()))[:3])),
+            code_file=True, keep_phone_numbers=True, redact_url_credentials=True))
     message = f"missing executable '{missing}'"
     if os.path.basename(missing) in {"npx", "npm", "node"}:
         message += (" (ensure Node.js is installed and PATH includes its bin directory, "

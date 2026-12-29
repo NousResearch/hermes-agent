@@ -1,5 +1,7 @@
 import codecs
+import mmap
 import os
+import subprocess
 
 import pytest
 
@@ -757,6 +759,25 @@ def test_config_yaml_launch_only_warning_is_keyed_by_profile_home(tmp_path, monk
                 assert target == {}
 
     assert caplog.text.count("config.yaml: ignoring launch-only key HERMES_MANAGED_DIR") == 2
+
+
+@pytest.mark.platforms("linux")
+def test_oversized_config_scalar_does_not_stop_programs_from_starting(monkeypatch, caplog):
+    """Linux refuses to start any program while one environment string is too long, so a long
+    top-level config.yaml value must stay out of the environment; the longest legal one still goes in."""
+    from hermes_cli.env_loader import bridge_config_scalars
+
+    limit = 32 * mmap.PAGESIZE - len("FITS_PADDING=") - 1
+    for name in ("LONG_PADDING", "FITS_PADDING"):
+        monkeypatch.setenv(name, "")  # restores the name after the test
+        monkeypatch.delenv(name)
+    with caplog.at_level("WARNING", logger="hermes_cli.env_loader"):
+        bridge_config_scalars({"LONG_PADDING": "x" * (limit + 1), "FITS_PADDING": "é" * (limit // 2)}, os.environ)
+
+    assert subprocess.run(["true"], check=False).returncode == 0
+    assert "LONG_PADDING" not in os.environ
+    assert os.environ["FITS_PADDING"] == "é" * (limit // 2)
+    assert "LONG_PADDING" in caplog.text and "xxx" not in caplog.text
 
 
 def test_reload_env_skips_lowercase_launch_only_key(tmp_path, monkeypatch):

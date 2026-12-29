@@ -39,7 +39,7 @@ class GatewayBackgroundMixin:
         """Execute a background agent task and deliver the result to the chat."""
         from gateway.run import (
             _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config,
-            _platform_config_key,
+            _platform_config_key, _sanitize_gateway_final_response,
         )
         from run_agent import AIAgent
         media_urls = media_urls or []
@@ -122,9 +122,12 @@ class GatewayBackgroundMixin:
 
             result = await self._run_in_executor_with_context(run_sync)
 
-            response = result.get("final_response", "") if result else ""
+            # The scrub a chat turn's reply gets: this one does not pass through the turn's delivery path.
+            response = _sanitize_gateway_final_response(
+                source.platform, result.get("final_response", "") if result else "")
             if not response and result and result.get("error"):
-                response = t("gateway.shared.error_prefix", error=result["error"])
+                response = t("gateway.shared.error_prefix",
+                             error=_sanitize_gateway_final_response(source.platform, str(result["error"])))
             # Fresh conversation, so history_offset=0: every message in the run belongs to this turn.
             if response:
                 response = repair_explicit_computer_use_media_paths(response, result.get("messages", []))

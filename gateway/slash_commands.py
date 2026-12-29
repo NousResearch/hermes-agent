@@ -1284,7 +1284,9 @@ class GatewaySlashCommandsMixin(
                 logger.warning("/btw side question failed: %s", e)
                 reply = t("gateway.btw.failed", preview=preview, error=str(e))
             if adapter is not None:
-                await adapter.send(source.chat_id, reply, metadata=_thread_metadata)
+                from gateway.run import _sanitize_gateway_final_response
+                await adapter.send(source.chat_id, _sanitize_gateway_final_response(source.platform, reply),
+                                   metadata=_thread_metadata)
 
         task = self._track_background_task(_run_side_question())
         record_job(task, session_entry.session_key)

@@ -1,0 +1,99 @@
+"""A credential whose value has a space in it is masked to the end of its line in env dumps and .env reads."""
+import pytest
+
+from agent.redact import redact_terminal_output, register_vault_redaction_value
+
+SECRET = "live-token-should-not-leak"
+KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+
+
+@pytest.mark.parametrize("command", ["env", "printenv", "export", "cat .env", "cat ~/.bashrc"])
+@pytest.mark.parametrize("line", [
+    f'N8N_MCP_AUTHORIZATION="Bearer {SECRET}"',
+    f"N8N_MCP_AUTHORIZATION=Bearer {SECRET}",
+    f"export N8N_MCP_AUTHORIZATION='Bearer {SECRET}'",
+    f'declare -x N8N_MCP_AUTHORIZATION="Bearer {SECRET}"',
+    f"DB_PASSWORD=first {SECRET}",
+    f'export DB_PASSWORD="first {SECRET}"',
+    f'PGPASSWORD="first {SECRET}"',
+    f'MY_TOKEN="Bearer {SECRET}"',
+    # An escaped or unclosed quote does not end the value, nor does text after the closing quote.
+    f'DB_PASSWORD="first\\" {SECRET}"',
+    f'DB_PASSWORD="first {SECRET}',
+    f'DB_PASSWORD="first" {SECRET}',
+    f'DB_PASSWORD="first # {SECRET}"',
+    f'DB_PASSWORD="no {SECRET}"',
+    f"_API_SECRET=first {SECRET}",
+])
+def test_value_is_masked_to_end_of_line(command, line):
+    masked = redact_terminal_output(f"{line}\nPATH=/usr/bin\nHOME=/home/u", command, force=True)
+    assert SECRET not in masked
+    assert masked.endswith("\nPATH=/usr/bin\nHOME=/home/u")
+    assert masked.split("=")[0] == line.split("=")[0]
+
+
+def test_hash_starts_a_comment_only_after_one_word_in_a_file():
+    line = f"DB_PASSWORD=first # {SECRET}"
+    assert SECRET not in redact_terminal_output(line, "printenv", force=True)
+    for value in ("first", '"first"'):
+        masked = redact_terminal_output(f"export DB_PASSWORD={value}  # rotate in May", "cat .env", force=True)
+        assert "first" not in masked and masked.endswith("  # rotate in May")
+    # Text after a value of several words is hidden with it: an env file may give ``#`` no meaning there.
+    assert SECRET not in redact_terminal_output(f"DB_PASSWORD=first second # {SECRET}", "cat .env", force=True)
+
+
+@pytest.mark.parametrize("command", ["cat -n .env", "grep -n AUTH .env"])
+def test_numbered_file_lines_are_masked(command):
+    masked = redact_terminal_output(
+        f'     5\tN8N_AUTHORIZATION="Bearer {SECRET}"\n6:N8N_AUTHORIZATION="Bearer {SECRET}"', command, force=True)
+    assert SECRET not in masked
+
+
+@pytest.mark.parametrize("command,line", [
+    ("env", "SSH_AUTH_SOCK=/run/user/1000/keyring/ssh"),
+    ("env", "SSH_AUTH_SOCK=/Users/anna/Library/Group Containers/agent.sock"),
+    ("env", "OAUTH_AUTHORIZATION_ENDPOINT=https://login.example.test/authorize"),
+    ("env", 'SSH_AUTH_SOCK="/run/user/1000/ssh" # forwarded'),
+    ("env", "MAX_TOKENS=100 per request"),
+    ("env", "KEY_NAME=My Laptop Key"),
+    ("cat ~/.bashrc", "export SSH_AUTH_SOCK=$(gpgconf --list-dirs agent-ssh-socket)"),
+    ("cat ~/.bashrc", "export SSH_AUTH_SOCK=$(ls -t $(find /tmp -name agent) | head -1)"),
+    ("cat ~/.bashrc", "export AUTH_TOKEN=$OTHER && echo ok"),
+])
+def test_references_paths_and_settings_stay_readable(command, line):
+    assert redact_terminal_output(line, command, force=True) == line
+
+
+def test_crlf_file_keeps_its_settings_and_line_ends():
+    text = f'AUTH_ENABLED=true\r\nDB_PASSWORD="first {SECRET}"\r\nPORT=80\r\n'
+    assert redact_terminal_output(text, "cat .env", force=True) == (
+        'AUTH_ENABLED=true\r\nDB_PASSWORD="***"\r\nPORT=80\r\n')
+
+
+def test_registered_value_with_spaces_is_replaced_as_a_whole():
+    value = "my vault pass phrase"
+    register_vault_redaction_value(value)
+    masked = redact_terminal_output(f"NOTE={value}\nDB_PASSWORD={value}", "env", force=True)
+    assert "vault pass" not in masked and "phrase" not in masked
+    assert masked.count("«redacted-vault-secret»") == 2
+
+
+def test_other_commands_keep_their_assignments():
+    text = 'DESCRIPTION_AUTH_NOTE="see the docs for more"'
+    assert redact_terminal_output(text, "python app.py", force=True) == text
+
+
+def test_lower_case_authorization_setting_is_not_a_credential_name():
+    text = "authorization=required for all users"
+    assert redact_terminal_output(text, "env", force=True) == text
+
+
+@pytest.mark.parametrize("command", ["env", "cat .env"])
+@pytest.mark.parametrize("quote", ['"', ""])
+@pytest.mark.parametrize("end", ["-----END RSA PRIVATE KEY-----", ""], ids=["whole", "cut-off"])
+def test_multiline_private_key_is_still_masked_whole(command, quote, end):
+    text = (f"PATH=/usr/bin\nSSH_PRIVATE_KEY={quote}-----BEGIN RSA PRIVATE KEY-----\n{KEY_BODY}\n{KEY_BODY[::-1]}\n"
+            f"{end}{quote if end else ''}")
+    masked = redact_terminal_output(text, command, force=True)
+    assert KEY_BODY not in masked and KEY_BODY[::-1] not in masked
+    assert masked.startswith("PATH=/usr/bin\n")

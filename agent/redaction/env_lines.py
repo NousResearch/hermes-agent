@@ -1,0 +1,48 @@
+"""The rest of a credential's line in ``env`` output and ``.env`` / shell rc reads.
+
+``env`` prints ``DB_PASSWORD=first second`` raw and a .env quotes it, but the assignment pass in agent/redact.py ends a
+value at its first space. This pass runs before it and masks a value of several words as a whole. A value of one word
+is left to the general passes.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+
+from agent.redact_credential_stores import _LINE_NUMBER_GUTTER
+from agent.redaction.as_read import as_read
+
+# ``declare -x NAME="value"`` is what bash's ``export`` prints. A file read may be numbered (``cat -n .env``).
+_LINE_RE = re.compile(
+    rf"^([ \t]*{_LINE_NUMBER_GUTTER}(?:(?:export|declare[ \t]+-[A-Za-z-]+)[ \t]+)?)([A-Z_][A-Z0-9_]*)=(\S.*)$",
+    re.MULTILINE)
+_AUTH_SCHEMES = ("bearer", "basic")
+
+
+@as_read
+def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *, env_file: bool) -> str:
+    """*text* with each credential of several words masked to the end of its line, a command after it in a shell rc
+    included. ``should_redact(name, value)`` is agent.redact's assignment gate. It gets the word the general pass
+    would, so a line that pass leaves readable (a path, a ``$(command ...)``, a title) stays so. In an *env_file* a
+    ``#`` after the first word starts a comment; ``env`` prints values raw, so there it is part of the value."""
+    def _line(m: re.Match[str]) -> str:
+        head, key, value = m.groups()
+        body = value.rstrip()  # a CRLF file keeps its line ends
+        first, *rest = body.split()
+        quote = first[0] if first[0] in "'\"" else ""
+        open_quote = bool(quote) and (len(first) == 1 or first[-1] != quote)
+        # The key-block pass needs the BEGIN line to find the lines below it.
+        if not rest or "PRIVATE KEY" in body or (env_file and rest[0].startswith("#") and not open_quote):
+            return m[0]
+        bare = first.strip("'\"")
+        judged = [first if open_quote else bare]
+        if bare.lower() in _AUTH_SCHEMES:
+            judged.append(rest[0].strip("'\""))
+        if not any(should_redact(key, word, check_keyword=True) for word in judged):
+            return m[0]
+        if not open_quote or body[-1] != quote:
+            quote = ""
+        return f"{head}{key}={quote}***{quote}{value[len(body):]}"
+
+    return _LINE_RE.sub(_line, text)

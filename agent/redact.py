@@ -26,6 +26,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.env_lines import mask_env_values_with_spaces
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
@@ -447,8 +448,9 @@ def _has_password_keyword(key: str) -> bool:
 
 # Tool-defined env names that glue the keyword onto a prefix with no separator, so the
 # word-boundary test can never see it: libpq's ``PGPASSWORD``, MySQL's ``MYSQL_PWD`` (bare
-# ``PWD`` is the shell's working directory, so only this exact name), sshpass's ``SSHPASS``.
-_GLUED_CREDENTIAL_ENV_RE = re.compile(r"PGPASSWORD|MYSQL_PWD|SSHPASS", re.IGNORECASE)
+# ``PWD`` is the shell's working directory, so only this exact name), sshpass's ``SSHPASS``. Also an env
+# name ending in ``AUTHORIZATION`` (upper case only: ``authorization: required`` is prose or a config word).
+_GLUED_CREDENTIAL_ENV_RE = re.compile(r"PGPASSWORD|MYSQL_PWD|SSHPASS|(?-i:(?:[A-Z0-9_]*_)?AUTHORIZATION)", re.IGNORECASE)
 
 
 def _is_glued_credential_env(key: str) -> bool:
@@ -1783,6 +1785,8 @@ _NUL_RECORD_RE = re.compile(r"(?:^|\0)[A-Za-z_]\w+=[^\0]*\0(?:[A-Za-z_]\w*=|\0|$
 
 
 def _redact_terminal_text(output: str, force: bool, code_file: bool, secret_file: bool, file_text: bool) -> str:
+    if not code_file and (force or _redact_enabled()):  # registered values first: a masked one is not found again
+        output = mask_env_values_with_spaces(_redact_exact_values(output), _should_redact_assignment, env_file=secret_file)
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is

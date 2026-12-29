@@ -110,7 +110,7 @@ def git_branch(
         # terminal approval path can intercept it.  `git branch -D` is
         # classified as dangerous by tools/approval.py:detect_dangerous_command.
         if force:
-            from tools.approval import detect_dangerous_command
+            from approval.gate import detect_dangerous_command
             cmd_str = f"git branch -D {branch_name}"
             dangerous, _, desc = detect_dangerous_command(cmd_str)
             if dangerous:

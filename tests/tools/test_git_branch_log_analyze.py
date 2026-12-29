@@ -18,20 +18,20 @@ class TestGitBranchToolsetNotInCore:
     """git_branch must not be in _HERMES_CORE_TOOLS — it's opt-in via the git toolset."""
 
     def test_git_branch_not_in_core_tools(self):
-        from toolsets import _HERMES_CORE_TOOLS
+        from tools.toolsets import _HERMES_CORE_TOOLS
         assert "git_branch" not in _HERMES_CORE_TOOLS
 
     def test_git_branch_in_git_toolset(self):
-        from toolsets import TOOLSETS
+        from tools.toolsets import TOOLSETS
         assert "git" in TOOLSETS
         assert "git_branch" in TOOLSETS["git"]["tools"]
 
     def test_log_analyze_not_in_core_tools(self):
-        from toolsets import _HERMES_CORE_TOOLS
+        from tools.toolsets import _HERMES_CORE_TOOLS
         assert "log_analyze" not in _HERMES_CORE_TOOLS
 
     def test_log_analyze_in_monitoring_toolset(self):
-        from toolsets import TOOLSETS
+        from tools.toolsets import TOOLSETS
         assert "monitoring" in TOOLSETS
         assert "log_analyze" in TOOLSETS["monitoring"]["tools"]
 

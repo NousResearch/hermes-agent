@@ -1,0 +1,17 @@
+{
+  "title": "Internals",
+  "pages": [
+    "../tools-runtime",
+    "../browser-supervisor",
+    "../acp-internals",
+    "../cron-internals",
+    "../chronos-managed-cron-contract",
+    "../egress-internals",
+    "../gateway-monitoring",
+    "../relay-connector-contract",
+    "../relay-shared-metrics",
+    "../streaming-tts",
+    "../billing-lifecycle",
+    "../trajectory-format"
+  ]
+}

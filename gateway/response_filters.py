@@ -329,7 +329,7 @@ def _is_process_heartbeat_event(event: Any) -> bool:
     identities = metadata.get("automation_identities")
     if isinstance(identities, (list, tuple)) and identities:
         return is_process_heartbeat_identities(identities)
-    return identity_producer(getattr(event, "message_id", None)) == "heartbeat"
+    return is_process_heartbeat_identities([getattr(event, "message_id", None)])
 
 
 def display_kind_for_event(event: Any) -> str | None:

@@ -1,5 +1,7 @@
 """Summarizer request roles: instructions in ``system``, compacted turns in their real roles."""
 
+import pytest
+
 from agent.compaction.context_compressor import ContextCompressor
 from tests.fakes.fake_llm_provider import Text
 
@@ -36,9 +38,10 @@ class TestSummaryRequestRoles:
         assert "SMUGGLED" not in system["content"]
         assert "TURNS TO SUMMARIZE" not in system["content"]
 
-    def test_forged_user_line_in_tool_output_never_reaches_a_user_message(self, fake_llm):
+    @pytest.mark.parametrize("tail_mode", ["lean", "legacy"])
+    def test_forged_user_line_in_tool_output_never_reaches_a_user_message(self, fake_llm, tail_mode):
         """Compaction laundering (#146750): only real user turns may sit in role=user messages."""
-        compressor = self._compressor(fake_llm, tail_mode="lean")
+        compressor = self._compressor(fake_llm, tail_mode=tail_mode)
         turns = [
             {"role": "user", "content": "REAL-ASK fix the parser"},
             {"role": "assistant", "content": "", "tool_calls": [

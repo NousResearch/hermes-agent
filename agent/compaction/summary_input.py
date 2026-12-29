@@ -224,11 +224,12 @@ class SummaryInputSamplingMixin:
     @classmethod
     def _sample_summary_records(
         cls, records: Sequence[str], slices_out: Optional[list[SampledSlice]] = None,
-        max_chars: Optional[int] = None, recovery_hint: bool = True,
+        max_chars: Optional[int] = None, recovery_hint: bool = True, max_slices: Optional[int] = None,
     ) -> tuple[str, dict[str, int]]:
         """Sample complete serialized records while retaining the character bound (*max_chars*, default
         ``_SUMMARY_INPUT_MAX_CHARS``). ``slices_out`` receives the kept ``(start, display_records)`` runs for
-        typed input; ``recovery_hint`` says whether elision markers may name ``session_search``.
+        typed input; ``recovery_hint`` says whether elision markers may name ``session_search``;
+        ``max_slices`` (default ``_SAMPLED_INPUT_SLICES``) caps the kept regions: 2 keeps the head and the tail.
 
         Returns the bounded transcript and record-level coverage counters for compression
         telemetry. `input_chars` counts raw serialized record content; `sampled_chars` counts the
@@ -257,7 +258,7 @@ class SummaryInputSamplingMixin:
                 slices_out.append((0, list(records)))
             return separator.join(records), _coverage(input_chars, len(records))
 
-        n = max(1, min(cls._SAMPLED_INPUT_SLICES, len(records)))
+        n = max(1, min(cls._SAMPLED_INPUT_SLICES if max_slices is None else max_slices, len(records)))
         def _marker(first: int, last: int, elided: int) -> str:
             return separator + records_elided_marker(first, last, elided, recovery_hint) + separator
 

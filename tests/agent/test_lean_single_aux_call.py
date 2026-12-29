@@ -187,7 +187,10 @@ class TestSampledSummaryInput:
             c._generate_summary(turns)
         assert mock_call.call_count == 1
         prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
-        assert "summary input truncated" in prompt
+        assert len(prompt) <= c._SUMMARY_INPUT_MAX_CHARS + 20_000
+        # One elided run, in the middle: the oldest and the newest records are kept.
+        assert prompt.count("...[records ") == 1
+        assert "round 0 output" in prompt and "round 119 output" in prompt and "round 60 output" not in prompt
 
 
 if __name__ == "__main__":

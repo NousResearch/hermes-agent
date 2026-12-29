@@ -17,6 +17,7 @@ from agent.redaction.as_read import as_read
 _LINE_RE = re.compile(
     rf"^([ \t]*{_LINE_NUMBER_GUTTER}(?:(?:export|declare[ \t]+-[A-Za-z-]+)[ \t]+)?)([A-Z_][A-Z0-9_]*)=(\S.*)$",
     re.MULTILINE)
+_GENERAL_VALUE_RE = re.compile(r"""(['"]?)(\S+)\1""")  # the value as the general pass (_ENV_ASSIGN_RE) reads it
 _AUTH_SCHEMES = ("bearer", "basic")
 
 
@@ -36,7 +37,7 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
         if not rest or "PRIVATE KEY" in body or (env_file and rest[0].startswith("#") and not open_quote):
             return m[0]
         bare = first.strip("'\"")
-        judged = [first if open_quote else bare]
+        judged = [next(_GENERAL_VALUE_RE.finditer(first))[2]]
         if bare.lower() in _AUTH_SCHEMES:
             judged.append(rest[0].strip("'\""))
         if not any(should_redact(key, word, check_keyword=True) for word in judged):

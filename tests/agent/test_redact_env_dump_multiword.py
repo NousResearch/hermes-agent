@@ -59,6 +59,8 @@ def test_numbered_file_lines_are_masked(command):
     ("cat ~/.bashrc", "export SSH_AUTH_SOCK=$(gpgconf --list-dirs agent-ssh-socket)"),
     ("cat ~/.bashrc", "export SSH_AUTH_SOCK=$(ls -t $(find /tmp -name agent) | head -1)"),
     ("cat ~/.bashrc", "export AUTH_TOKEN=$OTHER && echo ok"),
+    ("cat ~/.bashrc", 'export SSH_KEY="$HOME/.ssh/id_ed25519"; ssh-add "$SSH_KEY"'),
+    ("cat ~/.bashrc", 'export SSH_KEY="$HOME"/.ssh/id_ed25519 # deploy key'),
 ])
 def test_references_paths_and_settings_stay_readable(command, line):
     assert redact_terminal_output(line, command, force=True) == line

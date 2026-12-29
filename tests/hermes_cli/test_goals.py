@@ -237,6 +237,56 @@ class TestMigrateGoalToSession:
         parent = load_goal("parent-sid")
         assert parent is not None and parent.status == "cleared"
 
+    def test_migration_preserves_the_exact_payload_for_pending_claims(self, hermes_home):
+        from hermes_cli.goals import manager as goals
+
+        meta = goals._get_session_db().state_meta
+        raw = '{"goal":"keep working","status":"paused","extra_field":7}'
+        meta.set("goal:parent", raw)
+        assert goals.migrate_goal_to_session("parent", "child")
+        assert meta.get("goal:child") == raw
+        assert json.loads(meta.get("goal:parent")) == {**json.loads(raw), "status": "cleared"}
+
+    @pytest.mark.parametrize(("operation", "key"), [("INSERT", "child"), ("UPDATE", "parent")])
+    def test_failed_migration_preserves_only_parent(self, hermes_home, operation, key):
+        from hermes_cli.goals import manager as goals
+
+        goals.GoalManager("parent").set("keep working")
+        db = goals._get_session_db()
+        raw_holder(db)._write_sql(
+            f"CREATE TRIGGER refuse_move BEFORE {operation} ON state_meta "
+            f"WHEN NEW.key = 'goal:{key}' "
+            "BEGIN SELECT RAISE(ABORT, 'write refused'); END"
+        )
+        assert goals.migrate_goal_to_session("parent", "child") is False
+        assert goals.load_goal("parent").status == "active"
+        assert goals.load_goal("child") is None
+
+    def test_only_one_continuation_can_inherit_a_goal(self, hermes_home):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        from hermes_cli.goals import manager as goals
+
+        assert not goals.migrate_goal_to_session("parent", "missing")
+        assert goals.load_goal("missing") is None
+        goals.GoalManager("parent").set("keep working")
+        barrier = Barrier(2)
+
+        def migrate(child):
+            barrier.wait(timeout=10)
+            return goals.migrate_goal_to_session("parent", child)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(migrate, ["one", "two"]))
+        assert results.count(True) == 1
+        assert goals.load_goal("parent").status == "cleared"
+        for child, migrated in zip(["one", "two"], results):
+            state = goals.load_goal(child)
+            if migrated:
+                assert state.status == "active"
+            else:
+                assert state is None
 
     def test_does_not_clobber_existing_child_goal(self, hermes_home):
         from hermes_cli.goals import save_goal, load_goal, migrate_goal_to_session, GoalState
@@ -244,6 +294,7 @@ class TestMigrateGoalToSession:
         save_goal("c3", GoalState(goal="child already has one"))
         assert migrate_goal_to_session("p3", "c3") is False
         assert load_goal("c3").goal == "child already has one"
+        assert load_goal("p3").status == "active"
 
 
 class TestSessionDbCacheAfterProfileDelete:

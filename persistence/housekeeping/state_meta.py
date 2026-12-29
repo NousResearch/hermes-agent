@@ -21,6 +21,11 @@ from typing import Callable, Optional, Protocol, runtime_checkable
 __all__ = ["StateMetaEntry", "StateMetaRepository"]
 
 
+def validate_replacement(expected: dict[str, str | None], values: dict[str, str]) -> None:
+    if not expected or "" in expected or expected.keys() != values.keys():
+        raise ValueError("state_meta replacement requires matching, non-empty keys")
+
+
 @dataclass(frozen=True, slots=True)
 class StateMetaEntry:
     """One stored key/value pair as ``list_prefix`` returns it."""
@@ -50,6 +55,13 @@ class StateMetaRepository(Protocol):
         ``False`` (nothing written) when the key holds anything else or was never set. The check and the write are one
         store operation, so a writer that read ``expected`` loses cleanly to any write made since. Empty ``key`` raises
         ``ValueError`` before any store access; a read-only assembly refuses with a typed store error."""
+        ...
+
+    def replace_many(self, expected_by_key: dict[str, str | None], value_by_key: dict[str, str]) -> bool:
+        """Replace all values atomically, or return False without writing if any expectation fails.
+        An expected None requires an absent key. Both maps must name the same non-empty set of
+        non-empty keys (otherwise ValueError). Store errors roll back the entire operation.
+        """
         ...
 
     def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:

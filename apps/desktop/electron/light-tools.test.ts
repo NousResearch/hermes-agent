@@ -206,6 +206,21 @@ it('drops the wrapping folder of the macOS archive so its app bundle is found', 
   expect(readFileSync(path.join(root, 'cua-driver-2.0.0', bundle), 'utf8')).toBe('signed')
 })
 
+it('stops counting on its packed Git once the user cancels unpacking it', async () => {
+  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
+  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
+  writeFileSync(shipped, packed)
+  const light = tools({ git: { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped } })
+  expect(light.packedShell()).not.toBeNull()
+
+  const unpacking = light.unpackBundled()
+  // It starts a microtask later; a cancel before that has nothing to stop.
+  await Promise.resolve()
+  expect((await light.act('cancel')).status).toBe('cancelled')
+  expect(await unpacking).toBe(false)
+  expect(light.packedShell()).toBeNull()
+})
+
 it('unpacks the package this build carries when something needs it, without downloading', async () => {
   const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
   const shipped = path.join(path.dirname(root), 'portable-git.sfx')

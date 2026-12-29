@@ -109,7 +109,7 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 export type GatewaySocketRole = 'primary' | 'secondary'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'deviceTarget' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */

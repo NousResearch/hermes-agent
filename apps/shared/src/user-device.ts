@@ -48,6 +48,8 @@ export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['on', 'off']
 export interface UserDeviceAgent {
   connectionId?: null | string
   profile?: null | string
+  /** On a request in Hermes Light: the gateway its socket dialled (`HermesConnection.deviceTarget`). */
+  target?: string
 }
 
 const agentMachine = (agent: UserDeviceAgent) => agent.connectionId || 'local'

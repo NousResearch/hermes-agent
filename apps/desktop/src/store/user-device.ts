@@ -27,9 +27,8 @@ import { atom } from 'nanostores'
 import { hostHas } from '@/lib/host-capabilities'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
-import { userDeviceTargetKey } from '../../electron/user-device/target'
+import { DEVICE_TARGET_CHANGED, userDeviceTargetKey } from '../../electron/user-device/target'
 
-import { $connectionsRegistry } from './connection-registry-state'
 import { $deviceConsents, type DeviceConsentRequest } from './device-consents'
 import { respondToServerRequest } from './server-requests'
 
@@ -121,12 +120,15 @@ export async function forgetUserDeviceAgent(agent: UserDeviceAgent, renamedTo?: 
   }
 }
 
-/** One agent's setting; every other agent keeps its own. */
-export async function setUserDeviceMode(
-  agent: UserDeviceAgent,
-  mode: UserDeviceMode,
-  targetKey?: string
-): Promise<void> {
+/** The digest of a saved gateway as main computes it: what the user was shown when they turned an agent On. */
+export async function shownDeviceTarget(row: Parameters<typeof userDeviceTargetKey>[0]): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(userDeviceTargetKey(row)))
+
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** One agent's setting; every other agent keeps its own. Light saves On only for the gateway *target* names. */
+export async function setUserDeviceMode(agent: UserDeviceAgent, mode: UserDeviceMode, target?: string): Promise<void> {
   const bridge = userDeviceBridge()
 
   if (!bridge) {
@@ -134,14 +136,7 @@ export async function setUserDeviceMode(
   }
 
   await loadUserDevice()
-  if (!targetKey) {
-    return adoptReply(() => bridge.setMode(agent, mode))
-  }
-
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(targetKey))
-  const displayedTarget = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-
-  await adoptReply(() => bridge.setMode(agent, mode, displayedTarget))
+  await adoptReply(() => (target ? bridge.setMode(agent, mode, target) : bridge.setMode(agent, mode)))
 }
 
 /**
@@ -168,19 +163,8 @@ export function isThisDevice(deviceId: unknown): boolean {
 
 export { $deviceConsents, type DeviceConsentRequest }
 
-/** The saved gateway behind *agent*; Light binds the user's Allow to it. */
-function boundTargetKey(agent: UserDeviceAgent): string | undefined {
-  const row =
-    $userDevice.get()?.boundToGateway &&
-    $connectionsRegistry.get()?.connections.find(entry => entry.id === agent.connectionId)
-
-  return row ? userDeviceTargetKey(row) : undefined
-}
-
 export function parkDeviceConsent(request: DeviceConsentRequest): void {
-  const parked = { ...request, targetKey: boundTargetKey(request.agent) }
-
-  $deviceConsents.set([...$deviceConsents.get().filter(item => item.requestId !== request.requestId), parked])
+  $deviceConsents.set([...$deviceConsents.get().filter(item => item.requestId !== request.requestId), request])
 }
 
 /** Drop a card whose request was withdrawn; nothing is saved. True when there was one. */
@@ -263,9 +247,17 @@ function settleAnswered() {
  */
 export async function answerDeviceConsent(card: DeviceConsentRequest, allowed: boolean): Promise<void> {
   if (savesUserDeviceAnswer($userDevice.get() ?? {}, card.agent)) {
-    const targetKey = allowed ? (card.targetKey ?? boundTargetKey(card.agent)) : undefined
+    try {
+      await setUserDeviceMode(card.agent, allowed ? 'on' : 'off', allowed ? card.agent.target : undefined)
+    } catch (error) {
+      // Its chat is still on the gateway the connection named before: nothing on this card can be allowed.
+      if (String(error).endsWith(DEVICE_TARGET_CHANGED) && clearDeviceConsent(card.requestId)) {
+        respondToServerRequest(card.requestId, { denied: true, reason: DEVICE_TARGET_CHANGED })
+      }
 
-    await setUserDeviceMode(card.agent, allowed ? 'on' : 'off', targetKey)
+      throw error
+    }
+
     settleAnswered() // already saved that way (no change to broadcast): still answer this card
 
     return

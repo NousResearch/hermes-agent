@@ -1340,6 +1340,7 @@ export interface HermesConnection {
   // secondaries carry it directly; legacy primary remotes preserve it from
   // their selected stored route before dialing.
   connectionId?: string
+  deviceTarget?: string // Light: digest of the saved gateway this dial reached (user-device/ipc.ts)
   // A desktop plugin runs this profile's backend on this computer
   // (host.setProfileBackend). It lists this host's profiles, not its own.
   launcher?: { plugin: string }

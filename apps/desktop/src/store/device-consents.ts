@@ -9,8 +9,6 @@ import { atom } from 'nanostores'
 export interface DeviceConsentRequest {
   /** The agent asking: the answer is saved for it alone. */
   agent: UserDeviceAgent
-  /** `userDeviceTargetKey` of the saved gateway that asked: Light saves Allow for that gateway only. */
-  targetKey?: string
   params: DeviceAuthorizeRequestParams
   requestId: string
   sessionId: string

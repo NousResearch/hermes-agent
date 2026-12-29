@@ -1,11 +1,8 @@
 // @vitest-environment jsdom
-import { createHash } from 'node:crypto'
-
 import { DEVICE_NOT_THIS, requestUserDeviceAgent, userDeviceAgentKey, type UserDevicePolicy } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { clearAllPrompts, hasBlockingPromptRequest } from '@/store/prompts'
 import { forgetServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import {
@@ -18,7 +15,7 @@ import {
 
 import { UserDeviceAuthority } from '../../../../../../electron/user-device/authority'
 import type { UserDeviceBridge } from '../../../../../../electron/user-device/bridge-types'
-import { userDeviceTargetKey } from '../../../../../../electron/user-device/target'
+import { DEVICE_TARGET_CHANGED } from '../../../../../../electron/user-device/target'
 
 import type { ServerRequestContext } from './server-request-context'
 import { handleServerRequest } from './server-requests'
@@ -46,12 +43,14 @@ function deliver(
   params: Record<string, unknown>,
   owner: null | string = 'default',
   shown = owner ?? 'default',
-  connectionId?: string
+  connectionId?: string,
+  deviceTarget?: string
 ) {
   let settle: (value: { error?: [number, string]; result?: Record<string, unknown> }) => void = () => undefined
   const settled = new Promise<{ error?: [number, string]; result?: Record<string, unknown> }>(r => (settle = r))
   const request = {
     connectionId,
+    deviceTarget,
     fail: (code: number, message: string) => settle({ error: [code, message] }),
     id: `srq-${++nextId}`,
     method,
@@ -137,7 +136,6 @@ describe('device.* server requests', () => {
   afterEach(() => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     $userDevice.set(null)
-    $connectionsRegistry.set(null)
   })
 
   it('declines a request for another device id without touching the executor', async () => {
@@ -262,23 +260,66 @@ describe('device.* server requests', () => {
       expect($deviceConsents.get()).toEqual([])
     })
 
-    it('Light asks the same way, and saves Allow for the gateway that asked even if its row changes meanwhile', async () => {
-      const { setMode } = installBridge({}, { boundToGateway: true })
-      const row = { id: 'spark', kind: 'remote', label: 'Spark', url: 'https://spark.test' } as const
-      const digest = (url: string) =>
-        createHash('sha256').update(userDeviceTargetKey({ ...row, url })).digest('hex')
-      const list = (url: string) =>
-        $connectionsRegistry.set({ connections: [{ ...row, url }], primary: 'spark', version: 1 } as never)
+    /** Main as Light runs it: only a request from the gateway *current* names is judged. */
+    function installLight(current: string) {
+      const installed = installBridge({}, { boundToGateway: true })
+      const { authorize, setMode } = installed.bridge
+      const main = { current }
 
-      list(row.url)
-      const { settled } = deliver('device.authorize', PARAMS, 'coder', 'coder', 'spark')
+      installed.bridge.authorize = async (params, agent, consented) =>
+        agent.target === main.current
+          ? authorize(params, agent, consented)
+          : { code: 4403, message: DEVICE_TARGET_CHANGED, ok: false }
+      installed.bridge.setMode = async (agent, mode, target) => {
+        if (mode === 'on' && target !== main.current) {
+          throw new Error(DEVICE_TARGET_CHANGED)
+        }
+
+        return setMode(agent, mode, target)
+      }
+
+      return { ...installed, main }
+    }
+
+    const askFrom = (target: string) => deliver('device.authorize', PARAMS, 'coder', 'coder', 'spark', target)
+
+    it('Light asks the same way, and saves Allow for the gateway the chat is on', async () => {
+      const { setMode } = installLight('first')
+      const { settled } = askFrom('first')
 
       await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
-      list('https://replacement.test')
       await answerDeviceConsent($deviceConsents.get()[0], true)
 
-      expect(setMode).toHaveBeenCalledExactlyOnceWith({ connectionId: 'spark', profile: 'coder' }, 'on', digest(row.url))
+      expect(setMode).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ profile: 'coder' }), 'on', 'first')
       expect((await settled).result).toMatchObject({ scope: 'session' })
+    })
+
+    it('Light never lets an answer cross to the gateway its connection was pointed at since', async () => {
+      const { main } = installLight('first')
+      const allowed = askFrom('first')
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      main.current = 'second'
+      // Allow on the old card saves nothing for the new gateway, and the waiting agent is told.
+      await expect(answerDeviceConsent($deviceConsents.get()[0], true)).rejects.toThrow(DEVICE_TARGET_CHANGED)
+      expect(await allowed.settled).toEqual({ result: { denied: true, reason: DEVICE_TARGET_CHANGED } })
+      expect($deviceConsents.get()).toEqual([])
+      expect($userDevice.get()!.agents).toEqual({})
+      // A new reach from the old socket is refused without a card.
+      expect(await askFrom('first').settled).toEqual({ error: [4403, DEVICE_TARGET_CHANGED] })
+      expect($deviceConsents.get()).toEqual([])
+    })
+
+    it('Light: allowing the new gateway grants nothing to a card still open from the old one', async () => {
+      const { main } = installLight('first')
+      const { settled } = askFrom('first')
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      main.current = 'second'
+      await setUserDeviceMode({ connectionId: 'spark', profile: 'coder' }, 'on', 'second')
+
+      expect(await settled).toEqual({ result: { denied: true, reason: DEVICE_TARGET_CHANGED } })
+      expect((await askFrom('second').settled).result).toMatchObject({ scope: 'session' })
     })
 
     it('Light answers a gateway with no saved connection for that chat alone', async () => {

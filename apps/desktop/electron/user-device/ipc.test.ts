@@ -52,7 +52,7 @@ import { normalizeRemoteBaseUrl } from '../connection-config'
 import { LightTools } from '../light-tools'
 
 import type { DescriptorHost } from './descriptor'
-import { deviceExecEnv, registerUserDeviceIpc } from './ipc'
+import { deviceExecEnv, registerUserDeviceIpc, withDialedDeviceTarget } from './ipc'
 import { deviceTarget, LIGHT_USER_DEVICE_SETTINGS_FILE, USER_DEVICE_SETTINGS_FILE } from './settings'
 
 describe('deviceExecEnv', () => {
@@ -303,13 +303,29 @@ describe('Lite device consent', () => {
       }
 
       expect(enabled).toMatchObject({ agents: { '["spark","coder"]': 'on' } })
-      expect(await bridge.authorize(params, agent)).toMatchObject({ ok: true, result: { scope: 'session' } })
+      const dialed = { ...agent, target: deviceTarget(row) }
+
+      expect(await bridge.authorize(params, dialed)).toMatchObject({ ok: true, result: { scope: 'session' } })
       row.url = 'https://replacement.test'
       // The replacement was never answered for, and a consent claimed for it is not one main saved.
-      expect(await bridge.authorize(params, agent, true)).toEqual({
+      expect(await bridge.authorize(params, { ...agent, target: deviceTarget(row) }, true)).toEqual({
         ok: true,
         result: { denied: true, reason: 'not allowed yet' }
       })
+
+      // Allowed on the replacement: a chat still on the first gateway's socket gets none of it.
+      await bridge.setMode(agent, 'on', deviceTarget(row))
+      const moved = { code: 4403, message: expect.stringMatching(/connection changed/i), ok: false }
+
+      expect(await bridge.authorize(params, dialed)).toEqual(moved)
+      expect(await bridge.authorize(params, agent)).toEqual(moved)
+      const allowed = await bridge.authorize(params, { ...agent, target: deviceTarget(row) })
+      const grant = allowed.ok && allowed.result.grant ? allowed.result.grant : ''
+
+      expect(grant).not.toBe('')
+      expect(
+        await bridge.exec({ command: 'ls', cwd: '/', exec_id: 'e1', grant, timeout_s: 5, ...params }, dialed)
+      ).toEqual(moved)
     } finally {
       api.dispose()
     }
@@ -384,13 +400,14 @@ describe('Lite device consent', () => {
 
     fs.writeFileSync(full, legacy)
     const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
+    let rows = [row]
     const displayed = deviceTarget(row)
     const start = () =>
       registerUserDeviceIpc({
         findOnPath: () => null,
         hermesHome: dir,
         host: () => ({ ...host(), home: dir }),
-        readConnections: () => [row],
+        readConnections: () => rows,
         rememberLog: () => undefined
       })
     let api = start()
@@ -401,14 +418,15 @@ describe('Lite device consent', () => {
     } = call('state') as { descriptor: { device_id: string } }
     const params = { device_id, session_id: 'chat', summary: 'ls', tool: 'terminal' }
     const authorize = (profile: null | string, connectionId: null | string = 'spark') =>
-      call('authorize', { ...params, profile }, { ...agent, connectionId })
+      call('authorize', { ...params, profile }, { ...agent, connectionId, target: deviceTarget(row) })
     const denied = { ok: true, result: { denied: true, reason: 'off' } }
     const unasked = { ok: true, result: { denied: true, reason: 'not allowed yet' } }
+    const dialed = { ...agent, target: displayed }
 
     // Full Desktop's answers are its own.
     expect(authorize('coder')).toEqual(unasked)
     expect(authorize('other')).toEqual(unasked)
-    expect(call('authorize', { ...params, profile: 'coder' }, agent, true)).toEqual(unasked)
+    expect(call('authorize', { ...params, profile: 'coder' }, dialed, true)).toEqual(unasked)
     expect(call('set-mode', agent, 'on', displayed)).toMatchObject({
       boundToGateway: true,
       agents: { '["spark","coder"]': 'on' }
@@ -416,18 +434,18 @@ describe('Lite device consent', () => {
     api.dispose()
     api = start()
     expect(authorize('sibling')).toEqual(unasked)
-    expect(call('authorize', { ...params, profile: 'sibling' }, agent, true)).toEqual(unasked)
-    expect(authorize('coder', 'other')).toEqual(unasked)
+    expect(call('authorize', { ...params, profile: 'sibling' }, dialed, true)).toEqual(unasked)
+    expect(authorize('coder', 'other')).toMatchObject({ code: 4403, ok: false })
     expect(authorize(null)).toEqual(unasked)
     // An older gateway names no agent: its card is answered for that chat.
-    expect(call('authorize', { ...params, profile: null }, agent, true)).toMatchObject({ result: { scope: 'session' } })
+    expect(call('authorize', { ...params, profile: null }, dialed, true)).toMatchObject({ result: { scope: 'session' } })
     expect(() => call('set-mode', { ...agent, connectionId: null }, 'on', displayed)).toThrow(/refresh/i)
     expect(authorize('coder', null)).toEqual(unasked)
     const {
       result: { grant }
     } = authorize('coder') as { result: { grant: string } }
     const exec = (command: string) =>
-      call('exec', { ...params, command, exec_id: command, grant, profile: 'coder' }, agent)
+      call('exec', { ...params, command, exec_id: command, grant, profile: 'coder' }, dialed)
     const running = exec('sleep 30')
 
     expect(call('set-mode', agent, 'off')).toMatchObject({ agents: { '["spark","coder"]': 'off' } })
@@ -435,7 +453,15 @@ describe('Lite device consent', () => {
     expect(authorize('coder')).toEqual(denied)
     call('set-mode', agent, 'on', displayed)
     expect(await exec('echo after')).toMatchObject({ ok: false, code: 4403 })
+
+    // Edited while the app is open: the Allow goes at once, and a no stays a no. Removed: both go.
+    call('set-mode', { ...agent, profile: 'quiet' }, 'off')
     evictConnectionCaches('spark')
+    expect((call('state') as UserDeviceState).agents).toEqual({ '["spark","quiet"]': 'off' })
+    rows = []
+    evictConnectionCaches('spark')
+    expect((call('state') as UserDeviceState).agents).toEqual({})
+    rows = [row]
     api.dispose()
     api = start()
     expect(authorize('coder')).toEqual(unasked)
@@ -479,11 +505,10 @@ describe('Lite device consent', () => {
     fs.mkdirSync(electron.userData)
     const bash = 'C:\\light-tools\\git-2.0\\bin\\bash.exe'
     const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
-    const agent = { connectionId: 'spark', profile: 'coder' }
-    const { promise, resolve } = Promise.withResolvers<boolean>()
-    let unpacked = false
-    const packed = vi.spyOn(LightTools.prototype, 'packedShell').mockImplementation(() => (unpacked ? null : bash))
-    const unpack = vi.spyOn(LightTools.prototype, 'unpackBundled').mockReturnValue(promise)
+    const agent = { connectionId: 'spark', profile: 'coder', target: deviceTarget(row) }
+    let job = Promise.withResolvers<boolean>()
+    const packed = vi.spyOn(LightTools.prototype, 'packedShell').mockReturnValue(bash)
+    const unpack = vi.spyOn(LightTools.prototype, 'unpackBundled').mockImplementation(() => job.promise)
     const api = registerUserDeviceIpc({
       findOnPath: () => null,
       hermesHome: electron.userData,
@@ -507,9 +532,16 @@ describe('Lite device consent', () => {
       const held = Promise.resolve(call('authorize', params, agent, true))
 
       await expect(Promise.race([held, Promise.resolve('waiting')])).resolves.toBe('waiting')
-      unpacked = true
-      resolve(true)
-      await expect(held).resolves.toMatchObject({ ok: true, result: { scope: 'session' } })
+      // Cancelled or failed: no grant, and the waiting agent does not start it over.
+      job.resolve(false)
+      await expect(held).resolves.toMatchObject({ code: 4500, ok: false })
+      expect(unpack).toHaveBeenCalledOnce()
+
+      job = Promise.withResolvers<boolean>()
+      const next = Promise.resolve(call('authorize', params, agent))
+
+      job.resolve(true)
+      await expect(next).resolves.toMatchObject({ ok: true, result: { scope: 'session' } })
     } finally {
       api.dispose()
       packed.mockRestore()
@@ -540,7 +572,7 @@ describe('Lite device consent', () => {
     try {
       const call = (channel: string, ...args: unknown[]) =>
         electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
-      const agent = { connectionId: 'spark', profile: 'coder' }
+      const agent = { connectionId: 'spark', profile: 'coder', target: deviceTarget(row) }
       const {
         descriptor: { device_id }
       } = call('state') as { descriptor: { device_id: string } }
@@ -624,5 +656,48 @@ describe('a removed connection', () => {
     expect(await exec(result.grant, 'echo after')).toMatchObject({ code: 4403, ok: false })
 
     api.dispose()
+  })
+})
+
+describe('withDialedDeviceTarget', () => {
+  const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test/' }
+  const moved = { ...row, url: 'https://other.test' }
+  const dialed = { baseUrl: 'https://spark.test', connectionId: 'spark' }
+
+  it('names the saved gateway a dial reached, and nothing when that cannot be told', async () => {
+    electron.light = true
+    let rows = [row]
+    const dial = (answer: unknown, during = () => undefined as void) =>
+      withDialedDeviceTarget(
+        () => rows,
+        async () => {
+          during()
+
+          return answer
+        }
+      )()
+
+    expect(await dial(dialed)).toEqual({ ...dialed, deviceTarget: deviceTarget(row) })
+    // Not a saved gateway, or no answer at all.
+    expect(await dial({ baseUrl: 'https://spark.test' })).toEqual({ baseUrl: 'https://spark.test' })
+    expect(await dial(undefined)).toBeUndefined()
+    // Edited during the dial.
+    expect(await dial(dialed, () => void (rows = [moved]))).toEqual(dialed)
+    // A descriptor kept from before the edit still names the old address.
+    expect(await dial(dialed)).toEqual(dialed)
+    expect(await dial({ ...dialed, baseUrl: 'https://other.test' })).toMatchObject({ deviceTarget: deviceTarget(moved) })
+
+    electron.light = false
+    rows = [row]
+    expect(await dial(dialed)).toEqual(dialed)
+  })
+
+  it('never stops a dial over an unreadable list', async () => {
+    electron.light = true
+    const unreadable = () => {
+      throw new Error('unreadable')
+    }
+
+    expect(await withDialedDeviceTarget(unreadable, async () => dialed)()).toEqual(dialed)
   })
 })

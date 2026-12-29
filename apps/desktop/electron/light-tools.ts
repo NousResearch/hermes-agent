@@ -296,11 +296,13 @@ export class LightTools {
     return done
   }
 
-  /** Where bash will be once this build's own Git is unpacked; null when it carries none, has unpacked it or could not. */
+  /** Where bash will be once this build's own Git is unpacked; null when it carries none, has unpacked it, could not or was told not to. */
   packedShell(): string | null {
     const pin = this.host.pins.git
 
-    return pin?.bundled && this.status !== 'failed' && this.wanted().includes('git')
+    const gaveUp = this.status === 'failed' || this.status === 'cancelled'
+
+    return pin?.bundled && !gaveUp && this.wanted().includes('git')
       ? path.join(this.host.root, `git-${pin.version}`, GIT_FILES[0])
       : null
   }

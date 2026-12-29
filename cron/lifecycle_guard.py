@@ -226,27 +226,55 @@ def contains_host_interpreter_kill(text: str) -> bool:
 
 
 # A process listing filtered for the gateway whose PIDs go to a killer in the same statement
-# (`ps aux | grep '[h]ermes gateway run' | awk '{print $2}' | xargs kill`, `kill $(ps ax | grep ...)`); a
-# `for`/`while` loop over them is one statement. Matched per statement, not as a Branch D row: there the
-# words before the killer cost a rescan of the line for every `ps` on it.
-_STATEMENT_BREAK_RE = re.compile(r"\n|\|\||(?<!>)[;&]+(?!>|\s*do\b)")
-_PROCESS_LISTING = r"(?:ps|pgrep|get-process|get-ciminstance)\b"
+# (`ps aux | grep '[h]ermes gateway run' | awk '{print $2}' | xargs kill`, `kill $(ps ax | grep ...)`) or in the
+# body of a `for`/`while` loop over them. Matched per statement, not as a Branch D row: there the words before
+# the killer cost a rescan of the line for every `ps` on it.
+_STATEMENT_BREAK_RE = re.compile(r"\n|\|\||(?<![>|])[;&]+(?!>)")
+# `awk '/a/ && /b/ {print; next}'`. Quotes around a whole pipeline stay as they are: they may hold code.
+_QUOTED_FILTER_RE = re.compile(r"'(?![^'\n]*\bdo\b)[^'\n|]*'")
+_PROCESS_LISTING = r"(?<!docker )(?<!podman )(?<!compose )\b(?:ps|pgrep|get-process|get-ciminstance)\b"
 # Not a listing of signals, a `kill -0` probe or a `-WhatIf` preview.
-_KILLER = (r"(?:kill(?!\s+-(?:0|l|-list|s\s+0)\b)|taskkill"
-           r"|(?:stop-process|spps)(?![^\n;&|]{0,500}\s-whatif\b(?!:)))\b")
+_KILLER = (r"(?:kill(?!\s+-(?:0|l|-list|(?:s|n|-signal)(?:\s+|=)?0)\b)|taskkill"
+           r"|(?:stop-process|spps)(?![^\n;&|]{0,500}\s-whatif\b(?!:(?!\$true))))\b")
+_VALUE = r"(?:'[^'\n]*'|\S+)"
+_KILLER_COMMAND = (
+    r"(?:sudo(?:\s+(?:(?-i:-[ABEHKNPSVbeiklnsv]*[ugUhpCrtT])\s*" + _VALUE + r"|--(?:user|group|host|prompt)\s+\S+|-\S+))*+\s+)?"
+    r"(?:/\S{0,200}/)?(?:(?:ba|da|k|z)?sh\s+-c\s+['\"]\s*(?:/\S{0,200}/)?)?" + _KILLER)
 _LISTING_THEN_KILLER_RE = re.compile(
-    r"(?i)(?:\bxargs(?:\s+(?:-I\s*\S+|-\S+(?:\s+\d+)?))*+\s+|\bdo\s+|\{\s*|\|\s*)(?:sudo\s+(?:-\S+\s+)*+)?(?:/\S*/)?" + _KILLER
-)
+    r"(?i)(?:\bxargs(?:\s+(?:(?-i:-[0rtpxo]*[IJdEanPLsSR])\s*" + _VALUE
+    + r"|--(?:arg-file|delimiter|max-args|max-procs|max-chars)\s+" + _VALUE + r"|-\S+))*+\s+|\{\s*|\|&?\s*|\)\s*do\s+)" + _KILLER_COMMAND)
 _KILLER_OF_LISTING_RE = re.compile(r"(?i)\b" + _KILLER + r"[^\n;&|]{0,200}(?:\$\(|`)\s*" + _PROCESS_LISTING)
-_PROCESS_LISTING_RE = re.compile(r"(?i)\b" + _PROCESS_LISTING)
-_LISTED_GATEWAY_RES = (re.compile(r"(?i)(?:\bh|\[h\])ermes(?:_cli)?\b"), re.compile(r"(?i)\bgateway\b"))
+_PROCESS_LISTING_RE = re.compile(r"(?i)" + _PROCESS_LISTING)
+# Stages whose words select no row, and a search for the text of such a pipeline, when nothing reads its output.
+_UNSELECTED_ROWS_RE = re.compile(r"\|\s*(?:[ef]?grep\s+(?:-[^\s|]+\s+)*?(?:-[A-Zabcdg-uw-z]*+v\w*+|--invert-match)\s|tee\s)[^|]*")
+_SEARCHED_TEXT_RE = re.compile(r"(?m)^[ \t]*[ef]?grep\s+(?:-\S+\s+)*+'[^'\n]*'(?=[^|>\n]*$)")
+# A file under `~/.hermes` with "gateway" in its path is not the gateway, but `gateway.pid` holds its PID.
+_LISTED_GATEWAY_RES = (
+    re.compile(r"(?i)(?:\bh|\[h\])ermes(?:_cli)?\b(?!(?<=/\.hermes)/[\w./-]{0,200}gateway(?!\.pid\b))"), re.compile(r"(?i)\bgateway\b"))
+_LOOP_WORD_RE = re.compile(r"\s*(do|done)\b(?![-.=])")
+_KILLER_IN_LOOP_RE = re.compile(r"(?i)\s*(?:(?:do|then|else|\{)\s+)*+" + _KILLER_COMMAND)
 
 
 def _kills_listed_gateway(text: str) -> bool:
-    for statement in _STATEMENT_BREAK_RE.split(text):
+    text = _SEARCHED_TEXT_RE.sub("grep", text)
+    text = _QUOTED_FILTER_RE.sub(lambda quoted: re.sub("[;&]", " ", quoted.group()), text)
+    loops: list[bool] = []  # for each open `do`: whether it runs over the listed gateway
+    listed = False
+    for statement in filter(str.strip, _STATEMENT_BREAK_RE.split(text)):
+        if loop_word := _LOOP_WORD_RE.match(statement):
+            if loop_word[1] == "do":
+                loops.append(listed or loops[-1:] == [True])
+            else:
+                del loops[-1:]
         listing = _PROCESS_LISTING_RE.search(statement)
-        if listing and all(word.search(statement, listing.end()) for word in _LISTED_GATEWAY_RES) and (
+        rows = _UNSELECTED_ROWS_RE.sub("", statement[listing.end():]) if listing else ""
+        listed = all(word.search(rows) for word in _LISTED_GATEWAY_RES)
+        if listing and listed and (
                 _LISTING_THEN_KILLER_RE.search(statement, listing.end()) or _KILLER_OF_LISTING_RE.search(statement)):
+            return True
+        # Only a kill of a variable can get the listed PIDs, not `kill $(cat worker.pid)`.
+        if loops[-1:] == [True] and re.search(r"\$[\w{]", statement) and (
+                _KILLER_IN_LOOP_RE.match(statement) or _LISTING_THEN_KILLER_RE.search(statement)):
             return True
     return False
 
@@ -889,6 +917,9 @@ def _kill_targets_pid(args: list[str], pids: tuple[int, ...]) -> bool:
         # Only before a signal was given: after one, `-0` / `-12` are process-group targets.
         if arg in _KILL_LISTING_OPTIONS or (not signal_given and _is_nonlethal_signal_option(arg)):
             return False
+        if arg in ("-q", "--queue"):  # its value is data for the signal handler
+            position += 2
+            continue
         if arg in _KILL_SIGNAL_VALUE_OPTIONS:
             if _is_nonlethal_signal(args[position + 1] if position + 1 < len(args) else ""):
                 return False

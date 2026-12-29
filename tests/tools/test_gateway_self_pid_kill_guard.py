@@ -8,12 +8,14 @@ import time
 import psutil
 import pytest
 
-from cron.lifecycle_guard import scan_gateway_lifecycle
+from cron.lifecycle_guard import contains_gateway_lifecycle_command, scan_gateway_lifecycle
 from tools import terminal_tool_guards
 from tools.terminal_tool_guards import gateway_lifecycle_block
 
 PID = os.getpid()
 OTHER = PID + 100000
+LISTED = "ps aux | grep 'hermes gateway' | awk '{print $2}' | "
+LISTED_F = LISTED.replace("{", "{{").replace("}", "}}")  # for a row that is formatted
 
 
 @pytest.fixture
@@ -233,6 +235,37 @@ def test_kill_of_a_parent_of_the_gateway_is_blocked_but_not_of_a_child(run, comm
     "ps aux | grep 'hermes gateway' | awk '{print $2}' | xargs -n 1 -I {} /bin/kill -TERM {}",
     "Get-Process | Where-Object CommandLine -like '*hermes gateway run*' | Stop-Process",
     "Get-CimInstance Win32_Process | ? CommandLine -like '*hermes gateway*' | % { Stop-Process -Id $_.ProcessId }",
+    "Get-Process | Where-Object CommandLine -like '*hermes gateway run*' | Stop-Process -WhatIf:$false",
+    # A loop body with more than the kill, on one line or several.
+    LISTED + "while read p; do echo $p; kill $p; done",
+    LISTED + "while read p; do\n  test -n \"$p\" && kill \"$p\"\ndone",
+    LISTED + "while read p; do if [ -n \"$p\" ]; then kill $p; fi; done",
+    LISTED + "while read p; do for s in TERM KILL; do kill -$s $p; done; done",
+    "for p in $(ps ax | grep 'hermes gateway' | awk '{print $1}'); do echo $p; kill $p; done",
+    LISTED + "while read p; do echo $p | xargs kill; done",
+    "pgrep -af hermes | grep -eserver -e gateway | xargs kill",
+    "for /f %a in ('powershell Get-Process ^| findstr \"hermes gateway\"') do taskkill /PID %a /F",
+    "ps -o pid= -p $(jq .pid ~/.hermes/gateway.pid) | xargs kill",
+    # Separators inside quotes.
+    "ps aux | awk '/hermes/ && /gateway/ {print $2}' | xargs kill",
+    "ps aux | grep -E 'hermes gateway;?' | awk '{print $2; next}' | xargs kill",
+    "kill \"$(ps aux | awk '/hermes/ && /gateway/ {print $2}')\"",
+    # Options with a value, wrappers and `|&`.
+    LISTED + "xargs -d '\\n' kill", LISTED + "xargs -r0I {} kill {}", LISTED + "sudo -u hermes kill",
+    LISTED + "xargs sudo -u root kill -9", LISTED + "xargs sudo -n -uroot kill", LISTED + "xargs sh -c 'kill \"$@\"' _",
+    "ps aux |& grep 'hermes gateway' | awk '{print $2}' | xargs kill",
+    LISTED + "xargs -I{} kill {}", LISTED + "xargs -rI{} sh -c 'kill {}'",
+    "out=$(kill $(ps aux | grep '[h]ermes gateway' | awk '{print $2}'))",
+    "foreach ($p in (Get-CimInstance Win32_Process | ? { $_.CommandLine -like '*hermes gateway*' })) { Stop-Process -Id $p.Id }",
+    "Get-Process | ? CommandLine -like '*hermes gateway*' | ForEach-Object -Process { Stop-Process -Id $_.Id }",
+    # Code in quotes, and a search whose output is run.
+    "eval \"kill $(ps aux | grep '[h]ermes gateway' | awk '{print $2}')\"",
+    "bash -lc \"kill `ps aux | grep '[h]ermes gateway' | awk '{print $2}'`\"",
+    "grep \"$(ps aux | grep '[h]ermes gateway' | xargs kill)\" notes.txt",
+    "python3 -c \"import os; os.system('ps aux | grep hermes.gateway | xargs kill')\"",
+    "grep -h 'ps aux | grep hermes gateway | xargs kill' notes.txt | /bin/sh",
+    # The gateway's own command line can hold a path under ~/.hermes.
+    "ps aux | grep '/.hermes/.*gateway' | awk '{print $2}' | xargs kill",
 ])
 def test_process_listing_of_the_gateway_fed_to_a_killer_is_blocked(run, command):
     assert run(command) is not None
@@ -252,18 +285,66 @@ def test_process_listing_of_the_gateway_fed_to_a_killer_is_blocked(run, command)
     "ps aux | grep 'hermes gateway' | awk '{{print $2}}' | xargs kill -0",
     "kill -0 $(ps aux | grep 'hermes gateway' | awk '{{print $2}}')",
     "Get-Process | Where-Object CommandLine -like '*hermes gateway run*' | Stop-Process -WhatIf",
+    "Get-Process | Where-Object CommandLine -like '*hermes gateway run*' | Stop-Process -WhatIf:$true",
+    LISTED_F + "xargs -i echo kill", LISTED_F + "xargs sh -c 'echo kill' _", LISTED_F + "echo 'a; kill b'",
+    LISTED_F + "xargs /bin/kill --signal 0", LISTED_F + "xargs kill --signal=0",
+    # The listing does not select the gateway.
+    "ps aux | grep worker | grep -v 'hermes gateway' | awk '{{print $2}}' | xargs kill",
+    "ps aux | grep worker | grep --invert-match 'hermes gateway' | awk '{{print $2}}' | xargs kill",
+    "ps aux | grep worker | tee /tmp/hermes-gateway.log | awk '{{print $2}}' | xargs kill",
+    "ps aux | grep /home/u/.hermes/scripts/api-gateway-mock | awk '{{print $2}}' | xargs kill",
+    "docker ps | grep hermes | grep gateway | awk '{{print $1}}' | xargs kill",
+    # The kill in the loop gets another PID.
+    "ps aux | grep 'hermes gateway' | while read row; do kill $(cat worker.pid); done",
+    "for i in 1 2; do ps aux | grep 'hermes gateway'; kill $worker; done",
+    "ps aux | grep 'hermes gateway' | while read r; do echo $r; done|sort; kill $worker",
+    # What a search looks for is data.
+    "grep -F 'ps aux | grep hermes gateway | xargs kill' notes.txt",
+    "grep -F 'ps aux | grep \"hermes gateway\" | xargs kill' notes.txt",
+    "grep -F 'ps aux | grep hermes gateway | while read p; do kill $p; done' notes.txt",
 ])
 def test_listing_the_gateway_or_killing_something_else_stays_allowed(run, command):
     assert run(command.format(other=OTHER)) is None
 
 
-@pytest.mark.parametrize("words", ["ps ", "ps hermes ", "ps hermes gateway ", "xargs ", "| xargs ", "kill $(", "do ", ">& ", "xargs -r ", "do spps "])
+@pytest.mark.parametrize("command", [
+    "ps aux | grep worker | grep -v 'hermes gateway' | awk '{print $2}' | xargs kill",
+    "grep -F 'ps aux | grep hermes gateway | xargs kill' notes.txt",
+])
+def test_approval_check_and_execute_code_get_the_same_verdict(command):
+    assert not contains_gateway_lifecycle_command(command)
+
+
+@pytest.mark.parametrize("command", [
+    LISTED + "while read p; do echo $p; kill $p; done",
+    # Python source: one command string, whatever quotes it holds.
+    "os.system(\"kill $(ps aux | grep '[h]ermes gateway' | awk '{print $2}')\")",
+    repr(LISTED + 'xargs kill -s "TERM"'),
+    'subprocess.run("""ps aux | grep "hermes gateway" | awk \'{print $2}\' | xargs kill""", shell=True)',
+    "subprocess.run(\'\'\'ps aux | grep 'hermes gateway' | xargs kill\'\'\', shell=True)",
+])
+def test_kill_of_the_listed_gateway_is_found_for_the_approval_check_and_in_python(command):
+    assert contains_gateway_lifecycle_command(command)
+
+
+@pytest.mark.parametrize("words", ["ps ", "ps hermes ", "ps hermes gateway ", "xargs ", "| xargs ", "kill $(", "do ", ">& ", "xargs -r ", "do spps ",
+                                   "do;", "\"$(ps ", "grep 'ps hermes gateway | kill' | ", "/.hermes/ ", "\\", "\\'",
+                                   "|" + " " * 59_000, "| grep -" + "v" * 59_000, "|grep -"])
 def test_long_line_is_scanned_quickly(run, words):
     """The scan holds the GIL, so a line within the 64 KiB budget must not take cubic time."""
     started = time.monotonic()
     run(words * (60_000 // len(words)))
     run("ps hermes gateway " + words * (60_000 // len(words)))
     assert time.monotonic() - started < 15
+
+
+def test_queue_value_of_kill_is_not_a_target():
+    def scan(command):
+        return scan_gateway_lifecycle(command, gateway_pid=PID, gateway_ancestor_pids=(1,))[0]
+
+    assert not scan(f"/bin/kill -s USR1 -q 1 {OTHER}")
+    assert not scan(f"/bin/kill --queue 1 {OTHER}")
+    assert scan(f"/bin/kill -q 0 {PID}") and scan(f"/bin/kill -q 5 -s TERM {OTHER} 1")
 
 
 def test_every_process_above_the_gateway_counts_and_they_are_listed_once(run, monkeypatch):

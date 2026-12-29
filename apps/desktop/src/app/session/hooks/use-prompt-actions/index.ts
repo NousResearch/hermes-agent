@@ -4,11 +4,12 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
+import { refusesParams } from '@/api/method-wire-rules'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
-import { isSlashCommandText, pathLabel } from '@/lib/chat-runtime'
+import { isSlashCommandText, pathLabel, sentAttachmentRefs } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
@@ -86,6 +87,7 @@ import {
   type SurvivorUserRowIds
 } from './rewind'
 import { useSlashCommand } from './slash'
+import { stageSteerImages } from './steer-images'
 import { captureSteeringSession } from './steering-session'
 import {
   beginStop,
@@ -419,7 +421,7 @@ export function usePromptActions({
       role: ChatMessage['role'],
       text: string,
       storedSessionId?: string | null,
-      options: { appendAfterActiveReply?: boolean; voiceAside?: boolean } = {}
+      options: { appendAfterActiveReply?: boolean; attachmentRefs?: string[]; voiceAside?: boolean } = {}
     ) => {
       // Strip ANSI: slash-command output from the backend worker carries SGR
       // color codes (e.g. "Unknown command" in red). The ESC byte is invisible
@@ -427,7 +429,7 @@ export function usePromptActions({
       // literal text.
       const body = stripAnsi(text).trim()
 
-      if (!body) {
+      if (!body && !options.attachmentRefs?.length) {
         return
       }
 
@@ -440,6 +442,7 @@ export function usePromptActions({
             id: messageId,
             role,
             parts: [textPart(body)],
+            ...(options.attachmentRefs?.length && { attachmentRefs: options.attachmentRefs }),
             // Said aloud to a voice chat: the row the backend stores carries the same flag.
             ...(options.voiceAside && { voiceAside: true as const })
           }
@@ -981,7 +984,12 @@ export function usePromptActions({
   // completed work intact. During a tool it waits for the safe result boundary.
   // Returns false when the turn raced to completion so the composer can queue.
   const redirectPrompt = useCallback(
-    async (rawText: string, mode: 'interrupt' | 'steer' = 'interrupt', voiceAside?: VoiceAside): Promise<boolean> => {
+    async (
+      rawText: string,
+      mode: 'interrupt' | 'steer' = 'interrupt',
+      voiceAside?: VoiceAside,
+      images: ComposerAttachment[] = []
+    ): Promise<boolean> => {
       const text = sanitizeComposerInput(rawText).trim()
 
       // Ref, not the closure-captured prop — see cancelRun above. A redirect
@@ -996,7 +1004,13 @@ export function usePromptActions({
         updateSessionState
       })
 
-      if (!text || !target) {
+      if ((!text && !images.length) || !target) {
+        return false
+      }
+
+      // An older `hermes serve` stages an image on the session itself, where the next prompt would send
+      // it a second time: there the message waits in the queue whole.
+      if (images.length && !serverOwnsComposerQueue(target.storedSessionId ?? target.sessionId)) {
         return false
       }
 
@@ -1026,6 +1040,7 @@ export function usePromptActions({
         // Reserve the correction's arrival position, but do not seal the live
         // stream until acceptance: a refusal must leave in-flight deltas intact.
         const messageId = appendSessionTextMessage(id, 'user', text, target.storedSessionId, {
+          attachmentRefs: sentAttachmentRefs(images),
           voiceAside: Boolean(voiceAside)
         })
 
@@ -1044,10 +1059,32 @@ export function usePromptActions({
               : state
           })
 
+        const staged = images.length
+          ? await stageSteerImages({
+              images,
+              onStaged: attachmentRefs =>
+                updateSessionState(id, state => ({
+                  ...state,
+                  messages: state.messages.map(row => (row.id === messageId ? { ...row, attachmentRefs } : row))
+                })),
+              requestGateway: target.requestGateway,
+              sessionId: id,
+              storedSessionId: target.storedSessionId,
+              sync: syncAttachmentsForSubmit,
+              text
+            })
+          : { session_id: id, text }
+
+        if (!staged) {
+          discardOptimisticMessage()
+
+          return false
+        }
+
         try {
           const result = await target.requestGateway<SessionRedirectResponse>(
             mode === 'steer' ? 'session.steer' : 'session.redirect',
-            { session_id: id, text, ...(voiceAside && { voice_aside: voiceAside }) }
+            { ...staged, ...(voiceAside && { voice_aside: voiceAside }) }
           )
 
           // TUI-26: a bare stop phrase typed mid-turn into a LOCAL voice chat ended that chat on
@@ -1096,7 +1133,8 @@ export function usePromptActions({
 
           // Refused before any agent saw it (the turn this pane believed busy is gone):
           // not a failed send. The composer re-queues the words as the next turn (#141644).
-          if (isUndeliveredCorrectionRefusal(err)) {
+          // A gateway older than image steers refuses the `attachments` key the same way.
+          if (isUndeliveredCorrectionRefusal(err) || (images.length && refusesParams(err))) {
             return false
           }
 
@@ -1129,6 +1167,7 @@ export function usePromptActions({
       requestGateway,
       runtimeIdByStoredSessionIdRef,
       selectedStoredSessionIdRef,
+      syncAttachmentsForSubmit,
       updateSessionState
     ]
   )

@@ -194,9 +194,13 @@ const toPersistedEntry = (entry: QueuedPromptEntry): QueuedPromptEntry => {
   return persisted
 }
 
-/** Whether a queued entry can ride a mid-turn redirect: text-only, non-empty,
- *  not a slash command — the same gate `steerDraft` applies to the live draft
- *  (attachments can't ride a redirect; slash commands execute, not steer).
+/** Whether a steer can carry these files into the running turn: images only (none is fine too). */
+export const steerCarries = (attachments: readonly ComposerAttachment[]): boolean =>
+  attachments.every(attachment => attachment.kind === 'image')
+
+/** Whether a queued entry can ride a mid-turn steer: words or images, no other
+ *  files, not a slash command — the same gate `steerDraft` applies to the live
+ *  draft (slash commands execute, not steer).
  *  A quote reply can't either: the steer wire has no reply target. */
 export const isSteerableEntry = (
   entry: Pick<QueuedPromptEntry, 'attachments' | 'replyTo' | 'text' | 'serverStatus'>
@@ -205,8 +209,8 @@ export const isSteerableEntry = (
 
   return (
     !entry.serverStatus &&
-    Boolean(text) &&
-    entry.attachments.length === 0 &&
+    (Boolean(text) || entry.attachments.length > 0) &&
+    steerCarries(entry.attachments) &&
     !entry.replyTo &&
     !SLASH_COMMAND_RE.test(text)
   )

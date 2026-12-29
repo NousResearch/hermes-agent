@@ -1,4 +1,4 @@
-import { SLASH_COMMAND_RE } from '@hermes/shared'
+import { JsonRpcGatewayError, SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -23,7 +23,7 @@ import {
 import { type ComposerDraftRetry, draftRetry } from '@/store/composer-draft-retry'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { journalOutgoingSend, type OutgoingSend } from '@/store/composer-outbox'
-import { enqueueQueuedPrompt, type QueuedPromptEntry, serverOwnsComposerQueue } from '@/store/composer-queue'
+import { enqueueQueuedPrompt, type QueuedPromptEntry, serverOwnsComposerQueue, steerCarries } from '@/store/composer-queue'
 import { hasConnectionRequest, skipConnectionRequest } from '@/store/connection-request'
 import { mintSubmissionId } from '@/store/fresh-submission-ids'
 import { notify } from '@/store/notifications'
@@ -586,6 +586,15 @@ export function useComposerSubmit({
       } else {
         heldEnterRef.current = { scope: draftKey(draftScopeRef.current), text }
       }
+    } else if (
+      busyInputMode === 'steer' &&
+      !blockingPrompt &&
+      attachments.length &&
+      steerCarries(attachments) &&
+      !SLASH_COMMAND_RE.test(text.trim())
+    ) {
+      // Images join the running turn with the words. Every other file kind queues below.
+      steerDraft('steer')
     } else if (interruptAttachment(busyInputMode, attachments.length, blockingPrompt, compacting)) {
       if (serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey) && !backendTransition) {
         // A real send owns a journal identity, including across a lost acknowledgement.
@@ -885,13 +894,14 @@ export function useComposerSubmit({
   // active model request with its displayed context or waits for the current
   // tool boundary. If the turn already ended, queue the words instead.
   const steerDraft = (mode: 'interrupt' | 'steer' = 'interrupt') => {
-    if (sessionLoading || blockPendingPaste?.()) {
+    if (sessionLoading || blockPendingPaste?.() || exceedsImageLimit()) {
       return
     }
 
     const text = draftRef.current.trim()
+    const images = cloneAttachments(attachments)
     // The Steer action on a restored send: queued under its id like a busy Enter (see queueRetry).
-    const retry = attachments.length ? undefined : takeDraftRetry?.(draftRef.current, [])
+    const retry = takeDraftRetry?.(draftRef.current, images)
 
     if (retry) {
       queueRetry(retry)
@@ -910,7 +920,7 @@ export function useComposerSubmit({
 
     // Guard on live editor state, not the render-lagged `canSteer`: a redirect
     // fired on a fast Enter must not be dropped because state hasn't synced.
-    if (!onSteer || !text || attachments.length > 0 || SLASH_COMMAND_RE.test(text)) {
+    if (!onSteer || (!text && !images.length) || !steerCarries(images) || SLASH_COMMAND_RE.test(text)) {
       return
     }
 
@@ -931,7 +941,13 @@ export function useComposerSubmit({
     triggerHaptic('submit')
     clearDraft()
 
+    if (images.length) {
+      // The bubble (and the queue, on a refusal) still shows these previews.
+      scope.attachments.clear({ retainPreviewUrls: true })
+    }
+
     const submittedScope = activeQueueSessionKeyRef.current
+    const draftScope = draftScopeRef.current
 
     // The draft is already cleared, so a refused or failed redirect must keep
     // the only copy (#68927): the canonical gateway queue when the server owns
@@ -944,11 +960,11 @@ export function useComposerSubmit({
 
     const keep = () => {
       if (!activeQueueSessionKey) {
-        loadIntoComposer(frozen.displayText, [])
-        stashAt(submittedScope, frozen.displayText, [])
+        loadIntoComposer(frozen.displayText, images)
+        stashAt(submittedScope, frozen.displayText, images)
       } else if (canonical) {
         // `fromQueue` skips the submit-side freeze, so hand it the frozen transport.
-        dispatchSubmit(frozen.transportText, [], undefined, {
+        dispatchSubmit(frozen.transportText, images, undefined, {
           ...(hasTerminalTransport ? { displayText: frozen.displayText } : {}),
           fromQueue: true,
           sessionId: sessionId ?? null,
@@ -957,20 +973,39 @@ export function useComposerSubmit({
       } else {
         enqueueQueuedPrompt(activeQueueSessionKey, {
           text: frozen.displayText,
-          attachments: [],
+          attachments: images,
           ...(hasTerminalTransport ? { displayText: frozen.displayText, frozenTransport: frozen.transportText } : {})
         })
       }
     }
 
     void Promise.resolve()
-      .then(() => onSteer(frozen.transportText, mode))
+      .then(() =>
+        images.length ? onSteer(frozen.transportText, 'steer', undefined, images) : onSteer(frozen.transportText, mode)
+      )
       .then(accepted => {
         if (!accepted) {
           keep()
         }
       })
-      .catch(keep)
+      .catch(err => {
+        // No answer from the gateway: an image steer may already be in the turn, so a queued copy could
+        // run it twice. The message goes back to its draft, beside anything typed since.
+        if (images.length && !(err instanceof JsonRpcGatewayError)) {
+          returnSlashFiles(
+            scope.attachments,
+            () => draftScope,
+            () => draftScopeRef.current,
+            t.desktop,
+            {
+              get: () => (editorRef.current ? composerPlainText(editorRef.current) : draftRef.current),
+              set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
+            }
+          )(images, { prefill: true, text: frozen.displayText })
+        } else {
+          keep()
+        }
+      })
   }
 
   const queueDraft = () => {

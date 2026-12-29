@@ -40,7 +40,7 @@ import {
   resetBrowseState
 } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
-import { parkQueuedPrompts } from '@/store/composer-queue'
+import { parkQueuedPrompts, steerCarries } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
@@ -768,6 +768,7 @@ export const ChatBar = memo(function ChatBar({
 
   const { busyAction, canSteer, canSubmit } = deriveBusySubmitState({
     attachmentCount: attachments.length,
+    attachmentsSteerable: steerCarries(attachments),
     blockingPrompt,
     busy,
     busyInputMode,
@@ -775,6 +776,7 @@ export const ChatBar = memo(function ChatBar({
     hasComposerPayload,
     hasReplyTarget: pendingReply,
     hasSteerHandler: !!onSteer,
+    hasText,
     isSteerableText
   })
 

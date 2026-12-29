@@ -4,6 +4,7 @@ import { type BusySubmitInputs, deriveBusySubmitState } from './busy-submit-stat
 
 const inputs = (over: Partial<BusySubmitInputs>): BusySubmitInputs => ({
   attachmentCount: 0,
+  attachmentsSteerable: true,
   blockingPrompt: false,
   busy: true,
   busyInputMode: 'steer',
@@ -11,6 +12,7 @@ const inputs = (over: Partial<BusySubmitInputs>): BusySubmitInputs => ({
   hasComposerPayload: true,
   hasReplyTarget: false,
   hasSteerHandler: true,
+  hasText: true,
   isSteerableText: true,
   ...over
 })

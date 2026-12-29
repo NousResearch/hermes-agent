@@ -102,12 +102,3 @@ def mask_urls(text: str) -> tuple[str, Callable[[str], str]]:
 
     masked = _PROSE_URL_RE.sub(mask, text)
     return masked, lambda out: re.sub(f"{tag}(\\d+)\x00L", lambda m: urls[int(m[1])], out)
-
-
-def blank_urls(text: str) -> str:
-    """*text* with every address overwritten by as many letters, for a scan that reports positions."""
-    def blank(match: re.Match[str]) -> str:
-        url, dunder = _address_and_rest(match)
-        return "x" * len(url) + dunder
-
-    return _PROSE_URL_RE.sub(blank, text)

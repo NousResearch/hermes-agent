@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 
 from agent.markdown_tables import is_table_divider, realign_markdown_tables
-from utils.urls import blank_urls
+from gateway.platforms.helpers import apply_markdown_rules
 
 # Signal has no fixed-width client area; this budgets for a phone screen in the app's
 # monospace face. Tables wider than this fall back to realign_markdown_tables()'s
@@ -165,7 +165,10 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
     occupied: list[tuple[int, int]] = list(code_blocks)
     bounds = [0, *(b for block in sorted(code_blocks) for b in block), len(text)]
     gaps = [(bounds[i], bounds[i + 1]) for i in range(0, len(bounds), 2) if bounds[i] < bounds[i + 1]]
-    prose = blank_urls(text)  # same positions; ``_`` and ``~`` inside an address are not markers
+    # ``_`` and ``~`` inside a web address are not markers. The rule leaves addresses alone, so the ones that
+    # survive it are theirs: hide those from the scan, every position unchanged.
+    outside = apply_markdown_rules(text, [(r"[_~]", "-")])
+    prose = "".join("x" if kept in "_~" else char for char, kept in zip(text, outside, strict=True))
     for pattern, style in _INLINE_PATTERNS:
         for match in (m for gs, ge in gaps for m in pattern.finditer(prose, gs, ge)):
             ms, me = match.start(), match.end()

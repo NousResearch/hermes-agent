@@ -73,15 +73,6 @@ export function startPortalProjectDrag(chat: PortalChatRef, source: HTMLElement 
     }
   }
 
-  // The list auto-scrolls under a pointer held still at its edge, which sends no pointer move.
-  const onScroll = () => {
-    if (point) {
-      mark(projectAt(point.x, point.y))
-    }
-  }
-
-  window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-
   return {
     drop() {
       if (!marked || !point) {
@@ -109,7 +100,6 @@ export function startPortalProjectDrag(chat: PortalChatRef, source: HTMLElement 
       return true
     },
     end() {
-      window.removeEventListener('scroll', onScroll, { capture: true })
       mark(null)
     },
     over(x, y) {

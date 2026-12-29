@@ -30,7 +30,7 @@ const seed = (sandbox: Sandbox) =>
   python(
     sandbox,
     `
-import os, sqlite3, time
+import os
 from pathlib import Path
 from gateway.owner_identity import host_owner_subject
 from hermes_cli import projects_db as pdb
@@ -53,12 +53,7 @@ with open_persistence(profile_scope(home=home)) as db:
             NewMessage.from_live({"role": "user", "content": f"hello {i}"}),
             NewMessage.from_live({"role": "assistant", "content": f"reply {i}"}),
         ])
-conn = sqlite3.connect(str(home / "state.db"))
-for i in range(1, 6):
-    ts = time.time() - 3600 + i * 60
-    conn.execute("UPDATE sessions SET started_at=?, last_activity_at=?, pinned=? WHERE id=?",
-                 (ts, ts, 1 if i == 5 else 0, f"e2e-file-{i}"))
-conn.commit()
+    db.sessions.set_pinned(SessionId("e2e-file-5"), True)
 `
   )
 
@@ -66,12 +61,17 @@ const storedProjectOf = (sandbox: Sandbox, id: string) =>
   python(
     sandbox,
     `
-import os, sqlite3
+import os
+from pathlib import Path
 from hermes_cli import projects_db as pdb
-row = sqlite3.connect(os.path.join(os.environ["HERMES_HOME"], "state.db")).execute(
-    "SELECT project_id FROM sessions WHERE id=?", ("${id}",)).fetchone()
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence_reader
+
+# Electron owns the store by now, so only read it.
+with open_persistence_reader(Path(os.environ["HERMES_HOME"]), patience_s=5) as db:
+    filed = db.sessions.get(SessionId("${id}")).project_id
 with pdb.connect_closing() as conn:
-    print({p.id: p.name for p in pdb.list_projects(conn)}.get(row[0], row[0]))
+    print({p.id: p.name for p in pdb.list_projects(conn)}.get(filed, filed))
 `
   )
 
@@ -126,11 +126,12 @@ test('a chat dropped on a project is filed there, once, and nothing else changes
     await expect(row('Chat 2')).toHaveCount(0)
     await expect(loose).toHaveCount(3)
     await expect(project('Website')).not.toHaveAttribute('data-open', 'true')
-    await expect.poll(() => storedProjectOf(sandbox, 'e2e-file-2')).toBe('Website')
 
-    // The toast's Undo takes it back out.
+    // The toast's Undo takes it back out. The toast comes once the move is saved and is soon gone, so
+    // read the store after the click.
     await page.getByRole('button', { name: 'Undo' }).click()
     await expect(row('Chat 2')).toHaveCount(1)
+    await expect.poll(() => storedProjectOf(sandbox, 'e2e-file-2')).toBe('None')
 
     // A pinned chat is filed and stays pinned, though the section under it is where a pin comes off.
     await carry(page, pinned.filter({ hasText: 'Chat 5' }), project('Taxes'))
@@ -154,6 +155,18 @@ test('a chat dropped on a project is filed there, once, and nothing else changes
     await carry(page, row('Chat 3'), inside)
     await page.mouse.up()
     await expect(inside.locator('.portal-session-row', { hasText: 'Chat 3' })).toBeVisible()
+    await expect.poll(() => storedProjectOf(sandbox, 'e2e-file-3')).toBe('Taxes')
+
+    // A row inside a project has no list reorder of its own, and Undo returns it there, not to the loose list.
+    await carry(page, inside.locator('.portal-session-row', { hasText: 'Chat 3' }), project('Website'))
+    await page.mouse.up()
+    // Older toasts keep their Undo while they stack under this one.
+    const toast = page.getByRole('status').filter({ hasText: 'Moved to Website.' })
+    await expect(toast).toBeVisible()
+    await expect(row('Chat 3')).toHaveCount(0)
+    await toast.getByRole('button', { name: 'Undo' }).click()
+    await expect(inside.locator('.portal-session-row', { hasText: 'Chat 3' })).toBeVisible()
+    await expect(row('Chat 3')).toHaveCount(1)
     await expect.poll(() => storedProjectOf(sandbox, 'e2e-file-3')).toBe('Taxes')
   } finally {
     await app.close().catch(() => undefined)

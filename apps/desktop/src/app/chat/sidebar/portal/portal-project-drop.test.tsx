@@ -279,6 +279,29 @@ it('follows the list as it scrolls under a pointer held still', async () => {
   expect(writeMembership.mock.calls.map(call => call[1].project_id)).toEqual(['p_beta'])
 })
 
+it('keeps the cursor true to the marked project as the list scrolls it under a still pointer and away', async () => {
+  mount()
+  const emptySpace = 130
+  const seen = () => [isMarked('alpha'), doc.body.style.cursor]
+  const scrollAlphaTo = (area: Box) => {
+    boxes.set('alpha', area)
+
+    return step(() => fireEvent.scroll(box('agents')))
+  }
+
+  await carry('Chat 1', emptySpace)
+  expect(seen()).toEqual([false, 'no-drop'])
+
+  await scrollAlphaTo(band(120, 149))
+  expect(seen()).toEqual([true, 'grabbing'])
+
+  await scrollAlphaTo(ALPHA)
+  expect(seen()).toEqual([false, 'no-drop'])
+
+  await letGo(emptySpace)
+  expect(writeMembership).not.toHaveBeenCalled()
+})
+
 // A pinned chat, because the list's own drag would otherwise read the refused drop as an unpin.
 it.each([
   [

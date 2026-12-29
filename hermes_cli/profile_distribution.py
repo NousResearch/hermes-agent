@@ -459,8 +459,12 @@ def _replace_entry(src: Path, dest: Path) -> None:
     staged copy and the old entry sit in ``DIST_SWAP_DIR``, which skill scanners skip."""
     holder = dest.parent / DIST_SWAP_DIR
     token = uuid.uuid4().hex
-    if os.path.lexists(holder) and not holder.is_dir():  # the user's own file of that name
-        holder = holder.with_name(f"{DIST_SWAP_DIR}-{token}")
+    outer = None
+    if dest.name.casefold() == DIST_SWAP_DIR or (os.path.lexists(holder) and not holder.is_dir()):
+        # The name is taken by *dest* or by the user's own file. Scanners skip only the exact name.
+        outer = dest.parent / f"{DIST_SWAP_DIR}-{token}"
+        outer.mkdir()
+        holder = outer / DIST_SWAP_DIR
     label = dest.name[:32]
     staging = holder / f"{label}.staging-{token}"
     backup = holder / f"{label}.old-{token}"
@@ -486,6 +490,8 @@ def _replace_entry(src: Path, dest: Path) -> None:
             _remove_existing(staging)
         with contextlib.suppress(OSError):
             holder.rmdir()  # kept while it still holds a leftover
+            if outer is not None:
+                outer.rmdir()
 
 
 def _shipped_cron_store(entries: list[tuple[Path, tuple[str, ...]]]) -> Optional[Path]:

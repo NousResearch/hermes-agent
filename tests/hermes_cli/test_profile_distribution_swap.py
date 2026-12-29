@@ -94,6 +94,22 @@ def test_update_works_beside_a_user_file_named_like_the_swap_directory(profile_e
     assert (plan.target_dir / DIST_SWAP_DIR).read_text(encoding="utf-8") == "mine\n"
 
 
+@pytest.mark.parametrize("shipped_at_install", [False, True])
+def test_distribution_may_ship_a_file_named_like_the_swap_directory(profile_env, shipped_at_install):
+    staged = _make_staging_dir(profile_env, "src")
+    shipped = staged / DIST_SWAP_DIR
+    if shipped_at_install:
+        shipped.write_text("v1\n", encoding="utf-8")
+    target = install_distribution(str(staged), name="target").target_dir
+    shipped.write_text("v2\n", encoding="utf-8")
+
+    for _ in range(2):
+        update_distribution("target")
+
+        assert (target / DIST_SWAP_DIR).read_text(encoding="utf-8") == "v2\n"
+        assert [p.name for p in target.glob(f"{DIST_SWAP_DIR}*")] == [DIST_SWAP_DIR]
+
+
 def test_force_install_preserves_existing_dir_when_new_copy_fails(
     profile_env, monkeypatch
 ):
@@ -148,7 +164,8 @@ def test_force_install_restores_existing_dir_when_staged_swap_fails(
     assert not list((plan.target_dir / "skills").glob(".*hermes-dist*"))
 
 
-def test_force_install_locked_old_tree_is_not_discovered(profile_env, monkeypatch):
+@pytest.mark.parametrize("name_taken", [False, True])
+def test_force_install_locked_old_tree_is_not_discovered(profile_env, monkeypatch, name_taken):
     from agent.skill_utils import is_excluded_skill_path, iter_skill_index_files
     import hermes_cli.profile_distribution as pd
 
@@ -157,6 +174,8 @@ def test_force_install_locked_old_tree_is_not_discovered(profile_env, monkeypatc
     skills = plan.target_dir / "skills"
     (skills / "demo" / "SKILL.md").write_text("old skill\n")
     (staged / "skills" / "demo" / "SKILL.md").write_text("new skill\n")
+    if name_taken:
+        (skills / DIST_SWAP_DIR).write_text("mine\n")
     original_remove = pd._remove_existing
 
     def locked_backup(path):

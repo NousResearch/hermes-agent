@@ -266,6 +266,7 @@ def test_bypass_escalation_is_warned_once_per_session(caplog):
     message = escalation[0].getMessage()
     assert "standard" in message
     assert "unrestricted" in message
+    assert "sandbox" in message and "standard mode" in message
 
 
 def test_no_escalation_warning_without_a_bypass(caplog):

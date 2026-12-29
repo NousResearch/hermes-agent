@@ -292,7 +292,7 @@ func (x *Executor) afterApproval(ctx context.Context, r Request, e *entry, exec 
 
 // execute runs the handler. The record is already StatusRunning.
 func (x *Executor) execute(ctx context.Context, lease conversation.Lease, e *entry, exec Execution, call Call) (Outcome, error) {
-	tctx, cancel := context.WithTimeoutCause(ctx, e.def.Timeout, errToolTimeout)
+	tctx, cancel := context.WithTimeoutCause(ctx, e.def.Timeout, ErrTimeout)
 	defer cancel()
 	res, err := x.invoke(tctx, e, call)
 	cause := context.Cause(ctx)
@@ -302,7 +302,7 @@ func (x *Executor) execute(ctx context.Context, lease conversation.Lease, e *ent
 	if err != nil {
 		status := StatusFailed
 		switch {
-		case errors.Is(context.Cause(tctx), errToolTimeout):
+		case errors.Is(context.Cause(tctx), ErrTimeout):
 			err = Failf(KindTimeout, "stopped after %s", e.def.Timeout)
 		case cause != nil && e.def.Effect != permissions.Read:
 			status = StatusUnknown
@@ -319,7 +319,8 @@ func (x *Executor) execute(ctx context.Context, lease conversation.Lease, e *ent
 	return x.finish(ctx, lease, e, exec, StatusSucceeded, text, nil)
 }
 
-var errToolTimeout = errors.New("tool timeout")
+// ErrTimeout is the cause of a context whose tool used up its time.
+var ErrTimeout = errors.New("tool timeout")
 
 func (x *Executor) invoke(ctx context.Context, e *entry, call Call) (res Result, err error) {
 	defer func() {

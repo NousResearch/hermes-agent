@@ -212,6 +212,36 @@ API hooks describe provider attempts inside the agent loop:
 The sanitized `request`, `response`, and `error` fields are the canonical
 observer inputs for new consumers.
 
+### Resolved file write policy
+
+`pre_file_write` is a policy gate, not an observer. A Python plugin registers it to
+check `write_file` and both `patch` modes after the native guards, path resolution
+and locking, immediately before the write. It receives detached copies of:
+
+- `tool_name`, `args`: the tool and the content arguments it will use. For `patch`, `args.mode` is
+  `replace` or `patch` whichever way the model wrote the call, and `args.patch` is the original V4A text;
+- `targets`: records with `operation`, `raw_path` and the resolved `path`. Operations are
+  `write`, `add`, `update`, `delete`, `move_source` and `move_destination`; every V4A header
+  and both ends of a move are included. Write, add and update paths follow symlinks; delete
+  and move name the directory entry itself, because that is what they change;
+- `namespace="host"`, `task_id`, `session_id`, `turn_id`, `tool_call_id`, and a `write_id` unique to this
+  file operation. The turn and tool-call IDs come from the dispatch context, never from the model's
+  arguments, and are empty for a direct call outside it.
+
+Return `None` or `{"action": "allow"}` to proceed, `{"action": "block", "message": "reason"}` to veto, or
+`{"action": "approve", "message": "reason"}` to ask through the native approval gate, which names the
+resolved targets. Any veto wins before anyone is asked. An `approve` may carry an `approval_policy`;
+a policy this host does not advertise blocks and never becomes an ordinary approval.
+
+The tool writes with the paths, content and backend it passed to the check, so changing the
+callback arguments, the working directory or the selected backend redirects nothing. A malformed
+directive, a callback error or timeout, an unresolved target, and a filesystem Hermes cannot name
+host paths on (remote and container backends) all block. With no policy registered, nothing changes.
+
+The hook covers these file tools, not shell or code execution, and does not stop another process from
+changing the filesystem while a person decides. Its payload may contain private content. Shell hooks
+cannot register it.
+
 ### Tool Lifecycle
 
 Tool hooks describe individual tool calls:

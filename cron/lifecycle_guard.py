@@ -225,20 +225,28 @@ def contains_host_interpreter_kill(text: str) -> bool:
     return False
 
 
-# A process listing filtered for the gateway whose PIDs go to a killer further right in the same
-# statement (`ps aux | grep '[h]ermes gateway run' | awk '{print $2}' | xargs kill`); a `for`/`while`
-# loop over them is one statement. Matched per statement, not as a Branch D row: there the words
-# before the killer cost a rescan of the line for every `ps` on it.
-_STATEMENT_BREAK_RE = re.compile(r"\n|(?<!>)[;&]+(?!>|\s*do\b)")
-_PROCESS_LISTING_RE = re.compile(r"(?i)\b(?:ps|pgrep|get-process|get-ciminstance)\b")
+# A process listing filtered for the gateway whose PIDs go to a killer in the same statement
+# (`ps aux | grep '[h]ermes gateway run' | awk '{print $2}' | xargs kill`, `kill $(ps ax | grep ...)`); a
+# `for`/`while` loop over them is one statement. Matched per statement, not as a Branch D row: there the
+# words before the killer cost a rescan of the line for every `ps` on it.
+_STATEMENT_BREAK_RE = re.compile(r"\n|\|\||(?<!>)[;&]+(?!>|\s*do\b)")
+_PROCESS_LISTING = r"(?:ps|pgrep|get-process|get-ciminstance)\b"
+# Not a listing of signals, a `kill -0` probe or a `-WhatIf` preview.
+_KILLER = (r"(?:kill(?!\s+-(?:0|l|-list|s\s+0)\b)|taskkill"
+           r"|(?:stop-process|spps)(?![^\n;&|]{0,500}\s-whatif\b(?!:)))\b")
+_LISTING_THEN_KILLER_RE = re.compile(
+    r"(?i)(?:\bxargs(?:\s+(?:-I\s*\S+|-\S+(?:\s+\d+)?))*+\s+|\bdo\s+|\{\s*|\|\s*)(?:sudo\s+(?:-\S+\s+)*+)?(?:/\S*/)?" + _KILLER
+)
+_KILLER_OF_LISTING_RE = re.compile(r"(?i)\b" + _KILLER + r"[^\n;&|]{0,200}(?:\$\(|`)\s*" + _PROCESS_LISTING)
+_PROCESS_LISTING_RE = re.compile(r"(?i)\b" + _PROCESS_LISTING)
 _LISTED_GATEWAY_RES = (re.compile(r"(?i)(?:\bh|\[h\])ermes(?:_cli)?\b"), re.compile(r"(?i)\bgateway\b"))
 
 
 def _kills_listed_gateway(text: str) -> bool:
     for statement in _STATEMENT_BREAK_RE.split(text):
         listing = _PROCESS_LISTING_RE.search(statement)
-        if listing and _FEEDS_A_KILLER.search(statement, listing.end()) and all(
-                word.search(statement, listing.end()) for word in _LISTED_GATEWAY_RES):
+        if listing and all(word.search(statement, listing.end()) for word in _LISTED_GATEWAY_RES) and (
+                _LISTING_THEN_KILLER_RE.search(statement, listing.end()) or _KILLER_OF_LISTING_RE.search(statement)):
             return True
     return False
 
@@ -319,11 +327,6 @@ _DOT_COMMAND_ARGUMENT = re.compile(r"^\.[A-Za-z]")
 # A data sink piped into a shell/interpreter can feed matched lines to execution; never mask it.
 _PIPE_TO_INTERPRETER = re.compile(
     r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
-)
-# Nor one whose matches name the processes a killer gets (`... | xargs kill`, `kill $(ps ax | grep ...)`).
-_FEEDS_A_KILLER = re.compile(
-    r"(?i)(?:\bxargs\b[^\n|;&]*\s|\bdo\s+|\{\s*|\|\s*)(?:sudo\s+)?(?:/\S*/)?(?:kill|taskkill|stop-process|spps)\b"
-    r"|\b(?:kill|taskkill|stop-process|spps)\b[^\n;&|]*(?:\$\(|`)"
 )
 # psql arguments are SQL, but `COPY ... TO/FROM PROGRAM '<command>'` runs a shell command.
 _SQL_PROGRAM_ARGUMENT = re.compile(r"(?i)\b(?:to|from)\s+program\b")
@@ -796,7 +799,7 @@ def _mask_data_sink_arguments(text: str) -> str:
     lines_out: list[str] = []
     changed = False
     for line in text.splitlines() or [text]:
-        if _PIPE_TO_INTERPRETER.search(line) or _FEEDS_A_KILLER.search(line):
+        if _PIPE_TO_INTERPRETER.search(line):
             lines_out.append(line)
             continue
         try:
@@ -834,7 +837,8 @@ def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:
     if not contains_gateway_lifecycle_command(text):
         return False
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    return contains_gateway_lifecycle_command(_mask_data_sink_arguments(normalized))
+    # Before masking: there the grep pattern names the processes a killer gets.
+    return _kills_listed_gateway(normalized) or contains_gateway_lifecycle_command(_mask_data_sink_arguments(normalized))
 
 
 # Shell syntax words that may precede the executed command in a `;`/`&&`-split segment

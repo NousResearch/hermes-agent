@@ -9,6 +9,7 @@ import psutil
 import pytest
 
 from cron.lifecycle_guard import scan_gateway_lifecycle
+from tools import terminal_tool_guards
 from tools.terminal_tool_guards import gateway_lifecycle_block
 
 PID = os.getpid()
@@ -229,6 +230,7 @@ def test_kill_of_a_parent_of_the_gateway_is_blocked_but_not_of_a_child(run, comm
     "kill $(ps aux | grep 'hermes gateway run' | awk '{print $2}')",
     "kill -9 `ps aux | grep hermes | grep gateway | awk '{print $2}'`",
     "pgrep -af 'hermes_cli.main gateway run' | awk '{print $1}' | xargs kill",
+    "ps aux | grep 'hermes gateway' | awk '{print $2}' | xargs -n 1 -I {} /bin/kill -TERM {}",
     "Get-Process | Where-Object CommandLine -like '*hermes gateway run*' | Stop-Process",
     "Get-CimInstance Win32_Process | ? CommandLine -like '*hermes gateway*' | % { Stop-Process -Id $_.ProcessId }",
 ])
@@ -244,14 +246,41 @@ def test_process_listing_of_the_gateway_fed_to_a_killer_is_blocked(run, command)
     "echo 'look at ps: if the hermes gateway hangs, do not kill it'",
     "grep 'hermes gateway restart' gateway.log | grep kill",
     "grep 'hermes gateway restart' gateway.log | head; kill {other}",
+    "grep 'hermes gateway restart' gateway.log; kill $(cat worker.pid)",
+    "ps aux | grep 'hermes gateway' || kill $(cat worker.pid)",
+    "ps aux | grep 'hermes gateway' | awk '{{print $2}}' | xargs echo kill",
+    "ps aux | grep 'hermes gateway' | awk '{{print $2}}' | xargs kill -0",
+    "kill -0 $(ps aux | grep 'hermes gateway' | awk '{{print $2}}')",
+    "Get-Process | Where-Object CommandLine -like '*hermes gateway run*' | Stop-Process -WhatIf",
 ])
 def test_listing_the_gateway_or_killing_something_else_stays_allowed(run, command):
     assert run(command.format(other=OTHER)) is None
 
 
-@pytest.mark.parametrize("words", ["ps ", "ps hermes ", "ps hermes gateway ", "xargs ", "| xargs ", "kill $(", "do ", ">& "])
+@pytest.mark.parametrize("words", ["ps ", "ps hermes ", "ps hermes gateway ", "xargs ", "| xargs ", "kill $(", "do ", ">& ", "xargs -r ", "do spps "])
 def test_long_line_is_scanned_quickly(run, words):
     """The scan holds the GIL, so a line within the 64 KiB budget must not take cubic time."""
     started = time.monotonic()
     run(words * (60_000 // len(words)))
+    run("ps hermes gateway " + words * (60_000 // len(words)))
     assert time.monotonic() - started < 15
+
+
+def test_every_process_above_the_gateway_counts_and_they_are_listed_once(run, monkeypatch):
+    walks = []
+
+    class _Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def parents(self):
+            walks.append(self.pid)
+            return [_Process(888_801), _Process(888_802)]
+
+    monkeypatch.setattr("tools.terminal_tool_guards.psutil.Process", _Process)
+    terminal_tool_guards._ancestor_pids.cache_clear()
+    try:
+        assert [run(f"kill {pid}") is None for pid in (888_801, 888_802, 888_803)] == [False, False, True]
+    finally:
+        terminal_tool_guards._ancestor_pids.cache_clear()
+    assert walks == [os.getppid()]

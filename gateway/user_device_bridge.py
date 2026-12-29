@@ -11,7 +11,10 @@ until the app is back. ``device: null`` (the user turned the setting Off) does n
 the route is **withdrawn**, same fingerprint, so the schema and prompt stay (no cache break) and a
 ``device="user"`` call is refused at once with the turned-off error; the same device declaring
 again (on any connection) un-withdraws it with no grants. A session that had no device when the
-setting went Off never gets one.
+setting went Off never gets one. A connection that attached a chat before it declared (a
+reconnecting app) takes the chat with the declaration that follows, when the chat's device is the
+same computer on the same saved connection, the socket is still attached, and no newer attach or
+submit took the chat since (:func:`declare`).
 
 The turn reads the session's device for its agent build (:func:`turn_device`: the agent-cache
 signature carries its fingerprint, the build scope hands it to the agent) and binds the turn's task
@@ -28,7 +31,9 @@ device id but each keeps its own per-agent settings. Every request names the ses
 """
 from __future__ import annotations
 
+import itertools
 import threading
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Mapping, Optional
@@ -52,6 +57,8 @@ class SessionDeviceRoute:
         self.descriptor = dict(descriptor)
         self.transport = transport
         self.grants = GrantBook()
+        self.attach_order = itertools.count(1)  # Attach/submit order, not device declaration order.
+        self.owner_order = 0
         self.withdrawn = False
         self.device_off = False  # withdrawn because the whole computer went Off, not just this agent
 
@@ -127,15 +134,20 @@ def _draining(authority=None) -> bool:
 def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     """``client.capabilities {device}``: record it on *transport* and move every session whose
     sticky device is this connection to the new declaration (``None``: the setting went Off, the
-    route is withdrawn). On a draining owner only its withdrawals apply (:func:`withdraw_only`)."""
+    route is withdrawn). A chat of the same computer and saved connection that it attached before
+    declaring moves to it too, while it is still attached and no newer attach or submit took the
+    chat. On a draining owner only its withdrawals apply (:func:`withdraw_only`)."""
     if _draining():
         withdraw_only(transport, device)
         return
-    transport.user_device = dict(device) if device else None
     device_id = device.get("device_id") if device else None
     connection_id = device.get("connection_id", "") if device else None
     device_off = not device or _whole_device_off(device)
     with _lock:
+        transport.user_device = dict(device) if device else None
+        pending = getattr(transport, "pending_device_attaches", None)
+        if pending is not None:
+            transport.pending_device_attaches = None  # consume on any declaration, including null
         for key, route in list(_routes.items()):
             mine = route.transport is transport
             same = device_id is not None and route.descriptor.get("device_id") == device_id
@@ -152,8 +164,16 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                     route.withdraw()
                 continue
             # Only a withdrawn route is re-homed to the declaring socket: a live one stays on the socket serving
-            # it (two windows on one connection each keep their own chats).
-            if not (mine or (route.withdrawn and (own or (same and route.device_off)))):
+            # it (two windows on one connection each keep their own chats). The exception is a chat this socket
+            # attached before it declared (a reconnecting app sends its attach first): that attach had no device
+            # to note (``note_connection``), so this declaration takes the chat as the attach would have, whether
+            # or not the old socket looks closed yet, unless a newer attach or submit took it since. A chat it is
+            # not attached to stays: its requests would hang, since only an attached connection may answer them
+            # (``session_server_requests.may_settle``).
+            order = pending.get(route, 0) if own and pending is not None else 0
+            late = (order > route.owner_order and _allows_user_device(route.authority, route.session_id)
+                    and _attached(route, transport))
+            if not (mine or late or (route.withdrawn and (own or (same and route.device_off)))):
                 continue
             elif same:
                 # A route naming its agent keeps its grants: the app revoked only the changed agent's, and a
@@ -161,9 +181,17 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 # cannot name it (the legacy sidecar) cannot tell, so it forgets them as before.
                 if not route.names_owner:
                     route.grants.drop()
+                if late:
+                    route.owner_order = order
                 route.redeclare(device, transport)
             else:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
+
+
+def _attached(route: SessionDeviceRoute, transport) -> bool:
+    """True when *transport* is attached to the route's live session (a legacy sidecar route has none)."""
+    stream = getattr(route.authority.sessions.get(route.session_id), "event_stream", None)
+    return stream is not None and stream.fanout.contains(transport)
 
 
 def _whole_device_off(device: Mapping[str, Any]) -> bool:
@@ -242,25 +270,33 @@ def _is_off(device: Mapping[str, Any], authority) -> bool:
 
 def note_connection(authority, session_id, transport, *, route_type: type[SessionDeviceRoute] = SessionDeviceRoute) -> None:
     """A connection attached to or submitted in *session_id*: a device-declaring one becomes the
-    session's sticky device; any other changes nothing. *route_type* is how its requests travel
-    (the legacy sidecar's: ``tui_gateway/user_device_sidecar.py``)."""
-    device = getattr(transport, "user_device", None)
-    if not isinstance(device, Mapping) or not _allows_user_device(authority, session_id):
-        return
+    session's sticky device; any other changes nothing yet, and its attach is remembered for its next
+    declaration (:func:`declare`). *route_type* is how its requests travel (the legacy sidecar's:
+    ``tui_gateway/user_device_sidecar.py``)."""
     key = _key(authority, session_id)
-    if _draining(authority):
-        # A draining attach cannot take ownership, so a scoped Off only reaches its own connection.
-        with _lock:
-            route = _routes.get(key)
+    with _lock:
+        if not _allows_user_device(authority, session_id):
+            return
+        device = getattr(transport, "user_device", None)
+        route = _routes.get(key)
+        if not isinstance(device, Mapping):
+            # Remember only existing routes. A viewer can stay open longer than the chats it views.
+            if route is not None and not _draining(authority) and _attached(route, transport):
+                pending = getattr(transport, "pending_device_attaches", None)
+                if pending is None:
+                    pending = transport.pending_device_attaches = weakref.WeakKeyDictionary()
+                pending[route] = next(route.attach_order)
+            return
+        if _draining(authority):
+            # A draining attach cannot take ownership, so a scoped Off only reaches its own connection.
             whole_device = _whole_device_off(device)
             if (route is not None and not route.withdrawn and _is_off(device, authority)
                     and route.descriptor.get("device_id") == device.get("device_id")
                     and (whole_device or route.descriptor.get("connection_id", "") == device.get("connection_id", ""))):
                 route.withdraw(device_off=whole_device)
-        return
-    with _lock:
-        route = _routes.get(key)
+            return
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):
+            route.owner_order = next(route.attach_order)
             if _is_off(device, authority):  # reconnected with the setting Off: the chat keeps the device, withdrawn
                 # Its owner moves with it (the attaching connection's setting judges it now); the facts stay, an
                 # Off declaration carries none.

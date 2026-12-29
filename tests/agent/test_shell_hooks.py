@@ -437,6 +437,69 @@ class TestFailClosedParsing:
         })
         assert specs[0].fail_closed is False
 
+    def test_fail_closed_default_applies_to_entries_without_their_own(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "fail_closed_default": True,
+            "pre_tool_call": [
+                {"command": "/tmp/h.sh"},
+            ],
+            "on_session_start": [
+                {"command": "/tmp/h.sh"},
+            ],
+        })
+        # The pre_tool_call entry inherits the policy; the on_session_start one inherits it too
+        # but fail_closed is ignored on non-blocking-capable events (false, not a runtime block).
+        assert [(s.event, s.fail_closed) for s in specs] == [("pre_tool_call", True), ("on_session_start", False)]
+
+    def test_fail_closed_explicit_entry_wins_over_default(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "fail_closed_default": True,
+            "pre_tool_call": [
+                {"command": "/tmp/h.sh", "fail_closed": False},
+                {"command": "/tmp/h2.sh", "failClosed": False},
+            ],
+        })
+        # Canonical and Cursor/Claude-Code alias both count as an explicit per-hook value.
+        assert [s.fail_closed for s in specs] == [False, False]
+
+    def test_fail_closed_default_defaults_to_false(self):
+        """No policy key: today's fail-open behaviour, unchanged."""
+        specs = shell_hooks.spec._parse_hooks_block({
+            "pre_tool_call": [{"command": "/tmp/h.sh"}],
+        })
+        assert specs[0].fail_closed is False
+
+    def test_fail_closed_default_malformed_warns_and_falls_back_false(self, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING):
+            specs = shell_hooks.spec._parse_hooks_block({
+                "fail_closed_default": "always",
+                "pre_tool_call": [{"command": "/tmp/h.sh"}],
+            })
+        assert specs[0].fail_closed is False
+        assert "hooks.fail_closed_default must be a boolean" in caplog.text
+
+    def test_fail_closed_malformed_entry_value_falls_back_to_the_policy(self, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING):
+            specs = shell_hooks.spec._parse_hooks_block({
+                "fail_closed_default": True,
+                "pre_tool_call": [{"command": "/tmp/h.sh", "fail_closed": "yes"}],
+            })
+        # An invalid per-entry value is not a valid explicit value: it inherits the policy.
+        assert specs[0].fail_closed is True
+        assert "using the hooks.fail_closed_default policy (True)" in caplog.text
+
+    def test_iter_configured_hooks_applies_fail_closed_default(self):
+        config = {
+            "hooks": {
+                "fail_closed_default": True,
+                "pre_tool_call": [{"command": "/tmp/h.sh"}],
+            },
+        }
+        specs = shell_hooks.spec.iter_configured_hooks(config)
+        assert len(specs) == 1 and specs[0].fail_closed is True
+
 
 # ── _evaluate_result semantics ────────────────────────────────────────────
 

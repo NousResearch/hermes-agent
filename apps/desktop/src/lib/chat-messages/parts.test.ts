@@ -7,6 +7,14 @@ import { appendAssistantTextPart, chatMessageText, mediaTagValues, renderMediaTa
 const SPACED = '/home/hermes/Morten - Nobly Kickoff - Opening and cue cards EN.docx'
 const CARD = `[File: Morten - Nobly Kickoff - Opening and cue cards EN.docx](#media:${encodeURIComponent(SPACED)})`
 
+describe('MEDIA paths inside Markdown links', () => {
+  it('rewrites a wrapped MEDIA link without nesting Markdown links', () => {
+    expect(renderMediaTags('[Open HTML](MEDIA:/tmp/presentation.html)')).toBe(
+      '[File: presentation.html](#media:%2Ftmp%2Fpresentation.html)'
+    )
+  })
+})
+
 describe('renderMediaTags with interior spaces', () => {
   it('keeps the whole spaced path in one card on every surface that reads MEDIA tags', () => {
     expect(renderMediaTags(`MEDIA:${SPACED}`)).toBe(CARD)

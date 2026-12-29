@@ -219,6 +219,8 @@ const MEDIA_LINE_RE = new RegExp(
   'g'
 )
 
+const MEDIA_WRAPPED_TAG_RE = /\[([^\]]+)\]\(\s*MEDIA:\s*([^\s)]+)\)/g
+
 const MEDIA_TAG_RE = new RegExp(
   `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?`,
   'g'
@@ -277,7 +279,7 @@ function mediaLink(value: string): string | null {
 }
 
 export function renderMediaTags(text: string): string {
-  return text
+  return text.replace(MEDIA_WRAPPED_TAG_RE, (_match, _label: string, value: string) => mediaLink(value) ?? _match)
     .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
       const link = mediaLink(value)
 
@@ -290,8 +292,8 @@ export function renderMediaTags(text: string): string {
  *  Bare captures shed trailing sentence punctuation (same rule as
  *  {@link renderMediaTags}); degenerate non-path captures are dropped. */
 export function mediaTagValues(text: string): string[] {
-  return [...text.matchAll(MEDIA_TAG_RE)]
-    .map(match => match[1] ?? '')
+  return [...text.matchAll(MEDIA_TAG_RE), ...text.matchAll(MEDIA_WRAPPED_TAG_RE)]
+    .map(match => match.groups?.inline ?? match.groups?.wrapped ?? match[2] ?? match[1] ?? '')
     .flatMap(value => {
       const { path, punctuation } = splitTrailingPunctuation(unquoteMediaPath(value))
 

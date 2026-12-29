@@ -560,6 +560,7 @@ security:
 
 - 指示忽略/无视先前指令的内容
 - 含有可疑关键词的隐藏 HTML 注释
+- XML 处理指令（`<?note ... ?>`）中的隐藏指令
 - 尝试读取密钥（`.env`、`credentials`、`.netrc`）
 - 通过 `curl` 泄露凭据
 - 不可见 Unicode 字符（零宽空格、双向覆盖）

@@ -10,6 +10,7 @@ scripted SVGs. We admit only:
 from __future__ import annotations
 
 import base64
+import binascii
 import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -75,7 +76,7 @@ def sanitize_advertised_icon_src(src: Any, server_url: str | None = None) -> str
         payload = match.group(2)
         try:
             decoded = base64.b64decode(payload, validate=True)
-        except Exception:
+        except (ValueError, binascii.Error):
             return None
         if not decoded:
             return None

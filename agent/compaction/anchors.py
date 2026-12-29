@@ -96,6 +96,7 @@ _ANCHOR_PATTERNS: list[tuple[str, re.Pattern[str], int]] = [
     ("urls", re.compile(r"https?://[^\s)\"']{10,110}"), 30),
 ]
 _ANCHOR_NOISE = frozenset({"@teknium", "@teknium1"})  # session owner, in every transcript
+_ANCHOR_JOINER = ", "  # between the values of one category line; anchor_index_entries reads it back
 
 
 def build_anchor_index(text: str, *, searchable: bool = True) -> str:
@@ -118,7 +119,7 @@ def build_anchor_index(text: str, *, searchable: bool = True) -> str:
         if not counts:
             continue
         ranked = sorted(counts, key=lambda v: (-counts[v], -last_seen[v]))[:cap]
-        line = f"{label}: " + ", ".join(f"{v}(x{counts[v]})" if counts[v] > 1 else v for v in ranked)
+        line = f"{label}: " + _ANCHOR_JOINER.join(f"{v}(x{counts[v]})" if counts[v] > 1 else v for v in ranked)
         if used + len(line) > _LEAN_ANCHOR_BUDGET_CHARS:
             break
         sections.append(line)
@@ -130,6 +131,37 @@ def build_anchor_index(text: str, *, searchable: bool = True) -> str:
 
 _ANCHOR_TRAILER_LEAD = "\n(Exact identifiers from the compacted region — use these verbatim"
 _ANCHOR_TRAILER_SEARCH = ", and as session_search query anchors to recover their full context.)"
+_ANCHOR_LINE = re.compile(r"^(?P<label>[A-Za-z/ ]{1,40}): (?P<body>.+)$")
+_ANCHOR_COUNT = re.compile(r"\(x\d+\)$")
+_ERRORS_LABEL = "errors"
+
+
+def _entry_starts(label: str, body: str) -> list[int]:
+    """Where each entry of a rendered ``label: v1, v2(x3)`` line begins. Only an error value is free text and may
+    hold the joiner itself (``ValueError: expected 3 columns, got 4``), so an errors entry begins only where the
+    text after a joiner starts another error match; every other category's values hold no space."""
+    starts, at = [0], body.find(_ANCHOR_JOINER)
+    while at >= 0:
+        nxt = at + len(_ANCHOR_JOINER)
+        if label != _ERRORS_LABEL or _ERROR.match(body, nxt):
+            starts.append(nxt)
+        at = body.find(_ANCHOR_JOINER, nxt)
+    return starts
+
+
+def anchor_index_entries(section: str) -> list[str]:
+    """The identifiers a rendered Anchor Index (``build_anchor_index`` output) lists, in order, each whole and
+    without its ``(xN)`` count; the heading and trailer lines are skipped. The read side of the render format."""
+    entries: list[str] = []
+    for line in section.splitlines():
+        if (match := _ANCHOR_LINE.match(line)) is None:
+            continue
+        label, body = match["label"], match["body"]
+        starts = _entry_starts(label, body)
+        for start, end in zip(starts, [*starts[1:], len(body) + len(_ANCHOR_JOINER)]):
+            if entry := _ANCHOR_COUNT.sub("", body[start:end - len(_ANCHOR_JOINER)].strip()):
+                entries.append(entry)
+    return entries
 
 
 def _anchor_trailer(searchable: bool) -> str:

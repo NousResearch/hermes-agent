@@ -10,12 +10,14 @@ import contextlib
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
 import pytest
 
 from terminal_backends.environment_processes import LongLivedProcessMixin
+from terminal_backends.local import LocalEnvironment
 
 
 def _alive(pid: int) -> bool:
@@ -176,3 +178,68 @@ def test_streams_of_two_names_never_mix(tmp_path, impl):
         assert one.stdout.readline() == b"one:x\n" and two.stdout.readline() == b"two:y\n"
     finally:
         env.stop_all_processes()
+
+
+# Prints its own pid and that of a child in a session of its own, then keeps running.
+_LEADER_WITH_CHILD = """
+import os, subprocess
+child = subprocess.Popen(["sleep", "60"], start_new_session=True, stdout=subprocess.DEVNULL)
+print(os.getpid(), child.pid, flush=True)
+child.wait()
+"""
+# Prints the pid of a member that outlives its group's leader.
+_MEMBER_WITHOUT_LEADER = """
+import subprocess
+print(subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL).pid, flush=True)
+"""
+
+
+@pytest.mark.platforms("posix")  # POSIX process groups
+@pytest.mark.live_system_guard_bypass  # the unfixed code signals the other process group
+@pytest.mark.parametrize("script", [_LEADER_WITH_CHILD, _MEMBER_WITHOUT_LEADER], ids=["leader", "member"])
+def test_stopping_an_exited_process_spares_the_process_that_got_its_pid(tmp_path, script):
+    """The record of an exited leader is kept until it is stopped. By then its pid can belong to
+    another process: neither that process's group nor its children may be signalled."""
+    other = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True)
+    assert other.stdout is not None
+    others = [int(pid) for pid in other.stdout.readline().split()]
+    if script is _MEMBER_WITHOUT_LEADER:
+        other.wait(timeout=10)
+    env = LocalEnvironment(cwd=str(tmp_path))
+    try:
+        env.start_process("svc", ["true"])
+        exited = env._long_lived()["svc"]
+        exited.wait(timeout=10)
+        exited.pid = exited._hermes_pgid = others[0]  # the kernel handed the freed number out again
+
+        env.stop_process("svc")
+
+        other.poll()  # reap it if it was killed, so a zombie does not read as alive
+        assert [pid for pid in others if _wait_gone(pid, timeout=0.5)] == []
+    finally:
+        for pid in others:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        other.wait(timeout=10)
+        other.stdout.close()
+        env.cleanup()
+
+
+@pytest.mark.platforms("posix")  # POSIX process groups
+def test_stopping_an_exited_process_still_stops_the_children_it_left(tmp_path):
+    env = LocalEnvironment(cwd=str(tmp_path))
+    child = None
+    try:
+        stream = env.start_process("svc", ["sh", "-c", "sleep 60 >/dev/null & echo $!"])
+        child = int(stream.stdout.readline())
+        env._long_lived()["svc"].wait(timeout=10)
+
+        env.stop_process("svc")
+
+        assert _wait_gone(child), "the child of an exited leader outlived the stop"
+    finally:
+        if child is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)
+        env.cleanup()

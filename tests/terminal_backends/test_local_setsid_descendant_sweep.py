@@ -123,7 +123,7 @@ def test_kill_process_survives_psutil_snapshot_failure(monkeypatch):
     proc = SimpleNamespace(
         pid=12345,
         _hermes_pgid=67890,
-        poll=lambda: 0,
+        poll=lambda: None,
         wait=lambda timeout=None: 0,
         kill=lambda: None,
     )
@@ -162,7 +162,7 @@ def test_kill_process_never_killpgs_the_callers_own_group(monkeypatch):
     killed = []
     proc = SimpleNamespace(
         pid=12345,
-        poll=lambda: 0,
+        poll=lambda: None,
         wait=lambda timeout=None: 0,
         kill=lambda: killed.append(12345),
     )

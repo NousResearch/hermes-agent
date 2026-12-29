@@ -1221,13 +1221,17 @@ def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
     Returns a pending token when the group needs a TERM grace wait + SIGKILL escalation, or
     None when teardown already completed."""
     expected_start = getattr(proc, "_hermes_pgid_start", None)
+    recorded_pgid = getattr(proc, "_hermes_pgid", None)
+    # Once the leader is reaped, its pid can already name another process: that process's group and
+    # children are not ours to signal. Our own descendants were reparented when the leader exited.
+    reaped = proc.poll() is not None
     try:
-        pgid = os.getpgid(proc.pid)
+        pgid = recorded_pgid if reaped and recorded_pgid is not None else os.getpgid(proc.pid)
     except ProcessLookupError:
-        if (pgid := getattr(proc, "_hermes_pgid", None)) is None:
+        if (pgid := recorded_pgid) is None:
             raise
-    descendants = _snapshot_descendants(proc.pid)
-    if not _leader_is_ours(pgid, expected_start):
+    descendants = [] if reaped else _snapshot_descendants(proc.pid)
+    if not _leader_is_ours(pgid, expected_start, proc):
         _sweep_escaped_descendants(descendants, pgid)
         return None
     if pgid == os.getpgrp():
@@ -1264,7 +1268,7 @@ def _sleep_until_earliest(earliest_due: float | None, pause: float = 0.05) -> No
 
 
 def _escalate_posix_group(item: _PendingPosixGroupKill, *, stop_scopes: bool) -> tuple[_PendingPosixGroupKill, float] | None:
-    if not _leader_is_ours(item.pgid, item.expected_start):
+    if not _leader_is_ours(item.pgid, item.expected_start, item.proc):
         # Leader exited during the grace window; do not SIGKILL a recycled PGID.
         _complete_posix_group_item(item, sweep=False, stop_scopes=stop_scopes)
         return None
@@ -1351,20 +1355,19 @@ def _sweep_escaped_descendants(descendants: list, pgid: int) -> None:
             continue
 
 
-def _leader_is_ours(pgid, expected_start) -> bool:
+def _leader_is_ours(pgid, expected_start, proc) -> bool:
     """The setsid group leader's PID == its PGID.  Confirm it is still the process we
     spawned before signalling the whole group, so a recycled PID/PGID can never take
     down an unrelated process group (#43044).  The baseline and the current reading
     come from the same host at different times, so they go through the drift-tolerant
     fingerprint comparator — same-host readings drift ~1 s on macOS (#117505), and
     exact equality made the guard refuse to kill live, legitimately-owned groups.
-    When no baseline was captured, or the current reading is unreadable, keep the
-    legacy best-effort behaviour rather than refusing to kill: only a LIVE leader with
-    a different start time proves recycling."""
+    When the current reading is unreadable, keep the legacy best-effort behaviour rather
+    than refusing to kill: only a LIVE leader with a different start time proves recycling.
+    Without a baseline, ``proc`` decides: the kernel keeps a child's pid until we reap it,
+    so a live process at the number of a reaped leader is somebody else's."""
     if pgid is None:
         return False
-    if expected_start is None:
-        return True
     from gateway.status import get_process_start_time, start_time_fingerprints_match
     try:
         current = get_process_start_time(pgid)
@@ -1375,6 +1378,8 @@ def _leader_is_ours(pgid, expected_start) -> bool:
         # member of the group lives, so the group (if it still exists) is ours and its
         # reparented grandchildren still need the signal; an empty group is just ESRCH.
         return True
+    if expected_start is None:
+        return proc.poll() is None
     try:
         return start_time_fingerprints_match(expected_start, current)
     except (TypeError, ValueError):  # junk fingerprints: best-effort, never break signalling
@@ -1400,8 +1405,8 @@ def _force_kill_group_posix(proc) -> None:
         # PID-reuse guard (#43044): never SIGKILL a group whose leader's start time
         # no longer matches the spawn-time baseline — the PGID may have been recycled
         # onto an unrelated process group. Comparison is drift-tolerant (#117505);
-        # without a baseline keep the legacy best-effort behaviour.
-        if pgid != os.getpgrp() and _leader_is_ours(pgid, getattr(proc, "_hermes_pgid_start", None)):
+        # without a baseline only a leader we have not reaped yet counts as ours.
+        if pgid != os.getpgrp() and _leader_is_ours(pgid, getattr(proc, "_hermes_pgid_start", None), proc):
             os.killpg(pgid, signal.SIGKILL)  # windows-footgun: ok — POSIX only (callers handle _IS_WINDOWS)
     with contextlib.suppress(OSError):
         proc.kill()

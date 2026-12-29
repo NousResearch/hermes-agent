@@ -93,6 +93,7 @@ def test_kill_process_uses_cached_pgid_if_wrapper_already_exited(monkeypatch):
 
     monkeypatch.setattr(os, "getpgid", fake_getpgid)
     monkeypatch.setattr(os, "killpg", fake_killpg)
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda _pid: None)  # the leader is gone
 
     env._kill_process(proc)
 

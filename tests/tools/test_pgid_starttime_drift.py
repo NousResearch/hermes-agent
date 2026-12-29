@@ -85,13 +85,33 @@ def test_local_guard_unreadable_start_time_live_leader_is_best_effort(monkeypatc
     group member lives, so its reparented grandchildren must still be reached."""
     from terminal_backends.local import _kill_process_group_posix, _leader_is_ours
 
+    proc = _fake_proc()
+
     monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: None)
     monkeypatch.setattr("gateway.status._pid_exists", lambda pid: True)
-    _kill_process_group_posix(_fake_proc())
+    _kill_process_group_posix(proc)
     assert (67890, signal.SIGTERM) in killpg_calls
 
     monkeypatch.setattr("gateway.status._pid_exists", lambda pid: False)
-    assert _leader_is_ours(67890, RECORDED) is True
+    assert _leader_is_ours(67890, RECORDED, proc) is True
+
+
+@pytest.mark.parametrize("kill", ["_kill_process_group_posix", "_force_kill_group_posix"])
+@pytest.mark.parametrize("returncode, signalled", [(None, True), (0, False)])
+def test_local_guard_without_baseline_signals_only_an_unreaped_leader(
+        monkeypatch, killpg_calls, kill, returncode, signalled):
+    """No spawn-time baseline: a child we have not reaped still holds its pid, so its group is ours;
+    a live process at the number of a reaped leader is a stranger's."""
+    from terminal_backends import local
+
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: RECORDED)
+    proc = _fake_proc()
+    del proc._hermes_pgid_start
+    proc.poll = lambda: returncode
+
+    getattr(local, kill)(proc)
+
+    assert bool(killpg_calls) is signalled
 
 
 # --- stdio MCP orphan reaper ------------------------------------------------

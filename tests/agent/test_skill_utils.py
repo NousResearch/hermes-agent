@@ -252,10 +252,10 @@ class TestParseConfigStringList:
         assert parse_config_string_list(value) == names
 
     def test_one_item_list_saved_by_older_config_set_means_several_names(self):
-        assert parse_config_string_list(["file, terminal"]) == ["file", "terminal"]
-        assert parse_config_string_list(["file_tools,terminal"]) == ["file_tools", "terminal"]
+        # The item itself stays in the result: it may also be one MCP server's name.
+        assert parse_config_string_list(["file, terminal"]) == ["file, terminal", "file", "terminal"]
+        assert parse_config_string_list(["terminal,mcp-work"]) == ["terminal,mcp-work", "terminal", "mcp-work"]
         # Only that saved shape: other lists and names that may hold a comma stay as written.
-        assert parse_config_string_list(["mcp-work,web"]) == ["mcp-work,web"]
         assert parse_config_string_list(["my,server", "web"]) == ["my,server", "web"]
         assert parse_config_string_list(["plan, then build"], split_commas=False) == ["plan, then build"]
 

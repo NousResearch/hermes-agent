@@ -26,7 +26,7 @@ from hermes_constants import get_hermes_home
 from hermes_scope import carry
 from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
-from agent.redact import redact_log_urls, redact_sensitive_text
+from agent.redact import _redact_enabled, _redact_private_key_blocks, redact_log_urls, redact_sensitive_text
 from agent.redaction.cut import hidden_tail
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
@@ -849,9 +849,11 @@ class _StderrTee:
         if not lines:
             return
         try:
-            # Joined, not line by line: a private key block that arrives in one read spans lines.
-            masked = redact_log_urls(redact_sensitive_text("\n".join(lines)))
-            self._log.write("".join(stamp_line(line) for line in masked.split("\n")))
+            if _redact_enabled():
+                # Only a private key block spans lines. The other rules get one line at a time: over joined
+                # lines an empty ``NAME=`` would take the start of the next, unrelated line as its value.
+                lines = _redact_private_key_blocks("\n".join(lines)).split("\n")
+            self._log.write("".join(stamp_line(redact_log_urls(redact_sensitive_text(line))) for line in lines))
             self._log.flush()
         except (OSError, ValueError):
             pass

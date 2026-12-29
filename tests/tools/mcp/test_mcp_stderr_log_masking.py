@@ -62,4 +62,18 @@ def test_the_setting_decides_the_log_and_the_tail_stays_raw(monkeypatch, enabled
     tee = transport._StderrTee(log)
     tee.sink.write(LINES.encode())
     assert tee.close() == LINES
-    assert (KEY in log.getvalue()) is not enabled
+    for secret in (KEY, QUERY_VALUE, "MIIfakefakefake0001"):
+        assert (secret in log.getvalue()) is not enabled
+
+
+def test_lines_after_an_empty_value_keep_their_text_and_their_stamp(monkeypatch):
+    """``NAME=`` with nothing behind it ends at its own line; the next line is not its value."""
+    monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+    lines = ["API_KEY=", "starting on port 8080", "Authorization: Bearer", "2026-01-01 10:11:12,000 ready"]
+    log = io.StringIO()
+    tee = transport._StderrTee(log)
+    tee.sink.write("\n".join([*lines, ""]).encode())
+    tee.close()
+    written = log.getvalue().splitlines()
+    assert [line.endswith(text) for line, text in zip(written, lines, strict=True)] == [True] * 4
+    assert written[-1] == lines[-1]

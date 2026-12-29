@@ -299,6 +299,13 @@ def test_codex_native_compaction_observed_by_hermes_is_an_unofficial_provider_co
     assert payload["trigger_class"] == "provider" and payload["compression_count"] == 1
 
 
+class _ArchivingStore:
+    """A legacy store whose class declares ``archive_and_compact`` (store capabilities are judged on the class)."""
+
+    def archive_and_compact(self, *_args, **_kwargs):
+        return None
+
+
 def _prune_after_tool_results(persist_disabled):
     """Drive the post-tool caller with the attempt budget spent, so it takes the proactive prune branch."""
     from agent.compaction.turn.preflight_flow import compress_after_tool_results
@@ -309,7 +316,7 @@ def _prune_after_tool_results(persist_disabled):
     )
     compressor.last_prompt_tokens = 120_000
     # A bound store row that can archive the originals; the prune is skipped without one.
-    compressor._session_db = SimpleNamespace(archive_and_compact=lambda *_a, **_k: None)
+    compressor._session_db = _ArchivingStore()
     compressor._session_id = "prune-session"
     agent = SimpleNamespace(
         context_compressor=compressor, compression_enabled=True, session_id="prune-session", tools=[],

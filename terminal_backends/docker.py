@@ -1332,14 +1332,16 @@ class DockerEnvironment(BaseEnvironment):
                 _storage_opt_ok = False  # storage driver is a host property
                 return False
             # Probe with a real create — the fastest reliable check. From the sandbox image, so nothing else is
-            # pulled; the timeout is the cgroup probe's, for a pull that probe did not finish.
-            probe = run_capture([docker, "create", *probe_args, "--storage-opt", "size=1m", image], timeout=60)
+            # pulled; the timeout is the cgroup probe's, for a pull that probe did not finish. The command is for
+            # an image that declares none, which ``create`` refuses.
+            probe = run_capture(
+                [docker, "create", *probe_args, "--storage-opt", "size=1m", image, "sleep", "0"], timeout=60)
             if probe.returncode == 0:
                 _storage_opt_ok = True
                 if probe.stdout.strip():
                     subprocess.run([docker, "rm", "-v", probe.stdout.strip()],
                                    capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
-            elif "storage" in (probe.stderr or "").lower():
+            elif "storage-opt" in (probe.stderr or "").lower():  # not "storage": an image name may hold it
                 _storage_opt_ok = False  # daemon rejected --storage-opt: a host property
             # else: pull/daemon failure unrelated to storage-opt; not cached, retried next spawn
         except Exception:

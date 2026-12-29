@@ -86,7 +86,7 @@ def test_probe_definitive_cgroup_failure_is_cached(monkeypatch):
         ((0, "overlay2\n", ""), (125, "", "Error response from daemon: --storage-opt is "
                                           "supported only for overlay2 with pquota"), False),
         # A create failure that never reached the storage check (pull error) is transient.
-        ((0, "overlay2\n", ""), (125, "", "Unable to find image 'img:latest'"), None),
+        ((0, "overlay2\n", ""), (125, "", "Unable to find image 'acme/storage-tools:latest'"), None),
     ],
 )
 def test_storage_opt_probe_caches_only_definitive_answers(monkeypatch, info, create, cached):
@@ -190,6 +190,8 @@ def test_probe_containers_have_no_network_and_follow_the_pull_policy(monkeypatch
         assert not any(a.startswith("--pull") for a in flags if a != "--pull=never")
     # The image's own init (s6 ``/init``) must not boot in a container without capabilities.
     assert cgroup[cgroup.index("--entrypoint"):] == ["--entrypoint", "sleep", "sandbox-img:1", "0"]
+    # ``docker create`` refuses an image that declares no command unless one is given.
+    assert quota[quota.index("sandbox-img:1"):] == ["sandbox-img:1", "sleep", "0"]
 
 
 @pytest.mark.platforms("not macos")
@@ -204,6 +206,7 @@ def test_missing_image_under_never_pull_is_asked_again(monkeypatch):
     """A probe that found no local image says nothing about the host: once the image is loaded, the
     next sandbox gets its limits."""
     def missing(cmd):
+        assert "--pull=never" in cmd
         return 125, "docker: Error response from daemon: No such image: sandbox-img:1"
 
     first = _spawn_with_fake_docker(monkeypatch, missing, extra_args=["--pull=never"])

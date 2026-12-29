@@ -62,6 +62,66 @@ describe('ToolServiceLogo', () => {
     expect(screen.queryByTestId('fallback-glyph')).toBeNull()
   })
 
+  it('renders light and dark iconUrl variants when iconUrlDark is provided', () => {
+    const { container } = render(
+      <ToolServiceLogo
+        fallback={fallback}
+        subject={{
+          iconUrl: 'data:image/png;base64,light',
+          iconUrlDark: 'data:image/png;base64,dark',
+          name: 'acme-themed',
+          title: 'Acme Themed'
+        }}
+      />
+    )
+
+    const imgs = [...container.querySelectorAll('[data-slot="tool-service-logo"] img')]
+    expect(imgs).toHaveLength(2)
+    expect(imgs[0]?.getAttribute('src')).toBe('data:image/png;base64,light')
+    expect(imgs[0]?.getAttribute('class')).toContain('dark:hidden')
+    expect(imgs[1]?.getAttribute('src')).toBe('data:image/png;base64,dark')
+    expect(imgs[1]?.getAttribute('class')).toContain('dark:block')
+  })
+
+  it('isolates light/dark icon failures and recovers when only the failed dark URL is replaced', () => {
+    const { container, rerender } = render(
+      <ToolServiceLogo
+        fallback={fallback}
+        subject={{
+          iconUrl: 'data:image/png;base64,light',
+          iconUrlDark: 'data:image/png;base64,dark-bad',
+          name: 'acme-themed',
+          title: 'Acme Themed'
+        }}
+      />
+    )
+
+    const initialImgs = [...container.querySelectorAll('[data-slot="tool-service-logo"] img')]
+    expect(initialImgs).toHaveLength(2)
+    // Dark image fails: light image stays rendered without dark:hidden.
+    fireEvent.error(initialImgs[1]!)
+    const survivingImgs = [...container.querySelectorAll('[data-slot="tool-service-logo"] img')]
+    expect(survivingImgs).toHaveLength(1)
+    expect(survivingImgs[0]?.getAttribute('src')).toBe('data:image/png;base64,light')
+    expect(survivingImgs[0]?.getAttribute('class')).not.toContain('dark:hidden')
+
+    // Replacing only iconUrlDark restores both themed variants.
+    rerender(
+      <ToolServiceLogo
+        fallback={fallback}
+        subject={{
+          iconUrl: 'data:image/png;base64,light',
+          iconUrlDark: 'data:image/png;base64,dark-good',
+          name: 'acme-themed',
+          title: 'Acme Themed'
+        }}
+      />
+    )
+    const recoveredImgs = [...container.querySelectorAll('[data-slot="tool-service-logo"] img')]
+    expect(recoveredImgs).toHaveLength(2)
+    expect(recoveredImgs[1]?.getAttribute('src')).toBe('data:image/png;base64,dark-good')
+  })
+
   it('renders fallback glyph for a local stdio MCP server with no brand, iconUrl, or public URL', () => {
     render(
       <ToolServiceLogo

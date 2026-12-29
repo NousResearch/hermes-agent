@@ -1804,8 +1804,8 @@ def route_classified_error(
         )
 
     def _fallback_break() -> ClassifiedErrorVerdict:
-        nonlocal active_system_prompt, retry_count, compression_attempts
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+        nonlocal retry_count, compression_attempts
+        _arm_fallback_restart(agent, _retry)
         retry_count = 0
         compression_attempts = 0
         return _verdict("break")

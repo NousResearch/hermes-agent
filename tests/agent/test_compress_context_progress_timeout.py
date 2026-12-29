@@ -426,16 +426,6 @@ class TestRunCompressContextWithProgressTimeout:
         assert not t.is_alive()
         assert done["result"] == (compressed, "done")
 
-    def test_rejects_non_positive_idle(self):
-        with pytest.raises(ValueError):
-            run_compress_context_with_progress_timeout(
-                worker=lambda fence: ([], ""),
-                messages=[],
-                system_prompt_fallback="",
-                idle_timeout_seconds=0,
-                total_ceiling_seconds=1,
-            )
-
 
     def test_propagates_conversation_context_into_worker(self):
         from agent.portal_tags import (

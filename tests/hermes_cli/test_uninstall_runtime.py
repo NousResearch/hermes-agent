@@ -386,6 +386,24 @@ def test_a_linked_profiles_folder_does_not_move_the_data_root(install, tmp_path,
     assert mine.is_file() and _present(install.home) == [] and not install.state.exists()
 
 
+@pytest.mark.parametrize("sign", ["checkout", "record"])
+def test_a_reinstall_at_the_same_path_counts_as_an_install_again(install, tmp_path, monkeypatch, sign):
+    """A tools-only install with unchanged pins writes neither the facts nor the checkout record."""
+    _write(install.state / "declined-packages.json", "[]")
+    _run()
+    if sign == "checkout":
+        install.checkout.mkdir(parents=True)
+    else:
+        _write(install.state / "pm-runtime" / "selected.json", "{}")
+    second = tmp_path / "src" / "second"
+    (second / ".git").mkdir(parents=True)
+    _state(install.home, second)
+    tool = _write(install.home / "tools" / "uv-0.13.5-linux-arm64" / "uv")
+    monkeypatch.setattr(uninstall, "get_project_root", lambda: second)
+    _run()
+    assert tool.is_file()
+
+
 def test_an_environment_that_cannot_be_deleted_is_named(install, monkeypatch, capsys):
     mine = _write(install.home / "environments" / "documents" / f".trash-{GENERATION}-backup" / "f").parent
     rmtree = shutil.rmtree

@@ -55,6 +55,40 @@ def test_set_forks_a_builtin_without_inventing_a_background():
     assert (get_hermes_home() / "config.yaml").read_text().find("default-custom") != -1
 
 
+@pytest.mark.parametrize("configured", ["default", "{home}/elsewhere/mine"])
+def test_set_never_replaces_a_saved_fork(configured):
+    """A path in ``display.skin`` counts as ``default``, so both land on the ``default-custom`` name."""
+    saved = _skins() / "default-custom.yaml"
+    saved.write_text('name: default-custom\ncolors:\n  banner_title: "#010203"\n', encoding="utf-8")
+    before = saved.read_bytes()
+    _activate(configured.format(home=get_hermes_home().as_posix()))
+
+    assert skin_cmd._skin_set("ui_tool", "#00FFFF", None) == 0
+    assert skin_cmd._active_skin() == "default-custom-2"
+    assert skin_cmd._skin_set("ui_label", "#00FF00", None) == 0  # the new fork is active: edited in place
+
+    assert saved.read_bytes() == before
+    data = yaml.safe_load((_skins() / "default-custom-2.yaml").read_text(encoding="utf-8"))
+    assert data["name"] == "default-custom-2"
+    assert (data["colors"]["ui_tool"], data["colors"]["ui_label"]) == ("#00FFFF", "#00FF00")
+    assert sorted(p.name for p in _skins().iterdir()) == ["default-custom-2.yaml", "default-custom.yaml"]
+
+
+@pytest.mark.require_symlinks
+def test_set_does_not_fork_through_a_broken_link():
+    """The write follows links, so a link whose dotfiles folder is away would be filled in."""
+    missing = get_hermes_home() / "dotfiles" / "default-custom.yaml"
+    missing.parent.mkdir()
+    (_skins() / "default-custom.yaml").symlink_to(missing)
+    (_skins() / "default-custom-2.yaml").write_text("name: default-custom-2\n", encoding="utf-8")
+    _activate("default")
+
+    assert skin_cmd._skin_set("ui_tool", "#00FFFF", None) == 0
+
+    assert not missing.exists()
+    assert skin_cmd._active_skin() == "default-custom-3"
+
+
 def test_set_rejects_non_hex():
     _activate("default")
     assert skin_cmd._skin_set("ui_tool", "teal", None) == 1

@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -48,10 +49,13 @@ def _skin_set(key: str, value: str, skin: str | None) -> int:
         target = name
     else:
         # Built-in (or missing): fork into an editable copy that keeps its full palette, under a
-        # fresh name so the built-in stays intact for revert.
+        # fresh name so the built-in stays intact for revert. A fork saved earlier is kept too: take the
+        # next free name (lexists: the write would follow a broken link).
         from hermes_cli.skin_engine import load_skin
         resolved = load_skin(name)
-        target = f"{name}-custom"
+        target, number = f"{name}-custom", 2
+        while os.path.lexists(_skins_dir() / f"{target}.yaml"):
+            target, number = f"{name}-custom-{number}", number + 1
         path = _skins_dir() / f"{target}.yaml"
         data: dict[str, Any] = {"name": target, "description": f"{name} + custom {key}",
                                 "colors": dict(resolved.colors), "branding": dict(resolved.branding),

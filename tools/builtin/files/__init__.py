@@ -5,7 +5,7 @@ baselines, and scoped path locks), ``tracking`` (read UX dedup, loops, and pagin
 coverage), ``guards`` (write and patch safety guards), ``operations`` (shell-backed file
 operations), ``models`` (result dataclasses and pagination normalizers), ``lint`` (syntax
 and LSP diagnostics), ``search`` (ripgrep and shell search), ``native`` (direct local
-reads), ``binary`` (binary and opaque document extensions), ``escapes`` (escape-drift
+reads), ``key_rows`` (private-key lines in search rows), ``binary`` (binary and opaque document extensions), ``escapes`` (escape-drift
 autocorrect), ``fuzzy`` (fuzzy match strategies), ``v4a`` (V4A patch parser and applier),
 and ``extract`` (document extraction).
 

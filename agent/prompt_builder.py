@@ -15,6 +15,7 @@ import re
 import sys
 import threading
 from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
@@ -39,6 +40,7 @@ from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tools.skill_revocation import list_version, revoked_skills, split_revoked
 from utils import atomic_json_write, file_cache_version
 from utils.files import file_signature, mtime_is_racy
+from utils.text import strip_tool_metadata_text
 
 logger = logging.getLogger(__name__)
 
@@ -1325,13 +1327,50 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
         desc = entry.get("description", "")
         if entry["tier"] == TIER_PROJECT:
             desc = f"[project] {desc}".strip()
-        category = entry.get("category") or "general"
-        skills_by_category.setdefault(category, []).append((entry["load_name"], desc))
+        category = _index_label(entry.get("category")) or "general"
+        if name := _index_label(entry["load_name"], entry["relative_path"]):
+            skills_by_category.setdefault(category, []).append((name, desc))
 
 
 # Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
 # parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
 _ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
+_ZERO_WIDTH_RE = re.compile("[\u200b-\u200d\u2060\u2062-\u2064\ufeff]")
+
+
+def _index_field(text: str) -> tuple[str, list[str]]:
+    """``(text as one row shows it, findings)`` for text a SKILL.md puts into the index.
+
+    Hidden TAG and bidi characters are dropped. Zero-width characters stay (emoji and several scripts
+    need them) but the scan reads through them. Scope "all", not the context files' "context": that one
+    also matches plain topic words ("metasploit", "pretend to be"), which a skill description may use."""
+    shown = strip_tool_metadata_text(_ROW_BREAK_RE.sub(" ", text))
+    plain = _ZERO_WIDTH_RE.sub("", shown)
+    findings = _scan_for_threats(plain, scope="all")
+    if "</available_skills" in plain.lower():
+        findings.append("index_end_tag")
+    return shown, findings
+
+
+# Cached: an index with app-gated rows is rendered again every turn, and one warning per text is enough.
+@lru_cache(maxsize=4096)
+def _index_description(desc: str) -> str:
+    """*desc* for its index row; one that carries instructions is replaced, the skill stays listed."""
+    shown, findings = _index_field(desc)
+    if not findings:
+        return shown
+    logger.warning("Skill description left out of the skills index (%s): %r", ", ".join(findings), desc)
+    return "[BLOCKED: description contained potential prompt injection]"
+
+
+@lru_cache(maxsize=4096)
+def _index_label(*candidates: Optional[str]) -> Optional[str]:
+    """The first candidate name the index can show unchanged (skill_view needs the exact text), else None."""
+    for name in filter(None, candidates):
+        if _index_field(name) == (name, []):
+            return name
+        logger.warning("Skill or category name cannot be shown in the skills index: %r", name)
+    return None
 
 
 def _render_skills_index(
@@ -1364,7 +1403,7 @@ def _render_skills_index(
             continue
         rows: dict[str, str] = {}
         for name, desc in sorted(entries, key=lambda x: x[0]):  # stable: first entry per name wins
-            rows.setdefault(name, _ROW_BREAK_RE.sub(" ", desc))
+            rows.setdefault(name, _index_description(desc))
         # A one-skill category is a single top-level row: its header would only repeat what the row
         # says (a skill at the top of the tree is its own category, so the name printed twice).
         indent = "  " if len(rows) == 1 else "    "
@@ -1521,7 +1560,7 @@ def _build_skills_system_prompt_inner(
     # first because skill_view resolves a managed gateway name before a plugin skill of the same name.
     listed = {name for entries in skills_by_category.values() for name, _ in entries}
     for category, name, desc in [("gateway", *row) for row in gateway_rows] + [("plugin", *row) for row in plugin_rows]:
-        if name not in listed:
+        if name not in listed and _index_label(name):
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
     if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
@@ -1536,7 +1575,7 @@ def _build_skills_system_prompt_inner(
         except Exception as e:
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
-    unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
+    unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"] and _index_label(e["name"])})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:

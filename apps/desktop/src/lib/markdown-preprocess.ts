@@ -47,7 +47,7 @@ const PARTIAL_OPEN_REASONING_TAG_RE = new RegExp(`(^|\\n)[ \\t]*<(?:${REASONING_
 const PREVIEW_MARKER_RE = /\[Preview:[^\]]+\]\(#preview[:/][^)]+\)/gi
 
 const FENCE_LINE_RE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/
-const FENCE_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)(`{3,}|~{3,})([^\n]*)$/
+const FENCE_OPEN_LINE_RE = /^([ \t]*(?:(?:>|(?:[-+*]|\d+[.)])(?=[ \t]))[ \t]*)*)(`{3,}|~{3,})([^\n]*)$/
 const FENCE_CLOSE_LINE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 // Math spans as remark-math will see them: a `$$…$$` block, which may span
@@ -622,7 +622,8 @@ export interface MarkdownSegment {
 const hasFenceMarker = (text: string): boolean => text.includes('```') || text.includes('~~~')
 
 // Prose and fenced-code segments in order; joined, they are `text` exactly. A
-// fence opens only on its own line (after any blockquote / list-item prefix)
+// fence opens only on its own line (after any mix of blockquote and list-item
+// prefixes, `- > ~~~`)
 // and closes only on a line holding the same character at least as long — the
 // rule normalizeFenceBlocks applies. A ``` inside a code line, or the inner
 // fences of a ````-fenced markdown example, is code, not a boundary: treating it
@@ -932,11 +933,11 @@ function liftDirectives(text: string, escapeMarkdown = true): { text: string; re
 }
 
 const BRACKETED_NUMBER_RE = /\[(?=[\d\s,]+\])/g
-// Inside an authored link a bracketed number keeps its brackets, so every pass
-// still reads the link's shape, and gains a private-use mark after `[` that no
-// marker pattern accepts. The mark comes off right after the citation pass,
-// before file routing could encode it into a destination. Text already holding
-// the mark is left as it is.
+// Inside an authored link, raw HTML, math or other verbatim text a bracketed
+// number keeps its brackets, so every pass still reads the shape, and gains a
+// private-use mark after `[` that no marker pattern accepts. The mark comes off
+// right after the citation pass, before file routing could encode it into a
+// destination. Text already holding the mark is left as it is.
 const LINK_MARKER_PARK = '\uE005'
 type MarkdownRoot = ReturnType<typeof markdownParser.parse>
 type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number]
@@ -944,30 +945,130 @@ type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number]
 // AUTHORED_LINK_TYPES nodes the author wrote with brackets or angle brackets
 // (a bare URL the GFM autolinker reads is not one).
 const AUTHORED_LINK_TYPES = new Set(['definition', 'image', 'imageReference', 'link', 'linkReference'])
+// Nodes whose text is never Markdown prose, so a bracketed number in one is
+// never a citation: code, math and raw HTML. A bare URL the GFM autolinker
+// reads (a `link` whose source does not open with `[`, `!` or `<`) joins them.
+const VERBATIM_TYPES = new Set(['code', 'html', 'inlineCode', 'inlineMath', 'math'])
+// Containers whose `html` children are whole HTML blocks; anywhere else they
+// are inline tags, and an element's content between its tags is HTML too.
+const FLOW_CONTAINER_TYPES = new Set(['blockquote', 'footnoteDefinition', 'list', 'listItem', 'root'])
+const HTML_TAG_EDGE_RE = /^<(\/)?([A-Za-z][A-Za-z0-9-]*)\b[^>]*?(\/)?>$/
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'source',
+  'track',
+  'wbr'
+])
 
 type Span = [number, number]
 
-// [start, end) of every link the author wrote in `doc` that ends by `limit`,
-// as the renderer's own Markdown parser reads it.
-function parsedLinkSpans(doc: string, limit: number): Span[] {
+interface ParsedSpans {
+  /** Links the author wrote, each whole. */
+  links: Span[]
+  /** Code, math, raw HTML (an inline element from its opening tag to its
+   *  matching close, or to the end of its paragraph while still open) and
+   *  bare URLs. */
+  verbatim: Span[]
+}
+
+/** [start, end) of each inline HTML element among `children` (one phrasing
+ *  parent): outermost opening tag to its matching close, same-name nesting
+ *  counted; an element still open (mid-stream) runs to the parent's end. */
+function inlineHtmlElementSpans(children: MarkdownNode[], parentEnd: number): Span[] {
   const spans: Span[] = []
+  const open: { name: string; start: number }[] = []
+
+  for (const child of children) {
+    const start = child.position?.start.offset
+    const end = child.position?.end.offset
+
+    if (child.type !== 'html' || start === undefined || end === undefined) {
+      continue
+    }
+
+    const tag = (child as { value: string }).value.match(HTML_TAG_EDGE_RE)
+
+    if (!tag || tag[3] || VOID_HTML_TAGS.has(tag[2].toLowerCase())) {
+      continue
+    }
+
+    const name = tag[2].toLowerCase()
+
+    if (!tag[1]) {
+      open.push({ name, start })
+      continue
+    }
+
+    const match = open.findLastIndex(entry => entry.name === name)
+
+    if (match === -1) {
+      continue
+    }
+
+    if (match === 0) {
+      spans.push([open[0].start, end])
+    }
+
+    open.length = match
+  }
+
+  if (open.length > 0) {
+    spans.push([open[0].start, parentEnd])
+  }
+
+  return spans
+}
+
+// Every link the author wrote in `doc` that ends by `limit`, and every
+// verbatim range starting before it (clipped there), as the renderer's own
+// Markdown parser reads them.
+function parsedSpans(doc: string, limit: number): ParsedSpans {
+  const links: Span[] = []
+  const verbatim: Span[] = []
 
   const visit = (node: MarkdownNode) => {
     const start = node.position?.start.offset
     const end = node.position?.end.offset
 
-    if (AUTHORED_LINK_TYPES.has(node.type) && start !== undefined && end !== undefined && /[[!<]/.test(doc[start])) {
+    if (start === undefined || end === undefined) {
+      return
+    }
+
+    if (AUTHORED_LINK_TYPES.has(node.type) && /[[!<]/.test(doc[start])) {
       if (end <= limit) {
-        spans.push([start, end])
+        links.push([start, end])
+      }
+    } else if (VERBATIM_TYPES.has(node.type) || node.type === 'link') {
+      if (start < limit) {
+        verbatim.push([start, Math.min(end, limit)])
       }
     } else if ('children' in node) {
-      node.children.forEach(visit)
+      const children = node.children as MarkdownNode[]
+
+      if (!FLOW_CONTAINER_TYPES.has(node.type)) {
+        for (const [from, to] of inlineHtmlElementSpans(children, children.at(-1)?.position?.end.offset ?? end)) {
+          if (from < limit) {
+            verbatim.push([from, Math.min(to, limit)])
+          }
+        }
+      }
+
+      children.forEach(visit)
     }
   }
 
   visit(markdownParser.parse(doc))
 
-  return spans
+  return { links, verbatim }
 }
 
 // Spans per block document (the block plus the definitions it uses), keyed by
@@ -975,10 +1076,10 @@ function parsedLinkSpans(doc: string, limit: number): Span[] {
 // definitions change (one arriving late) misses. The last block, the one still
 // streaming, is never stored. Bounded by total characters, least recent first.
 const BLOCK_SPAN_CACHE_MAX_CHARS = 1 << 20
-const blockSpanCache = new Map<string, Span[]>()
+const blockSpanCache = new Map<string, ParsedSpans>()
 let blockSpanCacheChars = 0
 
-function blockLinkSpans(doc: string, limit: number, remember: boolean): Span[] {
+function blockSpans(doc: string, limit: number, remember: boolean): ParsedSpans {
   const hit = blockSpanCache.get(doc)
 
   if (hit) {
@@ -988,7 +1089,7 @@ function blockLinkSpans(doc: string, limit: number, remember: boolean): Span[] {
     return hit
   }
 
-  const spans = parsedLinkSpans(doc, limit)
+  const spans = parsedSpans(doc, limit)
 
   if (remember && doc.length <= BLOCK_SPAN_CACHE_MAX_CHARS) {
     blockSpanCache.set(doc, spans)
@@ -1007,7 +1108,7 @@ function blockLinkSpans(doc: string, limit: number, remember: boolean): Span[] {
   return spans
 }
 
-// [start, end) of every link the author wrote, as the renderer reads the reply:
+// Authored links and verbatim ranges in the reply, as the renderer reads it:
 // block by block (the library splitter's blocks), each with the definitions it
 // uses appended wherever in the reply they sit. That covers an inline link or
 // image (whose label may span lines or hold inline code), a reference link
@@ -1016,13 +1117,13 @@ function blockLinkSpans(doc: string, limit: number, remember: boolean): Span[] {
 // leaves as text (`[docs][ref][2]` with no `[2]:`) is still a citation. When
 // the blocks do not join back to the reply byte for byte (the splitter folds
 // `\r\n`), offsets are unknowable and the whole reply parses at once.
-function authoredLinkSpans(text: string): Span[] {
+function replySpans(text: string, blockNeedsParse: (block: string) => boolean): ParsedSpans {
   const raw = parseMarkdownIntoBlocksCached(text)
   let offset = 0
 
   for (const block of raw) {
     if (!text.startsWith(block, offset)) {
-      return parsedLinkSpans(text, text.length)
+      return parsedSpans(text, text.length)
     }
 
     offset += block.length
@@ -1031,15 +1132,27 @@ function authoredLinkSpans(text: string): Span[] {
   const docs = referenceBlocks(raw)
 
   if (offset !== text.length || docs.length !== raw.length || docs.some((doc, i) => !doc.startsWith(raw[i]))) {
-    return parsedLinkSpans(text, text.length)
+    return parsedSpans(text, text.length)
   }
 
-  const spans: Span[] = []
+  const spans: ParsedSpans = { links: [], verbatim: [] }
 
   offset = 0
   raw.forEach((block, i) => {
-    for (const [start, end] of blockLinkSpans(docs[i], block.length, i < raw.length - 1)) {
-      spans.push([offset + start, offset + end])
+    if (!blockNeedsParse(docs[i])) {
+      offset += block.length
+
+      return
+    }
+
+    const parsed = blockSpans(docs[i], block.length, i < raw.length - 1)
+
+    for (const [start, end] of parsed.links) {
+      spans.links.push([offset + start, offset + end])
+    }
+
+    for (const [start, end] of parsed.verbatim) {
+      spans.verbatim.push([offset + start, offset + end])
     }
 
     offset += block.length
@@ -1144,26 +1257,84 @@ function authoredLinksNeedParser(text: string): boolean {
   )
 }
 
-/** Park every bracketed number inside an authored link so the citation pass
- *  cannot read it as a marker; `unparkLinkMarkers` restores it as written. */
-function parkAuthoredLinkMarkers(text: string, sources: CitationSources): string {
-  if (text.includes(LINK_MARKER_PARK) || !BRACKETED_NUMBER_TEST_RE.test(text) || !authoredLinksNeedParser(text)) {
+// Raw HTML (a tag or comment) and math, whose extent only the parser knows:
+// an HTML block or element can hold code or math the per-segment split cuts
+// through, and an inline `$…$` may wrap lines. Code spans, fences, indented
+// code and bare URLs the segment passes already read the parser's way. A
+// currency `$` is escaped by now, so a bare one opens math.
+const VERBATIM_OPEN_RE = /<[A-Za-z/!?]|(?<!\\)\$/
+
+/** True when `text` holds a bracketed number after a tag or math opener: the
+ *  only way one can sit inside raw HTML or math. Ordinary cited prose, and a
+ *  paragraph whose tags all come after its markers, skip the parse. */
+function markerAfterVerbatimOpener(text: string): boolean {
+  const open = text.search(VERBATIM_OPEN_RE)
+
+  return open !== -1 && BRACKETED_NUMBER_TEST_RE.test(text.slice(open))
+}
+
+// HTML and math that may run past a blank line: a `<pre>`-like or comment HTML
+// block and display math. Everything else verbatim ends with its paragraph.
+const MULTI_PARAGRAPH_VERBATIM_RE = /<(?:pre|script|style|textarea)\b|<!--|\$\$/i
+const BLANK_LINE_SPLIT_RE = /\n[ \t>]*\n/
+
+/** Whether some paragraph holds a marker after a tag or math opener. Checked
+ *  per paragraph, so a reply whose tags trail their markers (`fact.[1]
+ *  Line<br>two`) never pays for the block split on a streaming flush. */
+function verbatimNeedsParser(text: string): boolean {
+  if (!markerAfterVerbatimOpener(text)) {
+    return false
+  }
+
+  const multi = text.search(MULTI_PARAGRAPH_VERBATIM_RE)
+
+  return (
+    (multi !== -1 && BRACKETED_NUMBER_TEST_RE.test(text.slice(multi))) ||
+    text.split(BLANK_LINE_SPLIT_RE).some(markerAfterVerbatimOpener)
+  )
+}
+
+/** Park every bracketed number the citation pass must not read as a marker:
+ *  inside an authored link, raw HTML, math, code or a bare URL as the
+ *  renderer's parser reads the whole reply, before any per-segment split.
+ *  `unparkLinkMarkers` restores each as written. Only a block holding a
+ *  bracketed number and a link, HTML or math the segment passes could misread
+ *  pays for a parse, and a settled block parses once. */
+function parkNonProseMarkers(text: string, sources: CitationSources): string {
+  if (text.includes(LINK_MARKER_PARK) || !BRACKETED_NUMBER_TEST_RE.test(text)) {
     return text
   }
+
+  // Any reference definition or tricky link needs every block's parse.
+  const parseAll = authoredLinksNeedParser(text)
+
+  if (!parseAll && !verbatimNeedsParser(text)) {
+    return text
+  }
+
+  const { links, verbatim } = replySpans(text, parseAll ? () => true : markerAfterVerbatimOpener)
+  const spans: Span[] = [
+    ...verbatim,
+    // A colon-form source is also a Markdown definition. Only its bare numeric
+    // shortcut is a citation; leave explicit [title][n] and [n](url) links alone.
+    ...links.filter(([start, end]) => {
+      const link = text.slice(start, end)
+
+      return !(/^\[[\d\s,]+\]$/.test(link) && citationMarkerIds(link).every(id => sources.has(id)))
+    })
+  ].sort((a, b) => a[0] - b[0])
 
   let out = ''
   let cursor = 0
 
-  for (const [start, end] of authoredLinkSpans(text)) {
-    const link = text.slice(start, end)
-
-    // A colon-form source is also a Markdown definition. Only its bare numeric
-    // shortcut is a citation; leave explicit [title][n] and [n](url) links alone.
-    if (/^\[[\d\s,]+\]$/.test(link) && citationMarkerIds(link).every(id => sources.has(id))) {
+  for (const [start, end] of spans) {
+    if (end <= cursor) {
       continue
     }
 
-    out += text.slice(cursor, start) + link.replace(BRACKETED_NUMBER_RE, `[${LINK_MARKER_PARK}`)
+    const from = Math.max(start, cursor)
+
+    out += text.slice(cursor, from) + text.slice(from, end).replace(BRACKETED_NUMBER_RE, `[${LINK_MARKER_PARK}`)
     cursor = end
   }
 
@@ -1827,7 +1998,7 @@ export function preprocessMarkdown(text: string): string {
     return { ...segment, text: restore(normalizeProseMath(prose)) }
   })
   const normalized = segments.map(segment => segment.text).join('')
-  const parked = parkAuthoredLinkMarkers(normalized, sources)
+  const parked = parkNonProseMarkers(normalized, sources)
   const linksParked = parked !== normalized
 
   const encodeBrackets = strippedEmptyFences.includes('\\[') && !OPEN_BRACKET_REFERENCE_RE.test(strippedEmptyFences)

@@ -128,6 +128,38 @@ describe('inline citations resolved against the reply Sources list', () => {
     expect(citationHrefs(preprocessMarkdown(example))).toEqual([])
   })
 
+  it('leaves raw HTML, bare URLs, code and math exactly as written while prose still links (#170322)', () => {
+    const tail = '\n\nClaim.[1]\n\n## Sources\n\n[1] https://example.com/a — A\n'
+
+    for (const kept of [
+      'Use <code>items[1]</code> here.',
+      '<div>claim[1]</div>',
+      '<div>`x` claim[1]</div>',
+      '<div><div>inner</div>claim[1] and $x$ and `y`</div>',
+      'Nested <b><b>x</b>claim[1]</b> tags.',
+      'Still open <span title="t">claim[1]',
+      'Call `a\nitems[1]` across lines.',
+      'Use \\` then `items[1]` here.',
+      'Math $a +\nb[1]$ wraps.',
+      '## Heading\n    items[1] = 3',
+      '-     items[1] = 3',
+      '- > ~~~js\n  > items[1] = 3\n  > ~~~',
+      '<pre>\n\nitems[1] = 3\n</pre>',
+      '$$\na\n\nb[1]\n$$'
+    ]) {
+      const output = preprocessMarkdown(`${kept}${tail}`)
+
+      expect.soft(output, kept).toContain(kept)
+      expect.soft(citationHrefs(output), kept).toEqual(['#cite/1'])
+    }
+
+    // A bare URL keeps its bracketed number and still autolinks whole.
+    const url = preprocessMarkdown(`See https://x.test/?q=a[1]${tail}`)
+
+    expect(url).toContain('https://x.test/?q=a[1]')
+    expect(citationHrefs(url)).toEqual(['#cite/1'])
+  })
+
   it('keeps the exclamation mark before a citation link instead of making an image (#170322)', () => {
     const tail = '\n\n## Sources\n\n[1] https://example.com/a — A\n'
 

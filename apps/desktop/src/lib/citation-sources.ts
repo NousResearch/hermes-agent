@@ -31,9 +31,10 @@ const SOURCE_LIST_ENTRY_RE =
 // A quote line under an entry: `    > "text"` (quotes optional).
 const SOURCE_QUOTE_RE = /^[ \t]*>[ \t]*["“]?(.*?)["”]?[ \t]*$/
 // Same fence rule as markdown-preprocess splitFencedCode: a fence opens on its
-// own line (after any blockquote / list prefix) and closes only on a line
-// holding the same character at least as long, with nothing after it.
-const FENCE_OPEN_RE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*(`{3,}|~{3,})([^\n]*)$/
+// own line (after any mix of blockquote and list prefixes, `- > ~~~`) and
+// closes only on a line holding the same character at least as long, with
+// nothing after it.
+const FENCE_OPEN_RE = /^[ \t]*(?:(?:>|(?:[-+*]|\d+[.)])(?=[ \t]))[ \t]*)*(`{3,}|~{3,})([^\n]*)$/
 const FENCE_CLOSE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
 const TITLE_SEPARATOR_RE = /^[ \t]*(?:—|–|-{1,2}|:)[ \t]*/
 
@@ -117,13 +118,17 @@ export const LINK_LABEL = String.raw`\[${LINK_LABEL_BODY}\]`
 // the link and never citations: an inline link or image (label and destination,
 // even while the destination still streams in), an angle-bracket autolink, a
 // reference definition line, and the label of a reference link unless that
-// label is itself a marker (`fact[1][2]` stays two citations).
+// label is itself a marker (`fact[1][2]` stays two citations). A bare http(s)
+// URL is shielded too, read as markdown-preprocess RAW_URL_RE reads it: a
+// bracketed number inside one is paired, so the autolink keeps it
+// (`https://x.test/?q=a[1]`).
 const AUTHORED_LINK_RE = new RegExp(
   [
     String.raw`!?${LINK_LABEL}\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`,
     String.raw`<https?:\/\/[^\s<>]*>`,
     String.raw`^[ \t]{0,3}${LINK_LABEL}:[ \t]*\S*`,
-    String.raw`(?!\[\d+(?:\s*,\s*\d+)*\])${LINK_LABEL}(?=\[)`
+    String.raw`(?!\[\d+(?:\s*,\s*\d+)*\])${LINK_LABEL}(?=\[)`,
+    String.raw`https?:\/\/[^\s<>"'\x60*]+`
   ].join('|'),
   'gm'
 )
@@ -142,9 +147,9 @@ function escapedAt(text: string, index: number): boolean {
 /** Rewrite every citation marker in Markdown prose (inline code, math and
  *  code lines already set aside), the rule the chat reply and the tool
  *  summaries share with the rendered report. Markers inside an authored
- *  link stay as written. A generated link right after a literal `!` would
- *  read as an image (`Wow![\[1\]](…)`), so that `!` is escaped; a marker
- *  that stays text or goes away leaves it alone. */
+ *  link or a bare URL stay as written. A generated link right after a
+ *  literal `!` would read as an image (`Wow![\[1\]](…)`), so that `!` is
+ *  escaped; a marker that stays text or goes away leaves it alone. */
 export function replaceProseCitationMarkers(prose: string, replace: (marker: string) => string): string {
   const shielded = Array.from(prose.matchAll(AUTHORED_LINK_RE), match => [match.index, match.index + match[0].length])
   let out = ''
@@ -169,22 +174,33 @@ export function replaceProseCitationMarkers(prose: string, replace: (marker: str
   return cursor === 0 ? prose : out + prose.slice(cursor)
 }
 
+// Inline content (a code span) never crosses a blank line, a bare `>` line,
+// a list item or an ATX heading.
+const PARAGRAPH_BREAK_RE = /\n[ \t>]*(?:\n|$|(?:[-*+]|\d{1,9}[.)])[ \t]|#{1,6}(?:[ \t]|$))/
+
 /** `text` split at its inline code spans, odd indexes being the spans: a
- *  backtick run opens one and only a run of the same length on the same line
- *  closes it (`` ``a` items[1]`` ``); an unmatched run is literal prose. */
+ *  backtick run opens one and only a run of the same length closes it
+ *  (`` ``a` items[1]`` ``), on the same line or a later one of the same
+ *  paragraph. A backslash-escaped backtick is literal, and an unmatched run
+ *  is literal prose. */
 export function splitInlineCode(text: string): string[] {
   const parts: string[] = []
   const runs = /`+/g
   let last = 0
 
   for (let open = runs.exec(text); open; open = runs.exec(text)) {
-    const lineEnd = text.indexOf('\n', runs.lastIndex)
+    if (escapedAt(text, open.index)) {
+      // `\`` is a literal backtick; the rest of the run may still open a span.
+      runs.lastIndex = open.index + 1
+      continue
+    }
+
     const closer = new RegExp(`(?<!\`)${open[0]}(?!\`)`, 'g')
 
     closer.lastIndex = runs.lastIndex
     const close = closer.exec(text)
 
-    if (!close || (lineEnd !== -1 && close.index > lineEnd)) {
+    if (!close || PARAGRAPH_BREAK_RE.test(text.slice(runs.lastIndex, close.index))) {
       continue
     }
 
@@ -227,6 +243,9 @@ export function safeCitationUrl(raw: string): null | URL {
     return null
   }
 }
+
+// An ATX heading (`## Appendix`), which also ends the Sources prose.
+const SECTION_END_RE = /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/
 
 // A blockquote prefix (`> `, nested `> > `) and a list item's marker.
 const QUOTE_PREFIX_RE = /^(?: {0,3}>[ ]?)*/
@@ -335,6 +354,13 @@ export function markdownCodeLines(lines: string[]): boolean[] {
       return true
     }
 
+    // An indented block may follow a heading directly, with no blank line.
+    if (SECTION_END_RE.test(body)) {
+      previousBlank = true
+
+      return false
+    }
+
     const rest = body.trimStart()
     const marker = rest.match(LIST_MARKER_RE)
 
@@ -343,7 +369,17 @@ export function markdownCodeLines(lines: string[]): boolean[] {
         lists.pop()
       }
 
-      lists.push(listContentColumn(indent, marker, rest.slice(marker[0].length)))
+      const content = rest.slice(marker[0].length)
+
+      lists.push(listContentColumn(indent, marker, content))
+
+      // Five or more columns after the marker: the item opens with an
+      // indented block (`-     items[1]`).
+      if (indentColumns(marker[2]) > 4 && content.trim()) {
+        inIndented = true
+
+        return true
+      }
     }
 
     return false
@@ -373,9 +409,6 @@ function sourceFromEntry(id: string, rawUrl: string, rest: string): CitationSour
 
   return { host: url.hostname.replace(/^www\./, ''), id, title: title || undefined, url: url.href }
 }
-
-// Where the Sources prose ends: the next ATX heading (`## Appendix`).
-const SECTION_END_RE = /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/
 
 /**
  * Every id the LAST `Sources` header outside code lists, mapped to

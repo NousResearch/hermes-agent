@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -352,7 +353,7 @@ def fetch_release_tag(git_cmd: list[str], root: Path, request: dict) -> None:
         _warn_missing_release_tag(tag, detail)
 
 
-def _warn_missing_release_tag(tag: str, detail: list[str]) -> None:
+def _warn_missing_release_tag(tag: str, detail: Sequence[str]) -> None:
     reason = detail[0] if detail else "git fetch failed"
     logger.warning("Could not fetch release tag %s: %s", tag, reason)
     print(f"⚠ Could not fetch the {tag} tag ({reason}); the version shown may name the previous "

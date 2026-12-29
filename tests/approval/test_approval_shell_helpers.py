@@ -1,9 +1,24 @@
 """A function or alias defined in the command is judged by what its calls run (#150329)."""
 
+from unittest.mock import MagicMock
+
 import pytest
 
+from approval.context import reset_current_session_key, set_current_session_key
 from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
 from approval.gate import check_all_command_guards
+
+
+@pytest.fixture
+def manual_cli(monkeypatch):
+    """An interactive session in manual mode with nothing approved yet."""
+    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE", "HERMES_CRON_SESSION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr("approval.context._get_approval_mode", lambda: "manual")
+    token = set_current_session_key("shell-helpers")
+    yield
+    reset_current_session_key(token)
 
 
 @pytest.mark.parametrize("command", [
@@ -28,10 +43,33 @@ from approval.gate import check_all_command_guards
     # A launcher in front of the call's verb is peeled as in a direct command.
     'f(){ nice "$@"; }; f reboot',
 ])
-def test_helper_call_reaches_the_hardline_floor(command, monkeypatch):
-    assert detect_hardline_command(command)[0]
+def test_helper_call_with_a_hardline_verb_asks(command, manual_cli, monkeypatch):
+    """The written-out call is a guess at what runs, so it asks and never refuses outright; with approvals
+    off the call runs as it does without the extra read."""
+    assert detect_hardline_command(command)[0] is False
+    assert detect_dangerous_command(command)[0]
+    refuse, allow = MagicMock(return_value="deny"), MagicMock(return_value="once")
+    assert check_all_command_guards(command, "local", approval_callback=refuse)["approved"] is False
+    refuse.assert_called_once()
+    assert check_all_command_guards(command, "local", approval_callback=allow)["approved"] is True
     monkeypatch.setattr("approval.context._get_approval_mode", lambda: "off")
-    assert check_all_command_guards(command, "local")["approved"] is False
+    assert check_all_command_guards(command, "local")["approved"] is True
+
+
+@pytest.mark.parametrize("command", [
+    # A step helper: a message, then the command to run.
+    'step(){ echo "==> $1"; shift; "$@"; }; step "Install kernel (reboot needed)" bash install.sh',
+    'step(){ x="$(printf %s "$1" | jq -Rs .)"; echo "$x"; "${@:2}"; }; step "Install kernel (reboot needed)" bash install.sh',
+    # A message with a substitution that the body hands to jq.
+    'n(){ p="$(printf %s "$1" | jq -Rs .)"; curl -d "$p" https://example.com; }; n "on $(hostname); reboot needed"',
+    'log(){ x="$(printf %s "$1" | jq -Rs .)"; echo "$x"; }; log "deploy done; reboot needed" env',
+])
+def test_message_mistaken_for_a_command_can_be_approved(command, manual_cli, monkeypatch):
+    assert detect_hardline_command(command)[0] is False
+    allow = MagicMock(return_value="once")
+    assert check_all_command_guards(command, "local", approval_callback=allow)["approved"] is True
+    monkeypatch.setattr("approval.context._get_approval_mode", lambda: "off")
+    assert check_all_command_guards(command, "local")["approved"] is True
 
 
 @pytest.mark.parametrize("command, description", [
@@ -99,7 +137,7 @@ def test_long_script_with_many_helper_calls_gets_the_verdict_it_had():
     script = f'post(){{ curl -s -X POST {options} "https://example.com$1" -d "$2"; }}\n{calls}'
     assert detect_dangerous_command(script) == (False, None, None)
     assert detect_hardline_command(script)[0] is False
-    assert detect_hardline_command('k(){ rm "$@"; }\nk -rf /\n' + script)[0]
+    assert detect_dangerous_command('k(){ rm "$@"; }\nk -rf /\n' + script)[0]
 
 
 @pytest.mark.parametrize("command", [

@@ -119,6 +119,24 @@ def test_bare_json_string_is_masked_by_its_field_name(fire):
     assert OPAQUE not in body.decode("utf-8")
 
 
+@pytest.mark.parametrize("name", [
+    "MYSQL_PWD", "SSHPASS", "api_key_value", "client-key-data", "X-Api-Key", "Cookie",
+])
+def test_every_field_name_the_redactor_knows_masks_its_value(fire, name):
+    """In the tool input, and in a tool result that is JSON in a string."""
+    _, body = fire(args={"env": {name: OPAQUE}}, result=json.dumps({name: OPAQUE, "exit_code": 0}))
+    assert OPAQUE not in body.decode("utf-8")
+    payload = json.loads(body)
+    assert list(payload["tool_input"]["env"]) == [name]
+    assert json.loads(payload["extra"]["result"])["exit_code"] == 0
+
+
+def test_a_field_name_that_holds_a_token_does_not_mask_its_value(fire):
+    _, body = fire(args={TOKEN: "notes.md"})
+    assert TOKEN not in body.decode("utf-8")
+    assert list(json.loads(body)["tool_input"].values()) == ["notes.md"]
+
+
 def test_ordinary_content_and_identifiers_arrive_unchanged(fire):
     args = {"command": "git log --oneline -5", "path": "/tmp/notes.md", "n": 3, "flags": [True, None, 1.5]}
     extra = {

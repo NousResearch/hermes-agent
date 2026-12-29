@@ -28,7 +28,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 
 from agent.deadline import poll_until
-from agent.redact import is_secret_field_name, redact_for_egress
+from agent.redact import redact_credential_shapes, redact_for_egress
 from agent.redact_structured import distinct_keys
 from agent.shell_hooks.registry import _forget_home_registrations, _home_key
 from agent.shell_hooks.spec import _TOOL_EVENTS as _TOOL_SCOPED_EVENTS, _ToolMatcherMixin
@@ -45,6 +45,7 @@ RETRY_BACKOFF_SECONDS = 1.0
 QUEUE_MAX_SIZE = 256
 
 _JSON_STRING_RE = re.compile(r'(?P<string>"(?:[^"\\]|\\.)*+")(?P<colon>\s*:\s*)?')
+_OPAQUE_SAMPLE = "9f3kd0alsq7xhw2mzv81ab34cd56"  # matches no credential shape of its own
 
 # (home, event, url) triples already wired in this process. Home is part of the key so a
 # multiplexed gateway's secondary profiles (own plugin managers) can register identical targets.
@@ -299,12 +300,19 @@ def _redact_text(text: str, key: str) -> str:
         else:
             return _redact_json_strings(text, key)
     scrubbed = _scrub(text)
-    if scrubbed == text and is_secret_field_name(key):
+    if scrubbed == text and _names_a_secret(key):
         # An opaque value is only recognisable next to its field name.
         field_text = json.dumps({key: text}, ensure_ascii=False)
         if _scrub(field_text) != field_text:
             return "***"
     return scrubbed
+
+
+def _names_a_secret(key: str) -> bool:
+    """Whether the redactor masks an opaque value for being in the field *key*. Asked with a sample value, so
+    every name rule counts (``MYSQL_PWD``, ``api_key_value``, ``X-Api-Key``, ``Cookie``)."""
+    field_text = json.dumps({key: _OPAQUE_SAMPLE}, ensure_ascii=False)
+    return _OPAQUE_SAMPLE not in redact_credential_shapes(field_text, force=True)
 
 
 def _redact_json_strings(document: str, key: str) -> str:

@@ -63,6 +63,7 @@ from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_s
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from agent.turn_surface_tools import request_tools
+from agent.turn_tool_validation import fallback_call_id
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.recovery import alias_duplicate_occurrence_wire_ids
@@ -1581,9 +1582,7 @@ def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
         if isinstance(raw_id, str) and raw_id.strip():
             call_id = raw_id.strip()
         else:
-            _fn = getattr(tool_call, "function", None)
-            call_id = agent._deterministic_call_id(getattr(_fn, "name", "") if _fn else "",
-                getattr(_fn, "arguments", "{}") if _fn else "{}", index)
+            call_id = fallback_call_id(tool_call, index)
     call_id = call_id.strip()
 
     response_item_id = getattr(tool_call, "response_item_id", None)

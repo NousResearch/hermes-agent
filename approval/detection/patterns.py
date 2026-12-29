@@ -1184,9 +1184,7 @@ def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
     """Tokenize an already-bounded command segment. ``None`` distinguishes malformed quoting from
     an empty segment so callers can fail closed for a program-bearing option rather than silently
     skip it."""
-    # A quarter of a scanner step per character: enough to end a rescan per substitution, and a long
-    # script that calls an interpreter on many lines keeps fitting the budget.
-    _parser_budget.charge((len(segment) - start) // 4)
+    _parser_budget.charge_tokens(len(segment) - start)
     try:
         lexer = shlex.shlex(segment[start:], posix=True, punctuation_chars="<>")
         lexer.whitespace_split, lexer.commenters = True, ""
@@ -1329,6 +1327,7 @@ def _powershell_command_payload(args: list[str]) -> str | None:
     return None
 
 
+@_parser_budget.skip_known_clean
 def _execution_flag_findings(command: str):
     """Yield scoped execution mechanisms and any executable payloads."""
     for segment in _iter_top_level_shell_segments(command):

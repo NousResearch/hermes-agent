@@ -7,8 +7,10 @@ import sys
 import pytest
 
 from approval import context as approval_context
+from approval.detection import parser_budget
 from approval.detection.patterns import (
-    _check_sudo_stdin_guard, detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete,
+    _check_sudo_stdin_guard, _execution_flag_findings, detect_dangerous_command, detect_hardline_command,
+    hardline_scan_incomplete,
 )
 from approval.floors import _match_user_deny_rule
 
@@ -63,6 +65,26 @@ def test_token_reads_spend_the_scan_budget():
     # the command. That work has to run out of budget like any other rescan instead of going uncounted.
     assert _scan_in_subprocess("echo \\` " + "$(sh) " * 4000 + ";") == \
         "False command too complex to scan fully; review before running"
+
+
+@pytest.mark.parametrize("command", [
+    'x="$(\n' + "".join(f"bash report.sh --id {i}\n" for i in range(900)) + ')"',
+    "".join(f'eval "echo report{i}"\n' for i in range(4390)),
+    'x="$(\n' + "".join(f"bash report.sh --id {i}\n" for i in range(600)) + 'eval "echo done"\nman -P cat ls\n)"',
+], ids=["quoted-substitution", "eval", "with-a-finding"])
+def test_reading_arguments_does_not_use_up_the_scan(command):
+    # Several passes read the same text; charging each of them for the arguments ran out of budget.
+    assert detect_hardline_command(command) == (False, None)
+    assert not hardline_scan_incomplete(command)
+    assert detect_dangerous_command(command)[1] != "command too complex to scan fully; review before running"
+
+
+def test_a_clean_read_is_repeated_once_a_nested_backtick_shows_up():
+    text = "echo ``echo rg` --pre ./conv f`"
+    with parser_budget.parser_budget(text):
+        assert not list(_execution_flag_findings(text))
+        parser_budget.note_escaped_backticks("\\`")
+        assert list(_execution_flag_findings(text))
 
 
 @pytest.mark.parametrize("command", [

@@ -243,14 +243,13 @@ def _recover_invalid_json_args(
     # them: dispatch the batch as emitted, so the reads run once and the executor answers
     # each broken call in place, by its own id, without running it. Any sibling that may
     # have a side effect keeps the whole-answer retry, so nothing runs from that answer.
-    from agent.inline_tool_executors import is_context_engine_tool, is_memory_provider_tool
+    from agent.inline_tool_executors import PROVIDER_ROUTES, tool_route
     runnable = [tc for tc in tool_calls
                 if coalesce_tool_call_id(tc) not in invalid_json_args and tc.function.name in valid_names]
     if (finish_reason != FINISH_REASON_LENGTH and runnable
             and not any(
                 tool_may_have_side_effect(tc.function.name)
-                or is_context_engine_tool(agent, tc.function.name)
-                or is_memory_provider_tool(agent, tc.function.name)
+                or tool_route(agent, tc.function.name) in PROVIDER_ROUTES
                 for tc in runnable
             )):
         agent._invalid_json_retries = 0

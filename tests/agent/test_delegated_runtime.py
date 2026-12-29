@@ -424,10 +424,8 @@ class TestConversationLoopDispatch:
         assert seen["kwargs"]["should_review_memory"] is True
         assert seen["kwargs"]["turn_id"] == "turn-42"
 
-    def test_turn_without_loop_returns_none_when_fallback_activates(self, cleanup_modes, monkeypatch):
+    def test_turn_without_loop_returns_none_when_fallback_activates(self, cleanup_modes):
         from agent import conversation_loop as cl
-
-        monkeypatch.setattr(cl, "_sync_failover_system_message", lambda a, s, active: "sys-fallback")
 
         def _run_turn(agent, **kwargs):
             return {
@@ -461,7 +459,9 @@ class TestConversationLoopDispatch:
         assert res is None
         assert fallback_calls == ["429 Too Many Requests"]
         assert state.api_call_count == 1
-        assert state.active_system_prompt == "sys-fallback"
+        # The generic restart re-binds the system prompt in prepare_iteration; the
+        # delegated fallback path no longer rewrites it here.
+        assert state.active_system_prompt == "sys-initial"
 
     def test_turn_without_loop_codex_app_server_parity(self):
         from agent.conversation_loop import _turn_without_loop

@@ -143,9 +143,6 @@ def _delegated_runtime_turn(agent: Any, s: Any, spec: Any) -> Optional[dict[str,
 
             release_delegated_runtime(agent)
             s.api_call_count = int(delegated_result.get("api_calls") or 0)
-            s.active_system_prompt = cl._sync_failover_system_message(
-                agent, None, s.active_system_prompt,
-            )
             return None
         cl._delegated_epilogue(agent, s, delegated_result)
         return delegated_result

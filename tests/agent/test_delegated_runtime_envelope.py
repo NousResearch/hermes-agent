@@ -228,19 +228,12 @@ def test_messages_fallback_when_result_omits_messages(spies: SimpleNamespace) ->
     assert history is not state.messages
 
 
-def test_fallback_skips_epilogue_revokes(spies: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fallback_skips_epilogue_revokes(spies: SimpleNamespace) -> None:
     from agent import conversation_loop as cl
 
     agent = _agent()
     state = _state()
-    sync_calls: list[tuple[Any, Any, Any]] = []
     slot_during: list[Any] = []
-
-    def sync(agent_arg: Any, api_messages: Any, active: Any) -> str:
-        sync_calls.append((agent_arg, api_messages, active))
-        return "sys-fallback"
-
-    monkeypatch.setattr(cl, "_sync_failover_system_message", sync)
 
     def run_turn(agent_arg: Any, **kwargs: Any) -> dict[str, Any]:
         del agent_arg, kwargs
@@ -259,8 +252,8 @@ def test_fallback_skips_epilogue_revokes(spies: SimpleNamespace, monkeypatch: py
     assert spies.hooks == []
     assert spies.finalize_calls == []
     assert state.api_call_count == 4
-    assert sync_calls == [(agent, None, "sys-initial")]
-    assert state.active_system_prompt == "sys-fallback"
+    # The generic restart re-binds the system prompt in prepare_iteration.
+    assert state.active_system_prompt == "sys-initial"
     assert agent._delegated_mcp_lease is None
     assert spies.revoked == ["tok-1"]
 

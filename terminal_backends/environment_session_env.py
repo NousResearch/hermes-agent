@@ -268,6 +268,25 @@ def _export_dump_excluding_session_vars(
         f">| {tmp_path}")
 
 
+# EREs for the arguments of an alias that only asks before acting: a confirmation flag,
+# with nothing beside it but flags that do not change what the command does.
+_ASK_FLAG = "-v*[iI][iIv]*|--interactive(=once|=always)?"
+_NEUTRAL_FLAG = "-v+|--verbose|--preserve-root"
+_DROP_LOOP = (
+    "for __hermes_a in rm cp mv ln; do alias $__hermes_a >/dev/null 2>&1 && alias $__hermes_a | command grep -qE "
+    "\"^(alias )?$__hermes_a='(command +)?[\\\\]?(/[^ ']*/)?$__hermes_a"
+    f"( +({_NEUTRAL_FLAG}))* +({_ASK_FLAG})( +({_NEUTRAL_FLAG}|{_ASK_FLAG}))* *'\\$\" "
+    "&& unalias $__hermes_a; done; unset __hermes_a; ")
+# One line that unaliases rm/cp/mv/ln whose value is that same command plus such flags (``rm -i``,
+# ``command rm -iv``, ``/bin/cp -i``; stock in RHEL-family root accounts): nobody can answer the question,
+# so the command does nothing or waits for its timeout. ``rm='trash'`` or ``cp='cp --reflink=auto'`` stays.
+# Goes after every startup file (each new shell can bring the aliases back) and before the command is
+# parsed, where aliases expand. Plain sh for every shell ``_find_shell`` returns; silent, and ``$?`` is
+# kept: the ``"$?"`` words expand before ``eval`` runs, and the ``&&`` hides the restore from ``set -e``.
+_DROP_CONFIRMATION_ALIASES = (
+    f"{{ eval {shlex.quote(_DROP_LOOP + '[ ')}\"$?\"' = 0 ] || (exit '\"$?\"')'; }} 2>/dev/null && :")
+
+
 def _snapshot_bootstrap_script(
     *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str, excluded_names: Iterable[str], cwd_marker: str,
     secret_fd: str = "", secret_names: Iterable[str] = (), secret_gen: str = "", secret_src: str = "",
@@ -356,7 +375,7 @@ def _wrap_command_script(
     elif snapshot_ready:
         parts.append(f"source {quoted_snap} >/dev/null 2>&1 || true")
     parts += restore
-    run = _eval_capturing_pipestatus(escaped) if capture else f"eval '{escaped}'"
+    run = f"{_DROP_CONFIRMATION_ALIASES}; " + (_eval_capturing_pipestatus(escaped) if capture else f"eval '{escaped}'")
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',

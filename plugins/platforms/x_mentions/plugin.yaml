@@ -1,0 +1,37 @@
+name: x_mentions-platform
+label: X mentions
+kind: platform
+version: 1.0.0
+description: >
+  Route approved X (Twitter) mentions of your account into one agent as
+  untrusted text. The agent's answer is saved as a draft reply; nothing is
+  posted until you run `hermes x_mentions publish <post id>` and confirm.
+  Only posts that address the account (top-level posts naming it, or replies
+  to it) from allowlisted authors start a turn, and each post starts at most one.
+author: Nous Research
+requires_env:
+  - name: X_MENTIONS_BEARER_TOKEN
+    description: "OAuth 2.0 user-context access token for the account (scopes: tweet.read users.read tweet.write)"
+    prompt: "X user access token"
+    password: true
+  - name: X_MENTIONS_USER_ID
+    description: "Numeric X user id of the account whose mentions are read"
+    prompt: "X user id"
+    password: false
+  - name: X_MENTIONS_HANDLE
+    description: "The account's handle, without @"
+    prompt: "X handle"
+    password: false
+optional_env:
+  - name: X_MENTIONS_ALLOWED_USERS
+    description: "Comma-separated X user ids whose mentions may reach the agent"
+    prompt: "Approved author ids (comma-separated)"
+    password: false
+  - name: X_MENTIONS_POLL_SECONDS
+    description: "Seconds between mention polls (minimum 15, default 60)"
+    prompt: "Poll interval seconds"
+    password: false
+  - name: X_MENTIONS_API_BASE
+    description: "X API base URL (default https://api.x.com)"
+    prompt: "X API base URL (or empty)"
+    password: false

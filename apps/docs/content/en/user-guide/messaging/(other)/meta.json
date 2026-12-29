@@ -12,6 +12,7 @@
     "../line",
     "../simplex",
     "../ntfy",
+    "../x-mentions",
     "../irc",
     "../open-webui",
     "../relay",

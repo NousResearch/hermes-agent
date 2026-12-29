@@ -1225,6 +1225,8 @@ def _delivery_manager() -> PluginManager:
     ``getattr`` default ``True`` leaves test doubles untouched."""
     global _delivery_join_abandoned
     manager = get_plugin_manager()
+    if getattr(manager, "_sweep_view", (0, None))[1] is not None:
+        return manager  # a forced sweep is rebuilding the tables: the kept callbacks serve, nothing to wait for
     # ``_discovered`` flips when a scan STARTS (re-entrancy guard), so an in-flight background scan
     # must be joined first or a hook fired during startup sees a half-loaded registry. A scan still
     # running after one full join is hung (a plugin's register() blocked): later hooks stop waiting.

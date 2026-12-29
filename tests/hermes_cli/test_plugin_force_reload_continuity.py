@@ -59,29 +59,34 @@ _UNGUARDED = {"tool call": None, "message": [], "has_hook": False, "stream hook"
               "wrapper": "ran", "agent wrappers": 0, "has_middleware": False}
 
 
-def _reload_and_look(monkeypatch, look):
-    """Force a reload; run ``look`` on another thread once everything is unloaded and nothing is back yet."""
+def _reload_and_look(monkeypatch, look, step="_discover_and_load_inner"):
+    """Force a reload; run ``look`` on another thread once everything is unloaded and nothing is back yet:
+    before the scan starts, or right after ``unload`` when *step* names that."""
     seen = []
-    scan = PluginManager._discover_and_load_inner
+    real = getattr(PluginManager, step)
 
-    def between(self):
+    def paused(self, *args):
+        if step == "unload":
+            real(self, *args)
         assert not self._hooks and not self._middleware, "the reload has not unloaded the plugins yet"
         thread = threading.Thread(target=lambda: seen.append(look()), daemon=True)
         thread.start()
-        thread.join(timeout=30)
-        scan(self)
+        thread.join(timeout=20)
+        assert seen, "the call on the other thread failed or waited for the reload"
+        if step != "unload":
+            real(self, *args)
 
     with monkeypatch.context() as patch:
-        patch.setattr(PluginManager, "_discover_and_load_inner", between)
+        patch.setattr(PluginManager, step, paused)
         plugins_mod.discover_plugins(force=True)
-    assert seen, "the call on the other thread waited for the reload"
     return seen[0]
 
 
-def test_an_enabled_guard_applies_while_plugins_reload(home, monkeypatch):
+@pytest.mark.parametrize("step", ["unload", "_discover_and_load_inner"])
+def test_an_enabled_guard_applies_while_plugins_reload(home, monkeypatch, step):
     before = plugins_mod.iter_hook_callbacks("pre_tool_call")
     assert _verdicts() == _GUARDED
-    assert _reload_and_look(monkeypatch, _verdicts) == _GUARDED
+    assert _reload_and_look(monkeypatch, _verdicts, step) == _GUARDED
     assert _verdicts() == _GUARDED
     assert plugins_mod.iter_hook_callbacks("pre_tool_call") != before, "the reloaded callback must serve afterwards"
 

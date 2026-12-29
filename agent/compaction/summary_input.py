@@ -362,7 +362,7 @@ def _call_arguments(raw: str) -> str:
 
 def fit_call_arguments(raw: str) -> str:
     """``raw`` short enough that ``_call_arguments`` does not outgrow it: wrapping cut arguments escapes every
-    quote again, after the input cap was already spent on the unescaped text."""
+    quote again, after the input cap was already spent on the unescaped text. Empty when the wrapper alone is longer."""
     room = len(raw)
     while raw and (wrapped := len(_call_arguments(raw))) > room:
         raw = raw[:len(raw) * room // wrapped]

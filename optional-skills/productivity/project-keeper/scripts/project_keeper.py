@@ -144,7 +144,7 @@ def projects() -> list[dict]:
         sql = ("select p.id, p.slug, p.name, p.archived, f.path from projects p "
                f"join project_folders f on f.project_id = p.id where {where} order by f.is_primary desc")
         for pid, slug, name, archived, path in _query(db, sql, params):
-            project = found.setdefault((db, pid), {"slug": slug, "name": name, "archived": archived, "folders": []})
+            project = found.setdefault((db, pid), {"id": pid, "slug": slug, "name": name, "archived": archived, "folders": []})
             project["folders"].append(os.path.realpath(path))
     return list(found.values())
 
@@ -212,12 +212,47 @@ def set_field(folder: Path, key: str, value: str) -> None:
     card.write_text(new if count else text.replace("---\n", f"---\n{key}: {value}\n", 1), encoding="utf-8")
 
 
-def register(folder: Path, name: str, description: str = "") -> str:
-    """Register *folder* as a native project and return its slug. Idempotent by folder."""
-    known = registered()
+def lookup(folder: Path) -> tuple[dict, str] | None:
+    """``(project, registered path)`` for *folder*, by exact real path first.
+
+    The store holds host paths, so a container's ``/workspace/...`` is also matched by its
+    trailing segments, longest first, down to the basename. Only ``/workspace`` paths: any
+    other folder that merely shares a name is a different project."""
     real = os.path.realpath(folder)
+    known: dict[str, dict] = {}
+    for project in projects():
+        for path in project["folders"]:
+            known.setdefault(path, project)
     if real in known:
-        return known[real]
+        return known[real], real
+    parts = Path(real).parts
+    if len(parts) < 3 or parts[:2] != (os.sep, "workspace"):
+        return None
+    for start in range(1, len(parts)):
+        tail = parts[start:]
+        hits = [(project, path) for path, project in known.items() if Path(path).parts[-len(tail):] == tail]
+        if len({project["slug"] for project, _ in hits}) > 1:
+            listing = "".join(f"\n  slug={project['slug']}  id={project['id']}  folder={path}" for project, path in hits)
+            sys.exit(f"{real} matches more than one project, not guessing:{listing}")
+        if hits:
+            return hits[0]
+    return None
+
+
+def found_elsewhere(folder: Path) -> str | None:
+    """The report for a project registered under another path than *folder*. Writes nothing."""
+    hit = lookup(folder)
+    if not hit or hit[1] == os.path.realpath(folder):
+        return None
+    project, path = hit
+    return f"found: {project['name']}  slug={project['slug']}  id={project['id']}  folder={path}"
+
+
+def register(folder: Path, name: str, description: str = "") -> dict:
+    """Register *folder* as a native project and return its id and slug. Idempotent by folder."""
+    hit = lookup(folder)
+    if hit:
+        return hit[0]
     base, taken = slugify(name), taken_slugs()
     slug, n = base, 2
     while slug in taken:
@@ -228,7 +263,8 @@ def register(folder: Path, name: str, description: str = "") -> str:
     result = hermes(*args)
     if result.returncode != 0:
         sys.exit(f"hermes project create failed: {(result.stderr or result.stdout).strip()[:300]}")
-    return registered().get(real, slug)  # the CLI has the last word on the slug
+    created = lookup(folder)  # the CLI has the last word on the slug
+    return created[0] if created else {"id": "-", "slug": slug}
 
 
 def project_dirs(root: Path, follow_links: bool = True) -> list[Path]:
@@ -299,29 +335,34 @@ def find(root: Path, slug: str) -> Path:
 
 def cmd_new(root: Path, args) -> str:
     folder = root / slugify(args.name)
+    if report := found_elsewhere(folder):
+        return report
     existed = folder.exists()
     folder.mkdir(parents=True, exist_ok=True)
     write_card(folder, args.name, args.goal)
-    slug = register(folder, args.name, args.goal)
+    project = register(folder, args.name, args.goal)
     build_index(root)
-    return f"{'exists' if existed else 'created'}: {args.name}  slug={slug}  folder={folder}"
+    verb = "exists" if existed else "created"
+    return f"{verb}: {args.name}  slug={project['slug']}  id={project['id']}  folder={folder}"
 
 
 def cmd_adopt(root: Path, args) -> str:
     folder = Path(args.path).expanduser().resolve()
+    if report := found_elsewhere(folder):
+        return report
     if not folder.is_dir():
         sys.exit(f"not a folder: {folder}")
     name = args.name or folder.name.replace("-", " ").replace("_", " ").title()
     write_card(folder, name, args.goal)
-    slug = register(folder, name, args.goal)
+    project = register(folder, name, args.goal)
     build_index(root)
-    return f"adopted: {name}  slug={slug}  folder={folder}"
+    return f"adopted: {name}  slug={project['slug']}  id={project['id']}  folder={folder}"
 
 
 def cmd_sweep(root: Path, args) -> str:
-    known, new = registered(), []
+    new = []
     for folder in project_dirs(root, follow_links=not args.sandbox):
-        if os.path.realpath(folder) in known:
+        if lookup(folder):
             continue
         if not any(f.name != CARD for f in folder.iterdir()):
             continue  # an empty folder is not a project yet
@@ -330,7 +371,7 @@ def cmd_sweep(root: Path, args) -> str:
             write_card(folder, name)
         except OSError:
             pass  # a folder a container wrote as another user: register it, the card can wait
-        new.append(f"{name} ({register(folder, name, read_card(folder)['goal'])})")
+        new.append(f"{name} ({register(folder, name, read_card(folder)['goal'])['slug']})")
     count = len(build_index(root, sandbox=args.sandbox))
     return f"sweep: {count} project(s), {len(new)} new" + (": " + ", ".join(new) if new else "")
 

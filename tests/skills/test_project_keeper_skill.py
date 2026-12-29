@@ -63,9 +63,9 @@ def pk(tmp_path, monkeypatch):
         con = sqlite3.connect(root / "projects.db")
         if args[:2] == ("project", "create"):
             slug = args[args.index("--slug") + 1]
-            con.execute("insert into projects (id, slug, name) values (?, ?, ?)", (slug, slug, args[2]))
-            con.execute("insert into project_folders values (?, ?, 1)", (slug, args[3]))
-            con.execute("insert into project_agents values (?, ?)", (slug, profile))
+            con.execute("insert into projects (id, slug, name) values (?, ?, ?)", (f"p_{slug}", slug, args[2]))
+            con.execute("insert into project_folders values (?, ?, 1)", (f"p_{slug}", args[3]))
+            con.execute("insert into project_agents values (?, ?)", (f"p_{slug}", profile))
         elif args[:2] == ("project", "archive"):
             con.execute("update projects set archived = 1 where slug = ?", (args[2],))
         con.commit()
@@ -291,3 +291,38 @@ def test_cli_writes_to_the_profile_the_helper_reads(pk, monkeypatch):
     home = str(mod.hermes_home())
     assert seen == [(["hermes", "project", "list"], home),
                     (["hermes", "--profile", "default", "project", "list"], home)]
+
+
+def test_new_and_adopt_print_the_native_id(pk, tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    pk.main(["new", "Alpha"])
+    assert "slug=alpha  id=p_alpha " in capsys.readouterr().out
+    for _ in range(2):
+        pk.main(["adopt", str(repo)])
+        assert "slug=repo  id=p_repo " in capsys.readouterr().out
+    assert len(_creates(pk)) == 2
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("registered_as", ["sandboxes/docker/profile_x/workspace/foo", "code/foo"])
+def test_container_path_resolves_to_the_host_registration(pk, tmp_path, capsys, registered_as):
+    """``workspace/foo`` tail, or the unique folder name. A lookup writes nothing."""
+    folder = tmp_path / registered_as
+    _add(pk.hermes_home() / "projects.db", "foo", folder, "default")
+    pk.main(["adopt", "/workspace/foo"])
+    assert f"slug=foo  id=foo  folder={folder.resolve()}" in capsys.readouterr().out
+    assert not pk.calls and not (folder / "PROJECT.md").exists()
+    with pytest.raises(SystemExit, match="not a folder"):
+        pk.main(["adopt", "/workspace/never-registered-anywhere"])
+
+
+@pytest.mark.platforms("posix")
+def test_ambiguous_container_path_lists_candidates(pk, tmp_path):
+    for slug in ("one", "two"):
+        _add(pk.hermes_home() / "projects.db", slug, tmp_path / slug / "foo", "default")
+    with pytest.raises(SystemExit) as exc:
+        pk.main(["adopt", "/workspace/foo"])
+    for slug in ("one", "two"):
+        assert f"slug={slug}  id={slug}  folder={(tmp_path / slug / 'foo').resolve()}" in str(exc.value)
+    assert not pk.calls

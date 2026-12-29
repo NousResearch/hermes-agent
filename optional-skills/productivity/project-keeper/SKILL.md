@@ -63,12 +63,17 @@ profile's projects that live elsewhere (an adopted repo, for one), with their ab
 | Command | Effect |
 |---|---|
 | `list` | Rebuild `PROJECTS.md`, print status, slug, last touched and next step |
-| `new "Name" --goal "one sentence"` | Folder, card and native registration. Safe to repeat |
-| `adopt PATH [--name NAME]` | Register an existing folder or repo in place |
+| `new "Name" --goal "one sentence"` | Folder, card and native registration. Safe to repeat. Prints `slug=` and `id=` |
+| `adopt PATH [--name NAME]` | Register an existing folder or repo in place. Prints `slug=` and `id=` (the native project id) |
 | `log SLUG "what changed"` | Append a dated line to the card |
 | `status SLUG active\|paused\|done` | Set the card status. `done` archives the native project |
 | `sweep` | Register every unfiled folder in the root |
 | `sweep --sandbox` | Same, for a Docker terminal's `/workspace`, run from the host. Its index covers that folder only |
+
+A `/workspace/...` path given to `new` or `adopt` also finds a project registered under its host
+path, by trailing segments (`workspace/foo`), then by folder name. It prints `found:` with the
+registered path and writes no card and registers nothing. If several projects match, it lists them
+and stops. This needs the script to run where the project store is readable.
 
 ## Procedure
 

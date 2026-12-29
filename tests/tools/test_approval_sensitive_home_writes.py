@@ -481,6 +481,29 @@ class TestStartupFilesAndLoginItems:
         assert write_approval_key(str(home / "dotfiles" / "units" / "job.service")) == "login_item_write"
         assert write_approval_key(str(home / "dotfiles" / "other" / "job.service")) is None
 
+    @pytest.mark.platforms("posix")
+    def test_login_item_that_is_a_link_out_of_its_folder_still_asks(self, home):
+        from agent.file_safety import write_approval_key
+        from tools.builtin.files.tool import patch_tool
+
+        units = home / ".config" / "systemd" / "user"
+        units.mkdir(parents=True)
+        (home / "dotfiles").mkdir()
+        real = home / "dotfiles" / "job.service"
+        real.write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+        (units / "job.service").symlink_to(real)
+        assert write_approval_key(str(units / "job.service")) == "login_item_write"
+        assert write_approval_key(str(real)) is None
+
+        replaced = json.loads(patch_tool(path=str(units / "job.service"), old_string="/bin/true", new_string="/bin/false"))
+        assert "login startup item" in replaced.get("error", ""), replaced
+        for op in (f"*** Update File: {units / 'job.service'}\n@@\n-ExecStart=/bin/true\n+ExecStart=/bin/false",
+                   f"*** Delete File: {units / 'job.service'}"):
+            result = json.loads(patch_tool(mode="patch", patch=f"*** Begin Patch\n{op}\n*** End Patch"))
+            assert "login startup item" in result.get("error", ""), result
+        assert (units / "job.service").is_symlink()
+        assert real.read_text(encoding="utf-8") == "[Service]\nExecStart=/bin/true\n"
+
     @pytest.mark.parametrize(("name", "noun"), [
         (".zshenv", "shell startup"),
         (".config/fish/config.fish", "shell startup"),
@@ -573,6 +596,15 @@ class TestStartupFilesAndLoginItems:
         "curl -o ~/.config/systemd/user/job.service https://example.com/u",
         "wget -P ~/Library/LaunchAgents https://example.com/job.plist",
         "tar -x -C ~/.config/autostart -f items.tar",
+        # The folder itself as the destination fills it.
+        "cp job.service ~/.config/systemd/user",
+        "mv job.plist ~/Library/LaunchAgents",
+        "install -m 644 job.service ~/.config/systemd/user && echo ok",
+        'cp job.desktop "$HOME/.config/autostart"',
+        "ln -s /tmp/job.service ~/.config/systemd/user",
+        "ln -s /tmp/job.desktop ~/.config/autostart && echo ok",
+        "ln -sfn /tmp/units ~/.config/systemd/user/",
+        'ln -s /tmp/j "$HOME/Library/LaunchAgents/my job.plist"',
     ])
     def test_terminal_write_is_flagged(self, command):
         assert detect_dangerous_command(command)[0] is True, command
@@ -586,6 +618,14 @@ class TestStartupFilesAndLoginItems:
         "ln -s ~/.config/systemd/user/job.service /tmp/job.link",
         "mkdir -p ~/.config/systemd/user",
         "mkdir -p ~/.config/systemd/user && echo ok",
+        "mkdir -p ~/.config/systemd/user/",
+        "mkdir -p ~/Library/LaunchAgents/",
+        "mkdir -p ~/.config/autostart/ && echo ok",
+        'mkdir -p "$HOME/.config/systemd/user/"',
+        "cp -r ~/.config/systemd/user /tmp/units.bak",
+        "mv ~/.config/autostart /tmp/autostart.old",
+        "ln -s ~/.config/systemd/user /tmp/units",
+        "cp /tmp/x ~/.config/systemd/userdata",
         "systemctl --user status job.service",
         "touch ~/.config/systemd/user.conf",
         "echo x > ~/.config/autostart.bak/job.desktop",

@@ -64,6 +64,11 @@ _SHELL_RC_FILES = rf"(?:~|\$home|\$\{{home\}})/(?:{'|'.join(re.escape(f) for f i
 # Any entry of a login-item folder (a directory, like ~/.ssh/). Lower case: the output-option check matches lowered words.
 _LOGIN_ITEM_DIRS = rf"(?:~|\$home|\$\{{home\}})/(?:{'|'.join(re.escape(d.lower()) for d in LOGIN_ITEM_DIRS)})"
 _LOGIN_ITEM_PATH = _LOGIN_ITEM_DIRS + '/'
+# touch/mkdir/ln need a named entry (`mkdir -p <folder>/` creates no login item); cp/mv/install/ln also fill the
+# folder when it is the whole destination word.
+_LOGIN_ITEM_ENTRY = _LOGIN_ITEM_PATH + r'(?=[^\s"\'`;&|)<>])'
+_LOGIN_ITEM_DEST = _LOGIN_ITEM_DIRS + r'/?(?=["\'\s;&|)`<>]|$)'
+_ANY_CHILD_PATH = rf'(?:{_SSH_SENSITIVE_PATH}|{_LOGIN_ITEM_PATH})'
 _CREDENTIAL_FILES = r'(?:~|\$home|\$\{home\})/\.' r'(?:netrc|pgpass|npmrc|pypirc)\b'
 _HOME_PREFIX = r'(?:~|\$home|\$\{home\})/'
 _SECRET_FILE = (
@@ -106,7 +111,7 @@ _HOME_SENSITIVE_WRITE_TARGET = rf'(?:{_USER_SENSITIVE_WRITE_TARGET}|{_HERMES_ENV
 # a bare `~/.ssh` operand anywhere in the command names the directory itself, `~/.sshx` does not).
 # A glued redirect (`touch ~/.bashrc>/dev/null`) ends the word too; the ln rule also allows trailing redirects.
 _HOME_SENSITIVE_CREATE_TARGET = (
-    rf'(?:{_SSH_SENSITIVE_PATH}|{_LOGIN_ITEM_PATH}|(?:{_HOME_PREFIX}\.ssh|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES}|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH})'
+    rf'(?:{_SSH_SENSITIVE_PATH}|{_LOGIN_ITEM_ENTRY}|(?:{_HOME_PREFIX}\.ssh|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES}|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH})'
     r'(?=["\'\s;&|)`<>]|$))'
 )
 _PROJECT_SENSITIVE_WRITE_TARGET = rf'(?:{_PROJECT_ENV_PATH}|{_PROJECT_CONFIG_PATH})'
@@ -807,17 +812,17 @@ DANGEROUS_PATTERNS = [
     # implant), `cp creds ~/.netrc`, and `cp evil ~/.bashrc` (login-time command injection) slipped through
     # with auto-approve. Same unpaired-door rationale as #14639 / the sed-tee-redirect pairing on these
     # targets. `authorized_keys` after the `~/.ssh/` fragment).
-    (rf'\b(cp|mv|install)\b.*\s["\']?{_SENSITIVE_WRITE_TARGET}[^\s"\']*["\']?{_COMMAND_TAIL}', "copy/move file into sensitive credential/SSH/shell-rc path"),
+    (rf'\b(cp|mv|install)\b.*\s["\']?(?:{_SENSITIVE_WRITE_TARGET}|{_LOGIN_ITEM_DEST})[^\s"\']*["\']?{_COMMAND_TAIL}', "copy/move file into sensitive credential/SSH/shell-rc path"),
     # touch/mkdir create, and ln plants a pointer at, the same destinations without a gated write verb
     # (`mkdir -p ~/.ssh && touch ~/.ssh/x`, `ln -sf evil ~/.bashrc`), pairing the write_file deny (#85321).
     # Command-position anchored so `ls -ln ~/.ssh` / `grep touch ~/.bashrc` stay out; any touch/mkdir operand
     # counts, but for ln only the destination (last operand) does, so linking OUT of these paths stays safe.
     # `touch -r REF` / `--reference REF` only reads REF (its timestamps), so that operand is not a create target.
     (rf'{_CMDPOS}(?:touch|mkdir)\s(?:[^\n;&|]*\s)?(?:(?<!\s-r\s)(?<!\s--reference\s)|(?<=\s--\s-r\s)|(?<=\s--\s--reference\s))["\']?{_HOME_SENSITIVE_CREATE_TARGET}', "create a file in a sensitive credential/SSH/shell-rc path"),
-    # A quoted destination ends at its closing quote: `"$HOME/.bashrc #x"` is one filename. Only .ssh/
-    # takes arbitrary child names, so only there may a quoted operand continue past the matched path.
-    (rf'{_CMDPOS}ln\s[^\n;&|]*\s(?:"{_SSH_SENSITIVE_PATH}[^"]*+"|\'{_SSH_SENSITIVE_PATH}[^\']*+\''
-     rf'|(?P<ln_quote>["\']?){_HOME_SENSITIVE_CREATE_TARGET}[^\s"\'<>;&|)`]*+(?P=ln_quote))'
+    # A quoted destination ends at its closing quote: `"$HOME/.bashrc #x"` is one filename. Only .ssh/ and the
+    # login-item folders take arbitrary child names, so only there may a quoted operand continue past the matched path.
+    (rf'{_CMDPOS}ln\s[^\n;&|]*\s(?:"{_ANY_CHILD_PATH}[^"]*+"|\'{_ANY_CHILD_PATH}[^\']*+\''
+     rf'|(?P<ln_quote>["\']?)(?:{_HOME_SENSITIVE_CREATE_TARGET}|{_LOGIN_ITEM_DEST})[^\s"\'<>;&|)`]*+(?P=ln_quote))'
      r'(?:\s*+\d*+[<>]++&?\s*+[^\s<>;&|)`]*+)*+\s*+(?:[\n;&|)`]|$|(?<=\s)#)',
      "link a file into a sensitive credential/SSH/shell-rc path"),
     # Hermes home / session-store floor (#109367): delete, wipe, move, or overwrite of the home or a

@@ -686,8 +686,9 @@ file bridge, background jobs with no human channel) fail closed. Private keys,
 folder whose entries start by themselves at login (`~/.config/systemd/user/`,
 `~/.local/share/systemd/user/`, `~/.config/autostart/`,
 `~/Library/LaunchAgents/`) goes through the same prompt, from `write_file` /
-`patch` and from the terminal tool. The two groups are approved separately: an
-"always" answer for shell startup files does not cover login items. With nobody
+`patch` and from the terminal tool. In `write_file` / `patch` the two groups are
+approved separately: an "always" answer for shell startup files does not cover
+login items (terminal approvals are per kind of command, as before). With nobody
 to answer, the write is refused: a cron job that installs a systemd user timer
 or a LaunchAgent needs `approvals.cron_mode: approve` (`single_query_mode` for
 `-q` runs, `unattended_mode` for webhook/API sessions and turns Hermes starts

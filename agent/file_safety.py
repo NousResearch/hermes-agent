@@ -545,13 +545,19 @@ def write_approval_key(path: str) -> Optional[str]:
     """Approval key gating a write to ``path`` (``ssh_config_write`` / ``shell_rc_write`` /
     ``login_item_write``), or None."""
     from agent.read_deny_index import resolve_below
-    homes, resolved = _homes_and_resolved(local_drive_spelling(path))
+    from agent.runtime_self_protection import split_entry
+    from terminal_backends.hosted_scope import sandbox_lexical_path
+    path = local_drive_spelling(path)
+    homes, resolved = _homes_and_resolved(path)
     key = deny_key(resolved)
     if exact := next((k for home in homes for p, k in _approval_paths_by_key(home).items() if deny_key(p) == key), None):
         return exact
-    bases = [os.path.realpath(home) for home in homes]
-    in_login_dir = any(deny_path_under(resolved, resolve_below(base, name)) for base in bases for name in LOGIN_ITEM_DIRS)
-    return "login_item_write" if in_login_dir else None
+    # An entry that is a link out of its folder (a dotfiles checkout) still starts at login: judge the
+    # entry as well (parent resolved, last component kept), as the deny check does for unlink/rename.
+    parent, leaf = split_entry(os.path.expanduser(str(path)))
+    entry = resolved if sandbox_lexical_path(path) is not None else os.path.normpath(os.path.join(os.path.realpath(parent or "."), leaf))
+    dirs = [resolve_below(home, name) for home in homes for name in LOGIN_ITEM_DIRS]
+    return "login_item_write" if any(deny_path_under(c, d) for c in (resolved, entry) for d in dirs) else None
 
 
 # Secret-bearing project-local env file basenames, blocked anywhere on disk.

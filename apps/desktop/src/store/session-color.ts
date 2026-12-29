@@ -6,10 +6,12 @@ import { $activeConnectionId } from '@/store/connections'
 import { backendProjectOwnerMapForAgent } from '@/store/portal-project-owner-map'
 import {
   $portalAgentProjects,
+  $portalOptimisticSessionProject,
   $portalProjectBackendSupport,
   $portalProjectSessions,
   agentPortalProjectsFor,
   ownerSupportsProjectMembership,
+  portalOptimisticKey,
   type PortalProjectBackendSessions,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
@@ -73,6 +75,7 @@ function portalProjectColor(
   session: SessionInfo,
   owner: { connectionId: null | string; profile: string },
   projectSessionsCache: Readonly<Record<string, PortalProjectBackendSessions>>,
+  optimisticMap: Readonly<Record<string, null | string | undefined>>,
   ownerMapCache?: Map<string, ReadonlyMap<string, string>>
 ): undefined | string {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
@@ -90,8 +93,10 @@ function portalProjectColor(
     ownerMapCache?.set(cacheKey, backendOwnerMap)
   }
 
+  const optimistic = optimisticMap[portalOptimisticKey(owner, session.id)]
   const projectId = resolvePortalProjectForSession(entry, session, backendOwnerMap, {
-    backendSupportsProjectId: ownerSupportsProjectMembership(owner, [session])
+    backendSupportsProjectId: ownerSupportsProjectMembership(owner, [session]),
+    optimistic
   })
 
   return entry.projects.find(project => project.id === projectId)?.color ?? undefined
@@ -103,6 +108,7 @@ function resolveSessionColor(
   overrides: Record<string, string>,
   owners: ReadonlyMap<string, string>,
   projectSessionsCache: Readonly<Record<string, PortalProjectBackendSessions>>,
+  optimisticMap: Readonly<Record<string, null | string | undefined>>,
   activeConnectionId: null | string,
   activeProfile: string,
   ownerMapCache?: Map<string, ReadonlyMap<string, string>>
@@ -117,12 +123,12 @@ function resolveSessionColor(
   const isActiveOwner = owner.connectionId === activeConnectionId && owner.profile === activeProfile
 
   if (!isActiveOwner) {
-    return portalProjectColor(session, owner, projectSessionsCache, ownerMapCache)
+    return portalProjectColor(session, owner, projectSessionsCache, optimisticMap, ownerMapCache)
   }
 
   return (
     sessionProjectColor(session, projects, owners) ??
-    portalProjectColor(session, owner, projectSessionsCache, ownerMapCache)
+    portalProjectColor(session, owner, projectSessionsCache, optimisticMap, ownerMapCache)
   )
 }
 
@@ -134,6 +140,7 @@ export const $sessionColorById = computed(
     $projectOwnerBySessionId,
     $portalAgentProjects,
     $portalProjectSessions,
+    $portalOptimisticSessionProject,
     $portalProjectBackendSupport,
     $activeConnectionId,
     $activeGatewayProfile
@@ -145,6 +152,7 @@ export const $sessionColorById = computed(
     owners,
     _portalProjects,
     projectSessionsCache,
+    optimisticMap,
     _backendSupport,
     activeConnectionId,
     activeGatewayProfile
@@ -160,6 +168,7 @@ export const $sessionColorById = computed(
         overrides,
         owners,
         projectSessionsCache,
+        optimisticMap,
         activeConnectionId,
         activeProfile,
         ownerMapCache
@@ -192,6 +201,7 @@ export function sessionColorFor(session: null | SessionInfo | undefined): string
       $sessionColorOverrides.get(),
       $projectOwnerBySessionId.get(),
       $portalProjectSessions.get(),
+      $portalOptimisticSessionProject.get(),
       $activeConnectionId.get(),
       $activeGatewayProfile.get() || 'default'
     )

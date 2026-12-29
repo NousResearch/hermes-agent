@@ -5,7 +5,13 @@ import type { ProjectInfo } from '@/types/hermes'
 import { makeCwdSession } from '../test/session-info'
 
 import { agentSidebarKey } from './agent-sidebar-preferences'
-import { $portalAgentProjects, $portalProjectBackendSupport, $portalProjectSessions } from './portal-projects'
+import {
+  $portalAgentProjects,
+  $portalOptimisticSessionProject,
+  $portalProjectBackendSupport,
+  $portalProjectSessions,
+  portalOptimisticKey
+} from './portal-projects'
 import { $projects } from './projects'
 import { $sessions } from './session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor, setSessionColorOverride } from './session-color'
@@ -31,6 +37,7 @@ afterEach(() => {
   $projects.set([])
   $sessionColorOverrides.set({})
   $portalAgentProjects.set({})
+  $portalOptimisticSessionProject.set({})
   $portalProjectBackendSupport.set({})
   $portalProjectSessions.set({})
 })
@@ -149,18 +156,44 @@ describe('a chat on a machine that is not the active gateway', () => {
     setAgentProject(owner, '#ff7a45')
     $portalProjectSessions.set({
       [`${agentSidebarKey(owner)}::p_design`]: {
+        failed: false,
         hasMore: false,
-        loadedAt: Date.now(),
+        loading: false,
         nextCursor: null,
+        sessionCount: 1,
         sessionIds: ['s-wt'],
-        sessions: [worktree],
-        status: 'ready'
+        sessions: [worktree]
       }
     })
     $sessions.set([worktree])
 
     expect($sessionColorById.get()['s-wt']).toBe('#ff7a45')
     expect(sessionColorFor(worktree)).toBe('#ff7a45')
+  })
+
+  it('follows an optimistic project move before the server reply updates project_id', () => {
+    const owner = { connectionId: 'studio', profile: 'default' }
+    const chat = makeCwdSession('/srv/design', {
+      connection_id: 'studio',
+      id: 's-move',
+      profile: 'default',
+      project_id: 'p_design'
+    })
+
+    $portalAgentProjects.set({
+      [agentSidebarKey(owner)]: {
+        projects: [
+          { backend: true, color: '#ff7a45', createdAt: 0, id: 'p_design', name: 'Design', path: '/srv/design' },
+          { backend: true, color: '#22c55e', createdAt: 0, id: 'p_ship', name: 'Ship', path: '/srv/ship' }
+        ],
+        sessionProject: {}
+      }
+    })
+    $sessions.set([chat])
+    expect($sessionColorById.get()['s-move']).toBe('#ff7a45')
+
+    $portalOptimisticSessionProject.set({ [portalOptimisticKey(owner, 's-move')]: 'p_ship' })
+    expect($sessionColorById.get()['s-move']).toBe('#22c55e')
   })
 })
 

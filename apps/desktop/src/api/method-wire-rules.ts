@@ -52,7 +52,8 @@ export const PARENT_ATTACH_REQUIRED = new Set([
 const UNSCOPED = new Set(['gateway.capabilities', 'machine.facts', 'ping', 'runtime.describe'])
 
 /** Whether a request naming no chat may name the agent its socket was dialed for. */
-export const mayNameDialedProfile = (method: string): boolean => !method.startsWith('client.') && !UNSCOPED.has(method)
+export const mayNameDialedProfile = (method: string): boolean =>
+  !method.startsWith('client.') && !UNSCOPED.has(method) && !NAMES_ITS_AGENT.has(method)
 
 // Hands one agent's own files to someone else: unnamed on a shared gateway, it would send the launch profile's.
 const NAMES_ITS_AGENT = new Set(['diagnostics.share_nous'])
@@ -117,7 +118,7 @@ export async function nameItsAgent(
     throw error
   })
 
-  if (can?.diagnostics_profile) {
+  if (can?.diagnostics_profile === true) {
     return { ...unnamed, profile }
   }
 

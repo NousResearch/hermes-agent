@@ -62,7 +62,7 @@ beforeEach(async () => {
       } else if (olderGateway === 'strict' && params.profile !== undefined) {
         answer({ error: { code: 4000, message: 'invalid_params', data: { reason: 'invalid_params' } } })
       } else {
-        uploads.push(olderGateway ? undefined : params.profile)
+        uploads.push(params.profile)
         answer({ result: { ok: true, view_url: 'https://nas.example/view/u1' } })
       }
     })
@@ -165,6 +165,24 @@ it.each(OLDER)(
     vi.stubGlobal('hermesDesktop', { getConnection: async (profile: string) => globalRemote(profile) })
 
     expect(await uploadFor({ connectionId: null, profile: 'default' }, globalRemote('work'), WIRES[wire])).toBe('done')
+    expect(uploads).toEqual([undefined])
+  }
+)
+
+it.each(OLDER)(
+  'still uploads for `default` over the socket of another agent of a saved older gateway (%s wire, %s)',
+  async (wire, older) => {
+    olderGateway = older
+    const saved = {
+      connectionId: 'office',
+      mode: 'remote',
+      profile: 'work',
+      registryScoped: true,
+      sharedRemote: true
+    } as const
+    vi.stubGlobal('hermesDesktop', { getConnectionFor: async () => ({ ...saved, profile: 'default' }) })
+
+    expect(await uploadFor({ connectionId: 'office', profile: 'default' }, saved, WIRES[wire])).toBe('done')
     expect(uploads).toEqual([undefined])
   }
 )

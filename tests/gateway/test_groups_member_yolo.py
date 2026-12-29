@@ -143,3 +143,31 @@ def test_member_yolo_does_not_follow_replaced_session(room_owner, monkeypatch):
     assert not original.yolo
     assert not store.lookup_by_session_key(route).yolo
     assert not is_session_yolo_enabled(route)
+
+
+def test_member_yolo_reconciles_rotation_after_candidate_commit(room_owner, monkeypatch):
+    from approval.gate import is_session_yolo_enabled
+
+    authority, producer, call = room_owner
+    sid = producer.create(profile='default', source='bot_room', title='Group: room')['session_id']
+    route = authority.sessions[sid].route
+    store = authority.runner.session_store
+    entry = store.lookup_by_session_key(route)
+    save = store._save_entry
+
+    def rotate_after_commit(key, **kwargs):
+        saved = save(key, **kwargs)
+        if saved and kwargs['entry_data'].get('yolo_toggle') is True:
+            # The same entry now points at another session before the candidate is published.
+            with store._lock:
+                entry.session_id = 'rotated'
+        return saved
+
+    monkeypatch.setattr(store, '_save_entry', rotate_after_commit)
+    assert call(enabled=True)['error']['message'] == 'not_found'
+    assert not entry.yolo
+    assert not is_session_yolo_enabled(route)
+    saved = store.persistence.routing.load_routing_entries(routing_scope=store._routing_scope())
+    row = json.loads(saved[route])
+    assert row['session_id'] == 'rotated'
+    assert not row.get('yolo_toggle')

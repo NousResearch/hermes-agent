@@ -769,15 +769,22 @@ def restore_local_automation(authority, ref, row):
     live = authority.sessions[ref.session_id]
     descriptor = row['payload']['local_automation_v1']
     from gateway.session_detached import route_entry
+    from session_rules.display_kinds import USER_PRESENTATION, is_process_heartbeat_identities
     entry = route_entry(authority, live.route)
+    identities = descriptor.get('identities') or [descriptor['identity']]
+    is_heartbeat = (descriptor.get('presentation') != USER_PRESENTATION
+                    and is_process_heartbeat_identities(identities))
     event = MessageEvent(text=row['payload']['text'], source=live.source, internal=True,
         allow_gateway_control=False,  # a producer's text, as restore_native's automation branch
+        reply_expected=False if is_heartbeat else None,
         message_id=descriptor['identity'], metadata={'gateway_session_key': live.route,
             'gateway_session_id': entry.session_id})
     event.metadata.update(automation_notification_metadata(descriptor))
     event.metadata.update(automation_display_metadata(descriptor))
     if descriptor.get('work_succeeded') is True:
         event.metadata['completion_succeeded'] = True
+    if descriptor.get('identities'):
+        event.metadata['automation_identities'] = list(descriptor['identities'])
     if descriptor.get('turn_author') is not None:
         event.metadata['turn_author'] = deepcopy(descriptor['turn_author'])
     if descriptor.get('heartbeat'):

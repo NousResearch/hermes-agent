@@ -1458,6 +1458,10 @@ def _read_referenced_script_isolated(
     return _reader_failed(budget, f"`{path}` could not be checked: the guard's reader process failed")
 
 
+# A callback returns decoded text, where a magic byte above 0x7f is U+FFFD.
+_DECODED_BINARY_MAGICS = tuple(magic.decode("utf-8", errors="replace") for magic in script_reader.BINARY_MAGICS)
+
+
 def _sanitize_remote_script_text(
     text: Optional[str], *, max_bytes: Optional[int] = None
 ) -> tuple[Optional[str], bool]:
@@ -1472,11 +1476,7 @@ def _sanitize_remote_script_text(
     inside each callback so the guarantee holds for every callback, not just the ones we hardened. See
     #76762, #77703.
     """
-    if not text:
-        return None, False
-    # Magic bytes above 0x7f arrive as U+FFFD: the callback's output is decoded text.
-    if "\x00" in text and (text.startswith(("\ufffd", "\x1f\ufffd"))
-                           or script_reader.has_binary_magic(text[:16].encode("utf-8", errors="replace"))):
+    if not text or text.startswith(_DECODED_BINARY_MAGICS):
         return None, False
     byte_limit = _capped_read_limit(max_bytes)
     if len(text) > byte_limit:

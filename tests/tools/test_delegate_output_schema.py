@@ -559,13 +559,16 @@ class TestSchemaReferencesStayLocal:
         build.assert_not_called()
         assert requests == []
 
-    def test_a_finished_answer_survives_a_reference_that_does_not_resolve(self):
-        child = _StubChild(['{"city": "Rio"}', '{"city": "Rio"}'])
-        child._delegate_output_schema = {"type": "object", "properties": {"city": {"$ref": "#/$defs/cty"}}}
+    @pytest.mark.parametrize("ref", ["#/$defs/cty", "#/type"], ids=["dangling", "non-schema-target"])
+    def test_a_broken_reference_keeps_the_finished_answer_and_asks_for_no_correction(self, ref):
+        child = _StubChild(['{"city": "Rio"}', "I cannot fix the schema reference"])
+        child._delegate_output_schema = {"type": "object", "properties": {"city": {"$ref": ref}}}
         entry = _run(child)
         assert entry["status"] == "completed"
         assert '{"city": "Rio"}' in entry["summary"]
         assert entry["schema_valid"] is False
+        assert entry["schema_errors"][0].startswith("output_schema ")
+        assert len(child.calls) == 1
 
     def test_local_reference_still_validates(self):
         schema, error = coerce_output_schema({

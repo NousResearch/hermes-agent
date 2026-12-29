@@ -177,6 +177,25 @@ def test_a_catalog_entry_is_compared_with_the_manifest_as_the_loader_reads_it(tm
     assert failed("1.10", []) == ["catalog entry provides_hooks"]
 
 
+@pytest.mark.parametrize(("manifest_fields", "entry_fields", "failed"), [
+    ({"provides_tools": {"drop_it": "desc"}}, {}, "catalog entry provides_tools"),
+    ({"provides_tools": "drop_it"}, {}, "catalog entry provides_tools"),
+    ({"hooks": "pre_tool_call"}, {}, "catalog entry provides_hooks"),
+    ({"version": ["1.0.0"]}, {"version": "9.9.9"}, "catalog entry version"),
+    ({"version": {"number": "1.0.0"}}, {"version": "1.0.0"}, "catalog entry version"),
+    ({"provides_tools": None, "provides_hooks": None}, {"version": "1.0.0"}, None),  # a blank value declares nothing
+])
+def test_a_manifest_field_of_the_wrong_type_fails_the_catalog_comparison(tmp_path, manifest_fields, entry_fields,
+                                                                         failed):
+    """The loader takes any non-empty ``provides_tools``, so reading a mapping as "no tools" would let the
+    entry leave them out."""
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, **manifest_fields),
+                     init_py="import not_a_module_anywhere\n")
+    report = validate_plugin_dir(d, catalog_entry=_catalog_entry(**entry_fields))
+    names = [name for name, ok, _ in report.checks if not ok and name.startswith("catalog entry")]
+    assert names == ([failed] if failed else [])
+
+
 def test_a_catalog_entry_naming_more_than_the_manifest_only_warns(tmp_path):
     d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST))
     report = validate_plugin_dir(d, catalog_entry=_catalog_entry(capabilities={"provides_tools": ["gone_tool"]}))

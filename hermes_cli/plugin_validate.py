@@ -243,12 +243,19 @@ def _same_version(label: str, declared: str) -> bool:
         return False
 
 
-def _check_entry_version(report: ValidationReport, plugin_dir: Path, entry: Optional[PluginCatalogEntry]) -> None:
-    """The entry's ``version`` label, when it has one, is the pinned manifest's (catalog rule 14)."""
+def _check_entry_version(report: ValidationReport, plugin_dir: Path, entry: Optional[PluginCatalogEntry],
+                         declared: object = None) -> None:
+    """The entry's ``version`` label, when it has one, is the pinned manifest's (catalog rule 14). *declared*
+    is the manifest's own ``version`` value: one that is not text, such as a list, matches no label."""
     version = package_manifest_version(plugin_dir)
-    if entry is not None and entry.version and version:
+    if entry is None or not entry.version:
+        return
+    if version:
         report.add("catalog entry version", _same_version(entry.version, version),
                    f"entry says {entry.version}, the pinned manifest {version}")
+    elif declared:
+        report.add("catalog entry version", False,
+                   f"entry says {entry.version}, the pinned manifest's version is not text")
 
 
 def _check_entry_capabilities(report: ValidationReport, manifest: dict, entry: Optional[PluginCatalogEntry]) -> None:
@@ -259,8 +266,11 @@ def _check_entry_capabilities(report: ValidationReport, manifest: dict, entry: O
         return
     for key in ("provides_tools", "provides_hooks", "provides_middleware", "requires_env"):
         raw = manifest.get(key, manifest.get("hooks") if key == "provides_hooks" else None)  # as the loader reads it
+        if raw is not None and not isinstance(raw, list):  # the loader takes any non-empty value
+            report.add(f"catalog entry {key}", False, f"manifest {key} must be a list")
+            continue
         declared = {str(item.get("name") if isinstance(item, dict) else item)
-                    for item in (raw if isinstance(raw, list) else ())}
+                    for item in (raw or ())}
         listed = set(getattr(entry.capabilities, key))
         missing, extra = sorted(declared - listed), sorted(listed - declared)
         report.add(f"catalog entry {key}", not missing,
@@ -785,7 +795,7 @@ def validate_plugin_dir(
     _check_legacy_config_key(report, manifest, plugin_dir)
     _check_requires_env(report, manifest)
     _check_oauth(report, manifest, plugin_dir)
-    _check_entry_version(report, plugin_dir, catalog_entry)
+    _check_entry_version(report, plugin_dir, catalog_entry, manifest.get("version"))
     _check_entry_capabilities(report, manifest, catalog_entry)
     _check_loadable(report, plugin_dir, manifest)
     _check_python_dependencies(report, plugin_dir)

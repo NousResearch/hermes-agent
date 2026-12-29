@@ -129,8 +129,14 @@ def get_model_info(profile: Optional[str] = None):
     context length (so the UI can show "Auto-detected: 200K" beside the
     override) plus models.dev capabilities when available."""
     try:
-        model_cfg = _load_config_scoped(profile).get("model", "")
+        config = _load_config_scoped(profile)
+        model_cfg = config.get("model", "")
         model_name, provider = _main_model_fields(model_cfg)
+        if not model_name:  # only an API key is set: name what a chat will really use
+            from hermes_cli.key_only_route import unset_model_route
+            with _config_profile_scope(profile):
+                key_provider, model_name = unset_model_route(config)
+            provider = key_provider or provider
         base_url = model_cfg.get("base_url", "") if isinstance(model_cfg, dict) else ""
         if _free_tier_pins_main_model(profile):
             from hermes_cli.anon_auth import GUEST_MODEL

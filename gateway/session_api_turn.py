@@ -71,7 +71,7 @@ def check_api_turn(authority, ref, payload):
                 or (data['history'] is not None and not isinstance(data['history'], list))
                 or ('run_owner_scope' in data and not _valid_owner_scope(data['run_owner_scope']))):
             raise AuthorityRefusal('invalid_params')
-        if set(data['settings']) - set(_SETTING_KEYS):
+        if set(data['settings']) - set(_SETTING_KEYS) - {'tools_disabled'}:
             raise AuthorityRefusal('invalid_params')
     settings = payload.get('api_turn_v1', {}).get('settings') or api_settings(authority, ref)
     check_api_settings(adapter, settings)
@@ -167,6 +167,8 @@ def admit_api_steps(adapter, **kwargs):
     sid = authority.logical_owner(sid)
     authority._require_admission_open()
     settings = {key: kwargs.get(key) for key in _SETTING_KEYS}
+    if kwargs.get('tools_disabled'):
+        settings['tools_disabled'] = True  # written only when set: every other request keeps its retry digest
     # Route credentials remain in the server's configuration, never admission JSON.
     route = settings.get('route')
     if route and route.get('api_key'):
@@ -552,6 +554,8 @@ def prepare_api_execution(authority, ref, payload):
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered')),
             'durable_approvals': bool(data and data.get('durable_approvals')),
+            # The request's own choice: read from its row, never from the session's saved settings.
+            'tools_disabled': bool(data and data['settings'].get('tools_disabled')),
             'live': authority.sessions[ref.session_id]}
 
 

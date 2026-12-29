@@ -111,7 +111,9 @@ The identity fields differ by endpoint:
   `X-Hermes-Session-Id` is sent, in which case history comes from the session), the
   system prompt, and the turn settings such as the requested model, provider and
   `model_options`. `tools` and `tool_choice` are not part of it: a retry that changes
-  only those replays the original answer instead of a conflict.
+  only those replays the original answer instead of a conflict. The one exception is
+  `tool_choice: "none"` (see [Requests without tools](#requests-without-tools)): a retry
+  that adds or drops it is a conflict.
 
 Delivery mode is not part of the identity on either endpoint: a retry may switch
 between JSON and `stream: true` and gets the same answer in the requested form.
@@ -849,6 +851,12 @@ When a frontend sends a `system` message (Chat Completions) or `instructions` fi
 This means you can customize behavior per-frontend without losing capabilities:
 - Open WebUI system prompt: "You are a Python expert. Always include type hints."
 - The agent still has terminal, file tools, web search, memory, etc.
+
+### Requests without tools
+
+Send `"tool_choice": "none"` on `/v1/chat/completions` or `/v1/responses` and the agent runs no tool for that request: every tool call the model makes is refused with "Tools are disabled for this request", and the model answers in text. The model still sees its tool list, so the session's prompt cache is kept; a request can take one extra model call when the model tries a tool first. The next request of the same session has its tools again.
+
+Any other `tool_choice` value, or none at all, changes nothing: the agent decides which tools to use. Memory, session storage and what the server does after a turn work as usual, so this is not a read-only mode. A model runtime that runs its own tools outside Hermes is not covered.
 
 ## Authentication
 

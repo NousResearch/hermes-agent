@@ -5,6 +5,7 @@ import hashlib
 import logging
 import uuid
 
+from gateway.platforms.api_server_request_options import _request_tool_kwargs
 from persistence import AuthorityRefusal
 
 
@@ -218,7 +219,8 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
     run_kwargs = dict(user_message=user_message, conversation_history=history,
         ephemeral_system_prompt=instructions, session_id=session_id,
         gateway_session_key=gateway_session_key, bind_declared_conversation=declared_selected,
-        **overrides, route=route, relay_metadata=_request_relay_metadata(body))
+        **overrides, route=route, relay_metadata=_request_relay_metadata(body),
+        **_request_tool_kwargs(body))
     run_kwargs.update(adapter._request_runtime_kwargs(body, route, overrides))
     if stored_session_id and stored_session_id != chain_root:
         run_kwargs['walked_from'] = chain_root  # the chain moved past its swept stored session

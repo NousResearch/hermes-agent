@@ -1337,6 +1337,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             api = api_execution.get()
             if api is not None and api.get('relay_metadata') and _accepts_keyword(agent.run_conversation, "relay_metadata"):
                 kwargs["relay_metadata"] = api['relay_metadata']  # main: api_server forwards body.metadata
+            if api is not None and api.get('tools_disabled'):
+                kwargs["tools_disabled"] = True  # the request sent tool_choice: none
             if _accepts_keyword(agent.run_conversation, "turn_author"):
                 # Sent on every transport: a provider gating durable writes needs the bot flag in a DM too.
                 from gateway.session_ingress import admission_author

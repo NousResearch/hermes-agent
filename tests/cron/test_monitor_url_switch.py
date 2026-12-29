@@ -134,9 +134,10 @@ def test_tool_create_refuses_a_monitor_url_when_off(cron_store, receiver):
     assert cron_store.list_jobs(include_disabled=True) == [] and hits == []
 
 
-def test_tool_create_still_works_when_on(cron_store, receiver):
+@pytest.mark.parametrize("on", [None, True], ids=["key absent", "true"])
+def test_tool_create_still_works_when_on(cron_store, receiver, on):
     url, _hits = receiver
-    _configure(None)
+    _configure(on)
     result = _tool(action="create", schedule="every 1h", name="watch", prompt="Say what changed.", monitor=url)
     assert result.get("success") is True and cron_store.list_jobs()[0]["monitor_url"] == url
 

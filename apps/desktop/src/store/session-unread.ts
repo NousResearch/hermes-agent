@@ -552,7 +552,10 @@ export function waitForBotChatReply(owner: BotChatTip, count: number, focused: (
 
       // A different tail alone could be an intermediate reply. Count the
       // folded tool rows too; when coverage is uncertain, keep the notice.
-      if ((latest != null && latest === reply.rowId) || rows.reduce((n, row) => n + (row.serverRowSpan ?? 1), 0) >= count) {
+      if (
+        (latest != null && latest === reply.rowId) ||
+        rows.reduce((n, row) => n + (row.serverRowSpan ?? 1), 0) >= count
+      ) {
         finish(true)
       }
     }
@@ -574,7 +577,10 @@ export function waitForBotChatReply(owner: BotChatTip, count: number, focused: (
 // Only live finishes can be dismissed before the roster has counted the reply.
 function ackLiveFinish(marker: string) {
   if (liveFinishes.delete(marker)) {
-    $botChatUnreadOwners.get().find(chat => ownerUnreadId(chat.id, chat.profile, chat.connectionId) === marker)?.onRead()
+    $botChatUnreadOwners
+      .get()
+      .find(chat => ownerUnreadId(chat.id, chat.profile, chat.connectionId) === marker)
+      ?.onRead()
   }
 }
 
@@ -586,12 +592,14 @@ export function botChatUnreadOwner(id: string, owner: SessionOwnerScope) {
 
   const profile = route.targetProfile || route.profile
 
-  return $botChatUnreadOwners.get().find(
-    chat =>
-      chat.connectionId === route.connectionId &&
-      (chat.profile === profile || chat.alias === profile) &&
-      (chat.id === id || chat.tip === id)
-  )
+  return $botChatUnreadOwners
+    .get()
+    .find(
+      chat =>
+        chat.connectionId === route.connectionId &&
+        (chat.profile === profile || chat.alias === profile) &&
+        (chat.id === id || chat.tip === id)
+    )
 }
 
 export function beginBotChatTurn(storedId: string, owner: SessionOwnerScope) {
@@ -893,7 +901,9 @@ export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSe
 /** Profile deletion can succeed even when the last roster had no chat ids. */
 export function forgetBotChatUnread(profile: string, connectionId: string) {
   const markers = $unreadFinishedMarkers.get()[profile] ?? []
-  const ids = [...markers, ...$unreadFinishedSessionIds.get()].filter(id => markerConnection(profile, id) === connectionId)
+  const ids = [...markers, ...$unreadFinishedSessionIds.get()].filter(
+    id => markerConnection(profile, id) === connectionId
+  )
   for (const id of ids) {
     liveFinishes.delete(id)
   }
@@ -904,7 +914,10 @@ export function forgetBotChatUnread(profile: string, connectionId: string) {
  *  watermark and marker are dead weight. Drops every candidate id (stored id,
  *  live id, lineage root) from both persisted records in `profile`'s bucket
  *  and from the transient atom. Same-id sessions in other profiles survive. */
-export function forgetSessionUnread(candidateIds: readonly (null | string | undefined)[], profile?: null | string): void {
+export function forgetSessionUnread(
+  candidateIds: readonly (null | string | undefined)[],
+  profile?: null | string
+): void {
   const ids = new Set(candidateIds.filter((id): id is string => Boolean(id)))
 
   if (!ids.size) {

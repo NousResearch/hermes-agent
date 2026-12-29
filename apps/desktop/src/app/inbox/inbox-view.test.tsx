@@ -200,7 +200,17 @@ it("classic All Profiles leaves another agent's open tab alone when its same-id 
   vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, profile) => ({
     items:
       profile === 'work'
-        ? [{ delivered_at: 10, job_id: 'job', job_name: 'Digest', preview: '', running: false, session_id: id, unread: true }]
+        ? [
+            {
+              delivered_at: 10,
+              job_id: 'job',
+              job_name: 'Digest',
+              preview: '',
+              running: false,
+              session_id: id,
+              unread: true
+            }
+          ]
         : [],
     unread_count: profile === 'work' ? 1 : 0
   }))

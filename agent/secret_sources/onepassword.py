@@ -314,7 +314,10 @@ def fetch_onepassword_secrets(
             warnings.extend(attempt_warnings)
             break
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        # Do not start a retry the backoff sleep alone would consume: it would abort
+        # before its first read and report only "budget exhausted" warnings, losing
+        # the real transport error this attempt just produced.
+        if remaining <= _OP_READ_RETRY_BACKOFF_SECONDS:
             warnings.extend(attempt_warnings)
             logger.warning(
                 "1Password pull failed transiently and the %.0fs retry budget is exhausted "

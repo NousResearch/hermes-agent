@@ -175,6 +175,31 @@ def test_exhausted_transport_outage_reports_network_not_auth(monkeypatch, tmp_pa
     assert result.error_kind is op.ErrorKind.NETWORK
 
 
+def test_steady_outage_keeps_its_real_error_instead_of_budget_warnings(monkeypatch):
+    """A fast outage that burns the budget must report the transport error, not the cap.
+
+    The backoff sleep used to consume the last of the budget, so the next attempt
+    aborted before its first read and only "budget exhausted" warnings were kept —
+    turning a `connection refused` outage into an INTERNAL "retry budget exhausted".
+    """
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(op.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(op.time, "sleep", lambda seconds: clock.__setitem__("now", clock["now"] + seconds))
+    monkeypatch.setattr(op, "_OP_PULL_RETRY_BUDGET_SECONDS", 45.0)
+    monkeypatch.setattr(op, "_OP_READ_RETRY_BACKOFF_SECONDS", 2.0)
+    _fake_op_reads(monkeypatch, fail_reads=10_000, error="dial tcp 10.0.0.1:443: connection refused")
+
+    secrets, warnings = op.fetch_onepassword_secrets(
+        references=REFS, binary=Path("/usr/local/bin/op"), use_cache=False
+    )
+    assert secrets == {}
+    assert len(warnings) == len(REFS)
+    assert all("connection refused" in w for w in warnings)
+    assert not any("budget exhausted" in w for w in warnings)
+    assert op._is_transient_pull_failure(warnings) is True
+    assert clock["now"] - 1000.0 <= 45.01
+
+
 def test_hanging_retry_reads_are_clamped_to_the_retry_budget(monkeypatch):
     """A fast transient burst must not let hanging retry reads exceed the budget."""
     clock = {"now": 1000.0}

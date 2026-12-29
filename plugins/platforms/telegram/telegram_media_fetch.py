@@ -22,6 +22,9 @@ logger = logging.getLogger("plugins.platforms.telegram.adapter")
 # Bytes of a host file that classify it and pass the image check before the whole file is copied.
 HOST_FILE_HEAD_BYTES = 64 * 1024
 
+# getFile's cap on Telegram's own Bot API server.
+PUBLIC_GETFILE_LIMIT = 20 * 1024 * 1024
+
 # Backoff (seconds) before each further attempt of one inbound file fetch.
 FETCH_RETRY_DELAYS = (2.0, 5.0)
 
@@ -87,6 +90,32 @@ def local_host_file(file_path: Any, root: str | None) -> Path | None:
         return found
     path = Path(str(file_path or ""))
     return path if path.is_absolute() and path.is_file() else None
+
+
+def check_declared_size(file_size: Any, *, filename: str = "", mime_type: str = "", default_kind: str | None = None) -> None:
+    """Raise the ``ValueError`` the cache helpers raise for an image, video or audio over
+    ``gateway.max_inbound_media_bytes``, from the size Telegram declares, so such a file is not fetched
+    first. A document has no cap there. The helpers still check the real size."""
+    from gateway.platforms.base import (
+        SUPPORTED_IMAGE_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, validate_inbound_media_size)
+    ext = Path(filename).suffix.lower()
+    for kind, exts in (("image", SUPPORTED_IMAGE_DOCUMENT_TYPES), ("video", SUPPORTED_VIDEO_TYPES), ("audio", ())):
+        if default_kind == kind or mime_type.lower().startswith(f"{kind}/") or ext in exts:
+            validate_inbound_media_size(file_size if isinstance(file_size, int) else 0, media_type=kind)
+            return
+
+
+def size_refusal(label: str, size: int, max_bytes: int) -> str | None:
+    """The agent's note for a voice, audio or video that must not be fetched, or ``None``. Telegram's own
+    server hands out at most 20 MB, so an undeclared size is only refused when a custom server raised
+    ``max_bytes`` above that, as documents are."""
+    limit_mb = max(1, max_bytes // (1024 * 1024))
+    if size > max_bytes:
+        return (f"[Telegram {label} skipped: file size {size / (1024 * 1024):.1f} MB exceeds the {limit_mb} MB limit. "
+                "Ask the user to send a smaller file.]")
+    if size <= 0 and max_bytes > PUBLIC_GETFILE_LIMIT:
+        return f"[Telegram {label} skipped: its size could not be verified. Maximum: {limit_mb} MB.]"
+    return None
 
 
 async def _fetch(source: Any, what: str, local_root: str | None, *, as_path: bool) -> tuple[Any, bytes | Path]:

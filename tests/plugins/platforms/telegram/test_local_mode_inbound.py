@@ -6,8 +6,10 @@ such a file in memory twice before writing it to the cache.
 """
 
 import os
+import re
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -15,6 +17,8 @@ import pytest
 from gateway.config import PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from plugins.platforms.telegram.adapter import TelegramAdapter
+from plugins.platforms.telegram.telegram_rich_media import attach_rich_media
+from plugins.platforms.telegram.telegram_voice_mention import admit_media
 
 PAYLOAD = b"local bot api payload " * 4096
 TEXT = b"plain text from a local file\n"
@@ -94,13 +98,13 @@ def _redirect_cache(tmp_path, monkeypatch):
         monkeypatch.setattr(f"gateway.platforms.base.{name}", tmp_path / folder)
 
 
-async def _receive(adapter, tmp_path, kind, payload, name):
+async def _receive(adapter, tmp_path, kind, payload, name, declared=None):
     stored = tmp_path / "bot-api-files" / name
     stored.parent.mkdir()
     stored.write_bytes(payload)
     file_obj = _local_file_obj(stored)
     msg = _message()
-    _attach(msg, kind, file_obj, len(payload))
+    _attach(msg, kind, file_obj, len(payload) if declared is None else declared)
     update = MagicMock()
     update.message = update.effective_message = msg
     await adapter._handle_media_message(update, MagicMock())
@@ -145,7 +149,7 @@ async def test_local_mode_video_over_the_cap_is_refused_and_leaves_no_file(local
     # Above the 64 KiB read for classification, below the file: the refusal comes from the file size.
     monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: 80 * 1024)
 
-    _stored, file_obj, event = await _receive(local_adapter, tmp_path, "native-video", PAYLOAD, "file_2.mp4")
+    _stored, file_obj, event = await _receive(local_adapter, tmp_path, "native-video", PAYLOAD, "file_2.mp4", declared=1024)
 
     assert not event.media_urls
     assert "could not be downloaded" in (event.text or "")
@@ -191,7 +195,7 @@ async def test_local_mode_observed_image_over_the_cap_leaves_a_note_and_no_file(
     stored.write_bytes(b"\x89PNG\r\n\x1a\n" + PAYLOAD)
     file_obj = _local_file_obj(stored)
     msg = _message()
-    _attach(msg, "document", file_obj, stored.stat().st_size)
+    _attach(msg, "document", file_obj, 1024)
     msg.document.file_name, msg.document.mime_type = "scan.png", "image/png"
     event = MessageEvent(text="look")
 
@@ -201,3 +205,118 @@ async def test_local_mode_observed_image_over_the_cap_leaves_a_note_and_no_file(
     assert not event.media_urls
     assert os.listdir(tmp_path / "image_cache") == []
     file_obj.download_as_bytearray.assert_not_awaited()
+
+
+CAP = 80 * 1024
+OVER_CAP = CAP + 1
+
+
+@pytest.fixture()
+def media_cap(monkeypatch):
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: CAP)
+
+
+def _source_of(msg):
+    return msg.video or msg.voice or msg.document
+
+
+async def _receive_declared(adapter, tmp_path, kind, size, *, name=None, mime=None):
+    stored = tmp_path / "file.bin"
+    stored.write_bytes(TEXT)
+    msg = _message()
+    _attach(msg, kind, _local_file_obj(stored), size)
+    if name:
+        msg.document.file_name, msg.document.mime_type = name, mime
+    update = MagicMock()
+    update.message = update.effective_message = msg
+    await adapter._handle_media_message(update, MagicMock())
+    return _source_of(msg), adapter.handle_message.call_args[0][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, name, mime", [
+    ("native-video", None, None), ("voice", None, None), ("document", "clip.mov", ""),
+    ("document", "scan.png", "image/png"), ("document", "talk", "audio/mpeg")])
+async def test_media_declared_over_the_cap_is_not_fetched(local_adapter, media_cap, tmp_path, kind, name, mime):
+    source, event = await _receive_declared(local_adapter, tmp_path, kind, OVER_CAP, name=name, mime=mime)
+
+    source.get_file.assert_not_awaited()
+    assert not event.media_urls
+    assert "could not be downloaded" in event.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, size", [("native-video", CAP), ("document", OVER_CAP)])
+async def test_media_at_the_cap_and_plain_documents_are_still_fetched(local_adapter, media_cap, tmp_path, kind, size):
+    source, event = await _receive_declared(local_adapter, tmp_path, kind, size)
+
+    source.get_file.assert_awaited_once()
+    assert len(event.media_urls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["native-video", "voice"])
+@pytest.mark.parametrize("size", [None, 0, -1])
+async def test_undeclared_size_is_refused_on_a_custom_server_only(local_adapter, tmp_path, kind, size):
+    source, event = await _receive_declared(local_adapter, tmp_path, kind, size)
+    source.get_file.assert_not_awaited()
+    assert not event.media_urls and "could not be verified" in event.text
+
+    local_adapter._max_doc_bytes = 20 * 1024 * 1024  # Telegram's own server never hands out more
+    source, event = await _receive_declared(local_adapter, tmp_path, kind, size)
+    source.get_file.assert_awaited_once()
+    assert len(event.media_urls) == 1
+
+
+@pytest.mark.asyncio
+async def test_observed_media_declared_over_the_cap_leaves_a_note(local_adapter, media_cap, tmp_path):
+    msg = _message()
+    _attach(msg, "native-video", AsyncMock(), OVER_CAP)
+    event = MessageEvent(text="look")
+
+    await local_adapter._cache_observed_media(msg, event)
+
+    msg.video.get_file.assert_not_awaited()
+    assert "could not be read, not cached" in event.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size, note", [(OVER_CAP, "could not be downloaded"), (None, "could not be verified")])
+async def test_rich_block_media_with_a_refused_size_is_not_fetched(local_adapter, media_cap, size, note):
+    msg, event = _rich_video(size), MessageEvent(text="look")
+    local_adapter._bot = MagicMock(get_file=AsyncMock())
+
+    await attach_rich_media(local_adapter, msg, event)
+
+    local_adapter._bot.get_file.assert_not_awaited()
+    assert note in event.text
+
+
+def _rich_video(size):
+    video = {"file_id": "v1", "file_size": size}
+    return SimpleNamespace(rich_message=None, api_kwargs={"rich_message": {"blocks": [{"type": "video", "video": video}]}})
+
+
+@pytest.mark.asyncio
+async def test_rich_block_local_file_is_copied_without_buffering(local_adapter, tmp_path):
+    stored = tmp_path / "file_5.mp4"
+    stored.write_bytes(PAYLOAD)
+    file_obj, event = _local_file_obj(stored), MessageEvent(text="look")
+    local_adapter._bot = MagicMock(get_file=AsyncMock(return_value=file_obj))
+
+    await attach_rich_media(local_adapter, _rich_video(len(PAYLOAD)), event)
+
+    assert Path(event.media_urls[0]).read_bytes() == PAYLOAD
+    file_obj.download_as_bytearray.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_spoken_mention_check_does_not_fetch_a_voice_note_over_the_cap(local_adapter, media_cap):
+    local_adapter._should_process_message = lambda _msg, spoken_mention=False: spoken_mention
+    local_adapter._mention_patterns = [re.compile("hermes")]
+    local_adapter.config.extra["voice_mention_patterns"] = True
+    msg = _message()
+    _attach(msg, "voice", AsyncMock(), OVER_CAP)
+
+    assert await admit_media(local_adapter, msg) is None
+    msg.voice.get_file.assert_not_awaited()

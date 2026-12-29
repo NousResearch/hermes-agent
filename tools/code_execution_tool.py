@@ -26,15 +26,20 @@ from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
 from terminal_backends.credential_files import to_agent_visible_cache_path
-from tools.context import propagate_context_to_thread
+from tools.context import hard_stop_pending, propagate_context_to_thread, script_stop_scope
 from tools.registry import registry, tool_error
+from tools.results import POLICY_STOP_KEY
 
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
-    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
+    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, in_flight_fields,
+    tool_errors_since,
 )
+from agent.redaction.as_read import strip_codes
+from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
+from tools.code_output_advice import saved_output_advice
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +80,8 @@ def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[
     if spill_path:
         metadata["stdout_spill_path"] = spill_path
         metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
-                               f"script did run. FULL output saved to {spill_path} — page it "
-                               f'with read_file(path="{spill_path}", offset=...) instead of re-running.')
+                               f"script did run. FULL output saved to {spill_path} — "
+                               + saved_output_advice(spill_path, stdout_text))
     return text, metadata
 
 
@@ -95,7 +100,9 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
-            stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+            end = clean_cut(stdout_text, MAX_SPILLED_STDOUT_BYTES, redact_code_output, keep="head")
+            stdout_text = (stdout_text[:end]
                            + f"\n\n[... spill capped at {MAX_SPILLED_STDOUT_BYTES:,} bytes ...]")
         stdout_text = _sanitize_output_text(stdout_text)
         digest = hashlib.sha256(stdout_text.encode("utf-8", errors="replace")).hexdigest()[:12]
@@ -519,9 +526,8 @@ def _format_interrupted_output(stdout_text: str) -> str:
 def _sanitize_output_text(text: str) -> str:
     """ANSI strip + secret redaction for tool-bound output text. Output often echoes source/config,
     so redact_code_output keeps code_file=True except on env-dump-shaped lines."""
-    from utils.text import strip_ansi
-    from agent.redact import redact_code_output
-    return redact_code_output(strip_ansi(text))
+    from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    return redact_code_output(strip_codes(text, redact_code_output))
 
 
 def _clean_output(stdout_text: str, env: Any = None) -> tuple[str, dict[str, Any]]:
@@ -537,10 +543,12 @@ def _with_timeout_notice(stdout_text: str, timeout_msg: str) -> str:
 
 
 def _error_result(error: str, *, tool_calls_made: int = 0, duration: float = 0,
-                  user_summary: Optional[str] = None) -> str:
+                  user_summary: Optional[str] = None, policy_stop: bool = False) -> str:
     body = {"status": "error", "error": error, "tool_calls_made": tool_calls_made, "duration_seconds": duration}
     if user_summary:
         body["user_summary"] = user_summary  # one human sentence; surfaces show it before the model text
+    if policy_stop:
+        body[POLICY_STOP_KEY] = True
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -588,6 +596,7 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
                             kernel=kernel_result.get("kernel", {"remote": True}), env=env)
     if kernel_result.get("tool_errors"):
         result["tool_errors"] = kernel_result["tool_errors"]
+    result.update(kernel_result.get("in_flight") or {})
     if result["status"] == "timeout":
         _apply_timeout(result, f"Cell timed out after {timeout}s; the remote session kernel was "
                                "killed and its state was lost. The next call starts fresh.")
@@ -649,6 +658,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     except Exception as exc:
         return _remote_failure(exc, exec_start, tool_call_counter[0])
     finally:
+        in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         if rpc_thread is not None:
             rpc_thread.join(timeout=5)
@@ -661,6 +671,8 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     tool_errors = tool_errors_since(tool_call_log)
     if tool_errors:
         result["tool_errors"] = tool_errors
+    if status != "success" or exit_code != 0:
+        result.update(in_flight or in_flight_fields(tool_call_log))
     if status == "timeout":
         _apply_timeout(result, f"Script timed out after {timeout}s and was killed.")
         logger.warning("execute_code (remote) timed out after %ss (limit %ss) with %d tool calls",
@@ -673,6 +685,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     return json.dumps(result, ensure_ascii=False)
 
 
+@script_stop_scope()
 def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[list[str]],
                     reset: bool = False, session_id: Optional[str] = None,
                     turn_id: Optional[str] = None, conversation_id: Optional[str] = None) -> str:
@@ -783,12 +796,17 @@ def execute_code(
     _guard = check_execute_code_guard(code, env_type, has_host_access=_docker_has_host_access(_env_config))
     if not _guard.get("approved", False):
         return _error_result(_guard.get("message") or "execute_code blocked by approval guard.",
-                             user_summary=_guard.get("user_summary"))
+                             user_summary=_guard.get("user_summary"), policy_stop=_guard.get(POLICY_STOP_KEY) is True)
     # Clear a stale interrupt bit that landed during the blocking approval-wait so it can't
     # kill the just-approved run on the first poll. A genuine post-clear interrupt re-sets it.
+    # An explicit stop is not stale: do not start.
     if _guard.get("user_approved"):
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return json.dumps({"status": "interrupted", "output": _format_interrupted_output(""),
+                           "error": "The code did not run: a stop was requested before it started.",
+                           "tool_calls_made": 0, "duration_seconds": 0}, ensure_ascii=False)
     from hermes_cli.observability.shared_metrics_loop import record_execution_backend
     from terminal_backends.hosted_scope import hosted_scope
     # A hosted agent's code runs only in its sandbox, never in a kernel on this host.

@@ -26,9 +26,10 @@ from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 DB_ROW_SNAPSHOT = "_db_row_snapshot"
 CANONICAL_ROW = "_canonical_row"
 # Set on a batch row, never a live dict, for a known durable UID or a retry of a locally reserved
-# tool-batch UID. The writer still checks the active row and payload; a copied UID proves nothing.
+# UID. The writer still checks the active row and payload; a copied UID proves nothing.
 RESTORED_FROM_STORE = "_restored_from_store"
-# Set beside it, on a batch row only, while the reserved tool-batch write it retries is unacknowledged.
+# Set beside it, on a batch row only, while the reserved write it retries is unacknowledged (any batch:
+# the name predates tool-free reservations and stays, being the store's wire key).
 TOOL_WRITE_RETRY = "_tool_write_retry"
 REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE, TOOL_WRITE_RETRY})
 
@@ -59,6 +60,16 @@ def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value
 def data_use_requirement(messages: Any) -> frozenset[str]:
     """The union of ``data_use`` over *messages*: what the model receiving them must guarantee."""
     return frozenset(r for m in messages or () if isinstance(m, Mapping) for r in m.get(DATA_USE) or ())
+
+
+def merged_user_copy(first: dict, second: dict, content: Any) -> dict:
+    """Keep both rows' request requirements without changing the stored history."""
+    merged = {**first, "content": content}
+    if second.get("_delegated_brief"):
+        merged["_delegated_brief"] = True
+    if second.get(DATA_USE):
+        merged[DATA_USE] = sorted(data_use_requirement((first, second)))
+    return merged
 
 
 def without_data_use(messages: list) -> list:
@@ -228,6 +239,13 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     if isinstance(metadata, dict) and isinstance(spoken := metadata.get(VOICE_TRANSCRIPT_METADATA_KEY), str):
         fields["display_metadata"] = {**fields.get("display_metadata", {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
     return fields
+
+
+def replayed_display_fields(msg: Mapping[str, Any]) -> dict:
+    """``replay_metadata_fields`` plus the row's own display marks. A compaction writes the replayed view back,
+    so a hidden reply or a background notice must still say so there; no request ever carries these fields."""
+    marks = {key: msg[key] for key in ("display_kind", "display_metadata") if msg.get(key)}
+    return {**replay_metadata_fields(msg), **marks}
 
 
 def is_compaction_scaffolding(msg: Mapping[str, Any]) -> bool:

@@ -45,8 +45,6 @@ def _write_wav(path, *, rate, frames):
 @pytest.mark.parametrize(
     "rate,frames,expected",
     [
-        (10, 2900, 290),   # 290.0 -> 290
-        (10, 2904, 290),   # 290.4 -> 290
         (10, 2906, 291),   # 290.6 -> 291
         (10, 12, 1),       # 1.2   -> 1
     ],

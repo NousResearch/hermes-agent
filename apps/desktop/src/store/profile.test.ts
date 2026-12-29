@@ -22,6 +22,7 @@ vi.mock('@/store/gateway', () => ({
   activeGatewayProfileKey: () => ensureGatewayForProfile.mock.lastCall?.[0] ?? $activeGatewayProfile.get(),
   ensureGatewayForAgent,
   ensureGatewayForProfile,
+  isActivePrimary: () => true,
   openGatewayForAgent,
   openGatewayForProfile
 }))
@@ -135,24 +136,6 @@ describe('ensureGatewayProfile → $connection sync (#46651)', () => {
 
     // Best-effort: boot/reconnect resyncs later; we must not null it out here.
     expect($connection.get()?.mode).toBe('local')
-  })
-
-  it('logs the profile name as data and keeps the descriptor error separate', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const error = new Error('backend unreachable')
-    getConnection.mockRejectedValue(error)
-
-    try {
-      await ensureGatewayProfile('team-%s')
-
-      expect(warn).toHaveBeenCalledWith(
-        '[profile] descriptor lookup for "%s" failed; keeping the previous connection',
-        'team-%s',
-        error
-      )
-    } finally {
-      warn.mockRestore()
-    }
   })
 
   it('does not churn $connection when the target is already the active profile', async () => {
@@ -451,15 +434,6 @@ describe('stale profile-list fetches across a backend switch (#85731)', () => {
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'eric', 'coder'])
   })
 
-  it('a normal refresh still writes the cache after prior invalidations', async () => {
-    invalidateProfileListFetches()
-    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true), profile('solo')] })
-
-    await refreshProfiles()
-
-    expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'solo'])
-  })
-
   it('strands in-flight fetches when the active gateway profile swaps backends', async () => {
     // Sibling site of the same class: a live profile swap moves /api/profiles
     // routing to another backend mid-fetch. The $activeGatewayProfile
@@ -480,6 +454,40 @@ describe('stale profile-list fetches across a backend switch (#85731)', () => {
     await oldFetch
 
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'coder'])
+  })
+
+  it('reuses a fresh cached profile list when maxAgeMs is set, and bypasses it on direct refresh, expiry, or invalidation', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    vi.mocked(getProfiles).mockClear()
+    vi.mocked(getProfiles).mockResolvedValue({ profiles: [profile('default', true)] })
+    invalidateProfileListFetches()
+
+    try {
+      await refreshProfiles({ maxAgeMs: 60_000 })
+      expect(getProfiles).toHaveBeenCalledTimes(1)
+
+      // Within maxAgeMs: returns cached list with zero extra GET /api/profiles calls.
+      vi.advanceTimersByTime(30_000)
+      await refreshProfiles({ maxAgeMs: 60_000 })
+      expect(getProfiles).toHaveBeenCalledTimes(1)
+
+      // Explicit authoritative refresh (no maxAgeMs) always fetches fresh data.
+      await refreshProfiles()
+      expect(getProfiles).toHaveBeenCalledTimes(2)
+
+      // After maxAgeMs elapses: fetches again.
+      vi.advanceTimersByTime(60_000)
+      await refreshProfiles({ maxAgeMs: 60_000 })
+      expect(getProfiles).toHaveBeenCalledTimes(3)
+
+      // Invalidation (e.g. connection swap) clears freshness immediately.
+      invalidateProfileListFetches()
+      await refreshProfiles({ maxAgeMs: 60_000 })
+      expect(getProfiles).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

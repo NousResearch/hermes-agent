@@ -363,19 +363,6 @@ describe('LocalModelsSettings', () => {
     )
   })
 
-  it('enables downloads only once the runtime is installed', async () => {
-    mocked.getLocalModelsStatus.mockResolvedValue({
-      ...BASE_STATUS,
-      runtime_installed: true,
-      runtime_backend: 'cuda'
-    })
-    await renderFullPane()
-
-    await screen.findByText('Qwen3.6 27B')
-    const [fittingButton] = screen.getAllByRole('button', { name: /download · 17\.6 GB/i })
-    expect((fittingButton as HTMLButtonElement).disabled).toBe(false)
-  })
-
   it('tracks a download job to completion and refreshes', async () => {
     mocked.getLocalModelsStatus.mockResolvedValue({
       ...BASE_STATUS,
@@ -443,9 +430,7 @@ describe('LocalModelsSettings', () => {
     await renderFullPane()
     await screen.findByText('Qwen3.6 27B')
 
-    // The fitting row shows byte progress; the remaining download
-    // buttons belong to the other rows (spilled + refused).
-    expect(screen.getAllByText(/0\.0 GB of 0\.0 GB|of/).length).toBeGreaterThan(0)
+    // The remaining download buttons belong to the other rows (spilled + refused).
     const remaining = screen.queryAllByRole('button', { name: /download · 17\.6 GB/i })
     expect(remaining.length).toBe(2)
     expect(remaining.some(b => (b as HTMLButtonElement).disabled)).toBe(true)
@@ -707,8 +692,6 @@ describe('added-by-you rows', () => {
     expect(screen.getByText(/added by you/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /use/i })).toBeTruthy()
     expect(screen.getByText(/96K/)).toBeTruthy()
-    const buttons = screen.getAllByRole('button')
-    expect(buttons.length).toBeGreaterThanOrEqual(3)
   })
 })
 

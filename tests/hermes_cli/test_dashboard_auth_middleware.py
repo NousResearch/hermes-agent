@@ -153,6 +153,27 @@ def test_other_public_api_paths_are_public_under_gate(gated_app, path):
         )
 
 
+@pytest.mark.parametrize("gated", [True, False], ids=["sign-in-gate", "session-token"])
+def test_the_route_map_is_served_to_authenticated_callers_only(gated_app, monkeypatch, tmp_path, gated):
+    """The OpenAPI document (every route, installed plugins' included) follows the ``/api/`` rule on
+    both gates. FastAPI's root documents are gone, so ``/docs`` is the dashboard's own page."""
+    (tmp_path / "index.html").write_text("<html><head></head><body>spa-page</body></html>", encoding="utf-8")
+    monkeypatch.setattr(web_server.app.state, "web_dist", tmp_path, raising=False)
+    monkeypatch.setattr(web_server.app.state, "auth_required", gated)
+
+    assert gated_app.get("/api/openapi.json").status_code == 401
+    if gated:
+        _complete_stub_login(gated_app)
+    else:
+        for path in ("/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"):
+            anonymous = gated_app.get(path)
+            assert "/api/status" not in anonymous.text and "openapi" not in anonymous.text.lower(), path
+        gated_app.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+
+    assert "/api/status" in gated_app.get("/api/openapi.json").json()["paths"]
+    assert "spa-page" in gated_app.get("/docs").text
+
+
 def test_plugin_assets_pass_gate_while_api_stays_gated(gated_app):
     """Plugin JS/CSS bundles are mounted at ``/dashboard-plugins/*`` and loaded
     by the SPA via ``<script src>`` / ``<link href>`` tags, which cannot carry
@@ -360,22 +381,6 @@ def test_dashboard_refuses_cookie_writes_the_browser_marks_as_another_pages(
     assert own_page.status_code == 200, own_page.text
 
 
-# A representative spread of the OTHER ``_require_token`` endpoints (there are
-# 14 in total). The install popup was just the reported symptom; the same bug
-# made API-key reveal, provider validation, the OAuth-provider connect flow,
-# and the rest of plugin management unreachable behind the gate. Each entry is
-# (method, path, json_body); we assert only that a logged-in request is NOT
-# 401'd — i.e. it cleared the auth layer and reached the handler. The
-# handler's own status (400/404/429/etc.) is route-specific and not asserted.
-_GATED_REQUIRE_TOKEN_ROUTES = [
-    ("get", "/api/dashboard/plugins/hub", None),
-    ("post", "/api/env/reveal", {"key": "NONEXISTENT_ENV_VAR_FOR_TEST"}),
-    ("post", "/api/providers/validate", {"key": "OPENAI_API_KEY", "value": ""}),
-    ("delete", "/api/providers/oauth/__not_a_real_provider__", None),
-    ("post", "/api/dashboard/agent-plugins/__nope__/enable", None),
-]
-
-
 def test_login_non_interactive_provider_returns_404_not_500(gated_app):
     """Regression: a token-only provider (drain) has no login flow, so
     /auth/login?provider=drain-secret must 404 (not 500 on start_login) and it
@@ -479,12 +484,6 @@ def test_api_auth_me_returns_session_after_login(gated_app):
     assert body["provider"] == "stub"
     assert body["org_id"] == "stub-org-1"
     assert "expires_at" in body
-
-
-def test_api_auth_me_requires_auth(gated_app):
-    # No cookies.
-    r = gated_app.get("/api/auth/me")
-    assert r.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -638,5 +637,3 @@ def test_all_providers_unreachable_returns_503(_gated_state):
     r = client.get("/api/auth/me")
     assert r.status_code == 503
     assert "unreachable" in r.text.lower()
-
-

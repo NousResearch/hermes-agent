@@ -6,8 +6,8 @@ isolation guarantees:
 
 1. Five distinct sessions compressing in parallel must not alias each other's
    session_ids (no cross-session contamination).
-2. Two agents sharing the same session_id must serialize: exactly one rotates,
-   the other returns its input unchanged (the no-op / lock-loser contract).
+2. Two agents sharing the same session_id must serialize: exactly one compacts
+   (in place), the other returns its input unchanged (the no-op / lock-loser contract).
 
 The stub-compressor pattern mirrors ``test_compression_concurrent_fork.py``:
 the compressor returns deterministic output and sleeps briefly so threads
@@ -72,10 +72,6 @@ def _build_agent_with_db(store, session_id: str):
     compressor._last_aux_model_failure_model = None
     compressor._last_aux_model_failure_error = None
     agent.context_compressor = compressor
-    # ROTATION fallback path — pin in_place=False so these keep covering the
-    # concurrent-rotation lock contract regardless of the global default
-    # (flipped to True in #38763).
-    agent.compression_in_place = False
     return agent
 
 
@@ -88,11 +84,11 @@ _MESSAGES = [{"role": "user", "content": f"m{i}"} for i in range(20)]
 
 
 def test_concurrent_compressions_same_session_serialize(tmp_path: Path) -> None:
-    """Two agents sharing a session_id must not both rotate it.
+    """Two agents sharing a session_id must not both compact it.
 
     The per-session compression lock (added in #34351) serializes concurrent
     compress() calls keyed on the same session_id.  Exactly one agent must
-    rotate (the lock winner); the other must return its messages unchanged (the
+    compact (the lock winner); the other must return its messages unchanged (the
     lock loser, which detects ``len(returned) == len(input)`` and backs off).
 
     This is the gateway analogue of the fork test in
@@ -110,7 +106,7 @@ def test_concurrent_compressions_same_session_serialize(tmp_path: Path) -> None:
     # Force genuine simultaneous lock contention instead of relying on a
     # ``time.sleep`` inside the compressor stub to make the threads overlap.
     # Under CI CPU starvation that sleep is not enough: one thread could
-    # acquire → compress → rotate → RELEASE the lock before the other even
+    # acquire → compress → commit → RELEASE the lock before the other even
     # reaches ``try_acquire``, so both would acquire on the shared id and
     # both would compress (the historical "got 2" flake). A two-party
     # barrier in front of the real acquire guarantees both threads are
@@ -174,17 +170,11 @@ def test_concurrent_compressions_same_session_serialize(tmp_path: Path) -> None:
         f"got {unchanged_count}."
     )
 
-    # Exactly one session_id rotation must have occurred.
-    rotated = sum(
-        1 for a in (agent_a, agent_b) if a.session_id != shared_sid
-    )
-    assert rotated == 1, (
-        f"Expected exactly one agent to rotate session_id, got {rotated}. "
-        "Both agents rotating produces a session fork (Damien's incident shape)."
-    )
+    # Compaction is in place: neither agent leaves the shared session id.
+    assert agent_a.session_id == shared_sid and agent_b.session_id == shared_sid
 
-    # The lock must be released so future compression on the NEW session_id works.
+    # The lock must be released so future compression on the same session_id works.
     assert store.coordination.get_compression_lock_holder(session_id=shared_sid) is None, (
-        "Compression lock leaked: still held on the parent session_id after both "
-        "threads joined. Future compression on the child session would deadlock."
+        "Compression lock leaked: still held on the session_id after both "
+        "threads joined. The next compression on this session would deadlock."
     )

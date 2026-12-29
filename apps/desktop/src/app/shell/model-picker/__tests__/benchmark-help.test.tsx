@@ -1,19 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BenchmarkHelpPopover } from '../benchmark-help-popover'
 import { modelPickerCopy } from '../copy'
-import {
-  resetWebTelemetry,
-  setWebTelemetryConsent,
-  setWebTelemetrySink,
-  type WebTelemetryEvent
-} from '../telemetry'
-
-vi.mock('@/lib/platform', () => ({ isBrowserHostedDesktop: () => true }))
 
 const copy = modelPickerCopy('en')
-let events: WebTelemetryEvent[]
 
 function renderHelp() {
   const onOuterKeyDown = vi.fn()
@@ -39,13 +30,6 @@ function rect(width: number, height: number, right: number, bottom: number) {
     y: bottom - height
   } as DOMRect
 }
-
-beforeEach(() => {
-  resetWebTelemetry()
-  events = []
-  setWebTelemetrySink(event => events.push(event))
-  setWebTelemetryConsent(true)
-})
 
 afterEach(() => {
   cleanup()
@@ -171,95 +155,12 @@ describe('the About task rankings help popover', () => {
     expect(trigger.ownerDocument.activeElement).not.toBe(trigger)
   })
 
-  it('emits a fresh help_open_id on each reopen but dedupes hover -> focus -> click', () => {
-    const { trigger } = renderHelp()
-
-    fireEvent.focus(trigger)
-    fireEvent.pointerEnter(trigger)
-    fireEvent.click(trigger)
-
-    const promotions = events.filter(event => event.name === 'model_picker_help_shown')
-
-    expect(promotions).toHaveLength(1)
-
-    const firstId = promotions[0].name === 'model_picker_help_shown' ? promotions[0].help_open_id : ''
-
-    fireEvent.keyDown(screen.getByRole('dialog', { name: 'About task rankings' }), { key: 'Escape' })
-    fireEvent.pointerEnter(trigger)
-
-    const reopened = events.filter(event => event.name === 'model_picker_help_shown')
-
-    expect(reopened).toHaveLength(2)
-    expect(reopened[0].name === 'model_picker_help_shown' ? reopened[0].help_open_id : '').toBe(firstId)
-    expect(reopened[1].name === 'model_picker_help_shown' ? reopened[1].help_open_id : '').not.toBe(firstId)
-  })
-
-  it('ignores touch pointer enter and reports a touch activation as touch', () => {
+  it('ignores touch pointer enter', () => {
     const { trigger } = renderHelp()
 
     fireEvent.pointerEnter(trigger, { pointerType: 'touch' })
 
     expect(screen.queryByRole('dialog', { name: 'About task rankings' })).toBeNull()
-
-    fireEvent.pointerDown(trigger, { pointerType: 'touch' })
-    fireEvent.click(trigger)
-
-    const helped = events.find(event => event.name === 'model_picker_help_shown')
-
-    expect(helped?.name).toBe('model_picker_help_shown')
-    expect(helped?.name === 'model_picker_help_shown' ? helped.trigger : null).toBe('touch')
-    expect(helped?.name === 'model_picker_help_shown' ? helped.input_method : null).toBe('touch')
-  })
-
-  it('derives the bench link input method from its own activation, not the trigger', () => {
-    const { trigger } = renderHelp()
-
-    fireEvent.pointerDown(trigger, { pointerType: 'touch' })
-    fireEvent.click(trigger)
-
-    const link = screen.getByRole('link', { name: 'View Hermes Bench (opens in a new tab)' })
-
-    fireEvent.click(link, { detail: 0 })
-
-    const keyboard = events.find(event => event.name === 'model_picker_control_activated')
-
-    expect(keyboard?.name).toBe('model_picker_control_activated')
-    expect(keyboard?.name === 'model_picker_control_activated' ? keyboard.input_method : null).toBe('keyboard')
-
-    fireEvent.pointerDown(link, { pointerType: 'pointer' })
-    fireEvent.click(link, { detail: 1 })
-
-    const pointer = events.filter(event => event.name === 'model_picker_control_activated').at(-1)
-
-    expect(pointer?.name).toBe('model_picker_control_activated')
-    expect(pointer?.name === 'model_picker_control_activated' ? pointer.input_method : null).toBe('pointer')
-  })
-
-  it('preserves help_open_id while crossing the hover bridge into the panel', () => {
-    const { trigger } = renderHelp()
-
-    fireEvent.pointerEnter(trigger)
-    const panel = screen.getByRole('dialog', { name: 'About task rankings' })
-    const shown = events.find(event => event.name === 'model_picker_help_shown')
-
-    expect(shown?.name).toBe('model_picker_help_shown')
-    const helpId = shown?.name === 'model_picker_help_shown' ? shown.help_open_id : ''
-
-    fireEvent.pointerLeave(trigger, { relatedTarget: panel })
-    fireEvent.pointerEnter(panel)
-
-    expect(screen.getByRole('dialog', { name: 'About task rankings' })).toBeTruthy()
-
-    const link = screen.getByRole('link', { name: 'View Hermes Bench (opens in a new tab)' })
-
-    fireEvent.pointerDown(link)
-    fireEvent.click(link)
-
-    const control = events.find(event => event.name === 'model_picker_control_activated')
-
-    expect(control?.name).toBe('model_picker_control_activated')
-    expect(control?.name === 'model_picker_control_activated' ? control.help_open_id : null).toBe(helpId)
-    expect(events.filter(event => event.name === 'model_picker_help_shown')).toHaveLength(1)
   })
 
   it('flips left and above when the viewport would clip it', async () => {

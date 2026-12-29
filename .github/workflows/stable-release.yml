@@ -504,6 +504,28 @@ jobs:
       arch: arm64
       skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
 
+  candidates-light:
+    name: Build diagnostic Hermes Light
+    needs: [admit, archive-inputs]
+    # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): canaries only, never in
+    # candidate-manifest, publish-canary, acceptance, or complete needs.
+    if: >-
+      !cancelled() && needs.admit.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
+      && fromJSON(needs.admit.outputs.jobs)['candidates-light']
+    permissions:
+      contents: write
+      actions: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/desktop-release-light.yml
+    secrets: inherit
+    with:
+      tag: ${{ needs.admit.outputs.tag }}
+      claim-tag: ${{ needs.admit.outputs.claim-tag }}
+      claim-object: ${{ needs.admit.outputs.claim-object }}
+      skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+
   transitions-darwin-arm64:
     name: Pin actual OLD and NEW signed packages (darwin-arm64)
     needs: [admit, candidates-darwin-arm64]
@@ -1008,10 +1030,11 @@ jobs:
       RELEASE_TAG: ${{ needs.admit.outputs.tag }}
       RELEASE_ARCHIVE_TAG: ${{ needs.admit.outputs.claim-tag }}
       RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
-      LINUX_X64_STAGED: ${{ needs.candidates-linux-x64.outputs.linux-x64-staged }}
-      LINUX_X64_SMOKE_PASSED: ${{ needs.candidates-linux-x64.outputs.linux-x64-smoke-passed }}
-      LINUX_ARM64_STAGED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-staged }}
-      LINUX_ARM64_SMOKE_PASSED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed }}
+      # A retry reuses a diagnostic build only when its smoke passed too (resume.DIAGNOSTIC_SMOKES).
+      LINUX_X64_STAGED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-linux-x64') || needs.candidates-linux-x64.outputs.linux-x64-staged }}
+      LINUX_X64_SMOKE_PASSED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-linux-x64') || needs.candidates-linux-x64.outputs.linux-x64-smoke-passed }}
+      LINUX_ARM64_STAGED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-linux-arm64') || needs.candidates-linux-arm64.outputs.linux-arm64-staged }}
+      LINUX_ARM64_SMOKE_PASSED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-linux-arm64') || needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed }}
       PUBLISH_CANARY_RESULT: ${{ needs.publish-canary.result }}
       CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
       CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
@@ -1029,6 +1052,54 @@ jobs:
       - name: Publish Linux canary updater feeds when both arches passed
         # Feed parsing/rewriting uses hermes_yaml (ruamel); bootstrap Python has none.
         run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.linux publish
+
+  publish-light:
+    name: Publish diagnostic Hermes Light feeds
+    # Diagnostic only: strictly one-way downstream of publish-canary and the Light builds. Each
+    # platform's Light feed moves only when its packages staged and passed their install smoke; with
+    # none ready it only lists on the canary page what an earlier run of this canary published.
+    # Never listed in acceptance, publish-canary, publication, complete, or track-canary-red.
+    needs: [admit, candidates-light, publish-canary]
+    if: >-
+      always() && !cancelled()
+      && needs.admit.result == 'success'
+      && needs.admit.outputs.policy == 'canary'
+      && needs.publish-canary.result == 'success'
+      && fromJSON(needs.admit.outputs.lanes)['light']
+    continue-on-error: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+      RELEASE_ARCHIVE_TAG: ${{ needs.admit.outputs.claim-tag }}
+      RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
+      MACOS_READY: ${{ needs.candidates-light.outputs.macos-ready }}
+      WINDOWS_READY: ${{ needs.candidates-light.outputs.windows-ready }}
+      LINUX_READY: ${{ needs.candidates-light.outputs.linux-ready }}
+      # A retry reuses the Light build only when every smoke in it passed (resume.DIAGNOSTIC_SMOKES).
+      REUSED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-light') }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - name: Move the Light feed of every platform that passed
+        # Feed parsing uses hermes_yaml (ruamel); bootstrap Python has none.
+        run: |
+          ready=()
+          if [ "$MACOS_READY" = true ] || [ "$REUSED" = true ]; then ready+=(macos); fi
+          if [ "$WINDOWS_READY" = true ] || [ "$REUSED" = true ]; then ready+=(windows); fi
+          if [ "$LINUX_READY" = true ] || [ "$REUSED" = true ]; then ready+=(linux); fi
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.light publish --ready "${ready[@]}"
 
   stage-linux-evidence:
     name: Record diagnostic Linux AppImage smoke evidence
@@ -1307,14 +1378,14 @@ jobs:
     # Stable and canary only (a commit build writes only its own never-served archive). Strictly
     # downstream of every job that writes the public R2 objects: publish-bundles and
     # publish-canary and the ordered publication pass in complete (which also waits for
-    # publication, publish-docker and the packaged smokes), plus the Linux feed and evidence
-    # jobs. always() so a red run still purges what it did overwrite. A stable run purges when
+    # publication, publish-docker and the packaged smokes), plus the Linux and Light feed and
+    # evidence jobs. always() so a red run still purges what it did overwrite. A stable run purges when
     # a bundle publication ran (even red: it may have overwritten objects), or when publication
     # or complete went green: complete's sequencer pass runs once publication passed, also
     # finishes older releases and repairs Linux feeds on runs that publish no bundles
     # (Docker-only), and can fail after it moved them. A canary publishes only through
     # publish-canary. Otherwise nothing was published and nothing is purged.
-    needs: [admit, publication, publish-bundles, publish-canary, publish-linux-updater,
+    needs: [admit, publication, publish-bundles, publish-canary, publish-linux-updater, publish-light,
             stage-linux-evidence, complete]
     if: >-
       always() && !cancelled()

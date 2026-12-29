@@ -61,8 +61,3 @@ def test_prebuilt_tui_env_resolves_node_with_lazy_installs_off(tmp_path):
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"argv": [node, "--expose-gc", str(entry)], "cwd": str(tui_dir)}
     assert not (hermes_home / "tools").exists()
-
-
-def test_prebuilt_tui_env_omits_hermes_node_when_node_missing(monkeypatch, tmp_path):
-    monkeypatch.setenv("PATH", str(tmp_path))
-    assert prebuilt_tui_env(tmp_path / "tui") == {"HERMES_TUI_DIR": str(tmp_path / "tui")}

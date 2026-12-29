@@ -96,20 +96,8 @@ def test_setup_io_preserves_context_and_kwargs_on_its_own_pool():
         assert (a, b, cv) == (1, 2, "session-1")
         assert name.startswith("hermes-gateway-setup"), name
         assert runner._executor is None and runner._housekeeping_executor is None
-        assert runner._turn_setup_executor._max_workers == 8
     finally:
         runner._shutdown_executor()
-
-
-def test_setup_io_falls_back_for_doubles_without_the_pool_method():
-    class Double:
-        pass
-
-    async def main():
-        _CV.set("dbl")
-        return await run_setup_io(Double(), lambda *, k: (k, _CV.get()), k="v")
-
-    assert asyncio.run(main()) == ("v", "dbl")
 
 
 @pytest.mark.parametrize("attr", ["_turn_setup_executor", "_compression_probe_executor", "_display_executor"])

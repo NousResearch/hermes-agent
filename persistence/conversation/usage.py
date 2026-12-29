@@ -187,7 +187,7 @@ class UsageRepository(Protocol):
         ...
 
     def prompt_cache_generation(self, session_id: SessionId) -> int:
-        """The session's durable context generation for the prompt-cache clock: how many of its transcript rows a compaction, micro-compaction or tool-result prune archived (inactive and compacted; a rewound row does not count). Every committed in-place rewrite of what the model sees archives at least one row and none is un-archived, so it only grows and survives restarts; a rotating compaction moves to a new session id instead. 0 for an unknown session. The usage queue is not drained first."""
+        """The session's durable context generation for the prompt-cache clock: how many of its transcript rows a compaction or tool-result prune archived (inactive and compacted; a rewound row does not count). Every committed in-place rewrite of what the model sees archives at least one row and none is un-archived, so it only grows and survives restarts; a rotating compaction moves to a new session id instead. 0 for an unknown session. The usage queue is not drained first."""
         ...
 
     # ── queue and barrier (no transaction of their own) ───────────────────────

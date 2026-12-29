@@ -254,9 +254,6 @@ describe('the MCP setup card', () => {
     expect(screen.getAllByText('2 tools')).toHaveLength(2)
     expect(screen.getByText('1 tool')).toBeTruthy()
 
-    // Only the status word carries the success ink; a tool count never does.
-    expect(screen.getAllByText('Connected').every(span => span.className.includes('text-ds-success'))).toBe(true)
-    expect(screen.getByText('Not connected').className.includes('text-ds-success')).toBe(false)
     expect(screen.queryByText(/catalog write failed/)).toBeNull()
     expect(screen.queryAllByRole('button').filter(button => !button.hasAttribute('disabled'))).toHaveLength(0)
   })

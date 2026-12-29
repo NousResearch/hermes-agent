@@ -22,23 +22,6 @@ def _args(**kwargs):
     return argparse.Namespace(**defaults)
 
 
-def test_filter_plugin_entries_enabled_only():
-    entries = [
-        ("disk-cleanup", "2.0.0", "Bundled", "bundled", None, "disk-cleanup"),
-        ("web-search-plus", "2.2.0", "Search", "git", None, "web-search-plus"),
-        ("old-plugin", "1.0.0", "Old", "user", None, "old-plugin"),
-    ]
-
-    filtered = plugins_cmd._filter_plugin_entries(
-        entries,
-        _args(enabled=True),
-        enabled={"disk-cleanup", "web-search-plus"},
-        disabled={"old-plugin"},
-    )
-
-    assert [entry[0] for entry in filtered] == ["disk-cleanup", "web-search-plus"]
-
-
 def test_cmd_list_plain_compact_output(monkeypatch, capsys):
     entries = [
         ("disk-cleanup", "2.0.0", "Bundled", "bundled", None, "disk-cleanup"),

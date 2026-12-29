@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 
@@ -270,34 +269,6 @@ def test_messages_around_supports_opt_in_tool_preview_chars(preview_client):
     assert "AROUND_TAIL" not in prev_tool["content"]
 
 
-def test_in_process_handler_calls_that_omit_tool_preview_chars_read_full_output(preview_client):
-    """Called as plain coroutines, both page handlers default to no preview, like the HTTP routes."""
-    from hermes_cli.web_routers import sessions
-
-    db, _, _ = preview_client
-    big_output = json.dumps({"output": "Q" * 9000 + "DIRECT_TAIL", "exit_code": 0})
-    _append_batch(db, "preview-sess", [
-        {"role": "user", "content": "direct prompt"},
-        {"role": "assistant", "content": "", "tool_calls": [
-            {"id": "c-d", "type": "function", "function": {"name": "terminal", "arguments": '{"command":"run"}'}}
-        ]},
-        {"role": "tool", "content": big_output, "tool_call_id": "c-d", "tool_name": "terminal"},
-    ])
-    anchor_id = transcript_rows(db, "preview-sess")[0]["id"]
-
-    async def read_both():
-        page = await sessions.get_session_messages(
-            "preview-sess", profile=None, limit=120, offset=0, order="latest", include_compacted=True)
-        around = await sessions.get_session_messages_around(
-            "preview-sess", row_id=anchor_id, profile=None, limit=10)
-        return page, around
-
-    for result in asyncio.run(read_both()):
-        tool = next(m for m in result["messages"] if m["role"] == "tool")
-        assert tool["content"] == big_output
-        assert "content_truncated" not in tool
-
-
 def test_multi_profile_scoping_for_preview_and_single_message_fetch(tmp_path, monkeypatch):
     """Profile scoping isolates preview reads and single-message expansion across profile DBs."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -395,43 +366,6 @@ async def test_api_server_and_peer_relay_and_drain_parity(tmp_path, monkeypatch)
         db.close()
 
 
-def test_realistic_120_message_tool_heavy_payload_reduction(preview_client):
-    """A realistic ~1.2 MB 120-message tool-heavy page drops below 250 KB with 2 KB previews."""
-    db, client, _ = preview_client
-    rows = []
-    # 40 turns x 3 rows = 120 rows: user + assistant tool call + 30 KB tool output (~1.2 MB total).
-    for i in range(40):
-        rows.append({"role": "user", "content": f"Step {i}: inspect and verify module_{i}.py"})
-        rows.append({
-            "role": "assistant",
-            "content": f"Checking module_{i}.py.",
-            "tool_calls": [{
-                "id": f"call-{i}",
-                "type": "function",
-                "function": {"name": "terminal" if i % 2 == 0 else "read_file", "arguments": json.dumps({"command": f"pytest test_{i}.py"} if i % 2 == 0 else {"path": f"src/module_{i}.py"})},
-            }],
-        })
-        if i % 2 == 0:
-            content = json.dumps({"output": f"test_{i} output line\n" * 1500, "exit_code": 0})
-        else:
-            content = json.dumps({"content": f"{i}|def fn_{i}(): return {i}\n" * 1200, "total_lines": 1200})
-        rows.append({"role": "tool", "content": content, "tool_call_id": f"call-{i}", "tool_name": "terminal" if i % 2 == 0 else "read_file"})
-
-    _append_batch(db, "preview-sess", rows)
-
-    full_resp = client.get("/api/sessions/preview-sess/messages?limit=120&order=latest&include_compacted=true")
-    prev_resp = client.get(
-        "/api/sessions/preview-sess/messages?limit=120&order=latest&include_compacted=true&tool_preview_chars=2048"
-    )
-    assert full_resp.status_code == 200
-    assert prev_resp.status_code == 200
-    full_bytes = len(full_resp.content)
-    prev_bytes = len(prev_resp.content)
-    assert full_bytes > 1_000_000
-    assert prev_bytes < 250_000
-    assert prev_bytes < full_bytes * 0.25
-
-
 def test_compacted_lineage_and_plugin_media_assistant_reference_stay_correct(preview_client):
     """Multi-segment lineages truncate generic tools, expand ancestor rows, and keep plugin media whole."""
     db, client, _ = preview_client
@@ -479,7 +413,6 @@ def test_compacted_lineage_and_plugin_media_assistant_reference_stay_correct(pre
     assert expanded.status_code == 200
     assert expanded.json()["message"]["content"] == ancestor_term
     assert "content_truncated" not in expanded.json()["message"]
-
 
 
 @pytest.mark.parametrize("gap", ["another_chat", "same_turn"])

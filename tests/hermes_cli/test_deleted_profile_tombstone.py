@@ -160,17 +160,6 @@ class TestDeletedProfileTombstone:
             ensure_hermes_home()
         assert not (profile_dir / "sessions").exists()
 
-    def test_create_after_delete_clears_tombstone(self, profile_env):
-        create_profile("worker", no_alias=True, no_skills=True)
-        with patch("hermes_cli.profiles._cleanup_gateway_service"), patch(
-            "hermes_cli.profiles._stop_profile_backends"
-        ):
-            delete_profile("worker", yes=True)
-
-        recreated = create_profile("worker", no_alias=True, no_skills=True)
-        assert recreated.is_dir()
-        assert "worker" in _named_homes(profile_env)
-
     def test_delete_releases_this_process_session_db(self, profile_env):
         from persistence_assembly import close_all_stores, open_persistence, profile_scope
         from tests.fixtures.storage_holder import raw_holder
@@ -310,13 +299,6 @@ class TestNamedProfileHome:
         custom_home = tmp_path / "srv" / "profiles" / "buildcache"
         assert named_profile_home(custom_home) is None
         assert named_profile_home(custom_home / "logs") is None
-
-    def test_unrelated_profiles_dir_still_mkdirs(self, tmp_path):
-        from hermes_constants import mkdir_under_hermes_home
-
-        custom_home = tmp_path / "srv" / "profiles" / "buildcache"
-        log_dir = mkdir_under_hermes_home(custom_home / "logs")
-        assert log_dir.is_dir()
 
     def test_setup_logging_under_unrelated_profiles_dir_succeeds(self, tmp_path):
         # End-to-end shape of the point-1 regression: setup_logging on a

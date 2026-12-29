@@ -46,14 +46,3 @@ def test_healthy():
     assert "2026-07-01" in blob
     # money-rule: magnitudes-only, never a percentage
     assert "%" not in blob
-
-
-def test_logged_out():
-    info = _account(
-        logged_in=False,
-        paid_service_access=True,
-        paid_service_access_info=NousPaidServiceAccessInfo(
-            total_usable_credits=10.0,
-        ),
-    )
-    assert build_nous_credits_snapshot(info) is None

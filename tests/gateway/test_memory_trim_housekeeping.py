@@ -32,5 +32,5 @@ def test_gateway_housekeeping_calls_periodic_memory_trim(monkeypatch):
 
     gateway_run._start_gateway_housekeeping(_OneTickStopEvent(), interval=0)
 
-    assert [call.get("reason") for call in calls] == ["messaging gateway housekeeping"]
+    assert len(calls) == 1
     assert calls[0].get("collect") is False

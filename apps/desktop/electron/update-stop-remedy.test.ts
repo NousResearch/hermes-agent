@@ -111,15 +111,6 @@ test('a profile home reads the root home receipts, where the update files them',
   })
 })
 
-test('the downgrade refusal names the channel that unblocks it', () => {
-  const explained = explainUpdateStop('downgrade_refused')
-
-  assert.ok(explained, 'the recorded refusal has an explanation')
-  assert.match(explained.message, /kept your install/)
-  assert.match(explained.detail, /--set-channel main/)
-  assert.match(explained.detail, /nothing was changed/)
-})
-
 test('saved-state compatibility stops explain the refusal and point to the rollback guide', () => {
   const incompatible = explainUpdateStop('incompatible_saved_state')
 

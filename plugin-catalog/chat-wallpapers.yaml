@@ -1,0 +1,24 @@
+name: chat-wallpapers
+title: Chat Wallpapers
+repo: https://github.com/BobaFetch/hermes-plugins
+sha: a1b9550ac52c577f6c180108565146a71186ce71
+subdir: chat-wallpapers
+description: "Per-profile wallpaper assignments for Hermes Desktop with a Settings UI, an approved-image library, agent tools, and a CLI. Manages which background image belongs to which agent profile (with an optional '*' global fallback) in one shared on-disk store, and previews the scrim/fit/alignment inside its own Settings page. Settings-only by design: it does not style Hermes core UI (no host CSS injection, no document-root variables); painting the live chat surface will ship through a supported SDK background hook once one exists. Disclosure — this version does not change the chat background; it stores which picture belongs to which profile and previews it in Settings. Images and assignments are kept in one folder shared by every profile on the machine (for example ~/.hermes/chat-wallpapers/), so an agent in one profile can change or clear another profile's assignment without asking. New images are added only by you, from a folder you grant in Settings or with the command line; the agent tools can only pick from images already added and cannot read files by path. No external network calls, background processes, shell commands, credentials or telemetry."
+maintainer: BobaFetch
+tier: community
+category: desktop
+requires_hermes: ">=0.22.1"
+docs_url: https://github.com/BobaFetch/hermes-plugins/blob/a1b9550ac52c577f6c180108565146a71186ce71/chat-wallpapers/README.md
+version: "0.2.0"
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/BobaFetch/hermes-plugins/a1b9550ac52c577f6c180108565146a71186ce71/chat-wallpapers/docs/screenshots/settings.png
+capabilities:
+  provides_tools:
+    - chat_wallpaper_list
+    - chat_wallpaper_get
+    - chat_wallpaper_set
+    - chat_wallpaper_clear
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

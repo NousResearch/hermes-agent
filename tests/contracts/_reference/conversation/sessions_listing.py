@@ -152,6 +152,10 @@ def _window(rows: list[Any], window: SessionWindow) -> list[Any]:
     return rows[window.offset : window.offset + window.limit]
 
 
+def _unread(last_read_at: Optional[float], last_message: Optional[float]) -> bool:
+    return last_read_at is not None and (last_read_at == 0 or (last_message or 0) > last_read_at)
+
+
 class SessionListingMixin:
     """Listing and read verbs; ``InMemorySessionRepository`` supplies ``_backend``, ``_table``, ``_record``, ``_transcripts``, ``_message_count``, ``_last_active`` and ``_classify``."""
 
@@ -161,6 +165,7 @@ class SessionListingMixin:
     _transcripts: Callable[[ProfileScope], dict[str, Any]]
     _message_count: Callable[[ProfileScope, Mapping[str, Any]], int]
     _last_active: Callable[[ProfileScope, Mapping[str, Any]], Optional[float]]
+    _activity_and_message_times: Callable[[ProfileScope, Mapping[str, Any]], tuple[Optional[float], Optional[float]]]
     _classify: Callable[[str, bool, Optional[str]], SessionLifecycleStatus]
 
     def _listed_record(self, scope: ProfileScope, row: Mapping[str, Any]) -> SessionRecord:
@@ -277,6 +282,8 @@ class SessionListingMixin:
             session_id=tip.session_id, ended_at=tip.ended_at, end_reason=tip.end_reason, message_count=tip.message_count,
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
+            transcript_revision=tip.transcript_revision, turn_started_at=tip.turn_started_at,
+            runtime_revision=tip.runtime_revision, runtime_generation=tip.runtime_generation,
         )
 
     def _entry(
@@ -301,12 +308,11 @@ class SessionListingMixin:
         lineage_ids = list(dict.fromkeys([*found, *chain])) if found is not None else chain
         if compact:
             record = dataclasses.replace(record, system_prompt=None, system_prompt_hash=None, git_metadata_generation=0)
-        last_active = self._last_active(scope, surfaced)
+        last_active, last_message = self._activity_and_message_times(scope, surfaced)
         return SessionListEntry(
             session=record,
             preview=self._preview(scope, surfaced["session_id"]) if include_preview else "",
-            # Unread: activity (else ``started_at``) postdates the lineage-stamped ``last_read_at`` watermark (unset reads as read).
-            unread=record.last_read_at is not None and (last_active or record.started_at) > record.last_read_at,
+            unread=_unread(record.last_read_at, last_message),
             last_active=last_active,
             lineage_root_id=SessionId(root_id) if root_id else None,
             lineage_ids=tuple(SessionId(sid) for sid in lineage_ids),
@@ -412,6 +418,25 @@ class SessionListingMixin:
         table = self._table(scope)
         row = table.get(session_id)
         return None if row is None else self._entry(scope, table, row, compact=compact_rows)
+
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        out: dict[SessionId, SessionListEntry] = {}
+        for sid in session_ids:
+            if not sid or sid in out:
+                continue
+            entry = self.summary(sid, compact_rows=compact_rows)
+            if entry is None:
+                continue
+            if not include_preview:
+                entry = dataclasses.replace(entry, preview="", first_branch_message=None)
+            out[SessionId(str(sid))] = entry
+        return out
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
         scope = self._backend.scope
@@ -762,7 +787,7 @@ class SessionListingMixin:
         wanted = set(session_ids)
         for admission_id, row in sorted(snapshot["admissions"].items(), key=lambda item: item[1]["seq"]):
             if row.get("target_session_id") in wanted and row.get("status") in ("queued", "started", "unknown"):
-                ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]))
+                ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]), started_at=row.get("started_at"))
                 pending.setdefault(SessionId(row["target_session_id"]), []).append(ref)
         return LiveListingFacts(rows=rows, pending={sid: tuple(refs) for sid, refs in pending.items()})
 
@@ -776,9 +801,13 @@ class SessionListingMixin:
         table = self._table(scope)
         roots = {SessionId(sid): PickerRoot(cwd=table[sid]["cwd"], git_repo_root=table[sid]["git_repo_root"])
                  for sid in root_ids if sid in table}
-        segments = {SessionId(sid): PickerSegment(preview=self._preview(scope, sid), git_branch=table[sid]["git_branch"],
-                                                  pinned=bool(table[sid]["pinned"]), last_active=self._last_active(scope, table[sid]))
-                    for sid in segment_ids if sid in table}
+        segments = {}
+        for sid in (sid for sid in segment_ids if sid in table):
+            row = table[sid]
+            last_active, last_message = self._activity_and_message_times(scope, row)
+            segments[SessionId(sid)] = PickerSegment(
+                preview=self._preview(scope, sid), git_branch=row["git_branch"], pinned=bool(row["pinned"]),
+                last_active=last_active, unread=_unread(row["last_read_at"], last_message), last_read_at=row["last_read_at"])
         return PickerFacts(roots=roots, segments=segments,
                            last_replies={SessionId(sid): self._last_reply(scope, sid) for sid in dict.fromkeys(reply_ids)})
 
@@ -835,6 +864,8 @@ class SessionListingMixin:
         else:
             tip = compression_tip(self._backend, scope, root["session_id"])
         target = table.get(tip) or root
+        segments = dict.fromkeys([*self._backend.lineage.lineage(SessionId(root["session_id"])),
+                                  *self._backend.bindings.conversation_ids(SessionId(root["session_id"]))]) if canonical else ()
         transcript = self._transcripts(scope).get(tip)
         lines = [
             stored.message.content
@@ -851,6 +882,7 @@ class SessionListingMixin:
             started_at=target["started_at"].timestamp(),
             last_active=activity_or_start(target),
             message_count=self._counter(scope, tip),
+            earlier_ids=tuple(sid for sid in segments if sid not in (root["session_id"], tip)),
         )
 
     def roster_sessions(self, *, owner_user_id: Optional[str], owner: OwnerRule | None) -> RosterSessions:

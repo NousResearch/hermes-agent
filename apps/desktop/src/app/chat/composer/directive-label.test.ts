@@ -119,20 +119,6 @@ describe('one label per reference, on every surface', () => {
     expect(editor.querySelector('[data-ref-text]')?.textContent).toBe('apps/desktop/')
   })
 
-  it('Tab-descend leaves the live query, and the scope when there is one', () => {
-    const { editor, result } = typed('@folder:desk')
-
-    act(() =>
-      result.current.replaceTriggerWithChip(backendRow('@folder:apps/desktop/', 'desktop/', 'dir'), {
-        descend: true
-      })
-    )
-
-    // Mid-browse the editor holds the live query, scope included — that's the
-    // path being typed, not a label, and it's what the next completion reads.
-    expect(composerPlainText(editor)).toBe('@folder:apps/desktop/')
-  })
-
   it('a url still reads host + path on every surface', () => {
     const item = backendRow('@url:https://github.com/NousResearch/hermes-agent/pull/74533', '', '')
     const { editor, result } = typed('@gith')

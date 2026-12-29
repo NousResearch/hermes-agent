@@ -134,27 +134,3 @@ def test_lazy_dispatch_preserves_ambiguous_option_values(monkeypatch):
     ):
         parser, subs = _build_cli_parser(only_command=_single_subcommand_target(argv))
         assert _parse_cli_args(parser, subs, argv).command == expected
-
-
-def test_kanban_constants_match_db_reexports():
-    """``kanban_db*`` re-exports must be the exact same objects as ``kanban_constants``."""
-    from hermes_cli import kanban_constants as kc
-    from hermes_cli import kanban_db as kb
-    from hermes_cli import kanban_db_dispatch as kbd
-    from hermes_cli import kanban_db_notify as kbn
-
-    assert kb.VALID_STATUSES is kc.VALID_STATUSES
-    assert kb.VALID_INITIAL_STATUSES is kc.VALID_INITIAL_STATUSES
-    assert kb.VALID_BLOCK_KINDS is kc.VALID_BLOCK_KINDS
-    assert kb.VALID_SORT_ORDERS is kc.VALID_SORT_ORDERS
-    assert kb.DEFAULT_CLAIM_TTL_SECONDS == kc.DEFAULT_CLAIM_TTL_SECONDS
-    assert kbd.DEFAULT_FAILURE_LIMIT == kc.DEFAULT_FAILURE_LIMIT
-    assert kbn._NOTIFY_DELIVERY_MODES is kc.NOTIFY_DELIVERY_MODES
-
-
-def test_agent_lsp_lazy_lsp_service_export():
-    """``from agent.lsp import LSPService`` keeps working via module __getattr__."""
-    from agent.lsp import LSPService
-    from agent.lsp.manager import LSPService as DirectLSPService
-
-    assert LSPService is DirectLSPService

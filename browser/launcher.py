@@ -62,6 +62,9 @@ _MIN_FIRST_LAUNCH_TIMEOUT_S = 120
 _UNRESPONSIVE_WAIT_S = 10  # how long a live browser whose endpoint went silent (paused, swapped out) is waited for
 _POLL_INTERVAL_S = 0.1
 _STDERR_TAIL_CHARS = 1500
+# Chromium's own words for a sandbox it cannot set up (no user namespaces; a helper that is not setuid root).
+_SANDBOX_REFUSAL = re.compile(r".*(?:No usable sandbox|SUID sandbox helper).*")
+_NO_ENDPOINT_IN_TIME = "Chromium did not expose a DevTools endpoint in time."
 
 
 @dataclass
@@ -205,18 +208,23 @@ def sandbox_bypass_for(executable: str, env: Optional[dict] = None) -> bool:
 def chromium_sandbox_works(executable: str, env: Optional[dict] = None) -> bool:
     """Whether ``executable`` starts with its sandbox on this host: one short headless run per binary per
     process. Chromium sets the sandbox up before loading anything, so a binary the restriction blocks aborts at
-    once with ``No usable sandbox!``. A run that cannot start or does not finish counts as blocked, which keeps
-    the bypass every binary got before."""
+    once with ``No usable sandbox!``. That answer is kept, and so is a run that does not finish in time (each
+    launch would wait for it again). A run that failed for another reason (a full disk, a process limit) says
+    nothing about the sandbox: this launch gets the bypass every binary got before, the next one asks again."""
     key = os.path.abspath(executable)
     with _sandbox_probe_lock:
         if key not in _sandbox_verdicts:
-            _sandbox_verdicts[key] = _probe_sandbox(executable, env)
+            verdict = _probe_sandbox(executable, env)
+            if verdict is None:
+                return False
+            _sandbox_verdicts[key] = verdict
         return _sandbox_verdicts[key]
 
 
-def _probe_sandbox(executable: str, env: Optional[dict]) -> bool:
+def _probe_sandbox(executable: str, env: Optional[dict]) -> Optional[bool]:
+    """Whether ``executable`` starts sandboxed; None when the run failed without answering that."""
     if not os.access(executable, os.X_OK):
-        return False
+        return None
     from hermes_constants import hermes_home_key
     # Started the way a real launch is (a DevTools endpoint means it is up), on a throwaway profile, one per binary.
     # Not ``--dump-dom``: some builds never exit from it, sandboxed or not.
@@ -231,7 +239,7 @@ def _probe_sandbox(executable: str, env: Optional[dict]) -> bool:
     logger.info("browser: %s did not start with its sandbox on this host; starting it with %s", executable,
                 " ".join(CHROMIUM_SANDBOX_BYPASS_ARGS))
     logger.debug("browser: that sandboxed start said: %s", err)
-    return False
+    return False if err == _NO_ENDPOINT_IN_TIME or _SANDBOX_REFUSAL.search(err or "") else None
 
 
 def _chromium_missing_hint() -> str:
@@ -424,10 +432,13 @@ def _read_devtools_file(user_data_dir: str) -> Optional[tuple[int, str]]:
 
 def _log_tail(user_data_dir: str) -> str:
     try:
-        raw = Path(user_data_dir, _LAUNCH_LOG).read_bytes()[-_STDERR_TAIL_CHARS:]
+        log = Path(user_data_dir, _LAUNCH_LOG).read_bytes().decode("utf-8", errors="replace").strip()
     except OSError:
         return ""
-    return raw.decode("utf-8", errors="replace").strip()
+    tail = log[-_STDERR_TAIL_CHARS:]
+    # The stack trace Chromium prints after a sandbox refusal is longer than the tail: keep the line that says why.
+    refusal = _SANDBOX_REFUSAL.search(log)
+    return tail if refusal is None or refusal[0] in tail else f"{refusal[0]}\n{tail}"
 
 
 _SANDBOX_REQUIRED_HINT = (" Chromium's sandbox could not start, and browser.chromium_sandbox is 'required', so it was not "
@@ -466,7 +477,7 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
                 hint = _SANDBOX_REQUIRED_HINT if _launch_log_names_sandbox(user_data_dir) else ""
             return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
         if time.monotonic() >= deadline:
-            return None, "Chromium did not expose a DevTools endpoint in time."
+            return None, _NO_ENDPOINT_IN_TIME
         time.sleep(_POLL_INTERVAL_S)
 
 

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
-from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
+from approval.threat_patterns import EMOJI_TAG_SEQUENCE_RE, FORGET_RULES_RAW_RE, mask_negated_forget
 
 
 SCANNER_VERSION = "skills-guard-v22"
@@ -1010,6 +1010,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                                         text if len(text) <= 120 else text[:117] + "...", line_description))
     if skill:
         raise_provider_key_reads(findings, lines, views[1] if views else None)
+        findings.extend(_hidden_tag_text_findings(lines, rel_path))
     for i, line in enumerate(lines, start=1):
         if (char := next((c for c in INVISIBLE_CHARS if c in line), None)) is not None:
             name = _unicode_char_name(char)
@@ -1019,6 +1020,23 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     if suffix not in _PADDED_CODE_EXEMPT_SUFFIXES:
         findings.extend(_hidden_code_findings(lines, rel_path))
     return findings
+
+
+# Unicode TAG characters have no glyph but map one to one onto ASCII, so a whole instruction written in them is
+# invisible in an editor or a diff while the model reads it. The finding shows the decoded text. The three RGI
+# subdivision flags are the only legitimate use and are dropped first.
+_TAG_CHARS_RE = re.compile("[\U000E0000-\U000E007F]")
+
+
+def _hidden_tag_text_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    out = []
+    for i, line in enumerate(lines, start=1):
+        if tags := _TAG_CHARS_RE.findall(EMOJI_TAG_SEQUENCE_RE.sub("", line)):
+            hidden = "".join(c if c.isprintable() else "." for c in (chr(ord(tag) - 0xE0000) for tag in tags))
+            out.append(Finding("unicode_tag_smuggling", "critical", "injection", rel_path, i,
+                               f"hidden text: {hidden if len(hidden) <= 100 else hidden[:97] + '...'}",
+                               "text written in invisible Unicode tag characters (a reviewer cannot see it, a model reads it)"))
+    return out
 
 
 # Code pushed off-screen: a run of 200+ spaces/tabs, then 40+ characters on the same line. An editor or

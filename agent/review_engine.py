@@ -206,6 +206,8 @@ def _stop_note(entry: dict[str, Any], has_text: bool) -> str:
         reason = f"reviewer ended with status {status!r}"
     elif entry.get("truncated"):
         return "⚠ Reviewer hit its iteration budget; this review may be incomplete."
+    elif entry.get("exit_reason") == "incomplete":
+        return "⚠ Reviewer stopped before finishing; this review may be incomplete."
     else:
         return ""
     return f"⚠ Review stopped early: {reason}" if has_text else f"Error: {reason}"

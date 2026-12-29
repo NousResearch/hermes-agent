@@ -481,6 +481,34 @@ def test_migration_backups_lose_world_access_and_a_container_restore_keeps_the_l
     assert live.stat().st_mode & 0o777 == backup_mode
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("container", "after"), [(True, 0o660), (False, 0o600)])
+@pytest.mark.parametrize("commit_fails", [True, False])
+def test_a_migration_that_normalizes_env_keeps_its_mode_in_a_container(
+        tmp_path, monkeypatch, container, after, commit_fails):
+    """The missing final newline makes the migration rewrite .env before any step can fail."""
+    import hermes_cli.config as cfg
+
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: container)
+    home = _migrated_home(tmp_path, monkeypatch, "A=before")
+    env_path = home / ".env"
+    env_path.chmod(0o660)
+
+    def disk_full(_config):
+        assert env_path.read_text(encoding="utf-8") == "A=before\n"
+        raise OSError("No space left on device")
+
+    if commit_fails:
+        monkeypatch.setattr(cfg, "_persist_migration", disk_full)
+        with pytest.raises(OSError, match="No space left on device"):
+            step_migrate_config()
+    else:
+        assert step_migrate_config()["ok"] is True
+
+    assert env_path.read_text(encoding="utf-8") == ("A=before" if commit_fails else "A=before\n")
+    assert env_path.stat().st_mode & 0o777 == after
+
+
 def test_a_store_update_rebuilds_plugin_packages_once_per_install_and_stays_owed_until_verified(tmp_path, monkeypatch):
     """A Store (MSIX) update starts a new install key with no dependency environment, so plugins whose
     packages were built for the old key stopped importing (#168426). Driven through boot maintenance for

@@ -147,6 +147,8 @@ _YAML_SECTIONS: dict[str, tuple[str, ...]] = {
 class CompressionConfig:
     """Configuration for trajectory compression (tokenizer / targets / protected turns / summarizer / output / processing / metrics)."""
     tokenizer_name: str = "moonshotai/Kimi-K2-Thinking"
+    # When True, loading the tokenizer runs Python code shipped in the ``tokenizer_name`` repository.
+    # Some tokenizers need it (the Kimi default does); set it to False for any that does not.
     trust_remote_code: bool = True
     target_max_tokens: int = 15250
     summary_target_tokens: int = 750
@@ -337,6 +339,10 @@ class TrajectoryCompressor:
         """Initialize HuggingFace tokenizer for token counting."""
         try:
             from transformers import AutoTokenizer
+            if self.config.trust_remote_code:
+                self.logger.warning(
+                    "trust_remote_code is on for tokenizer '%s': loading it runs code from that repository. "
+                    "Only use it with a repository you trust.", self.config.tokenizer_name)
             self.tokenizer = AutoTokenizer.from_pretrained(self.config.tokenizer_name, trust_remote_code=self.config.trust_remote_code)
             print(f"✅ Loaded tokenizer: {self.config.tokenizer_name}")
         except Exception as e:

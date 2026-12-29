@@ -43,6 +43,7 @@ from hermes_constants import (
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
+from utils.files import read_regular_text
 from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
@@ -3366,8 +3367,7 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
                 skipped.append(dir_name)
             continue
         try:
-            with open(manifest_path, "r", encoding="utf-8-sig") as f:
-                manifest = parsed_manifest(f.read()) or {}
+            manifest = parsed_manifest(read_regular_text(manifest_path)) or {}
         except OSError as exc:
             if strict and not require_kind:
                 raise

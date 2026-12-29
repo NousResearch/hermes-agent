@@ -329,6 +329,30 @@ def _live_provider_state_locked(name: str) -> tuple[bool, set[str]]:
     return still_live, active_aliases
 
 
+def _restore_bundled_auth_mirror(
+    registry: dict,
+    *,
+    name: str,
+    restored_row: Any,
+    restored_bundled: ProviderProfile,
+    builtins: frozenset,
+    mirrored: Any,
+) -> None:
+    """Restore a bundled provider's row and only the aliases it still owns."""
+    if not (isinstance(mirrored, set) and name in mirrored and name not in builtins):
+        return
+    registry[name] = restored_row
+    for alias in restored_bundled.aliases:
+        if alias == name or alias in builtins:
+            continue
+        if _ALIASES.get(alias, alias) != name:
+            continue
+        row = dict.get(registry, alias)
+        if row is not None and getattr(row, "id", None) != name:
+            continue
+        registry[alias] = restored_row
+
+
 def _reconcile_auth_registry_after_unregister(
     name: str,
     *,
@@ -359,7 +383,6 @@ def _reconcile_auth_registry_after_unregister(
             if callable(build_row):
                 restored_row = build_row(restored_bundled)
 
-        mirror_aliases_locked = getattr(plugin_auth_mod, "_mirror_aliases_locked", None)
         with _REGISTRY_LOCK:
             still_live, active_aliases = _live_provider_state_locked(name)
             owned_aliases = set(_OWNED_MIRROR_ALIASES.get(name, ())) | set(removed_aliases)
@@ -403,10 +426,37 @@ def _reconcile_auth_registry_after_unregister(
                     dict.pop(registry, alias, None)
 
             if restored_bundled is not None and not gen_changed and restored_row is not None:
-                if isinstance(mirrored, set) and name in mirrored and name not in builtins:
-                    registry[name] = restored_row
-                    if callable(mirror_aliases_locked):
-                        mirror_aliases_locked(registry, restored_row, restored_bundled, layer=None, builtins=builtins)
+                _restore_bundled_auth_mirror(
+                    registry,
+                    name=name,
+                    restored_row=restored_row,
+                    restored_bundled=restored_bundled,
+                    builtins=builtins,
+                    mirrored=mirrored,
+                )
+
+
+def _resolve_unregister_home_layer(name: str, expected: ProviderProfile | None) -> _HomeLayer | None:
+    """Find the published home layer holding *expected* (or *name*) for retirement.
+
+    Import staging (``_REGISTRATION_TARGET``) is only one candidate: ordinary
+    post-import callers run without it, so an identity-qualified retirement
+    locates the actual layer that published the exact object (bound home first,
+    then other known home layers). ``None`` means the process-wide table.
+    """
+    target = _REGISTRATION_TARGET.get()
+    if target is not None:
+        return target
+    bound = _bound_home_layer_no_refresh()
+    candidates = [bound] if bound is not None else []
+    candidates.extend(hl for hl in _HOME_LAYERS.values() if hl is not bound)
+    for hl in candidates:
+        if expected is not None:
+            if hl.registry.get(name) is expected:
+                return hl
+        elif name in hl.registry:
+            return hl
+    return None
 
 
 def unregister_provider(name: str, *, expected: ProviderProfile | None = None) -> bool:
@@ -414,24 +464,38 @@ def unregister_provider(name: str, *, expected: ProviderProfile | None = None) -
 
     Refuses to remove a live bundled provider registration. When removing an
     override of a bundled provider, restores the bundled fallback cleanly.
+    Resolves a home-local publication from the layer that owns the exact
+    object (not only while an import staging target is active).
     Returns ``True`` when the profile was removed, ``False`` otherwise.
     """
     global _PROVIDER_LIST_CACHE, _REGISTRY_GENERATION
-    layer = _REGISTRATION_TARGET.get()
-    with _REGISTRY_LOCK:
-        if layer is not None:
+    explicit_target = _REGISTRATION_TARGET.get()
+    layer = _resolve_unregister_home_layer(name, expected)
+    if layer is not None:
+        with _REGISTRY_LOCK:
             current = layer.registry.get(name)
             if current is None or (expected is not None and current is not expected):
-                return False
-            del layer.registry[name]
-            layer.owner.pop(name, None)
-            removed_aliases = tuple(a for a, target in list(layer.aliases.items()) if target == name)
-            for alias in removed_aliases:
-                layer.aliases.pop(alias, None)
-            _REGISTRY_GENERATION += 1
-            gen = _REGISTRY_GENERATION
-            restored_bundled: ProviderProfile | None = None
-        else:
+                if explicit_target is not None:
+                    return False
+                layer = None
+            else:
+                del layer.registry[name]
+                owner = layer.owner.pop(name, None)
+                if owner is not None:
+                    publication = layer.publications.get(owner)
+                    if publication is not None and publication.registry.get(name) is current:
+                        publication.registry.pop(name, None)
+                        publication.aliases = {
+                            a: t for a, t in publication.aliases.items() if t != name
+                        }
+                removed_aliases = tuple(a for a, target in list(layer.aliases.items()) if target == name)
+                for alias in removed_aliases:
+                    layer.aliases.pop(alias, None)
+                _REGISTRY_GENERATION += 1
+                gen = _REGISTRY_GENERATION
+                restored_bundled: ProviderProfile | None = None
+    if layer is None:
+        with _REGISTRY_LOCK:
             current = _REGISTRY.get(name)
             if current is None or (expected is not None and current is not expected):
                 return False
@@ -445,7 +509,9 @@ def unregister_provider(name: str, *, expected: ProviderProfile | None = None) -
                 _REGISTRY[name] = bundled
                 _SOURCES[name] = "bundled"
                 for alias in bundled.aliases:
-                    _ALIASES[alias] = name
+                    owner = _ALIASES.get(alias)
+                    if owner is None or owner == name:
+                        _ALIASES[alias] = name
                 restored_bundled = bundled
             else:
                 del _REGISTRY[name]

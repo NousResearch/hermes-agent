@@ -367,9 +367,9 @@ def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = Non
     concrete model, resolve that runtime and set ``routed=True``."""
     parent_runtime = agent._current_main_runtime()
     parent_api_mode = parent_runtime.get("api_mode") or None
-    from agent.delegated_runtime import get_delegated_runtime
+    from agent.delegated_runtime import delegated_runtime_for_agent
 
-    delegated_spec = get_delegated_runtime(parent_api_mode)
+    delegated_spec = delegated_runtime_for_agent(agent, parent_api_mode)
     resolved_parent_api_mode = (
         delegated_spec.background_review_fallback_mode
         if delegated_spec is not None and delegated_spec.background_review_fallback_mode is not None
@@ -433,9 +433,9 @@ def _parent_can_emit_tool_calls(agent: Any) -> bool:
     shim declaring ``SUPPORTS_HERMES_TOOL_CALLS = False`` (instance or class), or a delegated
     runtime with no ``background_review_fallback_mode``, is skipped — the fork would be a
     guaranteed no-op that still pays a full spawn. Silence means capable."""
-    from agent.delegated_runtime import get_delegated_runtime
+    from agent.delegated_runtime import delegated_runtime_for_agent
 
-    delegated_spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+    delegated_spec = delegated_runtime_for_agent(agent)
     if delegated_spec is not None and delegated_spec.background_review_fallback_mode is None:
         return False
     client = getattr(agent, "client", None)

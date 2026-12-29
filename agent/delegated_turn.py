@@ -139,6 +139,9 @@ def _delegated_runtime_turn(agent: Any, s: Any, spec: Any) -> Optional[dict[str,
         )
         activate = spec.activate_fallback
         if activate is not None and activate(agent, delegated_result):
+            from agent.delegated_runtime import release_delegated_runtime
+
+            release_delegated_runtime(agent)
             s.api_call_count = int(delegated_result.get("api_calls") or 0)
             s.active_system_prompt = cl._sync_failover_system_message(
                 agent, None, s.active_system_prompt,

@@ -528,9 +528,9 @@ def _codex_native_auto_compaction(agent: Any) -> bool:
 def _delegated_runtime_skips_auto_compaction(agent: Any) -> bool:
     """True when the active delegated runtime owns its own compaction so Hermes must not
     initiate preflight auto-compaction."""
-    from agent.delegated_runtime import get_delegated_runtime
+    from agent.delegated_runtime import delegated_runtime_for_agent
 
-    spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+    spec = delegated_runtime_for_agent(agent)
     if spec is None:
         return False
     if spec.api_mode == "codex_app_server":

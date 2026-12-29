@@ -1328,3 +1328,112 @@ class TestPluginContextRegistration:
             mod_name, _, attr = entry.partition(":")
             mod = importlib.import_module(mod_name)
             assert hasattr(mod, attr), entry
+
+
+class _CustodyAgent:
+    """Weakref-able bare agent for custody tests (the lease path holds a weakref)."""
+
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)
+
+
+class TestRuntimeCustody:
+    """An acquired runtime generation owns its session across unregister/reload."""
+
+    def _loop_state(self):
+        return SimpleNamespace(
+            user_message="hello", original_user_message="hello",
+            messages=[{"role": "user", "content": "hello"}],
+            effective_task_id="task-custody", _should_review_memory=False,
+            turn_id="turn-custody", api_call_count=0, active_system_prompt="sys",
+            final_response=None, _turn_exit_reason=None,
+        )
+
+    def test_acquired_generation_survives_unregister_and_closes_once(self, cleanup_modes):
+        from agent.conversation_loop import _turn_without_loop
+        from agent.delegated_runtime import get_delegated_runtime_binding
+
+        closed: list[str] = []
+
+        def _close(agent):
+            if getattr(agent, "_live_session", None) == "A":
+                closed.append("A")
+                agent._live_session = None
+
+        cleanup_modes(DelegatedRuntimeSpec(api_mode="custody_survive", run_turn=_dummy_turn, close_session=_close))
+        agent = _CustodyAgent(api_mode="custody_survive", _live_session="A")
+
+        assert _turn_without_loop(agent, self._loop_state(), "")["final_response"] == "ok"
+        binding = get_delegated_runtime_binding(agent)
+        assert binding is not None and binding.spec.api_mode == "custody_survive"
+        assert get_delegated_runtime("custody_survive") is binding.spec
+
+        # Unpublish for new admissions; the bound agent keeps its acquired generation.
+        assert unregister_delegated_runtime("custody_survive", expected=binding.spec) is True
+        res = _turn_without_loop(agent, self._loop_state(), "")
+        assert res is not None and res["final_response"] == "ok"
+
+        # Release consumes the once-only receipt: closer runs exactly once across both calls.
+        close_delegated_runtime_sessions(agent)
+        close_delegated_runtime_sessions(agent)
+        assert closed == ["A"]
+        assert agent._live_session is None
+        assert get_delegated_runtime_binding(agent) is None
+
+    def test_successor_serves_new_agents_and_never_inherits_old_agent_session(self, cleanup_modes):
+        from agent.conversation_loop import _turn_without_loop
+        from agent.delegated_runtime import get_delegated_runtime_binding
+
+        events: list[str] = []
+
+        def _turn_a(agent, **kwargs):
+            return {"final_response": "from-a", "messages": kwargs["messages"], "completed": True,
+                    "interrupted": False, "api_calls": 1, "error": None, "exit_reason": None}
+
+        def _turn_b(agent, **kwargs):
+            return {"final_response": "from-b", "messages": kwargs["messages"], "completed": True,
+                    "interrupted": False, "api_calls": 1, "error": None, "exit_reason": None}
+
+        def _close_a(agent):
+            if getattr(agent, "_owner", None) == "A":
+                events.append("close-a")
+                agent._owner = None
+
+        def _close_b(agent):
+            if getattr(agent, "_owner", None) == "B":
+                events.append("close-b")
+                agent._owner = None
+
+        spec_a = DelegatedRuntimeSpec("custody_stack", _turn_a, close_session=_close_a)
+        cleanup_modes(spec_a)
+        old_agent = _CustodyAgent(api_mode="custody_stack", _owner="A")
+        assert _turn_without_loop(old_agent, self._loop_state(), "")["final_response"] == "from-a"
+        assert get_delegated_runtime_binding(old_agent).spec is spec_a
+        assert unregister_delegated_runtime("custody_stack", expected=spec_a) is True
+
+        spec_b = DelegatedRuntimeSpec("custody_stack", _turn_b, close_session=_close_b)
+        cleanup_modes(spec_b)
+        fresh_agent = _CustodyAgent(api_mode="custody_stack", _owner="B")
+        assert _turn_without_loop(fresh_agent, self._loop_state(), "")["final_response"] == "from-b"
+        assert get_delegated_runtime_binding(fresh_agent).spec is spec_b
+        # The already-bound agent stays on its generation; the successor never touched it.
+        assert _turn_without_loop(old_agent, self._loop_state(), "")["final_response"] == "from-a"
+        assert events == []
+
+        close_delegated_runtime_sessions(old_agent)
+        assert events == ["close-a"]
+        close_delegated_runtime_sessions(fresh_agent)
+        assert events == ["close-a", "close-b"]
+
+    def test_unregistered_known_mode_is_refused_instead_of_generic_fallback(self, cleanup_modes):
+        from agent.conversation_loop import _turn_without_loop
+
+        spec = cleanup_modes(DelegatedRuntimeSpec(api_mode="custody_gone", run_turn=_dummy_turn))
+        assert unregister_delegated_runtime("custody_gone", expected=spec) is True
+
+        agent = _CustodyAgent(api_mode="custody_gone")
+        res = _turn_without_loop(agent, self._loop_state(), "")
+        assert res is not None
+        assert res["failed"] is True and res["completed"] is False
+        assert "no longer registered" in res["final_response"]
+        assert res["exit_reason"] == "delegated_runtime_unavailable"

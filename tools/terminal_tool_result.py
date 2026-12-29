@@ -208,7 +208,7 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[str, Any]], bool]:
+def _redact_spill_file(path, total_chars, hide, after="", capped: bool = False) -> tuple[list[tuple[str, Any]], bool]:
     """``(result fields, whether the whole output holds no secret)``. The spill handle
     lets the model read the omitted middle instead of
     re-running. The collector wrote it raw; redact it with the same pass so no
@@ -233,6 +233,15 @@ def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[st
     if not to_agent_visible_cache_path(path, host_spill=True):
         return [("output_total_chars", total_chars), ("truncation_note",
                 "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")], clean
+    if capped:
+        # The spill file hit its hard cap (or an I/O failure truncated it):
+        # it holds only a prefix of the stream, not the full output (#109757).
+        note = ("Output exceeded the capture window and the saved spill file hit its "
+                f"hard cap, so it holds only a capped prefix of the {total_chars:,}-char "
+                f"stream: {path} — treat it as partial output when searching it with "
+                "search_files or paging it with read_file.")
+        return [("output_total_chars", total_chars), ("full_output_path", path),
+                ("full_output_capped", True), ("truncation_note", note)], clean
     note = ("Output exceeded the capture window (head+tail shown). "
             f"Full output ({total_chars:,} chars) saved to {path} — search it with "
             "search_files or page it with read_file instead of re-running the command.")
@@ -313,7 +322,8 @@ def finalize_foreground_result(
     returncode = result.get("returncode", 0)
     # The capture window cut the raw output; what is left of a secret at a cut no longer looks like one.
     spill_fields, no_secret = _redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), hide,
-                                                 result["cut"].after_spill if result.get("cut") else "")
+                                                 result["cut"].after_spill if result.get("cut") else "",
+                                                 capped=bool(result.get("full_output_capped")))
     cut_length = 0
     if (cut := result.get("cut")) and not no_secret:
         output = cut.sealed(output, hide)

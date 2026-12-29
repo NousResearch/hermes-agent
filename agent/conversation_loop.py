@@ -1030,12 +1030,13 @@ _canon_args_cache_bytes = 0
 
 def _canonicalize_tool_call_arguments(arg_str: str) -> str:
     """Canonical wire form of a tool-call arguments JSON string; raises on malformed input
-    (the caller falls back to ``_repair_tool_call_arguments``)."""
+    (the caller falls back to ``_repair_tool_call_arguments``). Non-ASCII stays literal, as the
+    model wrote it: ``\\uXXXX`` escapes cost several times the tokens."""
     global _canon_args_cache_bytes
     cached = _CANON_ARGS_CACHE.get(arg_str)
     if cached is not None:
         return cached
-    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True)
+    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True, ensure_ascii=False)
     _CANON_ARGS_CACHE[arg_str] = canonical
     _canon_args_cache_bytes += len(arg_str) + len(canonical)
     while len(_CANON_ARGS_CACHE) > _CANON_ARGS_CACHE_MAX or (
@@ -1074,7 +1075,8 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
                 try:
                     args = _canonicalize_tool_call_arguments(fn["arguments"])
                 except Exception:
-                    args = _repair_tool_call_arguments(fn["arguments"], fn.get("name", "?"))
+                    # Canonicalized too, so the surrogate pass after this sees a lone ``\\udXXX`` half.
+                    args = _canonicalize_tool_call_arguments(_repair_tool_call_arguments(fn["arguments"], fn.get("name", "?")))
                 # Copy-on-write as defense in depth: callers may pass shallow copies, and
                 # writing into a shared tc["function"] rewrote the stored turn with "{}"
                 # on the unrepairable path (#80498).
@@ -1624,8 +1626,13 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
         s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
-    from agent.delegated_runtime import get_delegated_runtime
-    spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+    from agent.delegated_runtime import prepare_delegated_turn
+
+    spec, refused = prepare_delegated_turn(
+        agent, messages=s.messages, api_call_count=getattr(s, "api_call_count", 0)
+    )
+    if refused is not None:
+        return refused
     return _delegated_runtime_turn(agent, s, spec) if spec is not None else None
 
 

@@ -1427,9 +1427,9 @@ def _maybe_route_delegated_compaction(
     route_codex: Any,
 ) -> Optional[tuple[list, str]]:
     """Handle compaction for any registered delegated runtime; return None to continue Hermes compaction."""
-    from agent.delegated_runtime import get_delegated_runtime
+    from agent.delegated_runtime import delegated_runtime_for_agent
 
-    spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+    spec = delegated_runtime_for_agent(agent)
     if spec is None:
         return None
     if checkpoint_required and spec.refuses_checkpoint_required:

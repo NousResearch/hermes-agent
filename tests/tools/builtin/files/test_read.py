@@ -24,6 +24,18 @@ def _j(raw: str) -> dict:
     return json.loads(raw)
 
 
+def test_missing_folder_note_is_not_repeated_after_the_folder_appears(tmp_path, monkeypatch):
+    """The short-lived miss cache rechecks only the file, so it must not replay a claim about its folder."""
+    _bind_local(monkeypatch, tmp_path)
+    wanted = tmp_path / "gone" / "a.py"
+    assert "does not exist" in _j(read_file_tool(str(wanted), task_id="folder-note"))["error"]
+    wanted.parent.mkdir()
+    (wanted.parent / "ab.py").write_text("x = 1\n", encoding="utf-8")
+    again = _j(read_file_tool(str(wanted), task_id="folder-note"))
+    assert "does not exist" not in again["error"], again
+    assert again["similar_files"] == [str(wanted.parent / "ab.py")]
+
+
 @pytest.mark.parametrize("search", [False, True])
 def test_compaction_restarts_only_the_target_tasks_repeat_guard(tmp_path, monkeypatch, search):
     _bind_local(monkeypatch, tmp_path)

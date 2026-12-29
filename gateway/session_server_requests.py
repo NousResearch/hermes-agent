@@ -92,23 +92,30 @@ def may_settle(authority, actor, session_id, events) -> bool:
     return live is not None and actor in live.subscribers.values()
 
 
+def _multi_viewer_preview(pending) -> bool:
+    return (pending.method in ("preview.read", "preview.act") and not pending.replay
+            and not pending.addressed and len(pending.recipients) > 1)
+
+
 def _is_decline(pending, frame) -> bool:
     if "error" in frame:
         error = frame["error"]
         return isinstance(error, dict) and error.get("code") in _DECLINE_CODES
-    # Desktop's answerValue uses an empty string for an unavailable surface. Don't let
-    # that outrun another viewer's page. A serialized refusal is still a real answer.
-    return (not pending.replay and not pending.addressed and len(pending.recipients) > 1
-            and pending.method in ("preview.read", "preview.act")
-            and "result" in frame and frame["result"] in (None, {"value": ""}))
+    # Desktop's answerValue sends an empty string for an unavailable surface. Don't
+    # treat a serialized refusal or an unrelated result object as unavailable.
+    result = frame.get("result")
+    if result is None:
+        return "result" in frame and _multi_viewer_preview(pending)
+    return (isinstance(result, dict) and result.get("value") == "" and len(result) == 1
+            and _multi_viewer_preview(pending))
 
 
-def _all_declined(pending) -> bool:
+def _all_declined(pending, attached=None) -> bool:
     """Every viewer the request was written to has declined it, or disconnected (call under
     ``_lock``). A disconnect counts only for a request no reconnecting viewer gets again: a replayable
     prompt (sudo, secret, clarify) survives a reload of its only window, whose replay answers it."""
     return all(t in pending.declined or (not pending.replay and getattr(t, "closed", False))
-               for t in pending.recipients)
+               for t in pending.recipients if attached is None or t in attached)
 
 
 def is_response_frame(frame) -> bool:
@@ -303,8 +310,12 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
             reason = "interrupted"  # its one answerer is gone: nothing can settle it now
             break
         if target is None and pending.recipients:
+            # Leaving a chat detaches its viewer without closing the shared socket.
+            # Sample outside the registry lock, only on the existing wait path. A
+            # newly attached viewer never received this non-replayed request.
+            attached = set(events.fanout.transports()) if _multi_viewer_preview(pending) else None
             with _lock:
-                gone = _all_declined(pending)
+                gone = _all_declined(pending, attached)
             if gone:
                 reason = "interrupted"  # every recipient declined or disconnected: none is left to answer
                 break

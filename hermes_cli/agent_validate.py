@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from hermes_cli import agent_files
 from hermes_cli.plugin_validate import ValidationReport, _requires_hermes_spec_valid
+from terminal_backends.local import build_subprocess_env
 
 if TYPE_CHECKING:
     from hermes_cli.agent_catalog import AgentCatalogEntry, AgentPackage, McpServerDecl
@@ -433,7 +434,7 @@ def _git(root: Path, *args: str) -> str | None:
         run = subprocess.run(
             [exe, *safe, *args],
             cwd=root,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env=build_subprocess_env(extra={"GIT_OPTIONAL_LOCKS": "0"}),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

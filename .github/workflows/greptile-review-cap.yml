@@ -1,0 +1,47 @@
+name: Greptile review cap
+
+# Greptile reviews every push and has no "at most N reviews" setting. It does skip PRs carrying the
+# `no-greptile` label (.greptile/config.json), and it rewrites its summary comment with
+# "Reviews (N)" each time a review finishes. So: once N reaches the cap, add the label.
+#
+# To get one more automatic round, remove the label and push; the review that follows puts it back.
+#
+# issue_comment runs this file from the default branch, so it has a write token on fork PRs too and
+# a PR cannot edit it. The comment body is only matched against a pattern, never executed.
+
+on:
+  issue_comment:
+    types: [created, edited]
+
+permissions: {}
+
+jobs:
+  cap:
+    name: Stop Greptile after two reviews
+    if: >-
+      github.event.issue.pull_request && github.event.comment.user.login == 'greptile-apps[bot]' &&
+      contains(github.event.comment.body, '<sub>Reviews (') &&
+      !contains(github.event.issue.labels.*.name, 'no-greptile')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Label the PR once the cap is reached
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_REVIEWS: "2"
+          BODY: ${{ github.event.comment.body }}
+          OLD_BODY: ${{ github.event.changes.body.from }}
+          LABELS_URL: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels
+        run: |
+          # The counter is in the footer, so the last match wins over anything quoted above it.
+          count() { grep -oE '<sub>Reviews \([0-9]+\)' <<<"$1" | tail -n 1 | tr -dc '0-9' || true; }
+          reviews=$(count "$BODY")
+          previous=$(count "$OLD_BODY")
+          echo "Greptile reviews: ${previous:-none} -> ${reviews:-none}"
+          # Only a finished review raises the counter. Any other edit must not put back a label
+          # someone removed to get another round.
+          if [ "${reviews:-0}" -ge "$MAX_REVIEWS" ] && [ "${reviews:-0}" -gt "${previous:-0}" ]; then
+            gh api -X POST "$LABELS_URL" -f 'labels[]=no-greptile' --silent
+          fi

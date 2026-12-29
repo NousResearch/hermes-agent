@@ -456,7 +456,7 @@ dashboard:
   hsts: true
 ```
 
-With it on, the Webapp listener and `hermes dashboard` add `Strict-Transport-Security: max-age=86400` (one day) to every response to a request that arrived over HTTPS, as reported in `X-Forwarded-Proto` by a loopback or `trusted_proxies` TLS terminator behind the sign-in gate. A plain-HTTP response never carries it. Restart the gateway or the dashboard after changing the setting.
+With it on, the Webapp listener and `hermes dashboard` add `Strict-Transport-Security: max-age=86400` (one day) to the pages and API responses they serve for a request that arrived over HTTPS, as reported in `X-Forwarded-Proto` by a loopback or `trusted_proxies` TLS terminator behind the sign-in gate. A plain-HTTP response never carries it. Restart the gateway or the dashboard after changing the setting.
 
 - **It covers the host name, not the port.** A browser that received the header refuses plain `http://` for that name on every port until the day is over. Another service reached as `http://<same name>:3000` stops opening in that browser. Turn it on only when everything under that name is served over HTTPS.
 - **Turning it off does not clear browsers.** They keep the rule until it expires, at most a day after the last visit.

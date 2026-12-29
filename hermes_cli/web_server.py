@@ -69,7 +69,6 @@ _log = logging.getLogger(__name__)
 
 from hermes_cli.web_server_lifecycle import (
     _dashboard_forwarded_allow_ips,
-    hsts_app,
     _announce_launch_link,
     _eager_reconcile_own_session_db,
     _maybe_open_browser,
@@ -1246,6 +1245,10 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         from hermes_cli.web_server_idle_exit import IdleClientTracker, wrap_asgi_with_ws_tracking
         app.state.live_sockets = IdleClientTracker()
         served_app = wrap_asgi_with_ws_tracking(served_app, app.state.live_sockets)
+
+    # Imported here: a gateway updated in place mounts this module beside the lifecycle module it loaded at
+    # boot, from before this name existed, and it never calls this function.
+    from hermes_cli.web_server_lifecycle import hsts_app
 
     _uvicorn_console_logging()  # log_config=None: uvicorn's dictConfig would close every live handler
     config = uvicorn.Config(

@@ -65,6 +65,17 @@ def test_off_by_default(dashboard_setting):
     assert HSTS not in _get(_webapp()).headers
 
 
+@pytest.mark.parametrize("dashboard", [{}, {"hsts": False}, {"hsts": "true"}])
+def test_off_serves_the_very_same_app(dashboard_setting, monkeypatch, dashboard):
+    """Nothing is put in front of either listener's app unless the setting is on."""
+    dashboard_setting(**dashboard)
+    monkeypatch.setattr(web_server.app.state, "auth_required", True, raising=False)
+    served = _plain_app()
+
+    assert build_listener_server(served, "127.0.0.1", 0, auth_required=True, lifespan="off")[0].app is served
+    assert web_server._build_uvicorn_server("127.0.0.1", 0)[0].app is web_server.app
+
+
 @pytest.mark.parametrize("value", [False, None, "true", 1, "yes"])
 def test_only_true_turns_it_on(dashboard_setting, value):
     dashboard_setting(hsts=value)
@@ -117,7 +128,7 @@ def test_a_value_the_app_set_is_kept(dashboard_setting):
 
 @pytest.mark.parametrize(("enabled", "expected"), [(True, "max-age=86400"), (False, None)])
 def test_the_dashboard_listener_follows_the_same_setting(dashboard_setting, monkeypatch, enabled, expected):
-    """``hermes dashboard`` builds its own server: the sign-in redirect it answers with carries the header."""
+    """``hermes dashboard`` builds its own server: its health answer carries the header."""
     dashboard_setting(hsts=enabled)
     monkeypatch.setattr(web_server.app.state, "auth_required", True, raising=False)
     config, _server = web_server._build_uvicorn_server("127.0.0.1", 0)
@@ -126,4 +137,5 @@ def test_the_dashboard_listener_follows_the_same_setting(dashboard_setting, monk
     with TestClient(config.loaded_app, client=PROXY, follow_redirects=False) as client:
         response = client.get("/api/health", headers=VIA_HTTPS)
 
+    assert response.status_code == 200, response.text
     assert response.headers.get(HSTS) == expected

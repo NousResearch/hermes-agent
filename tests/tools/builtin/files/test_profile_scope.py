@@ -91,7 +91,7 @@ def test_profiles_reach_each_other_until_one_turns_it_off(homes):
     for caller, owner, name in ((root, eva, "eva"), (eva, root, "root"), (eva, bob, "bob")):
         assert f"{name} note marker" in _call(caller, "read_file", path=str(_note(owner)))["content"]
         found = _call(caller, "search_files", pattern="note marker", path=str(owner / "memories"))
-        assert f"{name} note marker" in json.dumps(found)
+        assert f"{name} note marker" in json.dumps(found) and "_omitted" not in found
         assert not _call(caller, "write_file", path=str(owner / "new.md"), content="written\n").get("error")
         assert (owner / "new.md").read_text(encoding="utf-8") == "written\n"
         assert not _call(caller, "patch", path=str(owner / "new.md"), old_string="written",
@@ -131,13 +131,23 @@ def test_own_home_and_workspace_stay_usable(homes):
         assert "work note marker" in json.dumps(_call(caller, "search_files", pattern="note marker", path=str(work)))
 
 
+def test_omitted_note_names_a_profile_only_for_a_profile_row(homes):
+    root, eva, _bob, _work = homes
+    (root / "auth.json").write_text("note marker\n", encoding="utf-8")
+    plain = _call(root, "search_files", pattern="note marker", path=str(root))
+    assert plain["_omitted"].startswith("1 result(s) omitted") and "profile" not in plain["_omitted"]
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    both = _call(root, "search_files", pattern="note marker", path=str(root))
+    assert both["_omitted"].startswith("2 result(s) omitted") and _SETTING in both["_omitted"]
+
+
 def test_search_from_above_leaves_the_other_profiles_rows_out(homes):
     root, eva, bob, _work = homes
     (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
     for scope, kept in ((root, root), (root / "profiles", bob)):
         for extra in ({}, {"output_mode": "files_only"}, {"output_mode": "count"}):
             found = json.dumps(_call(root, "search_files", pattern="note marker", path=str(scope), **extra))
-            assert str(_note(kept)) in found, found
+            assert str(_note(kept)) in found and _SETTING in found, found
             assert "eva note marker" not in found and str(eva) not in found, found
         listed = json.dumps(_call(root, "search_files", pattern="MEMORY.md", target="files", path=str(scope)))
         assert str(_note(kept)) in listed and str(eva) not in listed, listed

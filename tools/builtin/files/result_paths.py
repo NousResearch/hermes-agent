@@ -24,6 +24,7 @@ class ResultPaths:
         self._folders: dict[str, str | None] = {}
         self._resolved: dict[str, tuple[str, bool]] = {}
         self._blocked: dict[str, bool] = {}
+        self._other_profile = False  # a path was refused only as another profile's file
 
     @cached_property
     def _index(self) -> ReadDenyIndex:
@@ -65,6 +66,16 @@ class ResultPaths:
         ``file_tools.allow_cross_profile`` keeps out of reach."""
         if path not in self._blocked:
             resolved, followed = self._resolve(path)
-            self._blocked[path] = bool(read_block_error(resolved, self._index, resolved=resolved if followed else None)
-                                       or self._profiles.refusal(resolved))
+            denied = bool(read_block_error(resolved, self._index, resolved=resolved if followed else None))
+            if not denied and self._profiles.refusal(resolved):
+                denied = self._other_profile = True
+            self._blocked[path] = denied
         return self._blocked[path]
+
+    def omitted_note(self, count: int) -> str:
+        """What the model is told about *count* rows ``blocked`` took out of the answer."""
+        note = (f"{count} result(s) omitted because they target credential, "
+                "token, cache, or secret-bearing environment files.")
+        if self._other_profile:
+            note += " Some are in another profile's home (file_tools.allow_cross_profile)."
+        return note

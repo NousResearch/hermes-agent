@@ -1434,9 +1434,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                 result_dict["matches"] = result.to_dict().get("matches", [])
 
         if omitted:
-            result_dict["_omitted"] = (
-                f"{omitted} result(s) omitted because they target credential, token, cache, or "
-                "secret-bearing environment files, or files in a profile home closed to this profile.")
+            result_dict["_omitted"] = paths.omitted_note(omitted)
 
         # No early return on a cached miss — same rationale as the read path.
         _search_err = result_dict.get("error") or ""

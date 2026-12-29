@@ -658,7 +658,8 @@ def make_tool_result_message(
     return message
 
 
-# Tools whose results carry attacker-controllable content, wrapped whatever their length. x_search quotes
+# Tools whose results carry attacker-controllable content, wrapped whatever their length (a short
+# sentence can be an instruction too); only an empty result stays plain. x_search quotes
 # public X posts, which anyone can write.
 _UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search", "x_search"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
@@ -760,10 +761,13 @@ def _neutralize_delimiters(content: str) -> str:
 def _maybe_wrap_untrusted(name: str, content: Any) -> Any:
     """Wrap untrusted content from tool ``name`` in untrusted-data delimiters: strings are neutralized
     and wrapped in exactly one block; text parts of a multimodal list are wrapped individually
-    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-str/list content.
+    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-str/list content and
+    for empty text, which has nothing to mark.
     Deliberately no "already wrapped" fast-path: it would be attacker-forgeable,
     so harmless re-wrapping is the safe choice."""
     if isinstance(content, str):
+        if not content:
+            return content
         safe_content = _neutralize_delimiters(content)
         return (
             f'<untrusted_tool_result source="{name}">\n'

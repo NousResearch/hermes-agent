@@ -934,6 +934,7 @@ GITHUB_UNREACHABLE_NOTICE = ("Update failed: GitHub couldn't be reached. There m
 _NO_ANSWER_TEXT = (
     "Could not resolve host", "Failed to connect to", "Couldn't connect to server", "Could not connect to server",
     "Connection timed out", "Operation timed out", "Operation too slow", "Connection reset by peer",
+    "Connection was reset", "Connection was aborted",  # Git for Windows
     "Empty reply from server", "Network is unreachable", "No route to host",
     "timed out after",  # _git_run's own NETWORK_GIT_TIMEOUT_SECONDS text
 )
@@ -981,6 +982,7 @@ def github_unreachable(failure) -> bool:
     rejected credential, a refused request or a local error is not "unreachable": each has its own fix.
     """
     import socket
+    import ssl
     import urllib.error
 
     seen = set()
@@ -999,7 +1001,11 @@ def github_unreachable(failure) -> bool:
             return github_unreachable(output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output))
         if isinstance(failure, urllib.error.HTTPError):
             return failure.code >= 500
-        if isinstance(failure, (urllib.error.URLError, TimeoutError, ConnectionError, socket.gaierror)):
+        if isinstance(failure, urllib.error.URLError):
+            # A bad certificate, or a proxy's own 4xx refusal, is not fixed by trying again later.
+            return not (isinstance(failure.reason, ssl.SSLCertVerificationError)
+                        or "Tunnel connection failed: 4" in str(failure.reason))
+        if isinstance(failure, (TimeoutError, ConnectionError, socket.gaierror)):
             return True
         failure = failure.__cause__ or failure.__context__
     return False

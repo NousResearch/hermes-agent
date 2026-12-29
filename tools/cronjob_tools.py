@@ -1404,6 +1404,14 @@ def _cronjob_handler(args, **kw):
     ``monitor_script``/``monitor_url`` pair (legacy field names still accepted). A model-initiated
     create or update waits for the user's approval first."""
     _mon_script, _mon_url = _split_monitor_arg(args.get("monitor"), args.get("monitor_script"), args.get("monitor_url"))
+    if isinstance(args.get("enabled_toolsets"), list):
+        # A session started with its own toolset list schedules nothing wider. The checked list also
+        # replaces the model's in raw_args, which a turn-end card replays outside the turn.
+        toolsets, refusal = consent.named_toolsets_for_session(args["enabled_toolsets"])
+        if refusal:
+            return tool_error(refusal, success=False)
+        args = dict(args)
+        args["enabled_toolsets"] = toolsets
     return cronjob(
         action=args.get("action", ""),
         include_disabled=args.get("include_disabled", True),

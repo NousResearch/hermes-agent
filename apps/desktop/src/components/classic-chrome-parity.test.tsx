@@ -73,7 +73,7 @@ it('sets docked sidebar corner flags only for outer corners the headerless sideb
   const base = { active: undefined, activeId: 'sessions', headerVisible: false, isEmpty: false, portal: true }
   const { rerender, unmount } = renderHook(
     (props: Parameters<typeof useZoneFrameAttrs>[0]) => useZoneFrameAttrs(props),
-    { initialProps: { ...base, edges: { bottom: true, left: true, right: false, top: true } } }
+    { initialProps: { ...base, edges: { bottom: true, left: true, right: false, top: true }, minimized: false } as Parameters<typeof useZoneFrameAttrs>[0] }
   )
 
   expect(root.hasAttribute('data-sessions-docked')).toBe(true)

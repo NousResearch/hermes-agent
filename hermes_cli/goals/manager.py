@@ -8,7 +8,13 @@ failures are fail-OPEN (``continue``); the turn budget is the backstop.
 
 from __future__ import annotations
 
-from .judge_route import _goal_judge_setting, _pid_alive, _session_waiting
+from .judge_route import (  # re-exported for existing importers
+    _extract_json_object,
+    _goal_judge_setting,
+    _parse_judge_response,
+    _pid_alive,
+    _session_waiting,
+)
 import asyncio
 import contextlib
 import hashlib
@@ -845,70 +851,6 @@ def _goal_judge_timeout() -> float:
     return _goal_judge_setting("timeout", DEFAULT_JUDGE_TIMEOUT, float)
 
 
-def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
-    """Best-effort: strip code fences, parse the blob, else pull the first ``{...}`` out."""
-    if not raw:
-        return None
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        nl = text.find("\n")   # peel off leading json/JSON tag
-        if nl != -1:
-            text = text[nl + 1:]
-    try:
-        data = json.loads(text)
-    except Exception:
-        from agent.subagents.output_schema import first_json_object
-
-        return first_json_object(text)
-    return data if isinstance(data, dict) else None
-
-
-def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, Any]]]:
-    """Parse the judge's reply, fail-open. Returns ``(verdict, reason, parse_failed, wait_directive)``.
-
-    ``parse_failed`` flags non-JSON output so callers can auto-pause after N in a row.
-    ``wait_directive`` is ``{"session_id"}`` / ``{"pid"}`` / ``{"seconds"}`` for a ``wait``
-    verdict; a wait with no target is downgraded to ``continue``. Accepts ``{"verdict": ...}`` and
-    the legacy ``{"done": <bool>}`` shape.
-    """
-    if not raw:
-        return "continue", "judge returned empty response", True, None
-    data = _extract_json_object(raw)
-    if data is None:
-        return "continue", f"judge reply was not JSON: {_truncate(raw, 200)!r}", True, None
-
-    reason = str(data.get("reason") or "").strip() or "no reason provided"
-    verdict_raw = data.get("verdict")
-    if isinstance(verdict_raw, str):
-        verdict = verdict_raw.strip().lower().replace("-", "_").replace(" ", "_")
-    else:
-        done_val = data.get("done")
-        done = done_val.strip().lower() in {"true", "yes", "1", "done"} if isinstance(done_val, str) else bool(done_val)
-        verdict = "done" if done else "continue"
-    if verdict not in {"done", "blocked", "needs_user", "needs_external", "continue", "wait"}:
-        verdict = "continue"
-    if verdict != "wait":
-        return verdict, reason, False, None
-
-    def _first_int(*keys: str) -> Optional[int]:
-        for k in keys:
-            try:
-                iv = int(data[k]) if data.get(k) is not None else 0
-            except (TypeError, ValueError):
-                continue
-            if iv > 0:
-                return iv
-        return None
-
-    # Only a timed back-off: the judge never parks the goal on a process (a pid/session target is a
-    # heuristic process wait; explicit ``/goal wait <pid|session>`` from the user is the only one).
-    seconds = _first_int("wait_for_seconds", "seconds", "wait_seconds")
-    if seconds is not None:
-        return "wait", reason, False, {"seconds": seconds}
-    return "continue", f"{reason} (wait verdict had no target — continuing)", False, None
-
-
 def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout: Optional[float]) -> str:
     """Route through call_llm so auxiliary.goal_judge.* config (provider/model, extra_body,
     reasoning_effort, retries) all apply. Returns the raw reply text."""
@@ -1155,6 +1097,15 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
+        # The identity of the row as it was last PERSISTED, not as it is now in
+        # memory. A conditional write must be judged against this: comparing
+        # against the live object would treat our own unpersisted deltas (a
+        # turn spent, a wait barrier set) as evidence that someone else won the
+        # row, rejecting legitimate writes; and it would let a stale writer
+        # whose snapshot matches its own mutation overwrite a newer goal.
+        self._persisted_identity: Optional[dict[str, Any]] = (
+            _identity(self._state) if self._state is not None else None
+        )
         self._judged: Optional[dict[str, Any]] = None
         self.superseded = False
 
@@ -1170,7 +1121,7 @@ class GoalManager:
         """
         outer = self._judged
         if outer is None:
-            self._judged = _identity(self._state) if self._state is not None else None
+            self._judged = self._persisted_identity
         try:
             yield
         finally:
@@ -1180,6 +1131,7 @@ class GoalManager:
         """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on)."""
         self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
         self._state = load_goal(self.session_id)
+        self._persisted_identity = _identity(self._state) if self._state is not None else None
 
     # --- introspection ------------------------------------------------
 
@@ -1255,9 +1207,11 @@ class GoalManager:
                 lambda sid, raw: _write_goal(db, _meta_key(sid), state, new_blocker, expected=raw))
             self.superseded = landed is None
             if landed:
-                self.session_id, self._judged = landed, _identity(state)  # a barrier may clear before the verdict is saved
+                self.session_id, self._judged = landed, _identity(state)
+                self._persisted_identity = _identity(state)
             return state
         save_goal(self.session_id, state, new_blocker=new_blocker)
+        self._persisted_identity = _identity(state)
         return state
 
     def _require_goal(self, expected_title: str | None = None, expected_created_at: float | None = None) -> GoalState:
@@ -1336,45 +1290,59 @@ class GoalManager:
         return _decision("active", True, self.next_continuation_prompt(), "continue", "goal edited", "")
 
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
-        """Attach or replace the completion contract on the active goal."""
+        """Attach or replace the completion contract. Raises ``RuntimeError`` if superseded."""
         if self._state is None:
             return None
-        self._state.contract = contract or GoalContract()
-        self._state.evidence.clear()
-        return self._save()
+
+        def apply(goal: GoalState) -> None:
+            goal.contract = contract or GoalContract()
+            goal.evidence.clear()
+
+        return self._mutate(self._state, apply)
 
     def pause(self, reason: str = "user-paused") -> Optional[GoalState]:
-        # NOT guarded: pause persists the caller's whole in-memory state,
-        # including advances made since the last write (turns_used, wait
-        # barriers). A snapshot CAS here would reject those legitimate writes
-        # as "replaced" when the durable row simply has not seen them yet.
+        """Pause the goal. Raises ``RuntimeError`` if another writer replaced it.
+
+        The conditional write is judged against the last PERSISTED identity, so
+        the caller's own unpersisted advances (a turn spent, a barrier set)
+        still land here rather than being mistaken for someone else's edit.
+        """
         if not self._state:
             return None
-        self._state.status = "paused"
-        self._state.paused_reason = reason
-        self._state.clear_wait()   # a wait barrier is meaningless once paused
-        return self._save()
+
+        def apply(goal: GoalState) -> None:
+            goal.status = "paused"
+            goal.paused_reason = reason
+            goal.clear_wait()   # a wait barrier is meaningless once paused
+
+        return self._mutate(self._state, apply)
 
     def resume(self, *, reset_budget: Optional[bool] = None, max_turns: Optional[int] = None) -> Optional[GoalState]:
-        """Reactivate with the remaining turns unless exhausted or given a new budget."""
+        """Reactivate with the remaining turns unless exhausted or given a new budget.
+
+        Raises ``RuntimeError`` if another writer replaced the goal meanwhile.
+        """
         if not self._state:
             return None
-        if max_turns:
-            self._state.max_turns = int(max_turns)
-        self._state.status = "active"
-        self._state.paused_reason = None
-        self._state.resumed_at = time.time()
-        self._state.clear_wait()   # resuming starts fresh
-        self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
-        self._state.blocker_verify_pending = False
-        # User resumes invalidate stale judges and queued continuations even when
-        # the budget carries over. Automatic blocker checks stay in the same round.
-        if reset_budget is not False:
-            self._state.round += 1
-            self._state.edited_round_key = ""
-            if reset_budget or max_turns or self._state.turns_used >= self._state.max_turns:
-                self._state.turns_used = 0
-        return self._save()
+
+        def apply(goal: GoalState) -> None:
+            if max_turns:
+                goal.max_turns = int(max_turns)
+            goal.status = "active"
+            goal.paused_reason = None
+            goal.resumed_at = time.time()
+            goal.clear_wait()   # resuming starts fresh
+            goal.blocker_checks, goal.next_blocker_check_at = 0, 0.0
+            goal.blocker_verify_pending = False
+            # User resumes invalidate stale judges and queued continuations even when
+            # the budget carries over. Automatic blocker checks stay in the same round.
+            if reset_budget is not False:
+                goal.round += 1
+                goal.edited_round_key = ""
+                if reset_budget or max_turns or goal.turns_used >= goal.max_turns:
+                    goal.turns_used = 0
+
+        return self._mutate(self._state, apply)
 
     def clear(self) -> None:
         """Clear the goal.
@@ -1402,14 +1370,18 @@ class GoalManager:
 
         Internal settlement path: callers read ``superseded`` rather than
         expecting an exception, so a superseded write stays silent here. The
-        user-facing commands (clear/pause/remove) raise instead.
+        write is still conditional -- a stale settlement must not overwrite a
+        goal another writer replaced -- it just reports that through
+        ``superseded`` instead of raising.
         """
         if not self._state:
             return
-        self._state.status = "done"
-        self._state.last_verdict = "done"
-        self._state.last_reason = reason
-        self._save()
+        self.superseded = False
+        with self.unless_replaced():
+            self._state.status = "done"
+            self._state.last_verdict = "done"
+            self._state.last_reason = reason
+            self._save()
 
     # --- /goal add|remove|subgoals user controls ---------------------------------------
 
@@ -1496,8 +1468,7 @@ class GoalManager:
             max_retries=int(max_retries) if max_retries else DEFAULT_GATE_MAX_RETRIES,
             frozen=frozen,
         )
-        state.gates.append(gate)
-        self._save()
+        self._mutate(state, lambda s: s.gates.append(gate))
         return gate
 
     def remove_gate(self, index_1based: int) -> str:
@@ -1595,13 +1566,17 @@ class GoalManager:
     # --- /goal wait barrier -------------------------------------------
 
     def _park(self, reason: str, **barrier) -> GoalState:
+        """Park the loop until a barrier clears. Raises ``RuntimeError`` if superseded."""
         state = self._require_active()
-        state.clear_wait()
-        for k, v in barrier.items():
-            setattr(state, k, v)
-        state.waiting_reason = (reason or "").strip() or None
-        state.waiting_since = time.time()
-        return self._save()
+
+        def apply(goal: GoalState) -> None:
+            goal.clear_wait()
+            for k, v in barrier.items():
+                setattr(goal, k, v)
+            goal.waiting_reason = (reason or "").strip() or None
+            goal.waiting_since = time.time()
+
+        return self._mutate(state, apply)
 
     def wait_on(self, pid: int, reason: str = "") -> GoalState:
         """Park the goal loop until a background PID exits (no turn burned, no judge call). For a

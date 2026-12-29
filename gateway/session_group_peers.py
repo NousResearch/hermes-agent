@@ -166,7 +166,7 @@ def register(service, params):
         'room_id': room_id, 'home_install_id': gateway_id, 'authority_gateway_id': gateway_id,
         'authority_epoch': epoch, 'member_id': member_id, 'target_profile': profile})
     publish_route(service, (gateway_id, epoch), room_id=room_id, member_id=member_id, profile=profile, grant=grant,
-                  client=client, catalog=catalog)
+                  client=client, catalog=catalog, repin_member=True)
     return {'registered': True, 'mode': 'relay' if connection_id else 'direct', 'transport_security': security,
             'target_install_id': catalog.installation_id, 'target_profile': profile}
 

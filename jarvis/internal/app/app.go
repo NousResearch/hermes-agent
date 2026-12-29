@@ -17,6 +17,7 @@ import (
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/config"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/contextwindow"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/conversation"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/devices"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/llm"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/memory"
@@ -43,6 +44,7 @@ type App struct {
 	Identity *identity.Service
 	Memory   *memory.Service
 	Skills   *skills.Service
+	Devices  *devices.Service
 	Runner   *agent.Runner
 	Tasks    *tasks.Worker
 	Service  *api.Service
@@ -109,6 +111,7 @@ func (a *App) build(ctx context.Context) error {
 	}
 	a.onClose(library.Close)
 	a.Skills = skills.NewService(a.Store, library)
+	a.Devices = &devices.Service{Store: a.Store}
 	a.Schedules = &scheduler.Service{Store: a.Store, Log: a.Log, Now: time.Now}
 	registry := tools.NewRegistry() // filled below: delegation needs the engine, which needs the registry
 	prompt := &agent.PromptBuilder{Name: cfg.Agent.Name, Now: time.Now, Sections: []agent.PromptSection{a.memorySection, a.skillSection}}
@@ -132,7 +135,7 @@ func (a *App) build(ctx context.Context) error {
 		Handlers: map[string]tasks.Handler{tasks.KindPrompt: prompter.Handle}}
 	a.Service = api.New(api.Deps{
 		Accounts: a.Store, Conversations: a.Store, Permissions: a.Store, Memory: a.Memory,
-		Tasks: a.Store, Schedules: a.Schedules, Skills: a.Skills, Sessions: sessions, Runner: a.Runner, Broker: broker,
+		Tasks: a.Store, Schedules: a.Schedules, Skills: a.Skills, Devices: a.Devices, Sessions: sessions, Runner: a.Runner, Broker: broker,
 		Limits: api.Limits{MaxIterations: cfg.Agent.MaxIterations, TokenBudget: cfg.Agent.TokenBudget},
 		Log:    a.Log, Metrics: metrics, Limiter: api.NewLimiter(cfg.HTTP.RequestsPerMin),
 	})
@@ -208,6 +211,7 @@ func (a *App) Handler() http.Handler {
 	return httptransport.NewHandler(httptransport.Options{
 		Endpoints:    a.Service.Endpoints(),
 		Auth:         a.Identity,
+		Gateways:     a.Devices,
 		Ready:        a.Ready,
 		Log:          a.Log,
 		MaxBodyBytes: a.Config.HTTP.MaxBodyBytes,

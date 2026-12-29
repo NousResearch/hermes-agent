@@ -15,6 +15,7 @@ func (a *App) Work(ctx context.Context) {
 	wg.Go(func() { a.Tasks.Work(ctx, w.Concurrency, w.Poll) })
 	wg.Go(func() { a.every(ctx, max(w.Poll, time.Second), "schedules", a.tick) })
 	wg.Go(func() { a.every(ctx, 15*time.Second, "expire approvals", a.expireApprovals) })
+	wg.Go(func() { a.every(ctx, 10*time.Second, "settle device commands", a.Devices.Sweep) })
 	wg.Go(func() { a.every(ctx, 10*time.Second, "embed memories", a.embedMemories) })
 	wg.Go(func() { a.every(ctx, time.Hour, "prune", a.prune) })
 }

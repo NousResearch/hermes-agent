@@ -1,8 +1,8 @@
 """Truncate-and-store pipeline for web_extract (no LLM).
 
 Pages at or under the char budget are returned whole; larger pages become a head+tail window plus a
-footer that says how much is shown, where the full text is stored (cache/web) and the exact read_file
-call that pages the omitted middle. Inline base64 images become ``[IMAGE: alt]`` placeholders. Logs under the
+footer that says how much is shown, where to find the saved copy, how to read it, and whether
+the storage limit cut it short. Inline base64 images become ``[IMAGE: alt]`` placeholders. Logs under the
 origin (tools.web_tools) logger.
 """
 
@@ -14,7 +14,7 @@ from tools.results import spill_session_text
 logger = logging.getLogger("tools.web_tools")
 
 # Per-page char budget sent to the model (override: web.extract_char_limit); larger pages are head+tail
-# truncated, full text stored on disk.
+# truncated, with a bounded copy stored for paging.
 # Per-vendor client construction, request helpers and response normalizers live in
 # plugins.web.<vendor>.provider (parallel / tavily / firecrawl) since PR #25182.
 DEFAULT_EXTRACT_CHAR_LIMIT = 15000
@@ -90,8 +90,8 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
 
 def _truncate_with_footer(content: str, url: str, char_limit: int) -> tuple[str, bool]:
     """Return (model_text, was_truncated). Pages over ``char_limit`` become a ~75% head / ~25% tail window cut
-    on line boundaries, plus a footer saying how much is shown, where the full text is stored, and the
-    read_file call that pages the omitted middle. Deterministic."""
+    on line boundaries, plus a footer saying how much is shown, how to read the saved copy and whether
+    it was capped. Deterministic."""
     if len(content) <= char_limit:
         return content, False
     head_budget = int(char_limit * 0.75)
@@ -117,12 +117,20 @@ def _truncate_with_footer(content: str, url: str, char_limit: int) -> tuple[str,
     if stored_path:
         # read_file is 1-indexed; +2 lands on the first line after the shown head.
         middle_start_line = head.count("\n") + 2
-        footer_lines += [
-            f"Full text saved to: {stored_path}",
-            f'To read the omitted middle: read_file path="{stored_path}" '
-            f"offset={middle_start_line} limit=200  (the file is the complete page; "
-            f"raise/lower offset to page through it).",
-        ]
+        read_cmd = f'read_file path="{stored_path}" offset={middle_start_line} limit=200'
+        if len(content) > MAX_STORED_TEXT_CHARS:
+            footer_lines += [
+                f"Partial text saved to: {stored_path}",
+                f"Only the first {MAX_STORED_TEXT_CHARS:,} characters were stored. "
+                "Try a more specific URL for the rest.",
+                f"To read within the saved prefix: {read_cmd}",
+            ]
+        else:
+            footer_lines += [
+                f"Full text saved to: {stored_path}",
+                f"To read the omitted middle: {read_cmd}  (the file is the complete page; "
+                f"raise/lower offset to page through it).",
+            ]
     else:
         footer_lines.append(
             "Full text could not be stored; re-run web_extract on a more "

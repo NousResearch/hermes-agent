@@ -1,0 +1,14 @@
+version: "2"
+linters:
+  default: standard
+  enable: [bodyclose, errorlint, gosec, misspell, nilerr, noctx, rowserrcheck, sqlclosecheck, unconvert, unparam, wastedassign]
+  settings:
+    gosec:
+      excludes: [G304] # reading files named by the operator or confined by os.Root is the job
+    errcheck:
+      exclude-functions: ["fmt.Fprintf", "fmt.Fprintln", "(io.Closer).Close", "(net.Conn).Close", "(*os.File).Close", "(io.ReadCloser).Close"]
+  exclusions:
+    presets: [std-error-handling]
+    rules:
+      - path: _test\.go
+        linters: [gosec, noctx, errcheck, bodyclose, unparam]

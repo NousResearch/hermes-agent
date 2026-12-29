@@ -1,0 +1,5 @@
+.env
+.env.*
+!.env.example
+docs/
+**/*_test.go

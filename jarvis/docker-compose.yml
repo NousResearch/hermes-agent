@@ -1,0 +1,52 @@
+# Local development: PostgreSQL with pgvector, migrations, API and worker.
+#   cp .env.example .env   # then set NVIDIA_API_KEY
+#   docker compose up --build
+name: jarvis
+
+x-app: &app
+  build: .
+  env_file: [{path: .env, required: false}]
+  environment: &env
+    DATABASE_URL: postgres://jarvis:${POSTGRES_PASSWORD:-jarvis}@db:5432/jarvis?sslmode=disable
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: jarvis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jarvis}
+      POSTGRES_DB: jarvis
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5433}:5432"]
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jarvis -d jarvis"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *app
+    entrypoint: ["/usr/local/bin/jarvis", "migrate"]
+    depends_on: {db: {condition: service_healthy}}
+
+  api:
+    <<: *app
+    ports: ["127.0.0.1:${JARVIS_PORT:-8080}:8080"]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    restart: unless-stopped
+
+  worker:
+    <<: *app
+    entrypoint: ["/usr/local/bin/worker"]
+    environment:
+      <<: *env
+      JARVIS_WORKSPACE: ${JARVIS_CONTAINER_WORKSPACE:-}
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    restart: unless-stopped
+
+volumes:
+  db:

@@ -1,0 +1,17 @@
+Jarvis
+Copyright (c) 2026 the Jarvis contributors
+
+Jarvis is a re-engineering in Go of Hermes Agent and lives in a fork of it.
+
+  Hermes Agent
+  Copyright (c) 2025 Nous Research
+  Licensed under the MIT License (see LICENSE)
+
+The Go code is original. These parts adapt text or rules of Hermes Agent:
+
+  - internal/security: framing of untrusted tool results and injection patterns
+  - internal/contextwindow: sections of the compaction summary and its reference-only prefix
+  - internal/agent: guardrail thresholds, parallel planning rules, guidance to the model
+  - internal/llm/nvidia: request adjustments for NVIDIA NIM and Moonshot tool schemas
+
+Third-party Go modules keep their own licenses, listed by `go-licenses` or in the module cache.

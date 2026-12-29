@@ -1,0 +1,169 @@
+// Package http exposes the API endpoints over HTTP and server-sent events.
+package http
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	kithttp "github.com/go-kit/kit/transport/http"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/api"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/apperr"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
+)
+
+// Authenticator resolves bearer tokens.
+type Authenticator interface {
+	Authenticate(ctx context.Context, secret string) (identity.Caller, error)
+}
+
+// Options configure the handler.
+type Options struct {
+	Endpoints api.Endpoints
+	Auth      Authenticator
+	// Ready reports why the process cannot serve, or nil.
+	Ready        func(context.Context) error
+	Log          *slog.Logger
+	MaxBodyBytes int64
+	// ProxyHeader names the header with the client address, set by a trusted proxy. Empty means the
+	// connection address.
+	ProxyHeader string
+}
+
+type route struct {
+	pattern string
+	op      api.Operation
+	decode  kithttp.DecodeRequestFunc
+	encode  kithttp.EncodeResponseFunc
+}
+
+var accountRoutes = []route{
+	{"GET /v1/me", api.OpMe, decode[api.Empty], encode(200)},
+	{"PUT /v1/me/preferences", api.OpSetPreferences, decode[api.PreferencesRequest], encode(200)},
+	{"GET /v1/admin/emergency-stop", api.OpEmergencyStatus, decode[api.Empty], encode(200)},
+	{"PUT /v1/admin/emergency-stop", api.OpSetEmergencyStop, decode[api.EmergencyStop], encode(200)},
+}
+
+func routes() []route {
+	var all []route
+	for _, group := range [][]route{accountRoutes} {
+		all = append(all, group...)
+	}
+	return all
+}
+
+// NewHandler builds the whole HTTP surface.
+func NewHandler(o Options) http.Handler {
+	private := http.NewServeMux()
+	for _, r := range routes() {
+		e, ok := o.Endpoints[r.op]
+		if !ok {
+			panic("no endpoint for operation " + string(r.op)) // a wiring mistake, caught by any test
+		}
+		private.Handle(r.pattern, kithttp.NewServer(e, r.decode, r.encode, kithttp.ServerErrorEncoder(encodeError)))
+	}
+	private.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		encodeError(r.Context(), apperr.NotFoundf("no such route"), w)
+	})
+
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		_ = writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if err := o.Ready(ctx); err != nil {
+			o.Log.WarnContext(ctx, "not ready", "err", err)
+			_ = writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+			return
+		}
+		_ = writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+	root.Handle("/v1/", authenticate(o, private))
+	return otelhttp.NewHandler(recoverPanics(o.Log, harden(o.MaxBodyBytes, root)), "http",
+		otelhttp.WithFilter(func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/v1/") }))
+}
+
+// authenticate resolves the bearer token before anything reads the body.
+func authenticate(o Options, next http.Handler) http.Handler {
+	failures := api.NewLimiter(60)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			encodeError(r.Context(), apperr.ErrUnauthorized, w)
+			return
+		}
+		caller, err := o.Auth.Authenticate(r.Context(), strings.TrimSpace(secret))
+		if err != nil {
+			if api.Code(err) == "unauthorized" && !failures.Allow(clientIP(r, o.ProxyHeader)) {
+				err = apperr.ErrRateLimited
+			} else if api.Code(err) == "internal" {
+				o.Log.ErrorContext(r.Context(), "authentication failed", "err", err)
+			}
+			encodeError(r.Context(), err, w)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(api.WithCaller(r.Context(), caller)))
+	})
+}
+
+func clientIP(r *http.Request, header string) string {
+	if header != "" {
+		if first, _, _ := strings.Cut(r.Header.Get(header), ","); first != "" {
+			return strings.TrimSpace(first)
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func harden(maxBody int64, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+var errPanic = errors.New("panic in handler")
+
+func recoverPanics(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if p := recover(); p != nil {
+				if p == http.ErrAbortHandler { //nolint:errorlint // net/http compares the panic value itself
+					panic(p)
+				}
+				log.ErrorContext(r.Context(), "panic in handler", "panic", p, "stack", string(debug.Stack()))
+				encodeError(r.Context(), errPanic, w)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// NewServer returns an http.Server with safe timeouts. Writes have no global limit because event
+// streams stay open; each handler bounds its own work.
+func NewServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr: addr, Handler: h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+}

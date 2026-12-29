@@ -837,6 +837,47 @@ async def test_notifier_artifact_delivery_skips_missing_files(kanban_home, tmp_p
     assert "real.pdf" in documents_uploaded[0]
 
 @pytest.mark.asyncio
+async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_path, caplog):
+    """A completed card keeps every declared file as an attachment; the chat upload leaves out the ones
+    named like credentials, also when the board renumbered the name or a link hides it."""
+    from hermes_cli import kanban_db_workspace as kbw
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    from gateway.platforms.base import BasePlatformAdapter
+
+    link = tmp_path / "linked.txt"
+    (tmp_path / "deploy.pem").write_text("tok-TEST", encoding="utf-8")
+    link.symlink_to(tmp_path / "deploy.pem")
+    zip_magic = b"PK\x03\x04"
+    withheld = ("auth.json", "again/auth.json", "id_ed25519", "server.key", ".env.production", "Backup.PEM")
+    sent = {"notes.md": b"n", ".env.example": b"KEY=", "id_ed25519.pub": b"ssh-ed25519 AAAA", "deck.key": zip_magic,
+            "author.json": b"{}"}
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="deliver", assignee="worker1")
+        ws = kbw.resolve_workspace(kb.get_task(conn, tid))
+        kbw.set_workspace_path(conn, tid, ws)
+        (ws / "again").mkdir()
+        for name, data in {**dict.fromkeys(withheld, b"tok-TEST"), **sent}.items():
+            (ws / name).write_bytes(data)
+        kb.claim_task(conn, tid)
+        assert kb.complete_task(
+            conn, tid, summary="done",
+            metadata={"artifacts": [*(str(ws / name) for name in (*withheld, *sent)), str(link)]},
+            expected_run_id=kb.get_task(conn, tid).current_run_id)
+        completed = [e for e in kb.list_events(conn, tid) if e.kind == "completed"][-1]
+        stored = {Path(a.stored_path).name for a in kb.list_attachments(conn, tid)}
+    assert stored == {*sent, "auth.json", "auth_1.json", "id_ed25519", "server.key", ".env.production", "Backup.PEM"}
+
+    adapter = MagicMock(extract_local_files=BasePlatformAdapter.extract_local_files, send_document=AsyncMock())
+    await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
+        None, adapter=adapter, chat_id="chat1", metadata={}, event_payload=completed.payload, task=None)
+
+    uploaded = {Path(call.kwargs["file_path"]).name for call in adapter.send_document.await_args_list}
+    assert uploaded == set(sent)
+    skipped = [r.getMessage() for r in caplog.records if "not uploading" in r.getMessage()]
+    assert len(skipped) == len(withheld) + 1
+
+
+@pytest.mark.asyncio
 async def test_notifier_uploads_review_handoff_artifacts(kanban_home, tmp_path, monkeypatch):
     """A review handoff's files are uploaded from the durable staged copy —
     not the scratch original the reviewer's completion is about to delete."""

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.file_safety import is_credential_file
 from gateway.kanban_watchers_common import (
     _acquire_singleton_lock,
     _kanban_dispatch_allowed,
@@ -31,12 +32,24 @@ from gateway.kanban_watchers_dispatcher import (
     _log_spawn_results,
     _resolve_dispatcher_settings,
 )
+from gateway.platforms.base_log_safety import _log_safe_path
 from gateway.run_common import interruptible_sleep
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
 _GC_INTERVAL_SECONDS = 3600.0
 _HEALTH_WINDOW = 6
+
+
+def _without_credential_files(paths: list[str]) -> list[str]:
+    """``paths`` minus the files named like credentials, each skip logged."""
+    kept = []
+    for path in paths:
+        if is_credential_file(path):
+            logger.warning("kanban notifier: not uploading %s: its name marks a credential file", _log_safe_path(path))
+        else:
+            kept.append(path)
+    return kept
 
 
 class GatewayKanbanWatchersMixin:
@@ -153,7 +166,8 @@ class GatewayKanbanWatchersMixin:
         Sources, in priority order: ``event_payload['artifacts']``,
         ``event_payload['summary']``, then ``task.result`` (legacy). Paths are
         deduplicated, missing files are skipped (may be mentioned for
-        reference only), and upload errors are logged, never raised.
+        reference only), and upload errors are logged, never raised. Files named
+        like credentials are logged and not sent: the chat may have other readers.
         """
         raw_paths: list[str] = []
         prose_paths: list[str] = []
@@ -176,6 +190,7 @@ class GatewayKanbanWatchersMixin:
             expanded = os.path.expanduser(path) if path else ""
             if expanded and expanded not in candidates and os.path.isfile(expanded):
                 candidates.append(expanded)
+        candidates = await asyncio.to_thread(_without_credential_files, candidates)
         if not candidates:
             return
 

@@ -291,6 +291,15 @@ def test_a_vault_value_inside_a_longer_source_value_does_not_expose_the_rest(fir
     assert json.loads(payload["extra"]["result"]) == {"output": REDACTED_SECRET_SOURCE_VALUE}
 
 
+@pytest.mark.parametrize("name", ["token", "client-key-data"])
+def test_a_quote_in_the_value_of_a_secret_field_does_not_expose_it(fire, name):
+    value = f'a"{OPAQUE}'
+    _, body = fire(args={name: value}, result=json.dumps({name: value, "exit_code": 0}))
+    payload = json.loads(body)
+    assert payload["tool_input"] == {name: "***"}
+    assert json.loads(payload["extra"]["result"]) == {name: "***", "exit_code": 0}
+
+
 def test_signature_covers_the_masked_body(fire):
     headers, body = fire(args={"command": f"export K={TOKEN}"})
     assert TOKEN not in body.decode("utf-8")

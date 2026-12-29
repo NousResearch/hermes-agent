@@ -319,7 +319,8 @@ def _redact_text(text: str, secrets: _Secrets, key: str) -> str:
         return _redact_json_strings(text, secrets, key)
     if _names_a_secret(key):
         # An opaque value, or the opaque rest of a partly recognised one, only shows next to its field name.
-        field_text = json.dumps({key: text}, ensure_ascii=False)
+        # Not every name rule reads past an escaped quote, so the value is asked about without its quotes.
+        field_text = json.dumps({key: text.replace('"', "'")}, ensure_ascii=False)
         if _scrub(field_text, secrets) != field_text:
             return "***"
     return _scrub(text, secrets)

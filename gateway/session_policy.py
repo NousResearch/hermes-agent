@@ -1614,3 +1614,19 @@ def active_policy():
     """The frozen launch policy of the turn executing in this context, or ``None`` (standalone
     serve / messaging turns). Consumers read it instead of re-deriving from live config."""
     return _ACTIVE_POLICY.get()
+
+
+def typed_with_provider(request: dict) -> bool:
+    """Whether the client of a creation *request* typed ``--base-url`` together with ``--provider`` (an endpoint a
+    model alias filled in is not typed)."""
+    return bool({'provider', 'base_url'} <= set(_without_auto_pick(request))
+                and 'base_url' not in request.get('route_derived', ()))
+
+
+def pinned_by_launch(base_url) -> bool:
+    """Whether this turn's session was launched with ``--provider`` on exactly *base_url*: an address in ``.env``
+    never replaces it."""
+    from hermes_cli.route_identity import normalize_route_base_url
+    policy = active_policy()
+    request = json.loads(policy.request_json) if policy is not None else {}
+    return typed_with_provider(request) and normalize_route_base_url(request['base_url']) == normalize_route_base_url(base_url)

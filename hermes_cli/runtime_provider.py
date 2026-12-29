@@ -1151,12 +1151,14 @@ def anthropic_foundry_pool(pool: Optional[CredentialPool], base_url: str) -> Opt
     and recovery both read it, so a rotation never reaches a row meant for another host (#154242)."""
     if pool is None:
         return None
-    rows = pool.entries()
-    kept = [row for row in rows if anthropic_foundry_entry_ok(row, base_url)]
-    if len(kept) == len(rows):
-        return pool
+    return _pool_of_rows(pool, [row for row in pool.entries() if anthropic_foundry_entry_ok(row, base_url)])
+
+
+def _pool_of_rows(pool: CredentialPool, kept: list[PooledCredential]) -> Optional[CredentialPool]:
     if not kept:
         return None
+    if len(kept) == len(pool.entries()):
+        return pool
     view = CredentialPool(pool.provider, kept)
     view._persisted_token_pairs = pool._persisted_token_pairs
     return view
@@ -1545,13 +1547,62 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     yield fallback
 
 
+def _pool_at_endpoint(provider: str, base_url: str) -> Optional[CredentialPool]:
+    """The API keys stored for *provider* that were entered for *base_url*: exactly that address, else the first on
+    its origin (a rotation would move the chat to another path). None: the provider's ordinary key stands."""
+    from hermes_cli.route_identity import normalize_route_base_url
+    pool = _optional_runtime_pool(provider)
+    rows = [row for row in pool.entries() if row.auth_type == "api_key" and row.base_url] if pool is not None else []
+    exact = [row for row in rows if normalize_route_base_url(row.base_url) == normalize_route_base_url(base_url)]
+    kept = exact or [row for row in rows if same_base_url_origin(str(row.base_url), base_url)][:1]
+    return _pool_of_rows(pool, kept) if pool is not None else None
+
+
+def _openrouter_own_key(model: Optional[str]) -> str:
+    """The key OpenRouter is used with at openrouter.ai: a stored login, else its environment key. No ``*_BASE_URL``
+    is read: a mirror named there says nothing about whose key this is, and lets another vendor's OPENAI_API_KEY in."""
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    if picked := choose_pool_key(_optional_runtime_pool("openrouter"), "openrouter", model=model):
+        return picked.api_key
+    legacy = str(get_env_value_prefer_dotenv("OPENAI_API_KEY") or "").strip()
+    keys = (str(get_env_value_prefer_dotenv("OPENROUTER_API_KEY") or "").strip(), legacy if looks_like_openrouter_key(legacy) else "")
+    return next((key for key in keys if has_usable_secret(key)), "")
+
+
+def resolve_named_at_url(*, requested: Optional[str] = None, explicit_base_url: Optional[str] = None,
+                         explicit_api_key: Optional[str] = None, target_model: Optional[str] = None) -> dict[str, Any]:
+    """:func:`resolve_runtime_provider` for ``--provider X --base-url URL``: X's own key goes to URL, a key stored for
+    that very address first. OpenRouter's and a sign-in's rungs take the endpoint from the login, so they dropped a
+    typed one (and a key typed with it) and the chat went to the official address. xAI's sign-in still does, on
+    purpose: it never leaves x.ai (#28952). Without a usable key this raises, so the caller's fallback chain runs."""
+    from agent.auxiliary_unavailable import pool_cooldown_message
+    provider = _models.normalize_provider(requested)
+    url, key, pool = str(explicit_base_url or "").rstrip("/"), explicit_api_key, None
+    if key and provider in ("minimax-oauth", "xai-oauth"):
+        requested = "custom"
+    elif not key and (pool := _pool_at_endpoint(provider, url)):
+        picked = choose_pool_key(pool, provider, model=target_model)
+        key = picked.api_key if picked else None
+    elif not key and provider == "openrouter":
+        key = _openrouter_own_key(target_model)
+    elif not key and provider == "minimax-oauth":  # without its pool: a rotated row goes back to its own address
+        runtime = resolve_runtime_provider(requested=requested, target_model=target_model)
+        return {**runtime, "base_url": url, "credential_pool": None}
+    if not key and (pool or provider == "openrouter"):
+        raise AuthError(pool_cooldown_message(provider, rate_limited_only=True) or (
+            f"No usable credentials for provider '{provider}' at the --base-url address. Run `hermes auth add {provider}` "
+            "or pass --api-key."), provider=provider, code="missing_credentials")
+    runtime = resolve_runtime_provider(requested=requested, explicit_api_key=key, explicit_base_url=url, target_model=target_model)
+    return {**runtime, "credential_pool": pool} if pool else runtime
+
+
 def format_runtime_provider_error(error: Exception) -> str:
     return format_auth_error(error) if isinstance(error, AuthError) else str(error)
 
 
 def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested: Optional[str] = None,
                                   target_model: Optional[str] = None, explicit_base_url: Optional[str] = None,
-                                  explicit_api_key: Optional[str] = None,
+                                  explicit_api_key: Optional[str] = None, resolve: Optional[Callable[..., dict[str, Any]]] = None,
                                   ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """``resolve_runtime_provider`` plus resolution-time fallback: ``(runtime, fallback_entry_or_None)``.
 
@@ -1561,12 +1612,12 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
     misconfiguration (unknown ``--provider`` ...) and propagate unchanged, so a typo is never silently
     rerouted onto a provider the operator did not ask for. When every entry fails, the *primary* error is
     re-raised: a fallback entry's failure is not what the operator configured first (#81209). The entry's
-    ``model`` is the model the caller must send.
+    ``model`` is the model the caller must send. *resolve* resolves the primary only (:func:`resolve_named_at_url`).
     """
     from hermes_cli.auth import AuthError, primary_failure_wording
     from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
     try:
-        primary = resolve_runtime_provider(requested=requested, target_model=target_model,
+        primary = (resolve or resolve_runtime_provider)(requested=requested, target_model=target_model,
                                            explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key)
         # Explicit URLs and OpenRouter can resolve to a URL without a usable key. With no
         # chain, leave the caller's endpoint-specific missing-key diagnostic intact.

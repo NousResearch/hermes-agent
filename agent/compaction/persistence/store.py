@@ -254,7 +254,10 @@ def release_to_committed_history(agent: Any, lease: Any, messages: list) -> list
     attachments). Kept on the outdated list, every later pass of the turn is refused too, and an overflow ends as
     ``compression_exhausted``: the gateway resets a chat that is already short.
 
-    ``messages`` itself unless the live rows from the turn's input on are exactly the turn's own: a row not saved yet,
+    The commit may keep the row count (one huge reply became one summary row), so the row the turn starts at proves
+    nothing: ``held_history_predates_commit`` does.
+
+    ``messages`` itself unless there is such a commit and the live rows from the turn's input on are exactly the turn's own: a row not saved yet,
     another writer's row, a summary merged into one of them (it keeps the row's uid, and the turn's own dict lacks
     it), an unreadable store, or no turn at all (manual ``/compress`` reports a no-op)."""
     from agent.message_metadata import DB_ROW_SNAPSHOT
@@ -264,8 +267,9 @@ def release_to_committed_history(agent: Any, lease: Any, messages: list) -> list
     try:
         turn_uid = vars(agent).get("_current_turn_message_uid")
         start = turn_row_index(messages, turn_uid)
-        if (start < 0 or lease.store is None or getattr(agent, "_active_session_turn_lease_holder", None) is None
-                or vars(agent).get("_compaction_put_off") is True):
+        if (start < 0 or lease.store is None or agent._active_session_turn_lease_holder is None
+                or vars(agent).get("_compaction_put_off") is True
+                or not held_history_predates_commit(lease.sid, messages, persistence=lease.store)):
             return messages
         live = _read_conversation(lease.store, lease.sid, include_row_ids=True)
         summaries = {row.message_uid for row in lease.store.messages.read_transcript(lease.sid) if row.compressed_summary}
@@ -275,7 +279,7 @@ def release_to_committed_history(agent: Any, lease: Any, messages: list) -> list
     finally:
         lease.release()
     at, own = turn_row_index(live, turn_uid), messages[start:]
-    if not 0 <= at < start or [m.get(MESSAGE_UID) for m in live[at:]] != [m.get(MESSAGE_UID) for m in own] or any(
+    if at < 0 or [m.get(MESSAGE_UID) for m in live[at:]] != [m.get(MESSAGE_UID) for m in own] or any(
             m.get(MESSAGE_UID) in summaries for m in own):
         return messages
     logger.info("compression: session=%s was compacted by another holder; the turn goes on with that history "

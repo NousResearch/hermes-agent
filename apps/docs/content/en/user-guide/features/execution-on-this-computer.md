@@ -32,8 +32,10 @@ card is open, the card goes away and nothing is saved, so you are asked again ne
 ## Keeping every agent from asking
 
 If no remote agent should be offered your computer unless you say so first, switch **Remote agents may
-ask to use this computer** off. It sits under each agent's **This computer** switch and applies to all
-agents; it is on by default. While it is off:
+ask to use this computer** off. It is in the Desktop app under **Agents**, then any agent on another
+machine, then **Ask before acting → More settings → This computer**, below that agent's own switch (in
+the classic interface: **Settings → Gateways → Primary gateway**). It applies to all agents and is on by
+default. While it is off:
 
 - No card appears. An agent you have not switched **On** is treated as **Off**.
 - Nothing about your computer (hostname, user name, home folder, OS, hardware) is sent to a gateway,

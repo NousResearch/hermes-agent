@@ -5670,6 +5670,8 @@
     "settings.gateway.userDevice.computerUseOn",
     "settings.gateway.userDevice.description",
     "settings.gateway.userDevice.failed",
+    "settings.gateway.userDevice.mayAskDescription",
+    "settings.gateway.userDevice.mayAskTitle",
     "settings.gateway.userDevice.noGitBash",
     "settings.gateway.userDevice.notAsked",
     "settings.gateway.userDevice.overviewDescription",

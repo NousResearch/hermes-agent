@@ -675,6 +675,8 @@ export const esRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Mostrar los ${count} chats`
     },
     row: {
+      pinFailed: 'No se pudo fijar el chat',
+      unpinFailed: 'No se pudo desfijar el chat',
       ownedByProfile: profile => `Agente: ${profile}`,
       copyIdFailed: 'No se pudo copiar el ID del chat',
       sessionActions: 'Acciones del chat',

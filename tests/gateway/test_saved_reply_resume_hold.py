@@ -3,7 +3,7 @@
 import asyncio
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -44,10 +44,8 @@ def save_reply(session_key=SESSION_KEY, *, oid="owed", state="pending"):
     )
     if state == "attempting":
         ledger.mark_attempting(oid)
-    elif state == "failed":
-        ledger.mark_failed(oid, "send_path_degraded")
-    elif state == "flood":
-        ledger.mark_failed(oid, "flood_control:60")
+    elif error := {"failed": "send_path_degraded", "flood": "flood_control:60", "held": ledger.PEER_WAIT_ERROR}.get(state):
+        ledger.mark_failed(oid, error)
 
 
 def read(oid="owed"):
@@ -99,6 +97,28 @@ async def test_auto_resume_runs_again_once_the_saved_reply_is_delivered():
     ledger.mark_delivered("owed")
 
     assert runner._schedule_resume_pending_sessions(platform=Platform.TELEGRAM) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started, answers", [(timedelta(minutes=1), False), (timedelta(minutes=-1), True), (None, True)])
+async def test_only_the_turn_a_held_reply_answers_is_not_resumed(tmp_path, monkeypatch, started, answers):
+    """A reply that waits for its contact can be older than the interrupted turn; no recorded start counts as its own."""
+    runner, _ = resume_runner()
+    runner.session_store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    entry = pending_session(runner)
+    save_reply(state="held")
+    entry.resume_pending, entry.active_turn_token = False, "turn"
+    entry.active_turn_started_at = datetime.now().astimezone() + started if started else None
+    assert runner.session_store.mark_resume_pending(SESSION_KEY)
+    assert SessionEntry.from_dict(entry.to_dict()).resume_turn_started_at == entry.active_turn_started_at
+
+    monkeypatch.setattr(ledger, "_owner_alive", lambda *_: False)  # the process that saved it is gone
+    assert [row["adopted"] for row in await runner._claim_pending_obligations()] == [True]
+    assert runner.session_store.lookup_by_session_key(SESSION_KEY).resume_pending is not answers
+    # Without that clear (a store that could not write it) the owed reply itself still decides.
+    entry.resume_pending, entry.resume_reason = True, "restart_interrupted"
+    entry.resume_turn_started_at = entry.active_turn_started_at
+    assert runner._schedule_resume_pending_sessions(platform=Platform.TELEGRAM) == (0 if answers else 1)
 
 
 def test_owed_reply_probe_creates_nothing():

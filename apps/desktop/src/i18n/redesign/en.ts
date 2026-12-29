@@ -721,6 +721,8 @@ export const enRedesign: RedesignOverlay = {
       showAllCount: count => `Show all ${count} chats`
     },
     row: {
+      pinFailed: "Couldn't pin chat",
+      unpinFailed: "Couldn't unpin chat",
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Could not copy chat ID',
       sessionActions: 'Chat actions',

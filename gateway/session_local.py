@@ -438,7 +438,7 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
             entry_model = launch_default_model(params, config, policy)
             policy = replace(policy, model=entry_model or _resolve_gateway_model(policy.config()) or None)
             if not entry_model and policy.model == GUEST_MODEL:
-                # Follows its profile, so the provider the user connects later replaces the trial model.
+                # Follows its profile until it leaves the trial, once (``leave_trial``).
                 marks[FOLLOW_ADOPTED] = True
         if marks:
             import json

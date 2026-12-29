@@ -4076,6 +4076,8 @@ export const frOverrides = {
     row: {
       pin: 'Épingler',
       unpin: 'Désépingler',
+      pinFailed: 'Impossible d’épingler la session',
+      unpinFailed: 'Impossible de désépingler la session',
       markUnread: 'Marquer comme non lue',
       markRead: 'Marquer comme lue',
       unreadFailed: "Impossible de mettre à jour l'état de lecture",

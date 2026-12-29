@@ -526,9 +526,9 @@ def test_a_second_rejection_after_a_cooldown_resend_defers_without_buying_summar
     sessions = iter(range(10**6))
 
     @_AGENT_SETTINGS
-    @given(window=st.integers(64_000, 200_000), share=st.floats(0.55, 0.7),
+    @given(window=st.integers(65_000, 200_000), share=st.floats(0.55, 0.7),
            control=st.sampled_from(["none", "smaller_limit", "answered", "no_cooldown", "switched"]))
-    @example(window=64_000, share=0.625, control="none")
+    @example(window=65_000, share=0.625, control="none")
     def check(window: int, share: float, control: str) -> None:
         _switch_session(agent, f"resend-{next(sessions)}")
         cc._session_id = agent.session_id
@@ -554,7 +554,7 @@ def test_a_second_rejection_after_a_cooldown_resend_defers_without_buying_summar
                                   max_compression_attempts=3)
         if control == "switched":
             _switch_session(agent, f"{agent.session_id}-other")
-        error = ("This model's maximum context length is 32000 tokens." if control == "smaller_limit"
+        error = ("This model's maximum context length is 64000 tokens." if control == "smaller_limit"
                  else "Request rejected: context length exceeded.")
         verdict = _rejected_again(agent, error, tokens)
         result = verdict.result or {}

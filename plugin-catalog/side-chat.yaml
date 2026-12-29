@@ -1,20 +1,30 @@
 name: side-chat
 title: Side Chat
 repo: https://github.com/Bevisy/hermes-sidechat
-sha: 8c885f53544f462850c28febd7125581f0b26d30
-version: "0.3.0"
+sha: 17a4c29e1acad8c3eb2710a5b4b0b0e5148a7eb0
+version: "0.4.0"
 maintainer: Bevisy
 tier: community
 category: desktop
 requires_hermes: ">=1.1.1"
-description: "Discuss live progress in parallel tabs. Ask a tab to steer the main task. Desktop composer middleware recognizes /side. The shortcut reads selected text. The configured model receives bounded context. Archives stay local. Requested changes can reach the main agent automatically under its existing permissions. No side tools or telemetry. Disclosure — Sends selected main-chat and side-chat text, any attached selection and your question to your configured model, up to three calls per question at your expense. When it judges that you asked for a change, it steers the running chat or starts a new turn under existing permissions, with no separate confirmation; it can misread intent. Side messages, drafts, references, archives and receipts are stored locally."
-docs_url: https://github.com/Bevisy/hermes-sidechat/blob/8c885f53544f462850c28febd7125581f0b26d30/docs/INSTALLATION.md
-image: https://raw.githubusercontent.com/Bevisy/hermes-sidechat/8c885f53544f462850c28febd7125581f0b26d30/assets/banner.png
+description: >-
+  Open /side in Portal to discuss live progress in parallel tabs with the main chat’s model.
+  Ask Side Chat to steer the current task, queue a follow-up or attach context to your next message.
+  Disclosure — The composer reads submitted text and the shortcut can read selected text.
+  Your question, attached selection and excerpts of both chats go to your configured model,
+  up to three calls per question at your expense. Side Chat can misread intent and send changes
+  or start a turn without separate confirmation under the main agent’s existing permissions.
+  Context adds a note to the model input that the main chat bubble omits.
+  Side messages, drafts, references, archives and receipts are stored locally.
+  No side tools or telemetry.
+docs_url: https://github.com/Bevisy/hermes-sidechat/blob/17a4c29e1acad8c3eb2710a5b4b0b0e5148a7eb0/docs/INSTALLATION.md
+image: https://raw.githubusercontent.com/Bevisy/hermes-sidechat/17a4c29e1acad8c3eb2710a5b4b0b0e5148a7eb0/assets/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/Bevisy/hermes-sidechat/8c885f53544f462850c28febd7125581f0b26d30/assets/side-chat.png
+  - https://raw.githubusercontent.com/Bevisy/hermes-sidechat/17a4c29e1acad8c3eb2710a5b4b0b0e5148a7eb0/assets/side-chat.png
 known_issues:
   - Intent recognition and adoption depend on the model. An accepted steer may arrive too late to affect an action.
   - Field aliases and edits from separate clients can still conflict. Check the main result.
+  - Use Enter for /side. Clicking Stop can cancel the main task even if the panel opens.
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -643,9 +643,11 @@ def test_macos_tcc_operation_not_permitted_in_rg_file_listing_keeps_results():
     # The #169353 path: target="files" lists via ``rg --files`` and used to fail the whole listing.
     out = ("rg: /Users/x/Library/Messages: Operation not permitted (os error 1)\n"
            "/Users/x/notes.md\n")
-    r = ShellFileOperations(_stub_search_env(out, 2)).search("*.md", path="/Users/x", target="files")
+    # Answer only the rg listing: this output must not reach the directory search that follows it.
+    env = _rg_files_env(files_reply=lambda cmd: {"output": out, "returncode": 2})
+    r = ShellFileOperations(env).search("*.md", path="/Users/x", target="files")
     assert r.error is None
-    assert "/Users/x/notes.md" in r.files
+    assert r.files == ["/Users/x/notes.md"] and r.total_count == 1
     assert r.skipped_paths == ["/Users/x/Library/Messages"]
 
 

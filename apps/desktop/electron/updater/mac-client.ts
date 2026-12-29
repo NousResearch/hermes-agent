@@ -31,9 +31,13 @@ import { channelPublicBase } from './channel-protocol'
 import { MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
 import { previousMacBlockMap, stageMacBlockMap } from './mac-blockmap'
 
+const MAX_RANGE_ATTEMPTS = 3
+
 // GenericDifferentialDownloader's multipart path doesn't observe cancellation, and Electron
 // never emits the Node 'socket' event that arms its timeout. Guard just the range requests.
 class MacRangeExecutor extends ElectronHttpExecutor {
+  rangeIgnored = false
+
   constructor(
     private readonly transport: ElectronHttpExecutor,
     private readonly token: DownloadUpdateOptions['cancellationToken']
@@ -63,6 +67,7 @@ class MacRangeExecutor extends ElectronHttpExecutor {
       // A proxy can ignore Range and return the entire ZIP. Don't drain that body in parallel
       // with MacUpdater's verified full download.
       if (response.statusCode !== 206) {
+        this.rangeIgnored = response.statusCode === 200
         stop(`Expected a partial macOS ZIP, got HTTP ${response.statusCode}`)
 
         return
@@ -177,19 +182,34 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
         this.httpExecutor,
         options
       )
-      // Keep the upstream planner, multipart transfer and end-to-end SHA-512 verification.
-      const ranges = new MacRangeExecutor(this.httpExecutor, options.cancellationToken)
-      const downloader = new GenericDifferentialDownloader(file.info, ranges, {
-        oldFile,
-        newFile: installerPath,
-        newUrl: file.url,
-        logger: this._logger,
-        requestHeaders: options.requestHeaders,
-        cancellationToken: options.cancellationToken,
-        isUseMultipleRangeRequest: provider.isUseMultipleRangeRequest,
-        onProgress: progress => this.emit('download-progress', progress)
-      })
-      await downloader.download(previous, next)
+
+      // The CDN sometimes answers a range request with the whole ZIP. The next request usually works.
+      for (let attempt = 1; ; attempt++) {
+        const ranges = new MacRangeExecutor(this.httpExecutor, options.cancellationToken)
+        // Keep the upstream planner, multipart transfer and end-to-end SHA-512 verification.
+        const downloader = new GenericDifferentialDownloader(file.info, ranges, {
+          oldFile,
+          newFile: installerPath,
+          newUrl: file.url,
+          logger: this._logger,
+          requestHeaders: options.requestHeaders,
+          cancellationToken: options.cancellationToken,
+          isUseMultipleRangeRequest: provider.isUseMultipleRangeRequest,
+          onProgress: progress => this.emit('download-progress', progress)
+        })
+
+        try {
+          await downloader.download(previous, next)
+
+          break
+        } catch (error) {
+          if (!ranges.rangeIgnored || attempt === MAX_RANGE_ATTEMPTS || options.cancellationToken.cancelled) {
+            throw error
+          }
+
+          this._logger.warn(`The server ignored a macOS range request, retrying the delta: ${error}`)
+        }
+      }
 
       return false
     } catch (error) {

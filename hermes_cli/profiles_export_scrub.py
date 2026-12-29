@@ -99,7 +99,8 @@ _URL_TEMPLATE_RE = re.compile("|".join((
 _FIELD_RE = re.compile(r"\{[\w.$#{!:+*/,~-]*(?:\}|[\[( ?|][^\n]{0,200}?\})")
 # The words a script or a docs sample fills in: ``PASSWORD``, ``YOUR_API_KEY``, ``__API_KEY__``, ``REPLACEME``.
 _PLACEHOLDER_RE = re.compile(
-    r"__[A-Za-z]\w*__|[A-Z]+(?:[_-][A-Z]+)+"
+    r"__[A-Za-z]\w*__|[A-Z]+(?:[_-][A-Z]+)+|@@[A-Z][A-Z0-9_]*@@|API_(?:KEY|TOKEN)_\d{1,2}"
+    r"|YOUR(?:[_-][A-Z0-9]+)+[_-](?:KEY|TOKEN|SECRET|PASSWORD)"
     r"|(?i:(?:your|the|api|app|access|auth|client|bearer|secret|token|key|password|here|replace|insert|me|v\d)[_-]?)+")
 _JOINED_PREFIX_RE = re.compile(r"[A-Za-z]+\d{0,2}(?:[-_.:][A-Za-z]+\d{0,2})*(?:[-_.:]|%20)")
 _JOIN_RE = re.compile(r"[\"'`]\s*(?:(?:\+|\.\.?)\s*[A-Za-z_$(]|[\"']?\$)")  # ``"…?api_key=application-" + key``

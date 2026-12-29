@@ -91,6 +91,7 @@ def test_text_file_url_loses_its_credential(export):
     'see https://api.example.test/list?page=12345678&author=somebody-long',
     'git clone ssh://git@example.test/a/b https://git@example.test/a/b',
     'a = 1 if ready else 2; token = later(ready)',
+    'see https://api.example.test/v1?api_key=@@API_TOKEN@@&token=YOUR_OAUTH2_TOKEN&password=YOUR_S3_KEY&secret=API_KEY_1',
 ])
 def test_templates_and_public_parameters_stay_as_written(export, line):
     assert export({"scripts/run.txt": line + "\n"})["scripts/run.txt"] == line + "\n"

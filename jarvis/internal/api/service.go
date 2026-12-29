@@ -13,6 +13,8 @@ import (
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/memory"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/observability"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/permissions"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/scheduler"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/skills"
 )
 
 // AccountStore is what account and administration operations need.
@@ -29,6 +31,9 @@ type Deps struct {
 	Conversations ConversationStore
 	Permissions   permissions.Store
 	Memory        *memory.Service
+	Tasks         TaskStore
+	Schedules     *scheduler.Service
+	Skills        *skills.Service
 	Sessions      *agent.SessionFactory
 	Runner        *agent.Runner
 	Broker        *agent.Broker
@@ -83,7 +88,7 @@ func (s *Service) accountOperations() map[Operation]binding {
 func (s *Service) Endpoints() Endpoints {
 	out := Endpoints{}
 	for _, group := range []map[Operation]binding{
-		s.accountOperations(), s.conversationOperations(), s.permissionOperations(), s.memoryOperations(),
+		s.accountOperations(), s.conversationOperations(), s.permissionOperations(), s.memoryOperations(), s.autonomyOperations(),
 	} {
 		for name, b := range group {
 			out[name] = endpoint.Chain(

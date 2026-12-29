@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/memory"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/scheduler"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/security"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/tools"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/tools/filesystem"
@@ -14,9 +15,12 @@ import (
 )
 
 // registerTools fills the registry with what this process is configured to offer.
-func (a *App) registerTools(r *tools.Registry) error {
+func (a *App) registerTools(r *tools.Registry, extra ...tools.Tool) error {
 	list := session.Tools(a.Store, memory.Terms)
 	list = append(list, a.Memory.Tools()...)
+	list = append(list, a.Skills.Tools()...)
+	list = append(list, &scheduler.Tool{Service: a.Schedules})
+	list = append(list, extra...)
 	list = append(list, web.NewFetch(security.PublicTransport(10*time.Second)))
 	if dir := a.Config.Tools.Workspace; dir != "" {
 		ws, err := filesystem.Open(dir)

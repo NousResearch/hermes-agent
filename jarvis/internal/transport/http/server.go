@@ -17,6 +17,7 @@ import (
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/api"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/apperr"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/scheduler"
 )
 
 // Authenticator resolves bearer tokens.
@@ -84,9 +85,28 @@ var memoryRoutes = []route{
 	{"POST /v1/memories/{id}/confirm", api.OpConfirmMemory, decode[api.ByID], encode(200)},
 }
 
+var autonomyRoutes = []route{
+	{"POST /v1/tasks", api.OpCreateTask, decode[api.CreateTaskRequest], encode(202)},
+	{"GET /v1/tasks", api.OpListTasks, decode[api.TaskQuery], encode(200)},
+	{"GET /v1/tasks/{id}", api.OpGetTask, decode[api.ByID], encode(200)},
+	{"POST /v1/tasks/{id}/cancel", api.OpCancelTask, decode[api.ByID], encode(200)},
+	{"POST /v1/schedules", api.OpCreateSchedule, decode[scheduler.Request], encode(201)},
+	{"GET /v1/schedules", api.OpListSchedules, decode[api.Empty], encode(200)},
+	{"POST /v1/schedules/{id}/pause", api.OpPauseSchedule, decode[api.ByID], encode(200)},
+	{"POST /v1/schedules/{id}/resume", api.OpResumeSchedule, decode[api.ByID], encode(200)},
+	{"POST /v1/schedules/{id}/run", api.OpRunSchedule, decode[api.ByID], encode(202)},
+	{"DELETE /v1/schedules/{id}", api.OpDeleteSchedule, decode[api.ByID], encode(204)},
+	{"GET /v1/skills", api.OpListSkills, decode[api.Empty], encode(200)},
+	{"POST /v1/skills", api.OpWriteSkill, decode[api.WriteSkillRequest], encode(201)},
+	{"GET /v1/skills/versions", api.OpSkillVersions, decode[api.SkillQuery], encode(200)},
+	{"GET /v1/skills/{id}/versions/{version}", api.OpGetSkill, decode[api.SkillVersionRequest], encode(200)},
+	{"POST /v1/skills/{id}/versions/{version}", api.OpDecideSkill, decode[api.SkillVersionRequest], encode(200)},
+	{"DELETE /v1/skills/{id}", api.OpRetireSkill, decode[api.ByID], encode(204)},
+}
+
 func routes() []route {
 	var all []route
-	for _, group := range [][]route{accountRoutes, conversationRoutes, permissionRoutes, memoryRoutes} {
+	for _, group := range [][]route{accountRoutes, conversationRoutes, permissionRoutes, memoryRoutes, autonomyRoutes} {
 		all = append(all, group...)
 	}
 	return all

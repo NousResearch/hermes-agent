@@ -160,9 +160,10 @@ func chat(ctx context.Context, env environment, args []string) error {
 	fmt.Fprintln(env.out, chatHelp)
 	for {
 		line, err := c.ask(ctx, "\n> ")
+		if errors.Is(err, io.EOF) || ctx.Err() != nil {
+			return nil //nolint:nilerr // the user left
+		}
 		switch {
-		case errors.Is(err, io.EOF) || ctx.Err() != nil:
-			return nil
 		case err != nil:
 			return err
 		case line == "":
@@ -174,9 +175,6 @@ func chat(ctx context.Context, env environment, args []string) error {
 			c.session = ""
 		default:
 			if err := c.turn(ctx, line); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
 				fmt.Fprintln(env.err, "error:", err)
 			}
 		}
@@ -231,7 +229,7 @@ func (c *chatter) turn(ctx context.Context, message string) error {
 	defer c.cancelOnInterrupt(ctx, f)
 	for failures := 0; ; {
 		err := f.read(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

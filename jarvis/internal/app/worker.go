@@ -12,6 +12,8 @@ func (a *App) Work(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	wg.Go(func() { a.Runner.Work(ctx, w.Concurrency, w.Poll) })
+	wg.Go(func() { a.Tasks.Work(ctx, w.Concurrency, w.Poll) })
+	wg.Go(func() { a.every(ctx, max(w.Poll, time.Second), "schedules", a.tick) })
 	wg.Go(func() { a.every(ctx, 15*time.Second, "expire approvals", a.expireApprovals) })
 	wg.Go(func() { a.every(ctx, 10*time.Second, "embed memories", a.embedMemories) })
 	wg.Go(func() { a.every(ctx, time.Hour, "prune", a.prune) })
@@ -37,6 +39,14 @@ func (a *App) expireApprovals(ctx context.Context) error {
 	n, err := a.Store.ExpireApprovals(ctx)
 	if n > 0 {
 		a.Runner.Wake()
+	}
+	return err
+}
+
+func (a *App) tick(ctx context.Context) error {
+	n, err := a.Schedules.Tick(ctx)
+	if n > 0 {
+		a.Tasks.Wake()
 	}
 	return err
 }

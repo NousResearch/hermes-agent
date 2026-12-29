@@ -289,7 +289,8 @@ def chromium_sandbox_required() -> bool:
 
 def _configured_no_sandbox_refusal() -> Optional[str]:
     """The error for a launch that ``browser.chromium_args`` would start with ``--no-sandbox`` under
-    ``browser.chromium_sandbox: required``; asked before anything is prepared or started."""
+    ``browser.chromium_sandbox: required``; asked before anything is prepared or started. A caller's
+    ``extra_args`` are Hermes's own and are not read here."""
     if "--no-sandbox" in _configured_chromium_args() and chromium_sandbox_required():
         return ("browser.chromium_sandbox is 'required', so Hermes does not start Chromium with --no-sandbox. "
                 "Remove that flag from browser.chromium_args, or set browser.chromium_sandbox: auto.")
@@ -369,11 +370,16 @@ _SANDBOX_REQUIRED_HINT = (" Chromium's sandbox could not start, and browser.chro
                           "namespaces, or set browser.chromium_sandbox: auto.")
 
 
+# Chromium's own words for a sandbox it will not start without: no user namespaces, a helper that is not setuid
+# root, root, namespaces a container's policy refuses. Its logs mention the sandbox in harmless lines too.
+_SANDBOX_REFUSED = re.compile(rb"No usable sandbox|SUID sandbox helper|without --no-sandbox|Failed to move to new namespace")
+
+
 def _launch_log_names_sandbox(user_data_dir: str) -> bool:
-    """Whether Chromium's whole startup log mentions its sandbox: the stack trace it prints after a sandbox
-    refusal is longer than the tail an error quotes."""
+    """Whether Chromium's whole startup log says it refused to start for its sandbox: the stack trace it
+    prints after that is longer than the tail an error quotes."""
     try:
-        return b"sandbox" in Path(user_data_dir, _LAUNCH_LOG).read_bytes().lower()
+        return _SANDBOX_REFUSED.search(Path(user_data_dir, _LAUNCH_LOG).read_bytes()) is not None
     except OSError:
         return False
 

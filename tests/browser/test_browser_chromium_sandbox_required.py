@@ -123,6 +123,43 @@ def test_required_refuses_a_configured_no_sandbox(chromium, monkeypatch, tmp_pat
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass
+@pytest.mark.parametrize("value", ["required", "auto"])
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_callers_flags_reach_the_browser_whatever_iterable_they_come_in(chromium, monkeypatch, tmp_path, value, shared):
+    """The refusal reads ``browser.chromium_args`` only: a caller's ``extra_args`` is still read once, by the launch."""
+    _host(monkeypatch, "none")
+    _chromium_sandbox(monkeypatch, value)
+    chromium(sandbox_ok=True)
+    where = dict(user_data_dir=str(tmp_path / "profile"), ephemeral=False) if shared else {}
+    browser, err = launcher.launch_chromium("caller", env=dict(os.environ), extra_args=iter(["--lang=de"]), **where)
+    assert browser is not None, err
+    assert ["--lang=de" in argv for argv in chromium.starts()] == [True]
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass
+@pytest.mark.parametrize(("said", "named"), [
+    ("[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! Update your kernel", True),
+    ("[1:1:FATAL:setuid_sandbox_host.cc(163)] The SUID sandbox helper binary was found, but is not configured correctly", True),
+    ("[1:1:ERROR:zygote_host_impl_linux.cc(101)] Running as root without --no-sandbox is not supported", True),
+    ("[1:1:FATAL:zygote_host_impl_linux.cc(207)] Failed to move to new namespace: Operation not permitted", True),
+    ("[1:1:ERROR:sandbox_linux.cc(380)] InitializeSandbox() called with multiple threads", False),
+])
+def test_required_names_the_setting_only_for_chromiums_own_refusal(chromium, monkeypatch, tmp_path, said, named):
+    """Chromium logs harmless lines that mention its sandbox too."""
+    _host(monkeypatch, "none")
+    _chromium_sandbox(monkeypatch, "required")
+    broken = tmp_path / "broken"
+    broken.write_text(f"#!{sys.executable}\nimport sys\nsys.stderr.write({said!r} + '\\ncannot open display\\n')\nsys.exit(1)\n")
+    broken.chmod(0o755)
+    monkeypatch.setattr(launcher, "_resolve_executable", lambda: str(broken))
+    browser, err = launcher.launch_chromium("other", env=dict(os.environ))
+    assert browser is None and "cannot open display" in err
+    assert ("browser.chromium_sandbox is 'required'" in err) is named
+
+
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("kind", ["root", "docker", "kernel", "apparmor"])
 def test_required_keeps_the_bypass_flags_off_the_dock_icon(monkeypatch, kind):
     """The dock's Browser icon is the same binary on the same profile as the agent's browser."""

@@ -180,6 +180,17 @@ export function allMessagingSessionSourceIds(): string[] {
     : [...MESSAGING_SESSION_SOURCE_IDS]
 }
 
+/** Sources a chat listing leaves out — pass as `excludeSources` to a session
+ *  page: cron runs, kanban dispatcher workers, finite one-shot runs
+ *  (`hermes -z`, `chat -q`), subagent/tool rows, editor-driven ACP sessions
+ *  (every editor wake mints an auto-titled row), and each messaging platform,
+ *  which is fetched into its own sidebar section. They are always the newest
+ *  rows, so an unfiltered page lets them starve real conversations out of the
+ *  window. */
+export function chatExcludedSessionSourceIds(): string[] {
+  return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
+}
+
 /** True when a source id is an external messaging platform (gets its own
  *  sidebar section) rather than a local/CLI/desktop session. */
 export function isMessagingSource(source: null | string | undefined): boolean {

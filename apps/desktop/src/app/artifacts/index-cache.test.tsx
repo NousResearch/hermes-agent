@@ -15,16 +15,16 @@ const defaultSessionMessages = async () => ({
   messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/cached.md' }]
 })
 
-const listAllProfileSessions = vi.fn(defaultSessions)
+const listAllProfileSessions = vi.fn((..._args: unknown[]) => defaultSessions())
 
-const getSessionMessages = vi.fn(defaultSessionMessages)
+const getSessionMessages = vi.fn((..._args: unknown[]) => defaultSessionMessages())
 
 const INDEXING = { name: 'Indexing recent session artifacts' }
 
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
-  listAllProfileSessions: () => listAllProfileSessions(),
-  getSessionMessages: () => getSessionMessages()
+  listAllProfileSessions: (...args: unknown[]) => listAllProfileSessions(...args),
+  getSessionMessages: (...args: unknown[]) => getSessionMessages(...args)
 }))
 
 afterEach(() => {
@@ -52,6 +52,35 @@ it('reopens the Library on its last index in the first paint, with no indexing s
   // Synchronous: the reopened page has its rows before any fetch settles.
   expect(screen.getByRole('button', { name: 'cached.md' })).toBeTruthy()
   expect(screen.queryByRole('status', { name: /index|loading/i })).toBeNull()
+})
+
+it('keeps a chat in the classic window when newer cron runs fill it (#176078)', async () => {
+  $shellChoice.set(false)
+  const cron = Array.from({ length: 30 }, (_, index) => ({
+    id: `cron-${index}`,
+    title: 'Nightly run',
+    profile: 'default',
+    source: 'cron' as string | null,
+    last_active: 2000 + index
+  }))
+  const chat = { id: 'kept', title: 'Chat', profile: 'default', source: null as string | null, last_active: 1000 }
+
+  listAllProfileSessions.mockImplementation(async (...args: unknown[]) => {
+    const limit = args[0] as number
+    const excluded = (args[5] as { excludeSources?: string[] } | undefined)?.excludeSources ?? []
+
+    return {
+      sessions: [...cron, chat].filter(session => !excluded.includes(session.source ?? '')).slice(0, limit)
+    }
+  })
+  getSessionMessages.mockImplementation(async (id: string) => ({
+    session_id: id,
+    messages: [{ role: 'assistant', timestamp: 1000, content: `MEDIA:/workspace/${id}.md` }]
+  }))
+
+  mount()
+
+  await screen.findByRole('button', { name: 'kept.md' })
 })
 
 it('classic re-indexes on every visit, as on main', async () => {

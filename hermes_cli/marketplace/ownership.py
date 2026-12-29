@@ -275,13 +275,29 @@ def release_skill(home: Path, skill_dir: Path) -> None:
         atomic_write_bytes(home / RECEIPT, updated.serialize(), fsync_dir=True)
 
 
+def _marked(marker: bytes | None, field: str) -> set[str]:
+    pending = json.loads(marker) if marker is not None else {}
+    keys = pending.get(field, []) if isinstance(pending, dict) else None
+    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+        raise LifecycleError("Invalid Marketplace update marker")
+    return set(keys)
+
+
 def released_skills(marker: bytes | None) -> set[str]:
     """The skill folders the user deleted while the update that left *marker* was unfinished."""
-    pending = json.loads(marker) if marker is not None else {}
-    released = pending.get("released", []) if isinstance(pending, dict) else None
-    if not isinstance(released, list) or not all(isinstance(k, str) for k in released):
-        raise LifecycleError("Invalid Marketplace update marker")
-    return set(released)
+    return _marked(marker, "released")
+
+
+def written_items(marker: bytes | None) -> set[str]:
+    """What the unfinished update that left *marker* put here, and any it took over from. An item the user
+    already had is not in it."""
+    return _marked(marker, "changes") | _marked(marker, "earlier")
+
+
+def added_routines(marker: bytes | None) -> set[str]:
+    """The routines among :func:`written_items`."""
+    added = (re.fullmatch(r"routine:(.+):add-paused", k) for k in written_items(marker))
+    return {match[1] for match in added if match}
 
 
 def unreleased(folders: Iterable[str], released: Collection[str]) -> tuple[str, ...]:

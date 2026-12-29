@@ -234,6 +234,10 @@ function copyDomImage(imageUrl: string) {
   }
 }
 
+function saveDomImage({ imageSaveName: suggestedName, imageUrl: url }: ContextMenuDomTarget) {
+  void window.hermesDesktop?.saveImageFromUrl?.(suggestedName ? { suggestedName, url } : url)
+}
+
 function domImageSection(
   target: ContextMenuDomTarget,
   copy: Translations['contextMenu'],
@@ -275,12 +279,7 @@ function domImageSection(
       />
     ) : null,
     target.imageUrl ? (
-      <Item
-        icon="save"
-        key="image-save"
-        label={copy.image.saveImageAs}
-        onSelect={() => void window.hermesDesktop?.saveImageFromUrl?.(target.imageUrl)}
-      />
+      <Item icon="save" key="image-save" label={copy.image.saveImageAs} onSelect={() => saveDomImage(target)} />
     ) : null
   ].filter(Boolean)
 }

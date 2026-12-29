@@ -182,6 +182,19 @@ export function mediaName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path
 }
 
+/** The name to save an image under when it is shown from a copy of its bytes: a local or gateway file is
+ *  read into a `data:` URL, which carries no name. Undefined for a source that has none to give (`data:`,
+ *  `blob:`) and for a web image, which still shows from the URL that names it. */
+export function imageSaveName(source?: null | string): string | undefined {
+  if (!source || /^(?:data|blob|https?):/i.test(source)) {
+    return undefined
+  }
+
+  const path = /^file:/i.test(source) ? fileUrlToNativePath(source) : source
+
+  return path ? mediaName(path) : undefined
+}
+
 export function mediaMarkdownHref(path: string): string {
   return `#media:${encodeURIComponent(path)}`
 }

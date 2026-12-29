@@ -12,7 +12,15 @@ import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { extractEmbeddedImages } from '@/lib/embedded-images'
 import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
-import { deferNetworkPreview, gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
+import {
+  deferNetworkPreview,
+  gatewayMediaDataUrl,
+  imageSaveName,
+  isBlockedRemoteFileMediaPath,
+  isRemoteGateway,
+  mediaKind,
+  mediaName
+} from '@/lib/media'
 
 import { DirectiveChip, hermesDirectiveFormatter, SessionRefChip, SlashChip } from './directive-text'
 import { unwrapReferenceValue } from './reference-kinds'
@@ -246,6 +254,7 @@ const DirectiveImage: FC<{ id: string; label: string }> = ({ id: refId, label })
     <ZoomableImage
       alt={label}
       className="max-h-48 max-w-full rounded-lg border border-(--ui-stroke-tertiary) object-contain"
+      downloadName={imageSaveName(id)}
       draggable={false}
       slot="aui_directive-image"
       src={src}

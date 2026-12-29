@@ -588,6 +588,25 @@ describe('AppContextMenu', () => {
     expect(screen.getByText('Save image as…')).toBeTruthy()
   })
 
+  it.each([
+    [
+      'a file shown from its bytes under its own name',
+      '<img src="data:image/png;base64,AAAA" data-save-name="chart.png">',
+      { suggestedName: 'chart.png', url: 'data:image/png;base64,AAAA' }
+    ],
+    ['a web image by its URL', '<img src="https://example.com/pic.png">', 'https://example.com/pic.png']
+  ])('saves %s', async (_case, html, payload) => {
+    const saveImageFromUrl = vi.fn().mockResolvedValue(true)
+    installBridge({ saveImageFromUrl })
+    mountMenu()
+    const host = attach(html)
+
+    fireEvent.contextMenu(host.querySelector('img')!)
+    fireEvent.click(await screen.findByText('Save image as…'))
+
+    expect(saveImageFromUrl).toHaveBeenCalledExactlyOnceWith(payload)
+  })
+
   it('copies images via native bridge in Electron and via browser clipboard in Webapp', async () => {
     const contextMenuCopyImage = vi.fn().mockResolvedValue(undefined)
     installBridge({ contextMenuCopyImage: contextMenuCopyImage as unknown as Window['hermesDesktop']['contextMenuCopyImage'] })

@@ -3,6 +3,8 @@
 import functools
 import re
 
+from agent.redact_control_split import mask_prefix_matches
+
 
 def _last_char_class(pattern: str) -> "str | None":
     """Text of the last ``[...]`` class in ``pattern`` (escape-aware), or None.
@@ -99,15 +101,16 @@ def _after_escape_matcher(sub_re: re.Pattern[str]) -> re.Pattern[str]:
 def mask_keys_after_escapes(text: str, mask_fn, sub_re: re.Pattern[str], is_opaque) -> str:
     """Mask every *sub_re* key that directly follows an escaped separator; the escape itself is kept. After a
     backslash + letter the key is masked only when it looks random: ``is_opaque(key)``, a UUID body or a
-    segmented prefix."""
+    segmented prefix. Runs before the plain pass, which would mask only a part of ``%22glpat-a-fc-…`` (the ``fc-``
+    key glued inside it) or run an ``xoxd-`` key into the next escape, and so hide the rest from this one."""
     if "\\" not in text and "%" not in text:
         return text
 
-    def mask(m: re.Match[str]) -> str:
+    def is_path_word(m: re.Match[str]) -> bool:
         key = m.group(1)
-        escape = m.group()[:m.start(1) - m.start()]
-        if len(escape) == 2 and not (is_opaque(key) or key.startswith(_SEGMENTED_PREFIXES) or _UUID_RE.search(key)):
-            return m.group()  # 2: backslash + letter
-        return escape + mask_fn(key)
+        return (m.start(1) - m.start() == 2  # 2: backslash + letter
+                and not (is_opaque(key) or key.startswith(_SEGMENTED_PREFIXES) or _UUID_RE.search(key)))
 
-    return _after_escape_matcher(sub_re).sub(mask, text)
+    # mask_prefix_matches also takes a key that starts inside another match and runs past its end (a body
+    # class with ``%`` runs into the next escape: ``xoxd-…%22ghp_…``), and masks overlapping keys as one.
+    return mask_prefix_matches(text, mask_fn, _after_escape_matcher(sub_re), is_path_word)

@@ -113,3 +113,20 @@ def test_key_after_a_json_escaped_colour_code_is_masked(colour):
 ])
 def test_escaped_colour_code_without_a_key_leaves_the_text_unchanged(text):
     assert redact_sensitive_text(text, force=True) == text
+
+
+XOXD = "xoxd-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"  # its body class admits ``%``, so a match runs into the next escape
+HF = "hf_" + "QwErTy123456" * 3
+
+
+@pytest.mark.parametrize("text, kept", [
+    ("%22" + XOXD + "%22" + KEY, "%22"),
+    (" " + XOXD + "%22" + KEY, " "),
+    (r"\nxoxd-learn-foo%22" + KEY, r"\nxoxd-learn-foo%22"),  # the word-like match is kept, the key inside it is not
+    ("%22glpat-a-fc-" + "Qw1Er2Ty3Ui4Op5As6Df7Gh8Jk9Lz0", "%22"),  # one key, not ``glpat-a-`` plus a Firecrawl key
+    ("a " + HF + " b%22" + KEY + r" c\n" + HF + "%2F" + KEY, "a "),
+])
+def test_keys_that_overlap_after_an_escape_are_masked_whole(text, kept):
+    for out in (redact_sensitive_text(text, force=True), redact_terminal_output(text, "cat out.txt"), redact_code_output(text)):
+        assert out.startswith(kept) and out != text
+        assert not any(part in out for part in (KEY[10:], HF[10:], XOXD[10:], "a-fc-"))

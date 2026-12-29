@@ -211,7 +211,7 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
         if not offer and consent.gate.is_approved(consent.gate.get_current_session_key(), consent.CREATE_KEY):
             return set(range(1, len(jobs) + 1)), _GRANTED
         return set(), ("nobody could answer a card when the turn ended (the chat closed or went unattended); "
-                       "do not retry it")
+                       + consent.CARD_RETRY_RULE)
     proposals[0].outcome = "answered"
     include = result.get("include")
     return (set(include) if include is not None else set(range(1, len(jobs) + 1))), ""
@@ -235,10 +235,11 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool, agent: Any =
         # (gateway/session_authority.py::steer_agent hands the text back). Set before the buffer is read.
         agent._job_card_settling = True
     if _unread_steer(agent, turn.result):
+        from tools import cronjob_consent as consent  # health: allow PLC0415 -- consent imports this module
         logger.info("cronjob proposals dropped, the user already wrote again: %s", _names(proposals))
         add_session_note(session_id, f"[Schedule] The user sent a new message before the card for the jobs you "
-                                     f"proposed was shown, so nothing was saved: {_names(proposals)}. Do not retry "
-                                     f"it; offer it again only if they ask.")
+                                     f"proposed was shown, so nothing was saved: {_names(proposals)}. "
+                                     f"{consent.CARD_RETRY_RULE}")
         return
     _show_reply_first(agent, turn.result)
     _settle(proposals, session_id, agent)

@@ -440,6 +440,13 @@ def _validate_file_path(file_path: str, *, writing: bool = True) -> Optional[str
     return None
 
 
+def supporting_files(skill_dir: Path) -> list[str]:
+    """Every file under the writable support dirs (``ALLOWED_SUBDIRS``), POSIX-relative and sorted:
+    the set ``write_file``/``remove_file`` accept, shared by the remove hint and the Desktop editor."""
+    return sorted(f.relative_to(skill_dir).as_posix() for subdir in ALLOWED_SUBDIRS
+                  if (skill_dir / subdir).is_dir() for f in (skill_dir / subdir).rglob("*") if f.is_file())
+
+
 def _resolve_supporting_file(skill_dir: Path, file_path: str, *, writing: bool = True):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
@@ -726,7 +733,8 @@ def _rmdir_if_empty(parent: Path, stop: Path) -> None:
             parent.rmdir()
 
 
-def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
+def _write_file(name: str, file_path: str, file_content: str, *,
+                skill_dir: Optional[Path] = None) -> dict[str, Any]:
     """Add or overwrite a supporting file within any skill directory."""
     if err := _validate_file_path(file_path):
         return _err(err)
@@ -737,9 +745,12 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
                     f"bytes / 1 MiB). Consider splitting into smaller files.")
     if err := _validate_content_size(file_content, label=file_path):
         return _err(err)
-    skill_dir, guard = _locate_for_write(name, "write_file", " Create it first with action='create'.")
-    if guard:
-        return guard
+    if skill_dir is None:
+        skill_dir, guard = _locate_for_write(name, "write_file", " Create it first with action='create'.")
+        if guard:
+            return guard
+        if skill_dir is None:
+            return _err(_skill_not_found_error(name))
     target, err = _resolve_supporting_file(skill_dir, file_path)
     if guard := err or _guarded_write(name, skill_dir, target, "write_file", file_path, file_content):
         return guard
@@ -763,8 +774,7 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     if err:
         return err
     if not target.exists():  # list what IS there so the model can pick the right path
-        available = [str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
-                     if (skill_dir / subdir).exists() for f in (skill_dir / subdir).rglob("*") if f.is_file()]
+        available = supporting_files(skill_dir)
         return _err(f"File '{file_path}' not found in skill '{name}'.", available_files=available or None)
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard

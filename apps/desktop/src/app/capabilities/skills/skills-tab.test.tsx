@@ -35,7 +35,7 @@ vi.mock('@/hermes', async importOriginal => ({
   getLearningNode: (id: string, profile?: unknown) => getLearningNode(id, profile),
   getOfficialSkills: (profile?: unknown) => getOfficialSkills(profile),
   getProfiles: () => getProfiles(),
-  getSkillContent: (name: string, profile?: unknown) => getSkillContent(name, profile),
+  getSkillContent: (name: string, profile?: unknown, file?: string) => getSkillContent(name, profile, file),
   getSkills: (profile?: unknown) => getSkills(profile),
   getToolsets: (profile?: unknown) => getToolsets(profile),
   setSkillEnabled: (name: string, enabled: boolean, profile?: unknown) => setSkillEnabled(name, enabled, profile),
@@ -291,6 +291,34 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     await waitFor(() => expect(editLearningNode).toHaveBeenCalledWith('path-simulation', updated, 'default'))
     await waitFor(() => expect(within(dialog).queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull())
     expect(dialog.querySelector('.capability-markdown')).not.toBeNull()
+  })
+
+  it('asks before opening another file over unsaved edits', async () => {
+    getSkillContent.mockImplementation(async (name: string, _profile: unknown, file?: string) => ({
+      content: file ? `text of ${file}` : LONG_SKILL_MD,
+      files: ['references/a.md', 'references/b.md'],
+      name,
+      path: ''
+    }))
+    await renderMarketSkills()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'path-simulation' }))
+    const dialog = await screen.findByRole('dialog', { name: 'path-simulation' })
+    const editor = () => within(dialog).findByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' })
+    const fileB = await within(dialog).findByText('references/b.md')
+
+    fireEvent.click(within(dialog).getByText('references/a.md'))
+    fireEvent.change(await editor(), { target: { value: 'my edit' } })
+
+    fireEvent.click(fileB)
+    const cancelled = await screen.findByRole('dialog', { name: TRANSLATIONS.en.previewDraft.discardTitle })
+    fireEvent.click(within(cancelled).getByRole('button', { name: TRANSLATIONS.en.common.cancel }))
+    await waitFor(() => expect(screen.queryByText(TRANSLATIONS.en.previewDraft.discardTitle)).toBeNull())
+    expect((await editor()).value).toBe('my edit')
+
+    fireEvent.click(fileB)
+    fireEvent.click(await screen.findByRole('button', { name: TRANSLATIONS.en.previewDraft.discardConfirm }))
+    await waitFor(async () => expect((await editor()).value).toBe('text of references/b.md'))
   })
 
   it('keeps Agent → Skills enable switch + lock toggle without an inert header lock glyph', async () => {

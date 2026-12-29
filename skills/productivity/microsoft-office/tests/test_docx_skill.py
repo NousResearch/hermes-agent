@@ -607,20 +607,35 @@ class TestPackageSizeLimit:
         [issue] = json.loads(proc.stdout.decode("utf-8"))["issues"]
         assert issue["code"] == "not-a-zip"
 
+    def test_missing_file_keeps_its_error(self, tmp_path):
+        proc = run_raw("docx_read.py", str(tmp_path / "none.docx"), "--text")
+        assert b"Package not found" in proc.stderr
+
+    @pytest.mark.parametrize("damage", ["data", "header", "name", "encrypted"])
     def test_unreadable_unused_part_does_not_block_reading(
-            self, created, tmp_path):
+            self, created, tmp_path, damage):
         """python-docx never opens a part nothing links to, so damage there
         did not matter before the size check and must not matter now."""
+        part = "custom/unus\u00e9d.bin"
         doc = tmp_path / "damaged.docx"
         doc.write_bytes(created.read_bytes())
         with zipfile.ZipFile(doc, "a", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("custom/unused.bin", os.urandom(4096))
-            info = zf.getinfo("custom/unused.bin")
+            zf.writestr(part, os.urandom(4096))
+            info = zf.getinfo(part)
+            if damage == "encrypted":
+                info.flag_bits |= 1
         data = bytearray(doc.read_bytes())
-        start = info.header_offset + 30 + len(info.filename)
-        data[start:start + 64] = b"\xff" * 64
+        name = info.header_offset + 30
+        if damage == "data":
+            start = name + len(part.encode())
+            data[start:start + 64] = b"\xff" * 64
+        elif damage == "header":
+            data[info.header_offset] = 0
+        elif damage == "name":
+            data[name] = 0xff
         doc.write_bytes(data)
         with zipfile.ZipFile(doc) as zf, pytest.raises(
-                (zlib.error, zipfile.BadZipFile)):
-            zf.read("custom/unused.bin")
+                (zlib.error, zipfile.BadZipFile, UnicodeDecodeError,
+                 RuntimeError)):
+            zf.read(part)
         assert "Main Title" in run("docx_read.py", doc, "--text")["body"]

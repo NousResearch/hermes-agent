@@ -49,7 +49,12 @@ def _check_part(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
         with zf.open(probe) as part:
             while piece := part.read(PIECE_BYTES):
                 left -= len(piece)
-    except (RuntimeError, zipfile.BadZipFile, zlib.error, EOFError):
+    except EOFError:
+        # Packed size past the end of the file. ZipFile.read() takes all there is
+        # in one go and does not notice, so this cannot be left to the real read.
+        raise ValueError(f"{info.filename} is shorter than the package "
+                         "declares") from None
+    except (RuntimeError, zipfile.BadZipFile, zlib.error, UnicodeDecodeError):
         return  # unreadable: the real read fails at the same place, if it is read
     if left <= 0:
         raise ValueError(f"{info.filename} unpacks to more than the "

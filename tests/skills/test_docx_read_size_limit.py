@@ -4,6 +4,7 @@ python-docx is not in the test environment, so it is stubbed: the modes that sca
 themselves run for real, and for the others the test pins that the document library is not reached.
 The skill's own suite covers the other scripts with the real library.
 """
+import copy
 import json
 import sys
 import tracemalloc
@@ -69,6 +70,22 @@ def test_part_past_the_limit_is_refused_in_bounded_memory(read, tmp_path, monkey
         read(doc, *mode)
     assert read.peak < 16 * MIB
     assert not read.opened and not Path("media").exists()
+
+
+def test_packed_size_past_the_end_of_the_file_is_refused(read, tmp_path):
+    """Reading in pieces runs out of input there, while ZipFile.read() still unpacks the whole part. The
+    second entry at the same place is what makes newer zipfile versions accept the packed size."""
+    doc = tmp_path / "short.docx"
+    with zipfile.ZipFile(doc, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", b" " * (64 * MIB))
+        info = zf.getinfo("word/document.xml")
+        info.file_size, info.CRC, info.compress_size = 2 * MIB, zlib.crc32(b" " * (2 * MIB)), 64 * MIB
+        twin = copy.copy(info)
+        twin.filename = "word/twin.xml"
+        zf.filelist.append(twin)
+    with pytest.raises((ValueError, zipfile.BadZipFile)):  # BadZipFile: older versions refuse it on their own
+        read(doc, "--text")
+    assert read.peak < 16 * MIB
 
 
 def test_large_part_under_the_limit_is_read_in_pieces(read, tmp_path):

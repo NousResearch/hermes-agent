@@ -514,9 +514,10 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
                          non_blocking: bool = False, incomplete: set[str] | None = None) -> list:
     """Read the provider catalog, falling back to the curated list when live is empty.
     ``non_blocking`` (GUI read path) reads the disk cache only — a provider that is slow or down
-    contributes its curated list instead of stalling the whole picker (#114215) — except
-    ``_LIVE_FIRST_PICKER_PROVIDERS``, whose account-scoped catalogs must not be
-    resurrected from the curated floor on a cold cache (#178465)."""
+    contributes its curated list instead of stalling the whole picker (#114215). Live-first
+    providers keep that fallback too (an empty row would vanish from pickers, #178502 review),
+    but skip the models.dev merge: the registry is account-unscoped and carries ids the relay
+    does not serve (#178465)."""
     from hermes_cli.chat_catalog import without_generation_models
     from hermes_cli.models import (
         _LIVE_FIRST_PICKER_PROVIDERS, _MODELS_DEV_PREFERRED, _merge_with_models_dev,
@@ -528,18 +529,24 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
         model_ids = [mid for mid, _ in fetch_openrouter_models(cache_only=non_blocking)]
     else:
         model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
+        # A pre-fix cache entry (1h TTL / 7d SWR window) can still carry known-delisted
+        # slugs; scrub them here too, not only in the curated fallback below (#178465).
+        from hermes_cli.models import _drop_delisted_opencode_models
+
+        model_ids = _drop_delisted_opencode_models(slug, model_ids) or []
     if not model_ids:
         if incomplete is not None:
             incomplete.add(slug)
-        # Live-first catalogs are account-scoped and rotate (#178465): a cold
-        # non-blocking read must not resurrect the curated floor, which is
-        # account-unscoped and carries delisted ids. Render the row empty
-        # until the background warm lands; blocking reads keep the fallback.
-        if non_blocking and slug in _LIVE_FIRST_PICKER_PROVIDERS:
-            return []
         model_ids = _first_curated(curated, fallback_keys or (slug,))
-        if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
+        # Live-first catalogs are account-scoped: models.dev is account-unscoped and lists
+        # ids the relay does not serve, so merging it resurrects phantoms (#178465). The
+        # curated floor stays visible on a cold read — returning [] here would hide the
+        # whole provider row from pickers until the background warm lands (#178502 review).
+        if merge_models_dev and slug in _MODELS_DEV_PREFERRED and slug not in _LIVE_FIRST_PICKER_PROVIDERS:
             model_ids = _merge_with_models_dev(slug, model_ids)
+        from hermes_cli.models import _drop_delisted_opencode_models
+
+        model_ids = _drop_delisted_opencode_models(slug, model_ids) or []
     return without_generation_models(model_ids)
 
 

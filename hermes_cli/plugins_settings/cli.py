@@ -15,7 +15,12 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
-from hermes_cli.plugins_settings.fields import _manifest_config_schema, plugin_settings_fields, save_plugin_settings
+from hermes_cli.plugins_settings.fields import (
+    _manifest_config_schema,
+    item_secret_env_name,
+    plugin_settings_fields,
+    save_plugin_settings,
+)
 
 _UNCHANGED = object()
 # Same words and spellings as the Desktop form's ``humanizeSettingKey`` (plugin-settings-form.tsx), so a
@@ -72,6 +77,13 @@ def display_value(field: Mapping[str, Any]) -> str:
     """One-line current value: stored secrets are never shown, only whether they are set."""
     if field.get("masked"):
         return "set" if field.get("has_value") else "not set"
+    if field.get("type") == "object_list":
+        items = field.get("value")
+        count = len(items) if isinstance(items, list) else 0
+        if count == 0:
+            return "none"
+        label = str(field.get("item_label") or "item").lower()
+        return f"{count} {label}" if count == 1 else f"{count} {label}s"
     value = field.get("value")
     if value is None or value == "":
         return "not set"
@@ -193,9 +205,172 @@ def save_field(plugin_id: str, plugin_dir: Optional[Path], field: Mapping[str, A
     return f"{display_hermes_home()}/config.yaml"
 
 
+def _item_summary(item: Mapping[str, Any], index: int, item_label: str, subfields: list[Mapping[str, Any]]) -> str:
+    """Short one-line label for an ``object_list`` row in the terminal picker."""
+    for sub in subfields:
+        if sub["type"] == "string":
+            raw = str(item.get(sub["key"]) or "").strip()
+            if raw:
+                return f"{item_label} {index + 1}: {raw}"
+    return f"{item_label} {index + 1}"
+
+
+def _prompt_item_values(
+    plugin_id: str,
+    field_key: str,
+    subfields: list[Mapping[str, Any]],
+    subspecs: Mapping[str, Any],
+    existing: Mapping[str, Any],
+    secrets_meta: Mapping[str, Mapping[str, Any]],
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Prompt for every subfield of one ``object_list`` entry; returns ``(non_secret_item, secret_env_updates)``."""
+    item: dict[str, Any] = {}
+    if existing.get("id"):
+        item["id"] = str(existing["id"])
+    secret_updates: dict[str, str] = {}
+    for sub in subfields:
+        skey = sub["key"]
+        label = sub["label"] if sub["label"] != skey else humanize_key(skey)
+        prompt_field: dict[str, Any] = {**sub, "label": label}
+        if sub["type"] == "secret":
+            meta = secrets_meta.get(skey, {})
+            prompt_field.update({"masked": True, "has_value": bool(meta.get("has_value"))})
+            _print_field_help(prompt_field)
+            edited = _edit_env(prompt_field, subspecs.get(skey, {}))
+            if edited is not _UNCHANGED:
+                secret_updates[skey] = str(edited)
+            continue
+        prompt_field["value"] = existing.get(skey, sub.get("default"))
+        if sub["type"] not in ("enum", "boolean"):
+            _print_field_help(prompt_field)
+        edited = _EDITORS[sub["type"]](prompt_field, subspecs.get(skey, {}))
+        if edited is not _UNCHANGED:
+            item[skey] = edited
+        elif skey in existing:
+            item[skey] = existing[skey]
+        elif "default" in sub:
+            item[skey] = sub["default"]
+    return item, secret_updates
+
+
+def save_object_list_item(
+    plugin_id: str,
+    plugin_dir: Optional[Path],
+    field_key: str,
+    items: list[dict[str, Any]],
+    *,
+    index: Optional[int],
+    item: dict[str, Any],
+    secret_updates: Mapping[str, str],
+) -> tuple[list[dict[str, Any]], str]:
+    """Save an added or edited ``object_list`` item and any updated per-item secrets."""
+    import secrets as _secrets
+    from hermes_cli.config import require_env_writable
+    from hermes_cli.credential_lifecycle import save_provider_env_credential
+    from hermes_constants import display_hermes_home
+
+    entry = dict(item)
+    if not entry.get("id"):
+        used = {str(existing.get("id") or "") for existing in items}
+        new_id = _secrets.token_hex(4)
+        while new_id in used:
+            new_id = _secrets.token_hex(4)
+        entry["id"] = new_id
+    item_id = str(entry["id"])
+    next_items = [dict(x) for x in items]
+    if index is None:
+        next_items.append(entry)
+    else:
+        next_items[index] = entry
+    env_updates = [
+        (item_secret_env_name(plugin_id, field_key, item_id, skey), svalue)
+        for skey, svalue in secret_updates.items() if svalue
+    ]
+    # Validate .env writability and persist/validate config.yaml before touching .env so a failed
+    # save (max_items, reserved derived env var, invalid subfield, managed install) leaves no orphan secret.
+    for env_name, _svalue in env_updates:
+        require_env_writable(env_name, "set")
+    save_plugin_settings(plugin_id, plugin_dir, {field_key: next_items})
+    for env_name, svalue in env_updates:
+        save_provider_env_credential(env_name, svalue)
+    return next_items, f"{display_hermes_home()}/config.yaml"
+
+
+def _edit_object_list(
+    plugin_id: str, plugin_dir: Optional[Path], field: Mapping[str, Any], spec: Mapping[str, Any],
+) -> str:
+    """Interactive submenu to add, edit, or remove entries of an ``object_list`` setting."""
+    from hermes_cli.curses_ui import curses_single_select
+
+    field_key = field["key"]
+    item_label = str(field.get("item_label") or "Item")
+    max_items = field.get("max_items")
+    subfields = list(field.get("fields") or [])
+    raw_subspecs = spec.get("fields")
+    subspecs: Mapping[str, Any] = raw_subspecs if isinstance(raw_subspecs, Mapping) else {}
+    status = "Enter edits an entry"
+    while True:
+        fresh: Mapping[str, Any] = next(
+            (f for f in plugin_settings_fields(plugin_id, plugin_dir) if f["key"] == field_key), field,
+        )
+        raw_items = fresh.get("value")
+        items: list[dict[str, Any]] = (
+            [dict(x) for x in raw_items if isinstance(x, Mapping)] if isinstance(raw_items, list) else []
+        )
+        raw_all_secrets = fresh.get("item_secrets")
+        all_secrets: Mapping[str, Any] = raw_all_secrets if isinstance(raw_all_secrets, Mapping) else {}
+        options = [_item_summary(item, i, item_label, subfields) for i, item in enumerate(items)]
+        can_add = max_items is None or len(items) < max_items
+        if can_add:
+            options.append(f"+ Add {item_label}")
+        idx = curses_single_select(f"{field['label']} · {status}", options, cancel_label="Back")
+        if idx is None:
+            return f"{field['label']}: {display_value(fresh)}"
+        if can_add and idx == len(items):
+            try:
+                new_item, secret_updates = _prompt_item_values(plugin_id, field_key, subfields, subspecs, {}, {})
+                _items, _where = save_object_list_item(
+                    plugin_id, plugin_dir, field_key, items, index=None, item=new_item, secret_updates=secret_updates,
+                )
+                status = f"✓ Added {item_label}"
+            except (ValueError, PermissionError) as exc:
+                status = f"✗ Not saved: {exc}"
+            continue
+        chosen = items[idx]
+        action = curses_single_select(
+            _item_summary(chosen, idx, item_label, subfields),
+            [f"Edit {item_label}", f"Remove {item_label}"],
+            cancel_label="Back",
+        )
+        if action == 0:
+            try:
+                raw_secrets_meta = all_secrets.get(str(chosen.get("id") or ""))
+                secrets_meta: Mapping[str, Mapping[str, Any]] = (
+                    raw_secrets_meta if isinstance(raw_secrets_meta, Mapping) else {}
+                )
+                edited_item, secret_updates = _prompt_item_values(
+                    plugin_id, field_key, subfields, subspecs, chosen, secrets_meta,
+                )
+                save_object_list_item(
+                    plugin_id, plugin_dir, field_key, items, index=idx, item=edited_item, secret_updates=secret_updates,
+                )
+                status = f"✓ Saved {item_label} {idx + 1}"
+            except (ValueError, PermissionError) as exc:
+                status = f"✗ Not saved: {exc}"
+        elif action == 1:
+            remaining = [row for i, row in enumerate(items) if i != idx]
+            try:
+                save_plugin_settings(plugin_id, plugin_dir, {field_key: remaining})
+                status = f"✓ Removed {item_label} {idx + 1}"
+            except (ValueError, PermissionError) as exc:
+                status = f"✗ Not removed: {exc}"
+
+
 def _edit_one(plugin_id: str, plugin_dir: Optional[Path], field: Mapping[str, Any], spec: Mapping[str, Any]) -> str:
     """Edit and save one field; returns the outcome line the menu shows above the list (the full-screen
     menu clears anything printed before it, so a printed "Saved" would never be seen)."""
+    if field["type"] == "object_list":
+        return _edit_object_list(plugin_id, plugin_dir, field, spec)
     if field["type"] not in ("enum", "boolean"):
         _print_field_help(field)
     try:
@@ -237,8 +412,13 @@ def run_editor(name: str, plugin_id: str, plugin_dir: Optional[Path], manifest: 
 
 def _missing_required(fields: list[dict[str, Any]]) -> list[str]:
     """Labels of required settings with no value (a stored secret counts as a value)."""
-    return [f["label"] for f in fields if f.get("required") and not (
-        f.get("has_value") if f.get("masked") or f["type"] == "env" else f.get("value") not in (None, ""))]
+    def _has_value(f: Mapping[str, Any]) -> bool:
+        if f.get("masked") or f["type"] == "env":
+            return bool(f.get("has_value"))
+        if f["type"] == "object_list":
+            return isinstance(f.get("value"), list) and len(f["value"]) > 0
+        return f.get("value") not in (None, "")
+    return [f["label"] for f in fields if f.get("required") and not _has_value(f)]
 
 
 def offer_settings_after_install(console, name: str, plugin_dir: Optional[Path], *, brief: bool = False) -> None:

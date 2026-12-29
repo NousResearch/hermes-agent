@@ -52,6 +52,12 @@ export const arCapabilities = {
         refusedProtected: (name: string) =>
           `لا يمكن لـ ${name} استخدام هذا المجلد: فهو يحتوي على إعدادات Hermes أو مفاتيحه أو بيانات الإضافات. اختر مجلدًا لا يحتويها.`,
         loadFailed: (name: string) => `تعذّر تحميل المجلدات المشتركة مع ${name}.`
+      },
+      settingsForm: {
+        addItem: (itemLabel: string) => `إضافة ${itemLabel}`,
+        removeItem: (itemLabel: string) => `إزالة ${itemLabel}`,
+        noItems: 'لا توجد عناصر بعد.',
+        maxItemsReached: (max: number) => `تم الوصول إلى الحد الأقصى (${max} عنصرًا).`
       }
     },
     tabSkills: 'المهارات',

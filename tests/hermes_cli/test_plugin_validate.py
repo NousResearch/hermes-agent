@@ -100,6 +100,15 @@ def test_config_schema_admits_every_type_the_loader_and_renderer_accept(tmp_path
 
     assert set(_FIELD_TYPES) == set(_CONFIG_SCHEMA_TYPES)
     schema = {f"k_{t}": {"type": t} for t in _FIELD_TYPES}
+    schema["k_object_list"] = {
+        "type": "object_list",
+        "item_label": "Site",
+        "max_items": 10,
+        "fields": {
+            "url": {"type": "string", "required": True},
+            "password": {"type": "secret"},
+        },
+    }
     schema["api_key"] = {"type": "secret", "env": "FIXTURE_API_KEY", "description": "token"}
     d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, config_schema=schema))
 
@@ -109,6 +118,24 @@ def test_config_schema_admits_every_type_the_loader_and_renderer_accept(tmp_path
     bad = validate_plugin_dir(_make_plugin(
         tmp_path / "bad", manifest=dict(BASE_MANIFEST, config_schema={"x": {"type": "mapping"}})))
     assert [ok for n, ok, _ in bad.checks if n == "config schema"] == [False], bad.checks
+
+
+@pytest.mark.parametrize("bad_spec", [
+    {"type": "object_list"},
+    {"type": "object_list", "fields": {}},
+    {"type": "object_list", "max_items": 0, "fields": {"url": {"type": "str"}}},
+    {"type": "object_list", "max_items": True, "fields": {"url": {"type": "str"}}},
+    {"type": "object_list", "item_label": "  ", "fields": {"url": {"type": "str"}}},
+    {"type": "object_list", "fields": {"id": {"type": "str"}}},
+    {"type": "object_list", "fields": {"nested": {"type": "object_list", "fields": {"x": {"type": "str"}}}}},
+    {"type": "object_list", "fields": {"extra": {"type": "dict"}}},
+    {"type": "object_list", "fields": {"password": {"type": "secret", "env": "STATIC_PW"}}},
+    {"type": "object_list", "fields": {"password": {"type": "secret"}, "password_env": {"type": "str"}}},
+])
+def test_config_schema_rejects_invalid_object_list_specs(tmp_path, bad_spec):
+    d = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, config_schema={"sites": bad_spec}))
+    report = validate_plugin_dir(d)
+    assert [ok for n, ok, _ in report.checks if n == "config schema"] == [False], report.checks
 
 
 def test_admission_runs_the_install_scanner(tmp_path):

@@ -1,7 +1,7 @@
 name: ownmachine
 title: OwnMachine
 repo: https://github.com/rbur0425/ownmachine
-sha: bb364bbf18dc6096a98804dfb1e02313bc288db4
+sha: d48c4891ce7c5c0d798336cbe74e02b0dbba26df
 subdir: plugin
 description: "Give Hermes its own Mac, Omarchy or Windows VM to test apps, scrape websites and automate desktop work with private SSH access and you in control. On an x86-64 Linux KVM host, choose Omarchy or Windows 11 Enterprise Evaluation without a Mac. Apple Silicon hosts can run macOS or ARM64 Omarchy. Watch from your browser and take over when needed. Privacy: screenshots and app text follow your configured model provider. Disclosure — Runs OpenSSH, using operator-configured aliases, agents and keys, to a Mac or Linux KVM host and streams VM screenshots, accessibility text and computer_use input through a restricted fixed-command MCP relay; screenshots and app text go to your configured model provider; guided setup (`/ownmachine setup --run`) executes reviewed remote provisioning stages over a separate temporary setup SSH alias and requires administrator registration and manual guest consent/sign-in; KVM guests use separate agent/viewer roles, a root-owned runtime, libvirt policy, firewall rules and a private Unix console on the host; the opt-in `remind later --mode tomorrow` writes a helper script into the Hermes `scripts/` directory and creates a one-shot no-agent cron job through the profile's local gateway; a shared control database is kept in an operator-chosen directory. Licensed PolyForm Noncommercial 1.0.0."
 maintainer: rbur0425
@@ -9,7 +9,7 @@ tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
 version: "1.2.1"
-docs_url: https://github.com/rbur0425/ownmachine/blob/bb364bbf18dc6096a98804dfb1e02313bc288db4/README.md
+docs_url: https://github.com/rbur0425/ownmachine/blob/d48c4891ce7c5c0d798336cbe74e02b0dbba26df/README.md
 readme: true
 platforms: [linux, macos] # Hermes runtime platforms. Guest options depend on the VM host.
 # Promotional illustrations, not acceptance screenshots; immutable release asset pin.

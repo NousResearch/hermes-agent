@@ -860,6 +860,7 @@ class SummaryGenerationMixin:
         _is_real_user_turn: Any
         _note_aux_route_fallback: Any
         _record_aux_compression_call: Any
+        _record_summary_output: Any
         _record_compression_failure_cooldown: Any
         _render_tool_args_for_summary: Any
         _reset_consecutive_overload_aborts: Any
@@ -1352,6 +1353,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     def _record_summary_success(self, summary: str) -> None:
         """A healthy summary becomes the iterative base and clears the failure state."""
         self._previous_summary = summary
+        self._record_summary_output(summary)
         self._clear_compression_failure_cooldown()
         self._summary_model_fallen_back = False
         self._last_summary_error = None

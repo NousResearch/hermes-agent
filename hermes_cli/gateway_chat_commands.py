@@ -86,13 +86,11 @@ async def _rewind(view, turns_back, *, retry=False):
     snapshot = await view.client.rpc("session.resume", session_id=view.session_id)
     view.mutations.acknowledge(view.session_id, "rewind", payload)
     view.generation = snapshot["execution_generation"]
-    target = result.get("target_message") or {}
-    content = target.get("content")
+    content = (result.get("target_message") or {}).get("content")
     if retry:
         from session_rules.turns import retryable_user_text
         with contextlib.suppress(ValueError):
             return retryable_user_text(content), result["rewound_count"]
-    content = target.get("display_content", content)
     return content if isinstance(content, str) else "", result["rewound_count"]
 
 

@@ -241,3 +241,32 @@ def test_unconfirmed_deep_truncation_is_warn_only_this_release(monkeypatch, capl
     finally:
         server._sessions.pop("warn-only-sid", None)
 
+
+
+def test_regenerating_a_mixed_turn_keeps_its_background_result(monkeypatch):
+    """The client resends only the person's words, so the cut leaves the result behind for the model."""
+    from session_rules.mixed_batches import INTERNAL_NOTIFICATION_FOOTER
+    replaced = []
+
+    class _FakeMessages:
+        def replace_transcript(self, key, messages, mode, **_kwargs):
+            replaced.append(list(messages))
+            return ReplaceResult(rows=())
+
+    result = f"[Internal notification, not user input]\nBuild finished\n\n{INTERNAL_NOTIFICATION_FOOTER}"
+    sess = _session(history=[
+        {"_row_id": 100, "role": "user", "content": "u0"}, {"_row_id": 101, "role": "assistant", "content": "a0"},
+        {"_row_id": 102, "role": "user", "content": f"[User message]\nwhy?\n\n{result}"},
+        {"_row_id": 103, "role": "assistant", "content": "a1"}])
+    server._sessions["mixed-trunc-sid"] = sess
+    _use_messages(monkeypatch, _FakeMessages())
+    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
+    monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: types.SimpleNamespace(start=lambda: None))
+    try:
+        done = server.handle_request({"id": "1", "method": "prompt.submit", "params": {
+            "session_id": "mixed-trunc-sid", "text": "why?", "truncate_before_row_id": 102, "confirm_truncate": True}})
+        assert done.get("error") is None
+        assert [m["content"] for m in sess["history"]][:3] == ["u0", "a0", result]
+        assert len(replaced[0]) == 3
+    finally:
+        server._sessions.pop("mixed-trunc-sid", None)

@@ -1,5 +1,5 @@
 """The labels of a turn that joins a person's queued messages with background results, and the reading that
-gives back only the person's words.
+gives back only the person's words, or only the results.
 
 The model needs both halves and which is which, so the stored row keeps the labelled text. A transcript shows
 what the person sent. A person can quote the labels too, so the row records what was joined (``joined_batch``).
@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from session_rules.display_kinds import notice_presentation
 from session_rules.prompt_commands import TRAILING_ATTACHMENTS
 
 USER_LABEL = "[User message]"
@@ -38,19 +39,21 @@ def _with_attachments(typed: list[str], attached: str) -> str:
     return words + attached if words else attached.lstrip("\n")
 
 
-def _recorded_words(text: str, batch: dict) -> str:
-    """*text* with the recorded joined part replaced by the messages in it, as is when it no longer holds that part."""
+def _recorded_parts(text: str, batch: dict) -> tuple[str, str]:
+    """``(words, results)`` of *text*: its recorded joined part taken apart. All words when it no longer holds that part."""
     typed, length = batch["typed"], batch["length"]
     for label in _LABEL_RE.finditer(text):
         joined, after = text[label.start():label.start() + length], text[label.start() + length:]
         if len(joined) == length and (not after or after[0].isspace()) and all(t.strip() in joined for t in typed):
-            return text[:label.start()] + _with_attachments(typed, after)
-    return text
+            for message in typed:
+                joined = joined.replace(f"{USER_LABEL}\n{message}", "", 1)
+            return text[:label.start()] + _with_attachments(typed, after), joined.strip()
+    return text, ""
 
 
-def _unrecorded_words(text: str) -> str:
+def _unrecorded_parts(text: str) -> tuple[str, str]:
     """A row from before the record: cut only when every section, first to last character, is one Hermes writes."""
-    typed, attached, results = [], "", 0
+    typed, attached, results = [], "", []
     sections = _NEXT_SECTION_RE.split(text)
     for section in sections:
         label, _, body = section.partition("\n")
@@ -61,33 +64,49 @@ def _unrecorded_words(text: str) -> str:
         if section is sections[-1] and (found := TRAILING_ATTACHMENTS.search(body)):
             body, attached = body[:found.start()], found.group().rstrip()
         if label != NOTIFICATION_LABEL or not body.endswith(INTERNAL_NOTIFICATION_FOOTER):
-            return text
-        results += 1
-    return _with_attachments(typed, attached) if typed and results else text
+            return text, ""
+        results.append(f"{label}\n{body}")
+    return (_with_attachments(typed, attached), "\n\n".join(results)) if typed and results else (text, "")
 
 
-def without_background_results(content: Any, message: Any) -> Any:
-    """*content*, from the user row *message*, as the person sent it."""
+def _parts(content: Any, message: Any) -> tuple[Any, str]:
+    """``(content as the person sent it, the background results in it)`` for the user row *message*."""
     metadata = message.get("display_metadata") if isinstance(message, dict) else None
     metadata = metadata if isinstance(metadata, dict) else {}
     batch = metadata.get(MIXED_BATCH)
     if batch is None and "submission_id" in metadata and "submission_ids" not in metadata:
-        return content  # one message, sent alone: any label in it is the person's
+        return content, ""  # one message, sent alone: any label in it is the person's
 
-    def words(text: str) -> str:
-        return _unrecorded_words(text) if batch is None else _recorded_words(text, batch)
+    def split(text: str) -> tuple[str, str]:
+        return _unrecorded_parts(text) if batch is None else _recorded_parts(text, batch)
     if isinstance(content, str):
-        return words(content)
+        return split(content)
     if not isinstance(content, list):
-        return content
-    shown = []
+        return content, ""
+    shown, results = [], ""
     for part in content:
-        if isinstance(part, dict) and isinstance(text := part.get("text"), str) and (typed := words(text)) != text:
+        if isinstance(part, dict) and isinstance(text := part.get("text"), str) and (found := split(text))[1]:
+            typed, results = found
             if not typed.strip():
                 continue
             part = {**part, "text": typed}
         shown.append(part)
-    return shown
+    return shown, results
+
+
+def without_background_results(content: Any, message: Any) -> Any:
+    """*content*, from the user row *message*, as the person sent it."""
+    return _parts(content, message)[0]
+
+
+def kept_results(message: Any) -> dict[str, Any] | None:
+    """The row that keeps the background results of the user row *message* for the model when that turn is
+    rewound: a client resends only the person's words. Hidden, as the results were in the turn."""
+    results = _parts(message.get("content"), message)[1]
+    if not results:
+        return None
+    return {"role": "user", "content": results, "display_kind": "hidden", "display_metadata": notice_presentation(),
+            **({"timestamp": message["timestamp"]} if message.get("timestamp") is not None else {})}
 
 
 def rewound_content(content: Any, message: Any) -> dict[str, Any]:

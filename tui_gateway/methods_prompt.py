@@ -535,6 +535,10 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
     log_fn(
         "prompt.submit: truncating session %s history %d -> %d messages (ordinal=%d)",
         sid, len(history), len(truncated), ordinal)
+    if durable_prefix is None:
+        from session_rules.mixed_batches import kept_results
+        if kept := kept_results(history[cut_index]):
+            truncated.append(kept)
     # Write the truncated transcript BEFORE touching memory (fail closed: a failed write
     # after the in-memory rewrite would stack the new exchange on the "undone" turns).
     # Writes through _session_db (profile sessions own their state.db).

@@ -375,9 +375,13 @@ class GatewaySessionStore:
                             expected_revision=snapshot["revision"],
                             expected_generation=snapshot["execution_generation"],
                             operation="rewind", payload={"target_message_id": target["row_id"]}) or {}
+        # What to send again is the receipt's: a background result that shared the turn stays in the history there.
+        resend = (receipt.get("target_message") or {}).get("content", live_view.get("content"))
+        if live_text is not None:
+            live_text = retryable_user_text(resend)
         return UserTurnRewind(
             prefix=prefix, live_view=live_view,
-            live_text=live_text if live_text is not None else flatten_message_text(live_view.get("content")),
+            live_text=live_text if live_text is not None else flatten_message_text(resend),
             rewound_count=int(receipt.get("rewound_count") or 0), turns_undone=len(durable_user) - user_ordinal)
 
     def set_session_yolo(self, session_id, enabled):

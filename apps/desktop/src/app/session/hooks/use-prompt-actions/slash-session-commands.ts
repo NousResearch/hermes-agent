@@ -40,8 +40,7 @@ interface RewindReceipt {
   derivedRowId?: number
   rewound_count?: number
   status?: string
-  /** `display_content`: the person's words, when the turn's text also held a background result. */
-  target_message?: { content?: unknown; display_content?: unknown; id?: unknown; timestamp?: unknown } | null
+  target_message?: { content?: unknown; id?: unknown; timestamp?: unknown } | null
 }
 
 interface SlashOutput {
@@ -211,9 +210,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
 
     const target = receipt?.target_message
 
-    const content = intent === 'undo' ? (target?.display_content ?? target?.content) : target?.content
-
-    return { count, content, id: target?.id, timestamp: target?.timestamp }
+    return { count, content: target?.content, id: target?.id, timestamp: target?.timestamp }
   }
 
   // The rows a rewind target is derived from, and the CAS fence they were read under.

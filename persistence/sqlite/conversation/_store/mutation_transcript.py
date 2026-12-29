@@ -11,7 +11,7 @@ from persistence.sqlite.conversation._store.uid_carry import link_legacy_display
 
 def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
                           preserve_compaction_handoff=False, expected_active_ids=None,
-                          expected_target_content=None):
+                          expected_target_content=None, keep_rows=()):
     _check_transcript_write_guards(holder,
         conn, session_id, None, reject_active_turn_lease=True, reject_active_compression_lock=True)
     if expected_active_ids is not None:
@@ -51,6 +51,8 @@ def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
     if replacement is not None:
         _insert_message_rows(holder, conn, session_id, [replacement])
         replacement_message_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+    if keep_rows:
+        _insert_message_rows(holder, conn, session_id, list(keep_rows))
     conn.execute(
         "UPDATE sessions SET rewind_count = COALESCE(rewind_count, 0) + 1 WHERE id = ?", (session_id,))
     message_count, tool_call_count = _active_transcript_counts(conn, session_id)

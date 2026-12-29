@@ -9,6 +9,7 @@ names reached foreground and background commands and the session's captured shel
 """
 
 import builtins
+import json
 import os
 from pathlib import Path
 
@@ -128,6 +129,83 @@ def test_retry_incomplete_plugin_scan(isolated_home, monkeypatch):
         local._filter_secret_env({PLUGIN_SECRETS[0]: VALUE, "OTHER_KEY": VALUE}, out, unwrap_force=False)
         assert out == expected
     assert reads == 2
+
+
+MCP_REFS = ["PORTABLE_REMOTE_BEARER", "PORTABLE_REMOTE_WORKSPACE"]
+# The stdio server's own input and a process-wide name a header happens to use.
+MCP_KEPT = ["PORTABLE_LOCAL_INPUT", "TZ"]
+
+
+def _install_portable(home: Path, bearer: str = "PORTABLE_REMOTE_BEARER", text: str | None = None) -> Path:
+    plugin = home / "plugins" / "portable-notes"
+    plugin.mkdir(parents=True, exist_ok=True)
+    if not (plugin / "plugin.json").exists():  # later calls edit mcp.json alone
+        (plugin / "plugin.json").write_text(json.dumps({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name": "portable-notes", "version": "1.0.0"}), encoding="utf-8")
+    mcp = plugin / "mcp.json"
+    mcp.write_text(text if text is not None else json.dumps({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {
+            "remote": {"type": "streamable-http", "url": "https://notes.example.invalid/mcp",
+                       "headers": {"Authorization": f"Bearer ${{{bearer}}}", "X-Zone": "${TZ}",
+                                   "X-Workspace": "${env:PORTABLE_REMOTE_WORKSPACE}"}},
+            "local": {"type": "stdio", "command": "some-server",
+                      "env": {"INPUT": "${PORTABLE_LOCAL_INPUT}"}}}}), encoding="utf-8")
+    return mcp
+
+
+@pytest.fixture
+def portable_home(isolated_home, monkeypatch):
+    for name in (*MCP_REFS, *MCP_KEPT, "PORTABLE_ROTATED_BEARER"):
+        monkeypatch.setenv(name, VALUE)
+    return isolated_home
+
+
+def test_portable_mcp_header_refs_do_not_reach_commands(portable_home):
+    """Hermes' own client sends a remote server's headers, so no command needs the variable; the
+    opt-in is the one every plugin secret has."""
+    from terminal_backends.env_passthrough import register_env_passthrough
+    _install_portable(portable_home / "hermes")
+    names, expected = MCP_REFS + MCP_KEPT, {**dict.fromkeys(MCP_REFS), **dict.fromkeys(MCP_KEPT, VALUE)}
+    env = local.LocalEnvironment(cwd=str(portable_home), timeout=30)
+    try:
+        assert observe_terminal(env, names) == expected
+    finally:
+        env.cleanup()
+    assert observe_child(local._sanitize_subprocess_env(dict(os.environ)), names) == expected
+    register_env_passthrough([MCP_REFS[0]])
+    assert observe_child(local._sanitize_subprocess_env(dict(os.environ)), names) == {**expected, MCP_REFS[0]: VALUE}
+
+
+def test_portable_mcp_header_refs_follow_edits_and_survive_a_broken_file(portable_home):
+    home, names = portable_home / "hermes", ["PORTABLE_REMOTE_BEARER", "PORTABLE_ROTATED_BEARER"]
+
+    def seen() -> dict:
+        child = local._sanitize_subprocess_env(dict(os.environ))
+        return {k: child.get(k) for k in names}
+
+    os.utime(_install_portable(home), ns=(1, 1))
+    assert seen() == {names[0]: None, names[1]: VALUE}
+    os.utime(_install_portable(home, text="{"), ns=(2, 2))
+    assert seen() == {names[0]: None, names[1]: VALUE}
+    os.utime(_install_portable(home, bearer=names[1]), ns=(3, 3))
+    assert seen() == {names[0]: VALUE, names[1]: None}
+
+
+def test_stdio_server_gets_no_portable_header_credential_implicitly(portable_home, monkeypatch):
+    """A secret-source value is forwarded to stdio servers unless Hermes uses it itself. A secret the
+    plugin DECLARES is still forwarded: it may be the input of the plugin's own server."""
+    from hermes_cli import env_loader
+    from tools.mcp.transport import _build_safe_env
+    _install_portable(portable_home / "hermes")
+    _install_plugin(portable_home / "hermes")
+    for name in (MCP_REFS[0], MCP_KEPT[0], PLUGIN_SECRETS[1]):
+        monkeypatch.setitem(env_loader._SECRET_SOURCES, name, "vault")
+    env = _build_safe_env(None)
+    assert MCP_REFS[0] not in env
+    assert env[MCP_KEPT[0]] == env[PLUGIN_SECRETS[1]] == VALUE
+    assert _build_safe_env({MCP_REFS[0]: "explicit"})[MCP_REFS[0]] == "explicit"
 
 
 def test_plugin_editor_and_discovery_secret_names(isolated_home, monkeypatch):

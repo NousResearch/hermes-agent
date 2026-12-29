@@ -17,6 +17,7 @@ from hermes_cli import managed_scope
 from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
 from hermes_cli.config_backend import get_config_backend
 from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
+from terminal_backends.plugin_secret_env import plugin_mcp_header_env
 from utils import file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -689,7 +690,8 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     credential at (``key_env``, ``secret_env``, ..., :func:`_config_declared_key_envs`) or that a
     credential field of it references as ``${VAR}`` (:func:`_config_credential_env_refs`); the
     managed-scope config's names exactly as a terminal child is refused them
-    (:func:`_managed_declared_key_env`: numbered siblings, and kept while that file is broken); and a
+    (:func:`_managed_declared_key_env`: numbered siblings, and kept while that file is broken); the
+    names an installed portable plugin's remote MCP server references in its headers; and a
     ``<NAME>_<PROFILE>`` source name that hydration also applies as ``<NAME>``
     (``secret_sources.registry._profile_alias_target``). Resolved per call: pool rows, config,
     plugin adapters and the profile differ per served profile."""
@@ -701,7 +703,7 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
 
     adapter_keys = credential_env_keys()
     managed_names, managed_templates = _managed_declared_key_env()
-    registered = (_registered_adapter_secret_env() | _bootstrap_token_env_now()
+    registered = (_registered_adapter_secret_env() | _bootstrap_token_env_now() | plugin_mcp_header_env()
                   | managed_names | _expanded_key_env_pointers(managed_templates))
     pool_rows = {
         str(entry.get("source"))[len("env:"):].strip()

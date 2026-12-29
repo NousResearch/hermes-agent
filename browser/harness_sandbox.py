@@ -103,8 +103,18 @@ def route_refusal(local: bool, *, cdp_env_set: bool) -> Optional[str]:
     if cdp_env_set:
         return ("browser.harness_placement: sandbox drives the sandbox's own browser, but a BU_CDP_* "
                 "endpoint is set for this process. Unset it, or set harness_placement: host.")
+    from browser.lightpanda import using_lightpanda_engine
     from browser.session_cdp import get_cdp_override
     from browser.session_cloud import get_cloud_provider
+    from browser.session_real_profile import real_profile_consented
+    # Both start on this host whatever the placement, so they are refused before a session is asked for: the
+    # session layer would launch them first and only then be told the browser is not the sandbox's.
+    if real_profile_consented():
+        return ("browser.harness_placement: sandbox drives the sandbox's own browser, but browser.use_real_profile "
+                "is on, and the user's browser profile runs on this host. Turn it off, or set harness_placement: host.")
+    if using_lightpanda_engine():
+        return ("browser.harness_placement: sandbox drives the sandbox's own browser, but browser.engine is "
+                "lightpanda, which runs on this host. Set browser.engine: auto, or harness_placement: host.")
     if _quiet(get_cdp_override, ""):
         return ("browser.harness_placement: sandbox drives the sandbox's own browser, but browser.cdp_url "
                 "(/browser connect) points elsewhere. Disconnect it, or set harness_placement: host.")

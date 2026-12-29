@@ -79,7 +79,11 @@ def test_default_config_ships_host_placement():
 def routes(monkeypatch):
     from bots.desktop import placement as bd_placement
     from browser import session_cdp, session_cloud
-    state = {"override": "", "provider": None, "where": bd_placement.Placement(bd_placement.TERMINAL, "docker")}
+    from browser import lightpanda, session_real_profile
+    state = {"override": "", "provider": None, "where": bd_placement.Placement(bd_placement.TERMINAL, "docker"),
+             "real_profile": False, "lightpanda": False}
+    monkeypatch.setattr(session_real_profile, "real_profile_consented", lambda: state["real_profile"])
+    monkeypatch.setattr(lightpanda, "using_lightpanda_engine", lambda: state["lightpanda"])
     monkeypatch.setattr(session_cdp, "get_cdp_override", lambda: state["override"])
     monkeypatch.setattr(session_cloud, "get_cloud_provider", lambda: state["provider"])
     monkeypatch.setattr(bd_placement, "resolve", lambda: state["where"])
@@ -95,9 +99,11 @@ def test_terminal_placement_is_allowed(routes):
     ({"cdp_env_set": True}, "BU_CDP_"),
     ({"override": "ws://10.0.0.5:9222"}, "browser.cdp_url"),
     ({"provider": object()}, "cloud browser provider"),
+    ({"real_profile": True}, "browser.use_real_profile"),
+    ({"lightpanda": True}, "browser.engine"),
 ])
 def test_routes_that_leave_the_sandbox_are_refused(routes, change, needle):
-    routes.update({k: v for k, v in change.items() if k in ("override", "provider")})
+    routes.update({k: v for k, v in change.items() if k in ("override", "provider", "real_profile", "lightpanda")})
     refusal = hs.route_refusal(change.get("local", False), cdp_env_set=change.get("cdp_env_set", False))
     assert refusal and needle in refusal
 

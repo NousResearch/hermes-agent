@@ -93,34 +93,6 @@ def _unexpected_silence_reply() -> str:
     return t("gateway.errors.unexpected_silence")
 
 
-# Setup/prefix rows rather than conversation: the agent rebuilds its own system prompt, and a
-# transcript meta row is logging-only — neither reaches the model, but both are the head a
-# fail-closed payload keeps.
-_HYGIENE_SETUP_ROLES = ("system", "session_meta")
-
-
-def bound_model_input_without_hygiene(history: list[Any], limit: int) -> list[Any]:
-    """Fail-closed in-context bound for a turn where hygiene has not landed (#111988).
-
-    Keeps leading setup rows plus the newest tail starting at a ``user`` turn, total <= ``limit``
-    (or setup rows only when no user turn fits). Deterministic and payload-only; returns ``history``
-    unchanged when nothing needs dropping.
-    """
-    if len(history) <= limit:
-        return history
-    head_end = 0
-    while (head_end < len(history) and isinstance(history[head_end], dict)
-           and history[head_end].get("role") in _HYGIENE_SETUP_ROLES):
-        head_end += 1
-    head_end = min(head_end, limit - 1)
-    tail_start = len(history) - (limit - head_end)
-    # Start the kept tail at a user turn: never open on a tool result or assistant(tool_calls) (#121880).
-    while (tail_start < len(history) and isinstance(history[tail_start], dict)
-           and history[tail_start].get("role") != "user"):
-        tail_start += 1
-    return history[:head_end] + history[tail_start:]
-
-
 def hygiene_no_commit_reason(agent) -> str:
     """Name WHY a hygiene compression left the session id unchanged with no in-place commit.
     The terminal ``else`` used to blame "no session_db on the hygiene agent" for every route into it,

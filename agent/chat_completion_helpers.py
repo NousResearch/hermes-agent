@@ -48,6 +48,7 @@ from agent.usage_pricing import has_chat_usage_counts
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
 from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
+from session_rules.tool_call_entries import is_no_arguments
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
@@ -3203,7 +3204,7 @@ class _StreamingCall(StreamingWaitMonitor):
         for idx in sorted(tool_calls_acc):
             tc = tool_calls_acc[idx]
             arguments = tc["function"]["arguments"]
-            if arguments and arguments.strip():
+            if not is_no_arguments(arguments):
                 try:
                     json.loads(arguments)
                 except json.JSONDecodeError:
@@ -3227,8 +3228,7 @@ class _StreamingCall(StreamingWaitMonitor):
                         "finish_reason; treating as a dropped tool call.", tc["function"]["name"] or "?")
                     has_truncated_tool_args = True
             elif finish_reason is None:
-                # Name arrived, zero arg bytes, no finish_reason: unflagged this
-                # becomes a "stop" turn executing "{}" with no retry.
+                # Name, no arguments, no finish_reason: unflagged, this "stop" turn runs "{}" unretried.
                 has_truncated_tool_args = True
             mock_tool_calls.append(SimpleNamespace(
                 id=tc["id"], type=tc["type"], extra_content=tc.get("extra_content"),

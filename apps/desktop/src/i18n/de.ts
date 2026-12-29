@@ -4070,6 +4070,8 @@ export const deOverrides = {
     row: {
       pin: 'Anpinnen',
       unpin: 'Lösen',
+      pinFailed: 'Session konnte nicht angepinnt werden',
+      unpinFailed: 'Session konnte nicht gelöst werden',
       markUnread: 'Als ungelesen markieren',
       markRead: 'Als gelesen markieren',
       unreadFailed: 'Ungelesen-Status konnte nicht aktualisiert werden',

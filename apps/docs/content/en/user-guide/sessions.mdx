@@ -1071,6 +1071,17 @@ The keyword mode supports standard FTS5 query syntax:
 
 `profile=` (and an `@session:<profile>/<id>` link) reads another agent's store. When one process serves several agents (a multiplexed gateway, a dashboard or `hermes serve` backend on a host with more than one agent), only the **default** agent may do that, except in your own Desktop, TUI, CLI and editor (ACP) sessions; a call from any other agent that names a different agent is refused with an error. A process running a single agent on its own keeps cross-agent reads.
 
+To keep a profile out of cross-profile search altogether, set this in that profile's `config.yaml`:
+
+```yaml
+session_search:
+  allow_cross_profile: false   # default: true
+```
+
+It works in both directions: the profile's agent cannot use `session_search` on other profiles, and no other profile, the default one and your own Desktop, TUI, CLI and ACP sessions included, can use it on this profile. `@session:` links across that boundary return an error. Searching the profile's own sessions is unaffected. Set on the default profile, it also stops the default agent from searching every other profile. If either profile's `config.yaml` cannot be read, or the value is blank or not a boolean, the cross-profile search is refused. A value set by your administrator's managed config overrides both profiles.
+
+`session_search.allow_cross_profile` limits the `session_search` tool only. It does not isolate profiles: an agent with terminal, file or code-execution tools can still read another profile's files, and the session lists in Desktop and the dashboard are unchanged. For real separation, use separate OS users or containers (`SECURITY.md` §2.2).
+
 ### When It's Used
 
 The agent is prompted to use session search automatically:

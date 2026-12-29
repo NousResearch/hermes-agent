@@ -500,11 +500,20 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
     The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
     clamps (never grows) the session policy; the engine then adopts the clamped window."""
+    from agent.compaction.policy import stated_window
     from agent.compaction.turn.runtime_bridge import agent_compaction_session
-    from agent.model_metadata import save_provider_context_length
+    from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, save_provider_context_length
 
     agent = st.agent
     compressor = agent.context_compressor
+    stated = stated_window(error_msg)
+    if stated is not None and stated < MINIMUM_CONTEXT_LENGTH <= old_ctx:  # LM Studio may be pinned below it on purpose
+        # Adopting it would raise mid-turn, and saving it would refuse the model even after a reload with more context.
+        agent._buffer_vprint(
+            f"⚠️  The server's context window for {agent.model} is {stated:,} tokens; Hermes needs at least "
+            f"{MINIMUM_CONTEXT_LENGTH:,}. Load the model with a larger context length."
+        )
+        return None
     policy, decision = agent_compaction_session(agent).on_overflow(
         error_msg, st.approx_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
     )
@@ -519,13 +528,16 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
         )
         # Persist the provider-reported limit BEFORE compression/retry: rate limit,
         # missing usage, or restart must not lose confirmed metadata. Probe flags
-        # remain a fallback if this write fails.
-        save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
+        # remain a fallback if this write fails. A window under the minimum (LM Studio pinned below it) serves this
+        # session only: saved, it would refuse the model once the pin is gone.
+        usable = new_ctx >= MINIMUM_CONTEXT_LENGTH
+        if usable:
+            save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
         # Probe flags only on the built-in compressor (plugin engines manage their
         # own); provider-sourced value, so safe to cache.
         if hasattr(compressor, "_context_probed"):
             compressor._context_probed = True
-            compressor._context_probe_persistable = True
+            compressor._context_probe_persistable = usable
         agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
         return new_ctx
 

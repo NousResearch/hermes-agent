@@ -546,6 +546,7 @@ class SessionEntry:
     resume_pending: bool = False
     resume_reason: Optional[str] = None  # e.g. "restart_timeout"
     last_resume_marked_at: Optional[datetime] = None
+    resume_turn_started_at: Optional[datetime] = None  # start of the interrupted turn (None: not recorded)
     # Durable marker of the executing turn; CAS-cleared on normal unwind, left behind by
     # SIGKILL/OOM so unclean startup recovers the exact session instead of guessing.
     active_turn_token: Optional[str] = None
@@ -590,6 +591,7 @@ class SessionEntry:
         # ``yolo`` keeps the pre-tri-state meaning (ON only) for older readers; ``yolo_toggle`` is authoritative.
         result["yolo"], result["yolo_toggle"] = self.yolo is True, self.yolo
         result["last_resume_marked_at"] = _iso(self.last_resume_marked_at)
+        result["resume_turn_started_at"] = _iso(self.resume_turn_started_at)
         result["active_turn_token"] = self.active_turn_token
         result["active_turn_started_at"] = _iso(self.active_turn_started_at)
         result.update((name, getattr(self, name)) for name in self._RESET_FIELDS)
@@ -643,6 +645,7 @@ class SessionEntry:
             display_name=data.get("display_name"), platform=platform,
             chat_type=data.get("chat_type", "dm"), metadata=dict(data.get("metadata") or {}),
             last_resume_marked_at=_parse_iso(data.get("last_resume_marked_at")),
+            resume_turn_started_at=_parse_iso(data.get("resume_turn_started_at")),
             active_turn_token=token, active_turn_started_at=started_at,
             model_override=sanitize_model_override(data.get("model_override")),
             prompt_pin=sanitize_prompt_pin(data.get("prompt_pin")),
@@ -1661,6 +1664,14 @@ class SessionStore(
         self._ensure_loaded()
         with self._lock:
             return next((e for e in self._entries.values() if e.session_id == session_id), None)
+
+    def session_keys_for(self, session_id: str) -> list[str]:
+        """Every session key routed to *session_id*: ``/resume`` can put several chats on one conversation."""
+        if not session_id:
+            return []
+        self._ensure_loaded()
+        with self._lock:
+            return [e.session_key for e in self._entries.values() if e.session_id == session_id]
 
     def lookup_by_session_key(self, session_key: str) -> Optional[SessionEntry]:
         """Return the persisted routing entry for an exact session key."""

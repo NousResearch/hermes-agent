@@ -309,6 +309,22 @@ def follow_bot_chat(authority, session_id, policy, live, picked=()):
     return replace(policy, config_json=json.dumps({**config, FOLLOW_ADOPTED: True}))
 
 
+def trial_chat(authority, session_id, policy):
+    """Whether *policy* carries ``FOLLOW_ADOPTED`` because the chat was created on the welcome trial and has
+    not left it, not because it is a Bot Chat an earlier build froze (``follow_bot_chat``) or a branch of one."""
+    from gateway.session_policy import FOLLOW_ADOPTED
+    if (not policy.follows_profile or json.loads(policy.config_json).get(FOLLOW_ADOPTED) is not True
+            or 'follow_profile_config' in json.loads(policy.request_json)):
+        return False
+    store, seen = authority_persistence(authority), set()
+    while session_id and session_id not in seen and (row := store.sessions.get(session_id)) is not None:
+        if bot_chat_row(row) or canonical_bot_chat(store, session_id, row):
+            return False
+        seen.add(session_id)
+        session_id = row.parent_session_id
+    return True
+
+
 def _route_is_usage_stamp(row):
     """True when the row's only route record is the ``billing_provider='custom'`` + ``billing_base_url``
     usage stamp: no ``gateway_runtime`` and no top-level ``provider``/``base_url`` in ``model_config``.

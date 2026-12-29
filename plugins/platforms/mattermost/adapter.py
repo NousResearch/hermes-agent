@@ -53,6 +53,7 @@ _USER_BOT_CACHE_SIZE = 4096
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
+_FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _with_mentions_disabled(payload: dict[str, Any]) -> dict[str, Any]:
@@ -586,6 +587,11 @@ class MattermostAdapter(BasePlatformAdapter):
         media_urls, media_types = [], []
         cache_fns = {"image/": cache_image_from_bytes_async, "audio/": cache_audio_from_bytes_async}
         for fid in file_ids:
+            # The id becomes one path segment of two requests that carry the bot token. The HTTP client
+            # resolves dot segments, also %-encoded ones, so anything else could name another endpoint.
+            if not isinstance(fid, str) or not _FILE_ID_RE.fullmatch(fid):
+                logger.warning("Mattermost: skipping attachment with a malformed file id: %.80r", fid)
+                continue
             try:
                 file_info = await self._api_get(f"files/{fid}/info")
                 fname = file_info.get("name", f"file_{fid}")

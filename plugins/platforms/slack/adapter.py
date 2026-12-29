@@ -1660,14 +1660,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
         # Every COMMAND_REGISTRY command is a native slash via one regex matcher. Commands must
         # ALSO be declared in the app manifest (`hermes slack manifest`): Socket Mode won't
-        # deliver undeclared commands at all.
-        from hermes_cli.commands_platforms import slack_native_slashes
-        _slash_names = [name for name, _d, _h in slack_native_slashes()]
-        if _slash_names:
-            _slash_pattern = re.compile(
-                r"^/(?:" + "|".join(re.escape(n) for n in _slash_names) + r")$")
-        else:  # pragma: no cover - registry always non-empty
-            _slash_pattern = re.compile(r"^/hermes$")
+        # deliver undeclared commands at all. The matcher covers the uncapped registrable
+        # universe, not the capped manifest list: an app created under Slack's older, higher
+        # cap keeps its extra commands declared and delivered, and those must keep being
+        # answered (#124762).
+        from hermes_cli.commands_platforms import slack_slash_command_pattern
+
+        _slash_pattern = slack_slash_command_pattern()
 
         self._app.command(_slash_pattern)(self._handle_hermes_command)
 
@@ -6987,7 +6986,7 @@ _SETUP_HOME_CHANNEL_HELP = (
     "   cross-platform messages, and notifications.",
     "   To get a channel ID: open the channel in Slack, then right-click",
     "   the channel name → Copy link — the ID starts with C (e.g. C01ABC2DE3F).",
-    "   You can also set this later by typing /sethome in a Slack channel.",)
+    "   You can also set this later by typing /hermes sethome in a Slack channel.",)
 
 
 def _write_slack_manifest_and_instruct() -> None:
@@ -7064,7 +7063,7 @@ def interactive_setup() -> None:
     print()
     for line in _SETUP_HOME_CHANNEL_HELP:
         print_info(line)
-    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
+    home_channel = prompt("Home channel ID (leave empty to set later with /hermes sethome)").strip()
     if home_channel:
         save_env_value("SLACK_HOME_CHANNEL", home_channel)
     elif remove_env_value("SLACK_HOME_CHANNEL"):

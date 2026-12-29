@@ -694,6 +694,8 @@ export const deRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Alle ${count} Chats anzeigen`
     },
     row: {
+      pinFailed: 'Chat konnte nicht angepinnt werden',
+      unpinFailed: 'Chat konnte nicht gelöst werden',
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Chat-ID konnte nicht kopiert werden',
       sessionActions: 'Chat-Aktionen',

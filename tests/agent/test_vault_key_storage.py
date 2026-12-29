@@ -377,7 +377,7 @@ def test_a_keychain_that_stalls_while_a_vault_is_created_never_writes_a_key_file
         return answer(service, username)
 
     monkeypatch.setattr(keychain, "get_password", stalling_get)
-    monkeypatch.setattr(vault_keychain, "ANSWER_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(vault_keychain, "ANSWER_TIMEOUT_S", 2.0)
     try:
         with pytest.raises(VaultError, match="did not answer"):
             _add(VaultStore())

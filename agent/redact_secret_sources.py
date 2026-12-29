@@ -68,7 +68,7 @@ class _Applied:
 # the applied map. Classifying imports agent.redact, which latches security.redact_secrets at import,
 # and startup publishes from load_hermes_dotenv BEFORE hermes_cli/main.py bridges that setting.
 _VALUES_BY_HOME: dict[tuple[str, str], tuple[str, ...] | _Applied] = {}
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()  # GC finalizers can log through this registry again.
 
 
 def _worth_registering(name: str, value: str, min_chars: int = _MIN_VALUE_CHARS) -> bool:
@@ -172,7 +172,8 @@ def secret_source_values(home: str) -> list[str]:
     if not _VALUES_BY_HOME:
         return []
     with _LOCK:
-        keys = [key for key in _VALUES_BY_HOME if key[0] == home]
+        # A copy: a finalizer logging mid-loop can classify, and so drop, an entry on this thread.
+        keys = [key for key in list(_VALUES_BY_HOME) if key[0] == home]
     values = [value for key in keys for value in _registered(key)]
     if len(keys) > 1:  # longest first across origins too
         values.sort(key=len, reverse=True)

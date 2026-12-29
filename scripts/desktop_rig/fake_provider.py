@@ -23,7 +23,8 @@ path, message count and last role so a scenario can assert a turn reached the mo
 
 A scenario can make the model call a tool: each ``rig-tool-call: {"name": "terminal",
 "arguments": {...}}`` in the user's message becomes one tool call of the reply; the turn's next
-request, which carries the tool results, gets "done" as usual.
+request, which carries the tool results, gets "done" as usual. Kept by the message's exact text in the run's
+``steps.json`` instead (``rig-tool-call: {...} | <closing text>``), the chat shows only the ordinary message.
 
 Fan-out trigger: a user turn containing ``RIGFANOUT <n>`` (and a ``delegate_task`` tool on offer) gets
 one ``delegate_task`` call with ``n`` tasks ("Rig task <k>: ..."). Each child of it answers after
@@ -89,8 +90,11 @@ def scripted_tool_calls(msgs: list) -> list[dict]:
     if last.get("role") != "user":
         return []
     calls = []
+    text = _text(last)
+    if TOOL_CALL_MARK not in text:
+        text = _step_script(text) or ""
     # Anywhere in the text: a composer may send the message's lines joined.
-    for chunk in _text(last).split(TOOL_CALL_MARK)[1:]:
+    for chunk in text.split(TOOL_CALL_MARK)[1:]:
         spec, _ = json.JSONDecoder().raw_decode(chunk.lstrip())
         calls.append({"id": f"call_rig_{len(calls)}", "type": "function",
                       "function": {"name": spec["name"], "arguments": json.dumps(spec.get("arguments", {}))}})

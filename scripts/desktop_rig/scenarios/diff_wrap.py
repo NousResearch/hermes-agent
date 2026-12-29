@@ -10,14 +10,18 @@ window, and finds a match inside a wrapped row of a 6,000-line diff:
 """
 
 import json
+import shutil
 import subprocess
 import time
 
+from scripts.desktop_rig.paths import RUN_PREFIX, socket_dir
 from scripts.desktop_rig.scenarios.approval_why_line import _send
 
 PROSE = "Water the beds, check the seedlings and write down what changed since the last visit. "
-LINK = "https://example.com/" + "a-very-long-unbroken-link-segment-" * 9
+LINK = "https://example.com/" + "garden/planting-guide-for-the-greenhouse-" * 7
 BEFORE = f"# Garden notes\n\n{PROSE * 3}\n\n- short item\n- another item\n\n{PROSE * 2}\n"
+ASK = "Update the garden notes: we start with the greenhouse now, and add the link to the planting guide."
+ANSWER = "The notes now start with the greenhouse and link to the planting guide."
 OLD, NEW = PROSE * 3, "Start with the greenhouse. " + PROSE * 4 + LINK
 TOGGLE = 'button[aria-label="Wrap lines"]'
 VISIBLE = "e => e.checkVisibility({visibilityProperty: true}) && e.getBoundingClientRect().width > 0"
@@ -102,22 +106,27 @@ def run(leg):
     text = config.read_text(encoding="utf-8-sig")
     if "\ncheckpoints:" not in text:
         config.write_text(f"{text.rstrip()}\ncheckpoints:\n  enabled: true\n", encoding="utf-8")
-    repo = leg.out_dir.parent / "legs" / leg.name / "home" / "garden"
-    repo.mkdir(parents=True, exist_ok=True)
-    notes, big = repo / "notes.md", repo / "big.md"
+    # The run's short system dir: the shots show the folder, and it says nothing about this computer.
+    repo = socket_dir(leg.out_dir.parent.name.removeprefix(RUN_PREFIX)) / "garden"
+    shutil.rmtree(repo, ignore_errors=True)
+    repo.mkdir()
+    notes, big = repo / "notes.md", repo / "planting-log.md"
     notes.write_text(BEFORE, encoding="utf-8")
     lines = [f"Entry {n}. " + PROSE * (n % 5) for n in range(1, 6001)]
     big.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    if not (repo / ".git").exists():
-        _git(repo, "init", "-q")
-    _git(repo, "add", "notes.md", "big.md")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "notes")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "notes.md", "planting-log.md")
+    _git(repo, "commit", "-q", "-m", "notes")
     lines = [f"Changed {line}" if n % 3 == 0 else line for n, line in enumerate(lines)]
     lines[4499] = PROSE * 6 + "needle-in-a-wrapped-row " + PROSE * 2
     big.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     call = {"name": "patch", "arguments": {"mode": "replace", "path": str(notes), "old_string": OLD, "new_string": NEW}}
-    _send(leg, f"r{int(time.time())} update the garden notes\nrig-tool-call: {json.dumps(call)}")
+    (leg.out_dir.parent / "steps.json").write_text(
+        json.dumps({ASK: f"rig-tool-call: {json.dumps(call)} | {ANSWER}"}), encoding="utf-8")
+    leg.goto("/")
+    leg.eval(f"import('/src/store/session.ts').then(s => {{ s.$currentCwd.set({json.dumps(str(repo))}); return 1 }})")
+    _send(leg, ASK)
     leg.wait_for("!!document.querySelector('[data-slot=\"aui_changed-files\"]')", 90, "the finished turn")
     time.sleep(3)
     # A finished turn folds its work away: open the fold, then the edit's own row.

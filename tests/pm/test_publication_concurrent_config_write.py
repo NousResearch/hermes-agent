@@ -137,8 +137,37 @@ def test_a_direct_edit_during_the_journal_write_survives(prepared, monkeypatch):
         assert not (install_state_dir(repo) / "publication.json").exists()
 
 
+@pytest.mark.require_symlinks
+def test_a_link_redirected_during_the_journal_write_is_not_written_through(prepared, monkeypatch):
+    """The copy it leads to by then reads the same, but a write to the first file would never reach Hermes."""
+    from hermes_cli.runtime_state import runtime_lock
+    from pm import publication
+
+    home, repo = prepared
+    config = home / "config.yaml"
+    before = config.read_bytes()
+    first, copy = home.parent / "dotfiles.yaml", home.parent / "copy.yaml"
+    config.symlink_to(config.rename(first))
+    copy.write_bytes(before)
+    write = publication.durable_write_bytes
+
+    def write_then_redirect(path, data):
+        write(path, data)
+        if path.name == "publication.json":
+            config.unlink()
+            config.symlink_to(copy)
+
+    with runtime_lock(repo):
+        change = publication.PluginSelection({"home": str(home), "enabled": ["qqbot"], "disabled": []})
+        monkeypatch.setattr(publication, "durable_write_bytes", write_then_redirect)
+        with pytest.raises(publication.SelectionChanged):
+            change.publish(repo)
+    assert first.read_bytes() == copy.read_bytes() == before
+
+
+@pytest.mark.parametrize("linked", [False, pytest.param(True, marks=pytest.mark.require_symlinks)])
 @pytest.mark.parametrize("existing", [False, True])
-def test_eviction_rolls_back_only_its_own_edits_on_a_late_profile_conflict(prepared, monkeypatch, existing):
+def test_eviction_rolls_back_only_its_own_edits_on_a_late_profile_conflict(prepared, monkeypatch, existing, linked):
     from hermes_cli.runtime_state import recover_publication, runtime_lock
     from pm import publication
     from pm.environments import install_state_dir
@@ -146,6 +175,8 @@ def test_eviction_rolls_back_only_its_own_edits_on_a_late_profile_conflict(prepa
 
     home, repo = prepared
     first = home / "config.yaml"
+    if linked:
+        first.symlink_to(first.rename(home.parent / "dotfiles.yaml"))
     before = first.read_bytes()
     profile = home / "profiles" / "work"
     second = profile / "config.yaml"
@@ -160,7 +191,7 @@ def test_eviction_rolls_back_only_its_own_edits_on_a_late_profile_conflict(prepa
 
     def edit_second_after_first(source, target):
         replace(source, target)
-        if Path(target) == first and first.read_bytes() != before:
+        if Path(target) == first.resolve() and first.read_bytes() != before:
             second.write_bytes(theirs)
 
     with runtime_lock(repo):
@@ -172,6 +203,7 @@ def test_eviction_rolls_back_only_its_own_edits_on_a_late_profile_conflict(prepa
         assert first.read_bytes() == before  # no partial eviction visible to the next lock holder
         recover_publication(repo)
         assert first.read_bytes() == before
+        assert first.is_symlink() is linked
         assert second.read_bytes() == theirs
         assert not (install_state_dir(repo) / "publication.json").exists()
 
@@ -422,7 +454,9 @@ def test_eviction_refuses_a_profile_redirected_while_waiting(prepared, pm_waitin
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("link_first", [False, True])
-def test_eviction_keeps_linked_homes_independent(prepared, link_first):
+@pytest.mark.parametrize("shared", ["home", "dotfiles", "dotfiles-through-home"])
+def test_eviction_keeps_linked_homes_independent(prepared, link_first, shared):
+    """*shared*: the file both homes read is the default home's own, or one in the user's dotfiles."""
     from hermes_cli.config_backend import write_config_key
     from hermes_cli.runtime_state import finish_publication, runtime_lock
     from hermes_yaml import safe_load
@@ -435,8 +469,10 @@ def test_eviction_keeps_linked_homes_independent(prepared, link_first):
         tree.mkdir(parents=True)
     config = home / "config.yaml"
     config.write_bytes(b"plugins: {enabled: [feishu, qqbot]}\n")
+    if shared != "home":
+        config.symlink_to(config.rename(home.parent / "dotfiles.yaml"))
     link = profile / "config.yaml"
-    link.symlink_to(config)
+    link.symlink_to(config.resolve() if shared == "dotfiles" else config)
     if link_first:
         trees.reverse()
     with runtime_lock(repo):

@@ -113,7 +113,7 @@ def config_write_locks(configs: Iterable[Path]):
 
     def identity(config: Path) -> tuple[Path, Path, Path]:
         entry = config.parent.resolve() / config.name
-        # Publication replaces a config symlink. Hold both locks through rollback.
+        # Publication may replace a config symlink. Hold both locks through rollback.
         current = store_lock_path(entry, append_suffix=True).resolve()
         replacement = entry.with_name(entry.name + ".lock").resolve()
         return entry, current, replacement
@@ -135,32 +135,42 @@ def config_write_locks(configs: Iterable[Path]):
         yield
 
 
-def _rollback_configs(configs: list[tuple[Path, bytes | None, str | None]]) -> None:
+def linked_file(config: Path) -> Path:
+    """The file *config* leads to: what its symlink resolves to, else *config* itself."""
+    return Path(os.path.realpath(config)) if config.is_symlink() else config
+
+
+# config path, the file publication wrote for it, previous bytes, published digest
+ConfigWrite = tuple[Path, Path, bytes | None, str | None]
+
+
+def _rollback_configs(configs: list[ConfigWrite]) -> None:
     rollback = []
-    for config, previous, after in configs:
-        current = _digest(config)
+    for config, target, previous, after in configs:
+        current = _digest(target)
         prior = hashlib.sha256(previous).hexdigest() if previous is not None else None
         if current not in (prior, after):
             raise ValueError("config changed after publication began; preserve it for manual recovery")
         if current != prior:
-            rollback.append((config, previous, after))
+            rollback.append((config, target, previous, after))
     # Untouched (possibly read-only) homes need no lock file. Check every target again after waiting.
-    with config_write_locks(config for config, _, _ in rollback):
+    with config_write_locks(config for config, *_ in rollback):
         restore_configs_locked(rollback)
 
 
-def restore_configs_locked(rollback: list[tuple[Path, bytes | None, str | None]]) -> None:
+def restore_configs_locked(rollback: list[ConfigWrite]) -> None:
     """Undo only our own writes while still holding every affected config lock."""
-    # Publication wrote the config path itself: a symlink there now leads to a file it never wrote.
-    if any(config.is_symlink() for config, _, _ in rollback):
-        raise ValueError("config became a symlink after publication began; preserve it for manual recovery")
-    if any(_digest(config) != after for config, _, after in rollback):
-        raise ValueError("config changed during rollback; preserve it for manual recovery")
-    for config, previous, _ in rollback:
+    for config, target, _, after in rollback:
+        # A symlink made or redirected since publication: neither file is ours to guess about.
+        if (leads_to := linked_file(config)) != target:
+            raise ValueError(f"{config} leads to {leads_to}, but publication wrote {target}; point it back to recover")
+        if _digest(target) != after:
+            raise ValueError("config changed during rollback; preserve it for manual recovery")
+    for _, target, previous, _ in rollback:
         if previous is None:
-            config.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
         else:
-            _atomic_bytes(config, previous)
+            _atomic_bytes(target, previous)
 
 
 def recover_publication(project: Path) -> None:
@@ -183,7 +193,8 @@ def recover_publication(project: Path) -> None:
             if config.name != "config.yaml" or not config.parent.resolve().is_relative_to(dependency_home_root().resolve()):
                 raise ValueError("config path is outside Hermes state")
             previous = base64.b64decode(entry["previous"], validate=True) if entry["previous"] is not None else None
-            configs.append((config, previous, entry.get("config_after")))
+            # An older journal names no target: that publication always wrote the config path itself.
+            configs.append((config, Path(entry.get("target", config)), previous, entry.get("config_after")))
         if not row.get("committed") and _digest(runtime_facts_path(project)) == row["facts_before"]:
             _rollback_configs(configs)
         journal.unlink()

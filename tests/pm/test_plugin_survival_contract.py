@@ -516,18 +516,24 @@ def test_recorded_plugin_is_retried_only_when_changed_and_never_displaces_an_ena
 
 
 @pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
-def test_update_sync_disables_later_plugin_of_unresolvable_union(admission_env):
+@pytest.mark.parametrize("linked", [False, pytest.param(True, marks=pytest.mark.require_symlinks)])
+def test_update_sync_disables_later_plugin_of_unresolvable_union(admission_env, linked):
     """Core moved under two admitted plugins that no longer co-resolve: the update keeps the
-    first in config order, disables the one that breaks the build, and completes."""
+    first in config order, disables the one that breaks the build, and completes. A config.yaml
+    linked into the user's dotfiles takes the edit there and stays a link."""
     from pm.install import sync_venv, venv_is_current
 
     tmp_path, home = admission_env
     _local_conflict_members(home)
+    config = home / "config.yaml"
+    if linked:
+        config.symlink_to(config.rename(tmp_path / "dotfiles.yaml"))
     _write_enabled(home, ["plug-a", "plug-b"])
 
     sync_venv(explicit=True, evict_incompatible_plugins=True)
 
-    cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert config.is_symlink() is linked
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
     assert cfg["plugins"]["disabled"] == ["plug-b"]
     assert cfg["plugins"]["enabled"] == ["plug-a"]
     assert venv_is_current(project_root=tmp_path / "core") is True

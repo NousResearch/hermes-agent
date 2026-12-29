@@ -184,7 +184,7 @@ def test_memory_setup_sends_candidate_paths_instead_of_discovery_callbacks(tmp_p
     for kind in ("selection", "tree") for rebuild in (False, True) for phase in ("journal", "payload", "commit")
 ] + [("tree", rebuild, phase) for rebuild in (False, True) for phase in ("backup", "tree")] + [
     # A selection for a home whose config.yaml links into the user's dotfiles.
-    pytest.param("linked", False, "journal", marks=pytest.mark.require_symlinks),
+    pytest.param("linked", False, phase, marks=pytest.mark.require_symlinks) for phase in ("journal", "payload", "commit")
 ])
 def test_worker_death_recovers_at_each_durable_publication_boundary(
     client, tmp_path, monkeypatch, isolated_python, kind, rebuild, phase,
@@ -222,7 +222,7 @@ def test_worker_death_recovers_at_each_durable_publication_boundary(
         if rebuild:
             installing_member(target, "example", tmp_path / "wheels")
         arguments = {"plugins": Selection({"home": str(home), "enabled": ["example"], "disabled": []})}
-        payload = config
+        payload = config.resolve()
     else:
         staged = tmp_path / "staged"
         shutil.copytree(target, staged)

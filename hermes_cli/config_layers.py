@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from hermes_cli import config_backend, managed_scope
-from hermes_cli.config_env_refs import _expand_env_vars
+from hermes_cli.config_env_refs import expand_config_refs
 
 
 def read_yaml_layers(home: Path, *, strict_managed: bool = False, local_file: bool = False) -> dict:
@@ -37,7 +37,7 @@ def read_yaml_layers(home: Path, *, strict_managed: bool = False, local_file: bo
     # adapter settings (webhook secret, api_server key, teams credentials) arrive resolved
     # instead of as literal refs. User layer first: the managed overlay is expanded by
     # apply_managed_overlay itself and must not be re-resolved (config_effective._effective order).
-    yaml_cfg = _expand_env_vars(yaml_cfg)
+    yaml_cfg = expand_config_refs(yaml_cfg)
 
     # Managed scope: overlay administrator-pinned values (this loader bypasses
     # hermes_cli.config.load_config, so managed quick_commands / stt would otherwise be ignored).

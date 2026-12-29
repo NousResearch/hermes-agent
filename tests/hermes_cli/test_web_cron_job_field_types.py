@@ -6,6 +6,7 @@ from pathlib import Path
 
 import hermes_cli.web_routers.cron as routes
 import hermes_cli.web_server_cron as web_cron
+from hermes_cli.web_models import CronJobUpdate
 
 ODD = {
     "enabled_toolsets": False, "workdir": False, "context_from": "b2", "deliver": ["telegram", "discord"],
@@ -36,3 +37,17 @@ def test_a_hand_edited_job_is_listed_with_the_types_the_apps_read():
     # A well-formed job is sent as it is stored, an explicit zero-tool list included.
     assert {key: listed[key] for key in healthy if key in listed} == healthy
     assert path.read_text(encoding="utf-8-sig") == before
+
+
+def test_an_app_that_saves_the_whole_form_does_not_give_a_no_tools_job_the_default_tools():
+    """The iOS 1.0.0 editor reads the listed ``[]`` as an empty picker and sends null with every rename."""
+    healthy = web_cron._call_cron_for_profile("default", "create_job", prompt="p", schedule="every 1h", name="job",
+                                              deliver="local")
+    for stored in (False, "web", {}, [3]):
+        path = _store({**healthy, "enabled_toolsets": stored})
+        [listed] = routes._list_cron_jobs_sync("default")
+        assert listed["enabled_toolsets"] == []
+        routes._update_cron_job_sync(
+            healthy["id"], CronJobUpdate(updates={"name": "renamed", "enabled_toolsets": None}), "default")
+        [job] = json.loads(path.read_text(encoding="utf-8-sig"))["jobs"]
+        assert (job["name"], job["enabled_toolsets"]) == ("renamed", stored)

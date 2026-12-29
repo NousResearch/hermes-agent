@@ -244,8 +244,10 @@ def _typed_cron_job(job: dict[str, Any]) -> dict[str, Any]:
     for key in stored.keys() & set(_JOB_LIST_FIELDS):
         value = stored[key]
         typed[key] = [v for v in value if isinstance(v, str)] if isinstance(value, list) else _cron_string_list(value)
-    if typed.get("enabled_toolsets") is None and "enabled_toolsets" in stored:
-        typed["enabled_toolsets"] = []  # a stored ``false`` runs with no tools; null would show "every tool"
+    if not isinstance(stored.get("enabled_toolsets", []), list):
+        # No toolset comes of it at run time (``false``, or the letters of a text). An app that saves the whole form
+        # sends back what it read: null would give the job every tool, and a name would give it that toolset.
+        typed["enabled_toolsets"] = []
     for key in stored.keys() & set(_JOB_FLAG_FIELDS):
         typed[key] = bool(stored[key])
     for key in stored.keys() & set(_JOB_OBJECT_FIELDS):

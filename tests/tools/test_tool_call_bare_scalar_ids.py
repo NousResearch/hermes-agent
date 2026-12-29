@@ -134,3 +134,125 @@ def test_missing_required_still_reported_before_coercion():
 
     assert "missing required argument" in json.dumps(result)
     assert calls == []
+
+
+# ── Nested positions: object maps, optional containers, type-list nullables ──
+# The shapes pydantic/FastMCP emit: ``dict[str, str]`` -> additionalProperties,
+# ``Optional[Model]`` -> anyOf[$ref, null], ``Optional[list[str]]`` ->
+# type ["array", "null"] or anyOf[array, null]. A snowflake at any of these
+# positions failed validation before the repair walked them.
+
+@pytest.mark.parametrize(
+    ("suffix", "params", "arguments", "expected"),
+    [
+        # dict[str, str] -> additionalProperties
+        ("additional_properties",
+         {"type": "object",
+          "properties": {"by_name": {"type": "object", "additionalProperties": STRING}},
+          "required": ["by_name"]},
+         {"by_name": {"general": SNOWFLAKE}}, {"by_name": {"general": str(SNOWFLAKE)}}),
+        # patternProperties
+        ("pattern_properties",
+         {"type": "object",
+          "properties": {"by_name": {"type": "object", "patternProperties": {"^ch_": STRING}}},
+          "required": ["by_name"]},
+         {"by_name": {"ch_ops": SNOWFLAKE}}, {"by_name": {"ch_ops": str(SNOWFLAKE)}}),
+        # Optional[Model] as anyOf[object, null]
+        ("anyof_optional_object",
+         {"type": "object",
+          "properties": {"target": {"anyOf": [
+              {"type": "object", "properties": {"channel_id": STRING}},
+              {"type": "null"}]}},
+          "required": ["target"]},
+         {"target": {"channel_id": SNOWFLAKE}}, {"target": {"channel_id": str(SNOWFLAKE)}}),
+        # Optional[list[str]] as anyOf[array, null]
+        ("anyof_optional_array",
+         {"type": "object",
+          "properties": {"ids": {"anyOf": [
+              {"type": "array", "items": STRING},
+              {"type": "null"}]}},
+          "required": ["ids"]},
+         {"ids": [SNOWFLAKE]}, {"ids": [str(SNOWFLAKE)]}),
+        # Optional[list[str]] as type ["array", "null"] — items repaired
+        ("typelist_array_items",
+         {"type": "object",
+          "properties": {"ids": {"type": ["array", "null"], "items": STRING}},
+          "required": ["ids"]},
+         {"ids": [SNOWFLAKE]}, {"ids": [str(SNOWFLAKE)]}),
+        # Optional[list[str]] as type ["array", "null"] — bare snowflake wrapped, then repaired
+        ("typelist_array_wrap",
+         {"type": "object",
+          "properties": {"ids": {"type": ["array", "null"], "items": STRING}},
+          "required": ["ids"]},
+         {"ids": SNOWFLAKE}, {"ids": [str(SNOWFLAKE)]}),
+        # Optional[Model] as type ["object", "null"]
+        ("typelist_object",
+         {"type": "object",
+          "properties": {"target": {"type": ["object", "null"],
+                                    "properties": {"channel_id": STRING}}},
+          "required": ["target"]},
+         {"target": {"channel_id": SNOWFLAKE}}, {"target": {"channel_id": str(SNOWFLAKE)}}),
+        # Optional[Model] behind a local $ref (pydantic $defs)
+        ("ref_optional_object",
+         {"type": "object",
+          "$defs": {"Target": {"type": "object", "properties": {"channel_id": STRING}}},
+          "properties": {"target": {"anyOf": [{"$ref": "#/$defs/Target"}, {"type": "null"}]}},
+          "required": ["target"]},
+         {"target": {"channel_id": SNOWFLAKE}}, {"target": {"channel_id": str(SNOWFLAKE)}}),
+    ],
+)
+def test_nested_container_positions_repair_bare_scalar(suffix, params, arguments, expected):
+    calls: list = []
+    name = f"mcp_probe_nested_container_{suffix}"
+    toolset = f"mcp-probe-nested-container-{suffix.replace('_', '-')}"
+    _register(name, toolset, params, calls)
+
+    result = _call(name, toolset, arguments)
+
+    assert result.get("ok") is True, result
+    assert calls == [expected]
+
+
+def test_strict_tool_leaves_native_scalars_alone_at_every_depth():
+    """A strict (plugin-SDK) tool never rewrites a native scalar — top level or nested.
+
+    Matches the strict contract enforced in ``coerce_tool_args`` for top-level args
+    (only string -> integer/array is coerced): the same schema at a nested position
+    must not be repaired either, or strict tools would silently differ by depth.
+    """
+    from tools.registry import registry
+
+    calls: list = []
+
+    def _handler(args, task_id=None, **kw):
+        calls.append(args)
+        return json.dumps({"ok": True})
+
+    name = "probe_strict_nested_scalar"
+    registry.register(
+        name=name,
+        handler=_handler,
+        schema={"name": name, "description": name, "parameters": {
+            "type": "object",
+            "properties": {
+                "channel_id": STRING,
+                "target": {"type": "object", "properties": {"channel_id": STRING}},
+            },
+            "required": ["channel_id", "target"],
+        }},
+        toolset="probe-strict-nested-scalar",
+        strict_args=True,
+    )
+
+    import model_tools
+
+    result = json.loads(model_tools.handle_function_call(
+        function_name="tool_call",
+        function_args={"name": name, "arguments": {
+            "channel_id": SNOWFLAKE, "target": {"channel_id": SNOWFLAKE}}},
+        enabled_toolsets=["probe-strict-nested-scalar"],
+    ))
+
+    # Rejected before dispatch (strict tools keep the native scalar), never partly repaired.
+    assert "failed argument validation" in json.dumps(result), result
+    assert calls == []

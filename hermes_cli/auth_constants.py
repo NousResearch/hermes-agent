@@ -157,7 +157,7 @@ class AuthError(RuntimeError):
         self.retryable = retryable
         # The text the first ``last_auth_error`` record saved, with the sent tokens masked. A second record of this
         # same error starts from it: by then the store, and so the caller, may no longer know those tokens.
-        self.saved_message: Optional[str] = None
+        self._saved_message: Optional[str] = None
 
 
 # The provider's token/auth service failed transiently (5xx, timeout, reset connection): the stored

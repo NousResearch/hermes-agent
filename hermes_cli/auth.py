@@ -1718,7 +1718,7 @@ def _last_auth_error_marker(provider: str, error: AuthError, *, reason: str, tok
                             default_code: Optional[str] = None) -> dict[str, Any]:
     """The ``last_auth_error`` record persisted when dead OAuth ``tokens`` are quarantined; a server can echo them."""
     secrets = [tokens.get(k) for k in ("access_token", "refresh_token", "agent_key")]
-    message = error.saved_message = redact_error_text(error.saved_message or str(error), secrets)
+    message = error._saved_message = redact_error_text(error._saved_message or str(error), secrets)
     return {"provider": provider, "message": message, "reason": reason, "relogin_required": True,
             "code": error.code or default_code, "at": datetime.now(UTC).isoformat()}
 

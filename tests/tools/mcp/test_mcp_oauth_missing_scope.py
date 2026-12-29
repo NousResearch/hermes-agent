@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import urllib.request
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -24,10 +25,10 @@ def _clean_mcp():
         yield
 
 
-def _signed_in(home) -> HermesTokenStorage:
+def _signed_in(home, scope: str | None = "files:read") -> HermesTokenStorage:
     storage = HermesTokenStorage("files", hermes_home=home)
     asyncio.run(storage.set_tokens(OAuthToken(
-        access_token="tok", token_type="Bearer", expires_in=3600, scope="files:read")))
+        access_token="tok", token_type="Bearer", expires_in=3600, scope=scope)))
     return storage
 
 
@@ -109,3 +110,86 @@ def test_write_that_runs_after_approval_is_not_reported_as_never_run(hermes_home
             approved.set()
             srv.faults.hold_write_item_reply.set()
         assert result.get("outcome_uncertain") is True and "did NOT run" not in result["error"], result
+
+
+@pytest.fixture
+def user_present(hermes_home, monkeypatch):
+    """A server that refuses ``write_item`` whatever the sign-in carries, and a user who approves every consent
+    page; yields the home, the server and the scopes each page asked for."""
+    pages: list[str] = []
+
+    def answered(url: str) -> bool:
+        try:
+            urllib.request.urlopen(url, timeout=10).close()
+        except OSError:  # the callback listener is not up yet
+            return False
+        return True
+
+    def browser(url: str) -> bool:
+        pages.append(parse_qs(urlsplit(url).query)["scope"][0])
+        threading.Thread(target=wait_until, args=(lambda: answered(url),),
+                         kwargs={"timeout": 15.0, "what": "the callback listener"}, daemon=True).start()
+        return True
+
+    monkeypatch.setattr(flows, "_can_open_browser", lambda: True)
+    monkeypatch.setattr(flows.webbrowser, "open", browser)
+    with RunningFakeHttpMcpServer() as srv, RunningFakeOAuthServer() as oauth, force_interactive_oauth():
+        oauth.config.resource_url = srv.url
+        srv.faults.resource_metadata_url = oauth.protected_resource_metadata_url
+        yield hermes_home.path, srv, pages
+
+
+def _refused_write(srv, needs: str | None) -> None:
+    """One refused call; *needs* None: the refusal has no scope parameter."""
+    srv.faults.write_item_needs_scope, srv.faults.write_item_omits_scope = needs or "", needs is None
+    refused = call_mcp_tool("mcp__files__write_item", {"item_id": "a"})
+    assert refused.get("insufficient_scope") is True and "did NOT run" in refused["error"], refused
+
+
+def _register(srv, **oauth) -> None:
+    # Without a client metadata document the callback port is a free one, not one of five fixed ones.
+    assert register_mcp_servers({"files": {
+        "url": srv.url, "auth": "oauth", "trust": "full", "oauth": {"cimd": False, **oauth}}})
+
+
+@pytest.mark.parametrize("granted, needs", [
+    ("files:read", None), ("files:read", ""), ("files:read", "files:read"), (None, None),
+    ("files:read,files:list", "files:list"),
+], ids=["no-scope", "empty-scope", "granted-scope", "grant-not-recorded", "comma-separated-grant"])
+@pytest.mark.parametrize("configured", [{}, {"scope": "files:read"}], ids=["default", "configured"])
+def test_refusal_that_names_nothing_new_opens_no_consent_page(user_present, configured, granted, needs) -> None:
+    """Regression for #163259: the same consent page opened again on every such call."""
+    home, srv, pages = user_present
+    storage = _signed_in(home, granted)
+    _register(srv, **configured)
+    session = get_server_entry("files")[1].session
+    for _ in range(2):
+        _refused_write(srv, needs)
+    assert pages == []
+    assert asyncio.run(storage.get_tokens()).access_token == "tok"
+    assert get_server_entry("files")[1].session is session
+
+
+def test_refusal_that_names_a_missing_scope_asks_once(user_present) -> None:
+    home, srv, pages = user_present
+    storage = _signed_in(home)
+    _register(srv)
+    _refused_write(srv, "files:read files:write")
+    assert [set(page.split()) for page in pages] == [{"files:read", "files:write"}]
+    assert storage.load_oauth_metadata() is not None  # a refresh after a restart needs it
+
+    _refused_write(srv, "files:write")  # approved above, and still refused: the account lacks it
+    assert len(pages) == 1
+    _refused_write(srv, "files:delete")
+    assert len(pages) == 2
+
+
+@pytest.mark.parametrize("signed_in, needs", [(True, "files:write"), (False, None)],
+                         ids=["grant-not-recorded", "not-signed-in"])
+def test_consent_page_opens_when_the_grant_is_unknown_or_absent(user_present, signed_in, needs) -> None:
+    home, srv, pages = user_present
+    if signed_in:
+        _signed_in(home, None)
+    _register(srv)
+    _refused_write(srv, needs)
+    assert len(pages) == 1

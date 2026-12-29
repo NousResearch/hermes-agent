@@ -35,7 +35,7 @@ def insufficient_scope(response) -> Optional[str]:
         extract_field_from_www_auth, extract_scope_from_www_auth)
     if extract_field_from_www_auth(response, "error") != "insufficient_scope":
         return None
-    return extract_scope_from_www_auth(response) or ""
+    return (extract_scope_from_www_auth(response) or "").strip('"')  # the SDK reads scope="" as two quote marks
 
 
 def missing_scope_message(server_name: str, missing: str, known: str) -> str:

@@ -1441,13 +1441,23 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         return (not self.context.is_token_valid()
                 or (expiry is not None and expiry - time.time() <= _SET_ASIDE_RECHECK_MARGIN_SECONDS))
 
-    @staticmethod
-    def _hermes_refuses_step_up(response) -> bool:
+    def _hermes_refuses_step_up(self, response) -> bool:
         """Whether a tool call's 403 ``insufficient_scope`` goes back to the call as it is, because nobody is
         there to approve more access. The SDK's step-up would raise inside the transport's request task, which
-        closes the session, and the call would only see "Connection closed"."""
-        return (_TOOL_CALL_REJECTIONS.get() is not None and _auth_flows.get_dashboard_oauth_flow() is None
-                and not _is_interactive() and insufficient_scope(response) is not None)
+        closes the session, and the call would only see "Connection closed".
+
+        With a user there, it still goes back when the server names no scope the sign-in lacks: the same consent
+        page would open again on every such call (#163259). Commas separate scopes here too: GitHub's OAuth Apps
+        report the granted ones that way."""
+        if _TOOL_CALL_REJECTIONS.get() is None or (needed := insufficient_scope(response)) is None:
+            return False
+        if _auth_flows.get_dashboard_oauth_flow() is None and not _is_interactive():
+            return True
+        tokens = self.context.current_tokens
+        if tokens is None or not self.context.is_token_valid():
+            return False
+        needed, granted = (set(scopes.replace(",", " ").split()) for scopes in (needed, tokens.scope or ""))
+        return needed <= granted
 
     async def async_auth_flow(self, request):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():
@@ -1490,6 +1500,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     break
                 if outgoing is request and self._hermes_refuses_step_up(incoming):
                     await inner.aclose()
+                    self._persist_oauth_metadata_if_changed()  # also the answer after an approval in this flow
                     break
                 await self._maybe_flag_poisoned_client(incoming)
                 outgoing = await inner.asend(incoming)

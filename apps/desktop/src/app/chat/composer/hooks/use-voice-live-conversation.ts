@@ -371,31 +371,7 @@ export function useVoiceLiveConversation({
       })
   )
 
-  const latest = useRef({
-    turnProgress,
-    voicePrompts,
-    beforeMicOpen,
-    busyInputMode,
-    onAside,
-    onFatalError,
-    onAuthFallback,
-    onReconnect,
-    callOwner,
-    onInterrupt,
-    onStartFailed,
-    onSteer,
-    onStopWord,
-    onSubmit,
-    beginSpokenLine,
-    pendingResponse,
-    consumePendingResponse,
-    seedHistory,
-    turnStarts,
-    admissionStatus,
-    cancelAdmission
-  })
-
-  latest.current = {
+  const options = {
     turnProgress,
     voicePrompts,
     beforeMicOpen,
@@ -418,6 +394,8 @@ export function useVoiceLiveConversation({
     admissionStatus,
     cancelAdmission
   }
+  const latest = useRef(options)
+  latest.current = options
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {

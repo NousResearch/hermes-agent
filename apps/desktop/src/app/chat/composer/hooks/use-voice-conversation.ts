@@ -5,7 +5,6 @@ import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
-import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
 import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
@@ -32,7 +31,7 @@ import type { VoicePrompts } from '@/store/voice-prompts'
 import { useComposerScope } from '../scope'
 
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
-import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
+import { useVoiceAcknowledgement, useVoiceThinkingSound } from './use-voice-acknowledgement'
 import {
   type ConversationListener,
   createConversationListener,
@@ -1600,35 +1599,7 @@ export function useVoiceConversation({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
   }, [enabled, stopTurn])
 
-  // Ambient "thinking" sound: while the agent works (status 'thinking') no
-  // audio flows, which reads as dead air mid-conversation. Calm bubble blips
-  // fill the gap; they stop the INSTANT speech starts, the mic re-arms, or the
-  // conversation ends. Gated by voice.thinking_sound + the shared sound mute.
-  // They wait for the acknowledgement's decision and never follow a spoken one:
-  // "Checking that now." then blips would be two fillers for one wait.
-  useEffect(() => {
-    if (!enabled || muted || (status !== 'thinking' && status !== 'speaking')) {
-      stopThinkingSound()
-
-      return undefined
-    }
-
-    // 'speaking' starts with the reply's first text; the blips hold until its audio does.
-    const follow = () =>
-      $ackPhase.get() === 'skipped' && (status === 'thinking' || $voicePlayback.get().status !== 'speaking')
-        ? startThinkingSound()
-        : stopThinkingSound()
-
-    follow()
-    const unsubscribePlayback = $voicePlayback.listen(follow)
-    const unsubscribePhase = $ackPhase.listen(follow)
-
-    return () => {
-      unsubscribePlayback()
-      unsubscribePhase()
-      stopThinkingSound()
-    }
-  }, [$ackPhase, enabled, muted, status])
+  useVoiceThinkingSound($ackPhase, enabled, muted, status)
 
   // A card the turn is blocked on is asked out loud once, between other speech.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- records which card was asked (a key), not an atom mirror

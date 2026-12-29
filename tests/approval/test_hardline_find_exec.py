@@ -68,6 +68,11 @@ _RUNS_THE_VERB = [
     "find . -exec reboot {}>/dev/null +",
     "find . -exec reboot {} +>/dev/null 2>&1",
     "find . -fprintf -exec %p -exec reboot \\;",
+    # The words -fprintf and --help as another primary's operand.
+    "find . -name -fprintf -exec reboot \\;",
+    "find . -newermt -fprintf -exec reboot \\;",
+    "find . -name --help -o -exec reboot \\;",
+    "find . -fprintf $OUT -exec reboot \\;",  # $OUT may expand to the file and the format
 ]
 
 _DOES_NOT_RUN_THE_VERB = [

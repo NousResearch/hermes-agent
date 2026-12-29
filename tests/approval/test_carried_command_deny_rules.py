@@ -39,3 +39,8 @@ def test_deny_rule_reads_every_level_of_nested_carriers(deny_rule):
     for inner, verdict in ((f"{_R} -rf /tmp/x", deny_rule), ("ls", None)):
         command = f"su -c \"su -c 'doas watch {inner}'\""
         assert floors._match_user_deny_rule(command) == verdict
+
+
+@pytest.mark.parametrize("template", ["find . -exec {} >/tmp/out -rf x \\;", "watch -x {} 2>/dev/null -rf x"])
+def test_deny_rule_reads_an_argv_without_the_redirection_inside_it(deny_rule, template):
+    assert floors._match_user_deny_rule(template.format(_R)) == deny_rule

@@ -127,6 +127,12 @@ _MAX_CARRIER_DEPTH = 5
 # find's primaries that run a program on each match (findutils' insert_exec_ok). The program's argv
 # ends at a `;` word, or for -exec / -execdir at a `+` right after a `{}` word.
 _FIND_ACTIONS = {"-exec": True, "-execdir": True, "-ok": False, "-okdir": False}
+# findutils' primaries that own the next word, whatever it looks like (`-name -fprintf`). -fprintf owns two, but
+# only its file can be an action word: find rejects `-fprintf f -exec` when a program follows. -newerXY: by prefix.
+_FIND_OPERAND_PRIMARIES = frozenset(
+    "-amin -anewer -atime -cmin -cnewer -context -ctime -files0-from -fls -fprint -fprint0 -fprintf -fstype -gid"
+    " -group -ilname -iname -inum -ipath -iregex -iwholename -links -lname -maxdepth -mindepth -mmin -mtime -name"
+    " -path -perm -printf -regex -regextype -samefile -size -type -uid -used -user -wholename -xtype".split())
 # Words that open, join or negate find expressions: never the program of an action.
 _FIND_EXPRESSION_WORDS = frozenset({"(", ")", "!", ","})
 
@@ -392,18 +398,27 @@ def _command_words(command: str) -> list[tuple[str, int, int]]:
     return argv
 
 
+def _argv_source(command: str, words: list[tuple[str, int, int]]) -> str:
+    """The source text of *words*, without the redirections between them (`git >/tmp/out push`)."""
+    return " ".join(command[start:end] for _, start, end in words)
+
+
 def _find_action_payloads(command: str):
     """The source text of the program and arguments each action of one bounded find *command* runs.
-    find runs that argv itself, so its first word sits at a command position. An action word that
-    is another primary's operand (`-name -exec -o ...`) is followed by an expression word, never a
-    program, except as the file of `-fprintf FILE FORMAT`; one followed by anything else makes find
-    reject the command, so reading it as an action only refuses what would not run. find rejects
-    the whole command when an action has no program or no terminator, so nothing after one is read."""
+    find runs that argv itself, so its first word sits at a command position. The operand of a known
+    primary is skipped (`-name -exec -o ...`). One of a primary not listed here is followed by an
+    expression word, never a program; an action word followed by anything else makes find reject the
+    command, so reading it as an action only refuses what would not run. find rejects the whole
+    command when an action has no program or no terminator, so nothing after one is read."""
     words = _command_words(command)  # words[0] is find
     action = 1
     while action + 1 < len(words):
-        program, plus = action + 1, _FIND_ACTIONS.get(words[action][0])
-        if (plus is None or words[action - 1][0] == "-fprintf" or words[program][0].startswith("-")
+        name = words[action][0]
+        if name in _FIND_OPERAND_PRIMARIES or name.startswith("-newer"):
+            action += 2
+            continue
+        program, plus = action + 1, _FIND_ACTIONS.get(name)
+        if (plus is None or words[program][0].startswith("-")
                 or words[program][0] in _FIND_EXPRESSION_WORDS):
             action += 1
             continue
@@ -413,7 +428,7 @@ def _find_action_payloads(command: str):
             stop += 1
         if stop in (program, len(words)):
             return
-        yield command[words[program][1]:words[stop - 1][2]]
+        yield _argv_source(command, words[program:stop])
         action = stop + 1
 
 
@@ -427,7 +442,7 @@ def _watch_payloads(command: str):
         if "=" not in word and _option_kind("watch", word):
             index += 1
     if index < len(words):
-        yield command[words[index][1]:words[-1][2]] if argv else " ".join(word[0] for word in words[index:])
+        yield _argv_source(command, words[index:]) if argv else " ".join(word[0] for word in words[index:])
 
 
 def _env_payloads(command: str):

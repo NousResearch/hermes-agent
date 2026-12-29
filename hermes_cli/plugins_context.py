@@ -525,16 +525,27 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         loop = _facade().asyncio.get_running_loop()
         task_name = name or f"plugin:{self.plugin_id}:task"
         task = loop.create_task(coro, name=task_name)
+        cancel_lock = _facade().threading.Lock()
+        cancel_requested = False
+
+        def _cancel_on_loop() -> None:
+            if not task.done() and task.cancelling() == 0:
+                task.cancel()
 
         def _cancel() -> None:
+            nonlocal cancel_requested
             if task.done():
                 return
+            with cancel_lock:
+                if cancel_requested:
+                    return
+                cancel_requested = True
             try:
                 current_loop = _facade().asyncio.get_running_loop()
             except RuntimeError:
                 current_loop = None
             if current_loop is loop:
-                task.cancel()
+                _cancel_on_loop()
                 return
             if loop.is_closed():
                 _facade().logger.warning(
@@ -543,7 +554,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 )
                 return
             try:
-                loop.call_soon_threadsafe(task.cancel)
+                loop.call_soon_threadsafe(_cancel_on_loop)
             except RuntimeError:
                 _facade().logger.warning(
                     "Supervised plugin task %s could not be cancelled: owning event loop closed",

@@ -1030,12 +1030,19 @@ class PluginShutdownResult:
         return len(self.timed_out) + self.unresolved_tasks
 
 
-_finalizing_manager_ids: set[int] = set()
+@dataclass
+class _FinalizeTicket:
+    """Admission state for one manager finalization attempt: queued -> running -> done | abandoned."""
+
+    state: str = "queued"
 
 
-def _collect_supervised_tasks(manager: Any) -> list[asyncio.Task[Any]]:
+_finalizing_tickets: dict[int, _FinalizeTicket] = {}
+
+
+def _collect_supervised_tasks(manager: Any) -> list[tuple[asyncio.Task[Any], Callable[[], None]]]:
     return [
-        reg.task
+        (reg.task, reg.release)
         for reg in list(getattr(manager, "_registration_order", ()))
         if getattr(reg, "task", None) is not None and not reg.task.done()
     ]
@@ -1054,9 +1061,23 @@ def _shutdown_manager_host(manager: Any, host: Any) -> None:
         )
 
 
-def _finalize_manager_once(manager: Any, host: Any) -> bool:
-    """Run ``manager.finalize()`` under duplicate-finalizer exclusion; ensure host stops on error."""
+def _abandon_queued_ticket(mgr_id: int, ticket: _FinalizeTicket) -> bool:
+    """Relinquish ``ticket`` if the worker has not admitted it yet; return True if abandoned."""
+    with _plugin_process.manager_lock:
+        if ticket.state == "queued" and _finalizing_tickets.get(mgr_id) is ticket:
+            ticket.state = "abandoned"
+            _finalizing_tickets.pop(mgr_id, None)
+            return True
+        return False
+
+
+def _finalize_manager_once(manager: Any, host: Any, ticket: _FinalizeTicket) -> bool:
+    """Admit ``ticket`` and run ``manager.finalize()``; ensure live host stops on error."""
     mgr_id = id(manager)
+    with _plugin_process.manager_lock:
+        if ticket.state != "queued" or _finalizing_tickets.get(mgr_id) is not ticket:
+            return False
+        ticket.state = "running"
     try:
         manager.finalize()
         return True
@@ -1070,28 +1091,32 @@ def _finalize_manager_once(manager: Any, host: Any) -> bool:
         return False
     finally:
         with _plugin_process.manager_lock:
-            _finalizing_manager_ids.discard(mgr_id)
+            ticket.state = "done"
+            if _finalizing_tickets.get(mgr_id) is ticket:
+                _finalizing_tickets.pop(mgr_id, None)
 
 
-async def _settle_foreign_loop_task(task: asyncio.Task[Any], timeout: float) -> bool:
-    """Cancel and wait boundedly for a supervised task owned by another event loop."""
+async def _settle_foreign_loop_task(
+    task: asyncio.Task[Any], cancel_once: Callable[[], None], timeout: float
+) -> bool:
+    """Ensure cancellation was requested once and wait boundedly on a foreign-loop task."""
     if task.done():
         return True
     task_loop = task.get_loop()
     if task_loop.is_closed():
         logger.warning("Supervised plugin task %s remained pending on a closed event loop", task.get_name())
         return False
+    cancel_once()
     done_evt = threading.Event()
 
-    def _request_and_watch() -> None:
+    def _watch_done() -> None:
         if task.done():
             done_evt.set()
             return
         task.add_done_callback(lambda _t: done_evt.set())
-        task.cancel()
 
     try:
-        task_loop.call_soon_threadsafe(_request_and_watch)
+        task_loop.call_soon_threadsafe(_watch_done)
     except RuntimeError:
         logger.warning("Supervised plugin task %s could not be settled: owning loop closed", task.get_name())
         return task.done()
@@ -1100,22 +1125,24 @@ async def _settle_foreign_loop_task(task: asyncio.Task[Any], timeout: float) -> 
     return task.done()
 
 
-async def _settle_supervised_tasks(tasks: list[asyncio.Task[Any]], deadline: float) -> int:
+async def _settle_supervised_tasks(
+    tasks: list[tuple[asyncio.Task[Any], Callable[[], None]]], deadline: float
+) -> int:
     """Await cancellation settlement of supervised tasks up to ``deadline``; return unresolved count."""
-    pending_tasks = [t for t in tasks if not t.done()]
-    if not pending_tasks:
+    pending_entries = [(t, cancel_once) for t, cancel_once in tasks if not t.done()]
+    if not pending_entries:
         return 0
     current_loop = asyncio.get_running_loop()
-    same_loop = [t for t in pending_tasks if t.get_loop() is current_loop]
-    foreign_loop = [t for t in pending_tasks if t.get_loop() is not current_loop]
+    same_loop = [(t, cancel_once) for t, cancel_once in pending_entries if t.get_loop() is current_loop]
+    foreign_loop = [(t, cancel_once) for t, cancel_once in pending_entries if t.get_loop() is not current_loop]
     unresolved = 0
 
-    for t in same_loop:
+    for t, cancel_once in same_loop:
         if not t.done():
-            t.cancel()
+            cancel_once()
     if same_loop:
         rem = max(0.0, deadline - asyncio.get_running_loop().time())
-        done, still_pending = await asyncio.wait(same_loop, timeout=rem)
+        done, still_pending = await asyncio.wait([t for t, _ in same_loop], timeout=rem)
         for t in done:
             if not t.cancelled():
                 with suppress(Exception):
@@ -1127,9 +1154,9 @@ async def _settle_supervised_tasks(tasks: list[asyncio.Task[Any]], deadline: flo
                 len(still_pending),
             )
 
-    for t in foreign_loop:
+    for t, cancel_once in foreign_loop:
         rem = max(0.0, deadline - asyncio.get_running_loop().time())
-        if not await _settle_foreign_loop_task(t, rem):
+        if not await _settle_foreign_loop_task(t, cancel_once, rem):
             unresolved += 1
             logger.warning(
                 "Supervised plugin task %s on foreign loop did not settle within shutdown budget",
@@ -1143,8 +1170,8 @@ async def ashutdown_all_plugins(timeout: float = 10.0) -> PluginShutdownResult:
 
     Each manager receives its own slice of ``timeout`` so one stalled profile cannot starve later
     profiles or live ``PluginHost`` child processes. Supervised ``ctx.spawn_task`` tasks are
-    cancelled loop-safely and awaited within the budget; any timed-out manager or unsettled task
-    is reported in the returned :class:`PluginShutdownResult`.
+    cancelled once (loop-safely) and awaited within the budget; any timed-out manager or unsettled
+    task is reported in the returned :class:`PluginShutdownResult`.
     """
     managers = _known_plugin_managers()
     if not managers:
@@ -1160,11 +1187,12 @@ async def ashutdown_all_plugins(timeout: float = 10.0) -> PluginShutdownResult:
     for idx, manager in enumerate(managers):
         owner = str(getattr(manager, "scope_key", "<unknown>"))
         mgr_id = id(manager)
+        ticket = _FinalizeTicket()
         with _plugin_process.manager_lock:
-            if mgr_id in _finalizing_manager_ids:
+            if mgr_id in _finalizing_tickets:
                 timed_out.append(owner)
                 continue
-            _finalizing_manager_ids.add(mgr_id)
+            _finalizing_tickets[mgr_id] = ticket
 
         host = getattr(manager, "_plugin_host_instance", None)
         mgr_tasks = _collect_supervised_tasks(manager)
@@ -1174,19 +1202,19 @@ async def ashutdown_all_plugins(timeout: float = 10.0) -> PluginShutdownResult:
         mgr_deadline = loop.time() + mgr_budget
 
         if mgr_budget <= 0.0:
-            with _plugin_process.manager_lock:
-                _finalizing_manager_ids.discard(mgr_id)
+            _abandon_queued_ticket(mgr_id, ticket)
             timed_out.append(owner)
             unresolved_tasks += await _settle_supervised_tasks(mgr_tasks, loop.time())
             continue
 
         try:
             ok = await asyncio.wait_for(
-                asyncio.to_thread(_finalize_manager_once, manager, host),
+                asyncio.to_thread(_finalize_manager_once, manager, host, ticket),
                 timeout=mgr_budget,
             )
             (settled if ok else failed).append(owner)
         except TimeoutError:
+            _abandon_queued_ticket(mgr_id, ticket)
             timed_out.append(owner)
             logger.warning(
                 "Plugin shutdown for %s exceeded %.2fs; continuing remaining profiles",
@@ -1201,6 +1229,9 @@ async def ashutdown_all_plugins(timeout: float = 10.0) -> PluginShutdownResult:
                     )
                 except TimeoutError:
                     logger.warning("Plugin host shutdown for %s exceeded %.2fs", owner, host_budget)
+        except asyncio.CancelledError:
+            _abandon_queued_ticket(mgr_id, ticket)
+            raise
 
         # Settle this manager's supervised tasks within its slice (or a brief grace if finalize used
         # most of the slice) so a later stalled manager cannot prevent an earlier manager's tasks

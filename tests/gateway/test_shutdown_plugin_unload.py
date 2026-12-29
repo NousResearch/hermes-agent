@@ -8,6 +8,7 @@ got graceful teardown on ``hermes gateway stop`` / ``hermes gateway restart``.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
 import time
@@ -378,4 +379,171 @@ async def test_unsettled_supervised_task_remains_visible_on_timeout(
     finally:
         release.set()
         await asyncio.wait([task], timeout=2.0)
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_supervised_task_async_cleanup_is_not_double_cancelled_same_loop(
+    tmp_path: Path,
+) -> None:
+    """Settlement must wait for an already-requested cancellation instead of issuing a second one."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    _manager, ctx = _make_profile_ctx(tmp_path, "f3-same-loop")
+    entered_cleanup = threading.Event()
+    cleanup_marker = tmp_path / "same-loop-cleanup.txt"
+    cancel_errors = 0
+
+    # Registered before spawn_task so reverse-order teardown cancels the task first, then waits
+    # until the task is actually suspended inside its async cancellation handler.
+    ctx.on_unload(lambda: entered_cleanup.wait(timeout=2.0))
+
+    loop = asyncio.get_running_loop()
+    parked_evt = asyncio.Event()
+    cleanup_gate = asyncio.Event()
+
+    async def _worker() -> None:
+        nonlocal cancel_errors
+        try:
+            await parked_evt.wait()
+        except asyncio.CancelledError:
+            cancel_errors += 1
+            entered_cleanup.set()
+            loop.call_later(0.05, cleanup_gate.set)
+            try:
+                await cleanup_gate.wait()
+                cleanup_marker.write_text("flushed", encoding="utf-8")
+            except asyncio.CancelledError:
+                cancel_errors += 1
+                raise
+            raise
+
+    task = ctx.spawn_task(_worker(), name="f3-same-loop-task")
+    await asyncio.sleep(0)
+    try:
+        result = await plugins_mod.ashutdown_all_plugins(timeout=2.0)
+        assert result.unresolved_count == 0
+        assert task.done()
+        assert cancel_errors == 1, f"expected a single CancelledError, saw {cancel_errors}"
+        assert cleanup_marker.exists() and cleanup_marker.read_text(encoding="utf-8") == "flushed"
+    finally:
+        cleanup_gate.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.wait([task], timeout=2.0)
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_supervised_task_async_cleanup_is_not_double_cancelled_foreign_loop(
+    tmp_path: Path,
+) -> None:
+    """Foreign-loop settlement must watch without issuing a second cancel into running cleanup."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    _manager, ctx = _make_profile_ctx(tmp_path, "f3-foreign-loop")
+    entered_cleanup = threading.Event()
+    cleanup_marker = tmp_path / "foreign-loop-cleanup.txt"
+    ready = threading.Event()
+    cancel_errors = 0
+    task_holder: list[asyncio.Task[object]] = []
+
+    ctx.on_unload(lambda: entered_cleanup.wait(timeout=2.0))
+
+    other_loop = asyncio.new_event_loop()
+    other_loop.set_debug(True)
+
+    def _run_other() -> None:
+        asyncio.set_event_loop(other_loop)
+
+        async def _spawn() -> None:
+            parked_evt = asyncio.Event()
+            cleanup_gate = asyncio.Event()
+
+            async def _worker() -> None:
+                nonlocal cancel_errors
+                try:
+                    await parked_evt.wait()
+                except asyncio.CancelledError:
+                    cancel_errors += 1
+                    entered_cleanup.set()
+                    other_loop.call_later(0.05, cleanup_gate.set)
+                    try:
+                        await cleanup_gate.wait()
+                        cleanup_marker.write_text("flushed", encoding="utf-8")
+                    except asyncio.CancelledError:
+                        cancel_errors += 1
+                        raise
+                    raise
+
+            task_holder.append(ctx.spawn_task(_worker(), name="f3-foreign-task"))
+            await asyncio.sleep(0)
+            ready.set()
+
+        other_loop.create_task(_spawn())
+        other_loop.run_forever()
+
+    thread = threading.Thread(target=_run_other, daemon=True)
+    thread.start()
+    try:
+        assert await asyncio.to_thread(ready.wait, 5.0)
+        result = await plugins_mod.ashutdown_all_plugins(timeout=2.0)
+        assert result.unresolved_count == 0
+        assert task_holder[0].done()
+        assert cancel_errors == 1, f"expected a single CancelledError, saw {cancel_errors}"
+        assert cleanup_marker.exists() and cleanup_marker.read_text(encoding="utf-8") == "flushed"
+    finally:
+        other_loop.call_soon_threadsafe(other_loop.stop)
+        await asyncio.to_thread(thread.join, 5.0)
+        other_loop.close()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+def test_queued_executor_timeout_releases_ticket_so_retry_succeeds(tmp_path: Path) -> None:
+    """Timeout before executor admission must abandon the ticket so a later shutdown can run."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager, ctx = _make_profile_ctx(tmp_path, "f4-queue-timeout")
+    calls = 0
+
+    def _cleanup() -> None:
+        nonlocal calls
+        calls += 1
+
+    ctx.on_unload(_cleanup)
+
+    loop = asyncio.new_event_loop()
+    pool = ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(pool)
+    occupier_started = threading.Event()
+    release_occupier = threading.Event()
+
+    def _occupy_sole_worker() -> None:
+        occupier_started.set()
+        release_occupier.wait(timeout=5.0)
+
+    async def _scenario() -> tuple[plugins_mod.PluginShutdownResult, plugins_mod.PluginShutdownResult]:
+        occupier_fut = loop.run_in_executor(None, _occupy_sole_worker)
+        while not occupier_started.is_set():
+            await asyncio.sleep(0)
+
+        first = await plugins_mod.ashutdown_all_plugins(timeout=0.06)
+        assert calls == 0
+        assert manager.scope_key in first.timed_out
+        assert id(manager) not in plugins_mod._finalizing_tickets
+
+        release_occupier.set()
+        await occupier_fut
+
+        second = await plugins_mod.ashutdown_all_plugins(timeout=2.0)
+        return first, second
+
+    try:
+        first, second = loop.run_until_complete(_scenario())
+        assert first.unresolved_count == 1
+        assert calls == 1
+        assert manager.scope_key in second.settled
+        assert second.unresolved_count == 0
+        assert id(manager) not in plugins_mod._finalizing_tickets
+    finally:
+        release_occupier.set()
+        pool.shutdown(wait=True)
+        loop.close()
         plugins_mod._reset_plugin_managers_for_tests()

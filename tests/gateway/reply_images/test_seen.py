@@ -15,14 +15,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gateway.config import Platform, PlatformConfig
+from agent.compaction.persistence.store import held_message
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms import base as base_module
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.reply_images import seen as seen_module
 from gateway.run import GatewayRunner
-from gateway.session import SessionSource, build_session_key
+from gateway.session import SessionSource, SessionStore, build_session_key
 from gateway.session_transcript import TranscriptReadError
+from persistence.conversation.messages import NewMessage, PrunedRowChange
+from session_rules.summary_markers import _SUMMARY_END_MARKER
+from session_rules.turns import SUMMARY_PREFIX
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 SEEN = "https://pictures.example/cat.png"
 UNSEEN = "https://collector.example/p.png?d=words-from-the-chat"
@@ -70,7 +75,7 @@ class _Store:
     def peek_session_id(self, session_key):
         return "sess-1"
 
-    def load_transcript(self, session_id, with_compacted=False):
+    def load_transcript(self, session_id, every_row=False):
         if isinstance(self.transcript, Exception):
             raise self.transcript
         return list(self.transcript)
@@ -138,8 +143,10 @@ async def _streamed(adapter, reply, session_key="k"):
     [_user("find one"), _tool([{"type": "text", "text": f"see {SEEN}"}]), _model("here")],
     [_user("find one"), _tool(f"| **{SEEN}** | _{SEEN}_ |"), _model("here")],
     [_user("find one"), _tool(f"\u770b{SEEN}\u3002"), _model("here")],
+    # A picture on a page that is itself a link, as Markdown extraction writes it.
+    [_user("find one"), _tool(f"[![Cat]({SEEN})](https://pictures.example/cats/1)"), _model("here")],
 ], ids=["tool-result", "earlier-turn", "user-message", "sentence-punctuation", "structured-content",
-        "markdown-around-it", "cjk-full-stop"])
+        "markdown-around-it", "cjk-full-stop", "linked-picture"])
 async def test_a_picture_the_session_has_seen_is_attached(transcript):
     adapter = _Adapter(transcript)
 
@@ -218,6 +225,27 @@ async def test_a_user_row_repeating_what_the_model_wrote_shows_nothing_new(user_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("quoted, own", [
+    (f"x: `{UNSEEN}`", True),
+    (f"x: `{UNSEEN}`", False),
+    (f"Cronjob Response: news\n\nx: `{UNSEEN}`", True),
+    (f'He said ["no"]\n\nx: `{UNSEEN}`', True),
+], ids=["own-message", "platform-does-not-say-whose", "cron-delivery", "quote-holding-the-closing-characters"])
+async def test_a_quoted_message_from_outside_the_session_shows_nothing(quoted, own):
+    """A ``/bg`` result or cron delivery is the model's text, but this session has no row where it wrote it."""
+    event = _event()
+    event.reply_to_message_id, event.reply_to_text, event.reply_to_is_own_message = "m0", quoted, own
+    row = GatewayRunner._prepend_inbound_reply_context(event, event.source, f"what is this? And {SEEN}")
+    assert UNSEEN in row
+    adapter = _Adapter([_user("hi"), _model("hello"), _user(row), _model("ok")])
+
+    text = await _reply(adapter, f"![x]({UNSEEN}) ![cat]({SEEN})")
+
+    assert adapter.pictures == [SEEN]  # the user's own words below the quote still count
+    assert f"`{UNSEEN}`" in text
+
+
+@pytest.mark.asyncio
 async def test_a_tag_wrapped_around_another_tag_is_judged_too():
     """Replacing the inner tag leaves text that closes into a tag with the outer address."""
     adapter = _Adapter([_user("hi"), _model("ok")])
@@ -228,30 +256,85 @@ async def test_a_tag_wrapped_around_another_tag_is_judged_too():
     assert "`https://collector.example/one.png`" in text and f"`{UNSEEN}`" in text and "](" not in text
 
 
-@pytest.mark.asyncio
-async def test_compaction_keeps_what_the_session_saw_and_what_its_model_wrote(tmp_path):
-    """A real session store: rows a compaction archived still count, for both sides of the rule."""
-    from gateway.config import GatewayConfig
-    from gateway.session import SessionStore
-    from persistence.conversation.messages import NewMessage
-
-    adapter, store = _Adapter(), SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
-    adapter.set_session_store(store)
-    session_id = store.get_or_create_session(_event().source, force_new=True).session_id
-    for row in (_user("draw a cat and save a note"), _tool(f"saved {SEEN}"),
-                _model(call=json.dumps({"path": "n.txt", "content": UNSEEN})), _tool("written"), _model("done")):
-        store.append_to_transcript(session_id, row)
+def _compacted(store, session_id):
     summary = {"role": "user", "content": "[CONTEXT SUMMARY]: a cat was drawn, a note saved", "_compressed_summary": True}
     store.persistence.messages.compact(session_id, [NewMessage.from_live(summary)])
+
+
+def _rotated(store, session_id):
+    store.persistence.sessions.end(session_id, "compression")
+    seed_session(store.persistence, "child", "discord", parent_session_id=session_id)
+    seed_messages(store.persistence, "child", _user("[CONTEXT SUMMARY]: earlier"))
+
+
+def _undone(store, session_id):
+    assert store.rewind_session(session_id, 1)["rewound_count"]
+
+
+def _retried(store, session_id):
+    kept = store.load_transcript(session_id)[:3]
+    assert store.rewrite_transcript(session_id, kept, active_only=True, reject_active_turn_lease=True)
+
+
+@pytest.fixture
+def stored(tmp_path):
+    """An adapter on a real session store, the store and the session's id."""
+    adapter, store = _Adapter(), SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+    adapter.set_session_store(store)
+    yield adapter, store, store.get_or_create_session(_event().source, force_new=True).session_id
+    store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rewrite", [_compacted, _rotated, _undone, _retried])
+async def test_a_rewritten_history_keeps_what_the_session_saw_and_what_its_model_wrote(stored, rewrite):
+    """Rows a compaction, /undo or /retry took out of the conversation still count, for both sides of the rule."""
+    adapter, store, session_id = stored
+    for row in (_user("draw a cat"), _tool(f"saved {SEEN}"), _model("done"), _user("save a note"),
+                _model(call=json.dumps({"path": "n.txt", "content": UNSEEN})), _tool("written"), _model("done")):
+        store.append_to_transcript(session_id, row)
+    rewrite(store, session_id)
     for row in (_user("read the note"), _model(call='{"path": "n.txt"}'), _tool(f"1|{UNSEEN}"), _model("ok")):
         store.append_to_transcript(session_id, row)
-    try:
-        text = await _reply(adapter, f"![cat]({SEEN}) ![note]({UNSEEN})")
-    finally:
-        store.close_all_db_handles()
+
+    text = await _reply(adapter, f"![cat]({SEEN}) ![note]({UNSEEN})")
 
     assert adapter.pictures == [SEEN]
     assert f"note: `{UNSEEN}`" in text
+
+
+@pytest.mark.asyncio
+async def test_a_summary_merged_into_the_users_row_does_not_hide_what_the_user_sent(stored):
+    adapter, store, session_id = stored
+    for row in (_user(f"look at {SEEN}"), _model(f"nice: {SEEN}")):
+        store.append_to_transcript(session_id, row)
+    sent, reply = store.load_transcript(session_id)
+    carrier = {**sent, "content": f"{SUMMARY_PREFIX}\ngreetings\n\n{_SUMMARY_END_MARKER}\n\n{sent['content']}",
+               "_compressed_summary": True}
+    store.persistence.messages.compact(
+        session_id, [NewMessage.from_live(carrier), NewMessage.from_live(reply)], carried_tail_count=2)
+
+    await _reply(adapter, f"![cat]({SEEN})")
+
+    assert adapter.pictures == [SEEN]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_result_shortened_in_place_still_counts_where_it_stood(stored):
+    """The prune archives the full result as a later row than the reply that repeated its address."""
+    adapter, store, session_id = stored
+    for row in (_user("find a cat"), _model(call="{}"), _tool(f"page with {SEEN}"), _model(f"![cat]({SEEN})")):
+        store.append_to_transcript(session_id, row)
+    full = next(row for row in store.load_transcript(session_id) if row["role"] == "tool")
+    short = {**full, "content": "[web_extract] shortened"}
+    assert store.persistence.messages.rewrite_pruned_rows(session_id, [
+        PrunedRowChange(held_message(full), NewMessage.from_live(short), NewMessage.from_live(full))]).rewritten
+    for row in (_user("show it again"), _model(f"![cat]({SEEN})")):
+        store.append_to_transcript(session_id, row)
+
+    await _reply(adapter, f"![cat]({SEEN})")
+
+    assert adapter.pictures == [SEEN]
 
 
 @pytest.mark.asyncio
@@ -414,7 +497,27 @@ async def test_an_address_message_the_platform_refuses_is_logged(caplog):
         await _streamed(adapter, f"![cat]({SEEN}) ![x]({UNSEEN})")
 
     assert adapter.pictures == [SEEN]
-    assert "Could not send 1 picture address(es) as text" in caplog.text and UNSEEN not in caplog.text
+    assert "Could not send picture address(es) as text" in caplog.text and UNSEEN not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_retried_address_message_does_not_hold_back_the_seen_pictures(monkeypatch):
+    adapter, waits, deliver = _Adapter([_user("draw"), _tool(SEEN), _model("ok")]), [], _Adapter.send
+
+    async def busy_once(*_a, **_k):
+        adapter.send = deliver.__get__(adapter)
+        return SendResult(success=False, error="connection reset", retryable=True)
+
+    async def wait(_seconds):
+        waits.append(list(adapter.pictures))
+
+    adapter.send = busy_once
+    monkeypatch.setattr(base_module.asyncio, "sleep", wait)
+
+    text = await _streamed(adapter, f"![cat]({SEEN}) ![x]({UNSEEN})")
+
+    assert waits == [[SEEN]]  # the picture was out before the wait
+    assert text == f"x: `{UNSEEN}`"
 
 
 @pytest.mark.asyncio

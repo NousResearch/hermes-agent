@@ -723,14 +723,14 @@ class SessionTranscriptMixin(SessionStoreHost):
         return None if row_id is None else (current, row_id)
 
     def load_transcript(self, session_id: str, *, repair_alternation: bool = True,
-                        with_compacted: bool = False) -> list[dict[str, Any]]:
+                        every_row: bool = False) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the
         same routing writes use — the in-memory reroute map, then the durable compression tip —
         otherwise the transcript "vanishes" while every message sits under the child.
 
         ``repair_alternation`` (default) heals a durable user;user wedge once for live replay. The restart
         resume note passes False: that repair prunes the unanswered tool calls the note has to name.
-        ``with_compacted`` reads the whole history instead, compaction-archived rows included, unrepaired."""
+        ``every_row`` returns the stored rows of the whole lineage instead, archived and rewound ones included."""
         if not self._persistence_for_session_id(session_id):
             return []
         session_id = self._follow_reroutes(session_id)
@@ -739,11 +739,13 @@ class SessionTranscriptMixin(SessionStoreHost):
             store = self._persistence_for_session_id(session_id)
             session_id = store.lineage.tip(session_id) or session_id
         try:
-            from persistence.conversation.messages import ConversationRequest, TranscriptView
+            from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
             store = self._persistence_for_session_id(session_id)
-            request = (ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True) if with_compacted
-                       else ConversationRequest(repair_alternation=repair_alternation))
-            return [m.as_openai_message() for m in store.messages.read_conversation(session_id, request)]
+            if every_row:
+                return [row.as_wire_row() for row in store.messages.read_transcript(
+                    session_id, TranscriptRead(view=TranscriptView.ALL, include_lineage=True))]
+            return [m.as_openai_message() for m in store.messages.read_conversation(
+                session_id, ConversationRequest(repair_alternation=repair_alternation))]
         except Exception as e:
             # Empty history is valid data; a failed canonical read is not — live-replay callers
             # must fail closed, not start from [].

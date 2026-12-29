@@ -6,10 +6,10 @@ address in code formatting.
 """
 
 from gateway.reply_images.seen import (
-    HTML_IMAGE_TAG_PATTERN, IMAGE_URL_MARKERS, MD_IMAGE_TAG_PATTERN, seen_addresses, send_unseen_as_text,
-    session_seen, tag_addresses, unseen_as_text)
+    HTML_IMAGE_TAG_PATTERN, IMAGE_URL_MARKERS, MD_IMAGE_TAG_PATTERN, seen_addresses, send_addresses,
+    session_seen, split_pictures, tag_addresses, unseen_as_text)
 
 __all__ = [
     "HTML_IMAGE_TAG_PATTERN", "IMAGE_URL_MARKERS", "MD_IMAGE_TAG_PATTERN", "seen_addresses",
-    "send_unseen_as_text", "session_seen", "tag_addresses", "unseen_as_text",
+    "send_addresses", "session_seen", "split_pictures", "tag_addresses", "unseen_as_text",
 ]

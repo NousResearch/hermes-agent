@@ -30,20 +30,17 @@ _TAGS = ((re.compile(MD_IMAGE_TAG_PATTERN), 2), (re.compile(HTML_IMAGE_TAG_PATTE
 # Where a seen address ends: sentence or markup closers may follow it, more of an address may not
 # (a reply must not fetch the first part of a longer address either).
 _ADDRESS_END = r"""[.,;:!?)\]}*_|~。，、；：！？）】」』]*(?![^\s<>"'`\\])"""
+# The gateway's quote of the message a user replies to (``reply_pointer``). Often that is the bot's own
+# text, from a ``/bg`` run or a cron job this session never held, and not every platform says whose it is.
+# Greedy: the quoted text may hold the closing characters itself.
+_REPLY_QUOTE = re.compile(r'\[Replying to[^"\n]*: ".*"\]\n\n', re.DOTALL)
 # The lookup shares two worker slots with the attachment history check, so a busy one is retried.
 _LOOKUP_ATTEMPTS, _LOOKUP_PAUSE_SECONDS = 2, 0.25
 
 
-def _text(value: Any) -> str:
-    """Message content as text; structured content as JSON, which leaves an address as written."""
-    if isinstance(value, str):
-        return value
-    return "" if value is None else json.dumps(value, ensure_ascii=False, default=str)
-
-
 def _strings(value: Any) -> Iterator[str]:
-    """Every string inside tool calls. Arguments are JSON text, where a provider may have escaped
-    the letters of an address, so a string that holds JSON is read as its strings too."""
+    """Every string inside structured content or tool calls. Arguments are JSON text, where a provider may
+    have escaped the letters of an address, so a string that holds JSON is read as its strings too."""
     if isinstance(value, str):
         yield value
         try:
@@ -55,17 +52,34 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(part)
 
 
+def _whole(url: str) -> re.Pattern[str]:
+    """``url`` standing in a text as a whole address. As a Markdown target it ends at the bracket,
+    whatever follows: a picture on a page is often a link itself, ``[![alt](url)](page)``."""
+    url = re.escape(url)
+    return re.compile(rf"(?<=\]\(){url}(?=\))|{url}{_ADDRESS_END}")
+
+
+def _as_first_written(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Stored rows with every copy of a message at the place of its first one. A tool result shortened
+    in place keeps its row, and its original is archived as a later row with the same uid."""
+    places: dict[Any, int] = {}
+    placed = [(places.setdefault(row.get("message_uid") or at, at), row) for at, row in enumerate(messages)]
+    return [row for _place, row in sorted(placed, key=lambda pair: pair[0])]
+
+
 def seen_addresses(urls: Iterable[str], messages: Optional[Iterable[dict[str, Any]]]) -> frozenset[str]:
     """Those of ``urls`` that stand word for word in a user message or a tool result of
     ``messages`` (oldest first) which the model had not written before; a summary is model text."""
-    undecided = {url: re.compile(re.escape(url) + _ADDRESS_END) for url in urls}
+    undecided = {url: _whole(url) for url in urls}
     seen = set()
-    for message in messages or ():
-        role, text = message.get("role"), _text(message.get("content"))
+    for message in _as_first_written(messages or ()):
+        role, content = message.get("role"), message.get("content")
+        text = content if isinstance(content, str) else "\n".join(_strings(content))
         if role == "assistant" or is_compaction_summary_message(message):
-            text += "\n".join(_strings(message.get("tool_calls")))
+            text = "\n".join((text, *_strings(message.get("tool_calls"))))
             found = [url for url in undecided if url in text]
         elif role in ("user", "tool", "function"):
+            text = _REPLY_QUOTE.sub("", text) if role == "user" else text
             found = [url for url, whole in undecided.items() if whole.search(text)]
             seen.update(found)
         else:
@@ -107,9 +121,9 @@ async def session_seen(adapter, session_key: Optional[str], reply: str) -> froze
     def read(key: str) -> frozenset[str]:
         ran.append(key)
         peek = getattr(store, "peek_session_id", None)  # transcripts are keyed by session id
-        # Compacted rows too: what the model wrote before a compaction is still its own text.
+        # Every row: what the model wrote before a compaction, /undo or /retry is still its own text.
         return seen_addresses(urls, store.load_transcript(
-            (peek(key) if callable(peek) else None) or key, with_compacted=True))
+            (peek(key) if callable(peek) else None) or key, every_row=True))
 
     for attempt in range(_LOOKUP_ATTEMPTS):
         seen = await adapter._bounded_history_media_paths_for_session(
@@ -121,21 +135,19 @@ async def session_seen(adapter, session_key: Optional[str], reply: str) -> froze
     return seen if isinstance(seen, frozenset) else frozenset()
 
 
-async def send_unseen_as_text(adapter, text: str, session_key: Optional[str], chat_id: str,
-                              metadata: Optional[dict[str, Any]]) -> list[tuple[str, str]]:
-    """For a reply whose text was already streamed: the pictures to attach. The stream hid every
-    picture tag, so the ones that are not fetched are sent here, as addresses in code formatting."""
+async def split_pictures(adapter, text: str, session_key: Optional[str]) -> tuple[list[tuple[str, str]], str]:
+    """For a reply whose text was already streamed: the pictures to attach, and the addresses of the
+    others in code formatting. The stream hid every picture tag, so ``send_addresses`` has to show those."""
     images, _ = adapter.extract_images(text)
-    if not images:
-        return images
-    seen = await session_seen(adapter, session_key, text)
-    unseen = list(dict.fromkeys(_as_code(alt, url) for url, alt in images if url not in seen))
-    if unseen:
-        try:
-            sent = await adapter._send_with_retry(chat_id, "\n".join(unseen), metadata=metadata)
-            error = None if getattr(sent, "success", False) else getattr(sent, "error", None) or "refused"
-        except Exception as e:  # health: allow BLE001 -- a failed text send must not drop the reply's attachments
-            error = e
-        if error:
-            logger.warning("[%s] Could not send %d picture address(es) as text: %s", adapter.name, len(unseen), error)
-    return [image for image in images if image[0] in seen]
+    seen = await session_seen(adapter, session_key, text) if images else frozenset()
+    unseen = dict.fromkeys(_as_code(alt, url) for url, alt in images if url not in seen)
+    return [image for image in images if image[0] in seen], "\n".join(unseen)
+
+
+async def send_addresses(adapter, chat_id: str, addresses: str, metadata: Optional[dict[str, Any]]) -> None:
+    """Send what ``split_pictures`` left as text, after the attachments: a retry must not hold them back."""
+    if not addresses:
+        return
+    sent = await adapter._send_with_retry(chat_id, addresses, metadata=metadata)
+    if not getattr(sent, "success", False):
+        logger.warning("[%s] Could not send picture address(es) as text: %s", adapter.name, getattr(sent, "error", None))

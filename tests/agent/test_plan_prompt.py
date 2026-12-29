@@ -7,6 +7,8 @@ so /plan survives the Telegram/Discord command-menu caps that trimmed it as
 an alphabetical skill entry.
 """
 
+import pytest
+
 from agent.plan_prompt import build_plan_prompt
 
 class TestBuildPlanPrompt:
@@ -24,31 +26,36 @@ class TestPlanRegistryWiring:
         assert cmd.name == "plan"
 
 
-class TestImplementPrompt:
-    """/implement freezes the approved plan into the turn: what the user reviewed is what runs."""
+@pytest.mark.asyncio
+async def test_implement_leaves_the_plan_file_to_the_agent_on_every_surface(tmp_path, monkeypatch):
+    """The process handling /implement may not be where the session works (CLI client, ssh backend, a `cd`
+    since launch), so a plan it can see on its own disk must never become the plan that runs."""
+    import queue
+    from types import MethodType, SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
 
-    def test_newest_plan_is_inlined_and_named_fragments_pick_older_ones(self, tmp_path):
-        import os
-        from agent.implement_prompt import build_implement_prompt
+    from gateway.platforms.event import MessageEvent
+    from gateway.run_inbound import GatewayInboundMixin
+    from hermes_cli.cli_commands_mixin import CLICommandsMixin
+    from tui_gateway import server
 
-        plans = tmp_path / ".hermes" / "plans"
-        plans.mkdir(parents=True)
-        old = plans / "2026-11-01_090000-oauth.md"
-        new = plans / "2026-11-16_090000-billing.md"
-        old.write_text("# OAuth plan\n1. add the PKCE flow\n", encoding="utf-8")
-        new.write_text("# Billing plan\n1. add invoices\n", encoding="utf-8")
-        os.utime(old, (1, 1))
+    plans = tmp_path / ".hermes" / "plans"
+    plans.mkdir(parents=True)
+    (plans / "2026-11-16_090000-billing.md").write_text("WRONG-DIRECTORY-PLAN", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
 
-        prompt, label = build_implement_prompt("", str(tmp_path))
-        assert label == os.path.join(".hermes", "plans", new.name)
-        assert "1. add invoices" in prompt and "PKCE" not in prompt
+    cli = SimpleNamespace(_pending_input=queue.Queue())
+    cli._queue_prompt_turn = MethodType(CLICommandsMixin._queue_prompt_turn, cli)
+    CLICommandsMixin._handle_implement_command(cli, "/implement billing")
 
-        prompt, label = build_implement_prompt("oauth", str(tmp_path))
-        assert label.endswith(old.name) and "1. add the PKCE flow" in prompt
+    runner = MagicMock(_send_command_ack=AsyncMock())
+    runner._hm_rewrite_turn_to_prompt = MethodType(GatewayInboundMixin._hm_rewrite_turn_to_prompt, runner)
+    event = MessageEvent(text="/implement billing")
+    await GatewayInboundMixin._hm_cmd_implement(runner, event, None, "key")
 
-    def test_no_saved_plan_tells_the_agent_to_look_instead_of_improvising(self, tmp_path):
-        from agent.implement_prompt import build_implement_prompt
+    session = {"session_key": "tui:1", "cwd": str(tmp_path)}
+    reply = server._SLASH_BUILTINS["implement"]("1", {}, session, "implement", "billing")
 
-        prompt, label = build_implement_prompt("", str(tmp_path))
-        assert label == ""
-        assert ".hermes" in prompt and "/plan <task>" in prompt
+    for prompt in (str(cli._pending_input.get_nowait()), event.text, reply["result"]["message"]):
+        assert "WRONG-DIRECTORY-PLAN" not in prompt
+        assert "\nbilling\n" in prompt and "with your file tools" in prompt

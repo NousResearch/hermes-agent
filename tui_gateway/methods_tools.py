@@ -658,7 +658,7 @@ def _cmd_queue(rid, params, session, name, arg):
 
 
 def _prompt_builtin(module: str, fn: str, kw: str = ""):
-    """/learn, /plan, /init: submit ``module.fn(arg)`` as a normal turn (the live agent does the work)."""
+    """/learn, /plan, /implement: submit ``module.fn(arg)`` as a normal turn (the live agent does the work)."""
 
     def cmd(rid, params, session, name, arg):
         build = getattr(_tools_mod(module), fn)
@@ -669,16 +669,7 @@ def _prompt_builtin(module: str, fn: str, kw: str = ""):
 
 _cmd_learn = _prompt_builtin("agent.learn_prompt", "build_learn_prompt")
 _cmd_plan = _prompt_builtin("agent.plan_prompt", "build_plan_prompt")
-
-
-def _cmd_implement(rid, params, session, name, arg):
-    """/implement: the saved plan resolves in the SESSION's directory (the /init ladder)."""
-    from agent.implement_prompt import build_implement_prompt_for_session
-
-    skey = session.get("session_key") if session else None
-    msg, label = build_implement_prompt_for_session(
-        arg, cwd=_session_cwd(session) if session else None, session_key=skey)
-    return _ok(rid, {"type": "send", "message": msg, "display": f"/implement {label}".strip()})
+_cmd_implement = _prompt_builtin("agent.implement_prompt", "build_implement_prompt")
 
 
 def _cmd_init(rid, params, session, name, arg):

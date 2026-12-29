@@ -84,3 +84,29 @@ async def test_claim_recorded_without_its_answer_refuses_an_exact_retry_without_
         assert retry.status == 409
         assert (await retry.json())['error']['code'] == 'unknown_execution'
     assert calls == ['work']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first, changed', [({}, {'tool_choice': 'none'}), ({'tool_choice': 'none'}, {})])
+async def test_a_retry_that_adds_or_drops_tool_choice_none_is_a_conflict(api, owner, first, changed):
+    """An answer that used tools never replays as the answer to a request without them, nor the reverse."""
+    calls = []
+
+    async def handle(event):
+        from gateway.session_results import execution_result
+        calls.append(event.text)
+        execution_result.get()['result'] = {'final_response': 'answer', 'messages': []}
+        return 'answer'
+    owner.runner._handle_message = handle
+    app = web.Application()
+    app.router.add_post('/v1/responses', api._handle_responses)
+    headers = {'Idempotency-Key': 'tool-choice'}
+    async with TestClient(TestServer(app)) as client:
+        original = await client.post('/v1/responses', json={'input': 'work', **first}, headers=headers)
+        assert original.status == 200
+        assert (await client.post('/v1/responses', json={'input': 'work', **changed}, headers=headers)).status == 409
+        # Every other value stays outside the identity, as before.
+        same = first or {'tool_choice': 'auto'}
+        replay = await client.post('/v1/responses', json={'input': 'work', **same}, headers=headers)
+        assert await replay.json() == await original.json()
+    assert calls == ['work']

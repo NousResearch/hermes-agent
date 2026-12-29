@@ -104,8 +104,10 @@ def _settled(record):
 
 def _responses_fingerprint_keys(body):
     """``truncation`` joins the fingerprint only when sent, so an exact retry of a request
-    recorded before it was fingerprinted keeps matching its stored key."""
-    return _RESPONSES_FINGERPRINT_KEYS + (("truncation",) if body.get("truncation") is not None else ())
+    recorded before it was fingerprinted keeps matching its stored key. ``tool_choice`` joins it
+    only as ``"none"``, the one value that changes the turn."""
+    return (_RESPONSES_FINGERPRINT_KEYS + (("truncation",) if body.get("truncation") is not None else ())
+            + (("tool_choice",) if _request_tool_kwargs(body) else ()))
 
 
 async def _response_identity(store, durable_key):

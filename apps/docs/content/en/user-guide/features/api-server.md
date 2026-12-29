@@ -106,7 +106,7 @@ The identity fields differ by endpoint:
 
 - **Responses:** `input`, `instructions`, `previous_response_id`, `conversation`,
   `conversation_history`, `model`, `provider`, `model_options` and `tools`, plus
-  `truncation` when sent.
+  `truncation` when sent and `tool_choice` when it is `"none"`.
 - **Chat Completions:** the last user message, the earlier messages (unless
   `X-Hermes-Session-Id` is sent, in which case history comes from the session), the
   system prompt, and the turn settings such as the requested model, provider and

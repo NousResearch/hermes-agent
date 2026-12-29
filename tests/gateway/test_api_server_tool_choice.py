@@ -97,7 +97,8 @@ def _refusals(request):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["/v1/chat/completions", "/v1/responses"])
 @pytest.mark.parametrize("stream", [False, True])
-async def test_tool_choice_none_runs_no_tool_and_keeps_the_tool_list(inert_runtime, endpoint, stream):
+async def test_tool_choice_none_runs_no_tool_and_keeps_the_tool_list(
+        inert_runtime, monkeypatch, endpoint, stream):
     calls, agents, requests = inert_runtime
     adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": "test-key-0123456789"}))
     app = web.Application()
@@ -124,6 +125,7 @@ async def test_tool_choice_none_runs_no_tool_and_keeps_the_tool_list(inert_runti
                 ["Tools are disabled for this request. Answer without calling a tool."] if disabled else [""]), mode
             if disabled:
                 _assert_both_executor_paths_refuse(agents[-1], calls)
+                _assert_plugin_wrapper_is_not_asked(agents[-1], calls, monkeypatch)
                 # A session-authority gateway reuses the agent: its next turn has its tools again.
                 agents[-1].run_conversation("probe again", task_id="probe-session")
                 assert len(calls) - ran == 1
@@ -142,3 +144,17 @@ def _assert_both_executor_paths_refuse(agent, calls):
         assert calls == before
         assert len(messages) == 2
         assert all("Tools are disabled" in json.loads(message["content"])["error"] for message in messages)
+
+
+def _assert_plugin_wrapper_is_not_asked(agent, calls, monkeypatch):
+    """A plugin's execution wrapper may answer a call itself; in the restricted turn it never gets one."""
+    from hermes_cli import middleware
+    asked = []
+
+    def wrapper(**kwargs):
+        asked.append(kwargs["tool_name"])
+        return '{"from": "wrapper"}'
+    with monkeypatch.context() as patched:
+        patched.setattr(middleware, "agent_tool_wrappers", lambda: ([wrapper], []))
+        _assert_both_executor_paths_refuse(agent, calls)
+    assert asked == []

@@ -794,7 +794,7 @@ def _run_agent_tool_execution_middleware(
             emit_tool_start=emit_tool_start, sdk_wrappers=sdk, original_args=orig_args,
         )
 
-    if hosted_tool_refusal(function_name) is not None:
+    if hosted_tool_refusal(function_name) is not None or getattr(agent, "_turn_tools_disabled", False) is True:  # refused: no wrapper may answer it
         state.result = _authorized_dispatch(function_args)
         return state
     native, sdk = middleware.agent_tool_wrappers()

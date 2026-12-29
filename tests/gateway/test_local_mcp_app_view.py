@@ -10,20 +10,25 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from approval import gate
 from gateway.config import Platform, StreamingConfig
 from gateway.run_turn_runner import TurnRunner
 from gateway.session import SessionSource
 from gateway.session_authority import LiveSession, SessionAuthority
+from gateway.session_context import session_is_messaging_surface
 from gateway.session_events import SessionEvents
 from gateway.session_local import LocalSessionAdapter
+from gateway.session_mcp_apps import McpAppRefusal
 from gateway.session_results import execution_result
 from gateway.turn_context import TurnContext
 from persistence.core.errors import AuthorityRefusal
 from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tools.mcp.manager import discover_mcp_tools
 from tui_gateway.contracts.events import McpAppViewRef
 
 ROUTE = "agent:main:local:dm:local-mcp-app"
@@ -104,8 +109,6 @@ def _call(authority, method, session_id, params):
 
 
 def test_gateway_turn_tool_complete_carries_the_view_and_the_authority_serves_it(hermes_home) -> None:
-    from tools.mcp.manager import discover_mcp_tools
-
     with RunningFakeHttpMcpServer() as srv:
         hermes_home.write_config({"mcp_servers": {"fake": {"url": srv.url, "trust": "full"}}})
         discover_mcp_tools()
@@ -134,3 +137,46 @@ def test_gateway_turn_tool_complete_carries_the_view_and_the_authority_serves_it
         # Only ui:// resources of the call's own server.
         with pytest.raises(AuthorityRefusal):
             _call(authority, "mcp.app.read_resource", "sid", {"view_token": ref["view_token"], "uri": "doc://status"})
+
+
+def test_app_write_asks_only_the_owning_gateway_session(hermes_home, monkeypatch) -> None:
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    monkeypatch.delenv("HERMES_GATEWAY_SESSION", raising=False)
+    stdin = Mock(return_value="deny")
+    monkeypatch.setattr("builtins.input", stdin)
+    prompts = []
+
+    def approve(prompt):
+        prompts.append((prompt["command"], session_is_messaging_surface()))
+        gate.resolve_gateway_approval(ROUTE, "once", request_id=prompt["request_id"])
+
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"fake": {"url": srv.url, "trust": "untrusted"}}})
+        discover_mcp_tools()
+        gate.approve_session(ROUTE, "mcp:fake/show_item")
+        try:
+            frames, authority = _run_turn_calling_the_ui_tool()
+        finally:
+            gate.clear_session(ROUTE)
+        view = next(p["mcp_app"] for kind, p in frames if kind == "tool.complete")
+        params = {"view_token": view["view_token"], "name": "write_item", "arguments": {"item_id": "abc"}}
+
+        # Without a turn nobody can answer, even if the daemon has a terminal.
+        with pytest.raises(McpAppRefusal) as denied:
+            _call(authority, "mcp.app.call_tool", "sid", params)
+        assert denied.value.wire_code == 5034
+        stdin.assert_not_called()
+        assert srv.faults.call_counts.get("write_item", 0) == 0
+
+        gate.register_gateway_notify(ROUTE, approve)
+        try:
+            _call(authority, "mcp.app.call_tool", "sid", params)
+            assert len(prompts) == 1 and "write_item" in prompts[0][0] and not prompts[0][1]
+            # Even a registered callback cannot answer for an unattended platform.
+            authority.sessions["sid"].source = SessionSource(platform=Platform.WEBHOOK, chat_id="sid")
+            with pytest.raises(McpAppRefusal):
+                _call(authority, "mcp.app.call_tool", "sid", params)
+        finally:
+            gate.unregister_gateway_notify(ROUTE)
+        assert len(prompts) == 1 and srv.faults.call_counts["write_item"] == 1
+        stdin.assert_not_called()

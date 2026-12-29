@@ -13,6 +13,7 @@ import logging
 from functools import partial
 
 from gateway.session_busy_controls import authorize
+from gateway.session_context import clear_session_vars, set_session_vars
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -50,10 +51,11 @@ async def _rpc(connection, verb, capability, ref, params):
     if live is None:
         raise AuthorityRefusal('not_found')
     session_key = str(getattr(live, 'route', '') or '')
-    return await asyncio.to_thread(_run, verb, session_key, request)
+    platform = live.source.platform.value if live.source is not None else 'local'
+    return await asyncio.to_thread(_run, verb, session_key, platform, request)
 
 
-def _run(verb, session_key, request):
+def _run(verb, session_key, platform, request):
     from approval.context import reset_current_session_key, set_current_session_key
     from tools.mcp import app_host
     from tui_gateway import methods_mcp_apps as legacy
@@ -61,6 +63,8 @@ def _run(verb, session_key, request):
     view = app_host.get_view(session_key, request.view_token)
     if view is None:
         raise _refusal(4064, 'unknown MCP App view')
+    # The approval key identifies the callback. The platform keeps consent off the daemon's stdin.
+    tokens = set_session_vars(platform=platform, session_key=session_key)
     token = set_current_session_key(session_key)
     try:
         if verb == 'view':
@@ -75,3 +79,4 @@ def _run(verb, session_key, request):
         raise _refusal(5034, 'MCP App request failed') from None
     finally:
         reset_current_session_key(token)
+        clear_session_vars(tokens)

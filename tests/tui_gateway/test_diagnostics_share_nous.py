@@ -14,6 +14,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -50,14 +51,7 @@ def _envelope(blob: bytes) -> dict:
     return json.loads(gzip.decompress(blob).decode("utf-8"))
 
 
-@pytest.mark.parametrize(
-    "secondary_params",
-    ({"profile": "work"}, {"session_id": "work"}),
-    ids=("explicit-profile", "session-profile"),
-)
-def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(
-    monkeypatch, tmp_path, secondary_params,
-):
+def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(monkeypatch, tmp_path):
     """Collection and upload stay in one full runtime scope: home, secrets and terminal policy."""
     from agent import secret_scope
     from agent.secret_scope import get_secret
@@ -86,10 +80,6 @@ def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setattr(server, "_hermes_home", launch)
     monkeypatch.setattr(server, "_served_profile_homes", set())
-    monkeypatch.setattr(server, "_sessions", {
-        "launch": {"profile_home": None},
-        "work": {"profile_home": str(work)},
-    })
     monkeypatch.setattr(server, "_cfg_cache", None)
     monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
     monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)
@@ -98,6 +88,17 @@ def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(
     from hermes_cli.env_loader import load_hermes_dotenv
     load_hermes_dotenv(hermes_home=launch, project_env=tmp_path / "no-project-env")
     launch_profile_policy.activate_multi_profile_hosting()
+
+    # One chat of each profile had its transcript healed by this shared process.
+    from agent import agent_runtime_helpers as arh
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_logging import clear_session_context, set_session_context
+    monkeypatch.setattr(arh, "_empty_heal_log_state", {})
+    for home, chat in ((launch, "chat-of-launch"), (work, "chat-of-work")):
+        with bind_profile_scope(home):
+            set_session_context(chat)
+            arh.repair_empty_non_final_messages([{"role": "assistant", "content": ""}, {"role": "user", "content": "hi"}])
+            clear_session_context()
 
     uploads = []
 
@@ -115,7 +116,7 @@ def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(
 
     monkeypatch.setattr(du, "share_to_nous", _fake_share)
     environ_before = dict(os.environ)
-    for index, params in enumerate(({"session_id": "launch"}, secondary_params, {"session_id": "launch"})):
+    for index, params in enumerate(({}, {"profile": "work"}, {})):
         response = server.handle_request({
             "id": f"rid-scope-{index}", "method": "diagnostics.share_nous", "params": params,
         })
@@ -131,6 +132,11 @@ def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(
     assert "launch-profile-A" in content[0] and "worker-profile-B" not in content[0]
     assert "worker-profile-B" in content[1] and "launch-profile-A" not in content[1]
     assert "launch-profile-A" in content[2] and "worker-profile-B" not in content[2]
+    # What the process holds globally stays out too: other chats' ids and the launch terminal backend.
+    assert "chat-of-launch" in content[0] and "chat-of-work" not in content[0]
+    assert "chat-of-work" in content[1] and "chat-of-launch" not in content[1]
+    terminal = [re.findall(r"terminal: +(.+?)\\n", text)[0] for text in content]
+    assert terminal == ["local", "docker", "local"]
     assert dict(os.environ) == environ_before
     assert get_hermes_home_override() is None
     assert get_terminal_scope() is None

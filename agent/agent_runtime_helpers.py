@@ -34,9 +34,8 @@ from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforc
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
-from agent.credential_pool import (
-    STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
-)
+from agent.credential_pool import STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint
+from hermes_constants import get_hermes_home
 from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
@@ -2160,7 +2159,7 @@ def consume_pending_sanitizer_heal_notice() -> Optional[str]:
 
 
 def get_sanitizer_heal_stats() -> dict[str, dict[str, Any]]:
-    """Read-only per-session sanitiser heal counters (``heal_events``, ``messages_healed``, ``escalated``) for diagnostics."""
+    """The current profile's per-session sanitiser heal counters (``heal_events``, ``messages_healed``, ``escalated``), read-only."""
     with _empty_heal_log_lock:
         return {
             k: {
@@ -2168,7 +2167,7 @@ def get_sanitizer_heal_stats() -> dict[str, dict[str, Any]]:
                 "messages_healed": v.get("total_healed", 0),
                 "escalated": k in _empty_heal_user_notified,
             }
-            for k, v in _empty_heal_log_state.items()
+            for k, v in _empty_heal_log_state.items() if v["home"] == str(get_hermes_home())
         }
 
 
@@ -2180,11 +2179,11 @@ def _log_empty_non_final_heal(healed: int) -> None:
     threshold = _heal_escalation_threshold()
     now = time.monotonic()
     with _empty_heal_log_lock:
-        state = _empty_heal_log_state.pop(key, None)  # re-inserted last: most recently healed
+        state: dict[str, Any] | None = _empty_heal_log_state.pop(key, None)  # re-inserted last: most recently healed
         if state is None or (now - state["window_start"]) > _EMPTY_HEAL_WINDOW_S:
             prior = state or {}
             state = {
-                "count": 0, "window_start": now, "escalated": False,
+                "count": 0, "window_start": now, "escalated": False, "home": str(get_hermes_home()),
                 "total_events": prior.get("total_events", 0), "total_healed": prior.get("total_healed", 0),
             }
         publish_lru(_empty_heal_log_state, key, state, _EMPTY_HEAL_MAX_SESSIONS)

@@ -48,9 +48,10 @@ def _trailing_guard(pattern: str) -> str:
 # and ``_`` do not count (``Gda\\u0144sk-…`` is a word), and neither does an escaped ``-`` (``2D``): a
 # literal ``-`` before a key is no boundary for _PREFIX_RE either. ``20xx`` is General Punctuation.
 # A backslash + letter is also how a Windows path reads (``C:\\projects\\tsk-build-scripts``), so there
-# (group ``path``) only a random-looking body is masked, the rule for a key glued to other text.
+# only a random-looking body is masked, the rule for a key glued to other text. No capture group is
+# added: a plugin pattern may name or number its own.
 _ESCAPED_SEP = r"(?:[01][0-9a-fA-F]|2[0-9a-cA-CeEfF]|3[a-fA-F]|40|5[b-eB-E]|60|7[b-fB-F])"
-_ESCAPED_BOUNDARY = (rf"(?:(?P<path>\\[nrtbfv])|%{_ESCAPED_SEP}|\\x{_ESCAPED_SEP}|\\u(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F])"
+_ESCAPED_BOUNDARY = (rf"(?:\\[nrtbfv]|%{_ESCAPED_SEP}|\\x{_ESCAPED_SEP}|\\u(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F])"
                      rf"|\\U0000(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F]))")
 _SUB_LEFT_EDGE = r"(?<![A-Za-z0-9])"
 
@@ -94,7 +95,8 @@ def mask_keys_after_escapes(text: str, mask_fn, sub_re: re.Pattern[str], is_opaq
         return text
 
     def mask(m: re.Match[str]) -> str:
-        key = m.group(2)
-        return m.group() if m["path"] and not is_opaque(key) else m.group()[:-len(key)] + mask_fn(key)
+        key = m.group(1)
+        escape = m.group()[:m.start(1) - m.start()]
+        return m.group() if len(escape) == 2 and not is_opaque(key) else escape + mask_fn(key)  # 2: backslash + letter
 
     return _after_escape_matcher(sub_re).sub(mask, text)

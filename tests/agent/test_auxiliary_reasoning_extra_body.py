@@ -10,6 +10,7 @@ import pytest
 import agent.auxiliary_client as aux
 from agent.auxiliary_reasoning_floor import _FLOORED_ROUTES
 from agent.title_generator import _TITLE_RESPONSE_FORMAT
+from tests.fakes.gemini_profile import install_gemini_plugin
 
 
 def _mock_nous_mandatory_caps(monkeypatch, model: str) -> None:
@@ -175,8 +176,9 @@ def test_floored_custom_route_still_drops_caller_extra_body_reasoning(monkeypatc
     ids=["nous", "custom", "no-profile", "vertex"],
 )
 def test_explicit_enabled_reasoning_config_drops_conflicting_extra_body_reasoning_effort(
-    provider, model, base_url, expected_top, expected_extra,
+    monkeypatch, provider, model, base_url, expected_top, expected_extra,
 ):
+    install_gemini_plugin(monkeypatch, "absent")  # a capable plugin moves Vertex Gemini to the native API
     kwargs = aux._build_call_kwargs(
         provider=provider,
         model=model,

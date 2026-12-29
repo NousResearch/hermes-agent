@@ -1469,16 +1469,16 @@ def _ensure_route_client_headers(client_kwargs: dict, provider: str) -> None:
 
 def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: bool) -> Any:
     from agent.auxiliary_client import (
-        _to_openai_base_url,
         _validate_base_url,
         _validate_proxy_env_urls,
     )
     from agent.ssl_verify import resolve_httpx_verify
+    from agent.vertex_adapter import client_base_url
     # Treat client_kwargs as read-only: callers pass agent._client_kwargs, and in-place mutation
     # leaks into later requests (a torn-down httpx transport got reused).
     client_kwargs = dict(client_kwargs)
     if client_kwargs.get("base_url"):
-        client_kwargs["base_url"] = _to_openai_base_url(client_kwargs["base_url"])
+        client_kwargs["base_url"] = client_base_url(agent, client_kwargs["base_url"])
     try:
         from providers import get_provider_profile
 

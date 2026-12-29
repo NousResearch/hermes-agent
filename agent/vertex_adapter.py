@@ -1,4 +1,4 @@
-"""Vertex AI (Google Cloud) auth + base-URL resolution for its OpenAI-compatible endpoint.
+"""Vertex AI (Google Cloud) auth + base-URL resolution, native Gemini and OpenAI-compatible.
 
 Requires ``google-auth`` (lazy-installed). Secrets: GOOGLE_APPLICATION_CREDENTIALS /
 VERTEX_CREDENTIALS_PATH (SA JSON path; the latter wins), VERTEX_PROJECT_ID,
@@ -14,6 +14,8 @@ import time
 from typing import Any, Optional, Tuple
 
 from agent.credential_source import VERTEX_OAUTH, tag_credential_source
+from agent.gemini_urls import is_vertex_express_base_url
+from agent.reasoning_effort import bare_gemini_model_id
 from agent.secret_scope import get_secret as _get_secret, is_multiplex_active
 
 try:
@@ -52,6 +54,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_REGION = "global"
 _CLOUD_PLATFORM_SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
+
+# The two siblings under ``…/projects/{p}/locations/{l}``.
+_NATIVE_GEMINI_PATH = "/publishers/google"
+_OPENAI_COMPAT_PATH = "/endpoints/openapi"
 
 _creds_cache: dict = {}
 
@@ -191,9 +197,70 @@ def get_vertex_credentials(credentials_path: Optional[str] = None) -> tuple[Opti
 
 
 def build_vertex_base_url(project_id: str, region: str = DEFAULT_REGION) -> str:
-    """OpenAI-compatible Vertex base URL; ``global`` uses the bare host (Gemini 3.x preview is global-only)."""
+    """OpenAI-compatible Vertex base URL; ``global`` uses the bare host (Gemini 3.x preview is global-only).
+
+    This base serves every model with any installed Google plugin, so it is what callers that do not
+    know the model get. ``vertex_base_url_for_model`` turns it into the native Gemini base."""
     host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
-    return f"https://{host}/v1beta1/projects/{project_id}/locations/{region}/endpoints/openapi"
+    return f"https://{host}/v1beta1/projects/{project_id}/locations/{region}{_OPENAI_COMPAT_PATH}"
+
+
+def vertex_gemini_profile() -> Any | None:
+    """The registered ``gemini`` profile if its native client can send a Vertex OAuth token, else None:
+    the Google plugin is not installed, or is a version from before ``supports_vertex_oauth_bearer``."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile("gemini")
+    return profile if getattr(profile, "supports_vertex_oauth_bearer", False) is True else None
+
+
+def vertex_base_url_for_model(base_url: Optional[str], model: Optional[str]) -> str:
+    """``base_url`` moved to the Vertex sibling that serves ``model``, in either direction.
+
+    Gemini (and no model: the default is Gemini) goes to the native ``…/publishers/google``. Any other
+    Model Garden slug (``meta/…``) goes to ``…/endpoints/openapi``; the Google publisher path 404s it.
+
+    Gemini also goes to ``…/endpoints/openapi`` when ``vertex_gemini_profile`` is None. The native
+    client lives in the Google plugin, which updates separately from Hermes: without a version that can
+    send the OAuth token the native base would only answer 401, while this one serves Gemini too.
+
+    A base that is neither sibling on a Vertex host is returned unchanged."""
+    trimmed = str(base_url or "").strip().rstrip("/")
+    for path in (_NATIVE_GEMINI_PATH, _OPENAI_COMPAT_PATH):
+        root = trimmed[:-len(path)]
+        if trimmed.lower().endswith(path) and is_vertex_express_base_url(root):
+            is_gemini = not model or bare_gemini_model_id(model).lower().startswith("gemini")
+            native = is_gemini and vertex_gemini_profile() is not None
+            return root + (_NATIVE_GEMINI_PATH if native else _OPENAI_COMPAT_PATH)
+    return trimmed
+
+
+def client_base_url(agent: Any, base_url: str) -> str:
+    """The base URL the agent's OpenAI-style client is built with.
+
+    For Vertex the stored URL may predate a model override, so it is moved to the endpoint that serves
+    the current model (Gemini and other Model Garden models live on different ones)."""
+    from agent.auxiliary_openai_url import _to_openai_base_url
+
+    base_url = _to_openai_base_url(base_url)
+    if getattr(agent, "provider", "") != "vertex":
+        return base_url
+    return vertex_base_url_for_model(base_url, getattr(agent, "model", None))
+
+
+def build_vertex_auxiliary_client(token: str, base_url: str, model: Optional[str]) -> Any:
+    """Auxiliary client for ``model``: the native Gemini client the vertex profile supplies, else an
+    OpenAI client (any other model, and Gemini without a capable Google plugin)."""
+    from agent.auxiliary_client import _api_key_profile_supplied_client, install_llm_response_hook
+
+    base_url = vertex_base_url_for_model(base_url, model)
+    client = _api_key_profile_supplied_client("vertex", api_key=token, base_url=base_url, auxiliary_chain=True)
+    if client is not None:
+        logger.debug("resolve_provider_client: vertex native gemini (%s)", model)
+        return client
+    from openai import OpenAI
+
+    return install_llm_response_hook(OpenAI(api_key=token, base_url=base_url))
 
 
 def get_vertex_config(

@@ -317,7 +317,7 @@ Gemini Helium (`gemini-helium`, temporary alias `gemini-4-helium`) supports five
 
 Without long decode a single request stops at 65,536 output tokens when streaming (32,768 non-streaming), thinking included. With `xhigh` or `max`, Hermes raises `maxOutputTokens` and, when a request reaches the per-request cap with budget left (`finishReason: CONTINUATION`), resends the same request with Google's `continuationToken` until the model finishes. The hops are joined into one reply.
 
-Usage across hops is reported the way Google bills it: every hop re-reads the prompt plus the output so far, so the summed input count is far larger than the real context. Hermes prices the summed counts but feeds context compaction and the context meter the first hop's prompt size, so a long-decode turn does not trigger an early compaction. Long decode runs only on the native API-key endpoints (AI Studio and Vertex AI express); Google's `/openai` compatibility endpoint, OpenRouter, and the [Vertex AI provider](./google-vertex.md) stop at the per-request cap.
+Usage across hops is reported the way Google bills it: every hop re-reads the prompt plus the output so far, so the summed input count is far larger than the real context. Hermes prices the summed counts but feeds context compaction and the context meter the first hop's prompt size, so a long-decode turn does not trigger an early compaction. Long decode runs only on the native endpoints (AI Studio, Vertex AI express, and the [Vertex AI provider](./google-vertex.md#endpoints) when it uses the native API); Google's OpenAI-compatible endpoints and OpenRouter stop at the per-request cap.
 
 ### Latest Aliases
 

@@ -6,7 +6,7 @@ description: "Use Hermes Agent with Gemini on Google Cloud Vertex AI — OAuth2 
 
 # Google Vertex AI
 
-Hermes Agent supports **Gemini models on Google Cloud Vertex AI** through Vertex's OpenAI-compatible endpoint. Unlike [Hermes Agent with Gemini](./google-gemini.md) (which connects via your Google AI Ultra plan or a Gemini API key against `generativelanguage.googleapis.com`), Vertex gives you **enterprise-grade rate limits and GCP billing/credits**, and is the right choice when you want Gemini usage to draw on your Google Cloud account.
+Hermes Agent supports **Gemini models on Google Cloud Vertex AI** through Vertex's native `generateContent` API, and other Model Garden models through its OpenAI-compatible endpoint. Unlike [Hermes Agent with Gemini](./google-gemini.md) (which connects via your Google AI Ultra plan or a Gemini API key against `generativelanguage.googleapis.com`), Vertex gives you **enterprise-grade rate limits and GCP billing/credits**, and is the right choice when you want Gemini usage to draw on your Google Cloud account.
 
 :::info[Vertex authenticates with OAuth2, not an API key]
 Vertex has **no static API key** for the standard endpoint. Every request needs a short-lived **OAuth2 access token** (≈1 hour TTL) minted from either a service-account JSON or Application Default Credentials (ADC). Hermes mints and **auto-refreshes** these tokens for you — you never paste a token by hand. This is why pasting a temporary token into a custom provider's `api_key` field does not work: it expires mid-session.
@@ -75,12 +75,21 @@ vertex:
 
 1. Hermes resolves credentials in this order: `VERTEX_CREDENTIALS_PATH` → `GOOGLE_APPLICATION_CREDENTIALS` → ADC.
 2. It mints an OAuth2 access token (`cloud-platform` scope) and caches it, refreshing when the token is within 5 minutes of expiry.
-3. The token is handed to a standard OpenAI client pointed at the Vertex endpoint:
-   ```text
-   https://aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{region}/endpoints/openapi
-   ```
-   Regional locations use a `{region}-aiplatform.googleapis.com` host instead.
+3. The token is sent as `Authorization: Bearer` to the [endpoint that serves the model](#endpoints).
 4. If a session runs longer than the token lifetime and a request returns `401`, Hermes re-mints the token and retries automatically. On a long-running gateway, if ADC's refresh token has itself expired, Hermes falls back to the service-account JSON when one is configured.
+
+### Endpoints
+
+Hermes picks the endpoint from the model, and picks again when you switch models. There is nothing to configure.
+
+| Model | API | Base URL |
+|-------|-----|----------|
+| Gemini (`google/gemini-*`) | Native `generateContent` | `https://aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{region}/publishers/google` |
+| Other Model Garden models (`meta/...` and so on) | OpenAI-compatible | `https://aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{region}/endpoints/openapi` |
+
+Regional locations use a `{region}-aiplatform.googleapis.com` host instead.
+
+The native Gemini client is part of the Google plugin (`google`), which Hermes installs by default and which updates separately from Hermes. If the plugin is missing, or is a version that cannot send Vertex OAuth tokens, Gemini models use the OpenAI-compatible endpoint too. To move to the native API, run `hermes plugins update google`, or `hermes plugins install google` if you removed it.
 
 ## Available Models
 
@@ -120,7 +129,7 @@ The Gemini 3.x preview models and the Gemini 4 models are served through the `gl
 
 ## Reasoning / Thinking
 
-Vertex exposes Gemini's thinking budget through the OpenAI-compatible surface. Hermes maps its reasoning-effort setting onto `extra_body.google.thinking_config` automatically, so `reasoning_effort` works the same way it does on other Gemini surfaces. On Gemini Helium, Gemini 4 Hydrogen, and Gemini 4 Neon, the `xhigh`, `max` and `ultra` efforts send the `xhigh` thinking level; Gemini 4 Argon and Carbon stop at `high`. Gemini Helium also supports `minimal` as its floor (for `none` and `minimal`, with thoughts hidden for `none`); Argon, Carbon, Hydrogen, and Neon stay at `low`. Long decode (output past 64K) is not available on this surface.
+Hermes maps its reasoning-effort setting onto Gemini's `thinkingConfig` automatically (`extra_body.google.thinking_config` on the OpenAI-compatible endpoint), so `reasoning_effort` works the same way it does on other Gemini surfaces. On Gemini Helium, Gemini 4 Hydrogen, and Gemini 4 Neon, the `xhigh`, `max` and `ultra` efforts send the `xhigh` thinking level; Gemini 4 Argon and Carbon stop at `high`. Gemini Helium also supports `minimal` as its floor (for `none` and `minimal`, with thoughts hidden for `none`); Argon, Carbon, Hydrogen, and Neon stay at `low`. On the native API, `xhigh` and above also raise the output budget of Gemini 4 models and Gemini Helium past 64K ([long decode](./google-gemini.md#gemini-4-reasoning-effort-and-long-decode-api-key)), which can cost more per turn; the OpenAI-compatible endpoint stops at the per-request cap.
 
 ## Diagnostics
 

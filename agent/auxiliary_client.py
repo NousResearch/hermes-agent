@@ -4530,9 +4530,10 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
 
 
 def _build_vertex_client(provider: str, model: Optional[str]) -> tuple[Optional[Any], Optional[str]]:
-    """Google Vertex AI: Gemini via the OpenAI-compatible endpoint with an OAuth2 bearer (standard OpenAI client)."""
+    """Google Vertex AI with an OAuth2 bearer: Gemini on the native client the vertex profile supplies, any
+    other model (and Gemini without a capable Google plugin) on the OpenAI-compatible endpoint."""
     try:
-        from agent.vertex_adapter import get_vertex_config, has_vertex_credentials
+        from agent.vertex_adapter import build_vertex_auxiliary_client, get_vertex_config, has_vertex_credentials
     except ImportError:
         logger.warning("resolve_provider_client: vertex requested but google-auth not installed")
         return None, None
@@ -4545,9 +4546,7 @@ def _build_vertex_client(provider: str, model: Optional[str]) -> tuple[Optional[
         return None, None
     final_model = _normalize_resolved_model(model or "google/gemini-3-flash-preview", provider)
     try:
-        # Aliased import: a bare `from openai import OpenAI` would shadow the module-level lazy proxy.
-        from openai import OpenAI as _VertexOpenAI
-        client = install_llm_response_hook(_VertexOpenAI(api_key=token, base_url=base_url))
+        client = build_vertex_auxiliary_client(token, base_url, final_model)
     except Exception as exc:
         logger.warning("resolve_provider_client: cannot create Vertex client: %s", exc)
         return None, None

@@ -952,8 +952,9 @@ class ClientLifecycleMixin:
         if self.api_mode != "chat_completions" or self.provider != "vertex":
             return False
         try:
-            from agent.vertex_adapter import get_vertex_config
+            from agent.vertex_adapter import get_vertex_config, vertex_base_url_for_model
             token, base_url = get_vertex_config()
+            base_url = vertex_base_url_for_model(base_url, getattr(self, "model", None))
         except Exception as exc:
             logger.debug("Vertex credential refresh failed: %s", exc)
             return False

@@ -14,6 +14,8 @@ import types
 
 import pytest
 
+from tests.fakes.gemini_profile import install_gemini_plugin
+
 
 def _install_fake_google_auth(monkeypatch, *, adc_ok=True, adc_project="adc-project",
                               sa_project="sa-project", token="ya29.FAKE"):
@@ -271,3 +273,45 @@ def test_metadata_preserving_rotation_invalidates_creds_cache(vertex_adapter, mo
     (key2,) = vertex_adapter._creds_cache
     assert key2 != key1, "content change must produce a new cache key"
     assert vertex_adapter._creds_cache[key2][0] is not creds_obj_1
+
+
+# ---------------------------------------------------------------------------
+# Per-model base URL: native Gemini vs the OpenAI-compatible endpoint
+# ---------------------------------------------------------------------------
+
+_ROOT = "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/my-gcp-project/locations/us-central1"
+_NATIVE, _OPENAPI = f"{_ROOT}/publishers/google", f"{_ROOT}/endpoints/openapi"
+
+
+@pytest.mark.parametrize("base", [_NATIVE, _OPENAPI, f"{_NATIVE}/"])
+@pytest.mark.parametrize(("plugin", "model", "expected"), [
+    ("capable", "google/gemini-3-flash-preview", _NATIVE),
+    ("capable", "gemini-3.1-pro-preview", _NATIVE),
+    ("capable", None, _NATIVE),
+    ("capable", "meta/llama-4-maverick", _OPENAPI),
+    ("capable", "google/gemma-4", _OPENAPI),
+    # The installed Google plugin cannot send the OAuth token: Gemini keeps the endpoint that works.
+    ("legacy", "google/gemini-3-flash-preview", _OPENAPI),
+    ("absent", "google/gemini-3-flash-preview", _OPENAPI),
+    ("absent", None, _OPENAPI),
+    ("absent", "meta/llama-4-maverick", _OPENAPI),
+])
+def test_vertex_base_url_follows_model_and_plugin(monkeypatch, base, plugin, model, expected):
+    from agent.vertex_adapter import vertex_base_url_for_model
+
+    install_gemini_plugin(monkeypatch, plugin)
+    assert vertex_base_url_for_model(base, model) == expected
+
+
+@pytest.mark.parametrize("base", ["https://proxy.example/v1/endpoints/openapi", "https://api.example.com/v1", ""])
+def test_vertex_base_url_leaves_other_bases_alone(monkeypatch, base):
+    from agent.vertex_adapter import vertex_base_url_for_model
+
+    install_gemini_plugin(monkeypatch, "capable")
+    assert vertex_base_url_for_model(base, "google/gemini-3-flash-preview") == base
+
+
+def test_config_base_url_works_with_any_plugin(vertex_adapter):
+    """``get_vertex_config`` does not know the model, so its base must be the one every install can use."""
+    _token, base_url = vertex_adapter.get_vertex_config(region="us-central1")
+    assert base_url.endswith("/locations/us-central1/endpoints/openapi")

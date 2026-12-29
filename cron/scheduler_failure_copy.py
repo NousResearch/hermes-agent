@@ -270,6 +270,9 @@ def _vetted_detail(text: str) -> str:
 
 # Leading runner shapes whose text up to here is fixed; anything after is captured output or a path.
 _RUNNER_HEAD = re.compile(r"^(Script exited with code -?\d+|Script timed out after \d+s|Script cancelled)")
+# The whole exit failure as the runner writes it. An agent's own failure report is stored in the
+# same field and may open with the same words, followed by its prose instead of a stream label.
+_RUNNER_EXIT = re.compile(r"Script exited with code -?\d+(?:\n(?:stderr|stdout):\n.*)?", re.DOTALL)
 
 
 def script_failure_summary(text: str) -> str:
@@ -286,12 +289,15 @@ def source_failure_for_model(job_id: str, text: str) -> Optional[str]:
     not one. A job listing or a manual-run result reaches the model, and through its reply a chat,
     so the captured output stays behind; `hermes cron list` and the run log keep the full text."""
     text = text.strip()
-    if not text.lower().startswith(("script timed out", *_SOURCE_FAILURE_PREFIXES)):
+    lower = text.lower()
+    if not lower.startswith(("script timed out", *_SOURCE_FAILURE_PREFIXES)):
+        return None
+    if lower.startswith("script exited with code") and not _RUNNER_EXIT.fullmatch(text):
         return None
     head = _RUNNER_HEAD.match(text)
     summary = _vetted_detail(text) or (
         head.group(1) if head else "The script or monitor source did not finish successfully")
-    return f"{summary.rstrip('.')}. The captured output stays on the host: `hermes cron runs {job_id}`."
+    return f"{summary.rstrip('.')}. Details stay on the host: `hermes cron runs {job_id}`."
 
 
 def source_failure_notice(job_name: str, job_id: str, text: str) -> Optional[str]:

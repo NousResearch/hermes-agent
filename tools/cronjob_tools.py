@@ -4,6 +4,7 @@
 import contextlib
 import json
 import logging
+import re
 import sys
 import threading
 import time
@@ -562,6 +563,9 @@ def _run_session_usage(job_id: str, execution_id: Optional[str]) -> dict[str, An
     return {"api_calls": sum(int(r.api_call_count or 0) for r in rows), **({"model": model} if model else {})}
 
 
+_SOURCE_FAILED_DOC = re.compile(r"^\*\*Status:\*\* (?:script failed|monitor source failed)$", re.MULTILINE)
+
+
 def _manual_run_completion(
     res: dict[str, Any], job_id: str, job_name: str, deliver: str, started_at: float,
     execution_id: Optional[str] = None) -> dict[str, Any]:
@@ -585,14 +589,14 @@ def _manual_run_completion(
     # failed on EVERY target (a partial failure already posted the output somewhere).
     # A queued run can finish before the drain replaces the previous run's verification.
     excerpt = None
-    if source_failure:
-        pass  # the saved file of such a run is the captured output itself
-    elif not deliver or deliver == "local":
+    if not deliver or deliver == "local":
         excerpt = _latest_job_output_excerpt(job_id)
     elif (execution_id and refreshed.get("last_delivery_reached_none")
           and refreshed.get("last_delivery_reached_none_execution_id") == execution_id):
         excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
-    if excerpt:
+    # The newest saved file can be a failed script or monitor run's, this run's or (after a
+    # cancelled or interrupted one) an earlier run's: that document is the captured output itself.
+    if excerpt and not _SOURCE_FAILED_DOC.search(excerpt):
         lines += ["--- JOB OUTPUT ---", excerpt]
     return {
         "status": "completed" if res.get("success") else "error", "summary": "\n".join(lines),

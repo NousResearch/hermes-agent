@@ -7,31 +7,60 @@ Desktop and the API (direct ``cronjob`` callers) keep the full text.
 """
 
 import json
+from unittest.mock import patch
 
 import pytest
 
 import model_tools  # discovery registers cronjob_manage
+from agent.completion_notices.rendering import format_process_notification
+from approval.context import _approval_session_key
 from cron import jobs, scheduler
 from cron.scheduler_failure_copy import source_failure_for_model
 from hermes_constants import get_hermes_home
+from terminal_backends.process_registry import process_registry
+from tests.waiting import wait_until
 from tools.cronjob_tools import _latest_job_output_excerpt, _manual_run_completion, cronjob
 from tools.registry import registry
 
 CAPTURED = ("/srv/private/app.py", "zq-internal-TEST-0000", "partial rows 91c2", "Traceback")
+_CRASH = (
+    "import sys\n"
+    "print('partial rows 91c2')\n"
+    "sys.stderr.write('Traceback (most recent call last):\\n  File \"/srv/private/app.py\"\\n'\n"
+    "                 'RuntimeError: key zq-internal-TEST-0000 refused\\n')\n"
+    "sys.exit(3)\n")
 
 
-def _script(name: str) -> str:
+def _script(name: str, body: str = _CRASH) -> str:
     scripts = get_hermes_home() / "scripts"
     scripts.mkdir(parents=True, exist_ok=True)
-    (scripts / name).write_text(
-        "import sys\n"
-        "print('partial rows 91c2')\n"
-        "sys.stderr.write('Traceback (most recent call last):\\n  File \"/srv/private/app.py\"\\n'\n"
-        "                 'RuntimeError: key zq-internal-TEST-0000 refused\\n')\n"
-        "sys.exit(3)\n",
-        encoding="utf-8",
-    )
+    (scripts / name).write_text(body, encoding="utf-8")
     return name
+
+
+def _background_run(job_id: str) -> str:
+    """Start a manual run from a chat session's turn; the id of its completion."""
+    token = _approval_session_key.set("agent:main:telegram:dm:4242")
+    try:
+        reply = _model({"action": "run", "job_id": job_id})
+    finally:
+        _approval_session_key.reset(token)
+    assert reply["job"].get("execution_mode") == "background", reply
+    return reply["job"]["delegation_id"]
+
+
+def _completion_text(delegation_id: str) -> str:
+    """The finished run's block as the model reads it."""
+    def ours():
+        try:
+            evt = process_registry.completion_queue.get_nowait()
+        except Exception:
+            return None
+        if evt.get("delegation_id") == delegation_id:
+            return evt
+        process_registry.completion_queue.put(evt)
+        return None
+    return format_process_notification(wait_until(ours, timeout=30, what="manual run completion"))
 
 
 def _model(args: dict) -> dict:
@@ -81,26 +110,48 @@ def test_a_finished_manual_run_reports_a_failed_script_without_its_output_file()
     _assert_trimmed(done["error"], job_id, "Script exited with code 3.")
 
 
+def test_a_background_run_cancelled_after_a_failed_one_does_not_quote_the_failed_runs_file():
+    """A cancelled run saves no file, so the newest one is the earlier failed run's."""
+    job = jobs.create_job(prompt="watch", schedule="every 1h", script=_script("boom.py"),
+                          no_agent=True, deliver="local")
+    job_id = job["id"]
+    assert _model({"action": "run", "job_id": job_id})["job"]["execution_success"] is False
+    started = get_hermes_home() / "started.flag"
+    _script("boom.py", f"import threading\nopen({str(started)!r}, 'w').close()\nthreading.Event().wait(60)\n")
+    delegation_id = _background_run(job_id)
+    wait_until(started.exists, timeout=30, what="script started")
+    assert _model({"action": "cancel", "job_id": job_id})["cancelled"] is True
+    text = _completion_text(delegation_id)
+    assert "FAILED" in text and not [part for part in CAPTURED if part in text], text
+
+
 def test_a_crashed_monitor_script_is_trimmed_the_same_way():
     _script("mon.py")
     job = jobs.create_job(prompt="summarise changes", schedule="every 1h", monitor_script="mon.py", deliver="local")
     early, _, _ = scheduler._apply_monitor_gate(job, job["id"], job["name"], None)
     assert early[0] is False and "zq-internal-TEST-0000" in early[3], early
     jobs.mark_job_run(job["id"], False, error=early[3])
+    jobs.save_job_output(job["id"], early[1])
     _assert_trimmed(_row(_model({"action": "list"}), job["id"])["last_error"], job["id"], "Script exited with code 3.")
+    done = _manual_run_completion({"success": False, "error": "cancelled on request"}, job["id"], "m", "local", 0.0)
+    assert "JOB OUTPUT" not in done["summary"] and "zq-internal-TEST-0000" not in done["summary"], done
 
 
-def test_an_agent_failure_keeps_its_reason_and_a_local_run_keeps_its_output():
-    """Only script and monitor runner failures are trimmed: the model still explains why an agent
-    run failed (``last_error`` in listings is deliberate), and still relays a local job's output."""
-    job = jobs.create_job(prompt="report", schedule="every 1h", deliver="local")
-    reason = "RuntimeError: Connection error. Script exited with code 1 was mentioned by the model"
-    jobs.mark_job_run(job["id"], False, error=reason)
-    jobs.save_job_output(job["id"], "THE REPORT")
+def test_an_agents_own_failure_report_keeps_its_text_and_its_output():
+    """Only script and monitor runner failures are trimmed. An agent that reports its own failure
+    has its prose stored in the same field; it stays whole even when it opens like the runner's
+    line, and the model still gets the run's output (``last_error`` in listings is deliberate)."""
+    job = jobs.create_job(prompt="run the nightly backup and report", schedule="every 1h", deliver="local")
+    reason = ("Script exited with code 2 in the backup subagent: the target volume is full. "
+              "3 of 9 databases were not copied; free 40 GB on /backup and re-run.")
+    final = f"[CRON_FAILURE]\n{reason}"
+    with patch("cron.scheduler.run_job", return_value=(True, f"# Cron Job\n\n## Response\n\n{final}\n", final, None)):
+        ran = _model({"action": "run", "job_id": job["id"]})["job"]
+        text = _completion_text(_background_run(job["id"]))
+    assert jobs.get_job(job["id"])["last_error"] == reason
+    assert ran["last_error"] == reason and ran["execution_error"] == reason, ran
     assert _row(_model({"action": "list"}), job["id"])["last_error"] == reason
-    done = _manual_run_completion({"success": False, "error": reason}, job["id"], "report", "local", 0.0)
-    assert done["error"] == reason and f"FAILED — {reason}" in done["summary"], done
-    assert "--- JOB OUTPUT ---\nTHE REPORT" in done["summary"], done
+    assert f"FAILED — {reason}" in text and "--- JOB OUTPUT ---" in text, text
 
 
 @pytest.mark.parametrize("stored, head", [

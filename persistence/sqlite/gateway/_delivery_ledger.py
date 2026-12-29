@@ -83,7 +83,7 @@ def _content_sha(content: str) -> str:
 _TERMINAL_STATES = frozenset({"delivered", "abandoned"})
 # A row without a hash, written by an older build that is still running, keeps its text for the dedupe until the next
 # open hashes it.
-_BLANK_TEXT = "content=CASE WHEN content_sha IS NULL THEN content ELSE '' END"
+BLANK_TEXT = "content=CASE WHEN content_sha IS NULL THEN content ELSE '' END"
 
 
 # Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
@@ -189,7 +189,7 @@ class DeliveryObligationVerbs:
         def _do(conn):
             conn.execute(
                 f"""UPDATE delivery_obligations
-                   SET state=?, updated_at=?, last_error=?{', ' + _BLANK_TEXT if state in _TERMINAL_STATES else ''}
+                   SET state=?, updated_at=?, last_error=?{', ' + BLANK_TEXT if state in _TERMINAL_STATES else ''}
                    WHERE obligation_id=? AND state NOT IN ('delivered', 'abandoned')""",
                 (state, time.time(), error[:500] if error else None, obligation_id))
         with translated():
@@ -254,7 +254,7 @@ class DeliveryObligationVerbs:
                 if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(
                         f"""UPDATE delivery_obligations
-                           SET state='abandoned', updated_at=?, {_BLANK_TEXT} WHERE obligation_id=?""", (now, oid))
+                           SET state='abandoned', updated_at=?, {BLANK_TEXT} WHERE obligation_id=?""", (now, oid))
                     continue
                 peer_wait = state == "failed" and is_peer_wait(last_error)
                 if not peer_wait and (
@@ -335,7 +335,7 @@ class DeliveryObligationVerbs:
                 if item.drop or attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(
                         f"""UPDATE delivery_obligations
-                           SET state='abandoned', updated_at=?, {_BLANK_TEXT}
+                           SET state='abandoned', updated_at=?, {BLANK_TEXT}
                            WHERE obligation_id=? AND state='failed'
                              AND owner_pid IS ? AND owner_started_at IS ?""", owner_guard)
                     continue

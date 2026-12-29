@@ -591,3 +591,97 @@ def test_a_contradictory_board_and_register_overlap_fails_closed(shape):
         board.claim("b1", "new subject", "gamma", ttl_minutes=1440)
     assert register_path.read_text(encoding="utf-8") == register_raw
     assert board_path.read_text(encoding="utf-8") == board_raw
+
+
+def _aged_out_live_claim() -> tuple[str, dict]:
+    """Cap 3: live claims G1-G4, history G2-G4, so G1 stays live while its
+    record aged out of the bounded history window."""
+    first, _ = board.claim("b1", "alpha subject", "alpha", ttl_minutes=1440)
+    assert first["n"] == 1
+    for subject in ("one", "two", "three"):
+        board.claim("b1", subject, "beta", ttl_minutes=1440)
+    register_raw = board._claims_path("b1").read_text(encoding="utf-8")
+    register = json.loads(register_raw)
+    assert [record["n"] for record in register["claims"]] == [1, 2, 3, 4]
+    assert [record["n"] for record in register["history"]] == [2, 3, 4]
+    return register_raw, register["claims"][0]
+
+
+@pytest.mark.parametrize("shape", ["note_number_collision", "claim_disagrees"])
+def test_an_aged_out_live_claim_still_owns_its_board_number(monkeypatch, shape):
+    """The identity lookup is the union of live occupancy and claim history: a
+    live lease the full window evicted still rejects a contradictory JSONL
+    entry under its G number without widening the visible window."""
+    monkeypatch.setattr(board, "MAX_ENTRIES", 3)
+    register_raw, lease = _aged_out_live_claim()
+    mirror = _legacy_claim_line(lease)
+    clash = {
+        "note_number_collision": {
+            "n": lease["n"],
+            "ts": lease["ts"],
+            "author": "beta",
+            "kind": "note",
+            "text": "clashing note",
+        },
+        "claim_disagrees": dict(mirror, text="different subject"),
+    }[shape]
+    _append_board_entry(clash)
+    board_raw = board.board_path("b1").read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed"):
+        board.entries("b1")
+    with pytest.raises(ValueError, match="malformed"):
+        board.search("b1", "clash")
+    with pytest.raises(ValueError, match="malformed"):
+        board.post("new note", batch_id="b1", author="gamma")
+    with pytest.raises(ValueError, match="malformed"):
+        board.claim("b1", "new subject", "gamma", ttl_minutes=1440)
+    assert board._claims_path("b1").read_text(encoding="utf-8") == register_raw
+    assert board.board_path("b1").read_text(encoding="utf-8") == board_raw
+
+
+def test_a_matching_legacy_mirror_of_an_aged_out_live_claim_is_admitted_once(
+    monkeypatch,
+):
+    monkeypatch.setattr(board, "MAX_ENTRIES", 3)
+    _register_raw, lease = _aged_out_live_claim()
+    _append_board_entry(_legacy_claim_line(lease))
+    assert [item["n"] for item in board.entries("b1")] == [2, 3, 4]
+    assert board.post("follow-up", batch_id="b1", author="gamma")["n"] == 5
+    assert any(
+        claim["author"] == "alpha" and claim["subject"] == "alpha subject"
+        for claim in board.active_claims("b1")
+    )
+
+
+def test_an_aged_out_live_claim_still_owns_its_board_number_at_the_default_cap():
+    """Default MAX_ENTRIES=1000: live G1 aged out of the full history window
+    (G2-G1001) still rejects a contradictory JSONL note at G1."""
+    ts = "2026-01-01T00:00:00+00:00"
+
+    def lease(n: int) -> dict:
+        return {
+            "n": n,
+            "author": "alpha",
+            "subject": f"subject {n}",
+            "ts": ts,
+            "ttl_minutes": 1440,
+        }
+
+    register = {
+        "claims": [lease(1), lease(1001)],
+        "history": [lease(n) for n in range(2, 1002)],
+    }
+    register_path = board._claims_path("b1")
+    register_path.parent.mkdir(parents=True, exist_ok=True)
+    register_path.write_text(json.dumps(register), encoding="utf-8")
+    _append_board_entry(
+        {"n": 1, "ts": ts, "author": "beta", "kind": "note", "text": "clashing note"}
+    )
+    with pytest.raises(ValueError, match="malformed"):
+        board.entries("b1")
+    with pytest.raises(ValueError, match="malformed"):
+        board.search("b1", "clashing")
+    with pytest.raises(ValueError, match="malformed"):
+        board.post("new note", batch_id="b1", author="gamma")
+    with pytest.raises(ValueError, match="malformed"):
+        board.claim("b1", "new subject", "gamma", ttl_minutes=1440)

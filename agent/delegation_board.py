@@ -309,7 +309,9 @@ def _board_claim_identity(entry: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def _board_view(
-    board: list[dict[str, Any]], history: list[dict[str, Any]]
+    board: list[dict[str, Any]],
+    claims: list[dict[str, Any]],
+    history: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """The board-wide logical view: JSONL entries plus the claim history
     projected from the register, sorted by board number and bounded to the
@@ -323,16 +325,22 @@ def _board_view(
     and post dedup all read this bounded window while number allocation still
     sees every authoritative retained identity state.
 
-    One board number names one identity across both stores. A legacy JSONL
-    claim entry that mirrors its register row (same normalized author, text,
-    timestamp and ttl) is admitted once, through the register projection. Any
-    other overlap - a JSONL note or claim sharing a number with a register
-    claim, a JSONL claim that disagrees with that row, or a duplicate number
-    inside the JSONL file - is contradictory stored state and fails closed
-    instead of projecting two ``G<n>`` identities or letting a writer rewrite
-    the register over the conflict.
+    One board number names one identity across both stores. The identity lookup
+    is the union of live occupancy and claim history: a live lease the full
+    history window legitimately evicted still owns its ``G<n>``, so a
+    contradictory JSONL entry under that number fails closed. The lookup never
+    widens the projection itself - only history entries are projected into the
+    visible window. A legacy JSONL claim entry that mirrors its register row
+    (same normalized author, text, timestamp and ttl) is admitted once, through
+    the register projection. Any other overlap - a JSONL note or claim sharing
+    a number with a register claim, a JSONL claim that disagrees with that row,
+    or a duplicate number inside the JSONL file - is contradictory stored state
+    and fails closed instead of projecting two ``G<n>`` identities or letting a
+    writer rewrite the register over the conflict.
     """
-    records_by_n = {record["n"]: record for record in history}
+    history_by_n = {record["n"]: record for record in history}
+    identity_by_n = {record["n"]: record for record in claims}
+    identity_by_n.update(history_by_n)
     seen_board_numbers: set[int] = set()
     for entry in board:
         number = entry.get("n")
@@ -348,7 +356,7 @@ def _board_view(
     for entry in board:
         number = entry.get("n")
         record = (
-            records_by_n.get(number)
+            identity_by_n.get(number)
             if isinstance(number, int) and not isinstance(number, bool)
             else None
         )
@@ -366,7 +374,7 @@ def _board_view(
                 f"G{number} disagrees between the board file and the claim register"
             )
         merged.append(_claim_entry(record))  # genuine legacy mirror, admitted once
-    for number, record in records_by_n.items():
+    for number, record in history_by_n.items():
         if number not in seen_board_numbers:
             merged.append(_claim_entry(record))
     merged.sort(
@@ -381,8 +389,8 @@ def _merged_entries(path: Path, register_path: Path) -> list[dict[str, Any]]:
     before a sibling's write with a register from after it."""
     with _locked(path):
         board = _read(path)
-        history = _read_claim_register(register_path)["history"]
-        return _board_view(board, history)
+        register = _read_claim_register(register_path)
+        return _board_view(board, register["claims"], register["history"])
 
 
 def _normalize_text(text: Any, *, what: str = "text") -> str:
@@ -424,7 +432,7 @@ def post(
     with _locked(path):
         board = _read(path)
         register = _read_claim_register(register_path)
-        for entry in _board_view(board, register["history"]):
+        for entry in _board_view(board, register["claims"], register["history"]):
             if entry.get("kind") == kind and entry.get("text") == body:
                 return entry
         issued = register["claims"] + register["history"]
@@ -549,7 +557,7 @@ def claim(
         register = _read_claim_register(register_path)
         # Contradictory cross-store state fails closed before a number is
         # allocated or the register is replaced.
-        _board_view(board, register["history"])
+        _board_view(board, register["claims"], register["history"])
         records = register["claims"]
         history = register["history"]
         kept: list[dict[str, Any]] = []

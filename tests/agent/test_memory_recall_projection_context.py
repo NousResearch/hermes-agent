@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections import Counter
 from typing import Any
 from unittest.mock import patch
 
@@ -224,6 +225,57 @@ def test_recall_the_stamp_lacks_is_counted_when_the_next_request_adds_it():
     r = _sweep(turn, rows, PLUGIN)
     assert r["added"] > 0  # genuine incremental context
     assert r["decisions"][-600] is False and r["decisions"][600] is True
+
+
+def test_facts_inserted_around_a_stamped_fact_count_only_the_inserted_text():
+    """History showed B and D, so the stamp's block holds A and a long C; the compaction drops that history, and the next
+    request rewrites the block as A, B, C, D (the recall's order). Only B and D are new: the long C is already priced."""
+    d, long_c = "- region eu-west", "- band 5 GHz " + "with a long capture note; " * 160
+    turn = _turn(f"{B}\n{d}", f"{A}\n{B}\n{long_c}\n{d}", PLUGIN)
+    stamp = _current(turn).get("api_content") or ""
+    assert A in stamp and long_c in stamp and B not in stamp and d not in stamp
+    older = next(m for m in turn.ctx.messages if m.get("role") == "user" and "OLDER ASK" in str(m.get("content")))
+    rows = [m for m in turn.ctx.messages if m is not older]
+    r = _sweep(turn, rows, PLUGIN)  # counts exactly the added characters, commits exactly where the request fits
+    assert 0 < r["added"] < len(long_c)
+
+
+def _paste(lines: int) -> str:
+    return "paste: " + "".join(f"same log line {i % 3}\n" for i in range(lines))
+
+
+def test_a_repetitive_paste_with_several_separated_insertions_counts_exactly():
+    """Three facts land between three stamped ones (A B C D E F, the stamp holding A C E) under a long repetitive paste:
+    exactly their characters are counted, none of the paste and none of the stamped facts."""
+    d, e, f = "- region eu-west", "- capture note " + "long note; " * 200, "- uplink 1 Gbps"
+    turn = _turn(f"{B}\n{d}\n{f}", f"{A}\n{B}\n{C}\n{d}\n{e}\n{f}", PLUGIN, ask=_paste(2_000))
+    stamp = _current(turn).get("api_content") or ""
+    assert all(x in stamp for x in (A, C, e)) and not any(x in stamp for x in (B, d, f))
+    older = next(m for m in turn.ctx.messages if m.get("role") == "user" and "OLDER ASK" in str(m.get("content")))
+    r = _sweep(turn, [m for m in turn.ctx.messages if m is not older], PLUGIN)
+    assert r["added"] == sum(len(x) + 1 for x in (B, d, f))
+
+
+def test_the_increment_compares_only_the_recall_block_never_the_users_text():
+    """The increment is decided on the stamp's own recall block (stamp_extension's owner), so its cost does not grow with
+    the user's text: a 20,000-line repetitive paste contributes no lines to the comparison."""
+    from agent import memory_context
+
+    seen: list[int] = []
+
+    def _counting(lines=()):
+        lines = list(lines)
+        seen.append(len(lines))
+        return Counter(lines)
+
+    d = "- region eu-west"
+    turn = _turn(f"{B}\n{d}", f"{A}\n{B}\n{C}\n{d}", PLUGIN, ask=_paste(20_000))
+    older = next(m for m in turn.ctx.messages if m.get("role") == "user" and "OLDER ASK" in str(m.get("content")))
+    rows = [m for m in turn.ctx.messages if m is not older]
+    with patch.object(memory_context, "Counter", _counting):
+        counted = _counted_chars(turn, rows, PLUGIN)
+    assert counted == len(B) + len(d) + 2
+    assert seen and max(seen) < 50, seen
 
 
 def test_context_changed_since_the_stamp_is_not_counted_twice():

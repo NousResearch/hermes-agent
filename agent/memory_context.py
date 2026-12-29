@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -762,10 +762,15 @@ def request_context_increment(agent: Any, state: TurnRecall, messages: list[Any]
     extension = stamp_extension(scratch, row, api_content, recall, raw)
     if extension is None:
         return ""
-    new = extension[0]
-    head = len(os.path.commonprefix([api_content, new]))
-    tail = len(os.path.commonprefix([api_content[head:][::-1], new[head:][::-1]]))
-    return new[head:len(new) - tail]
+    # extend_owned_recall rewrites only the stamp's own block (or appends one): the user's text and plugin context before it
+    # are kept, so only that block is compared. Its lines the extension adds (missing facts land in the recall's order, around
+    # facts the stamp already sends and the estimate already prices) are the increment; a line it drops is never credited.
+    new, owned = extension[0], _owned_suffix(api_content, recall_origin_digests(row))
+    start = owned.start() if owned is not None else len(api_content)
+    if not new.startswith(api_content[:start]):  # not the owner's shape: compare everything (linear, still conservative)
+        start = 0
+    added = Counter(new[start:].splitlines(True)) - Counter(api_content[start:].splitlines(True))
+    return "".join(line * count for line, count in added.items())
 
 
 def clear_row_recall_origin(agent: Any, msg: dict[str, Any]) -> None:

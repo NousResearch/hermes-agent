@@ -113,13 +113,22 @@ def test_remote_binary_over_the_scan_cap_is_skipped(blocked, wire):
 _PADDING = (b"#" * 99 + b"\n") * (MIB // 100 - 1)
 
 
-@pytest.mark.parametrize("data, wire", [
-    (RESTART + _PADDING + b"#" * 110, _desktop_tail),  # fits the cap alone, not with the markers
-    (_PADDING + RESTART, lambda output: output[:MIB // 2]),
-], ids=["start-cut", "end-cut"])
-def test_script_the_backend_cut_is_refused(refusal, data, wire):
-    answer = refusal("bash /srv/nightly-task.sh", {"/srv/nightly-task.sh": data}, wire)
+def _first_128k(output):
+    return output[:128 * 1024]
+
+
+@pytest.mark.parametrize("data", [_PADDING + RESTART, b"echo \x00\n" + _PADDING + RESTART], ids=["text", "nul"])
+def test_script_that_does_not_arrive_whole_is_refused(refusal, data):
+    answer = refusal("bash /srv/nightly-task.sh", {"/srv/nightly-task.sh": data}, _first_128k)
     assert answer is not None and "exceeds the scan cap" in answer
+    assert refusal("/srv/tool", {"/srv/tool": b"\x7fELF\x02\x00\n" + data}, _first_128k) is None
+
+
+def test_script_that_fits_the_cap_but_not_with_the_markers_is_checked(refusal):
+    script = _PADDING + b"#" * 110
+    assert refusal("bash /srv/tool", {"/srv/tool": script}, _desktop_tail) is None
+    answer = refusal("bash /srv/tool", {"/srv/tool": RESTART + script}, _desktop_tail)
+    assert answer is not None and "cannot restart, stop, or uninstall the gateway" in answer
 
 
 _INSTALLER = b'#!/bin/sh\nset -e\ntail -n +6 "$0" | tar xJ\n./setup.sh\nexit 0\n'
@@ -213,10 +222,22 @@ def test_path_in_the_data_that_cannot_be_checked_is_no_reason_to_refuse(refusal,
         "/srv/tool": tool, "/srv/after.sh": b"echo \x00\nbash child.sh\n", "/srv/child.sh": RESTART})
 
 
-def test_cut_script_is_put_together_again(refusal):
-    """What is left of the output starts inside the comment on the second line."""
-    header = b"#!/bin/sh\n#" + b" " * 90 + b"bash /dev/zero\n" + _PADDING[:80_000]
-    assert refusal("bash /srv/tool", {"/srv/tool": header + random.Random(1).randbytes(2 * MIB)}, _desktop_tail) is None
+@pytest.mark.parametrize("header", [
+    b"#!/bin/sh\n#" + b" " * 90 + b"bash /dev/zero\n" + _PADDING[:80_000],  # the output is cut inside this comment
+    b"#!/bin/sh\n" + b"#" * 99 + b"\n" + _PADDING[:999_900],
+], ids=["comment", "repeated"])
+@pytest.mark.parametrize("size", [MIB - 100, 2 * MIB])
+def test_cut_script_is_put_together_again(refusal, header, size):
+    installer = header + b"\x00" + random.Random(1).randbytes(size - len(header))
+    assert refusal("bash /srv/tool", {"/srv/tool": installer}, _desktop_tail) is None
+    answer = refusal("bash /srv/tool", {"/srv/tool": RESTART + installer}, _desktop_tail)
+    assert answer is not None and "cannot restart, stop, or uninstall the gateway" in answer
+
+
+def test_command_in_the_middle_of_a_cut_script_is_found(blocked):
+    middle = (MIB // 2 - len(b"hermes gate")) // 100 * 100
+    before = _PADDING[:middle] + b" " * (MIB // 2 - middle - len(b"hermes gate"))
+    assert blocked("bash /srv/tool", {"/srv/tool": before + RESTART + _PADDING[:MIB // 2 - 60]}, _desktop_tail)
 
 
 def test_script_before_a_nul_keeps_the_scan_limits(refusal):
@@ -249,12 +270,7 @@ def test_archive_is_known_by_a_nul_in_the_part_that_was_cut(refusal):
     assert refusal("bash /srv/tool", {"/srv/tool": tool}, _desktop_tail) is None
 
 
-def test_gap_in_a_cut_script_does_not_turn_a_comment_into_a_command(refusal):
-    data = b"#!/bin/sh\n" + b"".join(b"# line %d\n" % i for i in range(12_000)) + b"# bash /dev/zero\n\x00\n"
-    assert refusal("bash /srv/tool", {"/srv/tool": data}, lambda output: output[output.rindex(b"bash /dev/zero"):]) is None
-
-
-def test_failing_second_read_keeps_what_arrived(blocked, monkeypatch):
+def test_failing_second_read_is_refused(refusal, monkeypatch):
     execute = _RemoteEnv.execute
 
     def _once(self, command, **kwargs):
@@ -262,8 +278,14 @@ def test_failing_second_read_keeps_what_arrived(blocked, monkeypatch):
             raise TimeoutError
         return execute(self, command, **kwargs)
     monkeypatch.setattr(_RemoteEnv, "execute", _once)
-    data = b"\x00\n" + _PADDING * 2
-    assert blocked("bash /srv/tool", {"/srv/tool": data[:500_000] + RESTART + data}, _desktop_tail)
+    answer = refusal("bash /srv/tool", {"/srv/tool": b"echo\n" * 100 + b"\x00\n" + _PADDING * 2}, _desktop_tail)
+    assert answer is not None and "exceeds the scan cap" in answer
+
+
+def test_cut_script_is_refused_where_tail_is_missing(refusal, monkeypatch):
+    monkeypatch.setattr(_RemoteEnv, "setup", "tail() { return 127; }; ")
+    answer = refusal("bash /srv/tool", {"/srv/tool": b"echo\n" * 100 + b"\x00\n" + _PADDING * 2}, _desktop_tail)
+    assert answer is not None and "exceeds the scan cap" in answer
 
 
 def test_remote_script_is_scanned_where_od_is_missing(blocked, monkeypatch):

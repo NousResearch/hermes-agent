@@ -7,9 +7,12 @@ import (
 	"github.com/go-kit/kit/endpoint"
 	"github.com/google/uuid"
 
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/agent"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/apperr"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/memory"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/observability"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/permissions"
 )
 
 // AccountStore is what account and administration operations need.
@@ -22,10 +25,23 @@ type AccountStore interface {
 
 // Deps are the collaborators of the service.
 type Deps struct {
-	Accounts AccountStore
-	Log      *slog.Logger
-	Metrics  *observability.Metrics
-	Limiter  *Limiter
+	Accounts      AccountStore
+	Conversations ConversationStore
+	Permissions   permissions.Store
+	Memory        *memory.Service
+	Sessions      *agent.SessionFactory
+	Runner        *agent.Runner
+	Broker        *agent.Broker
+	Limits        Limits
+	Log           *slog.Logger
+	Metrics       *observability.Metrics
+	Limiter       *Limiter
+}
+
+// Limits apply to every run the API creates.
+type Limits struct {
+	MaxIterations int
+	TokenBudget   int64
 }
 
 // Service implements the application operations.
@@ -67,7 +83,7 @@ func (s *Service) accountOperations() map[Operation]binding {
 func (s *Service) Endpoints() Endpoints {
 	out := Endpoints{}
 	for _, group := range []map[Operation]binding{
-		s.accountOperations(),
+		s.accountOperations(), s.conversationOperations(), s.permissionOperations(), s.memoryOperations(),
 	} {
 		for name, b := range group {
 			out[name] = endpoint.Chain(

@@ -15,7 +15,7 @@ import (
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/apperr"
 )
 
-// decode builds a Req from the JSON body and from fields tagged `path:"x"` or `query:"x"`. Unknown
+// decode builds a Req from the JSON body and from fields tagged `path:"x"`, `query:"x"` or `header:"x"`. Unknown
 // JSON fields are errors, so a typo does not pass silently.
 func decode[Req any](_ context.Context, r *http.Request) (any, error) {
 	var req Req
@@ -54,6 +54,8 @@ func bindFields(v reflect.Value, r *http.Request) error {
 			raw = r.PathValue(name)
 		} else if name = field.Tag.Get("query"); name != "" {
 			raw = r.URL.Query().Get(name)
+		} else if name = field.Tag.Get("header"); name != "" {
+			raw = r.Header.Get(name)
 		}
 		if raw == "" {
 			continue
@@ -99,7 +101,7 @@ func setField(f reflect.Value, raw string) error {
 func encode(status int) func(context.Context, http.ResponseWriter, any) error {
 	return func(_ context.Context, w http.ResponseWriter, response any) error {
 		if _, empty := response.(api.Empty); empty {
-			w.WriteHeader(http.StatusNoContent)
+			w.WriteHeader(status)
 			return nil
 		}
 		return writeJSON(w, status, response)

@@ -51,9 +51,42 @@ var accountRoutes = []route{
 	{"PUT /v1/admin/emergency-stop", api.OpSetEmergencyStop, decode[api.EmergencyStop], encode(200)},
 }
 
+var conversationRoutes = []route{
+	{"POST /v1/sessions", api.OpCreateSession, decode[api.CreateSessionRequest], encode(201)},
+	{"GET /v1/sessions", api.OpListSessions, decode[api.ListSessionsRequest], encode(200)},
+	{"GET /v1/sessions/{id}", api.OpGetSession, decode[api.ByID], encode(200)},
+	{"DELETE /v1/sessions/{id}", api.OpArchiveSession, decode[api.ByID], encode(204)},
+	{"GET /v1/sessions/{id}/messages", api.OpListMessages, decode[api.PageRequest], encode(200)},
+	{"GET /v1/sessions/{id}/runs", api.OpListRuns, decode[api.PageRequest], encode(200)},
+	{"POST /v1/sessions/{id}/runs", api.OpStartRun, decode[api.StartRunRequest], encodeRun},
+	{"GET /v1/runs/{id}", api.OpGetRun, decode[api.ByID], encode(200)},
+	{"GET /v1/runs/{id}/calls", api.OpListCalls, decode[api.ByID], encode(200)},
+	{"GET /v1/runs/{id}/events", api.OpStreamRun, decode[api.StreamRunRequest], encodeEvents},
+	{"POST /v1/runs/{id}/cancel", api.OpCancelRun, decode[api.ByID], encode(200)},
+	{"POST /v1/runs/{id}/steer", api.OpSteerRun, decode[api.SteerRequest], encode(202)},
+	{"POST /v1/runs/{id}/resume", api.OpResumeRun, decode[api.StreamRunRequest], encodeEvents},
+}
+
+var permissionRoutes = []route{
+	{"GET /v1/tools", api.OpListTools, decode[api.Empty], encode(200)},
+	{"PUT /v1/tools/{id}/policy", api.OpSetToolPolicy, decode[api.ToolPolicyRequest], encode(200)},
+	{"DELETE /v1/tools/{id}/policy", api.OpDropToolPolicy, decode[api.ToolPolicyRequest], encode(204)},
+	{"GET /v1/approvals", api.OpListApprovals, decode[api.ListApprovalsRequest], encode(200)},
+	{"POST /v1/approvals/{id}", api.OpDecideApproval, decode[api.DecideApprovalRequest], encode(200)},
+}
+
+var memoryRoutes = []route{
+	{"GET /v1/memories", api.OpListMemories, decode[api.MemoryQuery], encode(200)},
+	{"POST /v1/memories", api.OpCreateMemory, decode[api.MemoryRequest], encode(201)},
+	{"GET /v1/memories/search", api.OpSearchMemories, decode[api.MemoryQuery], encode(200)},
+	{"PUT /v1/memories/{id}", api.OpUpdateMemory, decode[api.MemoryRequest], encode(200)},
+	{"DELETE /v1/memories/{id}", api.OpDeleteMemory, decode[api.ByID], encode(204)},
+	{"POST /v1/memories/{id}/confirm", api.OpConfirmMemory, decode[api.ByID], encode(200)},
+}
+
 func routes() []route {
 	var all []route
-	for _, group := range [][]route{accountRoutes} {
+	for _, group := range [][]route{accountRoutes, conversationRoutes, permissionRoutes, memoryRoutes} {
 		all = append(all, group...)
 	}
 	return all

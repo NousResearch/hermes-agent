@@ -1,0 +1,37 @@
+package app
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/memory"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/security"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/tools"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/tools/filesystem"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/tools/session"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/tools/terminal"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/tools/web"
+)
+
+// registerTools fills the registry with what this process is configured to offer.
+func (a *App) registerTools(r *tools.Registry) error {
+	list := session.Tools(a.Store, memory.Terms)
+	list = append(list, a.Memory.Tools()...)
+	list = append(list, web.NewFetch(security.PublicTransport(10*time.Second)))
+	if dir := a.Config.Tools.Workspace; dir != "" {
+		ws, err := filesystem.Open(dir)
+		if err != nil {
+			return fmt.Errorf("JARVIS_WORKSPACE: %w", err)
+		}
+		a.onClose(func() { _ = ws.Close() })
+		list = append(list, ws.Tools()...)
+		if a.Config.Tools.TerminalEnabled {
+			t, err := terminal.New(dir)
+			if err != nil {
+				return err
+			}
+			list = append(list, t)
+		}
+	}
+	return r.Register(list...)
+}

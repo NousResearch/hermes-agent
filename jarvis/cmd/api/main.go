@@ -5,10 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/app"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/config"
@@ -42,6 +43,18 @@ func run() error {
 	defer a.Close()
 
 	srv := httptransport.NewServer(cfg.HTTP.Addr, a.Handler())
+	requests, endRequests := context.WithCancel(context.Background())
+	defer endRequests()
+	srv.BaseContext = func(net.Listener) context.Context { return requests }
+	work, stopWork := context.WithCancel(context.Background())
+	defer stopWork()
+	worked := make(chan struct{})
+	go func() {
+		defer close(worked)
+		if cfg.Worker.Embedded {
+			a.Work(work)
+		}
+	}()
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
 	log.InfoContext(ctx, "api listening", "addr", cfg.HTTP.Addr, "version", app.Version)
@@ -54,9 +67,15 @@ func run() error {
 	log.Info("shutting down")
 	drain, cancel := context.WithTimeout(context.Background(), cfg.HTTP.ShutdownTimeout)
 	defer cancel()
-	err = srv.Shutdown(drain)
-	if errors.Is(err, http.ErrServerClosed) {
-		err = nil
+	// Runs go back to the queue first: that ends the streams that follow them. Whatever else is still
+	// open after a few seconds, such as a stream of a run of another process, is cut.
+	stopWork()
+	err = a.Runner.Shutdown(drain)
+	time.AfterFunc(5*time.Second, endRequests)
+	err = errors.Join(err, srv.Shutdown(drain))
+	select {
+	case <-worked:
+	case <-drain.Done():
 	}
 	return errors.Join(err, flush(drain))
 }

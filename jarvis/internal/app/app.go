@@ -6,12 +6,24 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"slices"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/agent"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/api"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/config"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/contextwindow"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/conversation"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/identity"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/llm"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/memory"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/observability"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/permissions"
 	"github.com/gustavoz65/hermes-agent/jarvis/internal/repository/postgres"
+	"github.com/gustavoz65/hermes-agent/jarvis/internal/tools"
 	httptransport "github.com/gustavoz65/hermes-agent/jarvis/internal/transport/http"
 	"github.com/gustavoz65/hermes-agent/jarvis/migrations"
 )
@@ -25,7 +37,11 @@ type App struct {
 	Log      *slog.Logger
 	Store    *postgres.Store
 	Identity *identity.Service
+	Memory   *memory.Service
+	Runner   *agent.Runner
 	Service  *api.Service
+
+	closers []func()
 }
 
 // New connects to the database and builds the services. Close releases them.
@@ -35,39 +51,115 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		return nil, err
 	}
 	a := &App{Config: cfg, Log: log, Store: postgres.New(pool)}
+	a.onClose(pool.Close)
 	if err := a.build(ctx); err != nil {
-		pool.Close()
+		a.Close()
 		return nil, err
 	}
 	return a, nil
 }
 
+func (a *App) onClose(f func()) { a.closers = append(a.closers, f) }
+
+// Migrate applies the pending migrations and enables pgvector where the server has it.
+func Migrate(ctx context.Context, s *postgres.Store, log *slog.Logger) error {
+	applied, err := postgres.Migrate(ctx, s.Pool(), migrations.FS)
+	if err != nil {
+		return err
+	}
+	log.InfoContext(ctx, "database schema is up to date", "applied", applied)
+	if on, err := s.EnsureVector(ctx); err != nil {
+		log.WarnContext(ctx, "semantic memory search is unavailable", "err", err)
+	} else if !on {
+		log.InfoContext(ctx, "the server has no pgvector; memory search is textual only")
+	}
+	return nil
+}
+
 func (a *App) build(ctx context.Context) error {
-	if a.Config.Database.AutoMigrate {
-		applied, err := postgres.Migrate(ctx, a.Store.Pool(), migrations.FS)
-		if err != nil {
+	cfg := a.Config
+	if cfg.Database.AutoMigrate {
+		if err := Migrate(ctx, a.Store, a.Log); err != nil {
 			return err
-		}
-		if len(applied) > 0 {
-			a.Log.InfoContext(ctx, "migrations applied", "files", applied)
 		}
 	}
 	metrics, err := observability.NewMetrics()
 	if err != nil {
 		return fmt.Errorf("metrics: %w", err)
 	}
+	provider, err := newProvider(cfg.LLM, a.Log)
+	if err != nil {
+		return err
+	}
 	a.Identity = identity.NewService(a.Store)
+	if err := a.buildMemory(ctx); err != nil {
+		return err
+	}
+	registry := tools.NewRegistry()
+	if err := a.registerTools(registry); err != nil {
+		return err
+	}
+	prompt := &agent.PromptBuilder{Name: cfg.Agent.Name, Now: time.Now, Sections: []agent.PromptSection{a.memorySection}}
+	broker := agent.NewBroker()
+	engine := agent.New(agent.Deps{
+		Store: a.Store, Provider: provider, Registry: registry, Prompt: prompt, Recaller: a.Memory, Broker: broker, Log: a.Log, Metrics: metrics,
+		Executor:  tools.NewExecutor(registry, a.Store, cfg.Agent.ApprovalTTL, a.Log, metrics),
+		Compactor: &contextwindow.Compactor{Provider: provider, Model: cfg.LLM.SummaryModel, Window: cfg.LLM.ContextWindow, Reserve: cfg.LLM.MaxOutputTokens},
+	}, agent.Config{Owner: owner(), Lease: cfg.Worker.Lease, RunTimeout: cfg.Agent.RunTimeout, Slice: cfg.Agent.Slice,
+		MaxParallel: cfg.Agent.MaxParallelTools, Effort: llm.Effort(cfg.LLM.ReasoningEffort), MaxTokens: cfg.LLM.MaxOutputTokens})
+	a.Runner = agent.NewRunner(engine, inlineRuns)
 	a.Service = api.New(api.Deps{
-		Accounts: a.Store,
-		Log:      a.Log,
-		Metrics:  metrics,
-		Limiter:  api.NewLimiter(a.Config.HTTP.RequestsPerMin),
+		Accounts: a.Store, Conversations: a.Store, Permissions: a.Store, Memory: a.Memory,
+		Sessions: &agent.SessionFactory{Registry: registry, Prompt: prompt}, Runner: a.Runner, Broker: broker,
+		Limits: api.Limits{MaxIterations: cfg.Agent.MaxIterations, TokenBudget: cfg.Agent.TokenBudget},
+		Log:    a.Log, Metrics: metrics, Limiter: api.NewLimiter(cfg.HTTP.RequestsPerMin),
 	})
 	return nil
 }
 
-// Close releases the database pool.
-func (a *App) Close() { a.Store.Pool().Close() }
+// inlineRuns bounds the runs an API process executes for clients that stream.
+const inlineRuns = 32
+
+// owner names this process in leases.
+func owner() string {
+	host, _ := os.Hostname()
+	return fmt.Sprintf("%s/%d/%s", host, os.Getpid(), uuid.NewString()[:8])
+}
+
+func (a *App) buildMemory(ctx context.Context) error {
+	embedder, err := newEmbedder(a.Config)
+	if err != nil {
+		return err
+	}
+	var vectors memory.VectorStore
+	if embedder != nil {
+		on, err := a.Store.HasVector(ctx)
+		if err != nil {
+			return err
+		}
+		if on {
+			vectors = a.Store
+		} else {
+			a.Log.WarnContext(ctx, "JARVIS_EMBEDDINGS_MODEL is set but the database has no pgvector; memory search stays textual")
+		}
+	}
+	a.Memory = memory.NewService(a.Store, vectors, embedder, a.Log)
+	return nil
+}
+
+func (a *App) memorySection(ctx context.Context, u identity.User, s conversation.Session) (string, error) {
+	if !slices.Contains(s.Permissions, permissions.MemoryRead) {
+		return "", nil
+	}
+	return a.Memory.PromptSection(ctx, u.ID)
+}
+
+// Close releases what New opened, in reverse order.
+func (a *App) Close() {
+	for _, f := range slices.Backward(a.closers) {
+		f()
+	}
+}
 
 // Ready fails while the database is unreachable or its schema is behind this binary.
 func (a *App) Ready(ctx context.Context) error {

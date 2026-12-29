@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import stat
 import threading
 from pathlib import Path
 from typing import Dict, Optional
@@ -76,14 +77,19 @@ def get_managed_dir() -> Optional[Path]:
 
 def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
-    which must not read as "no managed scope"."""
+    which must not read as "no managed scope". Nor must a link whose target is missing, or
+    something there, or higher up the path, that is not a directory."""
     path = configured_managed_dir()
     if path is None:
         return
     try:
-        path.stat()
-    except (FileNotFoundError, NotADirectoryError):
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
         return
+    if not stat.S_ISDIR(mode):
+        raise NotADirectoryError(f"managed directory {path} is not a directory")
 
 
 def invalidate_managed_cache() -> None:
@@ -100,11 +106,13 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
     ``None`` when the file is absent or fails to parse (fail-open). A parse failure is logged
     LOUDLY — the admin needs to know their policy isn't applied — but never raises, so a malformed
     managed file can't brick startup. *strict* re-raises read/parse failures (only a missing file is
-    absent) for a security gate that must fail closed instead.
+    absent, not a link whose target is missing) for a security gate that must fail closed instead.
     """
     try:
         st = path.stat()
     except FileNotFoundError:
+        if strict and path.is_symlink():
+            raise
         return None  # absent
     except OSError:
         if strict:

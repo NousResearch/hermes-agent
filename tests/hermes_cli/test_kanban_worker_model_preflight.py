@@ -460,7 +460,7 @@ def test_an_unreadable_profile_config_is_left_to_the_owner_not_refused(dispatch_
 
     profile, spawned = dispatch_profile
     route = {"provider": "custom", "base_url": "https://llm.example.test/v1"}
-    monkeypatch.setattr(managed_scope, "apply_managed_overlay", lambda config: {**config, "model": dict(route)})
+    monkeypatch.setattr(managed_scope, "apply_managed_overlay", lambda config, **_: {**config, "model": dict(route)})
     task_id, result, row, _, _ = _dispatch(profile, "model: [unclosed\n")
     assert len(spawned) == 1 and result.spawned[0][0] == task_id
     assert row.consecutive_failures == 0

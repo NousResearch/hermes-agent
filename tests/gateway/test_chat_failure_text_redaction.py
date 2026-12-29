@@ -15,6 +15,7 @@ from hermes_constants import get_hermes_home
 from tests.gateway.test_background_command import _make_event, _make_runner
 
 KEY = "sk-" + "proj-" + "Ab3dE6fG9h" * 4
+JWT = ".".join(["eyJhbGciOiJIUzI1NiJ9", "eyJ1cmwiOiJhL2IucG5nIn0", "Ab3dE6fG9h" * 3])
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +24,15 @@ def _redaction_switched_off(monkeypatch):
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
 
 
-async def _bg_adapter(result: dict, platform=Platform.TELEGRAM):
+@pytest.fixture(autouse=True)
+def image_fetch(monkeypatch):
+    """Stands in for the download of a linked image. An ordinary link must reach the adapter without one."""
+    fetch = AsyncMock(return_value="/cache/img_1.jpg")
+    monkeypatch.setattr("gateway.run_background.cache_image_from_url", fetch)
+    return fetch
+
+
+async def _bg_adapter(result: dict | Exception, platform=Platform.TELEGRAM, prompt="say hello"):
     runner, adapter = _make_runner(), AsyncMock()
     adapter.extract_media = BasePlatformAdapter.extract_media
     adapter.extract_images = BasePlatformAdapter.extract_images
@@ -31,10 +40,11 @@ async def _bg_adapter(result: dict, platform=Platform.TELEGRAM):
     runner._delivery_adapter_for = lambda _source: adapter
     source = SessionSource(platform=platform, user_id="12345", chat_id="67890")
     agent = MagicMock()
-    agent.run_conversation.return_value = {"messages": [], **result}
+    agent.run_conversation.side_effect = [result if isinstance(result, Exception) else {"messages": [], **result}]
     with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
             patch("gateway.run._load_gateway_config", return_value={}), patch("run_agent.AIAgent", return_value=agent):
-        await runner._run_background_task("say hello", source, "bg_test")
+        await runner._run_background_task(prompt, source, "bg_test")
+    assert agent.run_conversation.call_args.kwargs["user_message"] == prompt
     return adapter
 
 
@@ -90,7 +100,8 @@ async def test_background_answer_that_starts_with_an_http_status_is_kept(reply, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tag", ["![shot]({})", '<img src="{}">'], ids=["markdown", "html"])
-async def test_background_image_link_is_scrubbed(tag):
+async def test_background_image_link_is_scrubbed(tag, image_fetch):
+    image_fetch.side_effect = ValueError("no image there")
     url = f"https://example.test/a.png?w=9&api_key={KEY}"
     reply = {"final_response": tag.format(url)}
     sent = (await _bg_adapter(reply)).send_image.call_args.kwargs["image_url"]
@@ -99,12 +110,58 @@ async def test_background_image_link_is_scrubbed(tag):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query", [f"token={JWT}", "X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2Fs3&X-Amz-Signature=ab12", "offset=+1000000000"],
+                         ids=["jwt", "s3", "digits"])
+async def test_background_image_whose_link_the_scrub_changes_is_still_shown(query, image_fetch):
+    url = f"https://example.test/a.png?{query}"
+    adapter = await _bg_adapter({"final_response": f"![shot {KEY}]({url})"})
+    image_fetch.assert_awaited_once_with(url)
+    adapter.send_image.assert_not_called()
+    sent = adapter.send_image_file.call_args.kwargs
+    assert sent["image_path"] == "/cache/img_1.jpg" and "shot" in sent["caption"] and KEY not in sent["caption"]
+
+
+# A key that is whole within the 60 characters a notice quotes, and one the cut goes through.
+QUOTED_KEYS = [(f"use {KEY} please", KEY[:20]), ("x" * 41 + " AKIAIOSFODNN7EXAMPLE to list the buckets", "AKIAIOSFODNN7EXAM")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt, leak", QUOTED_KEYS, ids=["whole", "cut"])
+@pytest.mark.parametrize("result", [{"final_response": "Done."}, {"final_response": ""}, RuntimeError("boom")],
+                         ids=["answer", "no-response", "failed"])
+async def test_background_notices_mask_a_key_in_the_quoted_prompt(result, prompt, leak):
+    async def notice(platform):
+        adapter = await _bg_adapter(result, platform, prompt)
+        return adapter.emit_warning.call_args.args[1] if isinstance(result, Exception) else adapter.send.call_args.kwargs["content"]
+    text = await notice(Platform.TELEGRAM)
+    assert prompt[:4] in text and leak not in text, text
+    assert leak in await notice(Platform.WEBHOOK)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt, leak", QUOTED_KEYS, ids=["whole", "cut"])
+async def test_background_start_notice_masks_a_key_in_the_quoted_prompt(prompt, leak):
+    async def notice(platform):
+        runner = _make_runner()
+        runner._run_background_task = AsyncMock()
+        runner._session_key_for_source = lambda _source: "k"
+        runner._reply_anchor_for_event = lambda _event: None
+        text = await runner._handle_background_command(_make_event(text=f"/bg {prompt}", platform=platform))
+        assert runner._run_background_task.call_args.args[0] == prompt
+        return text
+    text = await notice(Platform.TELEGRAM)
+    assert prompt[:4] in text and leak not in text, text
+    assert leak in await notice(Platform.WEBHOOK)
+
+
+@pytest.mark.asyncio
 async def test_background_result_for_a_program_stays_raw():
     text = await _bg_text({"final_response": f"The key is {KEY}."}, Platform.WEBHOOK)
     assert KEY in text
 
 
-async def _btw_text(question: str = "which key?", platform=Platform.TELEGRAM, **answer) -> str:
+async def _btw_texts(question: str, platform=Platform.TELEGRAM, **answer) -> tuple[str, str]:
+    """The start notice and the reply of one /btw."""
     runner, adapter = _make_runner(), AsyncMock()
     store = AsyncMock()
     store.get_or_create_session.return_value = MagicMock(session_id="s1")
@@ -116,11 +173,26 @@ async def _btw_text(question: str = "which key?", platform=Platform.TELEGRAM, **
     runner._reply_anchor_for_event = MagicMock(return_value=None)
     runner._thread_metadata_for_source = MagicMock(return_value=None)
     runner._delivery_adapter_for = MagicMock(return_value=adapter)
-    with patch("agent.side_question.answer_side_question", **answer):
-        await runner._handle_btw_command(_make_event(text=f"/btw {question}", platform=platform))
+    with patch("agent.side_question.answer_side_question", **answer) as ask:
+        started = await runner._handle_btw_command(_make_event(text=f"/btw {question}", platform=platform))
         for task in list(runner._background_tasks):
             await task
-    return adapter.send.call_args.args[1]
+    assert ask.call_args.args[0] == question
+    return started, adapter.send.call_args.args[1]
+
+
+async def _btw_text(question: str = "which key?", platform=Platform.TELEGRAM, **answer) -> str:
+    return (await _btw_texts(question, platform, **answer))[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question, leak", QUOTED_KEYS, ids=["whole", "cut"])
+@pytest.mark.parametrize("answer", [{"return_value": "yes"}, {"side_effect": RuntimeError("boom")}], ids=["answer", "error"])
+async def test_side_question_notices_mask_a_key_in_the_quoted_question(answer, question, leak):
+    for text in await _btw_texts(question, **answer):
+        assert question[:4] in text and leak not in text, text
+    for text in await _btw_texts(question, Platform.WEBHOOK, **answer):
+        assert leak in text, text
 
 
 @pytest.mark.asyncio

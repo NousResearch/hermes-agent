@@ -108,7 +108,10 @@ def _write_raw_config_leaf(config_path: Path, keys: tuple, value) -> None:
     atomic_config_write(config_path, raw)
 
 
-def _preview(text: str, limit: int = 60) -> str:
+def _preview(platform, text: str, limit: int = 60) -> str:
+    """Quote of a /bg or /btw prompt. Scrubbed before it is cut: half a key matches no pattern."""
+    from gateway.run import _sanitize_gateway_final_response
+    text = _sanitize_gateway_final_response(platform, text, replace_errors=False)
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
@@ -1233,7 +1236,7 @@ class GatewaySlashCommandsMixin(
             # Forward image/audio attachments so the background agent can see them.
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
+        return t("gateway.background.started", preview=_preview(event.source.platform, prompt), task_id=task_id)
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
         """Handle /btw <question> — one-shot auxiliary LLM call on a transcript snapshot; live history
@@ -1271,7 +1274,7 @@ class GatewaySlashCommandsMixin(
             parent_agent = None
         _thread_metadata = self._reply_metadata(event)
         adapter = self._delivery_adapter_for(source)
-        preview = _preview(question)
+        preview = _preview(source.platform, question)
 
         async def _run_side_question() -> None:
             from agent.side_question import answer_side_question

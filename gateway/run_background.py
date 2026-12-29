@@ -7,7 +7,7 @@ from typing import Optional
 
 from agent.i18n import t
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter, cache_image_from_url
 from gateway.session import SessionSource
 
 logger = logging.getLogger("gateway.run")
@@ -17,6 +17,22 @@ def _bg_prompt_preview(prompt: str, limit: int = 60) -> str:
     """Short single-line quote of a /bg prompt for its failure notice (the task id means nothing to the user)."""
     text = " ".join(str(prompt or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+async def _send_linked_image(adapter, source: SessionSource, url: str, caption: str, metadata) -> None:
+    """Send an image the answer links to. An adapter that cannot show it sends the URL as text, so the adapter
+    gets the scrubbed one. That one no longer loads: fetch the image here and hand over the file."""
+    from gateway.run import _sanitize_gateway_final_response
+    caption = _sanitize_gateway_final_response(source.platform, caption, replace_errors=False)
+    shown_url = _sanitize_gateway_final_response(source.platform, url, replace_errors=False)
+    path = None
+    if shown_url != url:
+        with suppress(Exception):
+            path = await cache_image_from_url(url)
+    if path:
+        await adapter.send_image_file(chat_id=source.chat_id, image_path=path, caption=caption, metadata=metadata)
+    else:
+        await adapter.send_image(chat_id=source.chat_id, image_url=shown_url, caption=caption, metadata=metadata)
 
 
 class GatewayBackgroundMixin:
@@ -49,6 +65,8 @@ class GatewayBackgroundMixin:
             logger.warning("No adapter for platform %s in background task %s", source.platform, task_id)
             return
         _thread_metadata = self._thread_metadata_for_source(source, event_message_id)
+        # For the notices that quote the prompt. Scrubbed before it is cut: half a key matches no pattern.
+        quoted_prompt = _sanitize_gateway_final_response(source.platform, prompt, replace_errors=False)
 
         cleanup = ExitStack()
         try:
@@ -130,7 +148,7 @@ class GatewayBackgroundMixin:
             if response:
                 response = repair_explicit_computer_use_media_paths(response, result.get("messages", []))
 
-            preview = prompt[:60] + ("..." if len(prompt) > 60 else "")
+            preview = quoted_prompt[:60] + ("..." if len(quoted_prompt) > 60 else "")
             header = t("gateway.background.complete_header", preview=preview)
             images, media_files, text_content = [], [], ""
             if response:
@@ -152,12 +170,7 @@ class GatewayBackgroundMixin:
                 )
             for image_url, alt_text in (images or []):
                 with suppress(Exception):
-                    await adapter.send_image(
-                        chat_id=source.chat_id, metadata=_thread_metadata,
-                        # An adapter that cannot show the image sends its URL as text.
-                        image_url=_sanitize_gateway_final_response(source.platform, image_url, replace_errors=False),
-                        caption=_sanitize_gateway_final_response(source.platform, alt_text, replace_errors=False),
-                    )
+                    await _send_linked_image(adapter, source, image_url, alt_text, _thread_metadata)
             # Route each media file by type (voice bubble / video / image / document), as the
             # streaming + kanban paths do.
             from gateway.platforms.base import should_send_media_as_audio as _should_send_media_as_audio
@@ -186,7 +199,7 @@ class GatewayBackgroundMixin:
                 if automatic_notices_allowed(source):
                     await adapter.emit_warning(
                         source.chat_id,
-                        t("gateway.background.failed", preview=_bg_prompt_preview(prompt)),
+                        t("gateway.background.failed", preview=_bg_prompt_preview(quoted_prompt)),
                         metadata=_thread_metadata, logical_platform=source.platform,
                     )
         finally:

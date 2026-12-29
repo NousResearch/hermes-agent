@@ -8,7 +8,6 @@ import json
 from unittest.mock import MagicMock, patch
 
 from agent.memory_provider import MemoryProvider
-from agent.memory_manager import MemoryManager
 
 # ---------------------------------------------------------------------------
 # Concrete test provider that records init kwargs
@@ -52,44 +51,11 @@ class RecordingProvider(MemoryProvider):
         pass
 
 # ---------------------------------------------------------------------------
-# MemoryManager user_id threading tests
+# AIAgent -> provider init kwargs
 # ---------------------------------------------------------------------------
 
 class TestMemoryManagerUserIdThreading:
-    """Verify user_id reaches providers via initialize_all."""
-
-    def test_no_user_id_when_cli(self):
-        """CLI sessions should not have user_id in kwargs."""
-        mgr = MemoryManager()
-        p = RecordingProvider()
-        mgr.add_provider(p)
-
-        mgr.initialize_all(
-            session_id="sess-456",
-            platform="cli",
-        )
-
-        assert "user_id" not in p._init_kwargs
-        assert p._init_kwargs.get("platform") == "cli"
-
-    def test_multiple_providers_all_receive_user_id(self):
-        mgr = MemoryManager()
-        # Use one provider named "builtin" (always accepted) and one external
-        p1 = RecordingProvider("builtin")
-        p2 = RecordingProvider("external")
-        mgr.add_provider(p1)
-        mgr.add_provider(p2)
-
-        mgr.initialize_all(
-            session_id="sess-multi",
-            platform="slack",
-            user_id="slack_U12345",
-        )
-
-        assert p1._init_kwargs.get("user_id") == "slack_U12345"
-        assert p1._init_kwargs.get("platform") == "slack"
-        assert p2._init_kwargs.get("user_id") == "slack_U12345"
-        assert p2._init_kwargs.get("platform") == "slack"
+    """Verify the session's identity reaches the provider's initialize()."""
 
     def test_session_title_provenance_and_cwd_reach_provider(self, tmp_path):
         from run_agent import AIAgent
@@ -100,10 +66,10 @@ class TestMemoryManagerUserIdThreading:
         session_db.get_session_title_source.return_value = "llm"
 
         with patch(
-            "model_tools.get_tool_definitions",
+            "tools.schemas.get_tool_definitions",
             return_value=[],
         ), patch(
-            "model_tools.check_toolset_requirements",
+            "tools.schemas.check_toolset_requirements",
             return_value={},
         ), patch(
             "agent.process_bootstrap.OpenAI",
@@ -134,4 +100,3 @@ class TestMemoryManagerUserIdThreading:
         )
         assert provider._init_kwargs["cwd"] == str(tmp_path)
         agent.close()
-

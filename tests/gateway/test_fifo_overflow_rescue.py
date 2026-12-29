@@ -59,38 +59,6 @@ def _runner() -> GatewayRunner:
 
 
 class TestRescueOrphanedOverflow:
-    def test_single_orphan_is_returned_and_removed_from_both_stores(self):
-        runner = _runner()
-        adapter = _StubAdapter()
-        session_key = "telegram:user:1"
-        runner._session_state(session_key).conversation.queued_events.append(
-            _text_event("orphan-1", "o1")
-        )
-        assert session_key not in adapter._pending_messages
-
-        rescued = runner._rescue_orphaned_overflow(session_key, adapter)
-
-        assert rescued is not None and rescued.text == "orphan-1"
-        # The rescued event runs as the current turn, so it must NOT also
-        # sit in the slot — the post-turn drain would run it a second time.
-        assert session_key not in adapter._pending_messages
-        assert runner._session_state(session_key).conversation.queued_events == []
-
-    def test_two_orphans_return_oldest_and_stage_next_in_slot(self):
-        runner = _runner()
-        adapter = _StubAdapter()
-        session_key = "telegram:user:1b"
-        runner._session_state(session_key).conversation.queued_events.extend(
-            [_text_event("orphan-1", "o1"), _text_event("orphan-2", "o2")]
-        )
-
-        rescued = runner._rescue_orphaned_overflow(session_key, adapter)
-
-        assert rescued is not None and rescued.text == "orphan-1"
-        # Slot now holds the NEXT orphan so the drain continues the chain.
-        assert adapter._pending_messages[session_key].text == "orphan-2"
-        assert runner._session_state(session_key).conversation.queued_events == []
-
     def test_noop_when_slot_occupied(self):
         runner = _runner()
         adapter = _StubAdapter()

@@ -149,8 +149,8 @@ def _managed(tmp_path, monkeypatch, text):
         async def next_frame(self, *_args, **_kwargs):
             if not sent:
                 return {'pid': 1}
-            from hermes_state_runtime import RuntimeStoreError
-            raise RuntimeStoreError('managed_worker_failed')  # end the turn once the bootstrap went out
+            from persistence.core.errors import AuthorityRefusal
+            raise AuthorityRefusal('managed_worker_failed')  # end the turn once the bootstrap went out
 
         def send(self, frame):
             sent.append(frame)
@@ -165,7 +165,7 @@ def _managed(tmp_path, monkeypatch, text):
     scope = {'profile_id': str(tmp_path), 'session_id': 'sid', 'execution_id': 'x', 'generation': 1,
              'pid': 1, 'birth': 0, 'secret': 's', 'epoch': 1}
 
-    async def _tracked(_authority, write):
+    async def _tracked(_authority, write, *_args, **_kwargs):
         return scope if not sent else None
 
     monkeypatch.setattr(managed, '_worker_env', lambda authority: None)

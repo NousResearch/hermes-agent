@@ -23,10 +23,13 @@ async def cold_review_history(runner, source):
     if live is not None:
         from gateway.session_contract import SessionRef
         from gateway.session_local_recovery import transcript_target
+        from gateway.session_persistence import authority_persistence
+        from persistence.conversation.messages import ConversationRequest
 
         def load():
             target = transcript_target(authority, SessionRef(authority.profile_id, source.chat_id))
-            return target, authority.db.get_messages_as_conversation(target, include_ancestors=True)
+            rows = authority_persistence(authority).messages.read_conversation(target, ConversationRequest(include_lineage=True))
+            return target, [row.as_openai_message() for row in rows]
         return await asyncio.to_thread(load)
     entry = await runner.async_session_store.get_or_create_session(source)
     return entry.session_id, await runner.async_session_store.load_transcript(entry.session_id)
@@ -83,7 +86,7 @@ def cold_review_parent(runner, source, session_key, session_id):
             provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),
             provider_data_collection=pr.get("data_collection"),
             session_id=session_id, platform=platform_key, gateway_session_key=session_key,
-            session_db=getattr(runner._session_db, "_db", runner._session_db),
+            persistence=getattr(runner, "persistence", None),
             # The session's backup providers, as its next turn would carry them: the reviewer inherits the chain.
             fallback_model=None if api_runtime_locked() else runner._refresh_fallback_model(),
             # The reviewer reads the transcript excerpt; this agent never runs a turn of its own.
@@ -96,13 +99,14 @@ def cold_review_parent(runner, source, session_key, session_id):
                 agent.release_clients()
 
 
-def start_cold_refine(runner, source, session_key, session_id, history, focus):
+def start_cold_refine(runner, source, session_key, session_id, history, focus, *, media=None):
     """``/refine`` for a messaging session whose cached agent is gone: the resident path's own
     ``_spawn_background_review`` call, made from the cold parent. A resident agent sends its review
     summary into the chat through its last turn's callback (``run_turn_runner._make_bg_review_callbacks``);
     this one sends it to the same chat and thread directly. Returns a future that resolves once the review
     is spawned (or raises its start error); the parent's clients are released when the review's request ends,
-    on the thread that built it."""
+    on the thread that built it. ``media`` (``(path, mime)`` evidence) is checked against the cold parent's
+    route before the review spawns: a refusal is the future's exception, and nothing starts."""
     from agent.async_utils import safe_schedule_threadsafe
     from agent.memory_provider import spawn_context_thread
     from gateway.run import _interim_metadata, _non_conversational_metadata
@@ -122,10 +126,14 @@ def start_cold_refine(runner, source, session_key, session_id, history, focus):
         try:
             with cold_review_parent(runner, source, session_key, session_id) as parent:
                 parent.background_review_callback = deliver
+                prepared = None
+                if media:  # built here, before the future resolves; the fork sends these parts
+                    from agent.background_review import prepare_review_media
+                    prepared = prepare_review_media(parent, media)
                 parent._spawn_background_review(
                     messages_snapshot=history, review_memory=True,
                     review_skills="skill_manage" in getattr(parent, "valid_tool_names", set()), focus=focus or None,
-                    explicit=True)
+                    explicit=True, **({"media": prepared} if prepared else {}))
                 started.set_result(None)
                 run = getattr(parent, "_background_review_run", None)
                 if run is not None:

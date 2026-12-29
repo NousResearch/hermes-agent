@@ -1,7 +1,7 @@
 import { gatewayActivationEpoch, host, useGatewayActivationEpoch, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useState } from 'react'
 
-import { peerRoute, peerTargetKey, type PeerTargetState, readPeerTargets } from './canonical-group-peers'
+import { peerRoute, peerTargetKey, type PeerTargetState } from './canonical-group-peers'
 import { canonicalGroupRequest } from './canonical-groups'
 import type { GroupEngine } from './group-engine'
 import { resolveBotConnectionRoute } from './routing'
@@ -115,7 +115,7 @@ export function groupCreationSource(route: { connectionId: string; profile: stri
   activationEpoch = gatewayActivationEpoch()) {
   return () => gatewayActivationEpoch() === activationEpoch &&
     route.connectionId === host.state.connectionId.get() &&
-    route.profile === host.state.profile.get() && host.state.gateway.get() === 'open'
+    route.profile === host.state.gatewayProfile.get() && host.state.gateway.get() === 'open'
 }
 
 export interface GroupCapabilityState {
@@ -130,7 +130,7 @@ export interface GroupCapabilityState {
  *  source so an answer from a source the window has left is never used. */
 export function useGroupCapability(active: boolean, attempt = 0) {
   const connectionId = useValue(host.state.connectionId)
-  const profile = useValue(host.state.profile)
+  const profile = useValue(host.state.gatewayProfile)
   const gateway = useValue(host.state.gateway)
   const activationEpoch = useGatewayActivationEpoch()
   const source = JSON.stringify([connectionId, profile, gateway, activationEpoch])
@@ -230,23 +230,17 @@ export function groupDrivenByDesktop(room: { engine?: GroupEngine; tombstone?: b
   return room?.engine ? room.engine === 'desktop' : groupRoomRecorded(room) && spansConnections(members, connectionId)
 }
 
-/** True when every bot in `selection` lives on ONE connection other than `connectionId`: that
- *  connection's gateway, not this one, should own the group chat, so creation from here is refused
- *  and the person adds a bot from this connection or switches to that one. */
-export function groupSelectionElsewhere(selection: RosterRow[], connectionId: null | string): boolean {
-  return selection.length > 0 && !spansConnections(selection, connectionId) &&
-    !botOnConnection(selection[0], connectionId)
-}
-
 /** Every new group chat is run by a gateway (`gateway`: bots on this connection only; `gateway-peer`:
  *  bots on other computers too, seated through their own gateways). `unavailable` names what is
  *  missing (`reason`) and on which connection, so the dialog can say so and offer Retry. */
-export type GroupCreationEngine = 'elsewhere' | 'gateway' | 'gateway-peer' | 'checking' | 'unavailable'
+export type GroupCreationEngine = 'gateway' | 'gateway-peer' | 'checking' | 'unavailable'
 export interface GroupCreationPlan {
   engine: GroupCreationEngine
   reason?: string
   connection?: string
   connectionId?: string
+  /** Hermes on that connection is too old to join over a saved machine. */
+  outdated?: boolean
 }
 
 /** Owning peers does not require the owner to lend its own Bot through RoomLink. */
@@ -256,7 +250,8 @@ export function groupSeatsPeers(value: unknown): boolean {
   return answer?.driver === true && answer.persistent_process === true && Array.isArray(answer.methods) && answer.methods.includes('groups.peer.register')
 }
 
-/** The one decision point for creating a group chat: always on a gateway, never Desktop-driven. */
+/** Whether the gateway on `connectionId` can run a group chat of `selection` (canonical-group-host.ts
+ *  picks which one is asked): always on a gateway, never Desktop-driven. */
 export function groupCreationEngine(mode: GroupExecutionMode | 'checking', selection: RosterRow[], connectionId: null | string,
   snapshot?: unknown, targets: ReadonlyMap<string, PeerTargetState> = new Map()): GroupCreationPlan {
   if (mode === 'checking') {return { engine: 'checking', reason: 'capabilities_pending' }}
@@ -268,7 +263,6 @@ export function groupCreationEngine(mode: GroupExecutionMode | 'checking', selec
 
   if (selection.some(bot => !botOnConnection(bot, connectionId) && !peerReachable(bot))) {return { engine: 'unavailable', reason: 'route_unavailable' }}
 
-  if (groupSelectionElsewhere(selection, connectionId)) {return { engine: 'elsewhere', reason: 'other_connection' }}
   const seatable = groupSeatableProfiles(snapshot)
 
   if (selection.some(bot => botOnConnection(bot, connectionId) && seatable && !seatable.has(bot.route?.targetProfile ?? bot.targetProfile ?? bot.name))) {
@@ -297,7 +291,7 @@ function peerCreationPlan(bot: RosterRow, connectionId: string, targets: Readonl
 
   if (!target) {return { engine: 'checking', reason: 'capabilities_pending', ...location }}
 
-  if (!target.ready) {return { engine: 'unavailable', reason: target.reason, ...location }}
+  if (!target.ready) {return { engine: 'unavailable', reason: target.reason, outdated: target.outdated, ...location }}
 
   if (bot.installId && !samePeerInstallation(bot.installId, target.installationId)) {return { engine: 'unavailable', reason: 'peer_gateway_changed', ...location }}
 
@@ -307,23 +301,6 @@ function peerCreationPlan(bot: RosterRow, connectionId: string, targets: Readonl
 /** Roster installId is get_install_id()'s raw id; RoomLink uses install:<id>. */
 function samePeerInstallation(installId: string, authorityId: string): boolean {
   return `install:${installId}` === authorityId
-}
-
-/** Re-read the complete plan before the first write; callers refresh a rejected plan for another deliberate Create. */
-export async function revalidateGroupCreation(route: { connectionId: string; profile: string }, capability: GroupCapabilityState | null,
-  source: string, selection: RosterRow[], expected: GroupCreationEngine, unavailable: string) {
-  const sourceCurrent = groupCreationSource(route, capability?.activationEpoch ?? -1)
-
-  if (!capability || capability.source !== source || !sourceCurrent()) {throw new Error(unavailable)}
-  const snapshot = await canonicalGroupRequest<unknown>(route, 'groups.capabilities')
-
-  if (groupExecutionMode(snapshot) !== capability.mode) {throw new Error(unavailable)}
-  const targets = groupSeatsPeers(snapshot) ? await readPeerTargets(selection, route.connectionId) : new Map<string, PeerTargetState>()
-  const plan = groupCreationEngine(groupExecutionMode(snapshot), selection, route.connectionId, snapshot, targets)
-
-  if (!sourceCurrent() || plan.engine !== expected || !['gateway', 'gateway-peer'].includes(plan.engine)) {throw new Error(unavailable)}
-
-  return { plan, targets, sourceCurrent }
 }
 
 /** The name a person knows a bot's connection by. */

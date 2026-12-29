@@ -3,6 +3,8 @@ an approval raised after the fold fails closed to approvers and admins, instead 
 opened the turn while it now runs the other member's request. One member's own follow-ups stay bound."""
 
 from contextvars import copy_context
+from functools import partial
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,8 +27,8 @@ class _Agent:
 
 
 def _raise_approval(key):
-    from tools import approval as approval_mod
-    from tools.approval_gateway_wait import _ApprovalEntry
+    from approval import gate as approval_mod
+    from approval.gateway_wait import _ApprovalEntry
 
     approval_mod._gateway_queues.setdefault(key, []).append(_ApprovalEntry({"command": "rm -rf notes"}))
 
@@ -71,7 +73,7 @@ async def test_a_folded_follow_up_rebinds_the_running_turns_approvals(
     (111, "Alice Example", ("111", "Alice Example")),  # one member's turn: the child keeps the sender
 ], ids=["other-member", "same-member"])
 async def test_a_child_process_started_after_a_fold_names_the_turns_actor(follow_uid, follow_name, actor):
-    from tools.environments.local import _inject_session_context_env
+    from terminal_backends.local import _inject_session_context_env
 
     adapter = _observe_adapter()
     alice = _observed_event(adapter, 111, "Alice Example", "summarize the repo")
@@ -92,3 +94,13 @@ async def test_a_child_process_started_after_a_fold_names_the_turns_actor(follow
     worker.run(_inject_session_context_env, env)  # the env a terminal / execute_code child starts with
 
     assert (env["HERMES_SESSION_ACTOR_ID"], env["HERMES_SESSION_ACTOR_NAME"]) == actor
+
+    # Plugin hooks agree. The route has no user (observe mode); a route user who opened the turn is no fallback.
+    from agent.turn_context import hook_sender_id
+    for route_user in (None, "111"):
+        parent = SimpleNamespace(_user_id=route_user, _inherited_sender_id=None)
+        assert worker.run(hook_sender_id, parent) == actor[0]  # what a child started now inherits
+        assert worker.run(partial(hook_sender_id, parent, opener=True)) == "111"  # pre_llm_call: Alice's message
+    # A child runs in a copy of that context and still reports only its own pin, "" (another profile) included.
+    for pinned in ("333", ""):
+        assert worker.run(hook_sender_id, SimpleNamespace(_user_id=None, _inherited_sender_id=pinned)) == pinned

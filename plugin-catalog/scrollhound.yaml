@@ -1,0 +1,19 @@
+name: scrollhound
+title: Scrollhound
+repo: https://github.com/DoddleSoft/scrollhound-mcp
+sha: "f63bc0725804a4cb5a722ea73d0cebc08e76ba29"
+subdir: hermes-plugin
+version: "1.0.0"
+description: "Find customer questions, compare competitors and track brand mentions with source links across 17 platforms. This configuration connects to https://api.scrollhound.com/mcp over Streamable HTTP using OAuth. Queries go to Scrollhound and its data providers. Some tools consume credits, save results or start recurring checks. The package marks the server untrusted so Hermes asks before write-capable calls. There is no local executable. Hosted tools are supplied at runtime and are outside the commit pin."
+maintainer: DoddleSoft
+tier: community
+category: web
+docs_url: https://github.com/DoddleSoft/scrollhound-mcp/blob/f63bc0725804a4cb5a722ea73d0cebc08e76ba29/hermes-plugin/README.md
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

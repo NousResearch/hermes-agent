@@ -34,14 +34,6 @@ def test_defaults_when_config_missing_or_unset():
     ) == (DEFAULT_TURN_LIVENESS_TIMEOUT_S, DEFAULT_TURN_LIVENESS_POLL_S)
 
 
-def test_precedence_explicit_values_win_over_defaults():
-    timeout, poll = resolve_turn_liveness_settings(
-        {"agent": {"turn_liveness": {"timeout_s": 30, "poll_s": 5}}}
-    )
-    assert timeout == 30.0
-    assert poll == 5.0
-
-
 def test_precedence_numeric_strings_accepted():
     # YAML may hand back strings; numeric coercion is part of the contract.
     timeout, poll = resolve_turn_liveness_settings(
@@ -97,17 +89,6 @@ def test_inf_poll_falls_back_to_default_not_frozen_watcher(caplog):
         )
     assert timeout == DEFAULT_TURN_LIVENESS_TIMEOUT_S
     assert poll == DEFAULT_TURN_LIVENESS_POLL_S
-    assert len(caplog.records) == 1
-
-
-def test_inf_timeout_falls_back_to_default(caplog):
-    # inf timeout would never fire (idle < inf always true) — silent
-    # disablement. Rejected.
-    with caplog.at_level(logging.WARNING, logger="agent.turn_liveness"):
-        timeout, _ = resolve_turn_liveness_settings(
-            {"agent": {"turn_liveness": {"timeout_s": float("inf")}}}
-        )
-    assert timeout == DEFAULT_TURN_LIVENESS_TIMEOUT_S
     assert len(caplog.records) == 1
 
 

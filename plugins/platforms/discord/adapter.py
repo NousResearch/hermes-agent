@@ -3133,7 +3133,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 if self._voice_mixers.get(guild_id) is None:
                     # Without the mixer the voice has no output path: it would connect but be
                     # inaudible. Keep the classic pipeline instead of a silently mute bot.
-                    logger.warning("Grok Voice needs the voice mixer, which is not installed (guild=%d); "
+                    logger.warning("Realtime voice needs the voice mixer, which is not installed (guild=%d); "
                                    "using the classic voice pipeline instead", guild_id)
                 else:
                     calls.start(guild_id, rt_cfg)

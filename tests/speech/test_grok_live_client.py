@@ -369,3 +369,101 @@ def test_heard_time_skips_the_gap_of_an_underrun():
     cut = {item.item_id: item.heard_ms(2.0) for item in ledger.cut(now=2.0)}
     assert cut == {"a1": 500, "a2": 0, "a3": 0}
     assert ledger.cut(now=2.0) == []
+
+
+@pytest.mark.asyncio
+async def test_openai_discord_call_uses_profile_key_and_routes_audio_and_tasks(standin, monkeypatch):
+    from gateway.voice_realtime.calls import GrokVoiceCalls, voice_channel_config
+    from tests.waiting import async_wait_until
+
+    monkeypatch.setattr("speech.voice.openai_realtime._ENDPOINT", standin.url)
+    monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "test-voice-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-other-key")
+    cfg = voice_channel_config({"greeting": False, "openai_realtime": {
+        "discord": True, "model": "test-model", "voice": "cedar", "wake_names": ["Orion"]}})
+    assert cfg is not None
+
+    class Transport:
+        def open_mic(self, guild_id, on_frame, *, input_rate):
+            self.rate = input_rate
+            self.mic = _Mic(on_frame)
+            return self.mic
+
+        def open_speaker(self, guild_id):
+            return _Sink()
+
+        def forget(self, guild_id):
+            pass
+
+        def utterance_speaker(self, guild_id):
+            return 42
+
+        def human_count(self, guild_id):
+            return 2
+
+        def bot_name(self):
+            return "Hermes"
+
+    transport = Transport()
+    fired = []
+    calls = GrokVoiceCalls(transport, lambda guild, name, call_id, args: fired.append((guild, name, call_id)))
+    assert calls.start(7, cfg)
+    try:
+        update = standin.wait_for(lambda e: e["type"] == "session.update")[0]["session"]
+        assert standin._ws.request.headers["Authorization"] == "Bearer test-voice-key"
+        assert standin._ws.request.path == "/v1/realtime?model=test-model"
+        assert standin.subprotocols == [None]
+        assert update["type"] == "realtime"
+        assert update["audio"]["input"]["format"]["rate"] == transport.rate == 24000
+        assert update["audio"]["input"]["turn_detection"]["type"] == "server_vad"
+        assert update["audio"]["input"]["transcription"]["model"]
+        assert update["audio"]["output"]["voice"] == "cedar"
+        assert {t["name"] for t in update["tools"]} == {"ask_hermes", "steer_hermes", "cancel_hermes"}
+        standin.push({"type": "session.updated"})
+        frame = b"\xff\x00" * 2400
+        transport.mic.on_frame(frame)
+        standin.wait_for(lambda e: e.get("audio") == base64.b64encode(frame).decode())
+        standin.wait_for(lambda e: e.get("audio") == base64.b64encode(bytes(len(frame))).decode())
+        standin.push({"type": "input_audio_buffer.speech_stopped", "item_id": "i"})
+        standin.push({"type": "response.created", "response": {"id": "r"}})
+        standin.push({"type": "response.done", "response": {
+            "id": "r", "status": "completed", "output": [_call_item("c", "completed")]}})
+        standin.push({"type": "conversation.item.input_audio_transcription.completed",
+                      "item_id": "i", "transcript": "Orion, check the build"})
+        await async_wait_until(lambda: fired, what="the wake-gated hand-off")
+        assert fired == [(7, "ask_hermes", "c")]
+        session = calls.session(7)
+        session.send_function_output("c", {"status": "working"}, respond=False)
+        session.speak_verbatim("Build passed.")
+        response = standin.wait_for(lambda e: e["type"] == "response.create")[0]["response"]
+        assert response["tool_choice"] == "none" and response["conversation"] == "none"
+        assert response["input"][0]["content"][0]["text"] == "Build passed."
+        assert not any(_forced(e) for e in standin.received)
+        standin.push({"type": "response.output_audio.delta", "item_id": "a",
+                      "delta": base64.b64encode(frame).decode()})
+        await async_wait_until(lambda: frame in _Sink.written, what="the OpenAI audio reaching the speaker")
+    finally:
+        calls.stop(7)
+
+
+@pytest.mark.parametrize("has_key", [True, False])
+def test_unavailable_openai_session_falls_back_without_retrying(standin, monkeypatch, has_key):
+    from speech.voice.openai_realtime import OPENAI_REALTIME
+
+    monkeypatch.setattr("speech.voice.openai_realtime._ENDPOINT", standin.url)
+    monkeypatch.setattr("speech.voice.openai_realtime.resolve_openai_audio_api_key",
+                        lambda: "test-voice-key" if has_key else "")
+    states = []
+    session = GrokVoiceSession(load_surface_config({}, provider="openai"), protocol=OPENAI_REALTIME,
+                               on_transcript=lambda *_: None, on_state=lambda state, detail: states.append(state),
+                               mic_factory=_Mic, playout_sink_factory=_Sink, require_local_audio=False)
+    session.start()
+    try:
+        if has_key:
+            standin.wait_for(lambda e: e["type"] == "session.update")
+            standin.push({"type": "error", "error": {"code": "invalid_value"}})
+        wait_until(lambda: "dead" in states, what="classic fallback after session rejection")
+        assert not session.alive and "reconnecting" not in states
+        assert standin.connected.is_set() == has_key
+    finally:
+        session.stop()

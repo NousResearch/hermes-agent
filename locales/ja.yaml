@@ -678,7 +678,7 @@ gateway:
     channel_deps_missing: "音声用の依存パッケージがありません (PyNaCl / davey)。実行してください: `{hint}`"
     channel_join_permissions: "音声チャンネルに参加できませんでした。ボットの権限 (接続 + 発言) を確認してください。"
     channel_joined: "音声チャンネル **{name}** に参加しました。\n返答は音声で読み上げ、あなたの声を聞き取ります。切断するには /voice leave を使ってください。"
-    channel_pipeline_supervisor: "音声パイプライン: **リアルタイム監督 (grok)** — 即座に応答し、実際の作業は Hermes に任せます。"
+    channel_pipeline_supervisor: "音声パイプライン: **リアルタイム監督 ({provider})** — 即座に応答し、実際の作業は Hermes に任せます。"
     channel_pipeline_classic: "音声パイプライン: **従来の文字起こし** (録音 → STT → エージェント → TTS)。"
     channel_not_joined: "音声チャンネルに参加していません。"
     channel_left: "音声チャンネルから退出しました。"

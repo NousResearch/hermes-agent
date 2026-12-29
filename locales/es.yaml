@@ -678,7 +678,7 @@ gateway:
     channel_deps_missing: "Faltan dependencias de voz (PyNaCl / davey). Ejecuta: `{hint}`"
     channel_join_permissions: "No se pudo unir al canal de voz. Revisa los permisos del bot (Connect + Speak)."
     channel_joined: "Me uní al canal de voz **{name}**.\nDiré mis respuestas en voz alta y te escucharé. Usa /voice leave para desconectar."
-    channel_pipeline_supervisor: "Flujo de voz: **supervisor en tiempo real (grok)** — respuestas al instante; el trabajo real se delega a Hermes."
+    channel_pipeline_supervisor: "Flujo de voz: **supervisor en tiempo real ({provider})** — respuestas al instante; el trabajo real se delega a Hermes."
     channel_pipeline_classic: "Flujo de voz: **transcripción clásica** (grabar → STT → agente → TTS)."
     channel_not_joined: "No estoy en un canal de voz."
     channel_left: "Salí del canal de voz."

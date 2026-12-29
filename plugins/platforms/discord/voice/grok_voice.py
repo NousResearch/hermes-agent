@@ -1,4 +1,4 @@
-"""The Discord side of a Grok Voice call (``gateway/voice_realtime/calls.py`` owns the session).
+"""The Discord side of a realtime voice call (``gateway/voice_realtime/calls.py`` owns the session).
 
 The gateway injects ``GrokVoiceCalls`` into the adapter as ``_voice_live_calls`` and drives it
 through this transport: the channel's mixed receive stream as the voice's microphone, the guild's
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class DiscordVoiceCallTransport:
-    """Audio in/out and call facts for one Discord adapter's Grok Voice calls."""
+    """Audio in/out and call facts for one Discord adapter's realtime voice calls."""
 
     def __init__(self, adapter: Any):
         self._adapter = adapter
@@ -34,10 +34,10 @@ class DiscordVoiceCallTransport:
         self._audio_lock = threading.Lock()
         self._drain_errors: set[int] = set()  # once-per-guild latch: the listen loop ticks at 20 Hz
 
-    def open_mic(self, guild_id: int, on_frame) -> DiscordMicBridge:
+    def open_mic(self, guild_id: int, on_frame, *, input_rate: int = 16_000) -> DiscordMicBridge:
         from plugins.platforms.discord.voice.grok_audio import DiscordMicBridge
 
-        bridge = DiscordMicBridge(on_frame)
+        bridge = DiscordMicBridge(on_frame, input_rate=input_rate)
         self._mics[guild_id] = bridge
         return bridge
 

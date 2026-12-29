@@ -678,7 +678,7 @@ gateway:
     channel_deps_missing: "缺少語音相依套件（PyNaCl / davey）。請執行：`{hint}`"
     channel_join_permissions: "加入語音頻道失敗。請檢查 bot 權限（Connect + Speak）。"
     channel_joined: "已加入語音頻道 **{name}**。\n我會以語音說出回覆並聆聽你的聲音。使用 /voice leave 可中斷連線。"
-    channel_pipeline_supervisor: "語音管線：**即時監督 (grok)** — 即時回覆，實際工作交給 Hermes。"
+    channel_pipeline_supervisor: "語音管線：**即時監督 ({provider})** — 即時回覆，實際工作交給 Hermes。"
     channel_pipeline_classic: "語音管線：**傳統轉錄**（錄音 → STT → 代理 → TTS）。"
     channel_not_joined: "目前不在語音頻道中。"
     channel_left: "已離開語音頻道。"

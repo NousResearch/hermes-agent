@@ -20,6 +20,7 @@ from typing import Any, Optional
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.voice_realtime.bridge import DiscordVoiceTurnRunner
+from gateway.voice_realtime.calls import voice_channel_config
 from hermes_cli.config import load_config_readonly
 from speech.voice.grok_live_client import GrokVoiceSurfaceConfig, load_surface_config
 from speech.voice.live_delegation import LiveDelegationController
@@ -127,7 +128,8 @@ class GatewayVoiceRealtimeMixin:
     @staticmethod
     def _voice_realtime_config() -> GrokVoiceSurfaceConfig:
         """The effective ``voice`` section (managed layer and ``${VAR}`` expansion included)."""
-        return load_surface_config((load_config_readonly() or {}).get("voice"))
+        voice = (load_config_readonly() or {}).get("voice")
+        return voice_channel_config(voice) or load_surface_config(voice)
 
     def _session_realtime_config(self, session: Any) -> GrokVoiceSurfaceConfig:
         """The config *session* was started with (its own profile's ``voice``), else the gateway's.

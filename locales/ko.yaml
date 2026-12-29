@@ -678,7 +678,7 @@ gateway:
     channel_deps_missing: "음성 의존성이 없어요(PyNaCl / davey). 실행하세요: `{hint}`"
     channel_join_permissions: "음성 채널 참여에 실패했어요. 봇 권한(Connect + Speak)을 확인하세요."
     channel_joined: "음성 채널 **{name}**에 참여했어요.\n답변을 음성으로 말하고 사용자의 말을 들을게요. 연결을 끊으려면 /voice leave를 사용하세요."
-    channel_pipeline_supervisor: "음성 파이프라인: **실시간 감독 (grok)** — 즉시 답하고, 실제 작업은 Hermes에 맡겨요."
+    channel_pipeline_supervisor: "음성 파이프라인: **실시간 감독 ({provider})** — 즉시 답하고, 실제 작업은 Hermes에 맡겨요."
     channel_pipeline_classic: "음성 파이프라인: **기존 음성 인식** (녹음 → STT → 에이전트 → TTS)."
     channel_not_joined: "음성 채널에 참여하고 있지 않아요."
     channel_left: "음성 채널에서 나갔어요."

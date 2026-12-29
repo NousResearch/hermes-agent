@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 
-# ``"name": "value"`` or a number in text that is not valid JSON as a whole; a truncated value runs to the end.
+# ``"name": `` with its string or number, or up to the bracket of its list or object, in text that is not valid
+# JSON as a whole; a truncated string runs to the end.
 _JSON_TEXT_FIELD_RE = re.compile(
-    r'("([^"\\\n]{1,128}+)"\s*+:\s*+(")?+)(?(3)(?:[^"\\]|\\.)++\\?|-?\d[\w.+\-]*+)', re.DOTALL)
+    r'("([^"\\\n]{1,128}+)"\s*+:\s*+(")?+)(?(3)(?:[^"\\]|\\.)++\\?|(?:-?\d[\w.+\-]*+|(?=([\[{]))))', re.DOTALL)
 # Header names that hold a credential but do not end in a word for one.
 _CREDENTIAL_HEADERS = frozenset({"cookie", "set-cookie", "proxy-authorization"})
 
@@ -47,8 +48,28 @@ def _shown(value: Any) -> str:
         masked = _shown_json(parsed)
         if masked != parsed:
             return json.dumps(masked)
-    return _redacted(_JSON_TEXT_FIELD_RE.sub(
-        lambda m: f"{m[1]}***" if _is_credential_name(m[2]) else m[0], text))
+    return _redacted(_mask_json_fields(text))
+
+
+def _mask_json_fields(text: str) -> str:
+    """*text* with the values of its credential-named JSON fields masked, for text that is not JSON as a whole."""
+    shown, pos = [], 0
+    while match := _JSON_TEXT_FIELD_RE.search(text, pos):
+        start, end = match.span()
+        shown.append(text[pos:start])
+        pos = end
+        if not _is_credential_name(match[2]):
+            shown.append(match[0])  # stops at an opening bracket, so the fields inside it are searched too
+        elif not match[4]:
+            shown.append(f"{match[1]}***")
+        else:
+            try:
+                value, pos = json.JSONDecoder().raw_decode(text, end)
+                masked = _shown_json(value, match[2])
+            except (ValueError, RecursionError):  # cut off or not JSON: where the value ends is unknown
+                return "".join([*shown, match[1], "***"])
+            shown.append(match[1] + (text[end:pos] if masked == value else json.dumps(masked)))
+    return "".join([*shown, text[pos:]])
 
 
 def _shown_json(value: Any, key: str = "") -> Any:

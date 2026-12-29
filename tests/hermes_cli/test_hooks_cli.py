@@ -404,11 +404,46 @@ def test_credential_fields_are_masked_on_every_output_line(fields, monkeypatch):
     '{"api_key_value": "s3cr3t',
     '{"Cookie": "s3cr3t", "path": ',
     '{"X-Api-Key": 918273645546372819, "path": ',
+    # lists and objects under a credential name, whole and cut off
+    'headers: {"Set-Cookie": ["sid=s3cr3t"]}',
+    'headers: {"Set-Cookie": [["sid=s3cr3t"], ["other=s3cr3t"]]}',
+    'sending {"token": ["a]b", {"v": "s3cr3t"}]} now',
+    'sending {"token": {"prod": "s3cr3t"}} now',
+    '{"token": ["s3cr3t"],',
+    '{"token": ["a", "s3cr3t',
+    '{"password": [918273645546372819]',
+    '{"password": [1, 918273645546372819',
+    '{"token": [s3cr3t], "path": "a.env"}',
+    'prefix {"items": [{"token": "s3cr3t"}]}',
+    'prefix {"items": [{"token": ["s3cr3t"]}]}',
 ])
 def test_credential_fields_are_masked_in_output_that_is_not_valid_json(text):
     out = _printed(stdout=text)
     assert "***" in out
     assert not [secret for secret in _SECRET_TEXTS if secret in out]
+
+
+def test_a_very_deep_list_in_mixed_text_is_masked():
+    assert "stdout: got {\"token\": ***\n" in _printed(stdout='got {"token": ' + "[" * 100_000 + '"s3cr3t"')
+
+
+def test_masked_lists_leave_the_text_around_them_readable():
+    out = _printed(stdout='got {"Set-Cookie": ["sid=s3cr3t"], "path": "a.env", "token": ["s3cr3t", "x"]} in 3 ms')
+    assert 'stdout: got {"Set-Cookie": ["***"], "path": "a.env", "token": ["***", "***"]} in 3 ms\n' in out
+
+
+@pytest.mark.parametrize("text", [
+    'got {"token": [], "path": [1,2], "names": ["a", "b"]} now',
+    'got {"password": {"min_length":8, "required":true}} now',
+])
+def test_ordinary_lists_and_objects_in_mixed_text_are_unchanged(text):
+    assert f"stdout: {text}\n" in _printed(stdout=text)
+
+
+def test_redaction_opt_out_shows_exact_lists_in_mixed_text(monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    text = 'headers: {"Set-Cookie": ["sid=s3cr3t"]}'
+    assert f"stdout: {text}\n" in _printed(stdout=text)
 
 
 def test_masking_leaves_ordinary_output_alone():

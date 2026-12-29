@@ -93,3 +93,11 @@ def test_the_relayed_text_is_never_cut_through_a_secret(depth, limit):
     plain = "word " * 200
     [call] = _run(_Agent(depth), content=plain if depth else "", reasoning=None if depth else plain)
     assert call[2 if not depth else 1].strip() == plain[:limit].strip()
+
+
+@pytest.mark.parametrize("text", [
+    "https://example.test/" + "p/" * 235 + "sk-" + "proj-" + "Ab3dE6fG9h" * 4,  # one word: no place to cut before the key
+    "-----BEGIN RSA " + "PRIVATE KEY-----\n" + ("MIIEpAIBAAKCAQEA7Yx" + "b" * 44 + "\n") * 20,
+])
+def test_no_empty_reasoning_event_when_nothing_can_be_shown(text):
+    assert _run(_Agent(0), content="", reasoning=text) == []

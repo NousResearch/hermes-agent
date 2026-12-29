@@ -216,6 +216,8 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
     if not reasoning_text:
         return
     reasoning_text = reasoning_text[:clean_cut(reasoning_text, 500, redact_for_egress, keep="head")]
+    if not reasoning_text:  # it starts with a secret longer than the cut
+        return
     try:
         agent.tool_progress_callback("reasoning.available", "_thinking", reasoning_text, None)
     except Exception:

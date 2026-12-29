@@ -246,13 +246,14 @@ def checkpoint_agent_kwargs(config):
 def worker_disabled_toolsets(policy, config):
     """``agent.disabled_toolsets`` of the frozen config, as the in-process turn passes it: a disabled
     toolset's tools stay out even when another enabled toolset carries them. A card's worker always keeps
-    the tools it reports its result with, so an entry that carries them is left out there."""
+    the tools it reports its result with, so an entry that would remove one is left out there."""
     from agent.skill_utils import parse_config_string_list
-    from tools.toolsets import resolve_toolset
+    from tools.toolsets import _select_tool_names, resolve_toolset
     names = parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets"))
     if policy.kanban_json is not None:
         card_tools = set(resolve_toolset("kanban"))
-        names = [name for name in names if card_tools.isdisjoint(resolve_toolset(name))]
+        # Asked of the real subtraction: a platform bundle lists the Kanban tools but does not remove them.
+        names = [name for name in names if card_tools <= _select_tool_names(["kanban"], [name], quiet_mode=True)]
     return names or None
 
 

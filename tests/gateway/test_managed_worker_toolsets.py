@@ -8,12 +8,12 @@ from tests.gateway.test_managed_turn_contract import assignment
 from tools.toolsets import _select_tool_names
 
 
-def _worker_tools(tmp_path, monkeypatch, disabled, *, card=False):
+def _worker_tools(tmp_path, monkeypatch, disabled, *, card=False, enabled=('terminal', 'web')):
     """The tool names a worker of a profile with *disabled* offers its model."""
     frame, _ = assignment(tmp_path, monkeypatch)
     config = json.loads(frame['policy']['config_json'])
     config.setdefault('agent', {})['disabled_toolsets'] = disabled
-    frame['policy'].update(config_json=json.dumps(config), toolsets=['terminal', 'web'])
+    frame['policy'].update(config_json=json.dumps(config), toolsets=list(enabled))
     if card:
         frame['policy'].update(source='kanban', kanban_json=json.dumps({'task_id': 't_card'}))
         monkeypatch.setattr('gateway.session_kanban.bind_worker_context',
@@ -37,6 +37,14 @@ def test_a_cards_worker_can_always_report_its_result(tmp_path, monkeypatch, disa
     tools = _worker_tools(tmp_path, monkeypatch, disabled, card=True)
     assert {'kanban_complete', 'kanban_block', 'kanban_heartbeat'} <= tools
     assert ('web_search' in tools) is ('search' not in disabled)
+
+
+def test_a_cards_worker_leaves_out_the_tools_of_a_disabled_platform_bundle(tmp_path, monkeypatch):
+    enabled = ('terminal', 'discord', 'discord_admin')
+    assert {'discord', 'discord_admin'} <= _worker_tools(tmp_path, monkeypatch, [], card=True, enabled=enabled)
+    tools = _worker_tools(tmp_path, monkeypatch, ['hermes-discord'], card=True, enabled=enabled)
+    assert not {'discord', 'discord_admin'} & tools
+    assert {'terminal', 'kanban_complete', 'kanban_block', 'kanban_heartbeat'} <= tools
 
 
 def test_a_chat_worker_gets_no_kanban_tools_from_a_profile_that_disables_them(tmp_path, monkeypatch):

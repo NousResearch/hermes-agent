@@ -5,7 +5,7 @@ execute_code spills stdout with its own cap (``MAX_SPILLED_STDOUT_BYTES``). When
 or a spill write/close fails, the saved file holds only a prefix of the stream, so the
 structured result and the model-facing note must not claim complete recovery. The terminal
 test drives the real collector, native finalizer and foreground result formatter; nothing is
-patched except the cap/close itself.
+patched except the cap/close itself. The kernel test runs a real session kernel past its cap.
 """
 
 import json
@@ -49,7 +49,6 @@ def _hit_cap(collector):
 def _fail_close(collector):
     collector.append("abc " * 100)
     collector._spill_fh.close = lambda: (_ for _ in ()).throw(OSError("disk gone"))
-    return None
 
 
 @pytest.mark.parametrize("make_partial", [_hit_cap, _fail_close], ids=["cap-hit", "close-failed"])
@@ -90,3 +89,23 @@ def test_capped_execute_code_stdout_spill_is_flagged_incomplete(tmp_path, monkey
     assert "stdout_spill_capped" not in full
     assert "FULL output" in full["warning"]
     assert Path(full["stdout_spill_path"]).read_text(encoding="utf-8") == "y" * 300
+
+
+def test_capped_session_kernel_spill_is_flagged_incomplete(tmp_path, monkeypatch):
+    """The session kernel, which runs every local cell, writes its own spill file with its own cap."""
+    from tests.tools.test_code_kernel import _kernel_config, _run
+    from tools.code_kernel import shutdown_all_kernels
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    shutdown_all_kernels()
+    try:
+        with _kernel_config():
+            capped = _run("print('x' * 5_100_000 + 'THE_END')")
+            full = _run("print('y' * 1_100_000 + 'THE_END')")
+    finally:
+        shutdown_all_kernels()
+    assert capped["stdout_spill_capped"] is True
+    assert "FULL output" not in capped["warning"] and "INCOMPLETE" in capped["warning"]
+    assert "THE_END" not in Path(capped["stdout_spill_path"]).read_text(encoding="utf-8")
+    assert "stdout_spill_capped" not in full and "FULL output saved" in full["warning"]
+    assert "THE_END" in Path(full["stdout_spill_path"]).read_text(encoding="utf-8")

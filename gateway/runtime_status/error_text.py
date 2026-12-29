@@ -18,12 +18,17 @@ def masked_error_text(value: Any) -> Any:
 
 def mask_saved_errors(record: Any) -> Any:
     """A status record read back from disk with its error texts masked: an older version wrote them raw,
-    and entries of platforms that do not report again are carried over into every later write."""
+    the file of a stopped gateway or a leftover profile may never be rewritten, and entries that are not
+    reported again are carried over into every later write."""
     if not isinstance(record, dict):
         return record
     platforms = record.get("platforms")
     entries = platforms.values() if isinstance(platforms, dict) else ()
-    for entry, key in ((record, "exit_reason"), *((entry, "error_message") for entry in entries)):
-        if isinstance(entry, dict) and entry.get(key):
+    parked = record.get("parked_profiles")
+    texts = [(record, "exit_reason"), (record, "multiplex_standalone_reason")]
+    texts += [(entry, "error_message") for entry in entries if isinstance(entry, dict)]
+    texts += [(parked, name) for name in parked] if isinstance(parked, dict) else []
+    for entry, key in texts:
+        if entry.get(key):
             entry[key] = masked_error_text(entry[key])
     return record

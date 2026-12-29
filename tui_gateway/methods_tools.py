@@ -103,7 +103,6 @@ def _tools_mod(module: str):
 
 
 _stripped = lambda v: bool(str(v or "").strip())
-_nonempty = lambda v: not (v is None or str(v) == "")
 _NAME = (("name", _stripped),)
 _NAME_SESSION = (("name", _stripped), ("session_id", _stripped))
 
@@ -500,8 +499,8 @@ def _dispatch_quick(rid, params, session, name, arg):
         # Sanitized env: the TUI server process holds every API key in os.environ.
         env = _tools_mod("terminal_backends.local").build_subprocess_env()
         r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))  # noqa: S604 -- quick_commands are user-authored shell snippets from config, never model input
-        output = _joined_output(r)[:4000]
-        output = _tools_mod("agent.redact").redact_sensitive_text(output) if output else output
+        output = _tools_mod("agent.redaction.cut").hidden_head(
+            _joined_output(r), 4000, _tools_mod("agent.redact").redact_sensitive_text)
         if r.returncode != 0:
             return _err(rid, 4018, output or f"quick command failed with exit code {r.returncode}")
         return _exec_out(rid, output)
@@ -663,7 +662,8 @@ def _prompt_builtin(module: str, fn: str, kw: str = ""):
 
     def cmd(rid, params, session, name, arg):
         build = getattr(_tools_mod(module), fn)
-        return _ok(rid, {"type": "send", "message": build(**{kw: arg}) if kw else build(arg)})
+        msg = build(**{kw: arg}) if kw else build(arg)
+        return _ok(rid, {"type": "send", "message": msg, "display": _skill_scaffold_projection(msg)})  # ty: ignore[unresolved-reference]  # rebound from server.py
     return cmd
 
 
@@ -685,8 +685,8 @@ def _cmd_init(rid, params, session, name, arg):
         cwd = get_session_cwd(skey) if skey else None
     if not (cwd and os.path.isdir(cwd)):  # a deleted project/removed worktree must not win
         cwd = _session_cwd(session) if session else None
-    return _ok(rid, {"type": "send", "message": build_init_prompt_for_cwd(
-        extra=arg, cwd=cwd, session_key=skey)})
+    msg = build_init_prompt_for_cwd(extra=arg, cwd=cwd, session_key=skey)
+    return _ok(rid, {"type": "send", "message": msg, "display": _skill_scaffold_projection(msg)})  # ty: ignore[unresolved-reference]  # rebound from server.py
 
 
 def _cmd_moa(rid, params, session, name, arg):
@@ -917,7 +917,7 @@ def _cmd_compress(rid, params, session, name, arg):
     except SessionNotOwned as exc:
         return _session_not_owned_err(rid, exc)
     except Exception as exc:
-        _tools_mod("agent.conversation_compression").finalize_context_engine_compression_notification(
+        _tools_mod("agent.compaction.conversation_compression").finalize_context_engine_compression_notification(
             session["agent"], committed=False)
         return _err(rid, 5009, f"compress failed: {exc}")
 
@@ -1557,7 +1557,7 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, {"ok": True, "name": name, "server": _mcp_summarize_server(name, saved)})
 
 
-@_mcp_rpc("set_api_key", (*_NAME, ("value", _nonempty)))
+@_mcp_rpc("set_api_key", (*_NAME, ("value", _stripped)))
 def _(rid, params: dict) -> dict:
     """Secret → profile .env under ``env_var`` (default ``MCP_<NAME>_API_KEY``); config.yaml gets only
     a ``${ENV}`` reference (Bearer header for http, ``env`` entry for stdio)."""
@@ -1660,7 +1660,13 @@ def _plugin_rows_in_snapshot() -> list[dict]:
     # pins power the desktop's "Update to <pin>" affordance; titles are the server-sentence display
     # names. One live-catalog resolution for the whole listing (see ``catalog_rows_maps``).
     pins, versions, titles, defaults = cat.catalog_rows_maps()
-    ref_pins = pc._read_install_metadata()  # ``--ref`` installs: pinned_sha so the desktop can show the pin
+    try:  # ``--ref`` installs: pinned_sha so the desktop can show the pin
+        ref_pins = pc._read_install_metadata()
+    except pc.PluginOperationError as exc:
+        # One unreadable sidecar must not blank the whole inventory (or fail a toggle that already
+        # applied); install/update/remove still refuse on it.
+        logger.warning("Plugin list without pin info: %s", exc)  # ty: ignore[unresolved-reference]  # server globals
+        ref_pins = {}
     # git installs the last update check found behind (the gateway's daily check or `check-updates`); no
     # network here — the listing must stay fast.
     git_updates = _tools_mod("hermes_cli.plugins_cadence").cached_git_updates(ref_pins)
@@ -1690,6 +1696,7 @@ def _plugin_rows_in_snapshot() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
+            **(cat.installed_source_fields(_dir_path) if _dir_path else {}),
             **provenance,
             "catalog_default": provenance.get("catalog_name") in defaults,
             **({"update_available": True, "update_target": target}

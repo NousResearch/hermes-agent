@@ -30,6 +30,17 @@ def handlers(connection):
             'preview.restart': partial(preview_restart, connection)}
 
 
+def _refuse_owned_elsewhere(authority, live, prefix):
+    """No launch policy: this runtime did not launch the session. ``/bg`` and ``/btw`` of a messaging
+    chat name that chat, as ``slash.exec`` does (gateway/session_commands.py); the rest stay bare."""
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+    from gateway.session_local import refuse_unless_local_command
+    platform = getattr(getattr(live.source, 'platform', None), 'value', None)
+    if prefix in ('bg', 'btw') and platform not in PLATFORMS_WITHOUT_MESSAGING_INGRESS:
+        refuse_unless_local_command(authority.runner, live.source, command=prefix)
+    raise AuthorityRefusal('permission_denied')
+
+
 def _admit(connection, ref, params, prefix, required='text', optional=(), attachments=False):
     """Shared admission: ``(live, policy, text, task_id)`` or a refusal before any work starts."""
     text = params.get(required)
@@ -50,7 +61,7 @@ def _admit(connection, ref, params, prefix, required='text', optional=(), attach
     live = authority.sessions[ref.session_id]
     policy = policy_for_source(authority.runner, live.source)
     if policy is None:
-        raise AuthorityRefusal('permission_denied')
+        _refuse_owned_elsewhere(authority, live, prefix)
     return live, policy, text, f'{prefix}_{uuid.uuid4().hex[:6]}'
 
 

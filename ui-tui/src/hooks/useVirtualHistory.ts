@@ -10,6 +10,9 @@ import {
   useSyncExternalStore
 } from 'react'
 
+import { safeSignedGeometry, safeUnsignedGeometry, upperBound } from './useVirtualHistory/geometry.js'
+import { ReadingPlaceKeeper } from './useVirtualHistory/readingPlace.js'
+
 const ESTIMATE = 4
 // Overscan was 40 (= viewport) which is way more than needed when heights
 // are well-estimated.  Cutting in half saves ~20 mounted items per scroll
@@ -49,7 +52,6 @@ const FREEZE_RENDERS = 2
 // 25-item commit was the dominant contributor to the 100ms+ p99 frames.
 const SLIDE_STEP = 12
 const MAX_VIRTUAL_ITEM_HEIGHT = 100_000
-const MAX_VIRTUAL_GEOMETRY = 1_000_000_000
 
 const NOOP = () => {}
 
@@ -69,12 +71,6 @@ const measuredHeight = (node: unknown): number => {
 
   return read ? Math.ceil(read.call((node as MeasuredNode).yogaNode)) : Number.NaN
 }
-
-const safeUnsignedGeometry = (value: number, fallback = 0): number =>
-  Number.isFinite(value) && value >= 0 && value <= MAX_VIRTUAL_GEOMETRY ? value : fallback
-
-const safeSignedGeometry = (value: number, fallback = 0): number =>
-  Number.isFinite(value) && Math.abs(value) <= MAX_VIRTUAL_GEOMETRY ? value : fallback
 
 export const pruneVirtualHeightCache = (cache: Map<string, number>, items: readonly { key: string }[]): void => {
   const active = new Set(items.map(item => item.key))
@@ -97,19 +93,6 @@ export const virtualHistorySnapshotKey = (s?: ScrollBoxHandle | null): string =>
   const viewportHeight = safeUnsignedGeometry(s.getViewportHeight())
 
   return `${s.isSticky() ? ~bin : bin}:${viewportHeight}`
-}
-
-const upperBound = (arr: ArrayLike<number>, target: number, length = arr.length) => {
-  let lo = 0
-  let hi = length
-
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-
-    arr[mid]! <= target ? (lo = mid + 1) : (hi = mid)
-  }
-
-  return lo
 }
 
 export const shouldSetVirtualClamp = ({
@@ -147,6 +130,61 @@ export const ensureVirtualItemHeight = (
   heights.set(key, seeded)
 
   return seeded
+}
+
+const scaleHeights = (heights: Map<string, number>, ratio: number) => {
+  for (const [k, h] of heights) {
+    const scaled = Math.round(h * ratio)
+
+    if (validMeasuredHeight(scaled)) {
+      heights.set(k, scaled)
+    } else {
+      heights.delete(k)
+    }
+  }
+}
+
+/** Where the viewport is, or where `restoredTop` is about to put it. */
+const readViewport = (s: null | ScrollBoxHandle, restoredTop: null | number) => ({
+  pendingDelta: restoredTop === null ? safeSignedGeometry(s?.getPendingDelta() ?? 0) : 0,
+  recentManual: Date.now() - (s?.getLastManualScrollAt() ?? 0) < 1200,
+  sticky: restoredTop === null && (s?.isSticky() ?? true),
+  top: restoredTop ?? safeUnsignedGeometry(s?.getScrollTop() ?? 0),
+  vp: safeUnsignedGeometry(s?.getViewportHeight() ?? 0)
+})
+
+// Give the renderer the mounted-row coverage for passive scroll clamping.
+// Clamp MUST use the EFFECTIVE (deferred) range, not the immediate one.
+// During fast scroll, immediate [start,end] may already cover the new
+// scrollTop position, but children still render at the deferred range.
+// If clamp used immediate bounds, render-node-to-output's drain-gate
+// would drain past the deferred children's span → viewport lands in
+// spacer → white flash.
+const setMountedClamp = (
+  s: ScrollBoxHandle,
+  offsets: ArrayLike<number>,
+  effStart: number,
+  effEnd: number,
+  n: number,
+  vp: number
+) => {
+  const effTopSpacer = offsets[effStart] ?? 0
+  const effBottom = offsets[effEnd] ?? offsets[n] ?? 0
+  const clampMin = effStart === 0 ? 0 : effTopSpacer
+  // Preserve the intentional open tail: when the mounted range reaches
+  // the final row, Yoga may already know about growth that the measured
+  // height cache has not reconciled yet. A finite estimated clamp would
+  // trap a manual, non-sticky viewport above that newly grown tail.
+  const clampMax = effEnd === n ? Number.POSITIVE_INFINITY : Math.max(effTopSpacer, effBottom - vp)
+
+  if (
+    safeUnsignedGeometry(clampMin, -1) >= 0 &&
+    (clampMax === Number.POSITIVE_INFINITY || safeUnsignedGeometry(clampMax, -1) >= clampMin)
+  ) {
+    s.setClampBounds(clampMin, clampMax)
+  } else {
+    s.setClampBounds(undefined, undefined)
+  }
 }
 
 export function useVirtualHistory(
@@ -192,6 +230,7 @@ export function useVirtualHistory(
   const [measuredHeightVersion, bumpMeasuredHeightVersion] = useState(0)
   const metrics = useRef({ sticky: true, top: 0, vp: 0 })
   const lastScrollTopRef = useRef(0)
+  const [reader] = useState(() => new ReadingPlaceKeeper())
 
   // Width change: scale cached heights by oldCols/newCols instead of clearing
   // (clearing forces a pessimistic back-walk mounting ~190 rows at once, each
@@ -219,6 +258,7 @@ export function useVirtualHistory(
     freezeRenders.current = 0
     skipMeasurement.current = false
     lastScrollTopRef.current = 0
+    reader.reset()
     offsetVersion.current++
   }
 
@@ -228,20 +268,14 @@ export function useVirtualHistory(
     offsetVersion.current++
   }
 
+  reader.follow(items, columns, nativeMode)
+
   if (prevColumns.current !== columns && prevColumns.current > 0 && columns > 0) {
     const ratio = prevColumns.current / columns
 
     prevColumns.current = columns
 
-    for (const [k, h] of heights.current) {
-      const scaled = Math.round(h * ratio)
-
-      if (validMeasuredHeight(scaled)) {
-        heights.current.set(k, scaled)
-      } else {
-        heights.current.delete(k)
-      }
-    }
+    scaleHeights(heights.current, ratio)
 
     offsetVersion.current++
     skipMeasurement.current = true
@@ -257,8 +291,14 @@ export function useVirtualHistory(
   // sticky state, target scroll position, and viewport height so resize-only
   // changes still recompute the mounted transcript window.
   const subscribe = useCallback(
-    (cb: () => void) => (hasScrollRef ? scrollRef.current?.subscribe(cb) : null) ?? NOOP,
-    [hasScrollRef, scrollRef]
+    (cb: () => void) =>
+      (hasScrollRef
+        ? scrollRef.current?.subscribe(() => {
+            reader.note(scrollRef.current, offsetsCache.current.arr, offsetsCache.current.n)
+            cb()
+          })
+        : null) ?? NOOP,
+    [hasScrollRef, reader, scrollRef]
   )
 
   useSyncExternalStore(
@@ -306,12 +346,9 @@ export function useVirtualHistory(
 
   const offsets = offsetsCache.current.arr
   const total = offsets[n] ?? 0
-  const top = safeUnsignedGeometry(scrollRef.current?.getScrollTop() ?? 0)
-  const pendingDelta = safeSignedGeometry(scrollRef.current?.getPendingDelta() ?? 0)
+  const restoredTop = reader.restoredTop(scrollRef.current, offsets)
+  const { pendingDelta, recentManual, sticky, top, vp } = readViewport(scrollRef.current, restoredTop)
   const target = safeUnsignedGeometry(top + pendingDelta)
-  const vp = safeUnsignedGeometry(scrollRef.current?.getViewportHeight() ?? 0)
-  const sticky = scrollRef.current?.isSticky() ?? true
-  const recentManual = Date.now() - (scrollRef.current?.getLastManualScrollAt() ?? 0) < 1200
 
   // During a freeze, drop the frozen range if items shrank past its start
   // (/clear, compaction) — clamping would collapse to an empty mount and
@@ -421,7 +458,7 @@ export function useVirtualHistory(
   // PageUp skips this; the clamp holds the viewport at the mounted edge
   // during catch-up so there's no blank screen. Only caps range GROWTH;
   // shrinking is unbounded.
-  if (!nativeMode && !frozenRange && prevRange.current && vp > 0) {
+  if (!nativeMode && !frozenRange && prevRange.current && vp > 0 && restoredTop === null) {
     const velocity = Math.abs(top - lastScrollTopRef.current) + Math.abs(pendingDelta)
 
     if (velocity > vp * 2) {
@@ -462,7 +499,7 @@ export function useVirtualHistory(
   // Inverted range (large jump with deferred value lagging) or sticky snap
   // (scrollToBottom needs the tail mounted NOW so maxScroll lands on content,
   // not bottomSpacer) — skip deferral.
-  if (effStart > effEnd || sticky) {
+  if (effStart > effEnd || sticky || restoredTop !== null) {
     effStart = start
     effEnd = end
   }
@@ -579,31 +616,8 @@ export function useVirtualHistory(
       return
     }
 
-    // Give the renderer the mounted-row coverage for passive scroll clamping.
-    // Clamp MUST use the EFFECTIVE (deferred) range, not the immediate one.
-    // During fast scroll, immediate [start,end] may already cover the new
-    // scrollTop position, but children still render at the deferred range.
-    // If clamp used immediate bounds, render-node-to-output's drain-gate
-    // would drain past the deferred children's span → viewport lands in
-    // spacer → white flash.
     if (s && shouldSetVirtualClamp({ itemCount: n, liveTailActive, sticky, viewportHeight: vp })) {
-      const effTopSpacer = offsets[effStart] ?? 0
-      const effBottom = offsets[effEnd] ?? total
-      const clampMin = effStart === 0 ? 0 : effTopSpacer
-      // Preserve the intentional open tail: when the mounted range reaches
-      // the final row, Yoga may already know about growth that the measured
-      // height cache has not reconciled yet. A finite estimated clamp would
-      // trap a manual, non-sticky viewport above that newly grown tail.
-      const clampMax = effEnd === n ? Number.POSITIVE_INFINITY : Math.max(effTopSpacer, effBottom - vp)
-
-      if (
-        safeUnsignedGeometry(clampMin, -1) >= 0 &&
-        (clampMax === Number.POSITIVE_INFINITY || safeUnsignedGeometry(clampMax, -1) >= clampMin)
-      ) {
-        s.setClampBounds(clampMin, clampMax)
-      } else {
-        s.setClampBounds(undefined, undefined)
-      }
+      setMountedClamp(s, offsets, effStart, effEnd, n, vp)
     } else {
       s?.setClampBounds(undefined, undefined)
     }
@@ -655,9 +669,13 @@ export function useVirtualHistory(
     // Sticky/live-tail positioning is owned by ScrollBox's bottom-follow
     // logic. Manual viewports need an additive adjustment that leaves any
     // pending input intact; scrollTo would clear that intent and other state.
-    if (s && anchorDelta !== 0 && !s.isSticky()) {
-      s.adjustScrollTop(anchorDelta)
+    if (s && !reader.restore(s, offsets, anchorDelta, heights.current)) {
+      if (anchorDelta !== 0 && !s.isSticky()) {
+        s.adjustScrollTop(anchorDelta)
+      }
     }
+
+    reader.note(s, offsets, n)
 
     if (s) {
       const next = {
@@ -693,6 +711,7 @@ export function useVirtualHistory(
     n,
     nativeMode,
     offsets,
+    reader,
     scrollRef,
     sticky,
     top,

@@ -18,6 +18,12 @@ from hermes_cli.config_schema import (
 import sqlite_support
 
 
+def test_usage_window_fallback_requires_explicit_opt_in():
+    assert FallbackSection.parse({}).on_usage_window is False
+    assert FallbackSection.parse(DEFAULT_CONFIG["fallback"]).on_usage_window is False
+    assert FallbackSection.parse({"on_usage_window": True}).on_usage_window is True
+
+
 def test_parse_valid_coercions_and_nullable_false_as_none():
     """Valid YAML forms coerce cleanly with zero SchemaProblems."""
     db = DatabaseSection.parse(

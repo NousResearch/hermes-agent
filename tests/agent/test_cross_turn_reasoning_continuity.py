@@ -6,7 +6,7 @@ variants of one OpenAI family read each other's blobs.
 """
 import pytest
 
-from agent.context_compressor import _prune_stale_reasoning_replay
+from agent.compaction.context_compressor import _prune_stale_reasoning_replay
 from agent.transports.codex import ResponsesApiTransport
 
 _OPENAI = "https://api.openai.com/v1"

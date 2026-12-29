@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
+from agent.compaction.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
 from agent.model_metadata import (
     _is_cjk_token_dense_char,
     estimate_messages_tokens_rough,
@@ -19,7 +19,7 @@ def test_message_estimate_counts_korean_content_as_token_dense():
 
 
 def test_cjk_tail_does_not_expand_to_english_char_budget():
-    with patch("agent.context_compressor.get_model_context_length", return_value=65536):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=65536):
         compressor = ContextCompressor(
             "test/model",
             protect_first_n=3,

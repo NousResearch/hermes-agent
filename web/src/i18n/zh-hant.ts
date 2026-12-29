@@ -217,7 +217,6 @@ export const zhHant: Translations = {
 
   models: {
     modelsUsed: "使用模型數",
-    estimatedCost: "預估費用",
     tokens: "Token",
     sessions: "工作階段",
     avgPerSession: "平均/工作階段",
@@ -797,6 +796,12 @@ export const zhHant: Translations = {
       "工作區路徑（選填，留空則依負責人推導）",
     logTruncated: "（顯示最後 100 KB — 完整日誌位於 ",
     logAt: "）",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用先前登入 ${name} 的帳戶。`,
+    keep: "保留",
+    signOut: "登出",
+    signedOut: (name: string) => `已登出 ${name}。`,
   },
   channelsCatalog: {
     title: "可安裝",

@@ -151,6 +151,14 @@ def _mark_entitlement_rejected_model(agent, api_error) -> bool:
     return True
 
 
+def is_rate_limit_cooldown_active(agent, now: float | None = None) -> bool:
+    """True while the primary's armed cooldown has not reached its deadline. The one reader of
+    ``_rate_limited_until`` as a decision; missing, ``None`` and ``0`` all mean no cooldown.
+    ``now`` is a ``hermes_time.deadline_clock()`` reading."""
+    current = hermes_time.deadline_clock() if now is None else now
+    return (getattr(agent, "_rate_limited_until", 0) or 0) > current
+
+
 def primary_still_benched(agent) -> bool:
     """True when a rebuilt agent would retry a benched primary (#167360): the agent was built on a
     resolution-time fallback (the gateway re-resolves the primary every turn), or an active fallback
@@ -160,7 +168,7 @@ def primary_still_benched(agent) -> bool:
     rt = getattr(agent, "_primary_runtime", None)
     if getattr(agent, "_fallback_activated", False) is not True or not isinstance(rt, dict):
         return False
-    if (getattr(agent, "_rate_limited_until", 0) or 0) > hermes_time.deadline_clock():
+    if is_rate_limit_cooldown_active(agent):
         return True
     provider, model = str(rt.get("provider") or "").strip().lower(), str(rt.get("model") or "").strip()
     from hermes_cli.chat_catalog import is_known_non_chat_model

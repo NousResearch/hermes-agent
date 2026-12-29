@@ -3,6 +3,7 @@
 through ``tools.skill_manager_tool`` so that module owns it."""
 
 from contextlib import suppress
+from contextvars import ContextVar
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
 
@@ -15,7 +16,8 @@ import tempfile
 from pathlib import Path
 
 from agent.skill_utils import DIST_SWAP_DIR
-from tools.builtin.files.fuzzy import fuzzy_find_and_replace
+from tools.builtin.files.fuzzy import (
+    _PRECISE_STRATEGIES, _SIMILARITY_TIER, _find_spans, fuzzy_find_and_replace)
 from tools.skill_manager_guards import _is_path_redirect
 from utils import atomic_write_bytes
 
@@ -23,6 +25,31 @@ logger = logging.getLogger("tools.skill_manager_tool")
 
 _BATCH_OP_ACTIONS = {"create", "patch", "write_file", "remove_file"}
 _BATCH_MAX_OPS = 20
+# Inside a batch: real file path -> its text before each patch applied so far, oldest first.
+_batch_history: ContextVar[dict[str, list[str]] | None] = ContextVar("skill_batch_history", default=None)
+
+
+def _stale_match_error(history: list[str], content: str, old_string: str, strategy: str | None) -> str | None:
+    """Refuse an approximate match when an earlier patch of this batch replaced the text ``old_string``
+    names and the match is on lines the batch never wrote: that is a different passage which only looks
+    similar. A match on lines the batch did write stays allowed (a follow-up to its own edit)."""
+    find = dict(_SIMILARITY_TIER).get(strategy or "")
+    if find is None or not any(_find_spans(fn, text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
+        return None
+    spans = find(content, old_string)
+    if len(spans) != 1:
+        return None
+    # A replace_all can leave untouched lessons between edits. Require the matched lines
+    # to have survived verbatim in every snapshot; ambiguous identical copies are refused.
+    start, end = spans[0]
+    left = content.rfind("\n", 0, start) + 1
+    right = content.find("\n", max(start, end - 1))
+    block = content[left:right if right >= 0 else len(content)]
+    if any(f"\n{block}\n" not in f"\n{text}\n" for text in history):
+        return None
+    return ("old_string is text that an earlier operation in this batch already replaced. The closest text left "
+            "is a different passage, so it was not changed. Write old_string as the earlier operations leave the "
+            "file, or combine both changes into one operation.")
 
 # --- Per-op argument shape (checked before any effect) ---------------------------------
 # action -> (arg, is_missing, error) checks run before the handler.
@@ -322,7 +349,7 @@ def _rollback(snapshots, results, folders, claims):
     return ("; ".join(notes) if notes else "all touched skills rolled back"), bool(notes)
 
 
-_ADVISORY_KEYS = ("lint_warnings", "lint_hint")
+_ADVISORY_KEYS = ("lint_warnings", "lint_hint", "syntax_error")
 
 
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
@@ -387,9 +414,11 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return tool_error(snap_err, success=False)
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
+        latest = {}  # (skill, file) -> its newest row
         pending = []  # (folder, publish) per applied op: history and usage are written only on commit
         rollback_failed = False
         token = _smt._skill_gate_bypass.set(True)
+        history_token = _batch_history.set({})
         try:
             for i, op in enumerate(operations):
                 try:
@@ -419,8 +448,13 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # Advisory payloads (linter findings, org-sharing note) ride on the op result; the
                 # compact success row otherwise hides them and the model never sees a finding.
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
+                # Report the file the batch leaves behind, not a break a later op already repaired.
+                target = (names[i], Path(op.get("file_path") or "SKILL.md"))
+                latest.get(target, {}).pop("syntax_error", None)
+                latest[target] = entry
                 results.append(entry)
         finally:
+            _batch_history.reset(history_token)
             _smt._skill_gate_bypass.reset(token)
             for _, publish in pending:
                 publish()

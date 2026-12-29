@@ -35,6 +35,20 @@ describe('crash recovery notice', () => {
     expect(third.take()).toEqual([])
   })
 
+  it('does not call an update that replaced the running app a crash, but still catches the next one', () => {
+    const store = memoryStore()
+    createCrashRecoveryTracker({ store, version: '1.0.6' }).beginRun()
+
+    // The installer ended 1.0.6 without a quit, then reopened the app.
+    const updated = createCrashRecoveryTracker({ store, version: '1.0.8', now: () => 300 })
+    updated.beginRun(true)
+    expect(updated.take()).toEqual([])
+
+    const next = createCrashRecoveryTracker({ store, version: '1.0.8' })
+    next.beginRun()
+    expect(next.take()).toEqual([{ kind: 'previous-run-unclean', startedAt: 300, version: '1.0.8' }])
+  })
+
   it('records a recovered renderer once and ignores deliberate teardown reasons', () => {
     const tracker = createCrashRecoveryTracker({ store: memoryStore('garbage'), version: '1.0.0', now: () => 5 })
 

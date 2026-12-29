@@ -169,8 +169,11 @@ command() {{ if [ "$*" = '-v uv' ]; then return 1; fi; builtin command "$@"; }}
 uv_bootstrap_pin() {{ UV_PIN_VERSION=fixture; UV_PIN_URL='{primary}'; UV_PIN_MIRROR=''; UV_PIN_SHA256='{digest}'; }}
 ensure_uv
 """
+    odd_tmp = tmp_path / "odd\\name"  # tar reads a backslash in its own arguments too
+    odd_tmp.mkdir()
     env = {
         **os.environ,
+        "TMPDIR": str(odd_tmp),
         "HERMES_HOME": str(tmp_path / "home"),
         "HOME": str(tmp_path / "home"),
         "HERMES_RUNTIME_DIR": str(tmp_path / "tools"),

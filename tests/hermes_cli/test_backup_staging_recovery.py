@@ -692,41 +692,66 @@ def test_retry_elsewhere_reclaims_a_named_profiles_backup_stages(
     assert stray.read_bytes() == b"not a profile"
 
 
-def test_windows_stage_dir_inherits_parent_acl(tmp_path, monkeypatch):
-    """Regression for #172618: Windows staging must not pass mode=0o700.
+def _windows_dacl_protected(path: Path) -> bool:
+    import win32security
 
-    CPython's ``mkdir(mode=0o700)`` writes a protected DACL that an SMB share
-    may not resolve for the creating session, so ``owner.lock`` then fails with
-    PermissionError. Simulate ``os.name == "nt"`` on this host: native Windows
-    SMB/DACL behaviour is not claimed here. ``_lock`` is stubbed so Linux never
-    imports ``msvcrt``.
-    """
-    from hermes_cli import backup_staging
+    descriptor = win32security.GetFileSecurity(str(path), win32security.DACL_SECURITY_INFORMATION)
+    control, _revision = descriptor.GetSecurityDescriptorControl()
+    return bool(control & win32security.SE_DACL_PROTECTED)
 
-    stage_mkdir_modes: list[int] = []
-    real_mkdir = Path.mkdir
 
-    def tracking_mkdir(self, mode=0o777, parents=False, exist_ok=False):
-        if self.name.startswith(".hermes-backup-stage-"):
-            stage_mkdir_modes.append(mode)
-        return real_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+@pytest.mark.platforms("windows")
+def test_windows_local_stage_dir_stays_private(tmp_path):
+    """Local Windows staging keeps a protected DACL and a real owner.lock."""
+    from hermes_cli.backup_staging import is_backup_staging, staged_backup_file
 
-    monkeypatch.setattr(backup_staging.os, "name", "nt")
-    monkeypatch.setattr(backup_staging, "_lock", lambda lease: None)
-    monkeypatch.setattr(Path, "mkdir", tracking_mkdir)
-
-    with backup_staging.staged_backup_file(tmp_path, "snapshot.db") as staged:
+    with staged_backup_file(tmp_path, "snapshot.db") as staged:
         stage = staged.parent
         lease = stage / "owner.lock"
         assert lease.is_file()
-        assert backup_staging.is_backup_staging(stage)
+        assert is_backup_staging(stage)
+        assert _windows_dacl_protected(stage)
         staged.write_bytes(b"snapshot")
         assert staged.read_bytes() == b"snapshot"
 
-    assert stage_mkdir_modes, "stage directory was not created"
-    assert 0o700 not in stage_mkdir_modes
     assert not stage.exists()
     assert not any(p.name.startswith(".hermes-backup-stage-") for p in tmp_path.iterdir())
+
+
+@pytest.mark.platforms("windows")
+def test_windows_network_destination_decision(tmp_path, monkeypatch):
+    """UNC paths and mapped remote drives inherit; a local drive stays private.
+
+    CI may not mount a real share, so the mapped-drive arm patches only the
+    drive-type lookup.
+    """
+    from hermes_cli import backup_staging
+
+    assert backup_staging.windows_network_destination(Path(r"\\server\share\backups"))
+    assert backup_staging.windows_network_destination(Path(r"\\?\UNC\server\share\backups"))
+    assert not backup_staging.windows_network_destination(tmp_path)
+
+    monkeypatch.setattr(backup_staging, "_windows_drive_type", lambda root: 4)
+    assert backup_staging.windows_network_destination(tmp_path)
+    monkeypatch.setattr(backup_staging, "_windows_drive_type", lambda root: 3)
+    assert not backup_staging.windows_network_destination(tmp_path)
+
+
+@pytest.mark.platforms("windows")
+def test_windows_network_stage_dir_inherits_parent_acl(tmp_path, monkeypatch):
+    """A mapped-network staging dir inherits the parent ACL and still locks."""
+    from hermes_cli import backup_staging
+
+    monkeypatch.setattr(backup_staging, "_windows_drive_type", lambda root: 4)
+    with backup_staging.staged_backup_file(tmp_path, "snapshot.db") as staged:
+        stage = staged.parent
+        assert (stage / "owner.lock").is_file()
+        assert backup_staging.is_backup_staging(stage)
+        assert not _windows_dacl_protected(stage)
+        staged.write_bytes(b"snapshot")
+        assert staged.read_bytes() == b"snapshot"
+
+    assert not stage.exists()
 
 
 @pytest.mark.platforms("posix")

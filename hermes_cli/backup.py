@@ -27,7 +27,7 @@ from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_pa
 from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
 from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db
-from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
+from hermes_cli.backup_staging import mkdir_backup_dir, print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.import_record import protected_destination, record_plain_restore_start
@@ -1092,7 +1092,7 @@ def _create_prefixed_full_backup(
         return None
     backup_dir = hermes_root / _PRE_UPDATE_BACKUPS_DIR
     try:
-        backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        mkdir_backup_dir(backup_dir, parents=True, exist_ok=True)
         with suppress(OSError):
             os.chmod(backup_dir, 0o700)
     except OSError as exc:
@@ -1206,10 +1206,10 @@ def _create_quick_snapshot_locked(
     snap_dir = root / snap_id
     staging_dir = root / f".{snap_id}.{os.getpid()}.partial"
     shutil.rmtree(staging_dir, ignore_errors=True)
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    mkdir_backup_dir(root, parents=True, exist_ok=True)
     if os.name != "nt":
         os.chmod(root, 0o700)
-    staging_dir.mkdir(mode=0o700, exist_ok=False)
+    mkdir_backup_dir(staging_dir, exist_ok=False)
     logger.info("quick snapshot phase=copy status=started id=%s", snap_id)
 
     manifest: dict[str, int] = {}  # rel_path -> file size

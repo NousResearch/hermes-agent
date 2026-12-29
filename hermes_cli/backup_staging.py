@@ -231,6 +231,80 @@ def print_backup_residue(result: bool) -> bool:
     return result
 
 
+_DRIVE_REMOTE = 4  # Win32 GetDriveTypeW: mapped network drive
+
+
+def _windows_unc_path(text: str) -> bool:
+    """True for ``\\\\server\\share`` and ``\\\\?\\UNC\\server\\share`` forms."""
+    normalized = text.replace("/", "\\")
+    if normalized.startswith("\\\\?\\UNC\\") or normalized.startswith("\\\\.\\UNC\\"):
+        return True
+    if normalized.startswith("\\\\?\\") or normalized.startswith("\\\\.\\"):
+        return False
+    return normalized.startswith("\\\\")
+
+
+def _windows_drive_root(text: str) -> str | None:
+    """``C:\\`` for a drive-letter path, including the ``\\\\?\\C:\\`` extended form."""
+    normalized = text.replace("/", "\\")
+    if normalized.startswith("\\\\?\\") and not normalized.startswith("\\\\?\\UNC\\"):
+        normalized = normalized[4:]
+    if len(normalized) >= 2 and normalized[1] == ":":
+        return normalized[0] + ":\\"
+    return None
+
+
+def _windows_drive_type(root: str) -> int:
+    """Win32 ``GetDriveTypeW`` for *root* (``C:\\``)."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # ty: ignore[missing-attribute]
+    kernel32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetDriveTypeW.restype = wintypes.UINT
+    return int(kernel32.GetDriveTypeW(root))
+
+
+def windows_network_destination(path: Path) -> bool:
+    """True when *path* is a Windows UNC share or a mapped network drive.
+
+    Unknown drive types fail closed (False) so a local destination keeps the
+    private ``mode=0o700`` DACL. Off Windows this is always False.
+    """
+    if os.name != "nt":
+        return False
+    raw = os.fspath(path)
+    if _windows_unc_path(raw):
+        return True
+    absolute = os.path.abspath(raw)
+    if _windows_unc_path(absolute):
+        return True
+    root = _windows_drive_root(absolute) or _windows_drive_root(raw)
+    if root is None:
+        return False
+    try:
+        return _windows_drive_type(root) == _DRIVE_REMOTE
+    except OSError:
+        return False
+
+
+def mkdir_backup_dir(
+    path: Path, *, parents: bool = False, exist_ok: bool = False
+) -> None:
+    """Create a backup directory owner-only, except on Windows network destinations.
+
+    Local Windows keeps CPython's ``mkdir(mode=0o700)`` protected DACL so
+    credential-bearing archives stay private (``backup_atomic``, profile
+    transfer). UNC paths and mapped network drives omit the mode: an SMB share
+    may not resolve that client-authored DACL for the creating session, so
+    ``owner.lock`` then fails with PermissionError (gh-118486, #172618).
+    """
+    if windows_network_destination(path):
+        path.mkdir(parents=parents, exist_ok=exist_ok)
+    else:
+        path.mkdir(mode=0o700, parents=parents, exist_ok=exist_ok)
+
+
 def prune_backup_staging(directory: Path, names: list[str]) -> list[str]:
     """Prune owned stages from a backup walk, reclaiming inactive ones as found.
 
@@ -259,14 +333,7 @@ def staged_backup_file(directory: Path, name: str) -> Generator[Path]:
         _ACTIVE.add(stage)
         try:
             try:
-                # CPython mkdir(mode=0o700) writes a protected DACL on Windows
-                # (gh-118486). An SMB share may not resolve that client-authored
-                # ACL for the creating session, so owner.lock then fails with
-                # PermissionError. Inherit the parent/share ACL instead.
-                if os.name == "nt":
-                    stage.mkdir()
-                else:
-                    stage.mkdir(mode=0o700)
+                mkdir_backup_dir(stage)
             except OSError:
                 remove_shell = False  # Creation failed, so this path is not ours.
                 raise

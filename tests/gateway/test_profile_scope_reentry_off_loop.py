@@ -242,3 +242,40 @@ async def test_line_button_tap_reads_no_profile_file_on_the_loop(profile_home, m
 
     bot._client.reply.assert_awaited_once()
     assert opens == [], f"the event loop read the profile's files: {opens}"
+
+
+@pytest.mark.asyncio
+async def test_cache_expiry_compaction_builds_profile_scope_off_the_loop(profile_home):
+    """Cache-expiry compaction is a background task with no prepared scope: entering the
+    chat's profile scope must not read its ``.env``/``config.yaml`` on the event loop,
+    where a stalled open blocks liveness probes until the watchdog exits (#178889)."""
+    from gateway.run import GatewayRunner
+
+    seen = {}
+
+    async def compact_claimed(key, entry, live_agent, action):
+        seen["secret"] = get_secret("PROBE_TOKEN")
+
+    runner = SimpleNamespace(
+        config=SimpleNamespace(multiplex_profiles=True),
+        _resolve_profile_home_for_source=lambda _s: profile_home,
+        _cache_expiry_route=lambda _k: (None, entry, None),
+        _compact_claimed_session=compact_claimed,
+    )
+    runner._profile_scope_key_for_source = GatewayRunner._profile_scope_key_for_source.__get__(runner)
+    runner._async_profile_scope_for_source = GatewayRunner._async_profile_scope_for_source.__get__(runner)
+    runner._profile_scope_for_source = GatewayRunner._profile_scope_for_source.__get__(runner)
+    runner._standalone_launch_scope = GatewayRunner._standalone_launch_scope
+    entry = SimpleNamespace(
+        origin=SimpleNamespace(platform="slack", chat_id="C1"), session_id="s1")
+    live_agent = SimpleNamespace(session_id="s1")
+
+    _WATCH.update(thread=threading.get_ident(), opens=[])
+    try:
+        await GatewayRunner._compact_before_cache_expiry(
+            runner, "k", live_agent, asyncio.Semaphore(1))
+    finally:
+        opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+
+    assert seen["secret"] == "coder-secret"
+    assert opens == [], f"the event loop read the profile's files: {opens}"

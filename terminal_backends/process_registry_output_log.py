@@ -14,9 +14,10 @@ import os
 from pathlib import Path
 import time
 from typing import Optional
-from hermes_dir_acl import make_user_dir
-
+from agent.runtime_session_store import is_worker_process
 from hermes_constants import get_hermes_home
+from hermes_dir_acl import make_user_dir
+from terminal_backends.process_registry_results import RESULT_RETENTION_SECONDS
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -29,14 +30,10 @@ def output_dir() -> Path:
     return get_hermes_home() / "logs" / "process-output"
 
 
-def worker_output_log(session_id: str) -> Optional[Path]:
-    """The log a worker-spawned process writes to; None outside a registered worker."""
-    from agent.runtime_session_store import is_worker_process
-    if not is_worker_process():
-        return None
+def ensure_output_log(session_id: str) -> Path:
+    """Create (and prune expired exited entries in) the profile output log dir; return log path."""
     directory = output_dir()
     make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
-    from terminal_backends.process_registry_results import RESULT_RETENTION_SECONDS
     # Only a recorded exit retires a log: a quiet process can run longer than the retention.
     cutoff = time.time() - RESULT_RETENTION_SECONDS
     for exited in directory.glob("proc_*.exit"):
@@ -45,6 +42,22 @@ def worker_output_log(session_id: str) -> Optional[Path]:
                 exited.with_suffix(".log").unlink(missing_ok=True)
                 exited.unlink()
     return directory / f"{session_id}.log"
+
+
+def worker_output_log(session_id: str) -> Optional[Path]:
+    """The log a worker-spawned process writes to; None outside a registered worker."""
+    return ensure_output_log(session_id) if is_worker_process() else None
+
+
+def is_worker_scope(unit: str) -> bool:
+    """True for a transient worker scope (``hermes-worker-*.scope``), excluding foreground scopes."""
+    return bool(unit) and unit.startswith("hermes-worker-") and unit.endswith(".scope")
+
+
+def should_keep_on_restart(session, source: str) -> bool:
+    """True when ``gateway_restart`` should leave a live persisted or worker-scoped job running (#178927)."""
+    return (source == "gateway_restart" and not session.exited and not session._scope_stop_pending
+            and (session.persist_on_release or is_worker_scope(session.systemd_unit)))
 
 
 def adoptable_log(path) -> str:

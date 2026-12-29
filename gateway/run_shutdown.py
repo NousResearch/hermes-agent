@@ -1168,11 +1168,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         if agent is None:
             return
         if context.startswith("shutdown") or context == "session expiry":
-            with suppress(Exception):
-                agent._end_session_on_close = False
+            with suppress(Exception): agent._end_session_on_close = False
         if context.startswith("shutdown") and getattr(self, "_restart_requested", False):
-            with suppress(Exception):
-                agent._keep_scoped_processes_on_close = True
+            with suppress(Exception): agent._keep_scoped_processes_on_close = True
         ctx_label = f" ({context})" if context else ""
         try:
             await asyncio.wait_for(
@@ -1530,14 +1528,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
 
         def _kill_processes() -> None:
             from terminal_backends.process_registry import process_registry
-            # Host shutdown: kill even persist_on_release jobs or they become
-            # PPID=1 orphans (#41225/#46778); a planned restart leaves live
-            # persisted or systemd-scoped jobs running (#178927). Note: jobs
-            # without an output_log still share pipes/PTY with this process.
-            source = "gateway_restart" if restart else "gateway_shutdown"
-            _count_step(
-                "Shutdown (%s): killed %d tool subprocess(es)",
-                lambda: process_registry.kill_all(source=source))
+            # Host shutdown kills persist_on_release (#41225/#46778); planned restart keeps live persisted or worker-scoped jobs (#178927).
+            _count_step("Shutdown (%s): killed %d tool subprocess(es)", lambda: process_registry.kill_all(source="gateway_restart" if restart else "gateway_shutdown"))
 
         def _mark_cron_interrupted() -> list:
             # kill_all() is global: a cron job mid-dispatch lost its tool subprocess and its agent thread may
@@ -1592,9 +1584,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         worker runs, the thread is left to finish on its own; the thread-based shutdown
         watchdog remains the hard backstop.
         """
-        return await asyncio.to_thread(
-            GatewayShutdownMixin._stop_kill_tool_subprocesses, phase, restart=restart
-        )
+        return await asyncio.to_thread(GatewayShutdownMixin._stop_kill_tool_subprocesses, phase, restart=restart)
 
     async def _stop_begin_teardown(self, ctx: GatewayShutdownMixin._StopContext) -> None:
         """Flag teardown, stop room worker/watchdog, notify sessions."""
@@ -1721,9 +1711,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             logger.debug("Re-signaled interrupt for work still live at settle-window exit")
         # Kill tool subprocesses NOW: deferring past adapter/DB teardown risks the systemd cgroup SIGKILL.
         # Off-loop: the sweep does blocking kills that must not monopolize the event loop (#116327).
-        _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop(
-            "post-interrupt", restart=bool(getattr(self, "_restart_requested", False)),
-        )
+        _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop("post-interrupt", restart=bool(getattr(self, "_restart_requested", False)))
         logger.info("Shutdown phase: post-interrupt tool kill done at +%.2fs", ctx.elapsed())
         # Last window with the transport up (the cron worker's own notice arrives after teardown).
         with _log_suppressed(logging.DEBUG, "Cron interrupt notification failed: %s"):
@@ -1804,9 +1792,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         self._shutdown_event.set()
         # Global catch-all subprocess kill (safe to repeat) for the graceful path and late respawns.
         # Off-loop: same blocking sweep as the post-interrupt kill (#116327).
-        await GatewayRunner._stop_kill_tool_subprocesses_off_loop(
-            "final-cleanup", restart=bool(getattr(self, "_restart_requested", False)),
-        )
+        await GatewayRunner._stop_kill_tool_subprocesses_off_loop("final-cleanup", restart=bool(getattr(self, "_restart_requested", False)))
         logger.info("Shutdown phase: final-cleanup tool kill done at +%.2fs", ctx.elapsed())
         # Reap the auxiliary-client cache: clients bound to dead worker-thread loops leak httpx transports.
         def _reap_aux_clients() -> None:

@@ -190,16 +190,17 @@ class ClientLifecycleMixin:
             # Snapshot candidates in one locked pass so we never expose systemd_unit
             # via list_sessions() (which feeds the model-facing process_manage tool)
             # and avoid a TOCTOU window between reading systemd_unit and killing.
+            from terminal_backends.process_registry_output_log import is_worker_scope
             with process_registry._lock:
                 target_ids = [
                     s.id for s in process_registry._running.values()
                     if s.owner_task_id in owners and not s.exited
                     # An explicitly persisted job (terminal persist_on_release=true) survives
                     # agent close — session end, compression, error recovery (#41225). During a
-                    # planned gateway restart, a worker in its own systemd scope is also left
-                    # running (#178927). The user can still stop either via process_manage kill.
+                    # planned gateway restart, a worker in its own hermes-worker-*.scope is also left
+                    # running (#178927). Foreground scopes (hermes-fg-*) are stopped later anyway.
                     and not s.persist_on_release
-                    and not (keep_scoped and s.systemd_unit)
+                    and not (keep_scoped and is_worker_scope(s.systemd_unit))
                 ]
             for sid in target_ids:
                 process_registry.kill_process(sid, source="agent_close", consume_output=True)

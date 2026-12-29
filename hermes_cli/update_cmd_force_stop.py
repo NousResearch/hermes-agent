@@ -8,12 +8,14 @@ restart run.
 
 A supervised gateway (systemd unit, launchd job) is stopped through its supervisor from the start:
 that stop is what keeps ``Restart=``/``KeepAlive`` from bringing it back on the old tree, and it is
-the path that carries the privilege (``sudo -n``) a system unit needs. A bare gateway takes the
-force contract (``pause-for-update {"force": true}``) when it answers it, else the planned-stop
-marker + SIGTERM. Either way the gateway enters ``stop()`` at once: running turns are interrupted,
-tool and background processes killed (``process_registry.kill_all``) and background delegations
-interrupted as resumable (``agent.subagents.background.interrupt_all``). Gateways are stopped concurrently,
-each against its own deadline measured from its own stop request.
+the path that carries the privilege (``sudo -n``) a system unit needs. A bare gateway takes the force contract (``pause-for-update {"force": true}``) when it answers it,
+else the planned-stop marker + SIGTERM. Either way the gateway enters ``stop()`` at once: running
+turns are interrupted, background delegations are interrupted as resumable
+(``agent.subagents.background.interrupt_all``), and ``process_registry.kill_all`` runs — with
+``source="gateway_restart"`` when ``_restart_requested`` is set (preserving live persisted and
+``hermes-worker-*.scope`` jobs, #178927), or ``source="gateway_shutdown"`` on a definitive stop
+(killing them too, #41225/#46778). Gateways are stopped concurrently, each against its own deadline
+measured from its own stop request.
 
 A gateway that had to be killed never ran that ``kill_all``: its background processes live in
 their own systemd scopes or sessions, so they outlive it. :func:`_sweep_left_behind` stops what its

@@ -166,16 +166,19 @@ def test_gateway_restart_sweep_skips_scoped_and_persisted_sessions(registry):
     stuck_scope.exited = True
     stuck_scope._scope_stop_pending = True
     persisted = _make_session(sid="proc_persisted", task_id="session-a", persist=True)
+    fg_scoped = _make_session(sid="proc_fg", task_id="session-a")
+    fg_scoped.systemd_unit = "hermes-fg-123-abc.scope"
     registry._running.update({
         plain.id: plain,
         scoped.id: scoped,
         stuck_scope.id: stuck_scope,
         persisted.id: persisted,
+        fg_scoped.id: fg_scoped,
     })
     calls = _fake_kill_collector(registry)
 
-    assert registry.kill_all(source="gateway_restart") == 2
-    assert {c[0] for c in calls} == {"proc_plain", "proc_stuck"}
+    assert registry.kill_all(source="gateway_restart") == 3
+    assert {c[0] for c in calls} == {"proc_plain", "proc_stuck", "proc_fg"}
     # Clear the fake pending flag once retried so later assertions isolate live targets.
     stuck_scope._scope_stop_pending = False
 
@@ -195,6 +198,52 @@ def test_gateway_restart_sweep_skips_scoped_and_persisted_sessions(registry):
     calls.clear()
     assert registry.kill_all(source="process.kill") == 2
     assert {c[0] for c in calls} == {"proc_scoped", "proc_persisted"}
+
+
+def test_gateway_scoped_job_survives_restart_sweep_and_recovers(tmp_path, monkeypatch):
+    """Non-PTY supervised gateway worker scope uses output_log, survives restart sweep +
+    old-gateway exit, and recovers as exited with exit_code=0."""
+    import time
+    from terminal_backends import process_registry as pr
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    marker = tmp_path / "after_exit"
+    checkpoint = tmp_path / "processes.json"
+    monkeypatch.setattr(pr, "_IS_LINUX", True)
+    monkeypatch.setattr(pr, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(pr, "_systemd_run_user_scope_available", lambda: True)
+    monkeypatch.setattr(pr, "_build_systemd_scope_argv", lambda argv, unit_suffix, **kw: list(argv))
+    monkeypatch.setattr(pr, "_stop_systemd_unit", lambda unit: True)
+    monkeypatch.setattr(pr, "_checkpoint_path", lambda: checkpoint)
+
+    reg = pr.ProcessRegistry()
+    s = reg.spawn_local(f"sleep 0.5; echo DONE; echo ok > {marker}", cwd=str(tmp_path), task_id="gw-task")
+    assert s.systemd_unit == f"hermes-worker-{s.id}.scope"
+    assert s.output_log.endswith(f"{s.id}.log")
+    assert reg.kill_all(source="gateway_restart") == 0
+
+    # Snapshot the checkpoint before the in-process reader thread retires it (simulating
+    # the old gateway process crashing/exiting right after the restart sweep).
+    saved_checkpoint = checkpoint.read_text()
+    s._reader_finish_requested.set()
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not marker.exists():
+        time.sleep(0.05)
+    assert marker.exists()
+    exit_file = tmp_path / "logs" / "process-output" / f"{s.id}.exit"
+    while time.monotonic() < deadline and not exit_file.exists():
+        time.sleep(0.05)
+    assert exit_file.exists()
+    if s._reader_thread is not None:
+        s._reader_thread.join(timeout=2.0)
+
+    checkpoint.write_text(saved_checkpoint)
+    reg2 = pr.ProcessRegistry()
+    assert reg2.recover_from_checkpoint() >= 1
+    polled = reg2.poll(s.id)
+    assert polled["status"] == "exited"
+    assert polled["exit_code"] == 0
+    assert "DONE" in polled["output_preview"]
 
 
 def test_agent_close_keeps_scoped_processes_only_on_gateway_restart(registry, monkeypatch):

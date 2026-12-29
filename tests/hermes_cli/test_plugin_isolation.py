@@ -1,15 +1,19 @@
 """``plugins.isolation`` resolution: a value Hermes does not recognise never imports plugins in-process."""
 
+import importlib
 import logging
+import sys
 
 import pytest
 
+from hermes_cli import config_value_checks, plugin_isolation
 from hermes_cli.config import validate_config_structure
 from hermes_cli.config_layers import read_yaml_layers
 from hermes_cli.plugin_isolation import (
     HOST_PROCESS_ENV,
     ISOLATION_HOST,
     ISOLATION_IN_PROCESS,
+    host_launcher,
     in_process_import_refusal,
     isolation_mode,
 )
@@ -64,12 +68,18 @@ def test_the_plugin_host_itself_imports_directly_whatever_the_value(monkeypatch)
     assert isolation_mode(_config("hos")) == ISOLATION_IN_PROCESS
 
 
+@pytest.mark.parametrize("layer", ["user", "managed"])
 @pytest.mark.parametrize("section", ["host", "[host]", "false"])
-def test_malformed_plugins_section_uses_the_host_and_reports_the_shape(section, tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "config.yaml").write_text(f"plugins: {section}\n", encoding="utf-8")
+def test_malformed_plugins_section_uses_the_host_and_reports_the_shape(section, layer, tmp_path, monkeypatch, caplog):
+    for name, env in (("user", "HERMES_HOME"), ("managed", "HERMES_MANAGED_DIR")):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(env, str(tmp_path / name))
+    (tmp_path / layer / "config.yaml").write_text(f"plugins: {section}\n", encoding="utf-8")
 
-    assert isolation_mode() == ISOLATION_HOST
+    with caplog.at_level(logging.ERROR, logger="hermes_cli.plugins"):
+        assert isolation_mode() == ISOLATION_HOST
+    assert "plugins must be a mapping" in caplog.text
+    assert host_launcher() == host_launcher({"plugins": section}) == []
     assert any(issue.severity == "error" and "plugins must be a mapping" in issue.message
                for issue in validate_config_structure())
 
@@ -85,3 +95,14 @@ def test_an_empty_plugins_section_is_unset_not_malformed(tmp_path, monkeypatch, 
         assert isolation_mode() == isolation_mode(layers) == ISOLATION_IN_PROCESS
     assert not caplog.records
     assert not any("plugins" in issue.message for issue in validate_config_structure(layers))
+
+
+def test_config_checks_import_beside_a_plugin_isolation_from_before_an_update(monkeypatch):
+    """A server started before an update keeps the old ``plugin_isolation`` and imports the new checks late."""
+    monkeypatch.delattr(plugin_isolation, "parse_isolation")
+    monkeypatch.setattr("hermes_cli.config_value_checks", config_value_checks)  # put back after the re-import
+    monkeypatch.delitem(sys.modules, "hermes_cli.config_value_checks")
+    checks = importlib.import_module("hermes_cli.config_value_checks")
+    issues = []
+    checks._validate_timezone({"timezone": "Not/AZone"}, issues)
+    assert [issue.severity for issue in issues] == ["error"]

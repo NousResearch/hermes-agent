@@ -5,7 +5,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from hermes_cli.config_issues import ConfigIssue, _issue
-from hermes_cli.plugin_isolation import ISOLATION_HOST, ISOLATION_IN_PROCESS, parse_isolation
 
 
 def _validate_voice(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
@@ -64,6 +63,9 @@ def _validate_plugin_isolation(config: dict[str, Any], issues: list[ConfigIssue]
     """``plugins.isolation`` must name a mode. An unknown value runs third-party plugins in the plugin
     host (``isolation_mode`` fails closed), which can refuse plugins the user meant to run in-process,
     so say which value is wrong here, where doctor and the startup check both look."""
+    # Imported here: a process started before an update holds the old plugin_isolation, without
+    # parse_isolation, and must still be able to import this module for its other checks.
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, ISOLATION_IN_PROCESS, parse_isolation
     plugins = config.get("plugins")
     if plugins is None:
         return

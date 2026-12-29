@@ -1144,6 +1144,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # failed, so a waiter never parks forever). A duplicate leaves the event to it.
             if was_running or not session._finish_claimed:
                 session._completion_event.set()
+        session.env_ref = None  # a sandbox nobody else holds closes now (``retire_env``)
         return was_running
 
     def arm_completion_notice(self, session: ProcessSession) -> None:
@@ -1930,11 +1931,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             return any(not s.exited and predicate(s) for s in self._running.values())
 
     def has_active_processes(self, task_id: str) -> bool:
-        """Whether any process for ``task_id`` is still running. Ownership is
-        ``owner_task_id`` (the raw spawning id) like the other task-scoped queries:
-        ``task_id`` on a session is the collapsed container key, shared across
-        turns and delegate children, so a container-key match alone would miss a
-        delegate child's own background work (#120546)."""
+        """Whether any process for ``task_id`` is still running. Ownership is ``owner_task_id`` (the raw spawning id)
+        like the other task-scoped queries: ``task_id`` on a session is the collapsed container key, shared across turns
+        and delegate children, so a container-key match alone would miss a child's own background work (#120546)."""
         return self._any_running(lambda s: s.owner_task_id == task_id)
 
     def running_owned_by(self, owner_task_id: str) -> list[ProcessSession]:

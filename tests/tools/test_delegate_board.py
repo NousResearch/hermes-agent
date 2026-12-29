@@ -127,3 +127,17 @@ def test_delegate_children_get_the_board_toolset_while_the_parent_and_leaf_cap_s
         {"platform_toolsets": {"cli": ["hermes-cli"]}}, "cli", include_default_mcp_servers=False
     )
     assert "delegation_board" not in platform_toolsets
+
+
+def test_a_profile_tool_cap_drops_the_board_unless_the_cap_allows_delegating():
+    """A routed profile's saved tool list is a hard cap: the board is role-granted like ``delegation``
+    and only comes with a cap that names the delegation toolset."""
+    from agent.subagents.toolsets import ProfileToolLimits, _resolve_child_toolsets
+
+    parent = SimpleNamespace(enabled_toolsets=["hermes-cli"], disabled_toolsets=[])
+    capped, _ = _resolve_child_toolsets(parent, ["web", "spotify"], "leaf", ProfileToolLimits(["web", "spotify"], []))
+    assert "delegation_board" not in capped
+    capped_del, _ = _resolve_child_toolsets(
+        parent, ["web", "delegation"], "orchestrator", ProfileToolLimits(["web", "delegation"], [])
+    )
+    assert "delegation_board" in capped_del and "delegation" in capped_del

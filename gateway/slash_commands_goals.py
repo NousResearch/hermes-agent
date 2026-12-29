@@ -110,6 +110,7 @@ class GatewayGoalCommandsMixin:
                     edit_revision=event.edit_revision if kickoff else None,  # an edited /goal: own admission id
                     channel_prompt=event.channel_prompt if kickoff else None,
                     auto_skill=event.auto_skill if kickoff else None,
+                    attachment_note=event.attachment_note if kickoff else None,
                     inherit_channel_pin=not kickoff,
                     media_urls=list(event.media_urls) if media else [],
                     media_types=list(event.media_types) if media else [],

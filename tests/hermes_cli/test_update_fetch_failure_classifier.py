@@ -216,8 +216,11 @@ class TestGithubUnreachable:
         assert github_unreachable(urllib.error.HTTPError("https://api.github.com", 503, "x", {}, None))
         assert github_unreachable("fatal: unable to access 'https://github.com/x.git/': Could not resolve host: github.com")
         assert github_unreachable("git fetch timed out after 300s (a stalled remote, or a transfer too large for the limit)")
+        for windows in ("Connection was reset", "Connection was aborted"):  # Git for Windows' own wording
+            assert github_unreachable(f"fatal: unable to access 'https://github.com/x.git/': Recv failure: {windows}")
 
     def test_failures_with_their_own_fix_are_not_unreachable(self):
+        import ssl
         import urllib.error
         from hermes_cli.update_cmd_git import github_unreachable
 
@@ -230,6 +233,9 @@ class TestGithubUnreachable:
         for answered in ("The requested URL returned error: 403",
                          "SSL certificate problem: unable to get local issuer certificate"):
             assert not github_unreachable(f"fatal: unable to access 'https://github.com/x.git/': {answered}")
+        for reason in (ssl.SSLCertVerificationError("certificate verify failed"),
+                       OSError("Tunnel connection failed: 407 Proxy Authentication Required")):
+            assert not github_unreachable(urllib.error.URLError(reason))
 
     def test_update_fetch_failure_ends_on_the_notice_check_does_not(self, capsys):
         from hermes_cli.update_cmd_git import GITHUB_UNREACHABLE_NOTICE

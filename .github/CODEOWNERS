@@ -6,9 +6,8 @@
 # Last match wins; every rule below has the same owner, so order is moot.
 # Patterns without a leading slash match at any depth.
 
-# Workflows, composite actions, and this file: they decide what CI executes
-# and what the autofix job pushes to main. The scripts the workflows run get the
-# same review for the same reason.
+# Workflows, composite actions, and this file: they decide what CI executes.
+# The scripts the workflows run get the same review for the same reason.
 /.github/                       @NousResearch/hermes-agent-core
 /scripts/ci/                    @NousResearch/hermes-agent-core
 # The code-health gate decides whether a PR passes; weakening it is a CI change.

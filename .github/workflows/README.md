@@ -149,8 +149,6 @@ starts no `workflow_run` workflow when it completes. This is why:
   do **not** start the `push: tags` / `release: published` triggers below.
   Those triggers fire only when a human or an App token creates the tag or
   release.
-- `js-autofix.yml` pushes with an App token, so its pushes **do** start CI.
-  Its concurrency group prevents a loop.
 
 ### Runners
 
@@ -480,7 +478,7 @@ Security notes:
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
   pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
   read to every other workflow's token from that App (`catalog-core-imports.yml`,
-  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `skills-index.yml`,
+  `catalog-dead-repos.yml`, `deploy-site.yml`, `language-packs-pin.yml`, `skills-index.yml`,
   `skills-index-freshness.yml`); the org owner should know this before accepting it.
 - Each `auth` and `publish` run records a deployment in `trusted-automation` and
   `container-publish` next to the release deployments; nothing reads them.
@@ -588,7 +586,7 @@ merge:
 
 | Workflow | Trigger | What it does / skip conditions |
 |---|---|---|
-| `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
+| `js-autofix.yml`, **report fixable lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | Runs `pnpm run fix` with a read-only token and reports what it would change (job summary, `js-fix-patch` artifact). It pushes nothing and never fails for fixable findings; apply them with `pnpm run fix` in an ordinary pull request. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
 | `sign-pm-inputs.yml`, **Sign pinned Windows PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `pm/signed-artifacts.json`, `apps/desktop/scripts/sign-pm-directory.mjs`, its script, itself; `workflow_dispatch(force)`; `workflow_call(sha)` | Signs on-demand Windows `llama.cpp` ZIPs on Windows with Azure Trusted Signing (env `release-signing`), uploads verified immutable copies to R2 `signed/sha256/`, and opens/replaces a `bot/signed-pm-artifacts` PR via `trusted-automation` after a public HEAD check. Skips with a notice when R2 or Azure signing credentials are missing. |
 | `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, `hermes_cli/data/revoked-skills.json`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. `publish-catalog-feeds` (`release-signing`) runs on `push` and dispatch on `main` (not `release`), so the scheduled skills-index refresh reaches the mirror too; only the newest such run uploads. It mirrors `model-catalog.json`, `plugin-catalog.json`, `skills-index.json`, `plugins.json`, `plugin-stars.json` and `revoked-skills.json` to R2 `api/`, then purges CDN77 with the release workflows' `cdn77 purge --since <run creation>`. Shared `pages` group, queued. |
@@ -886,7 +884,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `install-e2e-run.yml` | Install & Update E2E (reusable) | R | install-e2e, macos leg |
 | `install-e2e-windows-run.yml` | install-e2e windows leg | R | install-e2e, stable |
 | `install-e2e.yml` | Install & Update E2E | dispatch, call | stable, canary-e2e |
-| `js-autofix.yml` | auto-fix lint issues & formatting | main (paths), dispatch | none |
+| `js-autofix.yml` | report fixable lint issues & formatting | main (paths), dispatch | none |
 | `js-tests.yml` | JS Tests | R | ci |
 | `label-rerun.yml` | Label rerun | PR labeled | none |
 | `lint.yml` | Lint (ruff + ty) | R | ci |

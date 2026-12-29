@@ -83,7 +83,7 @@ def test_stdin_dash_is_not_checked(monkeypatch):
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("name", ["/dev/stdin", "/dev/fd/0"])
+@pytest.mark.parametrize("name", ["/dev/stdin", "/dev/fd/0", "/dev/./stdin"])
 def test_stdin_by_device_name_is_still_read(name):
     """``cmd | hermes send --file /dev/stdin`` in a script keeps working."""
     done = subprocess.run(

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -36,7 +37,7 @@ def _refuse_denied_read(file_path: str) -> None:
     ``hermes -p <profile> send`` must not let it publish another profile's secrets (#169416)."""
     from agent.file_safety import get_read_block_error
 
-    if file_path in _STDIN_PATHS:
+    if os.path.normpath(file_path) in _STDIN_PATHS:
         return
     # Absolute, because the guard resolves relative paths against the process cwd and expands a leading
     # ``~``, which the read below takes literally.

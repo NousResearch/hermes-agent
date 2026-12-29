@@ -556,7 +556,9 @@ def execute(frame, channel, controls_in=None):
     route: str = frame['route']
     set_current_session_key(route)
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
-    from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
+    from gateway.session_worker_construct import (
+        checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs, worker_disabled_toolsets)
+    config = policy.config()
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
     if controls is None:
         controls = WorkerControls(channel, frame['route'], controls_in)
@@ -574,7 +576,8 @@ def execute(frame, channel, controls_in=None):
                 api_key=frame['api_key'], session_db=store, session_id=scope['session_id'],
                 # delegate_task stays offered: each child is reserved by the owner under this
                 # execution (agent/runtime_session_child.py) and retires with it.
-                enabled_toolsets=list(policy.toolsets), max_iterations=policy.max_turns,
+                enabled_toolsets=list(policy.toolsets), disabled_toolsets=worker_disabled_toolsets(policy, config),
+                max_iterations=policy.max_turns,
                 reasoning_config=policy.reasoning_config,
                 # ``tool`` / ``oneshot`` are storage labels for a CLI-surface agent (session_policy.SURFACES).
                 platform=policy.platform if policy.source in ('tool', 'oneshot') else policy.source,
@@ -582,8 +585,8 @@ def execute(frame, channel, controls_in=None):
                 skip_context_files=policy.ignore_rules, load_soul_identity=not policy.ignore_rules,
                 skip_memory=policy.ignore_rules, skip_background_review=True, quiet_mode=True,
                 pass_session_id=policy.pass_session_id,
-                **checkpoint_agent_kwargs(policy.config()), **construct,
-                **routing_agent_kwargs(policy.config(), policy.model, policy.provider, policy.base_url),
+                **checkpoint_agent_kwargs(config), **construct,
+                **routing_agent_kwargs(config, policy.model, policy.provider, policy.base_url),
                 stream_delta_callback=lambda text: channel.send('delta', text=text) if text else None,
                 clarify_callback=controls.clarify, status_callback=schedule_outcome_callback(frame, channel),
                 tool_start_callback=lambda call_id, name, args: channel.send('tool.start', **tool_frame(call_id, name, args)),

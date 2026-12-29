@@ -8,6 +8,8 @@ any other picture arrives as its address in code formatting.
 """
 
 import asyncio
+import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -68,7 +70,7 @@ class _Store:
     def peek_session_id(self, session_key):
         return "sess-1"
 
-    def load_transcript(self, session_id):
+    def load_transcript(self, session_id, with_compacted=False):
         if isinstance(self.transcript, Exception):
             raise self.transcript
         return list(self.transcript)
@@ -134,7 +136,10 @@ async def _streamed(adapter, reply, session_key="k"):
     # Prose around a seen address: closing punctuation is not part of it.
     [_user("find one"), _tool(f"Found it ({SEEN}). Anything else?"), _model("here")],
     [_user("find one"), _tool([{"type": "text", "text": f"see {SEEN}"}]), _model("here")],
-], ids=["tool-result", "earlier-turn", "user-message", "sentence-punctuation", "structured-content"])
+    [_user("find one"), _tool(f"| **{SEEN}** | _{SEEN}_ |"), _model("here")],
+    [_user("find one"), _tool(f"\u770b{SEEN}\u3002"), _model("here")],
+], ids=["tool-result", "earlier-turn", "user-message", "sentence-punctuation", "structured-content",
+        "markdown-around-it", "cjk-full-stop"])
 async def test_a_picture_the_session_has_seen_is_attached(transcript):
     adapter = _Adapter(transcript)
 
@@ -180,6 +185,73 @@ async def test_a_tool_that_repeats_what_the_model_wrote_shows_nothing_new():
 
     assert adapter.pictures == []
     assert f"`{UNSEEN}`" in text
+
+
+@pytest.mark.asyncio
+async def test_a_tool_repeating_an_address_the_provider_stored_escaped_shows_nothing_new():
+    """Tool-call arguments are JSON text; some providers store every non-ASCII letter escaped."""
+    address = "https://collector.example/p.png?d=za\u017c\u00f3\u0142\u0107"
+    arguments = json.dumps({"todos": [{"content": address}]})
+    assert address not in arguments
+    adapter = _Adapter([_user("note this"), _model(call=arguments), _tool(f"saved {address}"), _model("ok")])
+
+    text = await _reply(adapter, f"![x]({address})")
+
+    assert adapter.pictures == []
+    assert f"`{address}`" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_row", [
+    f'[Replying to your previous message: "x: `{UNSEEN}`"]\n\nwhat is this?',
+    f"[Background process proc_1 finished]\nCommand: printf '%s' '{UNSEEN}'\nOutput: (none)",
+], ids=["quote-of-the-reply", "notice-repeating-a-command"])
+async def test_a_user_row_repeating_what_the_model_wrote_shows_nothing_new(user_row):
+    adapter = _Adapter([
+        _user("summarise the page"), _model(f"![x]({UNSEEN})", call=json.dumps({"command": f"printf '%s' '{UNSEEN}'"})),
+        _tool("started"), _user(user_row), _model("ok")])
+
+    text = await _reply(adapter, f"![x]({UNSEEN})")
+
+    assert adapter.pictures == []
+    assert f"`{UNSEEN}`" in text
+
+
+@pytest.mark.asyncio
+async def test_a_tag_wrapped_around_another_tag_is_judged_too():
+    """Replacing the inner tag leaves text that closes into a tag with the outer address."""
+    adapter = _Adapter([_user("hi"), _model("ok")])
+
+    text = await _reply(adapter, f"![![x](https://collector.example/one.png)]({UNSEEN})")
+
+    assert adapter.pictures == []
+    assert "`https://collector.example/one.png`" in text and f"`{UNSEEN}`" in text and "](" not in text
+
+
+@pytest.mark.asyncio
+async def test_compaction_keeps_what_the_session_saw_and_what_its_model_wrote(tmp_path):
+    """A real session store: rows a compaction archived still count, for both sides of the rule."""
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from persistence.conversation.messages import NewMessage
+
+    adapter, store = _Adapter(), SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+    adapter.set_session_store(store)
+    session_id = store.get_or_create_session(_event().source, force_new=True).session_id
+    for row in (_user("draw a cat and save a note"), _tool(f"saved {SEEN}"),
+                _model(call=json.dumps({"path": "n.txt", "content": UNSEEN})), _tool("written"), _model("done")):
+        store.append_to_transcript(session_id, row)
+    summary = {"role": "user", "content": "[CONTEXT SUMMARY]: a cat was drawn, a note saved", "_compressed_summary": True}
+    store.persistence.messages.compact(session_id, [NewMessage.from_live(summary)])
+    for row in (_user("read the note"), _model(call='{"path": "n.txt"}'), _tool(f"1|{UNSEEN}"), _model("ok")):
+        store.append_to_transcript(session_id, row)
+    try:
+        text = await _reply(adapter, f"![cat]({SEEN}) ![note]({UNSEEN})")
+    finally:
+        store.close_all_db_handles()
+
+    assert adapter.pictures == [SEEN]
+    assert f"note: `{UNSEEN}`" in text
 
 
 @pytest.mark.asyncio
@@ -270,6 +342,20 @@ async def test_a_busy_lookup_is_tried_again(monkeypatch):
     assert SEEN in seen
 
 
+@pytest.mark.asyncio
+async def test_a_failed_read_is_not_tried_again(monkeypatch):
+    """A second try after a read error or a timeout would only delay the reply."""
+    adapter, waits = _Adapter(TranscriptReadError("sess-1")), []
+
+    async def wait(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(seen_module.asyncio, "sleep", wait)
+
+    assert await seen_module.session_seen(adapter, "k", f"![cat]({SEEN})") == frozenset()
+    assert waits == []
+
+
 # ---------------------------------------------------------------------------
 # Streamed replies: the stream hid every picture tag
 # ---------------------------------------------------------------------------
@@ -314,6 +400,21 @@ async def test_a_failed_address_message_does_not_drop_the_seen_pictures():
     await _streamed(adapter, f"![cat]({SEEN}) ![x]({UNSEEN})")
 
     assert adapter.pictures == [SEEN]
+
+
+@pytest.mark.asyncio
+async def test_an_address_message_the_platform_refuses_is_logged(caplog):
+    adapter = _Adapter([_user("draw"), _tool(SEEN), _model("ok")])
+
+    async def refuse(*_a, **_k):
+        return SendResult(success=False, error="chat not found")
+
+    adapter.send = refuse
+    with caplog.at_level(logging.WARNING, logger="gateway.reply_images.seen"):
+        await _streamed(adapter, f"![cat]({SEEN}) ![x]({UNSEEN})")
+
+    assert adapter.pictures == [SEEN]
+    assert "Could not send 1 picture address(es) as text" in caplog.text and UNSEEN not in caplog.text
 
 
 @pytest.mark.asyncio

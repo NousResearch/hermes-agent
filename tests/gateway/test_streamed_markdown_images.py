@@ -48,7 +48,7 @@ def _adapter():
     """Its session has seen the addresses these replies use: only such pictures are fetched (#129975)."""
     adapter = SimpleNamespace(
         name="test",
-        _session_store=SimpleNamespace(load_transcript=lambda _session_id: [{"role": "tool", "content": (
+        _session_store=SimpleNamespace(load_transcript=lambda _session_id, **_view: [{"role": "tool", "content": (
             "https://api.memegen.link/images/drake/a/b.png https://example.com/chart.png"
             " https://example.com/remote.png")}]),
         extract_media=BasePlatformAdapter.extract_media,

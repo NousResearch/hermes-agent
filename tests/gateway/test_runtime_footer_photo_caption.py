@@ -188,7 +188,7 @@ async def test_footer_never_rides_an_animation(tmp_path, monkeypatch):
     adapter = _Adapter()
     # Only a picture whose address the session has seen is fetched (#129975).
     adapter.set_session_store(SimpleNamespace(
-        load_transcript=lambda _session_id: [{"role": "tool", "content": "https://example.com/cat.gif"}]))
+        load_transcript=lambda _session_id, **_view: [{"role": "tool", "content": "https://example.com/cat.gif"}]))
     landed = []
 
     async def gif_lost(chat_id, images, metadata=None, human_delay=0.0):

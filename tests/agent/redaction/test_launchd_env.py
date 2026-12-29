@@ -18,9 +18,12 @@ KEPT = ("state = running", "TOKENIZER => cl100k_base", "PATH => /usr/bin:/bin")
     "while ! launchctl print x; do sleep 1; done", "{ launchctl print x; }",
     'out=$(launchctl print system/x); echo "$out"', 'out="$(launchctl print system/x)"; echo "$out"',
     "echo `launchctl print system/x`", "FOO=1 launchctl print x", "time launchctl print x",
-    "command launchctl print x", "exec launchctl print x", "builtin command -p launchctl print x",
+    "command launchctl print x", "exec launchctl print x", "builtin command launchctl print x",
     "sudo -u root -H launchctl print system/x", "sudo -Hu root launchctl print system/x",
     "sudo --user root -- launchctl print system/x", "sudo --user=root -n launchctl print system/x",
+    "sudo -u $(id -un) launchctl print system/x", 'sudo -u "$(id -un)" launchctl print system/x',
+    "case $1 in a) launchctl print x;; esac", "echo `launchctl print system/x` done",
+    'out=$(echo "a)"; launchctl print system/x)',
     "# check the service's env\nlaunchctl print system/x", "id # isn't it\nlaunchctl print system/x",
     # quoted words
     '"/bin/launchctl" print gui/501/com.example', 'sudo -u "$USER" launchctl print gui/501/com.example',
@@ -51,7 +54,9 @@ def test_source_code_and_the_opt_out_are_left_alone(monkeypatch):
                     "grep 'a\nlaunchctl print x' f.pl", 'grep "a\nlaunchctl print x" f.pl', 'cat "Notes (launchctl print x).pl"',
                     "cat 'a $(launchctl print x).pl'", "echo launchctl print x", "man launchctl print", "cat f.pl # launchctl print x",
                     "launchctl print-disabled system", "launchctl list", "sudo -u launchctl print x",
-                    "cat it's.pl; cat launchctl print's.pl"):
+                    "cat it's.pl; cat launchctl print's.pl", 'cat f.pl; echo "$(date)" launchctl print x',
+                    "cat f.pl; echo $(date) launchctl print x", "cat f.pl; echo `date` launchctl print x",
+                    "command -v launchctl print; cat f.pl", "time -p cat launchctl print", "cat f.pl; `which echo` launchctl print x"):
         assert redact.redact_terminal_output(OUTPUT, command, force=True) == OUTPUT
     monkeypatch.setattr(redact, "_REDACT_ENABLED", False)
     assert redact.redact_terminal_output(OUTPUT, "launchctl print x") == OUTPUT

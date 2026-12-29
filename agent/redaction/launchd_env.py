@@ -8,7 +8,7 @@ import re
 
 from agent.redact_credential_stores import _LINE_NUMBER_GUTTER
 
-_COMMAND_BREAKS = frozenset("\n;|&()`")
+_COMMAND_BREAKS = frozenset("\n;|&)")
 # ``procinfo`` and ``dumpstate`` list environments in the same form as ``print``.
 _LISTING_SUBCOMMANDS = (["print"], ["procinfo"], ["dumpstate"])
 # Words a shell allows in front of the command it runs.
@@ -29,49 +29,51 @@ def _simple_commands(command: str) -> list[list[str]]:
     """The words of each simple command, quotes removed.
 
     Quoted text stays one word, so a file name or pattern that merely contains the command never matches.
-    A ``$(`` or backtick inside double quotes starts a command of its own, as it does in a shell."""
-    commands: list[list[str]] = [[]]
+    ``$( )``, backticks and ``( )`` hold commands of their own; the command around them goes on after them."""
+    current: list[str] = []
+    commands = [current]
     word: str | None = None
-    nested: list[str] = []  # '"' inside double quotes; ")" or "`" inside a substitution opened there
+    quoted = False  # inside double quotes
+    outer: list[tuple[list[str], str | None, bool, str]] = []  # what each open substitution interrupted, and its closer
     i = 0
     while i < len(command):
         ch = command[i]
         i += 1
-        if nested and nested[-1] == '"':
-            if ch == '"':
-                nested.pop()
-                continue
-            if ch != "`" and command[i - 1:i + 1] != "$(":
-                word = (word or "") + ch
-                continue
-            nested.append(")" if ch == "$" else "`")
+        if not quoted and outer and ch == outer[-1][3]:
+            if word is not None:
+                current.append(word)
+            current, word, quoted, _ = outer.pop()
+            word = (word or "") + "$"  # stands for what the substitution printed
+        elif ch == "`" or (command[i - 1:i + 1] == "$(" if quoted else ch == "("):
+            outer.append((current, word, quoted, "`" if ch == "`" else ")"))
+            current, word, quoted = [], None, False
+            commands.append(current)
             i += ch == "$"
+        elif quoted:
+            quoted = ch != '"'
+            word = (word or "") + ch * quoted
         elif ch == "'":
             end = command.find("'", i)
             end = len(command) if end < 0 else end
             word = (word or "") + command[i:end]
             i = end + 1
-            continue
         elif ch == '"':
-            nested.append('"')
+            quoted = True
             word = word or ""
-            continue
         elif ch == "#" and word is None:  # a comment ends at the newline, whatever quotes it holds
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
-            continue
         elif ch not in _COMMAND_BREAKS and not ch.isspace():
             word = (word or "") + ch
-            continue
-        elif nested and ch == nested[-1]:
-            nested.pop()
-        if word is not None:
-            commands[-1].append(word)
-            word = None
-        if not ch.isspace() or ch == "\n":
-            commands.append([])
+        else:
+            if word is not None:
+                current.append(word)
+                word = None
+            if ch in _COMMAND_BREAKS:
+                current = []
+                commands.append(current)
     if word is not None:
-        commands[-1].append(word)
+        current.append(word)
     return commands
 
 
@@ -80,10 +82,9 @@ def _lists_launchd_env(words: list[str]) -> bool:
     sudo = False
     while i < len(words):
         word = words[i]
-        if word.startswith("-"):  # an option of sudo, time, command or exec
-            takes_argument = word in _SUDO_LONG_ARGUMENT_OPTIONS or (
+        if sudo and word.startswith("-"):
+            i += word in _SUDO_LONG_ARGUMENT_OPTIONS or (
                 not word.startswith("--") and word[-1] in _SUDO_ARGUMENT_OPTIONS)
-            i += sudo and takes_argument
         elif word not in _PREFIX_WORDS and not _ASSIGNMENT_RE.match(word):
             break
         sudo = sudo or word == "sudo"

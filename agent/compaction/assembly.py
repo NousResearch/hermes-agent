@@ -972,12 +972,20 @@ class HandoffAndInflightMixin:
         if self._is_context_summary_message(turn.ask):
             return None
         from agent.compaction.attempt import _request_text_as_typed
+        from agent.message_metadata import typed_ask_text
 
         text = _request_text_as_typed(self._row_model_text(turn.ask)).strip()
         units = _request_units(text)
         if not units or units[0] != missing[0] or len(units) != 1:
             return None
-        return _INFLIGHT_TASK_REPLAY_HEADER + "\n" + text
+        # The user's words only. Recalled memory (in the sidecar, or a part of an image turn, whose words are
+        # stamped) stays in the row's ``api_content``: a later request takes ``content`` for text that came in
+        # with the message.
+        content, typed = turn.ask.get("content"), typed_ask_text(turn.ask)
+        if typed is None:
+            typed = content if isinstance(content, str) else text
+        typed = _request_text_as_typed(typed).strip() or _turns.sanitize_context(text).strip()
+        return _INFLIGHT_TASK_REPLAY_HEADER + "\n" + typed
 
     @staticmethod
     def _standalone_restatement(turn: _TurnRequests, ask_copy: Optional[str], restated: str) -> dict[str, Any]:

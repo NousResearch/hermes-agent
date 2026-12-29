@@ -19,6 +19,7 @@ import copy
 import json
 from typing import Any
 
+import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
 from agent.anthropic_message_convert import convert_messages_to_anthropic
@@ -26,8 +27,11 @@ from agent.bedrock_adapter import convert_messages_to_converse
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
 from agent.compaction.conversation_compression import _fold_todo_snapshot
 from agent.compaction.context_compressor import ContextCompressor
+from agent.memory_context import build_memory_context_block
+from agent.message_metadata import stamp_typed_ask
 from agent.prompt_builder import steer_user_row
 from agent.transports.chat_completions import ChatCompletionsTransport
+from agent.turn_context import compose_user_api_content
 from session_rules.turns import (
     _INFLIGHT_TASK_REPLAY_HEADER,
     _MERGED_PRIOR_CONTEXT_HEADER,
@@ -141,6 +145,41 @@ def test_todo_fold_keeps_requests_across_back_to_back_compactions(before, betwee
     assert all(request in after for request in _REQUESTS), after
     model_view = "\n".join(_model_text(row) for row in rows if row["role"] == "user")
     assert model_view.count(TODO_INJECTION_HEADER) == 1  # the fold refreshes the list, never stacks it
+
+
+@pytest.mark.parametrize("words, parts", [
+    (f"{_REQUESTS[0]}\n<memory-context>\npasted\n</memory-context>", False),
+    (f"{_REQUESTS[0]} What does a literal <memory-context> tag do?", True),
+    ("", True),  # an image sent without a caption
+])
+def test_recalled_memory_of_a_restated_ask_is_not_taken_for_user_text(words, parts):
+    """A steered turn's ask is restated from what the model read, recalled memory included. That block stays in the
+    model-facing text: ``content`` counts as text that came in with the message, where a block is marked quoted."""
+    recalled = build_memory_context_block("likes tea")
+    ask: dict[str, Any] = {"role": "user", "content": words,
+                           "api_content": compose_user_api_content(words, "likes tea", "PLUGIN-CTX")}
+    if parts:
+        ask = {"role": "user", "content": [
+            {"type": "text", "text": words}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+            {"type": "text", "text": f"{recalled}\n\nPLUGIN-CTX"}]}
+        stamp_typed_ask(ask, words)
+    ask["message_uid"] = "ask"
+    rounds = _Rounds()
+    rows = [{"role": "system", "content": "sys"}, {"role": "user", "content": "old"},
+            {"role": "assistant", "content": "done"}, ask, *rounds(2), steer_user_row(_REQUESTS[1])]
+
+    out, _ = _compress(rows, first=1, last=2)
+    row = next(r for r in out if r.get("message_uid") == "ask")
+    assert "likes tea" not in row["content"]
+    assert not words or row["content"] == f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{words}"
+    assert all(text in row["api_content"] for text in (recalled, "PLUGIN-CTX", words.partition("\n")[0]))
+
+    # A second compaction restates it from ``content``; the turn's recall is then added once, unquoted.
+    again, _ = _compress([*out[:out.index(row) + 1], *rounds(3)], first=1, last=2)
+    row = next(r for r in again if r.get("message_uid") == "ask")
+    sent = row.get("api_content") or compose_user_api_content(row["content"], "likes tea", "")
+    assert recalled in sent and sent.count("likes tea") == 1
+    assert words.partition("\n")[0] in sent and sent.count("pasted") == words.count("pasted")
 
 
 def _snapshot(task: str) -> str:

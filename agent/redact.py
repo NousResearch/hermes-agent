@@ -34,6 +34,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.json_values import JSON_VALUE, escaped_json_value, mask_escaped_fields, without_escapes
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redact_credential_stores import (
@@ -535,11 +536,11 @@ _JSON_KEY_NAMES = (
     r"|secret_value|raw_secret|secret_input|key[_.\-]?material|client[_.\-]?key[_.\-]?data"
     rf"|{_KEY_QUALIFIED_NAME})"
 )
-_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"((?:[^"\\]|\\.)++(?="\s*(?:[,}}\]]|$))|[^"]+)"', re.IGNORECASE)
+_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"{JSON_VALUE}"', re.IGNORECASE)
 # The same field inside a JSON-encoded string (``{"output": "{\\"api_key\\": \\"…\\"}"}``): every tool result
 # that wraps a config dump in JSON escapes the quotes, so the rule above never saw the value (#115104).
 # The backreference keeps the key's and value's escape depth equal.
-_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"([^"\\]+)\2"', re.IGNORECASE)
+_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"{escaped_json_value()}\2"', re.IGNORECASE)
 # Any other identifier-shaped key (``"API_TOKEN"``, ``"DB_PASSWORD"``, ``"client_secret"``): the closed
 # list above misses affixed names that the ENV and YAML passes already accept (#147240). The callback
 # applies the YAML pass's word set at a word boundary, then the shared assignment gate.
@@ -548,7 +549,7 @@ _JSON_ANY_KEY_FIELD_RE = re.compile(r'("([A-Za-z0-9_.\-]{1,128}+)")\s*+:\s*+"((?
 # The same field inside a JSON-encoded string (``{"output": "{\\"DB_PASSWORD\\": \\"…\\"}"}``),
 # like _JSON_FIELD_ESCAPED_RE does for the closed key list: group 2 is the escape run.
 _JSON_ANY_KEY_FIELD_ESCAPED_RE = re.compile(
-    r'((\\++)"([A-Za-z0-9_.\-]{1,128}+)\2")\s*+:\s*+\2"([^"\\\n]++)\2"')
+    rf'((\\++)"([A-Za-z0-9_.\-]{{1,128}}+)\2")\s*+:\s*+\2"{escaped_json_value(one_line=True)}\2"')
 _JSON_KEY_NAMES_FULL_RE = re.compile(_JSON_KEY_NAMES, re.IGNORECASE)
 
 # Python ``repr`` uses single-quoted mapping fields, so opaque credentials in
@@ -1285,13 +1286,7 @@ def _json_affixed_key_secret(key: str, value: str) -> bool:
 def _redact_json_affixed_key(m: "re.Match[str]", mask) -> str:
     if not _json_affixed_key_secret(m.group(2), m.group(3)):
         return m.group(0)
-    return f'{m.group(1)}: "{mask(m.group(3))}"'
-
-
-def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
-    if not _json_affixed_key_secret(m.group(3), m.group(4)):
-        return m.group(0)
-    return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
+    return f'{m.group(1)}: "{mask(without_escapes(m.group(3)))}"'
 
 
 def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False) -> str:
@@ -1340,15 +1335,15 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
             text = pattern.sub(lambda m: _redact_json_string_value(m, mask=mask), text)
         for pattern in (_SECRET_HEADER_JSON_UNTERMINATED_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE):
             text = pattern.sub(lambda m: _redact_unterminated_json_string_value(m, mask=mask), text)
-        redact_json = _assignment_sub(lambda g: f'{g[0]}: "{mask(g[1])}"', check_keyword=False)
+        redact_json = _assignment_sub(lambda g: f'{g[0]}: "{mask(without_escapes(g[1]))}"', check_keyword=False)
         text = _JSON_FIELD_RE.sub(
             lambda m: m.group(0) if m.group(1)[1:-1].lower() == "apikey" else redact_json(m), text)
         if '\\"' in text:
-            text = _JSON_FIELD_ESCAPED_RE.sub(
-                _assignment_sub(lambda g: f'{g[0]}: {g[1]}"{mask(g[2])}{g[1]}"', check_keyword=False), text)
+            text = mask_escaped_fields(text, _JSON_FIELD_ESCAPED_RE, mask,
+                                       lambda key, value: _should_redact_assignment(key, value, check_keyword=False))
         text = _JSON_ANY_KEY_FIELD_RE.sub(lambda m: _redact_json_affixed_key(m, mask), text)
         if '\\"' in text:
-            text = _JSON_ANY_KEY_FIELD_ESCAPED_RE.sub(lambda m: _redact_json_affixed_key_escaped(m, mask), text)
+            text = mask_escaped_fields(text, _JSON_ANY_KEY_FIELD_ESCAPED_RE, mask, _json_affixed_key_secret)
 
     # Python mapping repr fields ({'API_KEY': '…'}): single-quoted, so the JSON rule
     # above never sees them — the traceback / pytest-introspection leak shape.

@@ -46,3 +46,20 @@ def test_xai_video_image_input_blocks_credential_store_symlink(tmp_path, monkeyp
         _image_ref_to_xai_input(str(image_link))
 
 
+def test_xai_video_discovery_is_a_local_probe_and_never_resolves_credentials(monkeypatch):
+    """has_xai_video_credentials() backs is_available() / tool discovery: a local presence
+    probe, never the resolver that can refresh OAuth over the network."""
+    import hermes_cli.auth_xai as auth_xai
+    from plugins.video_gen import xai as xai_video
+
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    calls = []
+
+    def _resolver(**_kwargs):
+        calls.append(_kwargs)
+        return {"api_key": "oauth-bearer-token"}
+
+    monkeypatch.setattr(auth_xai, "resolve_xai_http_credentials", _resolver)
+
+    assert xai_video.has_xai_video_credentials() is True
+    assert calls == []

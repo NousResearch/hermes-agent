@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from agent.video_gen_provider import VideoGenProvider, error_response, success_response
+from hermes_cli.auth_xai import has_xai_credentials
 from hermes_cli.config import load_config
 from tools.registry import tool_error
 
@@ -187,7 +188,12 @@ class XAIVideoGenProvider(VideoGenProvider):
 
 
 def has_xai_video_credentials() -> bool:
-    return bool(_resolve_xai_credentials()[0])
+    """Cheap local presence probe for discovery — never resolves or refreshes OAuth.
+
+    Same probe as the bundled xAI web-search provider's ``is_available()``; the full
+    resolver stays on the call path in ``_run_xai_video``.
+    """
+    return has_xai_credentials()
 
 
 def run_xai_video_edit(*, prompt: str, video_url: str, model: Optional[str] = None) -> dict[str, Any]:

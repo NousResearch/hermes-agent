@@ -217,6 +217,7 @@ def test_x_search_uses_xai_oauth_when_only_oauth_available(monkeypatch):
     monkeypatch.setattr(
         "plugins.web.xai.x_search.resolve_xai_http_credentials", _fake_resolve
     )
+    monkeypatch.setattr("plugins.web.xai.x_search.has_xai_credentials", lambda: True)
     invalidate_check_fn_cache()
 
     assert check_x_search_requirements() is True
@@ -252,6 +253,7 @@ def test_x_search_returns_tool_error_when_no_credentials(monkeypatch):
     monkeypatch.setattr(
         "plugins.web.xai.x_search.resolve_xai_http_credentials", _fake_resolve
     )
+    monkeypatch.setattr("plugins.web.xai.x_search.has_xai_credentials", lambda: False)
     invalidate_check_fn_cache()
 
     assert check_x_search_requirements() is False
@@ -260,6 +262,24 @@ def test_x_search_returns_tool_error_when_no_credentials(monkeypatch):
     # surfaces a friendly error rather than an HTTP exception.
     result = json.loads(x_search_tool(query="anything"))
     assert result["error"]
+
+def test_x_search_discovery_is_a_local_probe_and_never_resolves_credentials(monkeypatch):
+    """Building the tool list must not resolve or refresh xAI OAuth: that resolver can do a
+    network refresh and it used to block unrelated turns during tool discovery."""
+    from plugins.web.xai import x_search as x_search_mod
+
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    calls = []
+
+    def _resolver(**_kwargs):
+        calls.append(_kwargs)
+        return {"api_key": "oauth-bearer-token"}
+
+    monkeypatch.setattr(x_search_mod, "resolve_xai_http_credentials", _resolver)
+
+    assert x_search_mod.check_x_search_requirements() is True
+    assert calls == []
+
 
 # ---------------------------------------------------------------------------
 # Degraded-result flag — distinguish citation-backed answers from

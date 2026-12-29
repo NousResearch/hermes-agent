@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from typing import TYPE_CHECKING
 
@@ -70,6 +71,9 @@ def print_scrubbed_output(result) -> None:
     server launched with ``--api-key <value>`` would otherwise leak into shared status output."""
     from hermes_cli.debug_redaction import redact_debug_support_text
     if result.stdout:
-        print(redact_debug_support_text(result.stdout), end="")
+        # The launcher runs as ``python -c <~150-line script>`` and systemctl prints that argv
+        # verbatim in the CGroup tree; fold it so the status stays readable.
+        stdout = re.sub(r"-c import os, re, sys\n.*?\nsys\.exit\(\w+\(\)\)\n", "-c <hermes launcher>", result.stdout, flags=re.DOTALL)
+        print(redact_debug_support_text(stdout), end="")
     if result.stderr:
         print(redact_debug_support_text(result.stderr), end="", file=sys.stderr)

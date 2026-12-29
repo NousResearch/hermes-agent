@@ -60,11 +60,9 @@ _log = logging.getLogger(__name__)
 class _NoEchoAPIRoute(APIRoute):
     """An ``APIRoute`` whose 422 responses never echo the submitted request body.
 
-    FastAPI's default ``RequestValidationError`` handler serialises every error with its
-    ``input`` (the offending value) and ``ctx``. On these auth routes the input is the
-    request body itself, so a partial sign-in body used to come back with the password in
-    it. Strip both keys here: ``type``/``loc``/``msg`` and the 422 status stay intact for
-    clients that need to know what was wrong, but no submitted value is ever quoted back.
+    FastAPI's default handler returns each error's ``input`` (the offending value, for a missing field the
+    whole body) and ``ctx``. On these routes that is a password or a token, so both keys are dropped here;
+    the status and the other keys stay for clients that need to know what was wrong.
     """
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:

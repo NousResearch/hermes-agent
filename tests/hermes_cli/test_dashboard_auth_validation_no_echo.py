@@ -28,7 +28,7 @@ def _assert_no_echo(resp, secret: str = SECRET) -> dict:
     payload = resp.json()
     assert isinstance(payload.get("detail"), list) and payload["detail"]
     for err in payload["detail"]:
-        assert set(err) <= {"type", "loc", "msg"}, err
+        assert set(err) == {"type", "loc", "msg"} and err["msg"], err
     return payload
 
 

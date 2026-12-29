@@ -67,6 +67,7 @@ def test_store_operation_passes_update_sequence_and_requires_completed(checker, 
     if mode != "check":
         assert result["ok"] is (state == State.COMPLETED)
         assert ("error" in result) is (state != State.COMPLETED)
+        assert result.get("state") == (None if state == State.COMPLETED else state.name)
     empty = Context([])
     assert checker.perform(empty, mode, lambda operation: operation.result, State.COMPLETED) == {
         "available": False, "packages": [], "ok": True,

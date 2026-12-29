@@ -1,8 +1,23 @@
 """Shared plugin fixtures and profile-home setup for plugin host tests."""
 
+import os
+import signal
+
 import hermes_yaml as yaml
 
 from hermes_cli import plugins as plugins_mod
+
+
+def kill_host_and_wait(host, timeout: float = 15) -> int:
+    """SIGKILL the plugin host's process and return its pid once it has exited.
+
+    ``kill()`` only posts the signal and returns; until the process acts on it, the host keeps answering, so
+    a call sent right after the kill can still be served by the old host (seen on macOS CI). Once it has
+    exited, every later call reaches the restarted host."""
+    proc = host._proc
+    os.kill(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=timeout)
+    return proc.pid
 
 PROBE_PLUGIN = '''
 import json, os

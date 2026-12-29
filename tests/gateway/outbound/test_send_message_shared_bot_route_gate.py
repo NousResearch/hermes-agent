@@ -70,8 +70,8 @@ def _tool(args):
 
     with patch("gateway.config.load_gateway_config", return_value=_satellite_config()), \
             patch("gateway.outbound.send._authorize_relay_target", return_value=None), \
-            patch("tools.interrupt.is_interrupted", return_value=False), \
-            patch("model_tools._run_async", side_effect=lambda c: asyncio.run(c)), \
+            patch("tools.context.is_interrupted", return_value=False), \
+            patch("gateway.outbound.send.run_async", side_effect=lambda c: asyncio.run(c)), \
             patch("gateway.mirror.mirror_to_session", return_value=False):
         return json.loads(send_message_tool(args))
 

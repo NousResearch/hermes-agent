@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -41,7 +42,6 @@ function renderSlash(answer: unknown) {
       getRoutedStoredSessionId: () => STORED,
       getRuntimeIdForStoredSession: () => RUNTIME,
       requestGateway: requestGateway as GatewayRequest,
-      resumeStoredSession: vi.fn(),
       updateSessionState: vi.fn((_sid, updater) => updater(createClientSessionState())),
       submitPromptText,
       appendSessionTextMessage,
@@ -49,6 +49,7 @@ function renderSlash(answer: unknown) {
       handleSkinCommand: () => '',
       handoffSession: async () => ({ ok: true }),
       openMemoryGraph: vi.fn(),
+      openPickedSession: vi.fn(),
       refreshSessions: async () => undefined,
       startFreshSessionDraft: vi.fn()
     })

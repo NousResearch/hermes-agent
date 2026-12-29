@@ -17,7 +17,7 @@ from tests.gateway.test_session_end_delegations import _local
 from tests.gateway.test_unviewed_completion_notes import _human, _target
 from persistence_assembly import close_stores_under
 from tests.fixtures.storage_read import transcript_rows
-from tools import async_delegation as delegation
+from agent.subagents import background as delegation
 
 _CARD = {'id': 'share-1', 'text': 'Share "deploy-checklist" with your team?',
          'directive': {'name': 'wisdom-share', 'attrs': {'skill': 'deploy-checklist', 'mode': 'ask'}}}

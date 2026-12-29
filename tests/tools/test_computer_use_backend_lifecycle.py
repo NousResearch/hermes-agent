@@ -12,7 +12,7 @@ import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from browser import desktop_profile as browser
-from tools.bot_desktop import lease, runtime as desktop
+from bots.desktop import lease, runtime as desktop
 from tools.computer_use import tool as cu
 from tools.computer_use_tool import registry
 from tests.bot_desktop_lease import reset_lease
@@ -227,3 +227,14 @@ def test_backend_retry_preserves_the_original_human_lease_epoch(runtime, monkeyp
         resume.set()
         worker.join(timeout=10)
         assert not worker.is_alive()
+
+
+def test_wait_reports_the_seconds_it_slept(monkeypatch):
+    from tools.computer_use import backend
+
+    slept = []
+    monkeypatch.setattr(backend.time, "sleep", slept.append)
+    result = backend.ComputerUseBackend.wait(object(), 45.0)
+
+    assert slept == [30.0]
+    assert result.message == "waited 30.00s"

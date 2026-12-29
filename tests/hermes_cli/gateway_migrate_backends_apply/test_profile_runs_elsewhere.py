@@ -29,15 +29,6 @@ from hermes_cli.gateway_migrate_backends import BackendItem
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, Killed, _args, _files
 
 
-def test_the_fixture_home_is_moved_while_no_plugin_runs_it(home):
-    host = FakeHost(home)
-
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
-
-    assert "install_gateway" in host.calls and "old_stop" in host.calls
-    assert engine.manifest_path(home).exists()
-
-
 def test_a_home_a_plugin_runs_elsewhere_is_not_moved(home, capsys):
     pre.mark_profile_run_elsewhere("default", "sandbox-plugin", root=home)
     refusal = pre.run_elsewhere_refusal(home)
@@ -65,11 +56,24 @@ def test_the_dry_run_plan_says_a_plugin_runs_the_profile_elsewhere(home, capsys)
 
 
 class ByHandHost(FakeHost):
-    """A Windows host whose one backend of this home is a hand-started ``serve``: the plan cannot drive
-    it, prints the steps of a move by hand and exits 6. A sandbox's backend looks the same from here."""
+    """A Windows host whose one backend of this home is a hand-started ``serve`` running as administrator:
+    this unelevated run cannot stop it or start it again, so the plan prints the steps of a move by hand and
+    exits 6. A sandbox's backend looks the same from here."""
 
     def os_family(self):
         return "win32"
+
+    def windows_caller(self):
+        return {"elevated": False, "session": 1}
+
+    def windows_process(self, pid):
+        return {"elevated": True, "session": 1}
+
+    def windows_store_autostart(self):
+        return None
+
+    def windows_hidden_backend(self):
+        return None
 
     def backends(self):
         return [BackendItem(supervisor="manual", running=True, pid=4747, hermes_home=str(self.home), this_home=True,

@@ -66,6 +66,66 @@ function assertVersionFloor(version: string, floor: string): void {
   }
 }
 
+/** Read a bounded, non-redirected UTF-8 channel metadata object with optional SHA-256 verification. */
+export async function readChannelObject(
+  base: string,
+  key: string,
+  fetcher: typeof fetch = fetch,
+  digest?: string,
+  timeoutMs = 30_000
+): Promise<string> {
+  const url = `${base}/${channelKey(key)}`
+
+  const response = await fetcher(url, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+    cache: 'no-store',
+    headers: { 'Cache-Control': 'no-cache' }
+  })
+
+  if (!response.ok || response.url !== url) {
+    throw new Error(`Channel read unavailable: HTTP ${response.status}`)
+  }
+
+  const maximum = 4 * 1024 * 1024
+  const reader = response.body?.getReader()
+
+  if (!reader) {
+    throw new Error('Channel metadata has no body')
+  }
+
+  const chunks: Uint8Array[] = []
+  let size = 0
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+
+      if (done) {
+        break
+      }
+
+      size += value.byteLength
+
+      if (size > maximum) {
+        throw new Error('Channel metadata exceeds size limit')
+      }
+
+      chunks.push(value)
+    }
+  } finally {
+    await reader.cancel()
+  }
+
+  const body = Buffer.concat(chunks)
+
+  if (digest && createHash('sha256').update(body).digest('hex') !== digest) {
+    throw new Error('Channel metadata SHA256 mismatch')
+  }
+
+  return new TextDecoder('utf-8', { fatal: true }).decode(body)
+}
+
 /** Metadata reads never download an application or follow redirects. */
 export class ChannelResolver {
   private readonly base: string
@@ -78,56 +138,7 @@ export class ChannelResolver {
   }
 
   async read(key: string, digest?: string): Promise<string> {
-    const url = `${this.base}/${channelKey(key)}`
-
-    const response = await this.fetcher(url, {
-      redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
-      cache: 'no-store',
-      headers: { 'Cache-Control': 'no-cache' }
-    })
-
-    if (!response.ok || response.url !== url) {
-      throw new Error(`Channel read unavailable: HTTP ${response.status}`)
-    }
-
-    const maximum = 4 * 1024 * 1024
-    const reader = response.body?.getReader()
-
-    if (!reader) {
-      throw new Error('Channel metadata has no body')
-    }
-
-    const chunks: Uint8Array[] = []
-    let size = 0
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read()
-
-        if (done) {
-          break
-        }
-
-        size += value.byteLength
-
-        if (size > maximum) {
-          throw new Error('Channel metadata exceeds size limit')
-        }
-
-        chunks.push(value)
-      }
-    } finally {
-      await reader.cancel()
-    }
-
-    const body = Buffer.concat(chunks)
-
-    if (digest && createHash('sha256').update(body).digest('hex') !== digest) {
-      throw new Error('Channel metadata SHA256 mismatch')
-    }
-
-    return new TextDecoder('utf-8', { fatal: true }).decode(body)
+    return readChannelObject(this.base, key, this.fetcher, digest)
   }
 
   async resolve(): Promise<ChannelResolution> {

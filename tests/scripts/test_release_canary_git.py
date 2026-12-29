@@ -22,7 +22,7 @@ GITHUB_BODY_LIMIT = 125_000
 def canary_args(date="20260818T103000Z", **options):
     """``release.py --canary --publish`` with its lane and green options at their defaults."""
     defaults = {"date": date, "publish": True, "no_changelog": True, "remote": "origin", "only": None,
-                "with_lanes": None, "without_lanes": None, "require_green": True}
+                "with_lanes": None, "without_lanes": None, "require_green": True, "catch_up": False}
     return SimpleNamespace(**{**defaults, **options})
 
 
@@ -46,7 +46,8 @@ def canary_repo(tmp_path, monkeypatch, release_repo):
             return actual_run(argv, *args, **kwargs)
         calls.append(argv)
         if argv[1:3] == ["release", "create"]:
-            assert git("--git-dir", str(remote), "rev-parse", argv[3] + "^{commit}") == git("rev-parse", "HEAD")
+            ref = argv[3] + "^{commit}"
+            assert git("--git-dir", str(remote), "rev-parse", ref) == git("rev-parse", ref)
             drafts.add(argv[3])
         elif argv[1:3] == ["release", "view"]:
             if argv[3] not in drafts:
@@ -114,6 +115,70 @@ def test_canary_cut_keeps_the_stable_core_and_dispatches_exactly_once(canary_rep
                    for call in calls)
 
 
+@pytest.mark.parametrize("ahead", ["canary", "stable", "neither"])
+def test_catch_up_rebuilds_the_later_published_commit_then_resumes_nightlies(
+    canary_repo, github_bodies, monkeypatch, ahead,
+):
+    from scripts.releases import stable, versioning
+
+    git, remote, calls = canary_repo
+    first = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "fix: published")
+    target = git("rev-parse", "HEAD")
+    canary_commit = first if ahead == "stable" else target
+    stable_commit = first if ahead == "canary" else target
+    git("tag", "canary.20260818T064100Z-v1.2.9", canary_commit)
+    git("commit", "--allow-empty", "-qm", "feat: not released yet")
+    main = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", main)
+    live = ("1.2.9+canary.20260818T064100Z", canary_commit)
+    monkeypatch.setattr(versioning, "published_stable_identity", lambda repo: ("1.2.10", stable_commit))
+    monkeypatch.setattr(versioning, "published_channel_identity", lambda repo, channel: live)
+
+    release.cmd_canary(canary_args(catch_up=True, require_green=False, no_changelog=False))
+
+    tag = "canary.20260818T103000Z-v1.2.10"
+    assert "not released yet" not in github_bodies[tag]
+    assert (f"/commit/{target}" in github_bodies[tag]) == (ahead == "stable")
+    assert git("--git-dir", str(remote), "rev-parse", tag + "^{commit}") == target
+    message = git("--git-dir", str(remote), "tag", "-l", tag, "--format=%(contents)")
+    assert stable.canary_claim(message, tag=tag, commit=target)["requireGreen"] is False
+    assert git("rev-parse", "HEAD") == main
+    assert [call[1:3] for call in calls].count(["workflow", "run"]) == 1
+
+    calls.clear()
+    release.cmd_canary(canary_args("20260818T110000Z", catch_up=True, require_green=False))
+    assert [call[3] for call in calls if call[1:3] == ["release", "view"]] == [tag]
+    assert not any(call[1:3] == ["release", "create"] for call in calls)
+
+    live = (release.release_version(tag), target)
+    calls.clear()
+    release.cmd_canary(canary_args("20260818T120000Z", catch_up=True))
+    assert calls == []
+    release.cmd_canary(canary_args("20260819T064100Z"))
+    nightly = "canary.20260819T064100Z-v1.2.10"
+    assert git("--git-dir", str(remote), "rev-parse", nightly + "^{commit}") == main
+
+
+@pytest.mark.parametrize("start,reason", [("HEAD^", "diverged"), ("HEAD", "origin/main")])
+def test_catch_up_refuses_unmerged_maintenance_releases_before_tagging(canary_repo, monkeypatch, start, reason):
+    from scripts.releases import versioning
+
+    git, _, calls = canary_repo
+    git("commit", "--allow-empty", "-qm", "feat: canary")
+    canary = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", canary)
+    git("checkout", "-qb", "release/1.2", start)
+    git("commit", "--allow-empty", "-qm", "fix: maintenance branch")
+    maintenance = git("rev-parse", "HEAD")
+    monkeypatch.setattr(versioning, "published_stable_identity", lambda repo: ("1.2.4", maintenance))
+    monkeypatch.setattr(versioning, "published_channel_identity", lambda *_: ("1.2.3+canary.20260818T064100Z", canary))
+
+    with pytest.raises(ValueError, match=reason):
+        release.cmd_canary(canary_args(catch_up=True))
+    assert not git("tag", "--list", "canary.*") and calls == []
+
+
 def test_unchanged_head_does_not_cut_another_timestamp(canary_repo):
     git, _remote, calls = canary_repo
     git("commit", "--allow-empty", "-qm", "stable")
@@ -126,6 +191,40 @@ def test_unchanged_head_does_not_cut_another_timestamp(canary_repo):
 
     assert not any(call[1:3] in (["release", "create"], ["workflow", "run"])
                    for call in calls)
+
+
+def test_nightly_replaces_an_unpublished_claim_when_only_stable_advanced(canary_repo, monkeypatch):
+    from scripts.releases import versioning
+
+    git, remote, calls = canary_repo
+    git("commit", "--allow-empty", "-qm", "feat: next")
+    head = git("rev-parse", "HEAD")
+    monkeypatch.setattr(versioning, "published_channel_identity", lambda *_args: None)
+    release.cmd_canary(canary_args(require_green=False))
+    calls.clear()
+
+    monkeypatch.setattr(versioning, "published_stable_identity", lambda repo: ("1.2.4", head))
+    release.cmd_canary(canary_args("20260819T064100Z", require_green=False))
+
+    tag = "canary.20260819T064100Z-v1.2.4"
+    assert [call[3] for call in calls if call[1:3] == ["release", "create"]] == [tag]
+    assert git("--git-dir", str(remote), "rev-parse", f"{tag}^{{commit}}") == head
+    assert sum(f"tag={tag}" in call for call in calls if call[1:3] == ["workflow", "run"]) == 1
+
+
+def test_nightly_does_not_rebuild_a_stale_checkout_for_a_newer_version(canary_repo, monkeypatch):
+    from scripts.releases import versioning
+
+    git, _remote, calls = canary_repo
+    stable_commit = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "feat: already in Canary")
+    git("tag", "canary.20260818T064100Z-v1.2.3")
+    git("checkout", "-q", "--detach", stable_commit)
+    monkeypatch.setattr(versioning, "published_stable_identity", lambda repo: ("1.2.4", stable_commit))
+
+    release.cmd_canary(canary_args(require_green=False))
+
+    assert not git("tag", "--list", "canary.*-v1.2.4") and not calls
 
 
 def test_incomplete_canary_redispatches_the_existing_receipt(canary_repo, monkeypatch):
@@ -278,7 +377,10 @@ def test_resuming_an_unpublished_canary_refuses_policy_or_lane_mismatch(canary_r
 
     # Resuming with different lanes is refused without dispatching.
     with pytest.raises(ValueError, match="lanes"):
-        release.cmd_canary(canary_args("20260818T120000Z", require_green=False, without_lanes=["termux"]))
+        release.cmd_canary(canary_args("20260818T120000Z", require_green=False, with_lanes=["termux"]))
+    assert calls == []
+    with pytest.raises(ValueError, match="lanes"):
+        release.cmd_canary(canary_args("20260818T120000Z", require_green=False, without_lanes=["nix"]))
     assert calls == []
 
     # Matching lanes and green policy resumes and dispatches cleanly.
@@ -309,10 +411,10 @@ def test_the_claim_records_the_chosen_lanes_and_green_policy(canary_repo):
         release.cmd_canary(canary_args(with_lanes=["upgrade"]))
     assert not git("tag", "--list", "canary.*") and calls == []
     tag = "canary.20260818T103000Z-v1.2.3"
-    release.cmd_canary(canary_args(without_lanes=["nix,termux"], require_green=False))
+    release.cmd_canary(canary_args(without_lanes=["nix,linux"], require_green=False))
     message = git("--git-dir", str(remote), "tag", "-l", tag, "--format=%(contents)")
     claim = stable.canary_claim(message, tag=tag, commit=git("rev-parse", "HEAD"))
-    assert claim["lanes"] == lane_set.CANARY - {"nix", "termux"}
+    assert claim["lanes"] == lane_set.CANARY - {"nix", "linux"}
     assert claim["requireGreen"] is False
 
 

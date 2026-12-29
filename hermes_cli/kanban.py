@@ -14,8 +14,9 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
+from agent.runtime_cwd import process_cwd
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
@@ -33,6 +34,8 @@ from hermes_cli.kanban_ops import (
     _cmd_daemon, _kanban_config, _cmd_dispatch, _cmd_gc, _cmd_repair, _cmd_tail, _cmd_watch,
 )
 from hermes_cli.kanban_parser import build_parser
+from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked
+from utils import is_truthy_value
 
 
 # --- Flag parsing helpers ---
@@ -52,6 +55,8 @@ def _parse_metadata_flag(raw: Optional[str]) -> tuple[Optional[dict], int]:
             raise ValueError("must be a JSON object")
     except (ValueError, json.JSONDecodeError) as exc:
         return None, _err(f"kanban: --metadata: {exc}", 2)
+    # Set by the board while it stages files; taken from here it would register any file as its attachment.
+    metadata.pop("_staged_artifacts", None)
     return metadata, 0
 
 
@@ -61,7 +66,7 @@ def _run_state_kwargs(args: argparse.Namespace, cmd: str) -> tuple[Optional[dict
     sn = getattr(args, "state_name", None)
     if (st is None) != (sn is None):
         return None, _err(f"kanban {cmd}: pass both --state-type and --state-name, or omit both", 2)
-    return ({} if st is None else {"state_type": st, "state_name": sn}), 0
+    return ({} if st is None else {"state_type": str(st), "state_name": str(sn)}), 0
 
 
 def _parse_workspace_flag(value: Optional[str]) -> tuple[Optional[str], Optional[str]]:
@@ -230,6 +235,42 @@ def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
     from agent.delegation_context import kanban_path_is_fenced
 
     return kanban_path_is_fenced(kb.kanban_home()) or kanban_path_is_fenced(kb.kanban_db_path())
+
+
+def _host_path_form(args: argparse.Namespace) -> Optional[str]:
+    """The form of a parsed invocation that names a path on the machine running Hermes, controls
+    the dispatcher or its workers there, or deletes files as maintenance, under its full spelling; None
+    for every other form. Read from the parsed arguments, so an abbreviated option (``--body-f``) is the
+    same form."""
+    action = getattr(args, "kanban_action", None)
+    if action == "boards":
+        sub = getattr(args, "boards_action", None)
+        if sub in {"export", "import"}:
+            return f"boards {sub}"
+        if sub == "set-default-workdir" and getattr(args, "path", None):
+            return "boards set-default-workdir <path>"
+        if sub == "delete" or getattr(args, "delete", False):
+            return "boards rm --delete"
+        if getattr(args, "default_workdir", None):
+            return f"boards {sub} --default-workdir"
+        return None
+    # ``dispatch --dry-run`` too: its reclaim phase stops workers and moves cards like a real pass.
+    if action in {"daemon", "attach", "dispatch", "reclaim", "gc"}:
+        return action
+    if action == "reassign" and getattr(args, "reclaim", False):
+        return "reassign --reclaim"
+    if action == "create":
+        if getattr(args, "body_file", None) is not None:
+            return "create --body-file"
+        if (getattr(args, "workspace", None) or "").strip().startswith(("dir:", "worktree:")):
+            return "create --workspace <path>"
+    return None
+
+
+def _handoff_files(args: argparse.Namespace) -> dict[str, Any]:
+    """``deliver_files=False`` under ``run_slash(host_paths=False)``, else no argument at all: a gateway
+    not restarted since an update can hold an older ``kanban_db`` that does not take it."""
+    return {} if getattr(args, "host_paths", True) else {"deliver_files": False}
 
 
 def _joined_words(words) -> Optional[str]:
@@ -884,7 +925,7 @@ def _goal_gate_error(conn, tid: str, evidence: str, handoff: str, blocked_hint: 
     applied to every terminal handoff so request-review can't bypass it. Returns the error line, or
     None to allow."""
     verdict, rejection = _goal_mode_handoff_rejection(kb.get_task(conn, tid), evidence)
-    if verdict == "blocked":
+    if verdict in ("blocked", "needs_user", "needs_external"):
         return (f"kanban: goal {handoff} of {tid} rejected: judge ruled "
                 f"the goal unachievable — {rejection}. {blocked_hint}")
     if rejection is not None:
@@ -921,11 +962,15 @@ def _cmd_complete(args: argparse.Namespace) -> int:
             try:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
-                                        force=bool(getattr(args, "force", False)))
+                                        force=bool(getattr(args, "force", False)), caller_cwd=process_cwd(),
+                                        **_handoff_files(args))
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "
                                  f"--force to close its run and complete anyway.")
+                return False
+            except kb.ArtifactPreservationError as artifact_err:
+                fail_msg[tid] = f"cannot complete {tid}: {artifact_err}. Nothing changed; fix the path and retry."
                 return False
             except kb.EmptyCompletionError as empty_err:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "
@@ -962,6 +1007,7 @@ def _cmd_edit(args: argparse.Namespace) -> int:
         ok = kb.edit_task(
             conn, args.task_id, title=title, body=body, priority=priority,
             result=result, summary=summary, metadata=metadata,
+            **_handoff_files(args),
         )
     return _ok_or_err(
         ok,
@@ -1007,14 +1053,31 @@ def _cmd_block(args: argparse.Namespace) -> int:
 
 
 def _cmd_schedule(args: argparse.Namespace) -> int:
+    from hermes_cli.kanban_db_schedule import resolve_deadline
+
     reason = _joined_words(args.reason)
+    until = getattr(args, "until", None)
+    try:
+        # Validate before any write so a bad --until never half-applies a bulk park.
+        resolve_deadline(reason, until)
+    except ValueError as e:
+        return _err(f"kanban schedule: {e}")
     author = _profile_author()
     ids = _bulk_ids(args)
     suffix = f": {reason}" if reason else ""
     with kbc.connect_closing() as conn:
         op = _commented(conn, reason, author, "SCHEDULED", lambda tid: kb.schedule_task(
-            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid)))
+            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid), until=until))
         return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
+
+
+def _acts_for_a_person() -> bool:
+    """False in a scheduled job, its script, anything they start, or a board worker: nobody is there to
+    decide about a held card."""
+    from agent.session_client_env import CRON_SCRIPT_ENV, session_env
+    from gateway.session_context import get_session_env
+    return not (os.environ.get("HERMES_KANBAN_TASK") or session_env(CRON_SCRIPT_ENV)
+                or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
 
 
 def _cmd_unblock(args: argparse.Namespace) -> int:
@@ -1026,10 +1089,13 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
     reason = _stripped_or_none(getattr(args, "reason", None))
     author = _profile_author() if reason else None
     suffix = f": {reason}" if reason else ""
+    allow_loop_parked = len(ids) == 1 and _acts_for_a_person()
     with kbc.connect_closing() as conn:
-        op = _commented(conn, reason, author, "UNBLOCK", lambda tid: kb.unblock_task(conn, tid))
+        op = _commented(conn, reason, author, "UNBLOCK",
+                        lambda tid: kb.unblock_task(conn, tid, allow_loop_parked=allow_loop_parked))
         return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}",
-                           lambda tid: f"cannot unblock {tid} (not blocked/scheduled?)")
+                           lambda tid: f"cannot unblock {tid} ({HELD_REASON})" if is_loop_parked(conn, tid)
+                           else f"cannot unblock {tid} (not blocked/scheduled?)")
 
 
 def _cmd_request_review(args: argparse.Namespace) -> int:
@@ -1045,9 +1111,13 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
             "Provide acceptance evidence matching the task.")
         if gate_err:
             return _err(gate_err)
-        ok, reason = kb.request_review(
-            conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
-            expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True)
+        try:
+            ok, reason = kb.request_review(
+                conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
+                expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True,
+                caller_cwd=process_cwd(), **_handoff_files(args))
+        except kb.ArtifactPreservationError as artifact_err:
+            ok, reason = False, f"{artifact_err}. Nothing changed; fix the path and retry."
         if not ok:
             return _err(f"cannot request review for {tid}: {reason or 'not running/ready?'}")
         persisted_run = kb.latest_run(conn, tid)
@@ -1273,7 +1343,7 @@ def _cmd_context(args: argparse.Namespace) -> int:
 def _run_triage_sweep(args: argparse.Namespace, verb: str, mod, run_one, json_key: str,
                       json_fields: tuple[str, ...], human_ok) -> int:
     """Shared driver for ``specify`` / ``decompose``: validate ids (one task id XOR ``--all``), run
-    ``run_one(tid, author=...)`` per id, print JSON or human lines, exit code."""
+    ``run_one`` per id, print JSON or human lines, exit code. ``--all`` never takes a held card."""
     all_flag = bool(getattr(args, "all_triage", False))
     author = getattr(args, "author", None) or _profile_author()
     want_json = bool(getattr(args, "json", False))
@@ -1294,8 +1364,9 @@ def _run_triage_sweep(args: argparse.Namespace, verb: str, mod, run_one, json_ke
         return _err(f"kanban: {verb} requires a task id or --all", 2)
 
     ok_count = 0
+    allow_loop_parked = not all_flag and _acts_for_a_person()
     for tid in ids:
-        outcome = run_one(tid, author=author)
+        outcome = run_one(tid, author=author, allow_loop_parked=allow_loop_parked)
         if outcome.ok:
             ok_count += 1
         if want_json:
@@ -1375,7 +1446,7 @@ Common subcommands:
   `attach <id> <path>`  Attach a local file; `attachments <id>` to list
   `complete <id>…`      Mark task(s) done
   `request-review <id>` Enter first-class review; `request-changes <id> <reason>` returns an active review to its implementer
-  `block <id> [reason]` Mark blocked; `schedule <id> [reason]` parks time-delay work; `unblock <id>` to revive
+  `block <id> [reason]` Mark blocked; `schedule <id> [reason]` parks time-delay work (with --until, the dispatcher wakes it at the deadline); `unblock <id>` to revive
   `assign <id> <profile>`  Reassign
   `boards list`         Show all boards
   `assignees`           Known profiles + counts
@@ -1388,9 +1459,12 @@ Read-only commands are safe while an agent is running.\
 """
 
 
-def run_slash(rest: str) -> str:
+def run_slash(rest: str, *, host_paths: bool = True) -> str:
     """Execute a ``/kanban …`` string (``rest`` = everything after ``/kanban``) and return captured
-    stdout/stderr. Shared by the interactive CLI and the gateway so formatting is identical."""
+    stdout/stderr. Shared by the interactive CLI and the gateway so formatting is identical.
+    ``host_paths=False`` refuses the forms that act on this machine (:func:`_host_path_form`) and marks
+    a handoff so the notifier attaches no file it names: the gateway passes it for a chat sender its
+    slash policy does not count as an admin."""
     import io
 
     # Non-posix split (Windows) keeps backslashes as path separators but
@@ -1443,6 +1517,10 @@ def run_slash(rest: str) -> str:
     except argparse.ArgumentError as exc:
         return f"⚠ /kanban usage error\n{_usage_for_error()}\n{exc}"
 
+    if not host_paths and (form := _host_path_form(args)):
+        return f"⛔ /kanban {form} is admin-only here: it uses files or processes on the machine running Hermes."
+
+    args.host_paths = host_paths
     with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
         try:
             kanban_command(args)

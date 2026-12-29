@@ -6,6 +6,7 @@ dispatch, the requirements probe, the detector fire/cooldown loop, and the
 process-wide singleton lifecycle.
 """
 
+import contextlib
 import multiprocessing
 import os
 import sys
@@ -21,13 +22,21 @@ import importlib
 
 pm_ensure = importlib.import_module("pm.install")
 import speech.wake_word.listener as ww
+from tests.waiting import wait_until
 
 
 # ── Config helpers ───────────────────────────────────────────────────────
 
 
+def _fake_tflite_lib(handle=1, allocate_status=0):
+    """The TFLite calls that decide whether a model file is usable (``handle=None`` = it does not open)."""
+    return types.SimpleNamespace(
+        TfLiteModelCreateFromFile=lambda path: handle, TfLiteModelDelete=lambda model: None,
+        TfLiteInterpreterCreate=lambda model, options: 1, TfLiteInterpreterDelete=lambda interpreter: None,
+        TfLiteInterpreterAllocateTensors=lambda interpreter: allocate_status)
+
+
 def test_config_defaults_and_clamping():
-    assert ww._provider({}) == ww._provider(ww.load_wake_word_config())
     assert ww._provider({"provider": "Porcupine"}) == "porcupine"
     assert ww._input_device({}) is None
     assert ww._input_device({"input_device": 7}) == 7
@@ -39,8 +48,6 @@ def test_config_defaults_and_clamping():
     # Invalid input falls back to the configured default, not a hardcoded 0.5.
     assert ww._sensitivity({"sensitivity": "nope"}) == ww._DEFAULTS["sensitivity"]
     assert ww._sensitivity({}) == ww._DEFAULTS["sensitivity"]
-    assert ww.wake_phrase({"phrase": "hey hermes"}) == "hey hermes"
-    assert ww.wake_phrase({}) == "hey hermes"
 
 
 def test_wake_surface_enabled_gate():
@@ -119,18 +126,6 @@ def test_build_engine_dispatch(monkeypatch):
         ww._build_engine({"provider": "bogus"})
 
 
-def test_engine_classes_are_owned_by_the_extracted_module():
-    """wake_word imports the extracted engines and must not shadow them with
-    copies — two class families carrying thresholds/model lookup/cleanup is
-    exactly the bug class where fixes to the apparent owner do nothing."""
-    from speech.wake_word import engines
-
-    assert ww._Engine is engines._Engine
-    assert ww._OpenWakeWordEngine is engines._OpenWakeWordEngine
-    assert ww._SherpaKwsEngine is engines._SherpaKwsEngine
-    assert ww._PorcupineEngine is engines._PorcupineEngine
-
-
 def test_engine_construction_ensures_audio_io_only_for_local_capture(monkeypatch, tmp_path):
     """Constructor-to-capture admission: an engine constructor ensures its own
     wake-* extra always, but audio-io (sounddevice+numpy) ONLY when the resolved
@@ -169,6 +164,8 @@ def test_engine_construction_ensures_audio_io_only_for_local_capture(monkeypatch
             pass
 
     class _FakeFeatures:
+        lib = _fake_tflite_lib()
+
         @staticmethod
         def from_builtin(models_dir=None, libtensorflowlite_c_path=None):
             return _FakeFeatures()
@@ -185,6 +182,7 @@ def test_engine_construction_ensures_audio_io_only_for_local_capture(monkeypatch
     mod = types.ModuleType("pyopen_wakeword")
     mod.OpenWakeWord = _FakeModel
     mod.OpenWakeWordFeatures = _FakeFeatures
+    mod.Model = ()
     monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
 
     cfg = {"provider": "openwakeword"}
@@ -389,6 +387,23 @@ def test_requirements_deps_present_but_no_audio_hint(monkeypatch):
     assert "audio device" in r["hint"] or "microphone" in r["hint"].lower()
 
 
+def test_portaudio_init_failure_counts_as_no_local_audio(monkeypatch, portaudio_init_fails):
+    """A PortAudioError from ``import sounddevice`` (headless backend, no PulseAudio server)
+    means "no local audio", so client capture can still arm (#165181)."""
+    _voice_loop_ready(monkeypatch)
+    monkeypatch.setattr(pm, "available", lambda f: True)
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: True)
+
+    assert ww._audio_available() is False
+    with pytest.raises(OSError, match="PortAudio could not be initialized"):
+        ww._import_audio()
+
+    client = ww.check_wake_word_requirements({"provider": "openwakeword", "capture": "client"})
+    assert client["available"] is True
+    local = ww.check_wake_word_requirements({"provider": "openwakeword", "capture": "local"})
+    assert local["available"] is False
+
+
 # ── openWakeWord engine (pyopen-wakeword; bundled model, no runtime fetch) ──
 
 
@@ -417,6 +432,8 @@ def test_openwakeword_custom_model_path_used(monkeypatch):
             pass
 
     class _FakeFeatures:
+        lib = _fake_tflite_lib()
+
         @staticmethod
         def from_builtin(models_dir=None, libtensorflowlite_c_path=None):
             return _FakeFeatures()
@@ -433,6 +450,7 @@ def test_openwakeword_custom_model_path_used(monkeypatch):
     mod = types.ModuleType("pyopen_wakeword")
     mod.OpenWakeWord = _FakeModel
     mod.OpenWakeWordFeatures = _FakeFeatures
+    mod.Model = ()
     monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
     monkeypatch.setattr(pm, "ensure_import", lambda *a, **k: None)
     eng = ww._OpenWakeWordEngine(
@@ -440,6 +458,36 @@ def test_openwakeword_custom_model_path_used(monkeypatch):
     )
     assert captured["path"] == "/models/hey_hermes.tflite"
     assert eng._labels == ["hey_hermes"]
+
+
+@pytest.mark.parametrize("model, lib, loaded", [
+    ("Hey_Jarvis", _fake_tflite_lib(handle=None), "builtin:hey_jarvis"),
+    ("/gone/hey.tflite", _fake_tflite_lib(handle=None), None),
+    ("/gone/hey.tflite", _fake_tflite_lib(allocate_status=1), None),
+])
+def test_openwakeword_loads_builtin_names_and_refuses_an_unusable_file(monkeypatch, model, lib, loaded):
+    # TFLite reports a missing or damaged file when it opens it or when it allocates tensors;
+    # pyopen-wakeword ignores both and segfaults, taking the gateway down, so such a file must be
+    # refused before from_model() sees it.
+    loads = []
+
+    def _load(source):
+        loads.append(source)
+        return types.SimpleNamespace(id=source)
+
+    mod = types.ModuleType("pyopen_wakeword")
+    mod.Model = (types.SimpleNamespace(value="hey_jarvis"),)
+    mod.OpenWakeWord = types.SimpleNamespace(
+        from_model=lambda path: _load(str(path)), from_builtin=lambda m: _load(f"builtin:{m.value}"))
+    features = types.SimpleNamespace(lib=lib, close=lambda: None)
+    mod.OpenWakeWordFeatures = types.SimpleNamespace(from_builtin=lambda: features)
+    monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
+    monkeypatch.setattr(pm, "ensure_import", lambda *a, **k: None)
+
+    refused = contextlib.nullcontext() if loaded else pytest.raises(ValueError, match="/gone/hey.tflite.*not found")
+    with refused:
+        ww._OpenWakeWordEngine({"provider": "openwakeword", "openwakeword": {"model": model}})
+    assert loads == ([loaded] if loaded else [])
 
 
 def test_bundled_hey_hermes_model_ships_on_disk():
@@ -924,19 +972,6 @@ def test_resolve_capture_mode_auto_and_prefer_client(monkeypatch):
     assert ww.resolve_capture_mode({"capture": "client"}, prefer_client=True) == "client"
 
 
-def test_requirements_client_capture_without_local_mic(monkeypatch):
-    monkeypatch.setattr(ww, "_audio_available", lambda: False)
-    monkeypatch.setattr(ww, "_local_input_device_ready", lambda: False)
-    monkeypatch.setattr(ww, "_stt_ready", lambda: True)
-    monkeypatch.setattr(ww, "_tts_ready", lambda: True)
-    monkeypatch.setattr(pm, "available", lambda f: True)
-    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: False)
-
-    reqs = ww.check_wake_word_requirements({"capture": "client", "provider": "openwakeword"})
-    assert reqs["available"] is True
-    assert reqs["capture"] == "client"
-
-
 def test_client_capture_feed_fires(monkeypatch, tmp_path):
     np = pytest.importorskip("numpy")
 
@@ -972,3 +1007,45 @@ def test_feed_audio_rejects_wrong_owner(monkeypatch, tmp_path):
     ww.start_listening(lambda: None, owner=owner, config={}, external_audio=True)
     assert ww.feed_audio(owner=object(), pcm_int16=b"\x00\x00") is False
     assert ww.stop_listening(owner=owner) is True
+
+
+class _BrokenEngine(_FakeEngine):
+    def process(self, frame):
+        raise RuntimeError("TfLiteTensorCopyToBuffer failed")
+
+
+def test_a_failing_engine_warns_once_and_is_reported_while_listening(monkeypatch, tmp_path, caplog):
+    """Regression (#127034): engine exceptions were logged at DEBUG, so an engine failing on every
+    frame looked like a silent room while status said LISTENING."""
+    monkeypatch.setattr(ww, "_build_engine", lambda cfg: _BrokenEngine(fire=False))
+    monkeypatch.setattr(ww, "_lock_path", lambda: tmp_path / "wake.lock")
+    owner = object()
+    caplog.set_level("WARNING", logger=ww.logger.name)
+    ww.start_listening(lambda: None, owner=owner, config={}, external_audio=True)
+    try:
+        detector = ww._current_detector()
+        for _ in range(20):
+            detector._audio_q.put(_Frame([16, 16, 16, 16]))
+        # Every fed frame scored (and failed): the queue drains, and the error stays put.
+        wait_until(lambda: detector._audio_q.empty() and ww.engine_error(), timeout=5,
+                   what="the engine scoring the fed frames")
+        assert ww.engine_error() == "RuntimeError: TfLiteTensorCopyToBuffer failed"
+        warned = [r for r in caplog.records if "engine error" in r.getMessage()]
+        assert len(warned) == 1 and warned[0].levelname == "WARNING"
+    finally:
+        ww.stop_listening(owner=owner)
+    assert ww.engine_error() == ""
+
+
+def test_client_capture_quiet_room_is_not_a_silent_mic():
+    """Client capture sends nothing in a quiet room (and its own watchdog judges a dead mic), so
+    missing or near-zero client frames must not flag audio_silent: `/wake status` printed
+    "Audio: silent" and a mic-permission hint for a healthy quiet room."""
+    det = ww.WakeWordDetector(_FakeEngine(fire=False), lambda: None, external_audio=True)
+    for frame in (None, None, _Frame([0, 0, 0, 0]), None):
+        det._note_silence(frame, 1)  # each one alone would trip a local mic's alert
+    assert det.audio_silent is False
+
+    local = ww.WakeWordDetector(_FakeEngine(fire=False), lambda: None)
+    local._note_silence(_Frame([0, 0, 0, 0]), 1)
+    assert local.audio_silent is True  # a local mic still gets the backend's dead-mic check

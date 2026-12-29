@@ -198,7 +198,7 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False):
     import contextvars
     from functools import partial
     from hermes_cli.nous_account import get_nous_portal_account_info, stored_token_account_info
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
 
     context = contextvars.copy_context()
     pool = DaemonThreadPoolExecutor(max_workers=1)

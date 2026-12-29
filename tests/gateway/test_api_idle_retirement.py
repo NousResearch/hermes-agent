@@ -90,6 +90,49 @@ async def test_receipt_answers_when_the_session_retires_during_its_admission_rea
 
 
 @pytest.mark.asyncio
+async def test_stop_of_a_queued_run_racing_idle_retirement_settles_it(api, owner, monkeypatch):
+    """Stop cancels the queued follower while the turn ahead of it ends: the drain finds the FIFO
+    empty and retires the conversation before the cancel's off-loop commit returns. The cancel
+    still settles (its waiter wakes) instead of failing on the missing in-memory session."""
+    from gateway.session_contract import SessionActor, SessionRef
+    import threading
+    gate, running, replies = threading.Event(), threading.Event(), []  # the turn runs off the test loop
+
+    async def handle(event):
+        from gateway.session_results import execution_result
+        running.set()
+        await asyncio.to_thread(gate.wait, 15)
+        replies.append(event.text)
+        execution_result.get()['result'] = {'final_response': 'ok'}
+        return 'ok'
+    owner.runner._handle_message = handle
+    head = asyncio.ensure_future(observe_api_turn(
+        admit_api_turn(api, session_id='conv', user_message='one', conversation_history=[])))
+    await async_wait_until(running.is_set, timeout=10, what='the head turn to run')
+    queued = admit_api_turn(api, session_id='conv', user_message='two', conversation_history=[])
+    admission_id, loop = queued[2]['admission_id'], asyncio.get_running_loop()
+    admissions = owner.persistence.admissions
+    commit = admissions.cancel
+
+    async def head_ends_and_retires():
+        gate.set()
+        await async_wait_until(lambda: 'conv' not in owner.sessions, timeout=10, what='the idle drain to retire it')
+
+    def cancel(**kwargs):  # the head turn ends on the loop after this commit, before it returns
+        row = commit(**kwargs)
+        asyncio.run_coroutine_threadsafe(head_ends_and_retires(), loop).result(15)
+        return row
+    monkeypatch.setattr(admissions, 'cancel', cancel)
+    waiter = loop.create_future()
+    owner.waiters[admission_id] = waiter
+    actor = SessionActor('api', owner.profile_id, frozenset({'session:submit', 'session:control'}), 'api-run:stop')
+    receipt = await owner.cancel_queued(actor, SessionRef(owner.profile_id, 'conv'), admission_id)
+    assert (receipt.status, receipt.outcome) == ('terminal', 'cancelled')
+    assert waiter.done() and replies == ['one']
+    assert (await asyncio.wait_for(head, 10))[0]['final_response'] == 'ok'
+
+
+@pytest.mark.asyncio
 async def test_api_session_with_a_viewer_or_queued_input_stays(api, owner):
     """Retirement sheds only what nobody uses: a session a viewer subscribes to stays after idle."""
     replies = []

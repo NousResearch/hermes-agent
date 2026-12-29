@@ -2,7 +2,7 @@
 check inherit the right window instead of the ``glm`` 202,752 catch-all (#97398, #98387, #89500)."""
 from types import SimpleNamespace
 
-from agent import conversation_compression as cc
+from agent.compaction import conversation_compression as cc
 from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, get_model_context_length
 from hermes_cli.config_providers import get_custom_provider_context_length
 

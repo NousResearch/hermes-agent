@@ -14,8 +14,6 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-import hermes_time
-
 from gateway.config import Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT,
@@ -27,8 +25,9 @@ from gateway.restart import (
 )
 from gateway.session import SessionSource
 from gateway.session_state import SERVICE_TIER_UNSET as _SERVICE_TIER_UNSET
-from hermes_cli.config import cfg_get, resolve_ephemeral_system_prompt_from_config
-from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.config import cfg_get
+from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
+from hermes_cli.personality import resolve_ephemeral_system_prompt
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -100,10 +99,10 @@ def _allow_silence_value(value: Any) -> Optional[bool]:
     """One parse for a room's and a platform's ``allow_silence``: a bool as is; a falsy token
     (a quoted ``"false"``) is False at both levels; anything else, a quoted ``"true"`` included,
     is None: opting in to silence takes a real boolean."""
-    from gateway.config import _bool_token
+    from utils.booleans import parse_bool_token
     if isinstance(value, bool):
         return value
-    return False if isinstance(value, str) and _bool_token(value) is False else None
+    return False if isinstance(value, str) and parse_bool_token(value) is False else None
 
 
 def _effective_allow_silence(platform_config, source: SessionSource) -> Optional[bool]:
@@ -188,7 +187,7 @@ class GatewayConfigLoadersMixin:
         prompt = session_env("HERMES_EPHEMERAL_SYSTEM_PROMPT")
         if prompt:
             return prompt
-        return resolve_ephemeral_system_prompt_from_config(_load_gateway_config())
+        return resolve_ephemeral_system_prompt(_load_gateway_config())
 
     def _channel_override(self, platform: Platform, chat_id: str, thread_id, parent_id, source=None):
         """``channel_overrides`` entry for this channel/thread in *source*'s serving profile (the
@@ -755,33 +754,4 @@ class GatewayConfigLoadersMixin:
         by_home[home_key] = self._fallback_model = get_fallback_chain(cfg) or None
         return self._fallback_model
 
-    @staticmethod
-    def _apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
-        """Keep a cached agent's fallback chain aligned with current config.
-
-        Skips the rewrite while a cooldown holds the agent on an activated fallback provider
-        (``restore_primary_runtime`` owns that lifecycle); otherwise replaces the chain so
-        mid-uptime ``fallback_providers`` edits apply without a restart.
-
-        When primary is active (or cooldown expired), replace the chain so mid-uptime ``fallback_providers``
-        edits take effect without requiring a gateway restart (#60955).
-        """
-        if agent is None:
-            return
-        new_chain = list(chain or [])
-        rate_limited_until = getattr(agent, "_rate_limited_until", 0) or 0
-        if getattr(agent, "_fallback_activated", False) and rate_limited_until > hermes_time.deadline_clock():
-            return
-        old_chain = list(getattr(agent, "_fallback_chain", []) or [])
-        agent._fallback_chain = new_chain
-        agent._fallback_model = new_chain[0] if new_chain else None
-        if not getattr(agent, "_fallback_activated", False):
-            agent._fallback_index = 0
-        # A config edit means the user changed something — drop the session-scoped unavailability
-        # memo so re-configured entries (e.g. credentials added mid-uptime) get retried. Only on real
-        # content change, so the per-message no-op refresh keeps the memo's rate-limiting benefit.
-        # See #60955.
-        if new_chain != old_chain:
-            unavailable = getattr(agent, "_unavailable_fallback_keys", None)
-            if unavailable:
-                unavailable.clear()
+    _apply_fallback_chain_to_agent = staticmethod(apply_fallback_chain_to_agent)

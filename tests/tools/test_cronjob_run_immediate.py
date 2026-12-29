@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tools.cronjob_tools import cronjob, _execute_job_now
-from tools.environments.base import set_activity_callback
+from terminal_backends.environment import set_activity_callback
 
 _JOB = {"id": "job-run-1", "name": "manual run", "prompt": "hi",
         "schedule": {"kind": "cron", "expr": "0 9 * * *"}}
@@ -191,6 +191,114 @@ class TestCronjobRunExecutesImmediately:
         assert adapters.get("telegram", {"chat_id": "-100"}) is primary_bot
         assert adapters.get("telegram", {"chat_id": "-999"}) is None
         assert adapters.get("telegram") is None
+
+    def test_execute_job_now_lends_routed_platform_to_profile_with_own_bot_on_another_platform(
+        self, tmp_path, monkeypatch,
+    ):
+        """A multiplexed secondary profile that owns a Slack bot still rides the routed primary
+        adapter on Discord during manual runs — matching the ticker and ``gateway/cron_fire.py``
+        (live reconnects, credential hot-adds, and mid-run drops included)."""
+        import hermes_yaml as yaml
+
+        from cron.scheduler_preflight import SharedRouteAdapters
+        from gateway.config import Platform
+
+        root = tmp_path / "root"
+        sat_home = root / "profiles" / "sat"
+        sat_home.mkdir(parents=True)
+        (root / "config.yaml").write_text(yaml.safe_dump({
+            "gateway": {"multiplex_profiles": True, "profile_routes": [
+                {"platform": "discord", "guild_id": "G1", "chat_id": "C1", "profile": "sat"}]},
+        }), encoding="utf-8")
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+
+        primary_discord, own_slack, reconnected_slack, hot_discord = (object() for _ in range(4))
+        live_sat = {Platform.SLACK: own_slack}
+        owned_sat = {Platform.SLACK}
+        runner = SimpleNamespace(
+            adapters={Platform.DISCORD: primary_discord},
+            _gateway_loop=object(),
+            _primary_profile_name="default",
+            _profile_adapters={"sat": live_sat},
+            _profile_bot_platforms={"sat": owned_sat},
+            _adapters_for_profile=lambda profile: live_sat if profile == "sat" else {Platform.DISCORD: primary_discord},
+            _is_shared_bot_satellite=lambda profile: False,
+        )
+        completed = {"id": "job-run-1", "last_status": "ok", "last_error": None}
+
+        with patch("tools.cronjob_tools.claim_job_for_fire", return_value={**_JOB, "fire_claim": {"by": "manual-owner"}}), \
+             patch("gateway.run._gateway_runner_ref", return_value=runner), \
+             patch("hermes_constants.get_hermes_home", return_value=sat_home), \
+             patch("cron.scheduler.run_one_job", return_value=True) as m_run, \
+             patch("tools.cronjob_tools.get_job", return_value=completed):
+            res = _execute_job_now(dict(_JOB))
+
+        assert res["success"] is True
+        adapters = m_run.call_args.kwargs["adapters"]
+        assert isinstance(adapters, SharedRouteAdapters)
+        assert adapters.get(Platform.DISCORD, {"chat_id": "C1"}) is primary_discord
+        assert adapters.get(Platform.DISCORD, {"chat_id": "unmapped"}) is None
+        assert adapters.get(Platform.SLACK, {"chat_id": "S1"}) is own_slack
+        assert adapters.get(Platform.SLACK) is own_slack
+
+        # Live reconnect, credential hot-add, and mid-run drop are observed through the view.
+        live_sat[Platform.SLACK] = reconnected_slack
+        assert adapters.get(Platform.SLACK) is reconnected_slack
+
+        owned_sat.add(Platform.DISCORD)
+        live_sat[Platform.DISCORD] = hot_discord
+        assert adapters.get(Platform.DISCORD, {"chat_id": "C1"}) is hot_discord
+
+        live_sat.pop(Platform.DISCORD)
+        assert adapters.get(Platform.DISCORD, {"chat_id": "C1"}) is None
+
+    def test_execute_job_now_profile_delivery_adapters_boundary_cases(self, tmp_path, monkeypatch):
+        """Real-shaped runners (with ``_profile_adapters``) preserve standalone named-profile,
+        default-profile, and fail-closed unknown-profile boundaries."""
+        import hermes_yaml as yaml
+
+        from gateway.config import Platform
+
+        root = tmp_path / "root"
+        work_home = root / "profiles" / "work"
+        ghost_home = root / "profiles" / "ghost"
+        work_home.mkdir(parents=True)
+        ghost_home.mkdir(parents=True)
+        (root / "config.yaml").write_text(yaml.safe_dump({"gateway": {"multiplex_profiles": True}}), encoding="utf-8")
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+
+        primary_adapters = {Platform.DISCORD: object()}
+        completed = {"id": "job-run-1", "last_status": "ok", "last_error": None}
+
+        # 1) Standalone named profile ("work" is the runner's primary profile).
+        standalone_runner = SimpleNamespace(
+            adapters=primary_adapters, _gateway_loop=object(),
+            _primary_profile_name="work", _profile_adapters={}, _profile_bot_platforms={},
+        )
+        # 2) Multiplex default profile.
+        multiplex_runner = SimpleNamespace(
+            adapters=primary_adapters, _gateway_loop=object(),
+            _primary_profile_name="default", _profile_adapters={"sat": {Platform.SLACK: object()}},
+            _profile_bot_platforms={"sat": {Platform.SLACK}},
+        )
+
+        for runner, home, expected in (
+            (standalone_runner, work_home, primary_adapters),
+            (multiplex_runner, root, primary_adapters),
+            (multiplex_runner, ghost_home, {}),
+        ):
+            with patch("tools.cronjob_tools.claim_job_for_fire", return_value={**_JOB, "fire_claim": {"by": "manual-owner"}}), \
+                 patch("gateway.run._gateway_runner_ref", return_value=runner), \
+                 patch("hermes_constants.get_hermes_home", return_value=home), \
+                 patch("cron.scheduler.run_one_job", return_value=True) as m_run, \
+                 patch("tools.cronjob_tools.get_job", return_value=completed):
+                res = _execute_job_now(dict(_JOB))
+            assert res["success"] is True
+            got = m_run.call_args.kwargs["adapters"]
+            if expected:
+                assert got is expected
+            else:
+                assert got == {} and got is not primary_adapters
 
     def test_execute_job_now_fails_instead_of_falling_back_when_owner_resolution_raises(self):
         """Fail closed: if the owner profile cannot be resolved, the run is marked failed with the

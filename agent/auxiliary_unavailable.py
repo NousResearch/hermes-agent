@@ -4,7 +4,8 @@
 ladder can still fall back (stored token, fallback_chain). Swallowing it at DEBUG left the goal
 loop reporting ``judge error: RuntimeError`` while the real cause was an ``invalid_grant`` refresh
 (#42177). This module remembers the latest failure so the ladder's raise and the goal judge can
-name it, and warns ONCE per distinct message so operators see it without debug logging.
+name it, and logs each distinct message once per level: DEBUG when Hermes was never logged into
+Nous, WARNING otherwise.
 """
 
 import contextlib
@@ -14,6 +15,8 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
+from agent.i18n import t
+from hermes_constants import display_hermes_home, get_hermes_home, profile_name_for_home
 from hermes_time import safe_strftime
 
 logger = logging.getLogger(__name__)
@@ -25,10 +28,21 @@ class AuxiliaryClientUnavailable(RuntimeError):
 
 _lock = threading.Lock()
 _last_nous_detail: Optional[str] = None
-_warned_nous_details: set[str] = set()
+_logged_nous_details: set[tuple[str, int]] = set()
 
 
-def _quarantined_nous_error(exc: BaseException) -> BaseException:
+def _nous_auth_state() -> Optional[dict]:
+    """Persisted Nous auth state (``{}`` when there is none), or None when the store could not be read."""
+    from hermes_cli.auth import get_provider_auth_state
+
+    try:
+        return get_provider_auth_state("nous") or {}
+    except Exception:
+        logger.debug("Could not read the persisted Nous auth state", exc_info=True)
+        return None
+
+
+def _quarantined_nous_error(exc: BaseException, state: Optional[dict]) -> BaseException:
     """Prefer the persisted terminal quarantine marker over *exc*; sentence-terminate either message.
 
     The pool rung swallows the real ``invalid_grant`` and wipes the dead tokens, so by the time the
@@ -36,11 +50,11 @@ def _quarantined_nous_error(exc: BaseException) -> BaseException:
     carries the message and code the user needs (#42177). ``format_auth_error`` appends the
     remediation sentence with a space, so an unterminated message reads "Invalid refresh token Run …".
     """
-    from hermes_cli.auth import AuthError, get_provider_auth_state
+    from hermes_cli.auth import AuthError
     from hermes_cli.auth_nous import _terminal_quarantine_marker
 
     with contextlib.suppress(Exception):
-        marker = _terminal_quarantine_marker(get_provider_auth_state("nous") or {})
+        marker = _terminal_quarantine_marker(state or {})
         if marker and marker.get("message"):
             return AuthError(_sentence(marker["message"]), provider="nous", code=marker.get("code"),
                              relogin_required=True)
@@ -193,6 +207,19 @@ class ProviderNotConfiguredError(RuntimeError):
     """
 
 
+def no_provider_message_for_profile() -> Optional[str]:
+    """The no-provider error for a named profile, else ``None`` (the root keeps its own wording).
+
+    Provider selection is per profile by design (logins are shared from the root, the choice of
+    provider is not: #39398), so a bare named profile fails while the root works. The line names
+    the profile and both fixes, pinned with ``-p`` so it never lands on a sticky profile (#88609).
+    """
+    name = profile_name_for_home(get_hermes_home())
+    if not name or name == "default":
+        return None
+    return t("shared.no_provider_for_profile", profile=name, config_path=f"{display_hermes_home()}/config.yaml")
+
+
 def missing_provider_credentials_message(provider_id: str) -> str:
     """The "Provider 'X' is set in config.yaml but …" error for an explicit provider with no credentials.
 
@@ -227,43 +254,44 @@ def missing_provider_credentials_message(provider_id: str) -> str:
             + (f"{remedy}, or {switch}" if remedy else switch.capitalize()))
 
 
-def _nous_credential_present(exc: BaseException) -> bool:
-    """True when a Nous credential exists that failed — a coded error (``invalid_grant``, a quarantine
-    marker, ``refresh_failed``) or persisted Nous auth state. The uncoded "not logged into Nous Portal"
-    with no stored state is the normal condition for users who never chose Nous; the auto-route walk
-    hits it on every discovery pass and must not warn (the ladder already logs its own summary).
+def _nous_credential_present(exc: BaseException, state: Optional[dict]) -> bool:
+    """True unless Hermes was simply never logged into Nous: no persisted state and an uncoded or
+    missing-login error (``nous_auth_missing*``, which the resolver raises before any refresh). That
+    is the normal condition for users who never chose Nous, and the auto-route walk hits it on every
+    discovery pass. An unreadable store (*state* None) counts as present, so it still warns.
     """
-    if getattr(exc, "code", None):
-        return True
-    from hermes_cli.auth import get_provider_auth_state
+    from hermes_cli.auth import _NOUS_AUTH_MISSING_CODES
 
-    with contextlib.suppress(Exception):
-        return bool(get_provider_auth_state("nous"))
-    return False
+    code = getattr(exc, "code", None)
+    if code and str(code) not in _NOUS_AUTH_MISSING_CODES:
+        return True
+    return state is None or bool(state)
 
 
 def record_nous_credential_failure(exc: BaseException) -> str:
     """Remember *exc* as the latest Nous credential failure.
 
-    Logged once per distinct message: WARNING when a real credential failed, DEBUG when Hermes was
-    simply never logged into Nous.
+    Logged once per distinct message and level: DEBUG when Hermes was never logged into Nous,
+    WARNING otherwise (including an unreadable auth store). Keying on the level too means an earlier
+    DEBUG for the same text never hides a later WARNING.
     """
     from hermes_cli.auth import format_auth_error
 
-    exc = _quarantined_nous_error(exc)
+    state = _nous_auth_state()
+    exc = _quarantined_nous_error(exc, state)
     message = format_auth_error(exc) if isinstance(exc, Exception) else str(exc)
     message = message.strip() or type(exc).__name__
     code = getattr(exc, "code", None)
     if code and str(code) not in message:
         message = f"{message} (code: {code})"
     detail = f"Nous Portal runtime credentials unavailable: {message}"
+    level = logging.WARNING if _nous_credential_present(exc, state) else logging.DEBUG
     global _last_nous_detail
     with _lock:
         _last_nous_detail = detail
-        first_time = detail not in _warned_nous_details
-        _warned_nous_details.add(detail)
+        first_time = (detail, level) not in _logged_nous_details
+        _logged_nous_details.add((detail, level))
     if first_time:
-        level = logging.WARNING if _nous_credential_present(exc) else logging.DEBUG
         logger.log(level, "Auxiliary Nous client unavailable: %s", detail)
     return detail
 

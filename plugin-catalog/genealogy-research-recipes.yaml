@@ -1,19 +1,14 @@
 name: genealogy-research-recipes
 title: Kinprove Genealogy Research Recipes
 repo: https://github.com/Kinprove/genealogy-research-recipes
-sha: dd3d9a474f736f90f854374d1f1385d9253cde0d
-description: >-
-  Fact-checked genealogy instructions for DNA evidence, record searches and proof
-  judgment. Native read-only skill bundle with recipe sources and an offline
-  given-name lookup helper. Disclosure — optional third-party services and commands
-  described by recipes require separately authorized tools and credentials; the
-  adapter itself makes no service calls and registers no tools, hooks or MCP server.
+sha: bfe063c61fa8b7b0170e956a63b06645a8c342c4
+description: "Fact-checked genealogy instructions for DNA evidence, record searches and proof judgment. Native read-only skill bundle with recipe sources and an offline given-name lookup helper. Disclosure — This plugin contains instructions and a small offline name-lookup script; it makes no network calls of its own and registers no tools. Its guides can lead the agent to search genealogy sites or suggest uploading or sharing family and DNA data with other services, and tell it to check privacy and permission with you first. For MyHeritage, Geni and GEDmatch, whose terms restrict AI tools or automated collection, you carry out the site steps yourself. No telemetry."
 maintainer: Kinprove
 tier: community
 category: general
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/Kinprove/genealogy-research-recipes#readme
-version: "3.0.0"
+version: "4.5.0"
 readme: true
 platforms: []
 capabilities:

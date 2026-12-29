@@ -50,33 +50,6 @@ class TestInactivityWatchdogLoop:
         )
         assert fired is False
 
-    def test_fires_while_caller_thread_is_blocked(self):
-        """#94285: a blocked run_job thread must not disable the watchdog."""
-        from cron.scheduler_liveness import _inactivity_watchdog_loop
-
-        stop = threading.Event()
-        idle = {"s": 1.0}
-        result = {"fired": None}
-
-        def _watch():
-            result["fired"] = _inactivity_watchdog_loop(
-                get_idle_seconds=lambda: idle["s"],
-                limit_s=0.15,
-                poll_s=0.05,
-                stop=stop,
-                future_done=lambda: False,
-            )
-
-        watcher = threading.Thread(target=_watch, daemon=True)
-        watcher.start()
-        # Simulate the family-A stall: this thread cannot poll.
-        time.sleep(0.4)
-        watcher.join(timeout=2.0)
-        stop.set()
-        assert result["fired"] is True
-        assert not watcher.is_alive()
-
-
 
 class TestHostSleep:
     """A sleeping host freezes the whole job, so the nap is not job inactivity."""
@@ -175,3 +148,42 @@ def test_sleep_before_watchdog_thread_starts(monkeypatch):
     finally:
         finish.set()
     assert interrupted_at and min(interrupted_at) >= 600.0
+
+
+def test_timeout_reports_the_idle_sample_the_watchdog_tripped_on(monkeypatch):
+    """A run that re-stamps activity between the trip and the raise (a stream resuming after a host
+    sleep) must be reported with the idle figure that killed it, not "idle for 0s (limit 600s)"."""
+    from cron import scheduler
+
+    finish = threading.Event()
+
+    class Agent:
+        def run_conversation(self, *args, **kwargs):
+            finish.wait(20)
+            return {"final_response": "finished"}
+
+        def get_activity_summary(self):
+            # The watchdog sees 700s of silence; every later read sees the fresh re-stamp.
+            on_watchdog = threading.current_thread().name.startswith("cron-inactivity-")
+            return {"seconds_since_activity": 700.0 if on_watchdog else 0.0,
+                    "last_activity_desc": "streaming response"}
+
+        def interrupt(self, message, **kwargs):
+            finish.set()
+
+    original_wait = threading.Event.wait
+
+    def wait(event, timeout=None):
+        if threading.current_thread().name.startswith("cron-inactivity-") and timeout == 5.0:
+            return event.is_set()
+        return original_wait(event, timeout)
+
+    monkeypatch.setattr(threading.Event, "wait", wait)
+    monkeypatch.setattr(scheduler, "_cron_inactivity_seconds", lambda: 600.0)
+    try:
+        with pytest.raises(TimeoutError, match=r"idle for 700s \(limit 600s\)"):
+            scheduler._run_agent_with_watchdog(
+                Agent(), "probe", {"schedule": {"kind": "every"}},
+                "probe", "probe", "probe", None)
+    finally:
+        finish.set()

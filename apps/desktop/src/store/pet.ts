@@ -2,7 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { persistBoolean, storedBoolean } from '@/lib/storage'
-import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $focusedWindowProfile } from '@/store/focused-agent'
 
 /**
  * Petdex mascot state for the desktop floating pet.
@@ -150,8 +150,10 @@ export const $petActive = computed($petInfo, info => info.enabled && Boolean(inf
  * other profile, which is what makes per-profile pets work in app-global remote
  * mode (one backend serving every profile).
  */
+export const $petProfile = $focusedWindowProfile
+
 export function petProfile(): string {
-  return normalizeProfileKey($activeGatewayProfile.get())
+  return $petProfile.get()
 }
 
 /**

@@ -72,7 +72,7 @@ def _runner(monkeypatch, *, due):
     runner._agent_cache_lock = threading.Lock()
     runner._agent_cache_bounds_cache = SimpleNamespace(idle_ttl_secs=60.0, max_size=None)
 
-    async def compress(src, ent, history, request, *, trigger=None):
+    async def compress(src, ent, history, request, *, trigger=None, session_agent=None):
         events.append(("compacted", ent.session_id, trigger))
     runner._run_manual_compression = compress
     runner._commit_then_release_soft = lambda a, key, boundary=False: events.append(("released", key))

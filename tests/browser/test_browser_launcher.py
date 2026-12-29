@@ -523,3 +523,27 @@ def test_packaged_only_flags_never_reach_an_explicit_binary(monkeypatch):
     assert not set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) & set(real)  # the user's own browser keeps its sandbox
     for argv in (packaged, dock, real):
         assert "--lang=de" in argv and argv[-1] == "about:blank"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # the fake browser's reparented helper is ours to stop
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt, RuntimeError])
+def test_an_interrupted_verify_never_leaves_the_unverified_browser_registered(fake_chromium, tmp_path, interruption):
+    """A fresh shared-profile launch is registered before ``verify`` runs; if verify raises (an interrupted
+    cookie query), that browser is stopped and forgotten, never served as verified to the next lookup."""
+    udd = str(tmp_path / "shared-profile")
+    seen = []
+
+    def verify(browser):
+        seen.append(browser.pid)
+        raise interruption("cookie query interrupted")
+
+    with pytest.raises(interruption):
+        launcher.launch_chromium("shared-verify", executable=str(fake_chromium), user_data_dir=udd,
+                                 ephemeral=False, env=dict(os.environ), verify=verify)
+
+    assert seen and launcher.get_browser("shared-verify") is None
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(seen[0], os.WNOHANG)
+    with pytest.raises(ProcessLookupError):
+        os.kill(seen[0], 0)

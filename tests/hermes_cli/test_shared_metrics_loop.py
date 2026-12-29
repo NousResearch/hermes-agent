@@ -199,7 +199,7 @@ def test_delegation_fanout_split_into_units_is_one_row_in_the_parent_profile(hom
 def test_delegate_task_call_is_one_row_however_many_children(home, monkeypatch):
     import types
 
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
 
     statuses = iter(["completed", "failed", "completed"])
     monkeypatch.setattr(dt, "_run_single_child", lambda task_index, goal, child=None, parent_agent=None, **kw: {
@@ -207,7 +207,7 @@ def test_delegate_task_call_is_one_row_however_many_children(home, monkeypatch):
         "duration_seconds": 1,
     })
     monkeypatch.setattr(dt, "_build_child_preserving_parent_tools", lambda **kw: types.SimpleNamespace(tool_progress_callback=None))
-    monkeypatch.setattr("tools.delegate_tool_routes._resolve_delegation_credentials", lambda *a, **k: {
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: {
         "model": "m", "provider": "openrouter", "base_url": "https://x/v1", "api_key": "k", "api_mode": "chat_completions",
     })
     parent = types.SimpleNamespace(
@@ -274,7 +274,7 @@ def test_path_completion_listing_is_not_user_backend_work(home):
 
 def test_every_shipped_terminal_backend_has_its_own_bucket():
     from hermes_cli.observability import shared_metrics_contract as contract
-    from tools.terminal_tool_config import _BUILTIN_BACKENDS
+    from terminal_backends.config import _BUILTIN_BACKENDS
 
     schema = json.loads(
         (Path(contract.__file__).parent / "schemas" / "hermes.shared_metrics.v4.schema.json").read_text()
@@ -337,7 +337,9 @@ def browser_exec_route(monkeypatch):
     monkeypatch.setattr(bs_cloud, "auto_local_for_private_urls", lambda: True)
     monkeypatch.setattr(bs, "get_session_info", session_info)
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-    monkeypatch.setattr(supervisor, "SUPERVISOR_REGISTRY", SimpleNamespace(get_or_start=lambda **kw: None, get=lambda task_id: None))
+    empty_registry = supervisor._SupervisorRegistry()
+    monkeypatch.setattr(empty_registry, "get_or_start", lambda **kw: None)
+    monkeypatch.setattr(supervisor, "SUPERVISOR_REGISTRY", empty_registry)
     monkeypatch.setattr(bu, "_find_cli", lambda: ["browser-use"])
     monkeypatch.setattr(bu, "_run_cli_killing_process_group",
                         lambda cmd, code, env, timeout: subprocess.CompletedProcess(cmd, 0, "ok", ""))

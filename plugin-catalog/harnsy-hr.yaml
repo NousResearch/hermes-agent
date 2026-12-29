@@ -1,0 +1,17 @@
+name: harnsy-hr
+title: harnsy HR
+repo: https://github.com/harnesy/hr-hermes
+sha: 8fbfe317ba5ec84cbc3f4baa2ead54fc28c0054a
+description: "Hire an AI employee from hr.harnsy.dev, a catalog of 150+ roles across 13 departments, as a Hermes profile of its own: its own SOUL.md, skills, memory and sessions. Search by role, skill or need, read the employee's card, files and licence, then hire it with one command; Hermes' own profile install shows what it installs and asks you. Your own profile is never touched. Every catalog release is signed, and the plugin checks the signature on your machine before it writes anything. Disclosure — installs AI personas from hr.harnsy.dev, a catalog run by the plugin's author. A persona's instructions, skills and any scripts are downloaded when you hire or update it and are not reviewed by the Hermes catalog; the signature check proves where they came from, not that they are safe, so read what the show command prints first. Each hire creates a separate Hermes profile, after the plugin and Hermes both ask you (--yes skips both questions). Firing one deletes that profile with its memory and sessions. Contacts only hr.harnsy.dev, writes only to ~/.hermes/harnsy-hr/ and the new profile, and runs only when you use its commands."
+maintainer: butschster
+tier: community
+category: tools
+requires_hermes: ">=0.23.1"
+version: "0.1.0"
+docs_url: https://harnsy.dev/hire-ai-employees-openclaw-hermes-mcp
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

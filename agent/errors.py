@@ -2,6 +2,11 @@ class EmptyStreamError(RuntimeError):
     """Raised when a provider closes a stream without yielding a response."""
 
 
+class RedirectRefusedError(Exception):
+    """The endpoint redirected the request to another origin and the client refused to follow. Deterministic for the
+    configured endpoint: every resend meets the same redirect, so it is not a transport failure to retry."""
+
+
 class MoAPresetNotFoundError(ValueError):
     """Raised when a persisted MoA preset no longer exists in config."""
 

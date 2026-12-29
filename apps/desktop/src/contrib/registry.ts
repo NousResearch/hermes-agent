@@ -11,6 +11,22 @@ type Listener = () => void
 
 const EMPTY: readonly Contribution[] = Object.freeze([])
 
+const byId = new WeakMap<readonly Contribution[], Map<string, Contribution>>()
+
+/** The contribution called `id` in a `getArea` / `useContributions` snapshot. A snapshot never
+ *  changes in place, so its index lives exactly as long as it does. Per-pane loops must use this
+ *  rather than `.find`: a scan inside a scan made each tab switch slower with every open tab. */
+export function contributionById(snapshot: readonly Contribution[], id: string): Contribution | undefined {
+  let index = byId.get(snapshot)
+
+  if (!index) {
+    index = new Map(snapshot.map(c => [c.id, c]))
+    byId.set(snapshot, index)
+  }
+
+  return index.get(id)
+}
+
 /**
  * The one registry every area reads from. Keyed by namespaced area id so the
  * same primitive resolves at any depth of the recursive Area scene graph
@@ -32,10 +48,15 @@ const EMPTY: readonly Contribution[] = Object.freeze([])
  * reactive `when`.
  */
 class ContributionRegistry {
+  private registrationKeys = new WeakMap<Contribution, number>()
+  private nextKey = 0
   private byArea = new Map<string, Contribution[]>()
   private snapshot = new Map<string, readonly Contribution[]>()
   private areaListeners = new Map<string, Set<Listener>>()
   private globalListeners = new Set<Listener>()
+
+  /** A fresh lifetime even when a caller re-registers the same object in one React batch. */
+  registrationKey = (c: Contribution) => this.registrationKeys.get(c)
 
   /** Register one contribution. Returns a disposer that removes it. */
   register = (c: Contribution): (() => void) => this.registerMany([c])
@@ -113,6 +134,7 @@ class ContributionRegistry {
 
   /** Insert/replace an entry without notifying (batchable). */
   private put(c: Contribution) {
+    this.registrationKeys.set(c, ++this.nextKey)
     const list = this.byArea.get(c.area) ?? []
     this.byArea.set(c.area, [...list.filter(e => e.id !== c.id), c])
   }

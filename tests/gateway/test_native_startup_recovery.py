@@ -2,11 +2,8 @@
 import asyncio
 from contextlib import closing
 from http.server import ThreadingHTTPServer
-import hashlib
-import hmac
 import json
 from pathlib import Path
-import socket
 import sqlite3
 import threading
 import time
@@ -14,6 +11,8 @@ import time
 import aiohttp
 
 from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon
+from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
+from tests.loopback_ports import listen_port
 from tests.waiting import async_wait_until
 
 
@@ -26,9 +25,7 @@ def test_native_queue_recovers_only_after_current_adapter_publication(tmp_path):
     peer.requests = []
     peer.blocked, peer.release = threading.Event(), threading.Event()
     threading.Thread(target=peer.serve_forever, daemon=True).start()
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = listen_port()
     base = f'http://127.0.0.1:{peer.server_port}/v1'
     cfg = {'model': {'provider': 'custom', 'default': 'local-wire-stub', 'base_url': base},
            'gateway': {'multiplex_profiles': False},
@@ -45,8 +42,7 @@ def test_native_queue_recovers_only_after_current_adapter_publication(tmp_path):
             return dict(db.execute('SELECT request_id,status FROM session_admissions'))
     async def submit():
         body = json.dumps({'text': 'SAFE_QUEUE'}).encode()
-        headers = {'X-GitHub-Delivery': 'safe', 'X-GitHub-Event': 'push',
-                   'X-Hub-Signature-256': 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+        headers = {'X-GitHub-Event': 'push', **standard_webhook_headers('owned-secret', 'safe', body)}
         async with aiohttp.ClientSession() as client:
             async with client.post(f'http://127.0.0.1:{port}/webhooks/fixture', data=body, headers=headers) as response:
                 assert response.status == 202, await response.text()

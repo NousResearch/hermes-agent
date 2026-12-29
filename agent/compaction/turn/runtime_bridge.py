@@ -121,8 +121,9 @@ def _timeout_fallback_prompt(agent, system_message: str) -> str:
     """Cached prompt, else a fresh build, else the raw ``system_message`` (never raises).
     Resolved lazily by the timeout wrapper: an eager rebuild would raise before compress_context runs when
     ``_cached_system_prompt`` is unset and the builder fails."""
-    from agent.compaction.protocols import SessionContextHost
-    if isinstance(agent, SessionContextHost) and (cached := agent._cached_system_prompt):
+    # Only the cached-prompt capability matters here (a CLI agent has no gateway session fields): reusing it
+    # keeps the prompt byte-stable when no compression committed.
+    if cached := getattr(agent, "_cached_system_prompt", None):
         return cached
     try:
         return agent._build_system_prompt(system_message)
@@ -294,8 +295,7 @@ def _mirror_result_onto_live_lists(agent, result, messages, *, direct_path: bool
     # Direct-path callers bypass the snapshot worker but still need the post-publish mirror.
     if direct_path or result_messages is not messages:
         _sync_persisted_markers(messages, result_messages)
-    from agent.compaction.protocols import SessionContextHost
-    session_messages = agent._session_messages if isinstance(agent, SessionContextHost) else None
+    session_messages = vars(agent).get("_session_messages")
     if isinstance(session_messages, list) and session_messages is not messages:
         # Durable-parent adoption can leave `_session_messages` on the pre-adoption list.
         _sync_persisted_markers(session_messages, result_messages)

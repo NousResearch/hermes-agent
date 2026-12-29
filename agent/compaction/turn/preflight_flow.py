@@ -543,13 +543,14 @@ def _preflight_compression(
     _compressor = agent.context_compressor
     # A structural no-op ("nothing eligible among N messages") is a verdict about that transcript;
     # the gateway daemon keeps this compressor across turns, so a grown transcript re-arms it.
-    from agent.compaction.protocols import CooldownEngine, EngineSizing
     from agent.compaction.turn.admission import (
         DEFER_TO_REAL_USAGE, HOST_OWNS_COMPACTION, RequestFacts, compaction_config, is_latch_block,
     )
 
-    if isinstance(_compressor, CooldownEngine):
-        _compressor.lift_structural_backoff_if_grown(len(out.messages))
+    # Optional engine hooks, each checked on its own (a custom engine may publish one without the rest).
+    _lift = getattr(_compressor, "lift_structural_backoff_if_grown", None)
+    if callable(_lift):
+        _lift(len(out.messages))
     plan = route_plan_for_agent(agent, compressor=_compressor)
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
@@ -559,11 +560,11 @@ def _preflight_compression(
     _preflight_tokens = _tc._preflight_request_tokens(
         agent, out.messages, out.active_system_prompt or ""
     )
-    # Compressor doubles and plugin engines lack the display hooks: no snapshot, and the
+    # Compressor doubles and plugin engines may lack the display hooks: no snapshot, and the
     # finalizer's rollback stays disarmed.
-    _sizing = _compressor if isinstance(_compressor, EngineSizing) else None
-    if _sizing is not None:
-        _snapshot_val = _sizing.snapshot_preflight_display_tokens()
+    _snapshot_fn = getattr(_compressor, "snapshot_preflight_display_tokens", None)
+    if callable(_snapshot_fn):
+        _snapshot_val = _snapshot_fn()
         # Type pin: MagicMock compressors return truthy Mock objects — only a real int
         # snapshot may arm the interrupted-turn rollback.
         if isinstance(_snapshot_val, int) and not isinstance(_snapshot_val, bool):
@@ -571,10 +572,11 @@ def _preflight_compression(
     _preflight_deferred = _defers_to_real_usage(agent, _compressor, _preflight_tokens)
     _codex_native_auto = plan.strategy == "native_codex"
 
-    if not _preflight_deferred and _sizing is not None:
+    _maybe_seed = getattr(_compressor, "maybe_seed_preflight_display_tokens", None)
+    if not _preflight_deferred and callable(_maybe_seed):
         # Display-only seed: a real provider reading wins and the -1 sentinel stays
         # protected. Also feeds the tool-loop gate on usage-less responses.
-        _sizing.maybe_seed_preflight_display_tokens(_preflight_tokens)
+        _maybe_seed(_preflight_tokens)
 
     _compression_cooldown = _active_cooldown(_compressor)
     _facts = RequestFacts(

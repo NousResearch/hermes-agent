@@ -391,6 +391,170 @@ def test_turn_sites_only_need_the_session_api_an_older_process_already_holds(
     assert old >= cc.context_length and tier.allow
 
 
+# -- review follow-ups: single capabilities, not whole roles -----------------------------------------------
+
+
+def test_a_skipped_pass_keeps_the_cli_agents_cached_prompt(real_agent: Any) -> None:
+    """A timed-out or refused pass commits nothing, so the prompt stays byte-stable: an ordinary CLI agent
+    (no gateway session fields) gets its cached prompt back, never a rebuild."""
+    from agent.compaction.turn.runtime_bridge import _timeout_fallback_prompt
+
+    real_agent._cached_system_prompt = "FROZEN PROMPT (built yesterday)"
+    assert _timeout_fallback_prompt(real_agent, "raw system") == "FROZEN PROMPT (built yesterday)"
+
+
+def test_the_separate_session_list_receives_persisted_marks(real_agent: Any) -> None:
+    """Adoption can leave ``_session_messages`` apart from ``messages``: both lists get the saved marker, so
+    the next flush never queues an already-written row again (an ordinary CLI agent included)."""
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.turn.runtime_bridge import _mirror_result_onto_live_lists
+
+    row = {"role": "user", "content": "keep once", "timestamp": 123}
+    real_agent._session_messages = [row.copy()]
+    adopted = [row.copy()]
+    _mirror_result_onto_live_lists(real_agent, ([{**row, _DB_PERSISTED_MARKER: True}], "sys"), adopted,
+                                   direct_path=False)
+    assert adopted[0].get(_DB_PERSISTED_MARKER) is True
+    assert real_agent._session_messages[0].get(_DB_PERSISTED_MARKER) is True
+
+
+class _BareEngine:
+    """An engine outside the ``ContextEngine`` contract: a window, a trigger, ``should_compress``."""
+
+    def __init__(self, context_length: int, threshold_tokens: int) -> None:
+        self.context_length, self.threshold_tokens = context_length, threshold_tokens
+
+    def should_compress(self, prompt_tokens: int | None = None) -> bool:
+        return False
+
+
+class _ReadOnlyTriggerEngine(_BareEngine):
+    """A hosted engine whose trigger refuses the write that would lower it."""
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "threshold_tokens" and "threshold_tokens" in vars(self):
+            raise RuntimeError("hosted engine refused the write")
+        object.__setattr__(self, name, value)
+
+
+def _plugin_engines() -> st.SearchStrategy[Any]:
+    from agent.context_engine.contract import ContextEngine
+
+    class Plugin(ContextEngine):
+        name = "plugin"
+
+        def __init__(self, context_length: int, threshold_tokens: int) -> None:
+            self.context_length, self.threshold_tokens = context_length, threshold_tokens
+            self.last_prompt_tokens = self.last_completion_tokens = self.last_total_tokens = self.compression_count = 0
+
+        def update_from_response(self, usage: dict[str, Any]) -> None:
+            pass
+
+        def should_compress(self, prompt_tokens: int | None = None) -> bool:
+            return False
+
+        def compress(self, messages: Any, current_tokens: Any = None, focus_topic: Any = None, force: bool = False,
+                     memory_context: str = "") -> Any:
+            return messages
+
+    return st.sampled_from([Plugin, _BareEngine, _ReadOnlyTriggerEngine])
+
+
+@_SETTINGS
+@given(kind=_plugin_engines(), window=st.integers(8_192, 400_000), share=st.one_of(st.just(0.0), st.floats(0.1, 3.0)),
+       tokens=st.integers(0, 1_000_000))
+@example(kind=_ReadOnlyTriggerEngine, window=8_192, share=2.0, tokens=9_000)
+@example(kind=_BareEngine, window=8_192, share=0.0, tokens=6_500)
+def test_the_overflow_recheck_uses_the_route_plans_trigger_for_plugin_engines(
+    kind: Any, window: int, share: float, tokens: int,
+) -> None:
+    """A plugin trigger of ``0`` stays "always due" and one above the window is capped at it, exactly as the
+    route plan reads them: a request the provider already rejected is never waved through."""
+    from types import SimpleNamespace
+
+    from agent.compaction.route_plan import route_plan_for_agent
+    from agent.compaction.turn.admission import decision_session, overflow_needs_pass
+
+    engine = kind(window, int(window * share))
+    host = SimpleNamespace(context_compressor=engine, compression_enabled=True, api_mode="")
+    plan_threshold = route_plan_for_agent(host).threshold_tokens
+    session = decision_session(host)
+    assert session.policy.threshold == plan_threshold <= window
+    assert overflow_needs_pass(session, tokens) is (tokens >= plan_threshold)
+
+
+def test_optional_engine_hooks_are_checked_one_by_one(real_agent: Any) -> None:
+    """A built-in subclass whose ``should_compress_info`` lacks ``ignore_cooldown`` is asked by signature (no
+    ``TypeError``), an engine outside the contract still names its block reason, and a summary-server abort
+    on an engine that only publishes the flags still reads as one."""
+    from types import SimpleNamespace
+
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.turn.admission import EngineAdmission
+    from agent.turn_overflow import _summary_server_failure_aborted
+
+    cc = real_agent.context_compressor
+
+    class NarrowInfo(type(cc)):  # type: ignore[misc]
+        """A built-in subclass with its own narrower admission (no ``ignore_cooldown`` anywhere)."""
+
+        def should_compress_info(self, prompt_tokens: int | None = None) -> tuple[bool, str | None]:  # type: ignore[override]
+            return True, None
+
+        def should_compress(self, prompt_tokens: int | None = None) -> bool:  # type: ignore[override]
+            return True
+
+    narrow = object.__new__(NarrowInfo)
+    narrow.__dict__.update(vars(cc))
+    assert isinstance(narrow, ContextCompressor)
+    assert EngineAdmission(narrow, 10**6, overflow=True)() == (True, None)
+
+    class Reasoned(_BareEngine):
+        def should_compress_info(self, prompt_tokens: int | None = None) -> tuple[bool, str | None]:
+            return False, "structural_backoff:60"
+
+    assert EngineAdmission(Reasoned(100_000, 50_000), 60_000, overflow=False)() == (False, "structural_backoff:60")
+
+    flags = SimpleNamespace(_last_compress_aborted=True, _last_summary_server_failure=True,
+                            _last_compression_telemetry={"attempt_id": "a1", "failure_class": "summary_server_failure"})
+    host = SimpleNamespace(context_compressor=flags, _compression_attempt_id="a1")
+    assert _summary_server_failure_aborted(host, correlated_only=True) is True
+
+
+def test_a_disabled_agent_never_spends_the_breaker_probe(real_agent: Any) -> None:
+    """The overflow latch reading is lazy: with compaction off the verdict is ``disabled`` and the engine's
+    breaker (whose overflow read would spend its probation probe) is never touched."""
+    from agent.compaction.turn.admission import decision_session, overflow_latch_admission, overflow_verdict
+
+    cc = real_agent.context_compressor
+    cc._ineffective_compression_count = 2
+    cc._anti_thrash_recovery_deadline = time.time() + 3_600
+    real_agent.compression_enabled = False
+    try:
+        _, verdict = overflow_verdict(decision_session(real_agent), "context exceeded", 10**6,
+                                      now_monotonic=time.monotonic(), now_wall=time.time(),
+                                      admission=overflow_latch_admission(cc))
+        assert verdict.reason == "disabled"
+        assert cc._ineffective_compression_count == 2
+    finally:
+        real_agent.compression_enabled = True
+        cc._ineffective_compression_count = 0
+        cc._anti_thrash_recovery_deadline = 0.0
+
+
+def test_consecutive_storage_deferrals_count_up_to_the_cap(real_agent: Any) -> None:
+    """Each storage-blocked overflow in a row extends the streak; the one past the cap is no longer deferred."""
+    from agent.compaction.turn.admission import compaction_turn_state, session_stamp
+    from agent.compaction.turn.preflight_flow import overflow_noop_deferral_reason
+
+    _switch_session(real_agent, "storage-streak")
+    window = int(real_agent.context_compressor.context_length)
+    for n in range(1, OVERFLOW_DEFERRAL_CAP + 1):
+        assert overflow_noop_deferral_reason(real_agent, window + 1, "unread_rows") == "transient_block"
+        assert compaction_turn_state(real_agent).deferral_streak(session_stamp(real_agent)) == n
+    assert overflow_noop_deferral_reason(real_agent, window + 1, "unread_rows") is None
+
+
 # -- the turn bookkeeping lives on CompactionTurnState ----------------------------------------------------
 
 

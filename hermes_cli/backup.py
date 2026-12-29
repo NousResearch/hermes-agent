@@ -1487,6 +1487,8 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
         restored = 0
         auth_restore_failed = False
         for rel in meta.get("files", {}):
+            if rel.endswith(_SQLITE_SIDECAR_SUFFIXES):
+                continue  # a board's live WAL files; the snapshot's .db is complete without them
             entry = _entry_paths(rel)
             if entry is None:
                 logger.error("Manifest path traversal blocked: %s", rel)

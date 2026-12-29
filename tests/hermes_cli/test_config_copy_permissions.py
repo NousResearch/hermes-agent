@@ -5,6 +5,7 @@ atomic extract that keeps the old/source mode, so each must narrow it the way th
 """
 
 import os
+import shutil
 import sqlite3
 import stat
 import zipfile
@@ -149,6 +150,29 @@ def test_restoring_through_a_dangling_link_keeps_the_link(home, name):
 
     assert live.is_symlink()
     assert _mode(target) == 0o600
+
+
+def test_snapshot_restore_leaves_out_a_boards_wal_files(home):
+    from hermes_cli.backup import restore_quick_snapshot
+    board = home / "kanban" / "boards" / "work"
+    board.mkdir(parents=True)
+    _make_db(board / "kanban.db")
+    sidecars = ["kanban.db-shm", "kanban.db-wal"]
+    with closing(sqlite3.connect(board / "kanban.db")) as conn:
+        conn.execute("INSERT INTO t VALUES ('saved')")
+        conn.commit()
+        snap_id = _old_snapshot_of(home, "kanban/boards/work/kanban.db")
+        for name in sidecars:  # the manifest lists them; whether the files stay depends on the directory's order
+            staged = home / "state-snapshots" / snap_id / "kanban" / "boards" / "work" / name
+            shutil.copyfile(board / name, staged)
+            os.chmod(staged, 0o644)
+    (board / "kanban.db").unlink()
+
+    assert restore_quick_snapshot(snap_id, hermes_home=home)
+
+    assert {p.name: _mode(p) for p in board.glob("kanban.db*")} == {"kanban.db": 0o600}
+    with closing(sqlite3.connect(board / "kanban.db")) as conn:
+        assert conn.execute("SELECT v FROM t").fetchall() == [("saved",)]
 
 
 def test_backup_import(home, tmp_path, monkeypatch):

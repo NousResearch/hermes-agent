@@ -118,8 +118,7 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
     # One pass over the original text: code a longer fence kept may hold ``` runs, never re-parsed.
     unwrapped, last = "", 0
     for start, end, width in _fence_spans(text):
-        body = text[start + width : end - width]
-        inner = body[_FENCE_LANG_RE.match(body).end() :].rstrip("\n")
+        inner = _FENCE_LANG_RE.sub("", text[start + width : end - width], count=1).rstrip("\n")
         unwrapped += text[last:start]
         styles.append((len(unwrapped), len(inner), "MONOSPACE"))
         code_blocks.append((len(unwrapped), len(unwrapped) + len(inner)))

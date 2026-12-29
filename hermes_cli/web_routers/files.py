@@ -49,7 +49,7 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace, save_in_place,
+    _path_is_under, _resolve_managed_path, _session_workspace, save_in_place,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -855,7 +855,7 @@ def list_managed_files(request: Request, path: Optional[str] = None):
 
     entries.sort(key=lambda item: (not item["is_directory"], str(item["name"]).lower()))
     parent = None
-    if target.parent != target and target not in policy.locked_roots:
+    if target.parent != target and not policy.outside(target.parent):
         parent = str(target.parent)
     return {"path": display_path, "parent": parent, "entries": entries, **_managed_response_meta(policy)}
 
@@ -1243,7 +1243,7 @@ def create_managed_directory(payload: ManagedDirectoryCreate, request: Request):
 def delete_managed_file(payload: ManagedFileDelete, request: Request):
     policy, target, display_path = _resolve_managed_path(payload.path, request)
     _refuse_sensitive_write(target, payload.path, policy.locked_root)
-    if target in policy.locked_roots:
+    if any(_path_is_under(target, root) for root in policy.locked_roots):  # a named folder, or one holding it
         raise HTTPException(status_code=400, detail="Cannot delete the managed files root")
     if target.parent == target:
         raise HTTPException(status_code=400, detail="Cannot delete the filesystem root")

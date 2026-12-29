@@ -116,14 +116,21 @@ def test_rename_works_inside_the_second_folder_and_not_outside(client, roots):
     assert (outside / "old.txt").is_file()
 
 
-def test_a_folder_that_holds_a_named_folder_is_not_renamed(client, monkeypatch, tmp_path):
-    first = tmp_path / "first"
-    inner = first / "holder" / "inner"
+@pytest.mark.parametrize("inner_first", [False, True])
+def test_a_folder_that_holds_a_named_folder_is_neither_deleted_nor_renamed(client, monkeypatch, tmp_path, inner_first):
+    outer = tmp_path / "outer"
+    inner = outer / "holder" / "inner"
     inner.mkdir(parents=True)
-    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", f"{first}{os.pathsep}{inner}")
+    (inner / "work.txt").write_text("work", encoding="utf-8")
+    named = (inner, outer) if inner_first else (outer, inner)
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", os.pathsep.join(map(str, named)))
 
-    assert client.post("/api/fs/rename", json={"path": str(first / "holder"), "name": "moved"}).status_code == 400
-    assert inner.is_dir()
+    assert client.post("/api/fs/rename", json={"path": str(outer / "holder"), "name": "moved"}).status_code == 400
+    deleted = client.request("DELETE", "/api/files", json={"path": str(outer / "holder"), "recursive": True})
+    assert deleted.status_code == 400
+    assert (inner / "work.txt").is_file()
+    # The inner folder is served by the outer one too, so the way up from it stays.
+    assert client.get("/api/files", params={"path": str(inner)}).json()["parent"] == str(inner.parent)
 
 
 @pytest.mark.platforms("posix")
@@ -136,9 +143,21 @@ def test_links_may_cross_between_named_folders_but_not_leave_them(client, roots)
     (first / "dangling.txt").symlink_to(outside / "missing.txt")
     (second / "dangling.txt").symlink_to(outside / "missing.txt")
 
+    (second / "to-first.txt").symlink_to(first / "to-second.txt")
+
     names = {entry["name"] for entry in client.get("/api/files", params={"path": str(first)}).json()["entries"]}
     assert "to-second.txt" in names
     assert "to-outside.txt" not in names
+    listed = {entry["name"]: entry for entry in client.get("/api/files", params={"path": str(second)}).json()["entries"]}
+    assert listed["dangling.txt"].get("broken_link") is True
+
+    through = client.post(
+        "/api/files/upload", json={"path": str(first / "to-second.txt"), "data_url": "data:text/plain;base64,eA=="},
+    )
+    assert through.status_code == 200
+    assert (second / "real.txt").read_text(encoding="utf-8") == "x"
+    relinked = client.post("/api/fs/rename", json={"path": str(second / "to-first.txt"), "name": "renamed.txt"})
+    assert relinked.status_code == 200
 
     for folder in (first, second):
         upload = client.post(

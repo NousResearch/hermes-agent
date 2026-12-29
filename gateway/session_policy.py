@@ -713,7 +713,10 @@ def _apply_launch_overrides(params, config):
             if not isinstance(value, str) or not value.strip():
                 _refuse(key, 'must be a non-empty string')
             if key == 'base_url':
-                url = urlsplit(value)
+                try:
+                    url = urlsplit(value)
+                except ValueError:  # an unclosed ``[``
+                    url = urlsplit('')
                 if (url.scheme not in {'http', 'https'} or not url.hostname
                         or url.username or url.password or url.query or url.fragment):
                     _refuse('base_url', 'must be an http(s) URL without credentials, query or fragment')

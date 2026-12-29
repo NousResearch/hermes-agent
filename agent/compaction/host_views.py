@@ -17,7 +17,7 @@ Importing this module loads only the standard library and the stdlib-only ``agen
 
 from __future__ import annotations
 
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
 from agent.compaction.config import CompactionConfig
 
@@ -325,28 +325,47 @@ def _number(value: Any) -> Optional[float]:
     return float(value)
 
 
+def _hosted(engine: Any) -> bool:
+    """A plugin engine served from the plugin host (``PluginHost._object_proxy``): its public fields are
+    forwarded dynamically, so a runtime ``Protocol`` check (static attribute lookup) cannot see them."""
+    return "__hermes_plugin_host_ref__" in vars(type(engine))
+
+
+def _public_knob(engine: Any, role: type, read: Callable[[Any], Any]) -> Any:
+    """``read(engine)`` when the engine carries the public field ``role`` declares, else ``None``. A hosted
+    engine is asked directly: its proxy raises ``AttributeError`` for a field the plugin lacks."""
+    if isinstance(engine, role):
+        return read(engine)
+    if not _hosted(engine):
+        return None
+    try:
+        return read(engine)
+    except AttributeError:
+        return None
+
+
 def policy_snapshot(engine: Any) -> Any:
     """The engine's own ``CompactionPolicy`` snapshot (the caller checks the type), or ``None``."""
-    return engine.policy if isinstance(engine, PolicySnapshotBound) else None
+    return _public_knob(engine, PolicySnapshotBound, lambda e: e.policy)
 
 
 def summary_target_ratio(engine: Any) -> Optional[float]:
-    return _number(engine.summary_target_ratio) if isinstance(engine, SummaryRatioKnob) else None
+    return _number(_public_knob(engine, SummaryRatioKnob, lambda e: e.summary_target_ratio))
 
 
 def summary_model(engine: Any) -> Optional[str]:
-    value = engine.summary_model if isinstance(engine, SummaryModelKnob) else None
+    value = _public_knob(engine, SummaryModelKnob, lambda e: e.summary_model)
     return value if isinstance(value, str) and value else None
 
 
 def abort_on_summary_failure(engine: Any) -> bool:
-    return isinstance(engine, AbortOnFailureKnob) and engine.abort_on_summary_failure is True
+    return _public_knob(engine, AbortOnFailureKnob, lambda e: e.abort_on_summary_failure) is True
 
 
 def engine_threshold_percent(engine: Any) -> float:
     """The engine's effective trigger ratio (the built-in compressor's after model overrides and the
     small-window floor); ``0.0`` when it reports none."""
-    value = _number(engine.threshold_percent) if isinstance(engine, ThresholdPercentKnob) else None
+    value = _number(_public_knob(engine, ThresholdPercentKnob, lambda e: e.threshold_percent))
     return value if value is not None and value > 0 else 0.0
 
 
@@ -364,7 +383,7 @@ def effective_threshold_cap(engine: Any, context_length: int) -> Optional[int]:
 def last_real_prompt_tokens(engine: Any) -> Optional[float]:
     """The provider-reported prompt of the last response (the built-in ledger); ``None`` for an engine
     that keeps no such ledger, which then owns its occupancy figure."""
-    return _number(engine.last_real_prompt_tokens) if isinstance(engine, RealUsageLedger) else None
+    return _number(_public_knob(engine, RealUsageLedger, lambda e: e.last_real_prompt_tokens))
 
 
 def last_savings_pct(engine: Any) -> Optional[float]:

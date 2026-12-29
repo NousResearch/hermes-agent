@@ -434,22 +434,22 @@ def _adopt_late_compute_host_compress_ack(sid: str, session: dict, ack: dict, *,
 
 def _host_compress_outcome(result: Any):
     """The ``CompactionOutcome`` a host's ``session.compress`` result reports: committed unless the host
-    aborted or changed nothing. A result without those fields (an older host) reads as committed, uncounted."""
-    from agent.compaction.facts import CompactionOutcome
+    aborted, changed nothing or could not save. A result without those fields (an older host) reads as
+    committed, uncounted."""
+    from agent.compaction.ui.display import manual_compress_outcome
 
     if not isinstance(result, dict):
         result = {}
     summary = result.get("summary")
     if not isinstance(summary, dict):
         summary = {}
-    if result.get("status") == "aborted" or summary.get("aborted") is True:
-        return CompactionOutcome.of("skipped", reason="aborted", aborted=True)
-    if summary.get("noop") is True:
-        return CompactionOutcome.of("skipped")
+    if result.get("status") == "aborted" and summary.get("commit_failed") is not True:
+        summary = {**summary, "aborted": True}
     before, after = result.get("before_tokens"), result.get("after_tokens")
-    counted = all(isinstance(v, int) and not isinstance(v, bool) for v in (before, after))
-    return CompactionOutcome.of("committed", before_tokens=before if counted else None,
-                                after_tokens=after if counted else None)
+    tokens = (before, after) if isinstance(before, int) and isinstance(after, int) else None
+    if isinstance(before, bool) or isinstance(after, bool):  # a flag is never a count
+        tokens = None
+    return manual_compress_outcome(summary, tokens=tokens)
 
 
 def _send_claimed_compute_host_control(sid: str, session: dict, *, route_name: str, command: str, compress: bool):

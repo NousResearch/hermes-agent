@@ -99,6 +99,9 @@ _DOES_NOT_RUN_THE_VERB = [
     "find . -exec reboot x{} +",
     "find . -ok reboot {} +",  # -ok has no `{} +` form
     "find . -exec \\; -exec reboot \\;",
+    # find prints and exits.
+    "find --help -exec reboot \\;",
+    "find -version -exec reboot \\;",
     # Text that names a find command is not one.
     'echo "find . -exec reboot \\;"',
 ]

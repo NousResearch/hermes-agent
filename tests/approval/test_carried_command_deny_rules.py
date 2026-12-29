@@ -41,6 +41,28 @@ def test_deny_rule_reads_every_level_of_nested_carriers(deny_rule):
         assert floors._match_user_deny_rule(command) == verdict
 
 
+@pytest.mark.parametrize("command", [
+    "xargs --help {}", "xargs --version {}", "prlimit -p 1 {}", "prlimit --pid=1 {}", "prlimit -V {}",
+    "doas -C /etc/doas.conf {}", "doas -nC /etc/doas.conf {}", "screen -Q {}",
+    "systemd-run --help {}", "systemd-run --version {}", "flock --help /tmp/l {}", "flock -V /tmp/l {}",
+    "runuser --help -u root {}", "runuser -u root -V {}", "runuser --help -c '{}'",
+    "su --help -c '{}'", "su -lh -c '{}'", "script --help -c '{}'", "script -V -c '{}'", "script --version -- {}",
+    "find --help -exec {} \\;", "find --version -exec {} \\;",
+    "watch --help {}", "watch -n 1 -v {}",
+])
+def test_deny_rule_skips_a_mode_that_runs_no_program(deny_rule, command):
+    assert floors._match_user_deny_rule(command.format(f"{_R} -rf /tmp/x")) is None
+
+
+@pytest.mark.parametrize("command", [
+    "xargs -I --help {}", "prlimit --nproc=64 {}", "prlimit -o --pid {}", "doas -u -C {}", "screen -S -Q {}",
+    "systemd-run -u --help {}", "flock -w --help /tmp/l {}", "runuser -g --help -u root {}", "watch -n --help {}",
+    "watch -dh {}",
+])
+def test_deny_rule_reads_past_an_option_value_spelled_like_such_a_mode(deny_rule, command):
+    assert floors._match_user_deny_rule(command.format(f"{_R} -rf /tmp/x")) == deny_rule
+
+
 @pytest.mark.parametrize("template", ["find . -exec {} >/tmp/out -rf x \\;", "watch -x {} 2>/dev/null -rf x"])
 def test_deny_rule_reads_an_argv_without_the_redirection_inside_it(deny_rule, template):
     assert floors._match_user_deny_rule(template.format(_R)) == deny_rule

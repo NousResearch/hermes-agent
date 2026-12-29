@@ -75,12 +75,19 @@ _WRAPPER_NUM_OPERAND = {
     "ionice": {"-n", "--classdata"},
 }
 
-# Lookup / query modes name a program without running it (`command -v reboot`, `ionice -p 1`).
+# Modes in which the wrapper runs no program: a lookup or query (`command -v reboot`, `ionice -p 1`), a config
+# check (`doas -C conf cmd`), or help and version output.
 _WRAPPER_QUERY_OPTIONS = {
     "command": {"-v", "-V"}, "ionice": {"-p", "--pid", "--pgid", "--uid"},
-    # `screen -r name` / `-x name` reattach to a session called name; they start no program (list modes:
-    # _SCREEN_LIST_RE).
-    "screen": {"-r", "-x"},
+    "doas": {"-C"},
+    "flock": {"-h", "--help", "-V", "--version"},
+    "prlimit": {"-p", "--pid", "-h", "--help", "-V", "--version"},
+    "runuser": {"-h", "--help", "-V", "--version"},
+    # `screen -r name` / `-x name` reattach to a session called name, `-Q` asks one a question; they start no
+    # program (list modes: _SCREEN_LIST_RE). `-X` is not here: `screen -X screen cmd` / `-X exec cmd` run cmd.
+    "screen": {"-r", "-x", "-Q"},
+    "systemd-run": {"-h", "--help", "--version"},
+    "xargs": {"--help", "--version"},
     # `sudo -k cmd` / `--reset-timestamp cmd` still run cmd; only these modes take no command.
     "sudo": {"-l", "--list", "-v", "--validate", "-K", "--remove-timestamp"},
 }
@@ -133,6 +140,8 @@ _FIND_OPERAND_PRIMARIES = frozenset(
     "-amin -anewer -atime -cmin -cnewer -context -ctime -files0-from -fls -fprint -fprint0 -fprintf -fstype -gid"
     " -group -ilname -iname -inum -ipath -iregex -iwholename -links -lname -maxdepth -mindepth -mmin -mtime -name"
     " -path -perm -printf -regex -regextype -samefile -size -type -uid -used -user -wholename -xtype".split())
+# As its first argument these make find print and exit. Further on, one may be another primary's operand.
+_FIND_INFO_OPTIONS = frozenset({"--help", "-help", "--version", "-version"})
 # Words that open, join or negate find expressions: never the program of an action.
 _FIND_EXPRESSION_WORDS = frozenset({"(", ")", "!", ","})
 
@@ -332,12 +341,15 @@ def strip_wrapper_prefixes(command: str) -> str:
 
 def _su_command_payload(args: list[str], script: bool = False) -> str | None:
     """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` (or *script*) argv (getopt permutes, so
-    it may follow the user name), or None. ``script [FILE] -- CMD ARGS`` joins the words into that string."""
+    it may follow the user name), or None. ``script [FILE] -- CMD ARGS`` joins the words into that string.
+    Help and version options before it run nothing; past the user name some systems hand them to the shell."""
     value_short, value_long = (_SCRIPT_VALUE_SHORT, _SCRIPT_VALUE_LONG) if script else (_SU_VALUE_SHORT, _SU_VALUE_LONG)
-    index = 0
+    index, positional = 0, False
     while index < len(args):
         token = args[index]
         index += 1
+        if token in ("--help", "--version") and not positional:
+            return None
         if token == "--":
             return " ".join(args[index:]) if script else None
         option, equals, value = token.partition("=")
@@ -347,10 +359,13 @@ def _su_command_payload(args: list[str], script: bool = False) -> str | None:
             index += 0 if equals else 1
             continue
         if not re.fullmatch(r"-[a-zA-Z].*", token):
+            positional = positional or not token.startswith("--")
             continue
         for offset, char in enumerate(token[1:], start=2):
             if char == "c":
                 return token[offset:] or (args[index] if index < len(args) else None)
+            if char in "hV" and not positional:
+                return None
             if script and char == "t":
                 break  # `-t[FILE]`: only an attached value
             if char in value_short:
@@ -411,6 +426,8 @@ def _find_action_payloads(command: str):
     command, so reading it as an action only refuses what would not run. find rejects the whole
     command when an action has no program or no terminator, so nothing after one is read."""
     words = _command_words(command)  # words[0] is find
+    if len(words) > 1 and words[1][0] in _FIND_INFO_OPTIONS:
+        return
     action = 1
     while action + 1 < len(words):
         name = words[action][0]
@@ -434,11 +451,15 @@ def _find_action_payloads(command: str):
 
 def _watch_payloads(command: str):
     """What one bounded watch *command* runs: its words joined with blanks, read by `sh -c`; with -x the argv
-    itself, returned as written."""
+    itself, returned as written. Help and version options run nothing."""
     words, index, argv = _command_words(command), 1, False
     while index < len(words) and (word := words[index][0]).startswith("-"):
         index += 1
-        argv = argv or word == "--exec" or (word[1:2] != "-" and "x" in _short_bundle("watch", word)[0])
+        # -d owns the rest of its bundle and accepts any text there: `watch -dh cmd` runs cmd.
+        flags = "" if word.startswith("--") else _short_bundle("watch", word)[0].partition("d")[0]
+        if word in ("--help", "--version") or "h" in flags or "v" in flags:
+            return
+        argv = argv or word == "--exec" or "x" in flags
         if "=" not in word and _option_kind("watch", word):
             index += 1
     if index < len(words):

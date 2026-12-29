@@ -29,6 +29,13 @@ def _nest(command: str, levels: int) -> str:
     "watch \"sh -c 'reboot'\"",
     "watch -x sh -c 'nice reboot'",
     "watch --exec -- reboot",
+    # -d takes the rest of its bundle as its value: no help, no argv mode.
+    "watch -dh reboot",
+    "watch -dx 'date; nice reboot'",
+    "su root -h -c reboot",  # a su that stops at the user name hands -h to the shell
+    "su -s --help -c reboot",
+    "script -O --version -c reboot",
+    "screen -S demo -X screen reboot",
     "systemd-run reboot",
     "systemd-run --scope reboot",
     "systemd-run --user -p Nice=5 --unit=x reboot",

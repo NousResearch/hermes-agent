@@ -276,7 +276,7 @@ _RUNNER_FREE_TEXT_HEADS = (
     "script exited with code", "script timed out", "script cancelled", "script execution failed")
 _RUNNER_FREE_TEXT = re.compile(
     r"Script exited with code -?\d+(?:\n(?:stderr|stdout):\n.*)?|Script timed out after \d+s: .*"
-    r"|Script cancelled: .*|Script execution failed: .*", re.DOTALL)
+    r"|Script cancelled:.*|Script execution failed:.*", re.DOTALL)
 
 
 def script_failure_summary(text: str) -> str:

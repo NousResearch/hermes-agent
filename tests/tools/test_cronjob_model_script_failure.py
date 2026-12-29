@@ -125,6 +125,20 @@ def test_a_background_run_cancelled_after_a_failed_one_does_not_quote_the_failed
     assert "FAILED" in text and not [part for part in CAPTURED if part in text], text
 
 
+@pytest.mark.parametrize("prompt", [
+    "Disk watchdog\n---\nReport when the volume fills up.",
+    "# Disk watchdog\n\n## Prompt\nReport when full.",
+    "Watchdog\n**Job ID:** x\n---\nReport when full.",
+])
+def test_a_job_named_after_its_prompt_still_has_its_failed_run_recognised(prompt):
+    """Without a name a job is called after the start of its prompt, line breaks included, and
+    that name is the title of the saved file."""
+    job = jobs.create_job(prompt=prompt, schedule="every 1h", script=_script("boom.py"),
+                          no_agent=True, deliver="local")
+    text = _completion_text(_background_run(job["id"]))
+    assert "FAILED — Script exited with code 3." in text and not [part for part in CAPTURED if part in text], text
+
+
 def test_a_crashed_monitor_script_is_trimmed_the_same_way():
     _script("mon.py")
     job = jobs.create_job(prompt="summarise changes", schedule="every 1h", monitor_script="mon.py", deliver="local")
@@ -151,8 +165,8 @@ def test_an_agents_own_failure_report_keeps_its_text_and_its_output(reason):
     (``last_error`` in listings is deliberate)."""
     job = jobs.create_job(prompt="run the nightly backup and report", schedule="every 1h", deliver="local")
     final = f"[CRON_FAILURE]\n{reason}"
-    doc = ("# Cron Job: backup\n\n**Job ID:** x\n\n## Prompt\n\nList runs whose file says\n"
-           f"**Status:** script failed\n\n## Response\n\n{final}\n")
+    doc = (f"# Cron Job: backup\n\n**Job ID:** {job['id']}\n**Schedule:** every 60m\n\n## Prompt\n\n"
+           f"List runs whose file says\n**Status:** script failed\n\n## Response\n\n{final}\n")
     with patch("cron.scheduler.run_job", return_value=(True, doc, final, None)):
         ran = _model({"action": "run", "job_id": job["id"]})["job"]
         text = _completion_text(_background_run(job["id"]))
@@ -194,6 +208,7 @@ def test_the_runners_own_timeout_and_cancel_lines_are_recognised(monkeypatch):
     ("Script exited with code -9\nstdout:\nzq-internal-TEST-0000", "Script exited with code -9."),
     ("Script timed out after 30s: /h/.hermes/scripts/a b --token zq-internal-TEST-0000", "Script timed out after 30s."),
     ("Script cancelled: zq-internal-TEST-0000", "Script cancelled."),
+    ("Script execution failed: ", "did not finish successfully."),
     ("Script execution failed: [Errno 8] Exec format error: 'zq-internal-TEST-0000'", "did not finish successfully."),
     ("monitor_url fetch failed: 403 for https://u:zq-internal-TEST-0000@example.test/x", "did not finish successfully."),
     ("Script not found: /h/.hermes/scripts/x.py. Cron scripts are looked up only here.", "Script not found: /h/.hermes/scripts/x.py."),

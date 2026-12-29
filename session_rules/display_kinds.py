@@ -6,6 +6,7 @@ may import session_rules. Standard library only.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import json
 
 # The persisted user-row kind of a self-injected MessageEvent(internal=True) turn.
@@ -41,6 +42,20 @@ def identity_producer(identity: object) -> str | None:
     except ValueError:
         return None
     return parts[0] if isinstance(parts, list) and parts and isinstance(parts[0], str) else None
+
+
+def is_process_heartbeat_identities(identities: Sequence[object]) -> bool:
+    """True iff *identities* is non-empty and every admission identity belongs to a process heartbeat."""
+    return bool(identities) and all(identity_producer(identity) == "heartbeat" for identity in identities)
+
+
+def is_hidden_notice_row(message: Mapping[str, object]) -> bool:
+    """True for a hidden producer wake row (e.g. a background-process heartbeat tick), distinct from
+    a human-submitted hidden widget intent (which carries no notice presentation)."""
+    if message.get("display_kind") != "hidden":
+        return False
+    meta = message.get("display_metadata")
+    return isinstance(meta, Mapping) and meta.get(PRESENTATION_KEY) == NOTICE_PRESENTATION
 
 
 def notice_presentation(metadata: dict | None = None) -> dict:

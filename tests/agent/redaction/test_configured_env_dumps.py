@@ -92,6 +92,14 @@ def test_fields_around_the_entries_are_kept(last):
     assert second["Env"] == ["PORT=80"]
 
 
+def test_one_json_string_per_line_keeps_its_quotes():
+    lines = [f"MY_DB_PASSWORD={PASSWORD} second", "PORT=80", f"APP_SECRET={SECRET}"]
+    out = redact_terminal_output("\n".join(map(json.dumps, lines)) + "\n", "docker inspect web | jq '.[].Config.Env[]'", force=True)
+    shown = [json.loads(line) for line in out.splitlines()]
+    assert PASSWORD not in out and SECRET not in out and "second" not in out
+    assert [line.split("=")[0] for line in shown] == ["MY_DB_PASSWORD", "PORT", "APP_SECRET"] and shown[1] == "PORT=80"
+
+
 def test_value_with_spaces_on_its_own_line_is_masked_whole():
     command = "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' web"
     out = redact_terminal_output(f"PORT=80\nMY_DB_PASSWORD={PASSWORD} second\n", command, force=True)

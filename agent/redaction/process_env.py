@@ -25,10 +25,10 @@ _PS_VALUE_OPTIONS = "opuUCgGtOkq"
 _CONFIGURED_ENV_VERBS = {"systemctl": "show", "docker": "inspect", "podman": "inspect"}
 # ``docker container inspect``: the kinds of object with an environment.
 _INSPECTED_KINDS = ("container", "image", "service", "pod")
-# A string of a JSON document that is no field name, and what precedes it: its field name, or ``[`` / ``,`` and the
-# options before it (``"--password", "x"``).
+# A string of a JSON document that is no field name, and what precedes it: its field name, ``[`` / ``,`` and the
+# options before it (``"--password", "x"``), or nothing (``jq '.[].Config.Env[]'`` prints one string per line).
 _JSON_STRING_RE = re.compile(
-    r'((?:"[^"\\]*"\s*:|[\[,](?:\s*"-[^"\\=\s]*"\s*,)*)\s*)"((?:[^"\\]|\\.)*+)"(?=\s*[,\]}])')
+    r'((?:"[^"\\]*"\s*:|[\[,](?:\s*"-[^"\\=\s]*"\s*,)*|^(?="))\s*)"((?:[^"\\]|\\.)*+)"(?=\s*[,\]}]|\s*$)', re.MULTILINE)
 # ``/proc/$(pgrep -f app | head -1)/environ``: the pipe splits the path over two pipeline segments.
 _PIPED_LOOKUP_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\$\([^()]*[|;&][^()]*\)|`[^`]*[|;&][^`]*`)/environ(?![\w./-])")
 

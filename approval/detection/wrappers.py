@@ -7,7 +7,7 @@ projections put a verb that IS run back on that anchor:
   ``timeout 5``, ``command``, ``doas -u x``, a ``busybox`` / ``toybox`` applet selector ...), parsing each wrapper's own option grammar so an
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
-  ``env -S`` / ``--split-string`` and the ``-c`` / ``--command`` argument of ``su`` / ``runuser``,
+  ``env -S`` / ``--split-string`` and the ``-c`` / ``--command`` argument of ``su`` / ``runuser`` / ``script``,
   plus wrapper-peeled spellings of ``sh -c`` payloads, and the argv a ``find -exec`` / ``-execdir`` /
   ``-ok`` / ``-okdir`` action runs. Computed strings (``sh -c "$(...)"``, ``echo cmd | sh``) are out
   of reach for a static scan.
@@ -28,6 +28,8 @@ _WRAPPER_WORDS = frozenset({
     "command", "builtin", "nice", "ionice", "stdbuf", "timeout", "xargs",
     # From Yuan Li's wrapper list in #131590.
     "prlimit", "flock", "unbuffer", "screen",
+    # From Sora-bluesky's wrapper list in #71996; `runuser` runs an argv only with -u (_is_wrapper).
+    "watch", "systemd-run", "runuser",
 })
 
 # Positional words a wrapper reads before the program: `flock /tmp/x.lock reboot` locks the file first.
@@ -51,6 +53,14 @@ _WRAPPER_STR_OPERAND = {
     "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
     "time": {"-f", "-o", "--format", "--output"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "watch": {"-n", "-q", "-s", "--interval", "--equexit", "--shotsdir"},
+    "runuser": {"-u", "-g", "-G", "-s", "-c", "-w", "--user", "--group", "--supp-group", "--shell", "--command",
+                "--session-command", "--whitelist-environment"},
+    "systemd-run": {"-H", "-M", "-C", "-u", "-p", "-E", "--host", "--machine", "--capsule", "--unit", "--property",
+                    "--description", "--slice", "--expand-environment", "--service-type", "--uid", "--gid", "--nice",
+                    "--working-directory", "--root-directory", "--setenv", "--output", "--json", "--job-mode",
+                    "--background", "--path-property", "--socket-property", "--timer-property", "--on-active",
+                    "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar"},
     "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
               "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars",
               "--process-slot-var"},
@@ -82,9 +92,13 @@ _SUDO_LONG_FLAGS = frozenset({
     "--reset-timestamp", "--non-interactive", "--preserve-groups", "--stdin", "--shell", "--version",
 })
 
-# A redirection before (or between) the words of a simple command (`2>/dev/null reboot`); not a heredoc or a
-# process substitution. Its target word follows.
-_LEADING_REDIRECT_RE = re.compile(r"[^\S\n]*+(?:\d+|&)?(?:>>|>&|>\||<>|<&|<<<|>|<)(?![<(])")
+# A redirection before (or between) the words of a simple command (`2>/dev/null reboot`, `<<EOF reboot`); not
+# a process substitution. Its target word (a heredoc's delimiter) follows.
+_LEADING_REDIRECT_RE = re.compile(r"[^\S\n]*+(?:\d+|&)?(?:>>|>&|>\||<>|<&|<<<|<<-?|>|<)(?![<(])")
+
+# A quoted Windows path to a program (`"C:\Program Files\x\tool.exe"`): its directory may hold spaces, which the
+# rules' unquoted path prefix cannot read. Group 2 is the file name.
+_QUOTED_WINDOWS_PROGRAM_RE = re.compile(r"""\s*(["'])[A-Za-z]:[\\/][^"'$`\n]*[\\/]([^"'$`\\/\s]+)\1(?=[\s;&|<>()]|$)""")
 
 # GNU timeout durations: optional `+`, decimal/exponent, hex integer, inf/infinity, one s/m/h/d
 # suffix (`-` is rejected); the numeric options (nice -n, ionice -n, sudo -C) take a plain integer.
@@ -96,6 +110,10 @@ _WRAPPER_NUMBER_RE = re.compile(r"[+-]?\d+")
 _SU_VALUE_SHORT = frozenset("sgGwu")
 _SU_VALUE_LONG = frozenset({"--shell", "--group", "--supp-group", "--whitelist-environment", "--user"})
 _SU_COMMAND_LONG = frozenset({"--command", "--session-command"})
+# The same for util-linux `script`, which runs its -c string through the shell.
+_SCRIPT_VALUE_SHORT = frozenset("IOBTmEo")
+_SCRIPT_VALUE_LONG = frozenset({"--log-in", "--log-out", "--log-io", "--log-timing", "--logging-format", "--echo",
+                                "--output-limit"})
 
 _MAX_CARRIER_DEPTH = 3
 
@@ -190,6 +208,21 @@ def _is_leading_positional(base: str, word: str, remaining: int) -> bool:
     return remaining > 0 or (base == "timeout" and bool(_WRAPPER_DURATION_RE.fullmatch(word)))
 
 
+def _is_wrapper(command: str, base: str, pos: int, read_word) -> bool:
+    """Whether the program *base*, whose arguments start at *pos*, runs the argv after its options.
+    `runuser -u USER [--] CMD` does; without -u the first word is a login name (`runuser root -c ...`)."""
+    if base != "runuser":
+        return base in _WRAPPER_WORDS
+    while True:
+        _, pos, word = read_word(command, _skip_redirects(command, pos))
+        if not word.startswith("-") or word in ("-", "--"):
+            return False
+        if word.split("=", 1)[0] == "--user" or (word[1] != "-" and _short_bundle(base, word)[1] == "-u"):
+            return True
+        if "=" not in word and _option_kind(base, word):
+            pos = read_word(command, pos)[1]
+
+
 def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = None) -> int:
     """Offset where the real program after any leading wrappers begins (*start* when none). *wrappers*
     collects the offset of each wrapper word in the chain (not its option values)."""
@@ -218,7 +251,7 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
                 return ws if seen_prefix else start
             seen_prefix, pos = True, we
             continue
-        if base not in _WRAPPER_WORDS:
+        if not _is_wrapper(command, base, we, _read_shell_word):
             return ws if seen_prefix else start
         wrapper_start = ws if seen_prefix else start
         seen_prefix, pos = True, we
@@ -264,36 +297,41 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
 
 
 def strip_wrapper_prefixes(command: str) -> str:
-    """Blank every leading wrapper chain so the real verb sits at the ``_CMDPOS`` anchor."""
+    """Blank every leading wrapper chain so the real verb sits at the ``_CMDPOS`` anchor; a quoted Windows
+    program path is reduced to its file name."""
     from approval.detection.patterns import _iter_shell_command_starts, _splice
 
     # Starts are not discovered in offset order (`if` bodies come after later commands), so sort
     # and drop overlaps before splicing against the original offsets.
-    cuts = sorted(
-        (start, end) for start in _iter_shell_command_starts(command)
-        if (end := _wrapper_prefix_end(command, start)) > start
-    )
+    cuts = []
+    for start in _iter_shell_command_starts(command):
+        end = _wrapper_prefix_end(command, start)
+        if quoted := _QUOTED_WINDOWS_PROGRAM_RE.match(command, end):
+            cuts.append((start, quoted.end(), " " + quoted[2]))
+        elif end > start:
+            cuts.append((start, end, " "))
     edits, last_end = [], -1
-    for start, end in cuts:
+    for start, end, text in sorted(cuts):
         if start >= last_end:
-            edits.append((start, end, " "))
+            edits.append((start, end, text))
             last_end = end
     return _splice(command, edits)
 
 
-def _su_command_payload(args: list[str]) -> str | None:
-    """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` argv (getopt permutes, so it may
-    follow the user name), or None."""
+def _su_command_payload(args: list[str], script: bool = False) -> str | None:
+    """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` (or *script*) argv (getopt permutes, so
+    it may follow the user name), or None. ``script [FILE] -- CMD ARGS`` joins the words into that string."""
+    value_short, value_long = (_SCRIPT_VALUE_SHORT, _SCRIPT_VALUE_LONG) if script else (_SU_VALUE_SHORT, _SU_VALUE_LONG)
     index = 0
     while index < len(args):
         token = args[index]
         index += 1
         if token == "--":
-            return None
+            return " ".join(args[index:]) if script else None
         option, equals, value = token.partition("=")
         if option in _SU_COMMAND_LONG:
             return value if equals else (args[index] if index < len(args) else None)
-        if option in _SU_VALUE_LONG:
+        if option in value_long:
             index += 0 if equals else 1
             continue
         if not re.fullmatch(r"-[a-zA-Z].*", token):
@@ -301,7 +339,7 @@ def _su_command_payload(args: list[str]) -> str | None:
         for offset, char in enumerate(token[1:], start=2):
             if char == "c":
                 return token[offset:] or (args[index] if index < len(args) else None)
-            if char in _SU_VALUE_SHORT:
+            if char in value_short:
                 index += 0 if token[offset:] else 1
                 break
     return None
@@ -368,7 +406,7 @@ def _find_action_payloads(command: str):
 
 
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c or a shell -c would run, and the argv
+    """Literal command strings that env -S, su -c, runuser -c, script -c or a shell -c would run, and the argv
     of each find action."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _env_split_payload, _execution_flag_findings,
@@ -385,14 +423,14 @@ def _carried_payloads(command: str):
             if name in _FIND_NAMES:
                 yield from _find_action_payloads(_shell_command_segment(segment, start))
                 continue
-            if name not in ("env", "su", "runuser"):
+            if name not in ("env", "su", "runuser", "script"):
                 continue
             # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
             # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
             tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
             if not tokens:
                 continue
-            payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:])
+            payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:], name == "script")
             if payload:
                 yield payload
 

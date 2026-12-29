@@ -1,0 +1,61 @@
+"""Commands behind watch, systemd-run, runuser -u, script -c, a leading heredoc or a quoted Windows path
+reach the hardline floor (#58736). Command strings are only passed to the detectors, never run.
+"""
+
+import pytest
+
+from approval.detection.patterns import detect_hardline_command
+
+_R = "r" + "m"
+
+
+@pytest.mark.parametrize("command", [
+    "watch reboot",
+    "watch -n1 reboot",
+    "watch -n 1 -d reboot",
+    "watch -q 3 -x reboot",
+    "watch 'date; reboot'",
+    "systemd-run reboot",
+    "systemd-run --scope reboot",
+    "systemd-run --user -p Nice=5 --unit=x reboot",
+    "systemd-run --on-active 60 -E A=b /sbin/reboot",
+    "runuser -u root -- reboot",
+    "runuser -u root reboot",
+    "runuser --user=root reboot",
+    "runuser -g wheel -mu root reboot",
+    "script -c reboot",
+    "script -qc 'echo a; reboot' /dev/null",
+    "script /dev/null --command=reboot",
+    "script -O out -c 'nice reboot'",
+    "script -q out -- reboot",
+    f"doas watch -n1 script -c '{_R} -rf /' /dev/null",
+    "<<EOF /sbin/shutdown -h now",
+    "<<-EOF reboot",
+    rf'"C:\Program Files\Git\usr\bin\{_R}.exe" -rf /',
+    r"'C:\Program Files\x\shutdown.exe' /s /t 0",
+    r'echo a; nice "C:\Program Files\x\shutdown.exe" /s',
+])
+def test_command_run_by_the_carrier_hits_the_floor(command):
+    assert detect_hardline_command(command)[0], command
+
+
+@pytest.mark.parametrize("command", [
+    "watch -n 5 'systemctl status reboot.target'",
+    "watch -s reboot date",
+    "systemd-run --unit reboot echo ok",
+    "systemd-run -u reboot --description shutdown echo ok",
+    "runuser reboot",
+    "runuser -l reboot",
+    "runuser -u reboot echo ok",
+    "runuser -s /bin/sh reboot -c ls",
+    "script reboot",
+    "script -O reboot -c ls",
+    "script --log-out reboot -c ls",
+    "script -c 'echo reboot' out",
+    "<<reboot cat",
+    r'echo "C:\Program Files\x\shutdown.exe" /s',
+    r'"C:\Program Files\x\preshutdown.exe" /s',
+    r'"C:\Program Files\shutdown\tool.exe" /s',
+])
+def test_option_values_and_arguments_stay_off_the_floor(command):
+    assert detect_hardline_command(command) == (False, None), command

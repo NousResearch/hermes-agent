@@ -23,6 +23,7 @@ Exit status is 0 when every check passed, 1 otherwise.
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import re
 import sys
@@ -127,6 +128,45 @@ def frontmatter_ok(path):
     return True, ""
 
 
+def _resolves(rel, bases):
+    """True when `rel` names a real file under one of `bases`."""
+    return any(os.path.exists(os.path.join(b, rel)) for b in bases)
+
+
+def _glob_matches(rel, bases):
+    """True when a glob pattern matches at least one real file."""
+    for b in bases:
+        if glob.glob(os.path.join(b, rel)):
+            return True
+    return False
+
+
+def _pointer_target(raw, bases):
+    """The path a captured token really points at, and whether it resolves.
+
+    A token may be a bare path, a path that wraps across lines, a COMMAND
+    LINE (`scripts/x.py --self-test`), or a GLOB (`references/*.md`). Only
+    the first is a single path: a command names its script as its first word,
+    and a glob names a SET. Resolving the raw token as one path reports both
+    as dangling when they are not.
+    """
+    collapsed = re.sub(r"\s+", "", raw)
+    words = raw.split()
+    first = words[0] if words else collapsed
+    for cand in (collapsed, first):
+        if _resolves(cand, bases):
+            return cand, True
+    if "*" in collapsed:
+        # a glob is a SET, not one path: it resolves when it matches at
+        # least one real file, and stays a finding when it matches none.
+        return collapsed, _glob_matches(collapsed, bases)
+    if len(words) > 1 and os.path.isdir(os.path.join(bases[0], os.path.dirname(first))):
+        # a command line whose script is genuinely absent: report the
+        # script, not the script-with-its-flags
+        return first, False
+    return collapsed, False
+
+
 def check_links(path, inventory):
     """Resolve every cross-skill pointer in `path` against `inventory`.
 
@@ -139,28 +179,38 @@ def check_links(path, inventory):
 
     for m in PTR.finditer(flat):
         owner = m.group(1)
-        rel = re.sub(r"\s+", "", m.group(2))  # a path may wrap across lines
+        raw = m.group(2)
+        rel = re.sub(r"\s+", "", raw)  # a path may wrap across lines
         if "<" in rel:
             continue  # template placeholder, not a pointer
+        if "\u2026" in rel or rel.endswith("/..."):
+            continue  # ellipsis placeholder, not a pointer
+        ctx = flat[max(0, m.start() - 600): m.end() + 600]
         if owner:
             bases = inventory.get(owner, [])
             if not bases:
+                if "OPTIONAL" in ctx:
+                    optional.append(rel)
+                    continue
                 unresolved.append(
                     f"the `{owner}` skill's {rel} (no live skill named {owner} here)"
                 )
-            elif not any(os.path.exists(os.path.join(b, rel)) for b in bases):
-                unresolved.append(f"the `{owner}` skill's {rel}")
+                continue
+            target, ok = _pointer_target(raw, bases)
+            if not ok:
+                if "OPTIONAL" in ctx:
+                    optional.append(target)
+                    continue
+                unresolved.append(f"the `{owner}` skill's {target}")
             continue
         # Unowned: relative to this file's own skill root, then its directory.
-        if os.path.exists(os.path.join(root, rel)):
+        target, ok = _pointer_target(raw, [root, os.path.dirname(path)])
+        if ok:
             continue
-        if os.path.exists(os.path.join(os.path.dirname(path), rel)):
-            continue
-        ctx = flat[max(0, m.start() - 600): m.end() + 600]
         if "OPTIONAL" in ctx:
-            optional.append(rel)
+            optional.append(target)
             continue
-        unresolved.append(rel)
+        unresolved.append(target)
 
     return unresolved, optional
 
@@ -348,6 +398,21 @@ def self_test():
             "# Template\n\nWrite \"the owning skill's `scripts/<script>.sh`\".\n"
         )
 
+        open(os.path.join(oc, "references", "cmdline.md"), "w").write(
+            "# Cmdline\n\nRun `scripts/check-update-gate.sh --self-test` here.\n"
+        )
+        open(os.path.join(oc, "references", "cmdmissing.md"), "w").write(
+            "# Cmdmissing\n\nRun `scripts/absent-gate.sh --self-test` here.\n"
+        )
+        open(os.path.join(oc, "references", "globset.md"), "w").write(
+            "# Globset\n\nSee `references/*.md` for the set.\n"
+        )
+        open(os.path.join(oc, "references", "globnone.md"), "w").write(
+            "# Globnone\n\nSee `references/nothing-*.md` here.\n"
+        )
+        open(os.path.join(oc, "references", "ellipsis.md"), "w").write(
+            "# Ellipsis\n\nSee `scripts/\u2026` for the set.\n"
+        )
         inv = skill_inventory(root)
         ok_links, _ = check_links(
             os.path.join(oc, "references", "topology.md"), inv)
@@ -355,6 +420,16 @@ def self_test():
             os.path.join(oc, "references", "broken.md"), inv)
         tmpl_links, _ = check_links(
             os.path.join(oc, "references", "template.md"), inv)
+        cmd_links, _ = check_links(
+            os.path.join(oc, "references", "cmdline.md"), inv)
+        cmdmiss_links, _ = check_links(
+            os.path.join(oc, "references", "cmdmissing.md"), inv)
+        glob_links, _ = check_links(
+            os.path.join(oc, "references", "globset.md"), inv)
+        globnone_links, _ = check_links(
+            os.path.join(oc, "references", "globnone.md"), inv)
+        ell_links, _ = check_links(
+            os.path.join(oc, "references", "ellipsis.md"), inv)
         balanced, opener, swallowed = fence_report(
             open(os.path.join(oc, "references", "swallowed.md")).read())
 
@@ -362,6 +437,13 @@ def self_test():
             ("owner pointer resolves", ok_links == []),
             ("missing pointer flagged", bad_links == ["references/nope.md"]),
             ("placeholder template skipped", tmpl_links == []),
+            ("command line with a real script not flagged", cmd_links == []),
+            ("command line with a missing script still flagged",
+             cmdmiss_links == ["scripts/absent-gate.sh"]),
+            ("glob matching a real file not flagged", glob_links == []),
+            ("glob matching nothing still flagged",
+             globnone_links == ["references/nothing-*.md"]),
+            ("ellipsis placeholder skipped", ell_links == []),
             ("unclosed fence detected", balanced is False and opener == 3),
             ("swallowed heading found",
              any("Section Eight" in t for _, t in swallowed)),

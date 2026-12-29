@@ -78,8 +78,8 @@ package can already emit warnings, so only NEW warnings are yours.
 - **Advisory linter** (`tools/skill_linter.py`) — soft body budget, reference
   file cap, forbidden filenames. Soft budget means advisory: a local body far
   over the budget is a size decision to report, not a gate.
-- **Blob size ceiling** (`scripts/ci/check_blob_size.py`) — bytes per file.
-- **Profile-scope lint** (`scripts/check_profile_scope_patterns.py`) —
+- **Blob size ceiling** (`scripts/ci/check_blob_size.py` — OPTIONAL: that script ships with the repository, not with the skill) — bytes per file.
+- **Profile-scope lint** (`scripts/check_profile_scope_patterns.py` — OPTIONAL: that script ships with the repository, not with the skill) —
   advisory, exits 0, and skips `skills/` and `optional-skills/` paths
   entirely, so a skill package is out of its scope by construction.
 - **Docs contract** — the catalog and the generated per-skill pages must match
@@ -118,7 +118,8 @@ from its first commit.
 **Two more blocking checks sit beside it.** `ty` (types) fails the PR on a
 NEW type error, and `no-tmp` fails it on a literal scratch path -- including
 one inside a TEST FIXTURE string, which is waived per line with
-`# no-tmp: ok -- <why>`. `scripts/check` runs all of them locally.
+`# no-tmp: ok -- <why>`. `scripts/check` (OPTIONAL: that command ships with
+the repository, not with the skill) runs all of them locally.
 
 **Waiving a health finding has its own syntax, and `# noqa` is not it.** The
 ratchet ignores `# noqa`; the waiver is an inline comment naming the rule

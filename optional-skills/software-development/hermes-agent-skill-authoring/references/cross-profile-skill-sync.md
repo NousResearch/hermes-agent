@@ -568,7 +568,8 @@ A curator pass, a post-turn hook, or any other writer that touches the ACTIVE pr
   own inventory.
 - **Resolve cross-skill pointers against the PROFILE's skill tree, not
   the profile root.** A pointer like "the `openclaw` skill's
-  `references/x.md`" resolves inside the named skill's own directory, so
+  `references/x.md`" (OPTIONAL: the quoted example names a sibling that
+  need not be installed) resolves inside the named skill's own directory, so
   the inventory must be built from that profile's `skills/` tree (skipping
   `.archive/`). Pointing the inventory at the directory you happen to be
   inspecting reports every sibling pointer as broken, and building it from

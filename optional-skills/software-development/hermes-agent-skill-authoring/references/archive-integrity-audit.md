@@ -306,7 +306,7 @@ exists SOMEWHERE else and is unloadable here.
 | Shape | Example | Why it is not a dead pointer | What to do |
 |---|---|---|---|
 | A CATEGORY DIRECTORY | a pointer to a category folder such as `mlops/models/`, which holds only `DESCRIPTION.md` and no `SKILL.md` | The loader indexes `SKILL.md` files, so a directory is not loadable by name — but the category is a real grouping | Repoint to the live skill inside the category that covers the job |
-| A LOCAL FILE | `references/citation-workflow.md` | A file pointer resolves against the package's own file set, not the skill namespace | Verify the file exists; if it does, the pointer is live |
+| A LOCAL FILE | `references/citation-workflow.md` | A file pointer resolves against the package's own file set, not the skill namespace | Verify the file exists; if it does, the pointer is live. OPTIONAL: that row's path is an example, not a shipped file |
 | A FRONTMATTER SCHEMA TERM | `related_skills`, `tags`, `metadata.hermes.tags` | These are the vocabulary of the format being documented, not skill names | Leave them; a sweep that extracts bare tokens hits them |
 | A PRODUCT OR TOOL NAME | `gws` beside `/usr/local/bin/gws` | A name that is no skill anywhere on the machine is a product reference | Leave it |
 | A HISTORICAL MENTION | "This skill supersedes `ml-paper-writing`" | A supersession note records a rename that already happened — there is nothing to load | Leave the sentence; repoint only if it still instructs a load |

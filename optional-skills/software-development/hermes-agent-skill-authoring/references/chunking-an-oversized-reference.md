@@ -51,7 +51,7 @@ Two chunks can legitimately cover the SAME first page (a page split across a bou
 
 **Replacing the `SKILL.md` reference list wholesale can silently drop a sentence.** A block replacement between two anchors removes everything between them, including prose that lived in the gap. Diff the new file against the pre-split backup and read the diff — that is how a lost "Use `view` to read specific reference files…" line gets caught. The same loss happens when the WHOLE file is regenerated from a template string, and it includes WHITESPACE: a dropped blank line before a `##` heading is easy to miss and hard to spot in a char-count diff, so diff the bytes and restore both the prose and the section spacing.
 
-Advertise the chunk set from the skill's `references/index.md` and from the `SKILL.md`, then REMOVE the monolith. A chunk set nobody points at is not discoverable to a search that greps the body.
+Advertise the chunk set from the skill's `references/index.md` (OPTIONAL: an example of the index a chunked skill ships) and from the `SKILL.md`, then REMOVE the monolith. A chunk set nobody points at is not discoverable to a search that greps the body.
 
 ## Apply one chunk set to every profile holding the package
 
@@ -104,7 +104,7 @@ dups = vsp.duplicate_h2(text)
 
 Then VERIFY the DP's predicted cost against the checker's own output on the real chunk text — if the DP claims zero swallowed headings and the checker reports nine, the objective is wrong, not the checker. That round-trip is the cheapest defence against a whole optimisation run silently optimising the wrong quantity.
 
-The same import gives you `check_links(file, inventory)` and `skill_inventory(root)` for an estate-wide link audit, and `profile_root(name, home)` / `walk_md(dir)` for enumerating what the checker itself would examine. A hand-rolled link audit flags globs (`scripts/fill_excel_*.py`), CLI invocations with arguments, and cross-skill pointers as "missing" — noise the real checker does not produce. Use the checker's resolution for the audit, and reserve your own scan for the tree-wide sweep it does not cover.
+The same import gives you `check_links(file, inventory)` and `skill_inventory(root)` for an estate-wide link audit, and `profile_root(name, home)` / `walk_md(dir)` for enumerating what the checker itself would examine. A hand-rolled link audit flags globs (`scripts/fill_excel_*.py` — OPTIONAL: an example, not a pointer), CLI invocations with arguments, and cross-skill pointers as "missing" — noise the real checker does not produce. Use the checker's resolution for the audit, and reserve your own scan for the tree-wide sweep it does not cover.
 
 ## Verify before declaring done
 
@@ -464,7 +464,7 @@ The scope check for a sibling DOCUMENT SET also applies to an index FILE inside 
 
 ## Auditing a standalone page index file
 
-A packaged doc set usually ships a page index (`references/llms.md`) ALONGSIDE its chunk set: one bullet per page, `- [Title](path): description`. It is a THIRD surface — a separate file with its own edit history — so a chunk-header title fix leaves it pointing at old titles and old paths, and a body rename leaves it pointing at a page that no longer says what it said. Audit it on its own terms.
+A packaged doc set usually ships a page index (`references/llms.md` — OPTIONAL: an example of the index a packaged doc set ships) ALONGSIDE its chunk set: one bullet per page, `- [Title](path): description`. It is a THIRD surface — a separate file with its own edit history — so a chunk-header title fix leaves it pointing at old titles and old paths, and a body rename leaves it pointing at a page that no longer says what it said. Audit it on its own terms.
 
 ### Every entry has TWO slots, and they hold different kinds of content
 

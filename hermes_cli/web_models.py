@@ -305,25 +305,20 @@ class VoiceLiveSessionRequest(BaseModel):
     engine: str = "gpt-live"
     sdp: str = ""
     history: Optional[list[Any]] = None
-    instructions: Optional[str] = Field(default=None, max_length=32768)
+    instructions: Optional[str] = None
     model: Optional[str] = None
-    voice: Optional[str] = Field(default=None, max_length=128)
+    voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
 
-    @field_validator("instructions", "voice")
-    @classmethod
-    def _nonblank_live_override(cls, value: Optional[str]) -> Optional[str]:
-        if value is not None and not value.strip():
-            raise ValueError("Live voice session override must not be blank")
-        return value
+    @model_validator(mode="after")
+    def _validate_gpt_live_overrides(self):
+        from speech.voice.live import validate_session_overrides
+        from speech.voice.live_engines import normalize_voice_chat_mode
 
-    @field_validator("voice")
-    @classmethod
-    def _single_line_live_voice(cls, value: Optional[str]) -> Optional[str]:
-        if value is not None and (value != value.strip() or not value.isprintable()):
-            raise ValueError("Live voice must be a printable name without surrounding spaces")
-        return value
+        if normalize_voice_chat_mode(self.engine) == "gpt-live":
+            validate_session_overrides(instructions=self.instructions, voice=self.voice)
+        return self
 
 class VoiceLiveReleaseRequest(BaseModel):
     """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the

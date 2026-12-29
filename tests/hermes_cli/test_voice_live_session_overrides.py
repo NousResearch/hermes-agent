@@ -197,3 +197,23 @@ async def test_invalid_overrides_are_rejected_before_exchange(monkeypatch, setti
         voice_live.build_session_config(**settings)
     with pytest.raises(ValueError):
         voice_live.create_webrtc_session("v=0\r\n", **settings)
+
+
+@pytest.mark.asyncio
+async def test_voice_validation_follows_selected_engine(monkeypatch):
+    from speech.voice import gemini_live
+
+    def open_gemini(history, **settings):
+        return {"voice": settings["voice"].strip()}
+
+    monkeypatch.setattr(gemini_live, "create_gemini_session", open_gemini)
+    headers = {web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_server.app), base_url="http://test", headers=headers,
+    ) as client:
+        path = "/api/audio/voice-live/session"
+        reply = await client.post(path, json={"engine": "gemini-live", "voice": " Kore "})
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["voice"] == "Kore"
+        invalid = await client.post(path, json={"engine": "openai", "voice": " Kore ", "sdp": "v=0"})
+        assert invalid.status_code == 422

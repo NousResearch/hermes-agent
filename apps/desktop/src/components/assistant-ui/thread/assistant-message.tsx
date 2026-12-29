@@ -1187,6 +1187,7 @@ const ErrorDetailsBlock: FC<{ errorText: string; hidden: boolean; id: string; su
   const copy = t.assistant.thread
   const model = useStore($currentModel)
   const connection = useStore($connection)
+  const { connectionId, profile: chatProfile, profileOnly } = useComposerScope()
   const ownerProfile = useOwnerProfile()
   const remoteConnection = connection?.mode === 'remote'
 
@@ -1230,7 +1231,14 @@ const ErrorDetailsBlock: FC<{ errorText: string; hidden: boolean; id: string; su
         )}
         <button
           className="aui-error-details-link"
-          onClick={() => requestSendDiagnostics(diagnosticsText())}
+          // The bundle holds the logs of the agent that owns this chat.
+          onClick={() =>
+            requestSendDiagnostics(diagnosticsText(), {
+              owner: chatProfile
+                ? { connectionId: profileOnly ? null : connectionId || null, profile: chatProfile }
+                : undefined
+            })
+          }
           type="button"
         >
           {copy.errorSendDiagnostics}

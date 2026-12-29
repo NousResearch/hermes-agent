@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
 import { I18nProvider } from '@/i18n/context'
 import { en } from '@/i18n/en'
-import { $gateway } from '@/store/gateway'
 import { $sendDiagnostics } from '@/store/send-diagnostics'
 import {
   $backendUpdateApply,
@@ -16,20 +15,24 @@ import {
 
 import { UpdatesOverlay } from './updates-overlay'
 
-const originalGateway = $gateway.get()
+const requestGatewayForAgent = vi.hoisted(() => vi.fn())
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  requestGatewayForAgent
+}))
 
 afterEach((): void => {
   cleanup()
   $updateOverlayOpen.set(false)
   resetUpdateApplyState()
   $sendDiagnostics.set(null)
-  $gateway.set(originalGateway)
+  requestGatewayForAgent.mockReset()
   vi.restoreAllMocks()
 })
 
 it('a failed backend update shares its output from the backend and shows the link in the error box', async () => {
-  const request = vi.fn().mockResolvedValue({ ok: true, upload_id: 'u1', view_url: 'https://nas.example/view/u1' })
-  $gateway.set({ request } as never)
+  requestGatewayForAgent.mockResolvedValue({ ok: true, upload_id: 'u1', view_url: 'https://nas.example/view/u1' })
   $updateOverlayTarget.set('backend')
   $updateOverlayOpen.set(true)
   $backendUpdateApply.set({
@@ -59,14 +62,14 @@ it('a failed backend update shares its output from the backend and shows the lin
 
   fireEvent.click(screen.getByRole('button', { name: en.errors.sendDiagnostics }))
   // Consent is still explicit and per-upload, inline — not a second modal.
-  expect(request).not.toHaveBeenCalled()
+  expect(requestGatewayForAgent).not.toHaveBeenCalled()
   expect(screen.queryByText(en.sendDiagnostics.title)).toBeNull()
 
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: en.sendDiagnostics.upload }))
   })
 
-  const [method, params] = request.mock.calls[0]
+  const [, , method, params] = requestGatewayForAgent.mock.calls[0]
   expect(method).toBe('diagnostics.share_nous')
   expect(params.error_context).toContain('Backend update failed.')
   expect(params.extra_files['update-output.log']).toContain('venv rebuild failed (exit 3)')
@@ -75,7 +78,6 @@ it('a failed backend update shares its output from the backend and shows the lin
 })
 
 it('a report never outlives its failure: switching the update target drops it', async () => {
-  $gateway.set({ request: vi.fn() } as never)
   $updateOverlayTarget.set('backend')
   $updateOverlayOpen.set(true)
 

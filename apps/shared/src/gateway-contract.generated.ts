@@ -687,6 +687,7 @@ export interface SetupRuntimeCheckResult {
   profile?: string | null
 }
 export interface DiagnosticsShareNousParams {
+  profile?: string | null
   error_context?: string | null
   extra_files?: Record<string, string> | null
   log_lines?: number | null
@@ -2249,6 +2250,7 @@ export interface PingResult {
 export interface GatewayCapabilitiesResult {
   per_session_exclusive_submit: boolean
   resumed_handshake?: boolean
+  diagnostics_profile?: boolean
 }
 export interface ClientCapabilitiesParams {
   server_requests?: boolean

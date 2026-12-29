@@ -31,6 +31,9 @@ class GatewayCapabilitiesResult(Result):
     #: transport, never from a build-level constant, so a socket without a session authority says
     #: False rather than advertising a fold that would answer -32601.
     resumed_handshake: bool = False
+    #: ``diagnostics.share_nous`` collects for the ``profile`` it is given. A build without this may ignore the name
+    #: and send its launch profile's logs, so a client names a profile only where it is advertised.
+    diagnostics_profile: bool = False
 
 
 method("gateway.capabilities", params=PingParams, result=GatewayCapabilitiesResult,

@@ -93,3 +93,20 @@ def test_dump_reports_config_backend_when_no_override(monkeypatch, capsys, tmp_p
     assert "overrides" not in line
 
 
+
+
+def test_dump_says_unavailable_when_the_bound_profile_has_no_readable_policy(monkeypatch):
+    """Never the launch profile's TERMINAL_ENV in another profile's report."""
+    from hermes_cli import dump
+    from terminal_backends.terminal_scope import (
+        TerminalPolicyRefusal,
+        reset_terminal_scope,
+        set_terminal_scope,
+    )
+
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    token = set_terminal_scope(TerminalPolicyRefusal("config.yaml does not parse"))
+    try:
+        assert dump._effective_terminal_backend({}) == "(unavailable)"
+    finally:
+        reset_terminal_scope(token)

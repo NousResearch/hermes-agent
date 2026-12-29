@@ -1,7 +1,6 @@
 """Dump command for hermes CLI."""
 
 import json
-import os
 import platform
 import subprocess
 import sys
@@ -13,6 +12,7 @@ from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli.profile_env import load_env_file
 from hermes_constants import display_hermes_home
 from hermes_platform.resolver.git import inspect_git
+from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
 from agent.secret_scope import UnscopedSecretError, get_secret
 from agent.skill_utils import is_excluded_skill_path
 from datetime import UTC
@@ -249,9 +249,13 @@ def _version_line(project_root: Path) -> str:
 
 def _effective_terminal_backend(config: dict) -> str:
     """The EFFECTIVE backend: a TERMINAL_ENV set directly in .env / the shell overrides ``terminal.backend`` and
-    is what terminal_tool uses. run_dump() has already loaded .env, so os.environ reflects the override."""
+    is what terminal_tool uses. run_dump() has already loaded .env, so os.environ reflects the override. With a
+    profile bound, its own terminal policy answers: os.environ holds the launch profile's value there."""
     config_backend = config.get("terminal", {}).get("backend", "local")
-    env_backend = (os.environ.get("TERMINAL_ENV") or "").strip().lower()
+    try:
+        env_backend = terminal_env("TERMINAL_ENV").strip().lower()
+    except TerminalPolicyUnavailable:
+        return "(unavailable)"
     if env_backend and env_backend != str(config_backend).strip().lower():
         return f"{env_backend}  (TERMINAL_ENV overrides config.yaml terminal.backend={config_backend})"
     return config_backend

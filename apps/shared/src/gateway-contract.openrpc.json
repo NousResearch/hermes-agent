@@ -19849,6 +19849,18 @@
       "DiagnosticsShareNousParams": {
         "additionalProperties": false,
         "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "error_context": {
             "anyOf": [
               {
@@ -22223,6 +22235,11 @@
           "resumed_handshake": {
             "default": false,
             "title": "Resumed Handshake",
+            "type": "boolean"
+          },
+          "diagnostics_profile": {
+            "default": false,
+            "title": "Diagnostics Profile",
             "type": "boolean"
           }
         },

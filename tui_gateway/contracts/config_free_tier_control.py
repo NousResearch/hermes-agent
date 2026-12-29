@@ -155,7 +155,7 @@ method("setup.runtime_check", params=SetupRuntimeCheckParams, result=SetupRuntim
 # ── diagnostics.share_nous ────────────────────────────────────────────────────────────────────
 
 
-class DiagnosticsShareNousParams(Params):
+class DiagnosticsShareNousParams(ProfileParams):
     error_context: str | None = None
     extra_files: dict[str, str] | None = None
     log_lines: int | None = None

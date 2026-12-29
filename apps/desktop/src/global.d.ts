@@ -1324,8 +1324,9 @@ export interface HermesConnection {
   ssh?: { port?: null | number; remoteProfile?: null | string }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
-  // 'profile': the profile's own saved override, which wins over the window's saved connection.
+  // 'profile': the profile's own saved override, which wins over the window's saved connection; `remoteProfile` names it there.
   source?: 'env' | 'local' | 'profile' | 'settings'
+  remoteProfile?: string
   token: string
   wsUrl: string
   logs: string[]
@@ -1343,9 +1344,8 @@ export interface HermesConnection {
   // An inferred connectionId identifies the visible source but its v1 profile
   // name may still be a client-side routing alias rather than a backend profile.
   registryScoped?: boolean
-  // True only when `profile` is a request scope on the shared primary backend.
-  // A pooled backend also carries `profile`, so presence alone cannot identify
-  // the shared-primary routing case.
+  // True only when `profile` is a request scope on the shared primary backend. A pooled
+  // backend also carries `profile`, so presence alone cannot identify the shared-primary case.
   sharedPrimary?: boolean
   // True when `profile` is a request scope on a SHARED registry remote/cloud
   // backend (one host, many profiles) — the registry analogue of sharedPrimary.

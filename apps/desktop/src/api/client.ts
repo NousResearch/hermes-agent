@@ -38,6 +38,8 @@ import {
   ATTACH_REQUIRED,
   legacyParams,
   mayNameDialedProfile,
+  mustNameItsAgent,
+  nameItsAgent,
   PARENT_ATTACH_REQUIRED,
   refusesParams
 } from './method-wire-rules'
@@ -109,7 +111,7 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 export type GatewaySocketRole = 'primary' | 'secondary'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'remoteKind' | 'remoteProfile' | 'sharedPrimary' | 'sharedRemote' | 'source'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -824,6 +826,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     if (!boundStop) {
+      if (mustNameItsAgent(method)) {
+        params = await nameItsAgent(params, this.dialTarget(), (asked, about) =>
+          this.dispatchRequest(asked, about, timeoutMs, deadline, generation, signal))
+      }
+
       return this.dispatchRequest<T>(method, params, timeoutMs, deadline, generation, signal)
     }
 

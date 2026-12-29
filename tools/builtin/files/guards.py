@@ -3,7 +3,8 @@
 Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
 Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
-deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
+deny; its last check sends a skill or memory file behind a write-approval gate to that store's
+own tool), ``_check_binary_document_write``, ``_check_protected_instruction_write``
 (ALWAYS ask), ``_approval_required_write_refusal`` (normal gate; returns the refusal's tool-result
 fields so the policy breaker's marker reaches the result), ``_check_approval_required_write`` (its message),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.
@@ -24,7 +25,10 @@ from pathlib import Path
 
 from approval import preapproved
 from agent.file_safety import (
-    deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path, write_approval_key)
+    deny_key, deny_path_under, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path,
+    write_approval_key)
+from agent.skill_utils import get_all_skills_dirs
+from approval.write_approval import MEMORY, SKILLS, write_approval_enabled
 from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
@@ -129,6 +133,28 @@ def _same_existing_file(path: str, other: str) -> bool:
         return False
 
 
+# ``skills.write_approval`` / ``memory.write_approval`` hold a change made through that store's own
+# tool for the user's review. A direct file edit would land unreviewed, so while the setting is on
+# it is refused and the agent is sent to the tool (#60440). Off, the default, nothing changes. The
+# terminal is not covered.
+_WRITE_APPROVAL_REFUSALS = {
+    SKILLS: ("skills.write_approval is on, so write_file and patch cannot change skill files directly. Make the "
+             "change with skill_manage instead: it is held for the user's review. Don't work around it."),
+    MEMORY: ("memory.write_approval is on, so write_file and patch cannot change MEMORY.md or USER.md directly. "
+             "Make the change with the memory tool instead: the user approves it first. Don't work around it."),
+}
+_MEMORY_FILES = ("MEMORY.md", "USER.md")
+
+
+def _write_approval_store(candidates: tuple[str, ...]) -> str | None:
+    """The gated store (``SKILLS`` / ``MEMORY``) of the ACTIVE profile a write lands in, else None:
+    a skills directory (the profile's own and every configured one), or a built-in memory file."""
+    if any(deny_path_under(path, os.path.realpath(root)) for root in get_all_skills_dirs() for path in candidates):
+        return SKILLS
+    memory_files = {deny_key(os.path.realpath(get_hermes_home() / "memories" / name)) for name in _MEMORY_FILES}
+    return MEMORY if any(deny_key(path) in memory_files for path in candidates) else None
+
+
 def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None:
     """Return an error message if the path targets a sensitive system location."""
     # NT/device-namespace guard on the RAW string, BEFORE the task-base join:
@@ -177,6 +203,8 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     from tools.skill_lock import path_refusal
     if reason := path_refusal(candidates):
         return f"Refusing to write to {filepath}: {reason}"
+    if (store := _write_approval_store(candidates)) and write_approval_enabled(store):
+        return f"Refusing to write to {filepath}: {_WRITE_APPROVAL_REFUSALS[store]}"
     return None
 
 

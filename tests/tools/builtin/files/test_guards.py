@@ -853,3 +853,119 @@ def test_a_small_edit_in_a_huge_file_is_still_shown_as_a_diff(tmp_path, monkeypa
         path=str(agents), old_string="- rule 3000\n", new_string="", task_id="tprev"))
     assert shown.splitlines()[1:] == ["@@ -2998,7 +2998,6 @@", " - rule 2997", " - rule 2998", " - rule 2999",
                                       "-- rule 3000", " - rule 3001", " - rule 3002", " - rule 3003"]
+
+
+def _write_approval_home(home: Path, extra: str = "", **gates: bool) -> Path:
+    """A Hermes home with one skill, both memory files and the given ``write_approval`` settings."""
+    for rel in ("skills/demo/SKILL.md", "memories/MEMORY.md"):
+        (home / rel).parent.mkdir(parents=True, exist_ok=True)
+        (home / rel).write_text("original\n", encoding="utf-8")
+    (home / "config.yaml").write_text(
+        "".join(f"{store}:\n  write_approval: {str(on).lower()}\n{extra if store == 'skills' else ''}"
+                for store, on in gates.items()), encoding="utf-8")
+    return home
+
+
+_STORE_FILES = [
+    ("skills", "memory", "skills/demo/SKILL.md", "skill_manage"),
+    ("skills", "memory", "skills/demo/references/notes.md", "skill_manage"),
+    ("skills", "memory", "skills/brand-new/SKILL.md", "skill_manage"),
+    ("memory", "skills", "memories/MEMORY.md", "memory tool"),
+    ("memory", "skills", "memories/USER.md", "memory tool"),  # not created yet
+]
+
+
+@pytest.mark.parametrize("store, other, rel, tool", _STORE_FILES)
+def test_write_approval_gate_sends_a_direct_store_edit_to_the_store_tool(tmp_path, monkeypatch, store, other, rel, tool):
+    """Regression for #60440: with the gate on, write_file and patch leave the store to its own tool."""
+    _bind_local(monkeypatch, tmp_path)
+    target = _write_approval_home(tmp_path / ".hermes", **{store: True, other: False}) / rel
+    before = target.read_text(encoding="utf-8") if target.exists() else None
+    read_file_tool(str(target), task_id="tgate")
+    attempts = [_j(write_file_tool(str(target), "changed\n", task_id="tgate"))]
+    if before is not None:
+        attempts.append(_j(patch_tool(mode="replace", path=str(target), old_string="original",
+                                      new_string="changed", task_id="tgate")))
+    for refused in attempts:
+        assert f"{store}.write_approval is on" in (refused.get("error") or "") and tool in refused["error"], refused
+    assert (target.read_text(encoding="utf-8") if target.exists() else None) == before
+
+
+@pytest.mark.parametrize("store, other, rel, tool", _STORE_FILES)
+def test_write_approval_gate_off_keeps_direct_store_edits(tmp_path, monkeypatch, store, other, rel, tool):
+    """The default, and the OTHER store's gate being on, change nothing for this store."""
+    _bind_local(monkeypatch, tmp_path)
+    target = _write_approval_home(tmp_path / ".hermes", **{store: False, other: True}) / rel
+    read_file_tool(str(target), task_id="tgate")
+    assert not _j(write_file_tool(str(target), "changed\n", task_id="tgate")).get("error")
+    assert target.read_text(encoding="utf-8") == "changed\n"
+
+
+def test_write_approval_gate_leaves_other_home_files_alone(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=True)
+    for rel in ("notes.txt", "memories/notes.md", "skills-notes/SKILL.md"):
+        (home / rel).parent.mkdir(exist_ok=True)
+        assert not _j(write_file_tool(str(home / rel), "fine\n", task_id="tgate")).get("error"), rel
+        assert (home / rel).read_text(encoding="utf-8") == "fine\n"
+
+
+@pytest.mark.require_symlinks
+def test_write_approval_gate_follows_links_and_multi_file_patches(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=True)
+    skill, memory = home / "skills/demo/SKILL.md", home / "memories/MEMORY.md"
+    for name, real, store in (("skill-alias.md", skill, "skills"), ("memory-alias.md", memory, "memory")):
+        link = tmp_path / name
+        link.symlink_to(real)
+        read_file_tool(str(link), task_id="tgate")
+        refused = _j(write_file_tool(str(link), "changed\n", task_id="tgate"))
+        assert f"{store}.write_approval is on" in (refused.get("error") or ""), refused
+    other = tmp_path / "normal.txt"
+    other.write_text("keep\n", encoding="utf-8")
+    multi = ("*** Begin Patch\n"
+             f"*** Update File: {other}\n@@\n-keep\n+changed\n"
+             f"*** Update File: {skill}\n@@\n-original\n+changed\n"
+             "*** End Patch\n")
+    assert "skills.write_approval is on" in (_j(patch_tool(patch=multi, task_id="tgate")).get("error") or "")
+    assert [f.read_text(encoding="utf-8") for f in (other, skill, memory)] == ["keep\n", "original\n", "original\n"]
+
+
+@pytest.mark.require_symlinks
+def test_write_approval_gate_covers_a_store_kept_behind_a_link(tmp_path, monkeypatch):
+    """A skills or memories directory linked out of the home (a dotfiles checkout) is the same store by either path."""
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=True)
+    for name in ("skills", "memories"):
+        (home / name).rename(tmp_path / f"dotfiles-{name}")
+        (home / name).symlink_to(tmp_path / f"dotfiles-{name}", target_is_directory=True)
+    for rel, store in (("skills/demo/SKILL.md", "skills"), ("memories/MEMORY.md", "memory")):
+        for target in (home / rel, tmp_path / f"dotfiles-{rel}"):
+            read_file_tool(str(target), task_id="tgate")
+            refused = _j(write_file_tool(str(target), "changed\n", task_id="tgate"))
+            assert f"{store}.write_approval is on" in (refused.get("error") or ""), (target, refused)
+            assert target.read_text(encoding="utf-8") == "original\n"
+
+
+def test_write_approval_gate_covers_configured_skill_dirs_and_the_active_profile(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    shared = tmp_path / "shared-skills" / "team" / "SKILL.md"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("original\n", encoding="utf-8")
+    _write_approval_home(tmp_path / ".hermes", skills=False, memory=False)
+    profile = _write_approval_home(tmp_path / "work-profile", skills=True, memory=True,
+                                   extra=f"  external_dirs: ['{shared.parent.parent}']\n")
+    token = set_hermes_home_override(str(profile))
+    try:
+        for target, store in ((shared, "skills"), (profile / "skills/demo/SKILL.md", "skills"),
+                              (profile / "memories/MEMORY.md", "memory")):
+            read_file_tool(str(target), task_id="tgate")
+            refused = _j(write_file_tool(str(target), "changed\n", task_id="tgate"))
+            assert f"{store}.write_approval is on" in (refused.get("error") or ""), (target, refused)
+            assert target.read_text(encoding="utf-8") == "original\n"
+        # The launch home's stores are not this profile's: its own settings (off) decide there.
+        launch_skill = tmp_path / ".hermes" / "skills/demo/SKILL.md"
+        read_file_tool(str(launch_skill), task_id="tgate")
+        assert "write_approval is on" not in (_j(write_file_tool(str(launch_skill), "x\n", task_id="tgate")).get("error") or "")
+    finally:
+        reset_hermes_home_override(token)

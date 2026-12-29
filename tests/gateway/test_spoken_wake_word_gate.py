@@ -291,7 +291,7 @@ async def test_disabled_stt_never_transcribes_at_the_gate_even_with_local_fallba
     clip.write_bytes(OGG)
     local = []
 
-    def fallback(path, _model=None):
+    def fallback(path, _model=None, **_kwargs):
         local.append(path)
         return {"success": True, "transcript": "hermes, what is on today", "provider": "local"}
     with patch("speech.transcription.transcriber.transcribe_audio_local_fallback", side_effect=fallback):

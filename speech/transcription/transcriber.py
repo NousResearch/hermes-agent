@@ -33,7 +33,7 @@ from speech.transcription.audio import (
     _validate_audio_file, _validate_audio_source_file)
 from speech.transcription.chunking import exceeds_upload_limit, transcribe_oversized, upload_limit
 from speech.transcription.local import (
-    _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
+    _configured_local_command, _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
     _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model, mark_cuda_unusable,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
     build_local_transcribe_kwargs, lazy_install_failure)
@@ -637,13 +637,27 @@ def transcribe_audio(
             shutil.rmtree(cleanup_dir, ignore_errors=True)
 
 
-def transcribe_audio_local_fallback(file_path: str, model: Optional[str] = None) -> dict[str, Any]:
+def transcribe_audio_local_fallback(
+    file_path: str, model: Optional[str] = None, *, prefer_command: bool = False) -> dict[str, Any]:
     """Try an already-installed local STT backend without changing config: passive inbound-media
-    recovery after the configured provider failed — never lazy-installs or falls through to cloud."""
-    error = _validate_audio_file(file_path, enforce_size_limit=False)
+    recovery after the configured provider failed — never lazy-installs or picks a cloud provider.
+    ``prefer_command`` runs the user's own ``HERMES_LOCAL_STT_COMMAND`` before faster-whisper when the
+    configured provider is not a local one. Off by default: that command may upload the recording."""
+    from tools.context import host_feature_refusal  # health: allow PLC0415 -- lazy as in transcribe_audio
+    if refusal := host_feature_refusal("transcription", "Transcription"):
+        return _error_result(refusal)
+    error = _read_block_error(file_path) or _validate_audio_file(file_path, enforce_size_limit=False)
     if error:
         return error
-    local_model = model or (_load_stt_config().get("local") or {}).get("model", DEFAULT_LOCAL_MODEL)
+    stt_config = _load_stt_config()
+    local_model = model or (stt_config.get("local") or {}).get("model", DEFAULT_LOCAL_MODEL)
+    if (prefer_command and _HAS_FASTER_WHISPER and is_stt_enabled(stt_config)
+            and not _is_local_stt_provider(_explicit_stt_selection(stt_config) or _get_provider(stt_config))
+            and _configured_local_command()):
+        result = _transcribe_local_command(file_path, _normalize_local_model(local_model))
+        if result["success"] and result["transcript"].strip():
+            return result
+        logger.warning("%s gave no transcript; trying faster-whisper", LOCAL_STT_COMMAND_ENV)
     if _HAS_FASTER_WHISPER:
         return _transcribe_local(file_path, _normalize_local_model(local_model))
     if _has_local_command():

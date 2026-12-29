@@ -357,11 +357,11 @@ class GatewayInboundTranscriptionMixin:
 async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio_local_fallback=None) -> tuple[Optional[str], str]:
     """``(transcript_or_None, note)`` for one clip via configured STT with local fallback. Also the
     adapters' group mention gate (``gateway.platforms.helpers.spoken_mention_clips``)."""
-    if transcribe_audio is None:
+    if transcribe_audio is None or transcribe_audio_local_fallback is None:
         from speech.transcription.transcriber import transcribe_audio, transcribe_audio_local_fallback
     result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
     if not result.get("success"):
-        fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
+        fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path, prefer_command=True)
         if fallback.get("success"):
             logger.info("Configured STT failed for %s; recovered with local STT", path)
             result = fallback

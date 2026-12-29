@@ -24,6 +24,7 @@ from speech.transcription.settings import (
     DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_STT_LANGUAGE, GROQ_MODELS, LOCAL_STT_COMMAND_ENV, RETIRED_GROQ_MODELS,
     OPENAI_MODELS, STT_MODEL_CATALOG, _config_number, _error_result, _log_prompt_unsupported, _ok_result,
     _process_error_detail)
+from tools.tool_backend_helpers import resolve_provider_secret
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -60,8 +61,15 @@ def _normalize_local_stt_language(
     return candidate
 
 
+def _configured_local_command() -> str:
+    """The active profile's ``HERMES_LOCAL_STT_COMMAND`` template, "" when unset. Scope-aware like the
+    STT keys: a multiplexed gateway must not run the launch profile's command on another profile's
+    recording, and a read outside any profile counts as unset."""
+    return resolve_provider_secret(LOCAL_STT_COMMAND_ENV, "")
+
+
 def _get_local_command_template() -> Optional[str]:
-    configured = os.getenv(LOCAL_STT_COMMAND_ENV, "").strip()
+    configured = _configured_local_command()
     if configured:
         return configured
     from speech.transcription.whisper_cpp import whisper_cpp_command
@@ -361,7 +369,7 @@ def _transcribe_local_command(
     language = _normalize_local_stt_language(configured_language) or DEFAULT_LOCAL_STT_LANGUAGE
     normalized_model = _normalize_local_model(model_name)
     try:
-        if not os.getenv(LOCAL_STT_COMMAND_ENV, "").strip():
+        if not _configured_local_command():
             from speech.transcription.whisper_cpp import ensure_whisper_cpp_models, whisper_cpp_command
             if command_template == whisper_cpp_command():
                 ensure_whisper_cpp_models(normalized_model)

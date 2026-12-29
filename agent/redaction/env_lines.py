@@ -24,8 +24,8 @@ _AUTH_SCHEMES = ("bearer", "basic")
 @as_read
 def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *, env_file: bool) -> str:
     """*text* with each credential of several words masked to the end of its line, a command after it in a shell rc
-    included. ``should_redact(name, value)`` is agent.redact's assignment gate. It gets the word the general pass
-    would, so a line that pass leaves readable (a path, a ``$(command ...)``, a title) stays so. In an *env_file* a
+    included. ``should_redact(name, value)`` is agent.redact's assignment gate. In an *env_file* it gets the word the
+    general pass would, so a line that pass leaves readable (a path, a ``$(command ...)``, a title) stays so, and a
     ``#`` after the first word starts a comment; ``env`` prints values raw, so there it is part of the value."""
     def _line(m: re.Match[str]) -> str:
         head, key, value = m.groups()
@@ -37,7 +37,7 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
         if not rest or "PRIVATE KEY" in body or (env_file and rest[0].startswith("#") and not open_quote):
             return m[0]
         bare = first.strip("'\"")
-        # A file's quotes are shell syntax; ``env`` prints a value raw, so there a quote is part of the word.
+        # A file's quotes are shell syntax; ``env`` prints a value raw: a quote that closes inside the word is data.
         judged = [next(_GENERAL_VALUE_RE.finditer(first))[2] if env_file else first if open_quote else bare]
         if bare.lower() in _AUTH_SCHEMES:
             judged.append(rest[0].strip("'\""))

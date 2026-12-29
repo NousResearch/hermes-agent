@@ -17,14 +17,9 @@ from .judge_route import (  # re-exported for existing importers
 )
 import asyncio
 import contextlib
-import hashlib
 import json
 import logging
-import os
 import re
-import stat
-import subprocess
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field, asdict
@@ -33,11 +28,20 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from home_retirement import per_home
-from hermes_cli._subprocess_compat import noninteractive_git_env
+from persistence.core.errors import PersistenceError
 from hermes_cli.goals import rotation
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
+from hermes_cli.goals.gates import (
+    DEFAULT_GATE_MAX_RETRIES,
+    DEFAULT_GATE_TIMEOUT_SECONDS,
+    GoalGate,
+    freeze_digest,
+    gate_env,
+    gate_workspace,
+    run_gate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,23 +61,9 @@ DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES = 3
 # 401 every call and must not spend every turn on an unreachable judge.
 DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
 
-# Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
-# failed gate short-circuits the judge — its output IS the continuation prompt, so the agent works
-# on concrete evidence instead of a vibe check.
-DEFAULT_GATE_TIMEOUT_SECONDS = 300
-DEFAULT_GATE_MAX_RETRIES = 3
 # Longest a pid/session wait barrier may hold the loop before judging resumes. Timed barriers
 # (``waiting_until``) carry their own deadline and are exempt.
 _MAX_BARRIER_WAIT_S = 30 * 60
-# Bounded tail of a failed gate's combined stdout/stderr fed back to the agent.
-_GATE_OUTPUT_TAIL_CHARS = 3000
-# ``/goal gate add --freeze <path>``: the cache directories a check regenerates on every run are the
-# only entries left out of the digest (their contents are never read by a frozen gate, which gets a
-# private bytecode prefix); everything else, stray ``.pyc`` files included, is hashed. A tree holding
-# a repository (``.git``) is refused at add time: its hooks and config run code yet change on every
-# commit. The entry cap keeps one hash pass bounded at every turn boundary.
-_FREEZE_SKIP_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
-_FREEZE_MAX_FILES = 10_000
 
 
 _STEERING_PRIORITY = (
@@ -337,186 +327,6 @@ def parse_contract(text: str) -> tuple[str, GoalContract]:
 
 def _render_extra_criteria(subgoals: list[str]) -> str:
     return "\n".join(f"- Extra criterion {i}: {text}" for i, text in enumerate(subgoals, start=1))
-
-
-# ── Quality gates ─────────────────────────────────────────────────────
-
-@dataclass
-class GoalGate:
-    """A deterministic shell command that must pass before a goal can be done.
-
-    Gates run at turn boundary BEFORE the LLM judge; a failing gate short-circuits judging and its
-    bounded output becomes the continuation prompt.
-    """
-    command: str
-    timeout_seconds: int = DEFAULT_GATE_TIMEOUT_SECONDS
-    max_retries: int = DEFAULT_GATE_MAX_RETRIES
-    attempts: int = 0
-    last_exit_code: Optional[int] = None
-    last_output_tail: str = ""
-    # Path (relative to the gate workspace) -> digest taken when the gate was added. The agent can
-    # make any test pass by editing the test; a frozen path that no longer matches fails the gate.
-    frozen: dict[str, str] = field(default_factory=dict)
-
-    def failure_prompt(self, goal: str) -> str:
-        return CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
-            goal=goal, command=self.command, exit_code=self.last_exit_code, attempt=self.attempts,
-            max_retries=self.max_retries, output=self.last_output_tail or "(no output)")
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalGate:
-        if not isinstance(data, dict):
-            return cls(command="")
-        frozen = data.get("frozen")
-        return cls(
-            command=str(data.get("command") or ""),
-            timeout_seconds=int(data.get("timeout_seconds") or DEFAULT_GATE_TIMEOUT_SECONDS),
-            max_retries=int(data.get("max_retries") or DEFAULT_GATE_MAX_RETRIES),
-            attempts=int(data.get("attempts") or 0),
-            last_exit_code=(int(data["last_exit_code"]) if data.get("last_exit_code") is not None else None),
-            last_output_tail=str(data.get("last_output_tail") or ""),
-            frozen={str(k): str(v) for k, v in frozen.items()} if isinstance(frozen, dict) else {},
-        )
-
-    def changed_frozen_paths(self, cwd: Optional[str]) -> list[str]:
-        """Frozen paths whose content differs from the add-time digest (a vanished one included)."""
-        changed = []
-        for path, digest in self.frozen.items():
-            try:
-                now = freeze_digest(path, cwd)
-            except (OSError, ValueError):
-                now = None
-            if now != digest:
-                changed.append(path)
-        return changed
-
-
-def _file_sha256(path: Path) -> str:
-    # Non-blocking open + fstat: an entry swapped for a FIFO after the type scan must not hang the
-    # hash pass; anything but a regular file reads as changed.
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise ValueError(f"{path} is no longer a regular file")
-    h = hashlib.sha256()
-    with os.fdopen(fd, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _freeze_entries(root: Path, path: str, adding: bool):
-    """``(kind, relative path, value)`` for every entry under ``root``, read with ``lstat`` so
-    nothing is followed and only regular files are opened (a FIFO would block the hash pass).
-    A symlink records its target text; at add time one is refused, because what it points to
-    lies outside the snapshot and could be rewritten without changing it."""
-    stack, count = [root], 0
-    while stack:
-        current = stack.pop()
-        with os.scandir(current) as it:
-            entries = sorted(it, key=lambda e: e.name)
-        for entry in entries:
-            rel = Path(entry.path).relative_to(root).as_posix()
-            count += 1
-            if count > _FREEZE_MAX_FILES:
-                raise ValueError(f"{path} holds more than {_FREEZE_MAX_FILES} entries; freeze a narrower path")
-            if adding and entry.name == ".git":
-                raise ValueError(f"{path} contains a repository ({rel}); freeze the test files, not the repo")
-            if entry.is_symlink():
-                if adding:
-                    raise ValueError(f"{path} contains a symlink ({rel}); freeze the path it points to instead")
-                yield "link", rel, os.readlink(entry.path)
-            elif entry.is_dir(follow_symlinks=False):
-                if entry.name not in _FREEZE_SKIP_DIRS:
-                    yield "dir", rel, ""
-                    stack.append(Path(entry.path))
-            elif entry.is_file(follow_symlinks=False):
-                yield "file", rel, _file_sha256(Path(entry.path))
-            else:
-                yield "special", rel, ""
-
-
-def freeze_digest(path: str, cwd: Optional[str], *, adding: bool = False) -> str:
-    """SHA-256 of a file, or of every entry under a directory (names, types, file contents,
-    symlink targets), so an added, removed, retyped or edited entry anywhere changes the digest.
-    Raises ``FileNotFoundError`` for a missing path, ``ValueError`` past ``_FREEZE_MAX_FILES``
-    entries or, when ``adding``, for a symlink or repository inside the tree."""
-    root = (Path(cwd or ".") / Path(path).expanduser()).resolve()
-    if root.is_file():
-        return _file_sha256(root)
-    if not root.is_dir():
-        raise FileNotFoundError(f"no such file or directory: {path}")
-    h = hashlib.sha256()
-    for kind, rel, value in _freeze_entries(root, path, adding):
-        h.update(f"{kind}\0{rel}\0{value}\n".encode())
-    return h.hexdigest()
-
-
-def _gate_workspace() -> tuple[Optional[str], Optional[str]]:
-    """``(cwd, refusal)`` for this check's gates. A multi-session backend's process directory is not
-    the session's project, so gates run in the scoped session workspace (#125369). A declared
-    workspace that is not a directory on this host (deleted, remote, container) is a refusal: a
-    relative gate run anywhere else would check a different project and could pass a failing goal,
-    and no agent turn can fix it, so the caller pauses instead of retrying.
-    No declared workspace keeps the classic resolution (TERMINAL_CWD, else the launch directory)."""
-    from agent.runtime_cwd import resolve_agent_cwd, scoped_session_cwd
-
-    declared = scoped_session_cwd()
-    if declared:
-        path = Path(declared).expanduser()
-        if path.is_dir():
-            return str(path), None
-        return None, (f"the session workspace {declared} is not a directory on this host, "
-                      "and running gates anywhere else would check a different project")
-    try:
-        return str(resolve_agent_cwd()), None
-    except OSError:
-        return None, None  # deleted launch directory: subprocess reports it per gate
-
-
-@contextlib.contextmanager
-def _gate_env(gate: GoalGate):
-    """``None`` (inherit) for a plain gate. A frozen gate gets a fresh private
-    ``PYTHONPYCACHEPREFIX``: bytecode caches are outside the digest (the check writes them itself),
-    so without it Python and pytest would load a ``__pycache__`` entry the agent planted beside the
-    unchanged source instead of the source."""
-    if not gate.frozen:
-        yield None
-        return
-    from hermes_constants import get_scratch_dir
-    from terminal_backends.local import build_subprocess_env
-
-    with tempfile.TemporaryDirectory(prefix="goal-gate-pycache-", dir=get_scratch_dir(prune=False)) as cache:
-        # Same env a plain gate inherits (secrets kept, home untouched), plus the private prefix.
-        yield build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
-                                   extra={"PYTHONPYCACHEPREFIX": cache})
-
-
-def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, str]:
-    """Run one gate through the shell. Returns ``(passed, exit_code, output_tail)``; a timeout kills
-    the process and counts as exit code -1."""
-    try:
-        # Inside the try: a cache dir that cannot be made or removed (full disk, unwritable scratch)
-        # is a failed gate the loop reports, not an exception that ends the goal check.
-        with _gate_env(gate) as env:
-            # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding
-            # of one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader
-            # thread and the tail the agent needs arrives empty.
-            proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
-                gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env,
-                check=False,
-            )
-        combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-        return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
-    except subprocess.TimeoutExpired as exc:
-        out = "".join(c if isinstance(c, str) else c.decode("utf-8", "replace") for c in (exc.stdout, exc.stderr) if c)
-        return False, -1, (out + f"\n[gate timed out after {gate.timeout_seconds}s]")[-_GATE_OUTPUT_TAIL_CHARS:]
-    except Exception as exc:
-        return False, -1, f"[gate could not run: {type(exc).__name__}: {exc}]"
 
 
 # ── Goal state ────────────────────────────────────────────────────────
@@ -1090,6 +900,17 @@ _JUDGE_CONFIG_HINT = (
 _identity = asdict  # Snapshot every field, including concurrent gate and progress edits.
 
 
+class GoalStoreUnavailable(RuntimeError):
+    """A goal mutation whose write did not commit because the store refused it.
+
+    Distinct from the superseded-snapshot ``RuntimeError``: that one means another
+    writer won the row, this one means the write was refused and nothing landed. Both
+    carry the same user-visible contract — the command reports an error and requests no
+    effect — but they are not the same outcome, so they are not the same exception.
+    Chaining the store error keeps the cause in the traceback.
+    """
+
+
 class GoalManager:
     """Per-session goal state, judging and continuation decisions."""
 
@@ -1118,14 +939,26 @@ class GoalManager:
         outer caller establishes the state a decision was made about; a
         mutation performed inside it is judged against that same snapshot, not
         against a fresher one captured a moment later.
+
+        One exception: if a write LANDED inside the block, ``_judged`` has
+        already advanced to the row that now stands. Restoring the pre-write
+        snapshot would make the next write compare against a row that is known
+        to be gone, refusing a mutation that is not stale at all. So the outer
+        snapshot is restored only when nothing was persisted under it.
         """
         outer = self._judged
         if outer is None:
             self._judged = self._persisted_identity
+        before = self._persisted_identity
         try:
             yield
         finally:
-            self._judged = outer
+            if self._persisted_identity == before:
+                self._judged = outer
+            elif outer is not None:
+                # A write landed under the outer guard: the outer caller's own
+                # snapshot is now the persisted row, so keep the advanced one.
+                self._judged = self._persisted_identity
 
     def refresh(self) -> None:
         """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on)."""
@@ -1198,6 +1031,15 @@ class GoalManager:
     # --- mutation -----------------------------------------------------
 
     def _save(self, *, new_blocker: bool = False) -> GoalState:
+        """Persist ``self._state``; ``self._persisted_identity`` moves ONLY on a landed write.
+
+        Raises the store's own error (``StoreContention``, ``DiskFull``, …) instead of
+        swallowing it: the caller has already mutated the cached object, so a silent
+        failure here is the one outcome that leaves memory and the row disagreeing with
+        nothing to tell them apart. ``_mutate`` and the other guarded entry points catch
+        it and reconcile; the unguarded ``save_goal`` path keeps its best-effort contract
+        (it cannot report to anyone who would act on it).
+        """
         state = self._state
         assert state is not None
         if self._judged is not None:
@@ -1210,9 +1052,45 @@ class GoalManager:
                 self.session_id, self._judged = landed, _identity(state)
                 self._persisted_identity = _identity(state)
             return state
-        save_goal(self.session_id, state, new_blocker=new_blocker)
+        db = _get_session_db()
+        if db is None:
+            save_goal(self.session_id, state, new_blocker=new_blocker)  # best-effort, as before
+            self._persisted_identity = _identity(state)
+            return state
+        _write_goal(db, _meta_key(self.session_id), state, new_blocker)
         self._persisted_identity = _identity(state)
         return state
+
+    def _reconcile_after_refusal(self) -> None:
+        """Drop an uncommitted mutation and re-read the row the refusal left standing.
+
+        Called when the write certainly stored nothing. Re-reading is the only way to
+        make the cache truthful again: the mutation is already in ``self._state`` and
+        cannot be un-applied field by field without re-implementing every mutator.
+        """
+        self._judged = None
+        self.superseded = False
+        try:
+            self.refresh()
+        except Exception as exc:  # health: allow BLE001 -- an unreadable row must not read as a committed write
+            logger.debug("GoalManager: reconcile after refused write failed: %s", exc)
+            self._state = None
+            self._persisted_identity = None
+
+    def _refuse_uncommitted(self, exc: BaseException) -> None:
+        """Settle a known noncommit: reconcile, then raise the typed refusal for the caller."""
+        self._reconcile_after_refusal()
+        raise GoalStoreUnavailable(f"Goal was not saved: {exc}") from exc
+
+    def target_round(self) -> Optional[str]:
+        """The round of the goal this manager holds, as the row stands BEFORE a mutation.
+
+        Callers that will request a downstream effect (dropping this goal's queued
+        continuations) capture this first and attach it to the result. Reading the
+        round after the mutation — or letting the consumer re-read whichever goal is
+        current when it runs the effect — would name a goal this command did not touch.
+        """
+        return goal_round_key(self._state) if self._state is not None else None
 
     def _require_goal(self, expected_title: str | None = None, expected_created_at: float | None = None) -> GoalState:
         if self._state is None or not self.has_goal():
@@ -1257,15 +1135,36 @@ class GoalManager:
             goal.edited_round_key, goal.goal = goal_round_key(goal), text.strip()
         return self._mutate(state, apply)
 
-    def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:
-        """Apply and save; guarded, a goal another writer replaced meanwhile is refused, never overwritten."""
+    def _guarded_apply(self, apply: Callable[[], None], *, guarded: bool = True) -> None:
+        """Run one mutation and its save under the persisted-snapshot guard, and settle the outcome.
+
+        Two refusals are possible and they are not the same thing:
+
+        * **superseded** — another writer won the row. The write did not land; the cache
+          is refreshed to what is durable and ``RuntimeError`` is raised.
+        * **store refusal** — contention, full disk, a quarantined store. Nothing landed
+          either, but there is no competing writer to refresh to and the cause is worth
+          keeping, so the cache is reconciled against the row that still stands and the
+          typed ``GoalStoreUnavailable`` is raised, chained to the store's own error.
+
+        Both raise, so no caller can report a committed mutation it did not make. Every
+        mutation routes through here: a mutation that bypasses this is one that can
+        leave memory and the row disagreeing silently.
+        """
         self.superseded = False  # this write's own verdict, not an earlier refusal's
-        with self.unless_replaced() if guarded else contextlib.nullcontext():
-            apply(state)
-            self._save()
+        try:
+            with self.unless_replaced() if guarded else contextlib.nullcontext():
+                apply()
+                self._save()
+        except PersistenceError as exc:
+            self._refuse_uncommitted(exc)
         if self.superseded:
             self.refresh()
             raise RuntimeError("Goal changed while saving. Try again.")
+
+    def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:
+        """Apply and save; guarded, a goal another writer replaced meanwhile is refused, never overwritten."""
+        self._guarded_apply(lambda: apply(state), guarded=guarded)
         return state
 
     def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -1354,15 +1253,9 @@ class GoalManager:
         state = self._state
         if state is None:
             return
-        self.superseded = False
-        # Snapshot BEFORE mutating so the conditional write compares the
-        # durable row against the state this manager actually loaded.
-        with self.unless_replaced():
-            state.status = "cleared"
-            self._save()
-        if self.superseded:
-            self.refresh()
-            raise RuntimeError("Goal changed while saving. Try again.")
+        # The guard snapshots the row as this manager loaded it; the conditional write
+        # is judged against that, never against the live object.
+        self._guarded_apply(lambda: setattr(state, "status", "cleared"))
         self._state = None
 
     def mark_done(self, reason: str) -> None:
@@ -1376,23 +1269,40 @@ class GoalManager:
         """
         if not self._state:
             return
+        state = self._state
+
+        def apply() -> None:
+            state.status = "done"
+            state.last_verdict = "done"
+            state.last_reason = reason
+
+        # mark_done reports through ``superseded`` rather than raising, so the guard's
+        # raise is contained here; the write is still conditional.
         self.superseded = False
-        with self.unless_replaced():
-            self._state.status = "done"
-            self._state.last_verdict = "done"
-            self._state.last_reason = reason
-            self._save()
+        try:
+            with self.unless_replaced():
+                apply()
+                self._save()
+        except PersistenceError as exc:
+            self._refuse_uncommitted(exc)
 
     # --- /goal add|remove|subgoals user controls ---------------------------------------
 
     def add_subgoal(self, text: str, *, expected_title: str | None = None, expected_created_at: float | None = None) -> str:
-        """Append a user-added criterion; ``expected_*`` refuse it for a goal replaced meanwhile."""
+        """Append a user-added criterion. Raises ``RuntimeError`` if superseded.
+
+        Guarded like every other mutation: the persisted snapshot, not the live object,
+        decides whether another writer won the row. ``expected_*`` are the EXTRA check a
+        caller with a stale view supplies (the editor's open goal); they are not what
+        makes the write safe. Without them a stale manager's add still lands its whole
+        cached state and reverts whatever the newer writer did — a pause, a replacement,
+        even the row's ``created_at``.
+        """
         state = self._require_goal(expected_title, expected_created_at)
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")
-        guarded = expected_title is not None or expected_created_at is not None
-        self._mutate(state, lambda goal: goal.subgoals.append(text), guarded=guarded)
+        self._mutate(state, lambda goal: goal.subgoals.append(text))
         return text
 
     def _pop_item(self, attr: str, index_1based: int):
@@ -1401,31 +1311,30 @@ class GoalManager:
         idx = int(index_1based) - 1
         if idx < 0 or idx >= len(items):
             raise IndexError(f"index out of range (1..{len(items)})")
-        self.superseded = False
-        with self.unless_replaced():
+
+        removed: Any = None
+
+        def apply() -> None:
+            nonlocal removed
             removed = items.pop(idx)
             if attr == "subgoals":
                 state.evidence.pop(removed, None)
                 state.criteria_initialized = True
-            self._save()
-        if self.superseded:
-            self.refresh()
-            raise RuntimeError("Goal changed while saving. Try again.")
+
+        self._guarded_apply(apply)
         return removed
 
     def _clear_items(self, attr: str) -> int:
         state = self._require_goal()
         prev = len(getattr(state, attr))
-        self.superseded = False
-        with self.unless_replaced():
+
+        def apply() -> None:
             setattr(state, attr, [])
             if attr == "subgoals":
                 state.evidence.clear()
                 state.criteria_initialized = True
-            self._save()
-        if self.superseded:
-            self.refresh()
-            raise RuntimeError("Goal changed while saving. Try again.")
+
+        self._guarded_apply(apply)
         return prev
 
     def remove_subgoal(self, index_1based: int) -> str:
@@ -1454,7 +1363,7 @@ class GoalManager:
             raise ValueError("gate command is empty")
         frozen: dict[str, str] = {}
         if freeze:
-            cwd, refusal = _gate_workspace()
+            cwd, refusal = gate_workspace()
             if refusal:
                 raise ValueError(f"cannot freeze: {refusal}")
             for path in freeze:
@@ -1509,7 +1418,7 @@ class GoalManager:
         if state is None or not state.gates:
             return None
 
-        gate_cwd, refusal = _gate_workspace()
+        gate_cwd, refusal = gate_workspace()
         if refusal:
             return self._pause_decision(
                 f"quality gates not run: {refusal}", "gate_failed", f"gates not run: {refusal}",

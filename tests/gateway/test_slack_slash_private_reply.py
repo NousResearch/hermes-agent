@@ -837,7 +837,14 @@ class TestSlashOwnerScope:
                     opening.source, "[Continuing toward your standing goal]\nGoal: prior"), adapter)
                 runner._enqueue_fifo(turn_ctx.session_key, queued, adapter)
                 # Goal cleanup empties the slot and leaves the queued text in the overflow.
-                assert runner._clear_goal_pending_continuations(turn_ctx.session_key, adapter) == 1
+                # A pre-round wake carries no round, so any authorized round still claims it.
+                assert runner._clear_goal_pending_continuations(
+                    turn_ctx.session_key, adapter, "any-authorized-round") == 1
+                assert state.conversation.queued_events == [queued]
+                # Without an authorized round nothing is removed: cleanup is not a route-wide
+                # capability a command may invoke without naming its target.
+                assert runner._clear_goal_pending_continuations(
+                    turn_ctx.session_key, adapter, None) == 0
                 assert state.conversation.queued_events == [queued]
             assert turn_ctx.session_key not in adapter._pending_messages
             first = {"interrupted": True, "messages": []}

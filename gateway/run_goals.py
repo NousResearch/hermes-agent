@@ -530,7 +530,13 @@ class GatewayGoalsMixin:
             logger.info("Dropping a queued goal continuation for session %s: %s", sid, reason)
         return not reason
 
-    async def _cancel_waiting_goal_wakes(self, session_key: str) -> None:
+    async def _cancel_waiting_goal_wakes(self, session_key: str, round_key: str | None = None) -> None:
+        """Withdraw the route's queued goal wakes, scoped to ``round_key`` when given.
+
+        Scoped: withdrawing by route alone would also cancel the continuation of a goal
+        that replaced the one being dropped, which is the cleanup authority this class
+        of defect is about. Callers that know the round pass it.
+        """
         from gateway.session_authorities import active_authority
         from gateway.session_automation import _route_owner, authority_persistence, queued_goal_wakes, withdraw_queued
         from gateway.session_detached import route_entry
@@ -539,7 +545,7 @@ class GatewayGoalsMixin:
         if entry is None or (store := authority_persistence(authority)) is None:
             return
         rows = await asyncio.to_thread(store.admissions.list, session_id=_route_owner(authority, entry))
-        for row in queued_goal_wakes(rows, session_key):
+        for row in queued_goal_wakes(rows, session_key, round_key):
             await withdraw_queued(authority, row)
 
     async def _run_post_turn_hooks(

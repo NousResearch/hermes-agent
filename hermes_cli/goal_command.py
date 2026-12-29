@@ -22,6 +22,11 @@ class GoalCommandResult:
     prompt: str | None = None
     kickoff: bool = False
     clear_pending: str | None = None
+    # The goal round this command actually committed against. A consumer that drops
+    # queued continuations must scope its purge to this round: the goal it names is
+    # the one that was mutated, not whichever goal is current when the effect runs.
+    # None means the command authorized no cleanup at all (no target, or refused).
+    target_round: str | None = None
     error: bool = False
 
 
@@ -61,11 +66,15 @@ def _show(mgr, arg, render):
 
 
 def _pause(mgr, arg, render):
+    # The round is captured BEFORE the mutation: afterwards the manager holds the paused
+    # state, and the cleanup below must name the round the pause actually landed on.
+    round_key = mgr.target_round()
     state = mgr.pause(reason="user-paused")
     return GoalCommandResult(
         render("gateway.goal.paused", "⏸ Goal paused: {goal}", goal=state.goal) if state
         else render("gateway.goal.no_goal_set", "No goal set."),
         clear_pending="pause" if state else None,
+        target_round=round_key if state else None,
     )
 
 
@@ -90,9 +99,15 @@ def _resume(mgr, arg, render):
 
 def _clear(mgr, arg, render):
     had = mgr.has_goal()
+    # Captured BEFORE the clear: it names the goal this command is about to end, and the
+    # cleanup below is scoped to it. An absent target authorizes no cleanup at all, so a
+    # `/goal clear` with nothing to clear cannot reach a goal set after it was issued.
+    round_key = mgr.target_round() if had else None
     mgr.clear()
     return GoalCommandResult(render("gateway.goal_cleared", "✓ Goal cleared.") if had else
-                             render("gateway.no_active_goal", "No active goal."), clear_pending="clear")
+                             render("gateway.no_active_goal", "No active goal."),
+                             clear_pending="clear" if had else None,
+                             target_round=round_key)
 
 
 def _unwait(mgr, arg, render):
@@ -317,6 +332,12 @@ def dispatch_goal_command(
         return _set(mgr, rest if verb == "draft" else arg,
                     drafting=verb == "draft", last_user_message=last_user_message,
                     render=render, progress=progress)
+    except goals.GoalStoreUnavailable as exc:
+        # A known noncommit: nothing landed and the cache was reconciled. Reported as an
+        # error with no cleanup and no continuation, because a command that did not
+        # commit must not authorize either. The cause stays in the message so the user
+        # learns it was the store, not a stale edit.
+        return GoalCommandResult(f"/goal: {exc}", error=True)
     except (RuntimeError, ValueError, IndexError) as exc:
         output = (render("gateway.goal.invalid", "Invalid goal: {error}", error=str(exc))
                   if prefix == "Invalid goal" else f"{prefix}: {exc}")

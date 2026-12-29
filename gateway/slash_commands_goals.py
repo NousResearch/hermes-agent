@@ -65,17 +65,19 @@ class GatewayGoalCommandsMixin:
         # Drafting resolves profile-scoped credentials. Keep ContextVars across the
         # executor hop; manager I/O must also stay off the messaging event loop.
         result = await self._run_in_executor_with_context(dispatch)
-        if result.clear_pending:
-            self._clear_goal_continuations(event, result.clear_pending)
+        if result.clear_pending and result.target_round:
+            # Scoped to the round the command committed against: a goal set after this
+            # command was issued keeps its own queued continuation.
+            self._clear_goal_continuations(event, result.clear_pending, result.target_round)
         if result.prompt:
             self._enqueue_goal_turn(event, result.prompt, label="command enqueue", kickoff=result.kickoff, state=mgr.state)
         return result.output
 
-    def _clear_goal_continuations(self, event: MessageEvent, verb: str) -> None:
+    def _clear_goal_continuations(self, event: MessageEvent, verb: str, round_key: str) -> None:
         try:
             adapter, quick_key = self._adapter_and_key_for(event)
             if adapter and quick_key:
-                self._clear_goal_pending_continuations(quick_key, adapter)
+                self._clear_goal_pending_continuations(quick_key, adapter, round_key)
         except Exception as exc:
             logger.debug("goal %s: pending continuation cleanup failed: %s", verb, exc)
 

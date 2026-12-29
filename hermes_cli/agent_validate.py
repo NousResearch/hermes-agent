@@ -477,17 +477,28 @@ def _check_patterns(
 ) -> None:
     """The install scanner over every text file, plus the ones and the values it would not look at."""
     from hermes_cli.plugins_install_scan import scan_plugin
-    from tools.skills_guard import SCANNABLE_EXTENSIONS
+    from tools.skills_guard import _SEVERITY_ORDER, SCANNABLE_EXTENSIONS, scan_skill
 
     texts = [file for file in files if file.text is not None]
-    findings = [f for f in scan_plugin(root).findings if f.severity in ("critical", "high")]
+    # A plugin's Markdown is documentation. SOUL.md is instructions, so it is judged as a SKILL.md is.
+    findings = [f for f in scan_plugin(root).findings if f.file != "SOUL.md"]
+    findings += scan_skill(root / "SOUL.md").findings
+    findings = [f for f in findings if f.severity in ("critical", "high")]
     for file in texts:
         if file.suffix not in SCANNABLE_EXTENSIONS:
             findings += _scan_text(file.text or "", file.path, file.suffix)
-    seen = {(f.pattern_id, f.file) for f in findings}
+    # The install scanner lowers some rules, so a value it already reported can still be worse once decoded.
+    seen: dict[tuple[str, str], int] = {}
+    for f in findings:
+        key, rank = (f.pattern_id, f.file), _SEVERITY_ORDER[f.severity]
+        seen[key] = min(rank, seen.get(key, rank))
     for (path, field), text in fields.items():
         decoded = _scan_text(text, f"{path} {field}", ".md")
-        findings += [f for f in decoded if (f.pattern_id, path) not in seen]
+        findings += [
+            f
+            for f in decoded
+            if _SEVERITY_ORDER[f.severity] < seen.get((f.pattern_id, path), len(_SEVERITY_ORDER))
+        ]
     critical, high = (
         sorted({f"{f.pattern_id} ({f.file}:{f.line})" for f in findings if f.severity == severity})
         for severity in ("critical", "high")

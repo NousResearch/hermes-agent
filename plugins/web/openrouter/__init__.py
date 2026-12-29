@@ -1,7 +1,7 @@
 """OpenRouter web search plugin — bundled, auto-loaded."""
 from __future__ import annotations
 
-from plugins.web.openrouter.provider import OpenRouterWebSearchProvider
+from .provider import OpenRouterWebSearchProvider
 
 
 def register(ctx) -> None:

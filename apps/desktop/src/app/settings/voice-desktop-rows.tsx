@@ -1,22 +1,29 @@
 import { useStore } from '@nanostores/react'
 
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
-import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
+import {
+  $autoSpeakReplies,
+  $spokenAcknowledgementMode,
+  setAutoSpeakReplies,
+  setSpokenAcknowledgementMode
+} from '@/store/voice-prefs'
 
 import { ListRow, ToggleRow } from './primitives'
 import { SettingsCard } from './settings-card'
 
-type VoiceDesktopRow = 'readAloud' | 'recordingShortcut'
+type VoiceDesktopRow = 'readAloud' | 'recordingShortcut' | 'spokenAcknowledgements'
 
 /** Which voice tab each Desktop-only row belongs to: the read-aloud switch introduces the
  *  text-to-speech settings (its copy points at "Read Responses Aloud" below it), the recording
- *  shortcut belongs with voice conversation. A page drawn without a tab keeps both. */
+ *  shortcut and spoken-acknowledgements rows belong with voice conversation. A page drawn without
+ *  a tab keeps all three. */
 const ROWS_BY_SUBPAGE: Record<string, readonly VoiceDesktopRow[]> = {
-  conversation: ['recordingShortcut'],
+  conversation: ['recordingShortcut', 'spokenAcknowledgements'],
   speech: ['readAloud']
 }
 
-const ALL_ROWS: readonly VoiceDesktopRow[] = ['readAloud', 'recordingShortcut']
+const ALL_ROWS: readonly VoiceDesktopRow[] = ['readAloud', 'recordingShortcut', 'spokenAcknowledgements']
 
 /** Desktop's own rows on app Settings → Voice, each on its own tab rather than repeated above
  *  every tab's settings. */
@@ -24,6 +31,7 @@ export function VoiceDesktopRows({ subpage }: { subpage?: string }) {
   const { t } = useI18n()
   const c = t.settings.config
   const readAloud = useStore($autoSpeakReplies)
+  const spokenAcknowledgements = useStore($spokenAcknowledgementMode)
   const rows = subpage === undefined ? ALL_ROWS : (ROWS_BY_SUBPAGE[subpage] ?? [])
 
   if (rows.length === 0) {
@@ -41,6 +49,23 @@ export function VoiceDesktopRows({ subpage }: { subpage?: string }) {
           description={c.desktopReadAloudDesc}
           label={c.desktopReadAloudTitle}
           onChange={on => void setAutoSpeakReplies(on)}
+        />
+      )}
+      {rows.includes('spokenAcknowledgements') && (
+        <ListRow
+          action={
+            <SegmentedControl
+              onChange={value => void setSpokenAcknowledgementMode(value)}
+              options={[
+                { id: 'on', label: c.spokenAcknowledgementsOn },
+                { id: 'text', label: c.spokenAcknowledgementsTextOnly },
+                { id: 'off', label: c.spokenAcknowledgementsOff }
+              ]}
+              value={spokenAcknowledgements}
+            />
+          }
+          description={c.spokenAcknowledgementsDesc}
+          title={c.spokenAcknowledgementsTitle}
         />
       )}
       {rows.includes('recordingShortcut') && (

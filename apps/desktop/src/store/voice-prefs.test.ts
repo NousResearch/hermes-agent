@@ -98,6 +98,40 @@ it('turning read-aloud off in another window stops this one (Discord: the off to
   expect(prefs.$autoSpeakReplies.get()).toBe(false)
 })
 
+describe('spoken acknowledgements', () => {
+  it('defaults to spoken, persists a choice, and falls back on a bad stored value', async () => {
+    localStorage.clear()
+    vi.resetModules()
+    const prefs = await import('./voice-prefs')
+
+    expect(prefs.$spokenAcknowledgementMode.get()).toBe('on')
+
+    await prefs.setSpokenAcknowledgementMode('text')
+    expect(prefs.$spokenAcknowledgementMode.get()).toBe('text')
+    expect(localStorage.getItem('hermes.desktop.spokenAcknowledgements')).toBe('text')
+
+    localStorage.setItem('hermes.desktop.spokenAcknowledgements', 'loud')
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'hermes.desktop.spokenAcknowledgements', newValue: 'loud', oldValue: 'text' })
+    )
+    expect(prefs.$spokenAcknowledgementMode.get()).toBe('on')
+    expect(prefs.spokenAcknowledgementMode(null)).toBe('on')
+    expect(prefs.spokenAcknowledgementMode('off')).toBe('off')
+  })
+
+  it('follows another window changing the mode', async () => {
+    localStorage.clear()
+    vi.resetModules()
+    const prefs = await import('./voice-prefs')
+
+    localStorage.setItem('hermes.desktop.spokenAcknowledgements', 'off')
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'hermes.desktop.spokenAcknowledgements', newValue: 'off', oldValue: 'on' })
+    )
+    expect(prefs.$spokenAcknowledgementMode.get()).toBe('off')
+  })
+})
+
 describe('applyVoiceStopPhraseFromConfig', () => {
   it('defaults to "stop" when the key is absent (backend default applies)', () => {
     applyVoiceStopPhraseFromConfig({ voice: {} })

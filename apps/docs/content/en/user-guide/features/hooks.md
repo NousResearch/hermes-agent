@@ -1547,7 +1547,7 @@ def register(ctx):
 
 Decides a message **addressed to a chat from outside a conversation**, just before it is sent. Two places ask it:
 
-- `hermes send`, the dashboard console's `send`, and a plugin that calls `send_message_tool` itself: after the target is resolved and authorized, on every platform.
+- `hermes send`, the dashboard console's `send`, and a plugin that calls `send_message_tool` itself: after the target is resolved and authorized, on every platform. Resolving comes first, so a Slack user target has already been looked up and its DM channel opened; no message has been posted.
 - Cron delivery: once per platform target, before the live adapter and the standalone sender. A job queued by a restart-safe worker is asked when the gateway delivers it.
 
 ```python
@@ -1563,9 +1563,9 @@ def register(ctx):
 ```
 
 - **Allow:** return `None` (or anything that is not a block).
-- **Block:** return `{"action": "block", "message": "..."}`. Nothing is sent, and a block is final: no other send lane, fallback sender or redelivery runs for it. `hermes send` prints `Blocked by policy: <message>` and exits non-zero. A blocked cron target is recorded as a delivery error for that run (`last_delivery_error`); the job's other targets are still delivered, and the usual delivery-failure notice (job name and reason, never the blocked text) is itself asked before it is sent.
-- **Fails closed:** a callback that raises, or runs past `plugins.hook_callback_timeout`, blocks the message.
-- **Payload:** plain data only: `source` (`"send"` or `"cron"`), `platform`, `chat_id` and `thread_id` (`""` when none) as resolved, `text` as it would be sent (attachment tags removed; a cron result includes its header and footer), `media_paths` (local paths of the attachments), `job_id` (cron only) and `send_id` (unique per ask). No adapter, config or job object is passed, so a policy cannot change the message or its destination.
+- **Block:** return `{"action": "block", "message": "..."}`. Nothing is sent, and a block is final: no other send lane, fallback sender or redelivery runs for it. `hermes send` prints `Blocked by policy: <message>` and exits non-zero. A blocked cron target is recorded as a delivery error for that run (`last_delivery_error`); the job's other targets are still delivered. The usual delivery-failure notice may follow on another lane: it carries the job name and a shortened delivery error, which can include your `message` (or the error a failing callback raised) but not the blocked text itself, so keep message content out of both; the notice is itself asked before it is sent.
+- **Fails closed:** a callback that raises, or runs past `plugins.hook_callback_timeout`, blocks the message. Callbacks run off the event loop on both paths above; a plugin that calls the synchronous `send_message_tool` from a coroutine holds its own loop for the whole send, this check included.
+- **Payload:** plain data only: `source` (`"send"` or `"cron"`), `platform`, `chat_id` and `thread_id` (`""` when none) of the addressed destination (cron may still post flat, or into a fresh thread of that chat, when its continuable-thread settings say so), `text` before the platform formats or splits it (attachment tags removed; a cron result includes its header and footer when wrapping is on), `media_paths` (local paths of the attachments; a platform that cannot send one drops it), `job_id` (cron only) and `send_id` (unique per ask). No adapter, config or job object is passed, so a policy cannot change the message or its destination.
 - **Scope:** hooks come from the plugins enabled in the profile that sends, and evaluation is local, in-process. With no callback registered nothing runs.
 - **Not covered:** replies inside a conversation, their streamed updates, edits and attachments, and the gateway's own notices in a chat. Use [`transform_llm_output`](#transform_llm_output) (with [`hold_stream=True`](#hold-stream) to keep text off the screen until it is checked) for reply text. Cron deliveries to Bot Chat, rooms, the Inbox and `local` stay on the machine and are not asked.
 - Shell hooks cannot register it yet (no response parser).

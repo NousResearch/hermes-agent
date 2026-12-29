@@ -173,6 +173,11 @@ browser:
 then shares that one profile directory. Leave it empty for isolated, throwaway
 browsing.
 
+Headless local launches start Chromium with `--window-size=1440,900`, so a desktop
+page isn't rendered at Chromium's small default headless window size; setting
+your own `--window-size` in `browser.chromium_args` replaces that default, and
+headed launches keep their own window.
+
 ### Headed mode (visible browser window)
 
 ```yaml

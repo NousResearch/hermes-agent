@@ -57,11 +57,19 @@ class MacRangeExecutor extends ElectronHttpExecutor {
     }
     const cancel = () => stop('macOS delta cancelled')
     const idle = setTimeout(() => stop('macOS delta stalled'), 120_000)
-    request.once('close', () => {
+
+    const settle = () => {
       clearTimeout(idle)
       this.token.removeListener('cancel', cancel)
-    })
+    }
+
+    // Electron emits the request's 'close' before its response arrives, so that can't end the guard.
+    request.once('abort', settle)
+    request.once('error', settle)
     request.once('response', response => {
+      response.once('end', settle)
+      response.once('error', settle)
+      response.once('aborted', settle)
       response.once('error', reject)
       response.once('aborted', () => reject(new Error('macOS range response aborted')))
       // A proxy can ignore Range and return the entire ZIP. Don't drain that body in parallel
@@ -214,7 +222,8 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
       return false
     } catch (error) {
       if (options.cancellationToken.cancelled) {
-        throw error
+        // Rejects with the CancellationError that makes AppUpdater emit 'update-cancelled', not 'error'.
+        return options.cancellationToken.createPromise<boolean>(() => undefined)
       }
 
       this._logger.warn(`Cannot download the macOS delta, falling back to the full ZIP: ${error}`)

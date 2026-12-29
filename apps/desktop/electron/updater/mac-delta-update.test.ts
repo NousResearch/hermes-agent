@@ -68,6 +68,7 @@ let full: string[]
 let rangeFailure: number | null
 let rangeFailures: number
 let updaters: CanaryAwareMacUpdater[]
+let events: string[]
 
 function serve(req: http.IncomingMessage, res: http.ServerResponse): void {
   const pathname = new URL(req.url!, origin).pathname
@@ -135,6 +136,7 @@ beforeEach(async () => {
   rangeFailure = null
   rangeFailures = Infinity
   updaters = []
+  events = []
   artifacts = new Map()
   server = http.createServer(serve)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -181,12 +183,22 @@ async function update(
   })
   updaters.push(updater)
   // Use the real executor (including full-download checksum verification) over Node loopback.
-  const executor = Object.assign(new ElectronHttpExecutor(), { createRequest: http.request })
+  const executor = Object.assign(new ElectronHttpExecutor(), {
+    createRequest(options: http.RequestOptions, callback: (response: http.IncomingMessage) => void) {
+      const request = http.request(options, callback)
+      // Electron emits 'close' once the request is sent, before the response arrives.
+      request.once('finish', () => request.emit('close'))
+
+      return request
+    }
+  })
   Object.assign(updater, {
     httpExecutor: executor,
     createProviderRuntimeOptions: () => ({ isUseMultipleRangeRequest: true, platform: 'darwin', executor })
   })
   updater.logger = null
+  updater.on('error', () => events.push('error'))
+  updater.on('update-cancelled', () => events.push('update-cancelled'))
   const strategy = createMacStrategy(
     {
       appVersion: installed,
@@ -396,6 +408,7 @@ describe('macOS ZIP updates through the real generic provider', () => {
     if (action === 'cancel') {
       await expect(result).rejects.toThrow(/cancel/i)
       expect(full).toEqual([])
+      expect(events).toEqual(['update-cancelled'])
     } else {
       await result
       expect(full).toEqual([newPath])

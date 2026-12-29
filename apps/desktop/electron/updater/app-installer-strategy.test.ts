@@ -94,6 +94,24 @@ describe('AppInstallerStrategy.apply', () => {
     expect(calls.filter(call => order.includes(call))).toEqual(order)
   })
 
+  it.each([
+    [true, ['relaunch-marker', 'step:install', 'teardown', 'step:install']],
+    [false, ['relaunch-marker', 'teardown', 'step:install']]
+  ])('a staged package is in the installer\'s hands once its waiter is armed (automatic: %s)', async (automatic, order) => {
+    const { deps, calls } = makeDeps({
+      stagePackage: async () => ({ stagedFullName: 'Hermes_2_x64__p', version: '2' }),
+      registerPendingRelaunch: async () => {
+        calls.push('relaunch-marker')
+
+        return { automatic, cancel: async () => {} }
+      }
+    })
+
+    await new AppInstallerStrategy(deps).apply({ onStep: step => calls.push(`step:${step}`) })
+    const start = calls.indexOf('relaunch-marker')
+    expect(calls.slice(start, start + order.length)).toEqual(order)
+  })
+
   it('uses the package registered source when no feed override is configured', async () => {
     const prepared: string[] = []
 

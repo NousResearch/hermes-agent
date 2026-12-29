@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterAll, expect, test, vi } from 'vitest'
+import { afterAll, beforeEach, expect, test, vi } from 'vitest'
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>()
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-metrics-'))
@@ -30,6 +30,12 @@ vi.mock('electron', () => ({
 vi.mock('./install-stamp', () => ({ INSTALL_STAMP: { commitDate: 1_700_000_000 } }))
 
 const { registerDesktopSharedMetrics } = await import('./desktop-shared-metrics')
+
+beforeEach(() => {
+  sent.length = 0
+  fs.rmSync(userData, { recursive: true, force: true })
+  fs.mkdirSync(userData, { recursive: true })
+})
 
 afterAll(() => fs.rmSync(userData, { recursive: true, force: true }))
 

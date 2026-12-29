@@ -176,13 +176,6 @@ def _target_mirror_eligible(
     return False
 
 
-def _inchannel_seed_allowed(*, is_dm: bool, user_id: Optional[str]) -> bool:
-    """Whether the flat in_channel seed may run. Group keys are user-isolated
-    (``…:group:<chat_id>:<user_id>``): seeding without a real user_id creates an orphan session no
-    reply resolves to — worse than no seed. DM keys omit user_id, so DMs are always seedable."""
-    return bool(is_dm or user_id)
-
-
 def _redact_cron_payload(text: str, what: str) -> str:
     """Fail-closed secret redaction for anything a cron job emits outward.
 
@@ -1518,7 +1511,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
         thread_seeded = True
     # in_channel: CREATE + seed the flat session (the mirror only APPENDS to an existing one). Same
     # `inchannel_continuable` gate as the flatten in _deliver_result (must not drift). Origin
-    # seed without mirror opt-in; others only via _inchannel_seed_allowed (user-less seed = orphan).
+    # seed without mirror opt-in; others only via inchannel_seed_allowed (user-less seed = orphan).
     if t.in_channel_surface and t.inchannel_continuable and not thread_seeded:
         inchannel_seeded = _seed_cron_channel_session(
             job, t.runtime_adapter, t.platform_name, t.chat_id, t.mirror_text,
@@ -1702,8 +1695,8 @@ def _prepare_target_delivery(
 
     # in_channel gate shared by thread-flatten and flat seed — they MUST match or brief and
     # session land in different places. Origin qualifies unconditionally; others only when the
-    # seed can create a resolvable session (_inchannel_seed_allowed).
-    inchannel_continuable = origin_target or (mirror_this_target and _inchannel_seed_allowed(
+    # seed can create a resolvable session (_origin.inchannel_seed_allowed).
+    inchannel_continuable = origin_target or (mirror_this_target and _origin.inchannel_seed_allowed(
         is_dm=is_dm_target and _origin.flat_dm_seedable(origin, chat_id), user_id=origin_user_id))
 
     # Plugin platform names create dynamic members via Platform._missing_().

@@ -1002,6 +1002,7 @@ def _normalize_command_for_detection(command: str) -> str:
     # home fold must see the decoded absolute path.
     command = expand_ansi_c_quotes(command)
     command = unicodedata.normalize('NFKC', strip_ansi(command).replace('\x00', ''))
+    _parser_budget.note_escaped_backticks(command)  # before the two steps below drop the backslash
     # Collapse backslash-newline continuations (`rm -rf \<newline>/` runs as `rm -rf /`). MUST
     # precede the generic escape strip below, whose [^\n] class skips newlines and would leave the
     # backslash wedged between tokens, defeating the structured rm/mkfs/dd patterns incl. the HARDLINE floor.
@@ -1491,8 +1492,8 @@ def _deobfuscate_shell_word(word: str) -> str:
 # A substitution body of one word (`field`, $(date)). Only there does the command word touch the closer and run
 # on into the later siblings; a body with a space, quote (`$'\x60'` decodes to a quoted backtick), grouping,
 # `${...}` or nested substitution is read to the end of the command, as its first closer may not be its end.
-# So is an assignment: `x=1` prints nothing, and the shell runs the words after it.
-_ONE_WORD_BODY_RE = re.compile(r"[^\s`(){}'\"=]*")
+# So is an assignment or a redirection: `x=1` and `>x` print nothing, and the shell runs the words after them.
+_ONE_WORD_BODY_RE = re.compile(r"[^\s`(){}'\"=<>]*")
 
 
 def _iter_shell_command_start_bounds(command: str):

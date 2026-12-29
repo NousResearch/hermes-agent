@@ -69,9 +69,16 @@ def test_token_reads_spend_the_scan_budget():
     r"echo `\`echo rm\` -rf /`",
     r"echo `sudo \`echo rm\` -rf /`",
     r"echo `x=\`true\` \`echo rm\` -rf /`",
-])
+    r"bash -c $'echo `\x5c\x60echo rm\x5c\x60 -rf /`'",
+    r"bash -c $'echo `r\x5c\x60echo m\x5c\x60 -rf /`'",
+    r"eval $'echo `\134\140echo rm\134\140 -rf /`'",
+    "echo `\\\uff40echo rm\\\uff40 -rf /`",
+    "echo `\\\n`echo rm\\\n` -rf /`",
+    "echo `\\\r\n`echo rm\\\r\n` -rf /`",
+], ids=["plain", "wrapper", "assignment", "hex", "hex-mid-word", "octal-eval", "fullwidth", "continuation", "crlf"])
 def test_nested_backticks_do_not_cut_the_command_word_short(command):
-    # The scanners see the inner backticks without their escapes, so the outer body seems to end there.
+    # The scanners see the inner backticks without their escapes, so the outer body seems to end there. The
+    # escape may show only once the text is decoded, and a line continuation drops its backslash earlier.
     assert detect_hardline_command(command) == (True, ROOT_DELETE)
 
 
@@ -81,11 +88,28 @@ def test_nested_backticks_do_not_cut_the_command_word_short(command):
     ("echo $(>${n:-)} rg --pre ./conv f)", "arbitrary program execution via rg --pre"),
     ("echo `>$'\\x60' rg --pre ./conv f`", "arbitrary program execution via rg --pre"),
     ("`x=1` rg --pre ./conv f", "arbitrary program execution via rg --pre"),
-], ids=["heredoc", "process-substitution", "parameter-default", "decoded-backtick", "assignment"])
+    ("`>x` rg --pre ./conv f", "arbitrary program execution via rg --pre"),
+    ("`<x` rg --pre ./conv f", "arbitrary program execution via rg --pre"),
+], ids=["heredoc", "process-substitution", "parameter-default", "decoded-backtick", "assignment", "output", "input"])
 def test_a_body_whose_end_is_in_doubt_is_read_on(command, reason):
-    # The first closer in the scanned text is not where the shell ends these bodies, or (assignment) the
-    # body prints nothing and the shell runs what follows it.
+    # The first closer in the scanned text is not where the shell ends these bodies, or (assignment,
+    # redirection) the body prints nothing and the shell runs what follows it.
     assert detect_dangerous_command(command) == (True, reason, reason)
+
+
+@pytest.mark.parametrize("command, reason", [
+    ("eval 'echo `\\''`echo rg\\''` --pre \"rm -rf /\" f`'", ROOT_DELETE),
+    ("ssh h 'echo `\\''`echo ssh\\''` host reboot`'", "shut down or reboot a remote host (ssh)"),
+], ids=["eval", "ssh"])
+def test_an_escape_that_a_nested_reader_unquotes_counts(command, reason):
+    # The backslash stands before a quote here; only the reader of the nested command puts it before the backtick.
+    assert reason in (detect_hardline_command(command)[1], detect_dangerous_command(command)[1])
+
+
+def test_a_command_after_a_redirection_only_body_is_checked(monkeypatch):
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"deny": ["npm publish*"]})
+    assert detect_hardline_command("`>x` bash -c 'rm -rf /'") == (True, ROOT_DELETE)
+    assert _match_user_deny_rule("`>x` npm publish") == "npm publish*"
 
 
 @pytest.mark.parametrize("command", [

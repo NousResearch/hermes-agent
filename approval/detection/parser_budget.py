@@ -45,11 +45,10 @@ class ParserBudgetExceeded(Exception):
 class _Budget:
     __slots__ = ("memo", "nested_backticks", "remaining")
 
-    def __init__(self, limit: int, nested_backticks: bool = False) -> None:
+    def __init__(self, limit: int) -> None:
         self.remaining = limit
-        # Normalization drops the backslash of a nested backtick, so in the scanned text the outer body
-        # seems to end where the inner one opens.
-        self.nested_backticks = nested_backticks
+        # Set once an escaped backtick was seen (note_escaped_backticks), never cleared.
+        self.nested_backticks = False
         # (fn, *args) -> result of a pure scanner call: every command-start and word pass re-asks
         # for the same substitution ends and command words, and only a fresh call is real work.
         self.memo: dict[tuple, object] = {}
@@ -66,7 +65,8 @@ def parser_budget(command: str):
     if _active.get() is not None:
         yield
         return
-    token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command), "\\`" in command))
+    token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command)))
+    note_escaped_backticks(command)
     try:
         yield
     finally:
@@ -82,6 +82,20 @@ def charge(units: int) -> None:
     budget = _active.get()
     if budget is not None:
         budget.spend(units)
+
+
+# A line continuation right before the backtick counts too: joining the lines drops that backslash as well.
+# So do quotes in between (`'\\''`'`): a nested reader (eval, ssh) removes them from its argument first.
+_ESCAPED_BACKTICK_RE = re.compile(r"\\(?:\r?\n|['\"])*`")
+
+
+def note_escaped_backticks(text: str) -> None:
+    """Remember that *text*, about to lose its backslashes, escapes a backtick. In the scanned text the outer
+    body then seems to end where the nested one opens, so no body's end can be trusted. Call it on every
+    decoded form: `$'\\x5c\\x60'` or a fullwidth backtick spells the escape only after decoding."""
+    budget = _active.get()
+    if budget is not None and not budget.nested_backticks:
+        budget.nested_backticks = _ESCAPED_BACKTICK_RE.search(text) is not None
 
 
 def memo(fn, *args):

@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import time
+from weakref import WeakValueDictionary
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from dataclasses import dataclass, field
 
@@ -727,7 +728,8 @@ class MatrixAdapter(BasePlatformAdapter):
         self._warned_encrypted_drop_rooms: set[str] = set()
         self._threads = ThreadParticipationTracker("matrix")  # require_mention bypass
         self._parked_voices = ParkedVoices()  # unmentioned voice awaiting a bare @mention
-        self._receipt_order = asyncio.Lock()  # read receipts leave in arrival order
+        # room_id -> lock: its read receipts leave in arrival order; dropped with the last pending one
+        self._receipt_order: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._require_mention: bool = self._parse_require_mention(config)
         self._thread_require_mention: bool = self._parse_thread_require_mention(config)
         self._free_rooms: set[str] = _extra_csv_set(config, "free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS")

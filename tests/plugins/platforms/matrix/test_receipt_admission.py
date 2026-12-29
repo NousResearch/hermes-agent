@@ -123,6 +123,12 @@ def multiplexed(adapter, tmp_path, monkeypatch):
     secret_scope.set_multiplex_active(before)
 
 
+async def _settled():
+    """Wait for the pending receipts: a multiplexed gateway reads the policy off the loop."""
+    while pending := [task for task in receipts._pending if not task.done()]:
+        await asyncio.gather(*pending)
+
+
 @pytest.mark.parametrize(("contents", "read"), [
     pytest.param([{**MENTION, **IN_THREAD}], ["$e0"], id="mention"),
     pytest.param([{**VOICE, **IN_THREAD}, MENTION], ["$e0", "$e1"], id="parked-voice-claim"),
@@ -147,8 +153,7 @@ async def test_a_routed_room_asks_the_profile_that_answers_it(
     assert store.approve_code("matrix", store.generate_code("matrix", FRIEND))
     adapter._dm_rooms[ROOM] = False
     await _receipts(adapter, FRIEND, *contents)
-    while pending := list(receipts._pending):  # the policy is read off the loop
-        await asyncio.gather(*pending)
+    await _settled()
     assert await _receipts(adapter, FRIEND) == (read if paired_in_routed else [])
     message = adapter.handle_message.await_args.args[0]
     assert runner._is_user_authorized_for_source(message.source) is paired_in_routed
@@ -163,8 +168,7 @@ async def test_a_route_to_an_unserved_profile_gets_no_receipt(multiplexed):
     store = runner.pairing_store
     assert store.approve_code("matrix", store.generate_code("matrix", FRIEND))
     await _receipts(multiplexed, FRIEND, MENTION)
-    while pending := list(receipts._pending):
-        await asyncio.gather(*pending)
+    await _settled()
     assert await _receipts(multiplexed, FRIEND) == []
 
 
@@ -177,3 +181,24 @@ async def test_a_failed_access_check_costs_only_its_own_receipt(adapter, error):
     adapter._dm_rooms[ROOM] = True
     hello = {"msgtype": "m.text", "body": "hello"}
     assert await _receipts(adapter, FRIEND, hello, hello) == ["$e1"]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_receipt_is_finished_before_the_next_is_sent(adapter):
+    """Two requests in flight may reach the homeserver in either order, and the marker keeps the last one."""
+    finished, first_may_finish = [], asyncio.Event()
+
+    async def mark_read(_room, event_id, *_args, **_kwargs):
+        if event_id == "$e0":
+            await first_may_finish.wait()
+        finished.append(str(event_id))
+    adapter._client.set_fully_read_marker.side_effect = mark_read
+    adapter._dm_rooms[ROOM] = False
+    assert await _receipts(adapter, FRIEND, VOICE, MENTION) == ["$e0"]
+    other = adapter.build_source(chat_id="!other:example.org", chat_type="dm", user_id=FRIEND)
+    adapter._background_read_receipt(other, "$other")
+    assert await _receipts(adapter, FRIEND) == ["$e0", "$other"]  # another room does not wait
+    first_may_finish.set()
+    assert await _receipts(adapter, FRIEND) == ["$e0", "$other", "$e1"]
+    assert finished == ["$other", "$e0", "$e1"]
+    assert not adapter._receipt_order  # nothing is kept per room

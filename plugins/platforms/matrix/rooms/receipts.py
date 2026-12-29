@@ -25,11 +25,12 @@ def schedule_read_receipt(adapter: Any, source: Any, event_id: str) -> None:
     """Mark *event_id* read, only for a sender the runner admits: the adapter sees an event before the
     gateway authorizes it, and a receipt tells a stranger that the bot is running and reads the room."""
 
+    order = adapter._receipt_order.setdefault(source.chat_id, asyncio.Lock())
+
     async def _send() -> None:
-        async with adapter._receipt_order:  # a first check may wait for the profile's policy; a later one must not pass it
-            admitted = await _admitted(adapter, source)
-        if admitted:
-            await adapter.send_read_receipt(source.chat_id, event_id)
+        async with order:  # a slow check or request must not be passed by a later one
+            if await _admitted(adapter, source):
+                await adapter.send_read_receipt(source.chat_id, event_id)
     task = asyncio.create_task(_send())
     _pending.add(task)
     task.add_done_callback(_pending.discard)

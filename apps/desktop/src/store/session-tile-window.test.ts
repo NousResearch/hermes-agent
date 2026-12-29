@@ -2,6 +2,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
+import type { ProfileInfo } from '@/types/hermes'
 
 const getSession = vi.fn()
 
@@ -29,9 +30,9 @@ async function launch() {
 }
 
 /** The launch pass that retires a restored tab once every place it asked says the chat is gone. */
-async function retireDeadTabs({ $profiles, session }: Awaited<ReturnType<typeof launch>>) {
+async function retireDeadTabs({ $profiles, session }: Awaited<ReturnType<typeof launch>>, profiles = ['default']) {
   const { startUnrestoredTileTitleBackfill } = await import('@/app/chat/session-tile')
-  $profiles.set([{ name: 'default' }] as never)
+  $profiles.set(profiles.map(name => ({ name })) as ProfileInfo[])
   const stop = startUnrestoredTileTitleBackfill()
   session.$gatewayState.set('open')
   await vi.waitFor(() => expect(getSession).toHaveBeenCalled())
@@ -67,6 +68,21 @@ describe('redesign tabs saved without an owner', () => {
     after.goTo(local, 'default')
     await retireDeadTabs(after)
     expect(after.ids()).toEqual(['studio-chat'])
+  })
+
+  it('retires a dead tab from another agent only when the launch probe covered its machine and profile', async () => {
+    const saved = {
+      worker: [{ storedSessionId: 'gone' }],
+      unlisted: [{ storedSessionId: 'unchecked' }],
+      'conn:homelab::worker': [{ storedSessionId: 'remote' }]
+    }
+    window.localStorage.setItem(TILES_KEY, JSON.stringify(saved))
+    const app = await launch()
+    app.goTo(local, 'default')
+    await retireDeadTabs(app, ['default', 'worker'])
+    expect(getSession).toHaveBeenCalledWith('gone', 'worker')
+    expect(app.ids()).toEqual(['unchecked', 'remote'])
+    expect(window.localStorage.getItem(TILES_KEY)).not.toContain('"gone"')
   })
 
   it('still belongs to the machine it was opened on after being closed and reopened from another', async () => {

@@ -59,7 +59,7 @@ import {
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
-import { $activeGatewayProfile, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
+import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
@@ -1181,10 +1181,7 @@ function loadTilesByProfile(): Record<string, StoredTile[]> {
 }
 
 const tilesByProfile = loadTilesByProfile()
-// Keyed by the GATEWAY profile: the rail's profile switch is a soft swap
-// ($activeGatewayProfile moves, no reload) — $activeProfile mirrors the
-// window's primary backend and never changes on a rail switch, so keying on
-// it left the previous profile's tiles registered (phantom "Session" tabs).
+// Rail switches move the gateway profile; $activeProfile stays on the primary backend.
 const profileKey = () => normalizeProfileKey($activeGatewayProfile.get())
 
 const tileConnectionScopeId = (connection: ReturnType<typeof $connection.get>) => {
@@ -1200,7 +1197,7 @@ const tileConnectionScopeId = (connection: ReturnType<typeof $connection.get>) =
 }
 
 let tileConnectionId = tileConnectionScopeId($connection.get())
-const backendTileScope = () => backendScopeKey(tileConnectionId, profileKey())
+const backendTileScope = (profile = profileKey()) => backendScopeKey(tileConnectionId, profile)
 const tileScopeKey = () => ($sessionListSpansProfiles.get() ? WINDOW_TILE_BUCKET : backendTileScope())
 let visibleTileScope = tileScopeKey()
 
@@ -1424,9 +1421,12 @@ export function rekeySessionTile(
   }
 }
 
-/** A tab with no recorded owner that was opened on another backend: this one's 404 proves nothing. */
-export const tileOpenedElsewhere = (tile: SessionTile): boolean =>
-  !tile.ownerRoute && Boolean(tile.openedIn) && tile.openedIn !== backendTileScope()
+/** For an ownerless tab, probeStoredSession checks the active profile and every listed one on this connection. */
+export const tileOpenedElsewhere = ({ openedIn, ownerRoute }: SessionTile): boolean =>
+  !ownerRoute &&
+  Boolean(openedIn) &&
+  openedIn !== backendTileScope() &&
+  !$profiles.get().some(({ name }) => openedIn === backendTileScope(name))
 
 const ownerlessOrigin = ({ openedIn, ownerRoute }: SessionTileWorkspaceScope) =>
   visibleTileScope === WINDOW_TILE_BUCKET && !ownerRoute ? (openedIn ?? backendTileScope()) : undefined

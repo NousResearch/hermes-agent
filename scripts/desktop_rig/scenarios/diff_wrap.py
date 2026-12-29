@@ -60,20 +60,20 @@ def _set(leg, on, root=""):
     time.sleep(0.6)
 
 
-def _both(leg, name, root):
+def _both(leg, name, root, toggle_root=""):
     off = _measure(leg, root)
     copied = off.pop("text")
     leg.record(f"{name}_off", off)
     leg.shot(f"{name}-off")
     if not leg.eval(f"!!document.querySelector('{TOGGLE}')"):
         return True
-    _set(leg, True, root)
+    _set(leg, True, toggle_root)
     on = _measure(leg, root)
     same = on.pop("text") == copied
     leg.record(f"{name}_on", on)
     leg.record(f"{name}_copy_same", same)
     leg.shot(f"{name}-on")
-    _set(leg, False, root)
+    _set(leg, False, toggle_root)
     return same
 
 
@@ -94,6 +94,7 @@ def _open_preview(leg, path):
 
 
 PREVIEW = '[data-find-scope="preview"]'
+DIALOG = '[data-testid="file-history-dialog"]'
 
 
 def run(leg):
@@ -152,7 +153,7 @@ def run(leg):
     same &= _both(leg, "preview", PREVIEW)
 
     leg.click(selector='[data-testid="file-history-trigger"]')
-    same &= _both(leg, "history", '[data-testid="file-history-dialog"]')
+    same &= _both(leg, "history", DIALOG, DIALOG)
     for kind in ("keyDown", "keyUp"):
         leg.cdp("Input.dispatchKeyEvent", type=kind, key="Escape", code="Escape", windowsVirtualKeyCode=27)
     time.sleep(1)

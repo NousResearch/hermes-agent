@@ -105,8 +105,8 @@ it('wraps every row of a large diff without mounting them all, and find still re
   const wraps = (row: Element) => row.classList.contains('whitespace-pre-wrap') && !row.classList.contains('min-w-max')
 
   expect(rows().length).toBeGreaterThan(0)
-  expect(rows().length).toBeLessThan(500)
   expect(rows().every(wraps)).toBe(true)
+  expect(rows().length).toBeLessThan(500)
 
   act(() => void performScopedFind(container, 'row 5500 ', { findNext: false, forward: true }))
   expect(container.querySelector('mark[data-find-active]')?.closest('[data-find-row]')?.textContent).toBe(lines[5499])

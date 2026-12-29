@@ -122,9 +122,6 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
     const sceneRef: { current: Scene | null } = { current: null }
     const cameraRef: { current: PerspectiveCamera | null } = { current: null }
     const baseRotations = new Map<VrmPetBone, VrmPetRotation>()
-    const scale = info.scale ?? 0.33
-    const width = frameWidth * scale
-    const height = (info.frameH ?? 208) * scale
 
     setReady(false)
     setFailed(false)
@@ -140,9 +137,13 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
         return
       }
 
+      // Read the live CSS size: React resizes the canvas from `info.scale` on
+      // every render, and the ResizeObserver below fires when it changes, so a
+      // scale drag resizes the drawing buffer instead of re-running this effect.
       const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
+      const rect = canvas.getBoundingClientRect()
       renderer.setPixelRatio(ratio)
-      renderer.setSize(Math.max(1, width), Math.max(1, height), false)
+      renderer.setSize(Math.max(1, rect.width), Math.max(1, rect.height), false)
     }
 
     const playCue = (clipId: string): void => {
@@ -411,7 +412,9 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
         }
 
         const scene = new THREE.Scene()
-        const camera = new THREE.PerspectiveCamera(28, width / height, 0.1, 50)
+        // Aspect is scale-invariant (both dimensions scale together), so the
+        // camera never needs updating when the scale slider moves.
+        const camera = new THREE.PerspectiveCamera(28, frameWidth / (info.frameH ?? 208), 0.1, 50)
         lookAtPosition = new THREE.Vector3()
         camera.position.set(0, 0.78, 3.4)
         scene.add(new THREE.HemisphereLight(0xffffff, 0x7d8290, 2.1))
@@ -554,7 +557,7 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
       }
       renderer?.dispose()
     }
-  }, [currentModel, dragMotion, frameWidth, info.frameH, info.frameW, info.modelRevision, info.scale, pauseWhenUnfocused])
+  }, [currentModel, dragMotion, frameWidth, info.frameH, info.frameW, info.modelRevision, pauseWhenUnfocused])
 
   if (failed && !info.spritesheetBase64) {
     return null

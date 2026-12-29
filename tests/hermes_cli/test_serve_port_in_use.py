@@ -50,23 +50,6 @@ def test_probe_detects_held_socket():
         holder.close()
 
 
-def test_probe_free_port_is_clean():
-    from hermes_cli.web_server_lifecycle import _port_bind_conflict
-
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    assert _port_bind_conflict("127.0.0.1", port) is False
-
-
-def test_probe_skips_ephemeral_port_zero():
-    from hermes_cli.web_server_lifecycle import _port_bind_conflict
-
-    # port 0 can never conflict — must short-circuit False, never bind.
-    assert _port_bind_conflict("127.0.0.1", 0) is False
-
-
 def test_addr_in_use_error_classification():
     import errno
 

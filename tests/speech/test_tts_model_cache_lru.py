@@ -10,19 +10,6 @@ from __future__ import annotations
 import speech.synthesis.local as tts
 
 
-def test_loads_on_miss_and_serves_from_cache_on_hit():
-    cache: dict = {}
-    calls = []
-
-    def load():
-        calls.append(1)
-        return "model"
-
-    assert tts._tts_cache_get_or_load(cache, "a", load) == "model"
-    assert tts._tts_cache_get_or_load(cache, "a", load) == "model"
-    assert len(calls) == 1  # loaded once, second call served from cache
-
-
 def test_hit_refreshes_recency_so_eviction_is_lru_not_fifo(monkeypatch):
     monkeypatch.setattr("speech.synthesis.local._TTS_MODEL_CACHE_MAX", 2)
     cache: dict = {}

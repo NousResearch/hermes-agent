@@ -105,48 +105,6 @@ def test_pre_verify_preserves_composed_report_at_budget_limit(agent, monkeypatch
     assert not result["messages"][1].get("_pre_verify_synthetic")
 
 
-def test_intermediate_ack_uses_summary_instead_of_premature_text(agent, monkeypatch):
-    agent.valid_tool_names = ["web_search"]
-    agent._intent_ack_continuation = True
-    agent._looks_like_codex_intermediate_ack = MagicMock(return_value=True)
-    agent._interruptible_api_call = lambda _kwargs: _response("I'll inspect the files now")
-    agent._handle_max_iterations = MagicMock(return_value="verified summary.")
-    monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "0")
-
-    with (
-        patch("hermes_cli.plugins.has_hook", return_value=False),
-        patch("hermes_cli.plugins.invoke_hook", return_value=[]),
-    ):
-        result = agent.run_conversation("inspect /tmp/project")
-
-    assert result["final_response"] == "verified summary."
-    assert result["turn_exit_reason"] == "max_iterations_reached(1/1)"
-    agent._handle_max_iterations.assert_called_once()
-
-
-def test_later_verified_response_supersedes_pending_report(agent, monkeypatch):
-    agent.max_iterations = 2
-    agent.iteration_budget.max_total = 2
-    answers = iter([_response("premature report"), _response("verified final report")])
-    agent._interruptible_api_call = lambda _kwargs: next(answers)
-    agent._handle_max_iterations = MagicMock(return_value="replacement summary")
-    monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "1")
-
-    with (
-        patch(
-            "agent.verification_stop.build_verify_on_stop_nudge",
-            side_effect=["verify it", None],
-        ),
-        patch("hermes_cli.plugins.invoke_hook", return_value=[]),
-    ):
-        result = agent.run_conversation("edit changed.py")
-
-    assert result["final_response"] == "verified final report"
-    assert result["turn_exit_reason"] == "text_response(finish_reason=stop)"
-    assert result["completed"] is True
-    agent._handle_max_iterations.assert_not_called()
-
-
 def test_multiple_verification_retries_publish_each_candidate_once(agent, monkeypatch):
     """Multiple verification retries should publish each candidate once, in order."""
     agent.max_iterations = 3

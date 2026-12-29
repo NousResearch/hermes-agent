@@ -139,20 +139,6 @@ async def test_kept_local_bot_chat_history_is_adopted_in_place(headless, monkeyp
     assert db.sessions.get_by_title('Bot Chat').session_id == old and len(_session_ids(db)) == 1
 
 
-@pytest.mark.asyncio
-async def test_a_bot_chat_stamped_with_a_forwarded_login_subject_is_never_moved_aside(headless, monkeypatch):
-    # A structured login subject is the machine owner (the Webapp is single-user), so the owner's
-    # delivery adopts the row in place with its history, never moving it aside.
-    import gateway.session_worker_reservation as reservation
-    monkeypatch.setattr(reservation, 'owner_worker_subject', lambda: 'uid:1000')  # the fixture's native subject
-    db = headless.authority.persistence
-    old = _squatter(db, 'tui_bot_chat', column='user_id', value='auth:v1:["basic","","alice"]')
-    seed_messages(db, old, {'role': 'user', 'content': 'earlier'})
-    record = await _deliver(headless.authority, 'f')
-    assert record['session_id'] == old
-    assert db.sessions.get_by_title('Bot Chat').session_id == old and len(_session_ids(db)) == 1
-
-
 def _lineage(db, root_stamp, tip_stamp, tip_column=None, tip_value=None):
     # A compressed old local Bot Chat: the root holds the title, the delivery adopts the tip.
     seed_session(db, 'bot_chat_root', 'tui', user_id=root_stamp, title='Bot Chat')

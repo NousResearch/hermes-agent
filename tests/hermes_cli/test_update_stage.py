@@ -104,11 +104,8 @@ def test_publish_never_raises_on_unwritable_target(monkeypatch, tmp_path):
 def test_ensure_panel_skipped_off_macos(status_file, tmp_path, monkeypatch):
     """ensure_panel is a macOS-only fallback; elsewhere it must not spawn."""
     monkeypatch.setenv(update_stage.STATUS_FILE_ENV, str(status_file))
-    called = []
-    monkeypatch.setattr(update_stage, "_ui_present_in_log", lambda text: False)
 
     # os.uname() on Linux reports Linux; the guard must reject before spawn.
     update_stage.ensure_panel(tmp_path)
 
-    assert called == []
     assert update_stage.UI_SPAWNED_ENV not in os.environ

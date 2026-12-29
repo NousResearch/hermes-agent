@@ -14,6 +14,7 @@ import textwrap
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,7 @@ from hermes_cli.left_core_migration import migrate as lcm_migrate
 import hermes_cli.plugin_catalog as pc
 import pm.plugins_state
 from hermes_cli import default_plugins
+from hermes_cli import default_plugins_ensure as ensure_module
 from hermes_cli.plugin_catalog import entry_from_mapping
 from tests.waiting import wait_until
 
@@ -93,42 +95,6 @@ def _result(home: Path, run_id: str | None = None) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
 
 
-def test_timed_out_ensure_leaves_no_install_running_in_its_own_process(home, tmp_path, monkeypatch):
-    """On timeout ensure returns without a daemon thread still inside the install or a duplicate spawn."""
-    release = threading.Event()
-    inflight = [0]
-
-    def install_into(h, consent=None):
-        def install(name, discard=None, on_step=None):
-            inflight[0] += 1
-            try:
-                (h / "plugins" / name).mkdir(parents=True, exist_ok=True)
-                release.wait(timeout=5.0)
-                return {"ok": True}
-            finally:
-                inflight[0] -= 1
-        return install
-
-    second_installers: list = []
-    release_file = tmp_path / "release-child-1"
-    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
-    monkeypatch.setattr(default_plugins, "spawn_install", lambda home=None: second_installers.append(home) or True)
-    monkeypatch.setattr(default_plugins, "_child_argv",
-                        lambda args=(): _child_script(tmp_path, args, wait_for_file=release_file, write=False))
-    try:
-        started = time.monotonic()
-        code, payload = default_plugins.ensure_defaults(timeout=0.3, say=lambda _m: None)
-        returned_after = time.monotonic() - started
-        still_installing_here = inflight[0]
-    finally:
-        release.set()
-        release_file.touch()
-    assert code == default_plugins.ENSURE_EXIT_TIMEOUT and payload["state"] == "timeout"
-    assert returned_after < 10.0
-    assert still_installing_here == 0, "ensure returned while its own thread was still installing"
-    assert second_installers == [], "a timeout must not start a second installer beside the first"
-
-
 class _Killed(BaseException):
     """The process dying mid-install: nothing after this point of the install runs."""
 
@@ -194,6 +160,95 @@ def test_timeout_returns_promptly_and_the_detached_child_completes(home, tmp_pat
     starts = (tmp_path / "child-starts.txt").read_text(encoding="utf-8").splitlines()
     assert len(starts) == 1, f"expected exactly one child, got {starts}"
     assert starts[0].split()[0] == result["run_id"] and starts[0].split()[1] == "-"
+
+
+def test_a_dependency_rebuild_after_an_update_is_not_cut_off_by_the_plugin_timeout(home, tmp_path, monkeypatch):
+    """The enabled plugins' dependency build can take minutes: the start waits for it past ``timeout`` (which
+    then bounds the default plugins alone) and only then goes on, so no gateway starts beside the build."""
+    (home / "config.yaml").write_text("_default_plugins_installed: [langfuse]\n", encoding="utf-8")
+    built = tmp_path / "built"
+    monkeypatch.setattr(ensure_module, "_desktop_dependencies_pending", lambda *_a: True)
+    monkeypatch.setattr(default_plugins, "_child_argv",
+                        lambda args=(): _child_script(tmp_path, args, wait_for_file=built))
+    release = threading.Timer(2.0, built.touch)
+    release.start()
+    try:
+        code, payload = default_plugins.ensure_defaults(timeout=1.0, say=lambda _m: None)
+        assert (code, payload["state"]) == (default_plugins.ENSURE_EXIT_OK, "nothing-pending")
+        assert built.exists(), "the start went on beside the running build"
+    finally:
+        release.cancel()
+        built.touch()
+
+
+def test_the_start_goes_on_after_the_rebuild_while_the_same_child_downloads_the_catalog(home, monkeypatch):
+    """The enabled plugins' dependencies are synced before the start is answered; the catalog download is not."""
+    (home / "config.yaml").write_text("_default_plugins_installed: [langfuse]\n", encoding="utf-8")
+    monkeypatch.setattr(pc, "load_catalog", list)
+    monkeypatch.setattr(ensure_module, "_desktop_dependencies_pending", lambda *_a: True)
+    order: list[str] = []
+    monkeypatch.setattr("pm.client.sync_venv", lambda: order.append("synced"))
+    answered, children = threading.Event(), []
+
+    def download(**_k):
+        order.append("answered first" if answered.wait(30) else "start held by the download")
+        return {"entries": []}
+
+    def launch(run_id, target):
+        child = threading.Thread(target=default_plugins._ensure_child_work, args=(run_id, target),
+                                 kwargs={"say": lambda _m: None})
+        child.start()
+        children.append(child)
+        return SimpleNamespace(pid=0, returncode=None, poll=lambda: None if child.is_alive() else 0)
+
+    monkeypatch.setattr(default_plugins, "default_entries", default_plugins._UNPATCHED_DEFAULT_ENTRIES)
+    monkeypatch.setattr(pc, "fetch_live_catalog", download)
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child", launch)
+    monkeypatch.setattr(default_plugins, "install_and_record", lambda **_k: {"installed": [], "owed": []})
+    monkeypatch.setattr(default_plugins, "_live_catalog_unreachable", lambda: False)
+    code, payload = default_plugins.ensure_defaults(timeout=20, say=lambda _m: None)
+    answered.set()
+    for child in children:
+        child.join(30)
+    assert (code, payload["state"]) == (default_plugins.ENSURE_EXIT_OK, "nothing-pending")
+    assert order == ["synced", "answered first"]
+
+
+def test_a_relaunch_during_a_rebuild_waits_for_it_and_a_busy_install_lock_is_no_failure(home, tmp_path, monkeypatch):
+    """The rebuild outlives the app that started it. PM's own lock turns a second one away after seconds."""
+    import pm.install
+    from hermes_cli import runtime_state
+    from hermes_cli.memory_provider_migration import _failed_recently
+    monkeypatch.setattr("pm.paths.repo_root", lambda: tmp_path / "install")
+    monkeypatch.setattr(runtime_state, "INSTALL_LOCK_TIMEOUT_SECONDS", 0.1)
+    rebuilding, built = threading.Event(), threading.Event()
+
+    def sync():
+        with pm.install._venv_install_lock(patient=False):
+            rebuilding.set()
+            assert built.wait(30)
+    monkeypatch.setattr("pm.client.sync_venv", sync)
+    owed: dict[str, list[str]] = {}
+
+    def launch(name):
+        child = threading.Thread(target=lambda: owed.update(
+            {name: ensure_module._sync_desktop_dependencies(home, lambda _m: None)}))
+        child.start()
+        return child
+    children = [launch("first")]
+    try:
+        assert rebuilding.wait(30)
+        children.append(launch("relaunch"))
+        children[1].join(2)
+        assert owed == {}, "the relaunch went on beside the running rebuild"
+    finally:
+        built.set()
+        for child in children:
+            child.join(30)
+    assert owed == {"first": [], "relaunch": []}
+    with runtime_state.runtime_lock(tmp_path / "install"):  # an unrelated `hermes pm install`
+        assert ensure_module._sync_desktop_dependencies(home, lambda _m: None)
+    assert not _failed_recently(home, ensure_module._DEPENDENCY_BACKOFF)
 
 
 def test_slow_catalog_discovery_is_bounded_by_timeout_and_returns_3(tmp_path, monkeypatch):

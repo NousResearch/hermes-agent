@@ -6,7 +6,7 @@
 
 import os from 'node:os'
 
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { createHermesCloudRuntime, type HermesCloudRuntime, registerHermesCloudIpc } from './hermes-cloud-runtime'
 
@@ -143,4 +143,63 @@ test('a linked row with an unparseable URL matches nothing and hides no other ro
 
   expect(runtime.tokenRoute.isCloudAgentUrl('https://box.example.test')).toBe(false)
   expect(runtime.tokenRoute.isCloudAgentUrl('https://two.example.test')).toBe(true)
+})
+
+// Cold start (#173562): the sidebar's first roster pull defers a gateway-saved Cloud row while the
+// local gateway's machine listing is still in flight. When that listing confirms the machine awake,
+// the runtime's hook fires so the renderer re-enumerates instead of waiting for a window focus.
+test('a cold-start deferral reaches the roster-ready hook once its listing confirms the machine awake', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const listing = Promise.withResolvers<unknown>()
+    const link = { cloudAccountId: 'user-1:o1', cloudMachineId: 'm2' }
+    const row = { id: 'mine', kind: 'remote', label: 'Mine', url: 'https://two.example.test', ...link }
+    let ready = 0
+
+    const runtime = createHermesCloudRuntime({
+      userDataDir: () => os.tmpdir(),
+      portalBaseUrl: () => 'https://portal.example.test',
+      normalizeUrl: url => new URL(url).href.replace(/\/+$/, ''),
+      nativeTokens: {
+        load: () => null,
+        store: () => undefined,
+        clear: () => undefined,
+        urls: () => [],
+        coordinatedStore: () => undefined,
+        coordinatedClear: () => undefined
+      },
+      postJson: async () => ({}),
+      fetchJson: async () => ({}),
+      openExternal: async () => undefined,
+      localGateway: () => requestPath =>
+        requestPath === '/api/cloud/machines'
+          ? listing.promise
+          : Promise.reject(new Error(`unexpected ${requestPath}`)),
+      onDeferredRosterReady: () => void ready++,
+      readRegistry: () => ({ connections: [row] }),
+      log: () => undefined
+    })
+
+    const deferred = runtime.machines.shouldDeferRoster(row)
+    await vi.advanceTimersByTimeAsync(1_500)
+    await expect(deferred).resolves.toBe(true)
+    expect(ready).toBe(0)
+
+    listing.resolve({
+      accounts: [
+        {
+          account: { id: link.cloudAccountId },
+          machines: [{ id: 'm2', dashboardUrl: 'https://two.example.test', status: 'RUNNING', isSleeping: false }],
+          listedAt: Date.now()
+        }
+      ]
+    })
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(ready).toBe(1)
+    await expect(runtime.machines.shouldDeferRoster(row)).resolves.toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })

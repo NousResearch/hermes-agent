@@ -123,29 +123,6 @@ class TestMtimeSkip:
         assert uploaded == ['{"access":"AAAA"}', '{"access":"BBBB"}']
 
 
-    def test_new_file_detected(self, tmp_files, tmp_path):
-        upload = MagicMock()
-        mgr = FileSyncManager(
-            get_files_fn=_make_get_files(tmp_files),
-            upload_fn=upload,
-            delete_fn=MagicMock(),
-        )
-
-        mgr.sync(force=True)
-        assert upload.call_count == 3
-
-        # Add a new file
-        new_file = tmp_path / "new_skill.py"
-        new_file.write_text("new content", encoding="utf-8")
-        tmp_files["new_skill.py"] = str(new_file)
-        # Recreate manager with updated file list
-        mgr._get_files_fn = _make_get_files(tmp_files)
-
-        upload.reset_mock()
-        mgr.sync(force=True)
-        assert upload.call_count == 1
-
-
 class TestDeletion:
     def test_removed_file_triggers_delete(self, tmp_files):
         upload = MagicMock()

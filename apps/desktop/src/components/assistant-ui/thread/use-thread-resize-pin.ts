@@ -1,16 +1,18 @@
-import { type RefObject, useEffect } from 'react'
+import { type RefObject, useEffect, useRef } from 'react'
 import type { StickToBottomInstance, StickToBottomState } from 'use-stick-to-bottom'
 
 import {
   readThreadScrollResizeMetrics,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
+  threadScrollEndTolerance,
   type ThreadScrollRestoreResizeMetrics,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
   threadScrollTargetTop
 } from '@/store/thread-scroll'
 
+import { captureReadingAnchor, readingAnchorTop } from './reading-anchor'
 import type { ReaderHold } from './use-reader-hold'
 
 /** The timeline rail: pressing a tick, or Enter/Space on one, jumps the transcript. */
@@ -58,7 +60,98 @@ function readerMoved(scroller: Element, toward: 'down' | 'up'): boolean {
   )
 }
 
-const EDIT_COMPOSER = '[data-slot="aui_edit-composer-root"]'
+const mountedInlineEditors = new Set<Element>()
+
+/** Track a mounted inline edit composer so `hasInlineEditor` avoids scanning the
+ *  entire transcript DOM with `querySelector` on every scroll/resize frame. */
+export function registerInlineEditor(element: Element): () => void {
+  mountedInlineEditors.add(element)
+
+  return () => {
+    mountedInlineEditors.delete(element)
+  }
+}
+
+function shouldScheduleResizeReconcile(params: {
+  hasAnimation: boolean
+  isRunning: boolean
+  next: ThreadScrollRestoreResizeMetrics
+  previous: ThreadScrollRestoreResizeMetrics
+  reflowed: boolean
+  resolvedTop: number
+  settledLive: boolean
+  stateKind: ThreadScrollState['kind']
+}): boolean {
+  if (!params.settledLive) {
+    return false
+  }
+
+  const alreadyPinnedGrowth =
+    params.isRunning &&
+    !params.hasAnimation &&
+    !params.reflowed &&
+    params.next.clientHeight === params.previous.clientHeight &&
+    params.next.scrollHeight >= params.previous.scrollHeight &&
+    params.stateKind === 'bottom' &&
+    params.resolvedTop === threadScrollTargetTop(THREAD_SCROLL_BOTTOM, params.next)
+
+  return !alreadyPinnedGrowth
+}
+
+const activeScrollPresses = new WeakSet<Element>()
+const scrollPressEndListeners = new WeakMap<Element, Set<() => void>>()
+
+function notifyScrollPressEnd(scroller: Element): void {
+  const listeners = scrollPressEndListeners.get(scroller)
+
+  if (!listeners) {
+    return
+  }
+
+  for (const listener of [...listeners]) {
+    listener()
+  }
+}
+
+/** Whether the user is actively holding a press on *scroller*'s scrollbar or timeline rail. */
+export function isScrollbarThumbDragging(scroller: Element | null | undefined): boolean {
+  return Boolean(scroller && activeScrollPresses.has(scroller))
+}
+
+/** Subscribe to release of an active scrollbar or timeline-rail press on *scroller*. */
+export function onScrollbarThumbDragEnd(scroller: Element, listener: () => void): () => void {
+  let listeners = scrollPressEndListeners.get(scroller)
+
+  if (!listeners) {
+    listeners = new Set()
+    scrollPressEndListeners.set(scroller, listeners)
+  }
+
+  listeners.add(listener)
+
+  return () => {
+    listeners?.delete(listener)
+    if (listeners && listeners.size === 0) {
+      scrollPressEndListeners.delete(scroller)
+    }
+  }
+}
+
+// Edit intent is broadcast on pointerdown and can outlive an abandoned click.
+// Only a mounted editor in this viewport owns its session restore.
+export function hasInlineEditor(scroller: Element): boolean {
+  if (mountedInlineEditors.size === 0) {
+    return false
+  }
+
+  for (const editor of mountedInlineEditors) {
+    if (scroller.contains(editor)) {
+      return true
+    }
+  }
+
+  return false
+}
 
 /**
  * A timeline-tick reveal is moving *scroller* (timeline.tsx marks the viewport
@@ -75,7 +168,7 @@ function isTimelineJumping(scroller: Element): boolean {
  * is still mounted (StrictMode remount), and a re-pin must never move an open editor.
  */
 function isEditing(scroller: Element): boolean {
-  return scroller.hasAttribute('data-editing') || scroller.querySelector(EDIT_COMPOSER) !== null
+  return scroller.hasAttribute('data-editing') || hasInlineEditor(scroller)
 }
 
 /**
@@ -84,7 +177,10 @@ function isEditing(scroller: Element): boolean {
  * where the browser scrolls the scroller last clicked), or Enter/Space with
  * focus inside the timeline.
  */
-export function readerScrollKey(event: Pick<KeyboardEvent, 'key' | 'target'>, scroller: Element): ReaderDirection | null {
+export function readerScrollKey(
+  event: Pick<KeyboardEvent, 'key' | 'target'>,
+  scroller: Element
+): ReaderDirection | null {
   const target = event.target as HTMLElement | null
 
   if (!target || target.isContentEditable || target.closest?.('input, textarea, select')) {
@@ -200,6 +296,7 @@ export interface UseThreadResizePinOptions {
   liveScrollStateRef: RefObject<ThreadScrollState>
   loadSettledRef: RefObject<boolean>
   paneVisible: boolean
+  restoringReply?: () => boolean
   stick: Pick<StickToBottomInstance, 'contentRef' | 'scrollRef' | 'scrollToBottom' | 'state'>
 }
 
@@ -224,13 +321,46 @@ export function useThreadResizePin({
   liveScrollStateRef,
   loadSettledRef,
   paneVisible,
+  restoringReply,
   stick
-}: UseThreadResizePinOptions): void {
+}: UseThreadResizePinOptions) {
+  const foldReader = useRef<() => HTMLElement | null>(() => null)
+  // Keep an active press across effect restarts on the same visible scroller so
+  // mid-drag state flips (e.g. isHistorical) do not drop the release notification.
+  const pressRef = useRef<{ el: HTMLElement | null; startTop: number | null; wasFollowing: boolean }>({
+    el: null,
+    startTop: null,
+    wasFollowing: false
+  })
   const { contentRef, scrollRef, scrollToBottom, state: stickState } = stick
+  useEffect(
+    () => () => {
+      const heldEl = pressRef.current.el
+
+      if (heldEl) {
+        pressRef.current.el = null
+        pressRef.current.startTop = null
+        pressRef.current.wasFollowing = false
+        activeScrollPresses.delete(heldEl)
+        notifyScrollPressEnd(heldEl)
+      }
+    },
+    []
+  )
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- DOM-event cache (scroll/ResizeObserver callbacks), not an atom mirror
   useEffect(() => {
     const el = scrollRef.current
     const content = contentRef.current
+    const stored = pressRef.current
+
+    if (stored.el && (!el || !content || !paneVisible || stored.el !== el)) {
+      const prevEl = stored.el
+      stored.el = null
+      stored.startTop = null
+      stored.wasFollowing = false
+      activeScrollPresses.delete(prevEl)
+      notifyScrollPressEnd(prevEl)
+    }
 
     if (!el || !content || !paneVisible) {
       return
@@ -284,6 +414,24 @@ export function useThreadResizePin({
       }, 1)
     }
 
+    let lastScrollInput = readerInput.get(el)
+
+    // A completion may fold work above the held answer. Reuse the scroll
+    // owner's input guards; never compensate a navigation or bottom follow.
+    foldReader.current = () =>
+      hold.active &&
+      loadSettledRef.current &&
+      !isHistorical &&
+      !activePress &&
+      !stickState.animation &&
+      (readerInput.get(el) === lastScrollInput || (!readerMoved(el, 'up') && !readerMoved(el, 'down'))) &&
+      !isEditing(el) &&
+      !isSelecting(el) &&
+      !isTimelineJumping(el) &&
+      lastTop === el.scrollTop
+        ? el
+        : null
+
     const onWheelIntent = (event: WheelEvent) => {
       if (event.deltaY !== 0) {
         markReaderInput(el, event.deltaY < 0 ? 'up' : 'down')
@@ -311,11 +459,58 @@ export function useThreadResizePin({
     // armed, so a stationary click leaves no intent behind. A press on text that
     // drags past the slop (a selection drag) moves the view the way it goes.
     let pressedAt: { x: number; y: number } | null = null
-    let activePress = false
-    const onPointerIntent = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null
+    let activePress = stored.el === el
+    const clearPress = () => {
+      activePress = false
+
+      if (stored.el === el) {
+        stored.el = null
+        stored.startTop = null
+        stored.wasFollowing = false
+      }
+
+      activeScrollPresses.delete(el)
+    }
+    const beginPress = (event: { clientX: number; clientY: number }) => {
+      stored.wasFollowing = following()
+      stored.startTop = el.scrollTop
+      stored.el = el
       pressedAt = { x: event.clientX, y: event.clientY }
-      activePress = target === el || Boolean(target?.closest?.(TIMELINE_RAIL))
+      activePress = true
+      activeScrollPresses.add(el)
+    }
+    const onPointerIntent = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) {
+        return
+      }
+
+      const target = event.target as HTMLElement | null
+      const nextPress = target === el || Boolean(target?.closest?.(TIMELINE_RAIL))
+
+      if (activePress && !nextPress) {
+        clearPress()
+        notifyScrollPressEnd(el)
+      }
+
+      if (nextPress) {
+        if (!activePress) {
+          beginPress(event)
+        }
+      } else {
+        pressedAt = { x: event.clientX, y: event.clientY }
+      }
+    }
+    // Compositor-driven native scrollbars in Chromium can emit mousedown without pointerdown.
+    const onMouseDownIntent = (event: MouseEvent) => {
+      if (event.button !== 0 || activePress) {
+        return
+      }
+
+      const target = event.target as HTMLElement | null
+
+      if (target === el || Boolean(target?.closest?.(TIMELINE_RAIL))) {
+        beginPress(event)
+      }
     }
     const onPressEnd = () => {
       pressedAt = null
@@ -324,31 +519,59 @@ export function useThreadResizePin({
         return
       }
 
-      activePress = false
+      const { startTop, wasFollowing } = stored
+      clearPress()
 
-      if (!loadSettledRef.current || isHistorical || isEditing(el)) {
-        return
+      if (loadSettledRef.current && !isHistorical && !isEditing(el)) {
+        const metrics = resizeMetrics()
+        const atEnd = metrics.scrollHeight - metrics.clientHeight - el.scrollTop <= threadScrollEndTolerance()
+
+        if (atEnd && hold.active) {
+          hold.set(false)
+          void scrollToBottom('instant')
+        } else if (!atEnd && !hold.active) {
+          // A stationary click/hold while content streamed in did not scroll away:
+          // reconcile back to the bottom instead of latching reader hold.
+          if (wasFollowing && startTop !== null && el.scrollTop === startTop) {
+            scheduleReconcile()
+          } else {
+            hold.set(true)
+          }
+        }
       }
 
-      const metrics = resizeMetrics()
-      const atEnd = metrics.scrollHeight - metrics.clientHeight - el.scrollTop <= 1
-
-      if (atEnd && hold.active) {
-        hold.set(false)
-        void scrollToBottom('instant')
-      } else if (!atEnd && !hold.active) {
-        hold.set(true)
-      }
+      notifyScrollPressEnd(el)
     }
     const onDragIntent = (event: PointerEvent) => {
-      if (event.buttons === 0 || !pressedAt) {
-        pressedAt = null
+      if (event.buttons === 0) {
+        if (activePress) {
+          onPressEnd()
+        } else {
+          pressedAt = null
+        }
 
         return
       }
 
-      if (!activePress && Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX) {
+      if (!pressedAt) {
+        return
+      }
+
+      if (
+        !activePress &&
+        Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX
+      ) {
         markReaderInput(el, event.clientY < pressedAt.y ? 'up' : 'down')
+      }
+    }
+    const onMouseLeave = (event: MouseEvent) => {
+      if (activePress && event.buttons === 0) {
+        onPressEnd()
+      }
+    }
+    const onVisibilityChange = () => {
+      if (activePress && document.visibilityState === 'hidden') {
+        onPressEnd()
       }
     }
     const onKeyIntent = (event: KeyboardEvent) => {
@@ -363,6 +586,7 @@ export function useThreadResizePin({
       loadSettledRef.current &&
       !isHistorical &&
       !hold.active &&
+      !activePress &&
       !isEditing(el) &&
       !isSelecting(el) &&
       !isTimelineJumping(el)
@@ -387,7 +611,7 @@ export function useThreadResizePin({
       const metrics = resizeMetrics()
       const bottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, metrics)
 
-      if (bottom - el.scrollTop > 1) {
+      if (bottom - el.scrollTop > threadScrollEndTolerance()) {
         el.scrollTop = bottom
         ownPinnedScrollTop = bottom
         lastTop = bottom
@@ -407,13 +631,17 @@ export function useThreadResizePin({
     // holds it; reader input reaching the end again lets go. Any other movement
     // is layout and only schedules the re-pin.
     const trackReader = (next: ThreadScrollRestoreResizeMetrics, top: number): void => {
-      const atEnd = next.scrollHeight - next.clientHeight - top <= 1
+      const atEnd = next.scrollHeight - next.clientHeight - top <= threadScrollEndTolerance()
 
       const navigating = activePress || isTimelineJumping(el)
 
-      if (top < lastTop && !atEnd && (navigating || readerMoved(el, 'up'))) {
-        hold.set(true)
-      } else if (hold.active && atEnd && top > lastTop && (navigating || readerMoved(el, 'down'))) {
+      const up = top < lastTop && (navigating || readerMoved(el, 'up'))
+      const down = hold.active && top > lastTop && (navigating || readerMoved(el, 'down'))
+
+      if (!atEnd && (up || down)) {
+        const direct = (!hold.active || hold.readerScroll) && !isTimelineJumping(el) && !isSelecting(el)
+        hold.set(true, direct)
+      } else if (down && atEnd) {
         hold.set(false)
         void scrollToBottom('instant')
       } else if (!atEnd) {
@@ -421,23 +649,49 @@ export function useThreadResizePin({
       }
     }
 
+    let previousWidth = el.clientWidth
+    let consumedInput = readerInput.get(el)
+    const pendingInput = () => {
+      const input = readerInput.get(el)
+
+      return input && input !== consumedInput && performance.now() - input.at <= READER_INTENT_WINDOW_MS
+    }
+    const stationaryReader = (top: number, metrics: ThreadScrollRestoreResizeMetrics) =>
+      hold.active &&
+      (top === lastTop ||
+        (top < lastTop && Math.abs(metrics.scrollHeight - metrics.clientHeight - top) <= threadScrollEndTolerance())) &&
+      !pendingInput() &&
+      !activePress &&
+      !isEditing(el) &&
+      !isSelecting(el) &&
+      !isTimelineJumping(el) &&
+      !stickState.animation
+
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
 
       const top = el.scrollTop
 
+      // Closing the dock can shrink the scroll range past the held top. If
+      // Chrome sends that clamp first, leave the saved reply for onResize.
+      if (top < lastTop && stationaryReader(top, nextResizeMetrics) && el.clientWidth !== previousWidth) {
+        return
+      }
+      consumedInput = readerInput.get(el)
       if (loadSettledRef.current && !isHistorical && !isEditing(el)) {
         trackReader(nextResizeMetrics, top)
       }
 
       lastTop = top
+      lastScrollInput = readerInput.get(el)
 
+      // Compare against the scrollTop read at the top of this callback: nothing writes before
+      // the pin check, and re-reading it is a second layout-dependent property read.
       const isStaleOwnPin =
         ownPinnedScrollTop !== null &&
         nextResizeMetrics.clientHeight === previousResizeMetrics.clientHeight &&
-        (el.scrollTop === ownPinnedScrollTop ||
-          (nextResizeMetrics.scrollHeight > previousResizeMetrics.scrollHeight &&
-            el.scrollTop === ownPinnedScrollTop - 1))
+        (top === ownPinnedScrollTop ||
+          (nextResizeMetrics.scrollHeight > previousResizeMetrics.scrollHeight && top === ownPinnedScrollTop - 1))
 
       ownPinnedScrollTop = null
 
@@ -461,13 +715,39 @@ export function useThreadResizePin({
       previousResizeMetrics = nextResizeMetrics
       // Reuse this tick's geometry and the scrollTop already read above: re-reading either from
       // `el` laid the DOM out a second time per scroll event (HADESK-1008).
-      liveScrollStateRef.current = threadScrollStateFromMetrics(
+      // A programmatic restore scroll is not a new reading position. Once
+      // settled, record fresh intent (including the absence of an anchor).
+      const state = threadScrollStateFromMetrics(
         { ...nextResizeMetrics, scrollTop: top },
-        hold.active ? 1 : undefined
+        hold.active ? threadScrollEndTolerance() : undefined,
+        loadSettledRef.current ? undefined : liveScrollStateRef.current
       )
+      if (state.kind === 'offset' && hold.active && !isHistorical && loadSettledRef.current) {
+        state.anchor = captureReadingAnchor(el)
+      }
+      liveScrollStateRef.current = state
     }
 
+    const shouldRefreshAnchor = (state: ThreadScrollState, settled: boolean, next: ThreadScrollRestoreResizeMetrics) =>
+      hold.active &&
+      !restoringReply?.() &&
+      shouldReapplyFrozenThreadScrollOffset(state, settled, previousResizeMetrics, next)
+
+    const canPinBottomOnResize = (nextResizeMetrics: ThreadScrollRestoreResizeMetrics, settledLive: boolean) =>
+      !hold.active &&
+      !activePress &&
+      !isTimelineJumping(el) &&
+      liveScrollStateRef.current.kind === 'bottom' &&
+      resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
+        isSelecting,
+        running: isRunningRef.current,
+        settledLive
+      })
+
     const onResize = () => {
+      const width = el.clientWidth
+      const reflowed = previousWidth !== width
+      previousWidth = width
       const nextResizeMetrics = resizeMetrics()
       const settledLive = loadSettledRef.current && !isHistorical
       // The one read of the frame, taken before any write below. Every comparison and the final
@@ -486,10 +766,10 @@ export function useThreadResizePin({
           stickState
         }) &&
         stickState.lastScrollTop !== undefined &&
-        el.scrollTop < stickState.lastScrollTop
+        top < stickState.lastScrollTop
       ) {
-        stickState.ignoreScrollToTop = el.scrollTop
-        stickState.lastScrollTop = el.scrollTop
+        stickState.ignoreScrollToTop = top
+        stickState.lastScrollTop = top
         ownPinnedScrollTop = null
       }
 
@@ -498,16 +778,7 @@ export function useThreadResizePin({
       // who scrolled up is never pinned: after a prepend lands them at their
       // offset, this callback can run before that write's scroll event, and
       // the new scrollTop against the old height reads as "at the bottom".
-      if (
-        !hold.active &&
-        !isTimelineJumping(el) &&
-        liveScrollStateRef.current.kind === 'bottom' &&
-        resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
-          isSelecting,
-          running: isRunningRef.current,
-          settledLive
-        })
-      ) {
+      if (canPinBottomOnResize(nextResizeMetrics, settledLive)) {
         const pinnedTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
 
         if (pinnedTop !== top) {
@@ -517,13 +788,50 @@ export function useThreadResizePin({
         }
       }
 
-      previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(
-        { ...nextResizeMetrics, scrollTop: resolvedTop },
-        hold.active ? 1 : undefined
-      )
+      // Opening a dock rewraps earlier turns without moving scrollTop. Correct
+      // only a stationary reader, before paint. A pending scroll, a drag or a
+      // jump owns the view; ordinary stream growth needs no scroll correction.
+      if (reflowed && settledLive && !activePress && stationaryReader(top, nextResizeMetrics)) {
+        const anchored = readingAnchorTop(el, liveScrollStateRef.current)
+        if (anchored !== undefined && Math.abs(top - anchored) > 1) {
+          const maxTop = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight
+          resolvedTop = Math.max(0, Math.min(anchored, maxTop))
+          el.scrollTop = resolvedTop
+          lastTop = resolvedTop
+        }
+      }
 
-      if (settledLive) {
+      const state = threadScrollStateFromMetrics(
+        { ...nextResizeMetrics, scrollTop: resolvedTop },
+        hold.active ? threadScrollEndTolerance() : undefined,
+        liveScrollStateRef.current
+      )
+      // Layout can replace the visible reply without a scroll. Capture before
+      // switch cleanup (which may already see the next transcript), but not
+      // for bottom follow, composer-only resizes or our own restore writes.
+      if (
+        resolvedTop === top &&
+        state.kind === 'offset' &&
+        shouldRefreshAnchor(state, settledLive, nextResizeMetrics)
+      ) {
+        state.anchor = captureReadingAnchor(el)
+      }
+      const previous = previousResizeMetrics
+      previousResizeMetrics = nextResizeMetrics
+      liveScrollStateRef.current = state
+
+      if (
+        shouldScheduleResizeReconcile({
+          hasAnimation: Boolean(stickState.animation),
+          isRunning: isRunningRef.current,
+          next: nextResizeMetrics,
+          previous,
+          reflowed,
+          resolvedTop,
+          settledLive,
+          stateKind: state.kind
+        })
+      ) {
         scheduleReconcile()
       }
     }
@@ -535,12 +843,16 @@ export function useThreadResizePin({
     // Document level: the timeline rail sits outside the scroller, and a drag
     // that started inside it keeps going outside.
     document.addEventListener('pointerdown', onPointerIntent, { capture: true, passive: true })
+    document.addEventListener('mousedown', onMouseDownIntent, { capture: true, passive: true })
     document.addEventListener('pointermove', onDragIntent, { capture: true, passive: true })
     document.addEventListener('pointerup', onPressEnd, { capture: true, passive: true })
     document.addEventListener('pointercancel', onPressEnd, { capture: true, passive: true })
     document.addEventListener('lostpointercapture', onPressEnd, { capture: true, passive: true })
     // Chromium can end a native scrollbar drag with a mouseup and no pointerup.
     document.addEventListener('mouseup', onPressEnd, { capture: true, passive: true })
+    document.documentElement.addEventListener('mouseleave', onMouseLeave, { passive: true })
+    document.addEventListener('visibilitychange', onVisibilityChange, { passive: true })
+    window.addEventListener('blur', onPressEnd, { passive: true })
     document.addEventListener('keydown', onKeyIntent, { capture: true })
     const observer = new ResizeObserver(onResize)
     observer.observe(content)
@@ -558,12 +870,17 @@ export function useThreadResizePin({
       el.removeEventListener('touchstart', onTouchStart)
       el.removeEventListener('touchmove', onTouchIntent)
       document.removeEventListener('pointerdown', onPointerIntent, { capture: true })
+      document.removeEventListener('mousedown', onMouseDownIntent, { capture: true })
       document.removeEventListener('pointermove', onDragIntent, { capture: true })
       document.removeEventListener('pointerup', onPressEnd, { capture: true })
       document.removeEventListener('pointercancel', onPressEnd, { capture: true })
       document.removeEventListener('lostpointercapture', onPressEnd, { capture: true })
       document.removeEventListener('mouseup', onPressEnd, { capture: true })
+      document.documentElement.removeEventListener('mouseleave', onMouseLeave)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('blur', onPressEnd)
       document.removeEventListener('keydown', onKeyIntent, { capture: true })
+      foldReader.current = () => null
       observer.disconnect()
     }
   }, [
@@ -576,8 +893,11 @@ export function useThreadResizePin({
     liveScrollStateRef,
     loadSettledRef,
     paneVisible,
+    restoringReply,
     scrollRef,
     scrollToBottom,
     stickState
   ])
+
+  return foldReader
 }

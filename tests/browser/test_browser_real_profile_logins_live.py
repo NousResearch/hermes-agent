@@ -177,7 +177,9 @@ class _PageServer:
                 pass
 
         self._body = body
-        self._httpd = http.server.HTTPServer(("127.0.0.1", port), _H)
+        # Threading: Chrome may hold a spare connection open without sending anything, and a server that handles
+        # one at a time would wait on it, blocking shutdown() for a minute or more.
+        self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), _H)
 
     def __enter__(self):
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
@@ -344,8 +346,12 @@ def test_whitespace_username_resolves_through_the_backend(tmp_path, _schema, mon
 
     # Consent on; the snapshot copy dir IS the seeded Chrome profile (Default/Login Data present).
     monkeypatch.setattr("agent.vault_backends.base._browser_profile_enabled", lambda: True)
-    monkeypatch.setattr("hermes_cli.browser_connect.detect_default_chromium", lambda: "chrome")
-    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_copy_dir", lambda browser: str(root))
+    monkeypatch.setattr("hermes_cli.browser_connect.detect_default_chromium", lambda system=None: "chrome")
+    monkeypatch.setattr("hermes_cli.browser_connect.chromium_executable", lambda browser, system=None: _CHROME)
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_copy_dir", lambda browser, source: str(root))
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_data_dir", lambda browser: str(root))
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Default"))
+    (root / ".hermes-snapshot-complete").write_text("Default", encoding="utf-8")
 
     with _PageServer(port, _FORM_STD):
         proc, ws_url = _launch_chrome(root)
@@ -395,7 +401,7 @@ def test_redirect_off_origin_still_refused_live(live, tmp_path, _schema):
         def log_message(self, *a):
             pass
 
-    redir = http.server.HTTPServer(("127.0.0.1", saved_port), _RedirH)
+    redir = http.server.ThreadingHTTPServer(("127.0.0.1", saved_port), _RedirH)
     threading.Thread(target=redir.serve_forever, daemon=True).start()
     proc = None
     try:

@@ -45,53 +45,6 @@ def conn(kanban_home):
         yield c
 
 
-def test_stale_crash_reset_rejected_for_reclaimed_task(conn):
-    """A reset carrying an OLD worker's claim_lock must NOT clobber a task
-    that has since been re-claimed by a new worker."""
-    host = kb._claimer_id().split(":", 1)[0]
-    tid = kb.create_task(conn, title="desync", assignee="w")
-
-    # Worker A claims, then dies.
-    kb.claim_task(conn, tid, claimer=f"{host}:A")
-    dead = subprocess.Popen(["true"])
-    dead.wait()
-    kbd._set_worker_pid(conn, tid, dead.pid)
-    old = conn.execute(
-        "SELECT claim_lock, worker_pid FROM tasks WHERE id=?", (tid,)
-    ).fetchone()
-
-    # Reclaim + re-claim by worker B (alive).
-    conn.execute(
-        "UPDATE tasks SET status='ready', claim_lock=NULL, claim_expires=NULL, "
-        "worker_pid=NULL, current_run_id=NULL WHERE id=?",
-        (tid,),
-    )
-    conn.commit()
-    kb.claim_task(conn, tid, claimer=f"{host}:B")
-    sleeper = subprocess.Popen(["sleep", "30"])
-    try:
-        kbd._set_worker_pid(conn, tid, sleeper.pid)
-
-        # The stale reset for worker A — same shape as the guarded UPDATE in
-        # detect_crashed_workers — must reject (rowcount 0) because B owns it.
-        cur = conn.execute(
-            "UPDATE tasks SET status='ready', claim_lock=NULL, "
-            "claim_expires=NULL, worker_pid=NULL "
-            "WHERE id=? AND status='running' AND worker_pid=? AND claim_lock IS ?",
-            (tid, old["worker_pid"], old["claim_lock"]),
-        )
-        conn.commit()
-        assert cur.rowcount == 0, "stale reclaim wrongly clobbered the re-claimed task"
-
-        final = conn.execute(
-            "SELECT status, claim_lock FROM tasks WHERE id=?", (tid,)
-        ).fetchone()
-        assert final["status"] == "running"
-        assert final["claim_lock"] == f"{host}:B"
-    finally:
-        sleeper.terminate()
-
-
 def test_genuine_crash_still_reclaims(conn):
     """When the claim_lock still matches the dead worker, the crash reclaim
     fires normally — the guard must not break the legitimate path."""

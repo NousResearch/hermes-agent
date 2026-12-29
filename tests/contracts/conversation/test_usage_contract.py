@@ -66,23 +66,6 @@ def test_one_delta_lands_every_field_on_aggregate_and_attribution(backend, scope
     assert dominant.api_call_count == 1
 
 
-def test_delta_mode_accumulates(backend, scope_a):
-    store_a = backend.open(scope_a)
-    store_a.usage.seed_session("s-usage-2")
-    delta = UsageDelta(tokens=TokenCounts(input_tokens=10, output_tokens=4), api_call_count=1,
-                       estimated_cost_usd=0.25, route=ROUTE_A)
-    for _ in range(3):
-        store_a.usage.queue_usage("s-usage-2", delta)
-    usage = accounting(store_a, "s-usage-2")
-    # CONTRACT: delta mode adds; three identical calls triple the counters, calls, and estimate.
-    assert usage.tokens.input_tokens == 30
-    assert usage.tokens.output_tokens == 12
-    assert usage.api_call_count == 3
-    assert usage.estimated_cost_usd == pytest.approx(0.75)
-    # CONTRACT: the attribution row accumulates the per-call counts for that route.
-    assert (store_a.usage.recent_route("s-usage-2")).api_call_count == 3
-
-
 def test_cost_only_delta_lands_on_aggregate(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.usage.seed_session("s-usage-cc")

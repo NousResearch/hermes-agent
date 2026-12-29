@@ -210,6 +210,12 @@ meaningful:
    such as USDC, payments (x402 and similar), multi-coin wallets, exchanges and
    markets, price tickers, safety and scam checks, and broadly adopted assets
    such as Bitcoin, Ethereum and Solana.
+21. **The file is named after the entry.** An entry lives in
+   `plugin-catalog/<name>.yaml`, where `<name>` is exactly its `name:` field, not
+   the repository's name when the two differ. The structural check
+   (`scripts/validate_plugin_catalog.py`) fails any other file name and prints
+   the expected one. `removed.yaml` is not an entry and keeps its name, so
+   `removed` is reserved and cannot name an entry.
 <!-- admission-rules:end -->
 
 The step-by-step submission guide, with the same rules and what reviewers check,
@@ -258,11 +264,19 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
-entry at `official` or `verified`, moves an entry onto one of them, newly sets
-`default: true`, or leaves an entry carrying `reviewed_scan_findings` with any
-change beyond its display-only keys (`description`, `title`, `category`,
-`docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or @unsupportedpastels approves it; pin bumps of
-an entry already at its tier are not gated.
+entry at `official` or `verified`, moves an entry onto, off or between them,
+deletes such an entry, renames its file, changes its `name`, `repo` or `subdir`,
+sets or changes `default` (`true` or a version spec), changes `platforms`,
+`requires_hermes` or `category` on an entry with `default` on, takes a plugin off
+`removed.yaml`, touches a catalog YAML file whose path is not all lower case, or
+leaves an entry carrying `reviewed_scan_findings` with any change beyond its
+display-only keys (`description`, `title`, `category`, `docs_url`, `image`,
+`screenshots`, `readme`, `known_issues`), until @teknium1 or
+@unsupportedpastels approves it. Installs follow an entry by its name, so giving up
+a trusted name is reviewed like granting one. Pin bumps of an entry already at its
+tier, dropping a `default`, deleting, renaming or otherwise editing a `community`
+entry and adding a `removed.yaml` row are not gated. An entry or a `removed.yaml` the check
+cannot read is.
 
 `default: true` ships an entry to every Hermes home at its pinned commit and
 enables it automatically:
@@ -350,7 +364,8 @@ the change and time to update before anything is delisted.
 
 Entries whose repository was deleted, or whose pinned commit no longer exists (force-pushed
 away), are delisted automatically: `.github/workflows/catalog-dead-repos.yml` checks every entry
-each week and opens one PR deleting the dead ones, for a maintainer to review.
+each week and opens one PR deleting the dead ones, for a maintainer to review. When one of them is
+`official` or `verified`, that PR needs the named approval described under `tier` above.
 
 ## Names
 

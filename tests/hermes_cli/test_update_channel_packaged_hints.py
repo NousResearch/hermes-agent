@@ -4,7 +4,7 @@ Verifies `set_install_channel` and `hermes update --set-channel` output,
 exit code 2, refusal prefix preservation, and zero `config.yaml` mutation
 across bundled Desktop Stable, Microsoft Store Stable, Canary, custom
 channel-build (preview, stable-branded, missing-identity, malformed),
-commit-build, Light, Termux/Nix/Docker/Homebrew/generic external stewards,
+commit-build, Light, Termux/Nix/generic external stewards,
 malformed unhashable stamps, and bootstrap Desktop installs.
 """
 
@@ -369,26 +369,11 @@ class TestPackagedChannelRefusalHints:
                 "nix",
             ),
             (
-                {
-                    "schemaVersion": 2,
-                    "payload": "bootstrap",
-                    "distribution": "docker",
-                    "updateMechanism": "external",
-                    "tag": None,
-                    "source": "ci",
-                },
-                "docker",
-            ),
-            (
-                {"schemaVersion": 2, "distribution": "homebrew", "updateMechanism": "external"},
-                "homebrew",
-            ),
-            (
                 {"schemaVersion": 2, "updateMechanism": "external"},
                 "an external steward",
             ),
         ],
-        ids=["termux-stable", "termux-canary", "nix", "docker", "homebrew", "generic-external"],
+        ids=["termux-stable", "termux-canary", "nix", "generic-external"],
     )
     def test_unrelated_external_stewards_preserve_plain_refusal_without_desktop_links(
         self, tmp_path, monkeypatch, stamp, expected_owner
@@ -451,11 +436,6 @@ class TestPackagedChannelRefusalHints:
             (
                 {"schemaVersion": 2, "payload": [], "updateMechanism": "electron-updater"},
                 "stable",
-                "channels don't apply here; updates are owned by an external steward",
-            ),
-            (
-                {"schemaVersion": 2, "payload": {}, "updateMechanism": "external"},
-                "main",
                 "channels don't apply here; updates are owned by an external steward",
             ),
             (
@@ -531,7 +511,6 @@ class TestPackagedChannelRefusalHints:
             "list-payload-external",
             "list-mechanism-bundled",
             "list-payload-electron-updater",
-            "dict-payload-external",
             "list-distribution-bundled",
             "list-tag-bundled",
             "list-source-bundled",

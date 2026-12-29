@@ -5,11 +5,12 @@ Each verb is one ``AuthorityState.transaction``: the authority state and the sib
 
 from __future__ import annotations
 
+import time
 from typing import Any, Iterable, Literal, Mapping
 
 from persistence.authority.admissions import (
-    ANY_HEAD, AdmissionRecord, AdmissionWait, CapturedResult, AdmissionGate, ClaimedAdmission, TurnBoundary, check_batch,
-    check_return_batch, merged_wait, raise_gate, steer_replayed, wait_values, wait_view)
+    ANY_HEAD, AdmissionRecord, AdmissionWait, CapturedResult, AdmissionGate, ClaimedAdmission, SteerTransfers,
+    TurnBoundary, check_batch, check_return_batch, merged_wait, raise_gate, steer_replayed, wait_values, wait_view)
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
@@ -60,9 +61,10 @@ class AdmissionWritesMixin:
             queued_epochs = [row["owner_epoch"] for row in (first, *siblings)]
             entry["generation"] += 1
             state.failpoints.hit(CLAIM_FAILPOINT)
-            mark = rows.max_message_id(staged.scope)
+            mark, started_at = rows.max_message_id(staged.scope), time.time()
             for row in (first, *siblings):
-                row.update(status="started", owner_epoch=epoch, generation=entry["generation"], transcript_mark=mark)
+                row.update(status="started", owner_epoch=epoch, generation=entry["generation"], transcript_mark=mark, started_at=started_at)
+            rows.sync_turn_clock(authority, staged.scope, session_id)
             rows.drop_wait(authority, *(row["admission_id"] for row in (first, *siblings)))
             claimed_siblings = tuple(rows.claimed(row, mark, queued_epoch) for row, queued_epoch in zip(siblings, queued_epochs[1:]))
             return rows.claimed(first, mark, queued_epochs[0], claimed_siblings)
@@ -89,14 +91,15 @@ class AdmissionWritesMixin:
                 raise rows.stale("admission", admission_id)
             check_return_batch((member["admission_id"] for member in others), batch)
             for member in others:
-                member.update(status="queued", owner_epoch=batch[member["admission_id"]], generation=None, transcript_mark=None)  # type: ignore[index]
-            row.update(status="queued", owner_epoch=queued_owner_epoch, generation=None, transcript_mark=None)
+                member.update(status="queued", owner_epoch=batch[member["admission_id"]], generation=None, transcript_mark=None, started_at=None)  # type: ignore[index]
+            row.update(status="queued", owner_epoch=queued_owner_epoch, generation=None, transcript_mark=None, started_at=None)
+            rows.sync_turn_clock(authority, staged.scope, target)
             session_runtime(authority, target)["generation"] = generation - 1
             rows.drop_wait(authority, row["admission_id"], *(member["admission_id"] for member in others))
             return rows.record(row)
 
     def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: str, result: Mapping[str, Any] | None = None,
-               transfers: Mapping[str, bool] | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
+               transfers: SteerTransfers | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
         if outcome not in ("completed", "interrupted", "rejected", "failed"):
             raise AuthorityRefusal("invalid_params")
         state = self._state()
@@ -117,6 +120,7 @@ class AdmissionWritesMixin:
                 member.update(status="terminal", outcome=str(outcome))
             rows.drop_wait(authority, *(member["admission_id"] for member in members))
             rows.settle_transfers(authority, epoch=epoch, generation=generation, transfers=transfers, outcome=outcome)
+            rows.sync_turn_clock(authority, staged.scope, target)
             rows.bump_revision(authority, target)
             return rows.record(row)
 
@@ -203,7 +207,31 @@ class AdmissionWritesMixin:
             state.require_epoch(staged.authority, epoch)
             return rows.requeue_transfer(staged.authority, admission_id, epoch, generation)
 
-    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: Mapping[str, bool] | None = None) -> str:
+    def _resume_hold(self, authority: dict[str, Any], session_id: str) -> bool:
+        """Release the hold unless an ``unknown`` admission or worker fences it; True when that fence kept it."""
+        if (any(row["status"] == "unknown" for row in rows.session_rows(authority, session_id))
+                or "unknown" in self._worker_states(authority, self._tables(), rows._bound_id(session_id))):
+            return True
+        rows.release_hold(authority, session_id)
+        return False
+
+    def send_next(self, *, epoch: int, admission_id: str) -> tuple[AdmissionRecord, bool]:
+        state = self._state()
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            row = rows.admission(authority, admission_id)
+            if row["status"] != "queued":
+                raise AuthorityRefusal("admission_started")
+            row["intent"] = "redirect"
+            redirects = [other for other in rows.session_rows(authority, row["target_session_id"])
+                         if other["status"] == "queued" and other["intent"] == "redirect"]
+            places = [other["seq"] for other in redirects]
+            for seq, other in zip(places, [row, *(other for other in redirects if other is not row)]):
+                other["seq"] = seq
+            return rows.record(row), self._resume_hold(authority, row["target_session_id"])
+
+    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: SteerTransfers | None = None) -> str:
         state = self._state()
         with state.transaction() as staged:
             authority = staged.authority
@@ -218,6 +246,7 @@ class AdmissionWritesMixin:
             for member in rows.execution_rows(authority, row):
                 if member["status"] == "started":
                     member["status"] = "unknown"
+            rows.sync_turn_clock(authority, staged.scope, row["target_session_id"])
             rows.settle_transfers(authority, epoch=epoch, generation=generation, transfers=transfers, outcome="unknown")
             rows.bump_revision(authority, row["target_session_id"])
             return "unknown"
@@ -292,6 +321,7 @@ class AdmissionWritesMixin:
                     row["outcome"] = "interrupted"
                 elif row["status"] == "started" and row["owner_epoch"] != epoch:
                     row["status"] = "unknown"
+                    rows.sync_turn_clock(authority, staged.scope, row["target_session_id"])
                     marked += 1
             return marked
 
@@ -326,6 +356,7 @@ class AdmissionWritesMixin:
             for member in members:
                 member.update(status="terminal", outcome=outcome)
             rows.drop_wait(authority, *(member["admission_id"] for member in members))
+            rows.sync_turn_clock(authority, staged.scope, target)
             rows.bump_revision(authority, target)
             return rows.record(row)
 

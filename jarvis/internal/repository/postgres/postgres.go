@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -123,4 +124,27 @@ func translate(err error) error {
 func violates(err error, constraint string) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.ConstraintName == constraint
+}
+
+// clean drops NUL bytes, which PostgreSQL text cannot hold.
+func clean(s string) string { return strings.ReplaceAll(s, "\x00", "") }
+
+// replaceNUL removes \u0000 escapes from JSON text. A backslash that is itself escaped is kept.
+func replaceNUL(s string) string {
+	if !strings.Contains(s, `\u0000`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			if strings.HasPrefix(s[i:], `\u0000`) {
+				i += 5
+				continue
+			}
+			b.WriteByte(s[i])
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }

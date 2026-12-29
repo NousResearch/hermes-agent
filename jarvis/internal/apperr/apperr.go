@@ -42,6 +42,11 @@ func NotFoundf(format string, args ...any) error {
 	return &categorized{ErrNotFound, fmt.Sprintf(format, args...)}
 }
 
+// Unavailablef reports a temporary condition worth retrying later.
+func Unavailablef(format string, args ...any) error {
+	return &categorized{ErrUnavailable, fmt.Sprintf(format, args...)}
+}
+
 // Forbiddenf reports an authenticated caller without the required permission.
 func Forbiddenf(format string, args ...any) error {
 	return &categorized{ErrForbidden, fmt.Sprintf(format, args...)}

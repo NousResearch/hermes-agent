@@ -573,9 +573,11 @@ class TestMatrixMediaLiveAdapterReuse:
 
         calls = []
 
+        created = []
+
         class EphemeralAdapter:
             def __init__(self, _config):
-                pass
+                created.append(self)
 
             async def connect(self):
                 calls.append(("connect",))
@@ -613,6 +615,9 @@ class TestMatrixMediaLiveAdapterReuse:
             ("send_document", "!room:example.com", str(doc_path)),
             ("disconnect",),
         ]
+        # The one-shot sender must be flagged so it never manages the device identity
+        # (device-key upload / device delete / crypto-store reset / cross-signing bootstrap).
+        assert created and created[0]._ephemeral_send is True
 
 # ---------------------------------------------------------------------------
 # HTML auto-detection in Telegram send

@@ -237,6 +237,9 @@ async def _send_matrix_via_adapter(pconfig, chat_id, message, media_files=None, 
         return {"error": "Matrix dependencies not installed. Run: "
                 f"{install_hint('matrix')}"}
     adapter = MatrixAdapter(pconfig)
+    # One-shot sender sharing crypto.db with the gateway: encrypt only, never manage the device
+    # identity (no device-key upload / device delete / store reset / cross-signing bootstrap).
+    adapter._ephemeral_send = True
     try:
         if not await adapter.connect():
             return _error("Matrix connect failed")

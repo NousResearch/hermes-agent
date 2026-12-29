@@ -668,6 +668,12 @@ class MatrixAdapter(BasePlatformAdapter):
     # Class-level defaults keep object.__new__-built test instances working.
     max_message_length = DEFAULT_MAX_MESSAGE_LENGTH
     _SPLIT_THRESHOLD = DEFAULT_MAX_MESSAGE_LENGTH - 100
+    # Out-of-process one-shot sender (hermes send / cron fallback, set by
+    # gateway.outbound.senders._send_matrix_via_adapter). It shares crypto.db with the gateway
+    # but must never manage the device identity: no device-key upload, no DELETE /devices/{id},
+    # no crypto-store reset, no cross-signing bootstrap. A second writer doing that here wiped
+    # LEONIDAHERMESDEV's server keys and invalidated every Olm session (2026-12-21).
+    _ephemeral_send = False
 
     @property
     def message_len_fn(self):
@@ -860,6 +866,15 @@ class MatrixAdapter(BasePlatformAdapter):
             return False
         if not stored_device_id or stored_device_id == device_id:
             return False
+        if self._ephemeral_send:
+            # Wiping the shared Olm account from a one-shot sender would destroy the gateway's
+            # identity keys and every Olm session; leave the store alone and let the verify step
+            # refuse this connect.
+            logger.error(
+                "Matrix: access token belongs to device %s but the crypto store belongs to %s — "
+                "refusing to reset the Olm account from an out-of-process sender; start the "
+                "gateway (check HERMES_HOME / MATRIX_DEVICE_ID).", device_id, stored_device_id)
+            return False
         logger.warning(
             "Matrix: access token belongs to a new device (%s -> %s) — resetting local Olm account "
             "so fresh identity keys are generated for this device", stored_device_id, device_id)
@@ -942,6 +957,21 @@ class MatrixAdapter(BasePlatformAdapter):
             logger.error("Matrix: cannot verify device keys on server: %s — refusing E2EE", exc, exc_info=True)
             return False
         local_ed25519 = olm.account.identity_keys.get("ed25519")
+        if self._ephemeral_send:
+            # Read-only: a one-shot sender must never upload identity keys, re-upload over a
+            # mismatch, or DELETE the device — that is how the gateway's device keys were wiped.
+            if not our_keys:
+                logger.error(
+                    "Matrix: device %s has no keys on the server — refusing to upload them from an "
+                    "out-of-process sender; start the gateway to repair the device.", client.device_id)
+                return False
+            if self._extract_server_ed25519(our_keys) != local_ed25519:
+                logger.error(
+                    "Matrix: server has different identity keys for device %s than this crypto store "
+                    "— refusing to modify device keys from an out-of-process sender; start the "
+                    "gateway (check HERMES_HOME / MATRIX_DEVICE_ID).", client.device_id)
+                return False
+            return True
 
         async def _reupload(error_fmt: str, *error_args) -> bool:
             try:
@@ -1083,7 +1113,8 @@ class MatrixAdapter(BasePlatformAdapter):
             # Key on the RESOLVED client.device_id (token's real device), not the configured
             # one, or the Olm account is stored under a key that can never be looked up.
             _pickle_key = f"{_acct_id}:{client.device_id or self._device_id or 'default'}"
-            crypto_store = PgCryptoStore(account_id=_acct_id, pickle_key=_pickle_key, db=crypto_db)
+            from plugins.platforms.matrix.adapter_crypto import make_crypto_store
+            crypto_store = make_crypto_store(account_id=_acct_id, pickle_key=_pickle_key, db=crypto_db)
             await crypto_store.open()
             _store_was_reset = False
             if client.device_id:
@@ -1093,25 +1124,38 @@ class MatrixAdapter(BasePlatformAdapter):
             if not _store_was_reset and not await self._migrate_legacy_crypto_pickle(
                     crypto_store, crypto_db, _acct_id, _pickle_key):
                 logger.warning("Matrix: crypto pickle migration failed — E2EE may not work correctly")
-            from plugins.platforms.matrix.adapter_crypto import MissedKeyShares, _CryptoStateStore
+            from plugins.platforms.matrix.adapter_crypto import (
+                MissedKeyShares, _CryptoStateStore, install_key_share_policy, install_missing_session_requester)
             crypto_state = _CryptoStateStore(state_store, self._joined_rooms, client)
             olm = OlmMachine(client, crypto_store, crypto_state)
             MissedKeyShares(olm)
             olm.share_keys_min_trust = olm.send_keys_min_trust = TrustState.UNVERIFIED
+            # mautrix's default allow_key_share silently drops key requests from other
+            # users; without this policy a member device that missed a room-key share
+            # (e.g. after a 100-message session rotation) stays UTD forever.
+            install_key_share_policy(olm, client, self._joined_rooms)
+            # A lost to-device room-key share leaves the bot deaf to that Megolm session
+            # forever: ask the sending device to re-share it when decryption fails.
+            install_missing_session_requester(olm, client)
             await olm.load()
             if not await self._verify_device_keys_on_server(client, olm):
                 return await self._abort_connect(api, crypto_db)
-            try:
-                await olm.share_keys()
-            except Exception as exc:
-                if "already exists" in str(exc):
-                    logger.error(
-                        "Matrix: device %s has stale one-time keys on the server signed with a "
-                        "previous identity key. Delete the device from the homeserver and restart, "
-                        "or generate a new access token to get a fresh device ID.", client.device_id)
-                    return await self._abort_connect(api, crypto_db)
-                logger.warning("Matrix: share_keys() warning during startup: %s", exc)
-            await self._verify_or_bootstrap_cross_signing(olm, client)
+            if self._ephemeral_send:
+                # One-shot sender: encrypt only. Uploading OTKs / re-signing the device here
+                # churns device_lists and once replaced the gateway's identity keys.
+                logger.info("Matrix: out-of-process sender — skipping key upload and cross-signing")
+            else:
+                try:
+                    await olm.share_keys()
+                except Exception as exc:
+                    if "already exists" in str(exc):
+                        logger.error(
+                            "Matrix: device %s has stale one-time keys on the server signed with a "
+                            "previous identity key. Delete the device from the homeserver and restart, "
+                            "or generate a new access token to get a fresh device ID.", client.device_id)
+                        return await self._abort_connect(api, crypto_db)
+                    logger.warning("Matrix: share_keys() warning during startup: %s", exc)
+                await self._verify_or_bootstrap_cross_signing(olm, client)
             client.crypto = olm
             logger.info(
                 "Matrix: E2EE enabled (store: %s%s)", str(self._crypto_db_path),
@@ -1233,7 +1277,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._reset_clock_skew_detector()  # a reconnect after an NTP fix starts clean
         self._closing = False
         await self._connect_initial_sync(client)
-        if self._encryption and getattr(client, "crypto", None):
+        if self._encryption and getattr(client, "crypto", None) and not self._ephemeral_send:
             try:
                 await client.crypto.share_keys()
             except Exception as exc:
@@ -1290,7 +1334,8 @@ class MatrixAdapter(BasePlatformAdapter):
                     logger.error("Matrix: failed to send to %s: %s", chat_id, exc)
                     return SendResult(success=False, error=str(exc))
                 try:  # E2EE error: retry once after sharing keys
-                    await self._client.crypto.share_keys()
+                    if not self._ephemeral_send:  # device-key upload belongs to the gateway
+                        await self._client.crypto.share_keys()
                     last_event_id = await self._send_room_message(chat_id, msg_content)
                     logger.info("Matrix: sent event %s to %s (after key share)", last_event_id, chat_id)
                 except Exception as retry_exc:

@@ -309,11 +309,6 @@ def _reset_i18n() -> None:
 
 
 def _reset_persistence() -> None:
-    schema = loaded_module("persistence.sqlite._schema")
-    if schema is not None:
-        # Built once per process from the first home's column cache; a file that plants a cache with
-        # an extra column would make every later file's store read as "behind this Hermes version".
-        schema._READ_PROBE_STATEMENTS = None
     pa = loaded_module("persistence_assembly")
     if pa is None:
         return

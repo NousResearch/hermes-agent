@@ -244,3 +244,23 @@ class TestRestApiCall:
             call_args = mock_urlopen.call_args
             ctx = call_args.kwargs.get("context") or call_args[1].get("context")
             assert ctx is not None
+
+
+class TestApiDataToolsetScope:
+    """Opt-in `api` / `data` toolsets, never in the core schema or platform bundles."""
+
+    def test_api_and_data_tools_are_opt_in_not_core(self):
+        import tools.csv_process  # noqa: F401  (registers csv_process)
+        import tools.rest_api_call  # noqa: F401  (registers rest_api_call)
+        from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
+
+        assert "rest_api_call" not in _HERMES_CORE_TOOLS
+        assert "csv_process" not in _HERMES_CORE_TOOLS
+        assert "rest_api_call" in TOOLSETS["api"]["tools"]
+        assert "csv_process" in TOOLSETS["data"]["tools"]
+        assert "rest_api_call" in resolve_toolset("api")
+        assert "csv_process" in resolve_toolset("data")
+        for bundle in ("hermes-cli", "hermes-telegram", "coding"):
+            resolved = resolve_toolset(bundle)
+            assert "rest_api_call" not in resolved
+            assert "csv_process" not in resolved

@@ -1,0 +1,21 @@
+name: cheso
+title: Cheso
+repo: https://github.com/cheso-ai-platform/cheso-hermes
+sha: 26bad821e810e7e855fda8be217ebeee6336cdc6
+description: "Use Cheso for presentations (PPT), images, posters, video, motion graphics, document translation, and project tasks only when the user explicitly selects Cheso or has previously opted in to Cheso for that type of task. 仅在用户明确选择 Cheso，或此前已明确同意将 Cheso 用于此类任务时，才使用该服务制作演示文稿、 图片、海报、视频和动效，翻译文档或处理项目。 Cheso publishes this portable Skill and MCP connection and operates the hosted service. The plugin has no executable code or hooks. Tool calls send prompts, selected files and answers to Cheso via mcp.cheso.ai or Cheso storage. Results and temporary links can reach your model provider. Hermes handles browser OAuth and requests approval for write-capable calls. Creation, translation and exports may consume credits or quota. The remote tool list can change independently of the pinned plugin. Disclosure — Prompts, review answers and selected files go to the publisher's service at mcp.cheso.ai or its storage; results and temporary links reach your model provider. Creation, translation and exports can use credits, and tasks can continue after the chat ends. The remote tools can change without a plugin update."
+maintainer: Cheso
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+version: "0.1.2"
+docs_url: https://github.com/cheso-ai-platform/cheso-hermes#connect-your-account
+image: https://raw.githubusercontent.com/cheso-ai-platform/cheso-hermes/26bad821e810e7e855fda8be217ebeee6336cdc6/assets/cheso.png
+platforms: []
+known_issues:
+  - "Enable the plugin, then sign in with hermes mcp login cheso in the same Hermes profile."
+  - "A manually configured mcp_servers.cheso entry takes precedence over the packaged endpoint."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

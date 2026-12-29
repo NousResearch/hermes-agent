@@ -491,3 +491,13 @@ def test_local_posix_rejects_windows_unc_before_writing(tmp_path, monkeypatch, m
     assert not (tmp_path / unc).exists(), result
     assert "Windows" in result["error"]
     assert "/home/" in result["error"] and "/mnt/" in result["error"]
+    assert "local POSIX path" in result["error"]
+    assert "WSL" in result["error"] and "/mnt/c/" in result["error"]
+
+
+def test_unc_write_guard_skips_non_local_backend(monkeypatch):
+    from tools.builtin.files import guards
+
+    monkeypatch.setattr(guards, "_terminal_env_type_for_task", lambda task_id: "docker")
+    unc = r"\\server\share\example.txt"
+    assert guards._check_sensitive_path(unc, task_id="non-local-unc") is None

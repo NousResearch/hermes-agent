@@ -132,8 +132,8 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
         and _writes_host_filesystem(task_id)
     ):
         return (
-            "This is a Windows UNC path, not a Linux file path. Use the Linux path "
-            "(for example, /home/... or /mnt/c/...)."
+            "This is a Windows UNC path. Use a local POSIX path instead "
+            "(for example, /home/... on Linux or /mnt/c/... in WSL)."
         )
     try:
         expanded = _expand_tilde(filepath, task_id)

@@ -247,7 +247,7 @@ class CodexAppServerSession:
         self._developer_instructions = developer_instructions
         # Hermes' prior transcript, appended to developerInstructions ONLY when a thread is started from
         # scratch: a resumed thread already holds the conversation (agent/codex_runtime_history_seed.py).
-        self._history_seed = history_seed
+        self.history_seed = history_seed
         self._permission_profile = permission_profile or _HERMES_TO_CODEX_PERMISSION_PROFILE.get(
             os.environ.get("HERMES_TERMINAL_SECURITY_MODE", "auto"), "workspace-write"
         )
@@ -300,9 +300,9 @@ class CodexAppServerSession:
             self._service_tier_sent = _TIER_UNKNOWN
             logger.info("codex app-server thread resumed: id=%s cwd=%s", thread_id[:8], self._cwd)
         else:
-            if self._history_seed:
+            if self.history_seed:
                 params["developerInstructions"] = "\n\n".join(
-                    part for part in (params.get("developerInstructions"), self._history_seed) if part)
+                    part for part in (params.get("developerInstructions"), self.history_seed) if part)
             result = self._client.request("thread/start", params, timeout=15)
             thread_id = _extract_thread_id(result)
             if not thread_id:
@@ -324,9 +324,10 @@ class CodexAppServerSession:
             return
         logger.warning("codex app-server exited between turns; respawning and resuming thread %s: %s",
                        (self._thread_id or "")[:8], redact_sensitive_text(stderr[-500:], force=True))
-        with contextlib.suppress(Exception):
-            self._client.close()
-        self._client = None
+        client, self._client = self._client, None
+        if client is not None:
+            with contextlib.suppress(Exception):
+                client.close()
         self._resume_thread_id = self._thread_id or self._resume_thread_id
         self._thread_id = None
 

@@ -1251,8 +1251,8 @@ def delete_managed_file(payload: ManagedFileDelete, request: Request):
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
 
-    files, dirs, anchored = _local_stores()
-    delete_managed_path(target, payload.recursive, (*files, *dirs, *anchored), hermes_credential_homes())
+    files, dirs, _ = _local_stores()
+    delete_managed_path(target, payload.recursive, (*files, *dirs), hermes_credential_homes())
     return {"ok": True, "path": display_path, **_managed_response_meta(policy)}
 
 

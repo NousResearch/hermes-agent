@@ -1317,6 +1317,24 @@ def test_managed_writes_refuse_sensitive_paths(forced_files_client):
     assert client.request("DELETE", "/api/files", json={"path": str(plain)}).status_code == 200
 
 
+def test_recursive_delete_finds_a_store_whose_folded_path_opens_no_file(local_files_client, monkeypatch):
+    """macOS and Windows compare credential locations case-folded; the folded text names no file on a
+    case-sensitive volume, so a store must not count as absent because that text does not open."""
+    from agent import file_safety
+    from hermes_cli.web_routers import managed_delete
+
+    client, home = local_files_client
+    user_home = home / "Users" / "Me"
+    monkeypatch.setenv("HOME", str(user_home))
+    for module in (file_safety, managed_delete, _rt_files):
+        monkeypatch.setattr(module, "deny_key", lambda path: str(path).casefold())
+    hosts = user_home / ".config" / "gh" / "hosts.yml"
+    hosts.parent.mkdir(parents=True)
+    hosts.write_text("x")
+    assert _delete_tree(client, user_home / ".config") == 403
+    assert hosts.is_file()
+
+
 def _delete_tree(client, path):
     return client.request("DELETE", "/api/files", json={"path": str(path), "recursive": True}).status_code
 
@@ -1331,7 +1349,8 @@ def test_recursive_delete_refuses_a_folder_that_holds_a_home_or_credential_store
     monkeypatch.setenv("HOME", str(user_home))
     monkeypatch.setenv("HERMES_HOME", str(hermes))
     kept = [user_home / "notes.txt", user_home / ".config" / "gh" / "hosts.yml",
-            hermes / "platforms" / "pairing" / "p.json", hermes / "profiles" / "work" / "SOUL.md"]
+            hermes / "platforms" / "pairing" / "p.json", hermes / "auth" / "google_oauth.json",
+            hermes / "profiles" / "work" / "SOUL.md"]
     project = root / "code" / "app"
     leftover = hermes / "profiles" / "leftover"
     for file in (*kept, project / ".env", project / "config.yaml", leftover / "logs" / "a.log"):
@@ -1340,9 +1359,11 @@ def test_recursive_delete_refuses_a_folder_that_holds_a_home_or_credential_store
         if file.name == "notes.txt":  # no credential store in the home folder yet
             assert _delete_tree(client, user_home) == 403
 
-    for folder in (user_home, user_home.parent, user_home / ".config", hermes / "platforms",
+    for folder in (user_home, user_home.parent, user_home / ".config", hermes / "platforms", hermes / "auth",
                    hermes / "profiles" / "work", hermes / "profiles", hermes, hermes.parent):
         assert _delete_tree(client, folder) == 403, folder
+    not_empty = client.request("DELETE", "/api/files", json={"path": str(hermes / "auth")})
+    assert not_empty.status_code == 409
     assert all(file.is_file() for file in kept)
 
     for folder in (project, leftover):

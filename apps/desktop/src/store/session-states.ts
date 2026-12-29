@@ -45,6 +45,7 @@ import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './a
 import { bindClosedTabScope, dropClosedTabs, pushClosedTab, renameClosedTabs, reopenLastClosedTab } from './closed-tabs'
 import { migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { migrateComposerReasoningForProfile } from './composer-reasoning-effort'
+import { composerSpeed } from './composer-speed'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from './desktop-metrics'
@@ -2576,6 +2577,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   migrateQueuedLaunchPicksForProfile(from, to)
   migrateComposerReasoningForProfile(from, to)
+  composerSpeed.migrate(from, to)
   migrateResumeLastSessionForProfile(from, to)
 }
 

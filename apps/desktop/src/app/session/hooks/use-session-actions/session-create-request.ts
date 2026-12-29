@@ -1,6 +1,7 @@
 import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 
 import { getComposerReasoningEffort, getOwnerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -13,8 +14,6 @@ import {
   resolveNewChatOwnerRoute
 } from '@/store/profile'
 import {
-  $currentFastMode,
-  $currentServiceTier,
   composerScopeForOwner,
   createFolderParams,
   getComposerModelSelection,
@@ -151,7 +150,7 @@ export async function createGatewaySession(
 // gateway activation (or when a multiplexed profile rides the primary socket).
 function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
-    return { ...getNewChatModelSelection(), effort: getComposerReasoningEffort() }
+    return { ...getNewChatModelSelection(), effort: getComposerReasoningEffort(), serviceTier: composerSpeed.get() }
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -164,7 +163,8 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
 
   return {
     ...(activeMatchesTarget ? getNewChatModelSelection() : getComposerModelSelection(targetScope)),
-    effort: getOwnerReasoningEffort(targetScope)
+    effort: getOwnerReasoningEffort(targetScope),
+    serviceTier: composerSpeed.getForOwner(targetScope)
   }
 }
 
@@ -177,8 +177,8 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
 // mode one backend serves every profile, so an omitted profile silently lands the
 // chat on the launch (default) profile — the "rubberbands back to default" bug.
 // A no-op for single-profile/local-pooled users (a backend resolves its own launch
-// profile to None). Fast still rides as a per-session override, effort only when
-// the user picked one: without it the backend resolves the target profile's own. Model and
+// profile to None). Effort and speed ride only when the user picked them:
+// without a pick the backend resolves the target profile's own. Model and
 // provider only ride when the composer source is 'manual' — a default-sourced
 // value is a mirror of Settings → Model and must not pin the new chat.
 export async function desktopSessionCreateParams(
@@ -201,8 +201,7 @@ export async function desktopSessionCreateParams(
 
   const selection = {
     effort: picked.effort.trim(),
-    fast: $currentFastMode.get(),
-    serviceTier: $currentServiceTier.get().trim(),
+    serviceTier: picked.serviceTier,
     model: isManualSelection ? picked.model.trim() : '',
     provider: isManualSelection ? picked.provider.trim() : ''
   }
@@ -232,7 +231,8 @@ export async function desktopSessionCreateParams(
             ? { model: selection.model, ...(selection.provider ? { provider: selection.provider } : {}) }
             : {}),
           ...(selection.effort ? { reasoning_effort: selection.effort } : {}),
-          fast: selection.fast,
+          // No pick sends neither field: either one would pin a speed over the profile's own, Ultrafast included.
+          ...(selection.serviceTier ? { fast: selection.serviceTier !== 'normal' } : {}),
           // Only Ultrafast needs the tier: `fast` already pins Priority/normal, and a
           // pre-Ultrafast backend rejects the field (createGatewaySession drops it).
           ...(selection.serviceTier === 'ultrafast' ? { service_tier: 'ultrafast' } : {})

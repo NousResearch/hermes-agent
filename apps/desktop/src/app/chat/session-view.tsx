@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react'
 import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { $composerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree } from '@/store/project-tree'
 import {
@@ -19,6 +20,7 @@ import {
   $currentReasoningEffort,
   $currentReasoningEffortWire,
   $currentServiceTier,
+  $defaultServiceTier,
   $messages,
   $messagingSessions,
   $selectedStoredSessionId,
@@ -244,19 +246,27 @@ const $primaryReasoningEffortPending = computed(
 )
 
 /** What the pill shows without a session state: a chat on its way in mirrors the runtime, a new chat its own pick. */
-const chatOrDraft = ($mirror: ReadableAtom<string>, $draft?: ReadableAtom<string>): ReadableAtom<string> =>
-  computed(
-    [$activeSessionId, $selectedStoredSessionId, $mirror, $draft ?? $mirror],
-    (runtimeId, selected, mirror, draft) => (runtimeId || selected ? mirror : $draft ? draft : '')
+const chatOrDraft = <T,>($mirror: ReadableAtom<T>, $draft: ReadableAtom<T>): ReadableAtom<T> =>
+  computed([$activeSessionId, $selectedStoredSessionId, $mirror, $draft], (runtimeId, selected, mirror: T, draft: T) =>
+    runtimeId || selected ? mirror : draft
   )
+
+/** Speed has no "default" label like effort, so a new chat without a pick shows its profile's own tier. */
+const $draftServiceTier = computed([composerSpeed.$pick, $defaultServiceTier], (pick, inherited) => pick || inherited)
 
 export const PRIMARY_SESSION_VIEW: SessionView = {
   kind: 'primary',
   $awaitingResponse: primaryField<boolean>(state => state.awaitingResponse, $awaitingResponse),
   $busy: $primaryBusy,
   $cwd: chatCwd($primaryState, $selectedStoredSessionId, $currentCwd),
-  $fast: primaryField<boolean>(state => state.fast, $currentFastMode),
-  $serviceTier: primaryField<string>(state => state.serviceTier, $currentServiceTier),
+  $fast: primaryField<boolean>(
+    state => state.fast,
+    chatOrDraft(
+      $currentFastMode,
+      computed($draftServiceTier, tier => tier === 'priority' || tier === 'ultrafast')
+    )
+  ),
+  $serviceTier: primaryField<string>(state => state.serviceTier, chatOrDraft($currentServiceTier, $draftServiceTier)),
   $lastVisibleIsUser: computed($primaryMessages, lastVisibleMessageIsUser),
   $messages: $primaryMessages,
   $messagesEmpty: computed($primaryMessages, messages => messages.length === 0),
@@ -270,7 +280,7 @@ export const PRIMARY_SESSION_VIEW: SessionView = {
   $reasoningEffortPending: $primaryReasoningEffortPending,
   $reasoningEffortWire: primaryModelField(
     state => state.reasoningEffortWire ?? '',
-    chatOrDraft($currentReasoningEffortWire),
+    chatOrDraft($currentReasoningEffortWire, atom('')),
     'reasoning_effort_wire'
   ),
   $runtimeId: $activeSessionId,

@@ -7,16 +7,19 @@ import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { displayModelName } from '@/lib/model-status-label'
 import { $composerReasoningEffort, setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { $modelPresets, getModelPreset, setModelPreset } from '@/store/model-presets'
 import { $visibleModels } from '@/store/model-visibility'
 import {
   $activeSessionId,
+  $currentServiceTier,
   $selectedStoredSessionId,
   setComposerSelectionOwner,
   setCurrentModel,
   setCurrentModelSource,
   setCurrentProvider,
   setCurrentReasoningEffort,
+  setCurrentServiceTier,
   setDefaultReasoningEffort
 } from '@/store/session'
 
@@ -57,6 +60,7 @@ beforeEach(() => {
   setCurrentProvider('example')
   setCurrentModelSource('default')
   setCurrentReasoningEffort('low')
+  setCurrentServiceTier('')
   setDefaultReasoningEffort('high')
 })
 afterEach(() => {
@@ -76,7 +80,10 @@ describe('composer model picker effort provenance', () => {
       </QueryClientProvider>
     )
     fireEvent.click(await screen.findByText(displayModelName('example-model')))
-    await waitFor(() => expect(getModelPreset('example', 'example-model').fast).toBe(false))
+    // Picking a model is no speed pick either: nothing is remembered for it or kept for new chats.
+    await waitFor(() => expect($currentServiceTier.get()).toBe('normal'))
+    expect(getModelPreset('example', 'example-model').fast).toBeUndefined()
+    expect(composerSpeed.get()).toBe('')
     expect($composerReasoningEffort.get()).toBe(preset ? 'none' : '')
     expect(getModelPreset('example', 'example-model').effort).toBe(preset ? 'none' : undefined)
     cleanup()

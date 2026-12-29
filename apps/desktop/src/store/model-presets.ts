@@ -7,6 +7,7 @@ import {
   getComposerReasoningScope,
   setComposerReasoningEffort
 } from './composer-reasoning-effort'
+import { composerSpeed } from './composer-speed'
 import { notifyError } from './notifications'
 import {
   $activeSessionId,
@@ -81,15 +82,12 @@ export function setModelPreset(provider: string, model: string, patch: ModelPres
   persistString(STORAGE_KEY, JSON.stringify(next))
 }
 
-/** The pick an applied effort leaves behind: none when it is only the default a model came with. */
-const pickOf = (effort: string, { inheritEffort }: { inheritEffort?: boolean }): string => (inheritEffort ? '' : effort)
+/** The pick an applied value leaves behind: none when it is only the default a model came with. */
+const pickOf = (value: string, inherited?: boolean): string => (inherited ? '' : value)
 
-function confirmPresetWrite(key: string, dimension: 'effort' | 'speed', value: string, pick: string): void {
+function confirmPresetWrite(key: string, value: string, pick: string): void {
   confirmedValues.set(key, value)
-
-  if (dimension === 'effort') {
-    confirmedPicks.set(key, pick)
-  }
+  confirmedPicks.set(key, pick)
 }
 
 function rollbackPresetDimension(
@@ -103,6 +101,7 @@ function rollbackPresetDimension(
       setComposerReasoningEffort(confirmed.pick)
       setCurrentReasoningEffort(confirmed.effort ?? '')
     } else if (dimension === 'speed' && $currentServiceTier.get() === attempted.tier) {
+      composerSpeed.set(confirmed.pick)
       setCurrentFastMode(confirmed.fast ?? false)
       setCurrentServiceTier(confirmed.serviceTier ?? '')
     }
@@ -138,6 +137,8 @@ export async function applyModelPreset(
     primary?: boolean
     /** The effort is the profile default that comes with a model, not the user's pick. */
     inheritEffort?: boolean
+    /** Same for the speed. */
+    inheritSpeed?: boolean
     request: RequestGateway
     sessionId: null | string
     isCurrent?: (dimension: 'effort' | 'speed') => boolean
@@ -151,7 +152,7 @@ export async function applyModelPreset(
   const primary = ctx.primary ?? true
   const oldOwner = $activeSessionId.get()
   const slice = $sessionStates.get()[ctx.sessionId ?? '']
-  const previousPick = $composerReasoningEffort.get()
+  const previousPicks = { effort: $composerReasoningEffort.get(), speed: composerSpeed.get() }
   const pickScope = getComposerReasoningScope()
 
   const previous =
@@ -169,11 +170,12 @@ export async function applyModelPreset(
 
   if (primary) {
     if (applyEffort) {
-      setComposerReasoningEffort(pickOf(effort, ctx))
+      setComposerReasoningEffort(pickOf(effort, ctx.inheritEffort))
       setCurrentReasoningEffort(effort)
     }
 
     if (applySpeed) {
+      composerSpeed.set(pickOf(tier!, ctx.inheritSpeed))
       setCurrentFastMode(fast)
       setCurrentServiceTier(tier!)
     }
@@ -212,11 +214,10 @@ export async function applyModelPreset(
       if (!preceding) {
         confirmPresetWrite(
           key,
-          dimension,
           dimension === 'effort'
             ? (previous.effort ?? '')
             : previous.serviceTier || (previous.fast ? 'priority' : 'normal'),
-          previousPick
+          previousPicks[dimension]
         )
       }
 
@@ -235,7 +236,7 @@ export async function applyModelPreset(
               session_id: ctx.sessionId,
               value: dimension === 'speed' && value === 'priority' ? 'fast' : value
             })
-            confirmPresetWrite(key, dimension, value, pickOf(value, ctx))
+            confirmPresetWrite(key, value, pickOf(value, dimension === 'effort' ? ctx.inheritEffort : ctx.inheritSpeed))
           })
 
         pendingWrites.set(key, write)

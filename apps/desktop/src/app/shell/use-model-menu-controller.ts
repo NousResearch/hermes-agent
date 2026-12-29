@@ -156,11 +156,16 @@ export function useModelMenuController({
     patch: ModelPreset,
     row: { model: string; provider: string },
     failMessage: string,
-    guard?: { inheritEffort?: boolean; pickEpoch?: number; surfaceRoute: { model: string; provider: string } }
+    guard?: {
+      inheritEffort?: boolean
+      inheritSpeed?: boolean
+      pickEpoch?: number
+      surfaceRoute: { model: string; provider: string }
+    }
   ) => {
     const surfaceRoute = guard?.surfaceRoute ?? resolvedSurfaceRoute(row)
     const pickEpoch = guard?.pickEpoch
-    const inheritEffort = guard?.inheritEffort ?? false
+    const { inheritEffort = false, inheritSpeed = false } = guard ?? {}
 
     const dimensions = [
       ...(patch.effort !== undefined ? ['effort' as const] : []),
@@ -176,8 +181,12 @@ export function useModelMenuController({
       })
     )
 
-    // Selecting a model's config fallback must not turn that default into a sticky effort pick.
-    setModelPreset(row.provider, row.model, inheritEffort ? { ...patch, effort: undefined } : patch)
+    // Selecting a model's fallback must not turn that default into a remembered pick.
+    setModelPreset(row.provider, row.model, {
+      ...patch,
+      ...(inheritEffort ? { effort: undefined } : {}),
+      ...(inheritSpeed ? { fast: undefined, serviceTier: undefined } : {})
+    })
 
     if (touchesPrimary) {
       markComposerSelectionManual()
@@ -203,6 +212,7 @@ export function useModelMenuController({
       },
       sessionId: activeSessionId,
       inheritEffort,
+      inheritSpeed,
       isCurrent: dimension => {
         const stamp = stamps.get(dimension)!
 
@@ -267,7 +277,7 @@ export function useModelMenuController({
       }
 
       patchPreset(preset, row, t.shell.modelOptions.updateFailed, {
-        inheritEffort: options?.inheritEffort,
+        ...options,
         pickEpoch,
         surfaceRoute
       })

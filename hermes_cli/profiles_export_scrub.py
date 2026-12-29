@@ -78,8 +78,10 @@ def _is_small_text_file(path: Path) -> bool:
 # A web URL and its query or fragment parameters. The value ends where Markdown, YAML, JSON or code goes on.
 _URL_RE = re.compile(r"(?:https?|wss?|ftp)://[^\s\"'<>`]+", re.IGNORECASE)
 _URL_PARAM_RE = re.compile(r"([?#&;])([\w.~+%-]+)=([^#&;)\],|\\]+)")
-# A ``%`` counts only as URL encoding, so ``%SearchKey%`` and ``Bearer-%s`` are no literals.
-_LITERAL_PARAM_RE = re.compile(r"(?!op://)(?:[\w.~+/=:@-]|%[0-9A-Fa-f]{2}){8,}")
+# A ``%`` counts only as URL encoding, so ``%SearchKey%`` and ``Bearer-%s`` are no literals; nor are the
+# words a script or a docs sample fills in (``PASSWORD``, ``YOUR_API_KEY``).
+_LITERAL_PARAM_RE = re.compile(
+    r"(?!op://|(?i:password)\Z|[A-Z]+(?:[_-][A-Z]+)+\Z)(?:[\w.~+/=:@-]|%[0-9A-Fa-f]{2}){8,}")
 
 
 def _mask_url_params(text: str) -> str:

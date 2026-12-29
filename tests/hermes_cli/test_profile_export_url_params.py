@@ -65,6 +65,8 @@ def test_text_file_url_loses_its_credential(export):
     'curl https://api.example.test/v1?api_key=%SearchKey%',
     'url = "https://api.example.test/v1?auth=Bearer-%s" % secret_value',
     'url: https://api.example.test/v1?api_key=op://vault/item/field',
+    'url = "https://api.example.test/v1?api_key=PASSWORD".replace("PASSWORD", secret_value)',
+    'url = "https://api.example.test/v1?api_key=YOUR_API_KEY".replace("YOUR_API_KEY", secret_value)',
     'see https://api.example.test/v1?token=<your-token>&page=2',
     'see https://api.example.test/list?page=12345678&author=somebody-long',
     'git clone ssh://git@example.test/a/b https://git@example.test/a/b',

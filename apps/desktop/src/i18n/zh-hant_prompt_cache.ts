@@ -9,6 +9,10 @@ export const zhHantPromptCache: PromptCacheCopy = {
   toggle: "提示快取",
   unknown: "快取",
   unknownTitle: "此路由未說明提示快取的有效時長 — 開啟以查看最近一次未命中",
+  retentionUnknown: (retention, readTokens) =>
+    `已回報保留時間 ${retention}；到期時間未知${readTokens == null ? " · 未回報快取讀取" : ` · 最近一次快取讀取：${readTokens.toLocaleString()} 個權杖`}`,
+  retentionKnown: (retention, readTokens) =>
+    `已回報保留時間 ${retention}${readTokens == null ? " · 未回報快取讀取" : ` · 最近一次快取讀取：${readTokens.toLocaleString()} 個權杖`}`,
   missHeading: "最近一次快取未命中",
   missNone: "此對話尚無快取未命中。",
   missReplyUnreported: "最近一次回覆未回報快取讀取。",

@@ -75,6 +75,9 @@ PROVEN, DECLARED, ASSUMED, UNKNOWN = "proven", "declared", "assumed", "unknown"
 STORAGE_UNAVAILABLE = -1  # a generation read that failed: never equal to a real (>= 0) generation
 _CONFIDENCE_RANK = {UNKNOWN: 0, ASSUMED: 1, DECLARED: 2, PROVEN: 3}
 _OPENAI_READ_FLOOR = "30m"
+# A response may report a retention policy even when Hermes did not send one. Keep that
+# observation separate from the request-side retention that participates in expiry decisions.
+_UNSET = object()
 #: ``prompt_cache_retention`` values a request can ask for, as the entry's estimated lifetime.
 _RETENTION_SECONDS = {"24h": 86_400}
 #: Route classes saved by earlier builds, read as the API spec they were sent on.
@@ -103,6 +106,8 @@ class CacheEvent:
     session_id: str = ""
     generation: Optional[int] = None  # SessionDB.prompt_cache_generation when recorded
     upstream: Optional[str] = None  # :func:`response_upstream` of the reply, when the wire names it
+    reported_retention: Optional[str] = None  # response metadata; display only, never an expiry proof
+    last_read_tokens: Optional[int] = None  # latest response's read count, separate from expiry evidence
 
 
 @dataclass(frozen=True)
@@ -114,6 +119,8 @@ class CacheWindow:
     reason: str
     refreshed_at: Optional[float] = None
     coverage: dict[str, float] = field(default_factory=dict)
+    reported_retention: Optional[str] = None
+    last_read_tokens: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -177,6 +184,33 @@ def attempt_facts(api_kwargs: Any) -> Optional[dict[str, Any]]:
         "openai_ttl": options.get("ttl") if isinstance(options, dict) else None,
         "retention": _wire_field(api_kwargs, "prompt_cache_retention"),
     }
+
+
+def _safe_reported_retention(value: Any) -> Optional[str]:
+    """Keep a short provider retention label for display; it never enters clock decisions."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if value and len(value) <= 16 and re.fullmatch(r"[a-z0-9_-]+", value) else None
+
+
+def _reported_read_tokens(usage: Any, read_tokens: int) -> Optional[int]:
+    """The latest response's read count; preserve a reported zero apart from missing usage."""
+    if read_tokens > 0 or getattr(usage, "cache_reported", False) is True:
+        return read_tokens
+    return None
+
+
+def response_reported_retention(response: Any) -> Optional[str]:
+    """Read the one non-sensitive retention label the provider reports on its response."""
+    value = getattr(response, "prompt_cache_retention", None)
+    if value is None and isinstance(response, dict):
+        value = response.get("prompt_cache_retention")
+    if value is None:
+        extras = getattr(response, "model_extra", None)
+        if isinstance(extras, dict):
+            value = extras.get("prompt_cache_retention")
+    return _safe_reported_retention(value)
 
 
 def record_attempt_sent(agent: Any, api_kwargs: Any) -> None:
@@ -544,7 +578,8 @@ def _learn_silent_miss(agent: Any, usage: Any, *, model: str, provider: str, bas
 def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, base_url: str,
                           api_mode: str, attempt: Optional[dict[str, Any]] = None,
                           witness: Optional[tuple[str, Optional[int], int, tuple[str, str, str]]] = None,
-                          upstream: Optional[str] = None) -> Optional[CacheEvent]:
+                          upstream: Optional[str] = None,
+                          reported_retention: Any = _UNSET) -> Optional[CacheEvent]:
     """Fold one response into the clock. ``model``/``provider``/``base_url``/``api_mode`` are the
     request's destination; a MoA client's resolved aggregator route and payload win over them.
     ``attempt`` (:func:`attempt_facts`) and ``witness`` (:func:`context_witness` when it was armed)
@@ -555,12 +590,14 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     A reply from Hermes' managed server always counts, cached tokens or none: it leaves its prompt in
     the slot that answered and restarts the model's idle wait."""
     read, write = int(getattr(usage, "cache_read_tokens", 0) or 0), int(getattr(usage, "cache_write_tokens", 0) or 0)
+    latest_read = _reported_read_tokens(usage, read)
     touched = read + write > 0
     if not touched:
         _learn_silent_miss(agent, usage, model=model, provider=provider, base_url=base_url, attempt=attempt,
                            upstream=upstream)
         if _managed_idle_end(provider, base_url, 0.0) is None:
-            return None
+            if reported_retention is _UNSET:
+                return None
     moa_route, moa_attempt = _moa_destination(agent)
     if moa_route is not None:
         model, provider = moa_route.get("model") or model, moa_route.get("provider") or provider
@@ -582,6 +619,27 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     if previous is not None and (previous.destination != destination or previous.route_class != ctx.route_class):
         previous = None
     at = float(attempt.get("sent_at") or time.time())
+    if not touched and _managed_idle_end(provider, base_url, 0.0) is None:
+        # A retention-only response carries display metadata, not evidence that a cache was touched.
+        # Preserve the existing clock and latest read for this exact route; never infer a deadline,
+        # warming eligibility, or a provider cache spec from the reported policy.
+        reported = _safe_reported_retention(reported_retention)
+        existing = _valid_previous(agent, generation)
+        if existing is not None and existing.destination == destination:
+            event = replace(existing, reported_retention=reported, last_read_tokens=latest_read)
+            if event == existing:
+                return existing
+        elif reported is not None:
+            event = CacheEvent(route=route, destination=destination, route_class=ctx.route_class,
+                               requested_ttl=ctx.requested_ttl, sent_at=at, read_tokens=0, write_tokens=0,
+                               tier=None, confidence=UNKNOWN, reason="retention_reported_only",
+                               session_id=session_id, generation=generation, upstream=upstream,
+                               reported_retention=reported, last_read_tokens=latest_read)
+        else:
+            return None
+        agent._prompt_cache_clock_restored = True
+        _set_event(agent, event, mark=mark)
+        return event
     if touched:  # a reply that reported nothing was weighed above (:func:`_learn_silent_miss`)
         _learn(previous, provider, base_url, model, attempt, read, write, at, upstream=upstream, session_id=session_id)
     coverage, carried = _fold_coverage(previous, verdict, ctx.route_class, at, read, write)
@@ -597,7 +655,9 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
         tier=min(coverage, key=coverage.__getitem__) if coverage else None,
         confidence=confidence if coverage else UNKNOWN, reason=reason, coverage=coverage,
         guaranteed_until=guaranteed, estimated_until=estimated, session_id=session_id, generation=generation,
-        upstream=upstream,
+        upstream=upstream, reported_retention=(None if reported_retention is _UNSET
+                                                else _safe_reported_retention(reported_retention)),
+        last_read_tokens=latest_read,
     )
     agent._prompt_cache_clock_restored = True  # a live event supersedes a store that could not be read
     _set_event(agent, event, mark=mark)
@@ -676,7 +736,11 @@ def event_from_json(raw: Any) -> Optional[CacheEvent]:
             return None
         # Saved by an earlier build: its per-vendor classes are the API spec they were sent on.
         data["route_class"] = _LEGACY_CLASSES.get(data.get("route_class"), data.get("route_class"))
-        return CacheEvent(**{**data, "route": tuple(data["route"]), "destination": tuple(data["destination"])})
+        reported_retention = _safe_reported_retention(data.get("reported_retention"))
+        raw_last_read = data.get("last_read_tokens")
+        last_read_tokens = raw_last_read if type(raw_last_read) is int and raw_last_read >= 0 else None
+        return CacheEvent(**{**data, "route": tuple(data["route"]), "destination": tuple(data["destination"]),
+                             "reported_retention": reported_retention, "last_read_tokens": last_read_tokens})
     except (TypeError, ValueError, KeyError):  # a column written by a different build: no clock
         return None
 
@@ -732,7 +796,9 @@ def restore_cache_clock(agent: Any) -> Optional[CacheEvent]:
 
 
 def _unknown(reason: str, event: Optional[CacheEvent] = None) -> CacheWindow:
-    return CacheWindow(None, None, None, UNKNOWN, reason, event.sent_at if event else None)
+    return CacheWindow(None, None, None, UNKNOWN, reason, event.sent_at if event else None, {},
+                       event.reported_retention if event else None,
+                       event.last_read_tokens if event else None)
 
 
 def _window(event: CacheEvent) -> CacheWindow:
@@ -740,7 +806,8 @@ def _window(event: CacheEvent) -> CacheWindow:
     if event.confidence == UNKNOWN or (event.estimated_until is None and event.guaranteed_until is None):
         return _unknown(event.reason, event)
     return CacheWindow(event.guaranteed_until, event.estimated_until, event.tier, event.confidence, event.reason,
-                       event.sent_at, dict(event.coverage))
+                       event.sent_at, dict(event.coverage), event.reported_retention,
+                       event.last_read_tokens)
 
 
 def cache_window(agent: Any) -> Optional[CacheWindow]:
@@ -752,7 +819,7 @@ def cache_window(agent: Any) -> Optional[CacheWindow]:
         # A restore that could not read the store: the session may have a window nobody can see.
         return None if getattr(agent, "_prompt_cache_clock_restored", False) else _unknown("storage_unavailable")
     reason = _agent_invalid_reason(agent, event, _agent_generation(agent))
-    return _unknown(reason, event) if reason else _window(event)
+    return _unknown(reason) if reason else _window(event)
 
 
 def _saved_route_changed(event: CacheEvent, saved: tuple[Any, Any, Any]) -> bool:
@@ -774,7 +841,7 @@ def _stored_window(raw_clock: Any, *, session_id: str, generation: Optional[int]
     reason = _invalid_reason(event, session_id=session_id, generation=generation, route=None)
     if reason is None and _saved_route_changed(event, saved_route):
         reason = "route_changed"
-    return _unknown(reason, event) if reason else _window(event)
+    return _unknown(reason) if reason else _window(event)
 
 
 def stored_cache_window(raw_clock: Any, *, session_id: str, generation: Optional[int],
@@ -852,11 +919,23 @@ def render_prompt_cache_line(window: Optional[dict[str, Any]], *, now: Optional[
     if not isinstance(window, dict):
         return None
     estimated = window.get("estimated_until")
-    line = _cache_line(window, estimated, now)
-    if window.get("tier_pending"):
+    reported = window.get("reported_retention")
+    unknown_expiry = isinstance(reported, str) and bool(reported) and estimated is None
+    line = "" if unknown_expiry else _cache_line(window, estimated, now)
+    if not unknown_expiry and window.get("tier_pending"):
         line = f"{line} {t('gateway.context.cache_tier_pending')}"
-    if window.get("learned"):
+    if not unknown_expiry and window.get("learned"):
         line = f"{line} {t('gateway.context.cache_learned', rule=window['learned'])}"
+    if isinstance(reported, str) and reported:
+        has_read = isinstance(window.get("last_read_tokens"), int)
+        suffix = "cache_retention_unknown" if unknown_expiry else "cache_retention_known"
+        if has_read:
+            suffix += "_read"
+            detail = t(f"gateway.context.{suffix}", retention=reported,
+                       read_tokens=window["last_read_tokens"])
+        else:
+            detail = t(f"gateway.context.{suffix}", retention=reported)
+        line = detail if unknown_expiry else f"{line} {detail}"
     return f"{line} {t('gateway.context.cache_warming_off')}" if window.get("warming_off") else line
 
 

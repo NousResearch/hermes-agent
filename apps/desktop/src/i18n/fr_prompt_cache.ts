@@ -11,6 +11,10 @@ export const frPromptCache: PromptCacheCopy = {
   unknown: "Cache",
   unknownTitle:
     "Cette route n'indique pas la durée de son cache du prompt — ouvrir pour le dernier échec",
+  retentionUnknown: (retention, readTokens) =>
+    `Rétention signalée : ${retention} ; expiration inconnue${readTokens == null ? " · lectures du cache non signalées" : ` · dernière lecture du cache : ${readTokens.toLocaleString()} jetons`}`,
+  retentionKnown: (retention, readTokens) =>
+    `Rétention signalée : ${retention}${readTokens == null ? " · lectures du cache non signalées" : ` · dernière lecture du cache : ${readTokens.toLocaleString()} jetons`}`,
   missHeading: "Dernier échec de cache",
   missNone: "Aucun échec de cache dans ce chat pour l'instant.",
   missReplyUnreported: "La dernière réponse n'a pas signalé de lectures de cache.",

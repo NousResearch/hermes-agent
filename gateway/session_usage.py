@@ -132,6 +132,7 @@ def usage_stats(agent) -> dict:
         stats["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         stats["prompt_cache_warm_until"] = warm_until
+    stats.update(safe_prompt_cache_status(agent))
     if (miss := safe_cache_miss(agent)) is not None:
         stats["prompt_cache_miss"] = miss
     return stats
@@ -166,21 +167,52 @@ def safe_warm_until(agent) -> float | None:
     return None
 
 
-def stored_warm_until(authority, ref) -> float | None:
-    """:func:`safe_warm_until` for a session no agent holds (a resume after a restart): its saved clock,
-    checked against the stored context generation and route. None when unknown, never raises."""
+def safe_prompt_cache_status(agent) -> dict:
+    """Content-free provider policy and latest cache-read facts from the persisted clock."""
     with contextlib.suppress(Exception):
-        from agent.prompt_cache_clock import current_generation, stored_prompt_cache_warm_until
+        from agent.prompt_cache_clock import cache_window
+        window = cache_window(agent) if agent is not None else None
+        if window is not None and window.reported_retention is not None:
+            return {
+                "prompt_cache_retention_reported": window.reported_retention,
+                "prompt_cache_last_read_tokens": window.last_read_tokens,
+            }
+    return {}
+
+
+def stored_prompt_cache_window(authority, ref) -> dict | None:
+    """The session's saved cache window, checked against its current generation and persisted route."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_clock import current_generation, stored_cache_window
         from gateway.session_persistence import authority_persistence
         from gateway.session_tui_reads import _context_id, _saved_route
         store = authority_persistence(authority)
         tip = _context_id(authority, ref)
         row = store.sessions.get(tip)
         if row is not None:
-            warm_until = stored_prompt_cache_warm_until(row.prompt_cache_clock, session_id=tip,
-                                                        generation=current_generation(store.usage, tip),
-                                                        saved_route=_saved_route(row))
-            return round(warm_until, 3) if warm_until is not None else None
+            return stored_cache_window(row.prompt_cache_clock, session_id=tip,
+                                       generation=current_generation(store.usage, tip),
+                                       saved_route=_saved_route(row))
+    return None
+
+
+def stored_prompt_cache_status(authority, ref) -> dict:
+    """The saved response policy and latest read, only while its route/generation still match."""
+    window = stored_prompt_cache_window(authority, ref)
+    if isinstance(window, dict) and window.get("reported_retention") is not None:
+        return {
+            "prompt_cache_retention_reported": window["reported_retention"],
+            "prompt_cache_last_read_tokens": window.get("last_read_tokens"),
+        }
+    return {}
+
+
+def stored_warm_until(authority, ref) -> float | None:
+    """:func:`safe_warm_until` for a session no agent holds (a resume after a restart)."""
+    window = stored_prompt_cache_window(authority, ref)
+    if isinstance(window, dict):
+        warm_until = window.get("estimated_until")
+        return round(warm_until, 3) if isinstance(warm_until, (int, float)) else None
     return None
 
 
@@ -191,6 +223,10 @@ def status_bar_extras(agent) -> dict:
         extras["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         extras["cache_warm_until"] = warm_until
+    cache_status = safe_prompt_cache_status(agent)
+    if cache_status.get("prompt_cache_retention_reported") is not None:
+        extras["cache_retention_reported"] = cache_status["prompt_cache_retention_reported"]
+        extras["cache_last_read_tokens"] = cache_status.get("prompt_cache_last_read_tokens")
     if (miss := safe_cache_miss(agent)) is not None:
         extras["cache_miss"] = miss
     return extras
@@ -323,6 +359,10 @@ def tui_usage(stats: dict) -> dict:
         usage["plan_gauge"] = stats["plan_gauge"]
     if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
         usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
+    if isinstance(stats.get("prompt_cache_retention_reported"), str):
+        usage["cache_retention_reported"] = stats["prompt_cache_retention_reported"]
+    if isinstance(stats.get("prompt_cache_last_read_tokens"), int):
+        usage["cache_last_read_tokens"] = stats["prompt_cache_last_read_tokens"]
     if isinstance(stats.get("prompt_cache_miss"), dict):
         usage["cache_miss"] = stats["prompt_cache_miss"]
     return usage
@@ -478,6 +518,8 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     count = max(carried_compression_count(live, agent), stored_compression_count(authority, ref))
     stats = {**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
              "compression_count": count}
+    if agent is None:
+        stats.update(stored_prompt_cache_status(authority, ref))
     # The stored row has no allowance, but this process may already know one: the session's own reply
     # headers on a still-built agent, else the account snapshot the pickers cached. A reopened window-plan
     # chat therefore paints its gauge (and keeps its show/hide row) before the first turn runs.
@@ -549,6 +591,7 @@ async def stats(connection, ref, params):
         warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
         if warm_until is not None:
             result["prompt_cache_warm_until"] = warm_until
+        result.update(await asyncio.to_thread(stored_prompt_cache_status, connection.authority, ref))
         if (miss := await asyncio.to_thread(held_cache_miss, connection.authority, ref)) is not None:
             result["prompt_cache_miss"] = miss
     return result

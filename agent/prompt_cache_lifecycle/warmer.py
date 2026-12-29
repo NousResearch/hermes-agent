@@ -957,7 +957,8 @@ class PromptCacheWarmer:
         counts its entry from the latest renewal. One whose reply was already folded (``settled``) is
         folded after it as an ordinary later read of the same prompt, unless a rewrite intervened or a request
         sent after it has folded since (an older send never shortens newer coverage)."""
-        from agent.prompt_cache_clock import attempt_facts, context_witness, record_cache_response, response_upstream
+        from agent.prompt_cache_clock import (attempt_facts, context_witness, record_cache_response,
+                                              response_reported_retention, response_upstream)
         from agent.turn_usage import cache_clock_column
 
         agent, b = self.agent, run.billing
@@ -973,7 +974,8 @@ class PromptCacheWarmer:
             attempt = dict(attempt_facts(run.api_kwargs) or {}, sent_at=sent_at, replay=True)
             event = record_cache_response(agent, canonical, model=b["model"], provider=b["provider"],
                                           base_url=b["base_url"], api_mode=b["api_mode"], attempt=attempt,
-                                          witness=run.witness, upstream=response_upstream(message))
+                                          witness=run.witness, upstream=response_upstream(message),
+                                          reported_retention=response_reported_retention(message))
             if (event is not None and run.awaiting_reply and not run.settled and run.attempt is not None
                     and getattr(agent, "_prompt_cache_attempt", None) is run.attempt):
                 run.attempt = agent._prompt_cache_attempt = dict(run.attempt, sent_at=sent_at)

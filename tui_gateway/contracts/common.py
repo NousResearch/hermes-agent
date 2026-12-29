@@ -97,6 +97,9 @@ class Usage(OpenModel):
     plan_gauge: PlanGauge | None = None
     # When the prompt cache goes cold, epoch seconds (a past value, 0 included: cold now); absent = unknown.
     cache_warm_until: float | None = None
+    # Provider-reported policy and latest response read; neither makes an unknown expiry into a countdown.
+    cache_retention_reported: str | None = None
+    cache_last_read_tokens: int | None = None
     # Why the latest prompt-cache miss happened; absent until a reply was observed.
     cache_miss: PromptCacheMiss | None = None
 

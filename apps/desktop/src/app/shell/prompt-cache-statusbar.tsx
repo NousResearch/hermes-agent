@@ -24,6 +24,8 @@ import { promptCacheUntilLabel, usePromptCacheState } from "@/lib/statusbar";
 export function usePromptCacheStatusbarItem(
   warmUntil: number | undefined,
   miss?: PromptCacheMiss,
+  reportedRetention?: string,
+  lastReadTokens?: number,
 ): StatusbarItem {
   const copy = useI18n().t.shell.statusbar.promptCache;
   const { live, timeLeft } = usePromptCacheState(warmUntil);
@@ -35,6 +37,11 @@ export function usePromptCacheStatusbarItem(
       : live
         ? copy.liveTitle(promptCacheUntilLabel(warmUntil ?? 0))
         : copy.coldTitle;
+    const retention = reportedRetention
+      ? unknown
+        ? copy.retentionUnknown(reportedRetention, lastReadTokens)
+        : copy.retentionKnown(reportedRetention, lastReadTokens)
+      : undefined;
 
     return {
       className: unknown
@@ -42,7 +49,7 @@ export function usePromptCacheStatusbarItem(
         : live
           ? "text-ds-success"
           : "text-ds-warning",
-      hidden: unknown && !miss,
+      hidden: unknown && !miss && !retention,
       icon: unknown ? undefined : live ? (
         <Flame className="size-3" />
       ) : (
@@ -54,7 +61,7 @@ export function usePromptCacheStatusbarItem(
         : live
           ? `${copy.live} · ${timeLeft}`
           : copy.cold,
-      title: state,
+      title: retention ? (unknown ? retention : `${state}. ${retention}`) : state,
       toggleLabel: copy.toggle,
       ...(miss
         ? {
@@ -67,7 +74,7 @@ export function usePromptCacheStatusbarItem(
           }
         : { variant: "text" as const }),
     };
-  }, [copy, live, miss, timeLeft, warmUntil]);
+  }, [copy, lastReadTokens, live, miss, reportedRetention, timeLeft, warmUntil]);
 }
 
 // Headings use the menu's label style; the explanation lines are plain sentences, so they keep their case.

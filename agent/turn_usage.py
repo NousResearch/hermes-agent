@@ -451,12 +451,13 @@ def _record_cache_event_for_response(
     never mutate live cache-clock or miss state (which may belong to a newly switched route or MoA client)."""
     if receipt_route is not None:
         return None
-    from agent.prompt_cache_clock import record_cache_response, response_upstream
+    from agent.prompt_cache_clock import record_cache_response, response_reported_retention, response_upstream
     from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
     from agent.prompt_cache_lifecycle.warmer import fold_reply
     event = fold_reply(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=model, provider=provider, base_url=base_url,
-        api_mode=api_mode, upstream=response_upstream(response)))
+        api_mode=api_mode, upstream=response_upstream(response),
+        reported_retention=response_reported_retention(response)))
     observe_cache_miss_response(agent, aggregator_usage, upstream=response_upstream(response))
     return event
 

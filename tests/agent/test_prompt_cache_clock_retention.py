@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.prompt_cache_clock import cache_certainly_warm, cache_window, record_attempt_sent, record_cache_response
+from agent.prompt_cache_clock import (cache_certainly_warm, cache_window, event_to_json, record_attempt_sent,
+                                      record_cache_response, render_prompt_cache_line, stored_cache_window)
 from agent.transports.codex import _default_prompt_cache_retention_for_request
 from agent.prompt_cache_clock import prompt_cache_is_cold
 from agent.usage_pricing import normalize_usage
@@ -34,6 +35,101 @@ def _turn(agent, monkeypatch, *, retention=None, sent_at=T0):
     usage = normalize_usage(_USAGE, provider=agent.provider, api_mode=agent.api_mode)
     record_cache_response(agent, usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
                           api_mode=agent.api_mode)
+
+
+def test_response_only_retention_is_preserved_for_display_without_setting_an_expiry(monkeypatch):
+    agent = _agent("http://127.0.0.1:8317/v1", "gpt-6.3-astra")
+    import agent.prompt_cache_clock as clock
+
+    monkeypatch.setattr(clock.time, "time", lambda: T0)
+    record_attempt_sent(agent, {"messages": []})
+    usage = normalize_usage(_USAGE, provider=agent.provider, api_mode=agent.api_mode)
+    event = record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
+                                  base_url=agent.base_url, api_mode=agent.api_mode,
+                                  reported_retention="24h")
+
+    window = cache_window(agent)
+    assert event.reported_retention == window.reported_retention == "24h"
+    assert window.last_read_tokens == 4096
+    assert window.guaranteed_until == T0 + 1800
+    assert window.estimated_until is None
+    assert clock.prompt_cache_warm_until(agent) is None
+    assert not prompt_cache_is_cold(agent, now=T0 + 25 * 3600)
+    line = render_prompt_cache_line(clock.cache_window_payload(agent), now=T0 + 10)
+    assert "24h" in line and "expiry unknown" in line and "4096" in line
+    assert "warm until" not in line
+
+
+def test_latest_reported_zero_and_missing_read_are_distinct_from_expiry_evidence(monkeypatch):
+    from agent.prompt_cache_clock import record_cache_response
+    from agent.usage_pricing import CanonicalUsage
+
+    agent = _agent("http://127.0.0.1:8317/v1", "gpt-6.3-astra")
+    import agent.prompt_cache_clock as clock
+
+    monkeypatch.setattr(clock.time, "time", lambda: T0)
+    record_attempt_sent(agent, {"messages": []})
+    hit = normalize_usage(_USAGE, provider=agent.provider, api_mode=agent.api_mode)
+    record_cache_response(agent, hit, model=agent.model, provider=agent.provider, base_url=agent.base_url,
+                          api_mode=agent.api_mode, reported_retention="24h")
+    original_guaranteed_until = cache_window(agent).guaranteed_until
+
+    record_cache_response(agent, CanonicalUsage(input_tokens=904, cache_reported=True), model=agent.model,
+                          provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
+                          reported_retention="24h")
+    window = cache_window(agent)
+    assert window.last_read_tokens == 0  # explicit zero: the latest response did not reuse the prompt
+    assert window.reported_retention == "24h"
+    assert window.guaranteed_until == original_guaranteed_until  # a miss did not replace expiry evidence
+
+    record_cache_response(agent, CanonicalUsage(input_tokens=904), model=agent.model, provider=agent.provider,
+                          base_url=agent.base_url, api_mode=agent.api_mode, reported_retention="24h")
+    assert cache_window(agent).last_read_tokens is None  # omitted read count is not a reported zero or stale hit
+    assert cache_window(agent).guaranteed_until == original_guaranteed_until
+
+
+def test_response_retention_is_route_specific_and_survives_a_resume(monkeypatch):
+    agent = _agent("http://127.0.0.1:8317/v1", "gpt-6.3-astra")
+    import agent.prompt_cache_clock as clock
+
+    monkeypatch.setattr(clock.time, "time", lambda: T0)
+    record_attempt_sent(agent, {"messages": []})
+    usage = normalize_usage(_USAGE, provider=agent.provider, api_mode=agent.api_mode)
+    event = record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
+                                  base_url=agent.base_url, api_mode=agent.api_mode,
+                                  reported_retention="24h")
+    saved = stored_cache_window(event_to_json(event), session_id="s1", generation=None,
+                                saved_route=("custom", agent.base_url, agent.model))
+    assert saved["reported_retention"] == "24h"
+    assert saved["last_read_tokens"] == 4096
+    assert saved["estimated_until"] is None
+
+    agent.model = "gemini-helium-high"
+    record_attempt_sent(agent, {"messages": []})
+    record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
+                          base_url=agent.base_url, api_mode=agent.api_mode,
+                          reported_retention=None)
+    assert cache_window(agent).reported_retention is None
+    assert cache_window(agent).last_read_tokens == 4096
+
+
+def test_turn_usage_folds_response_retention_into_the_clock(monkeypatch):
+    from agent.prompt_cache_lifecycle import warmer
+    from agent.prompt_cache_lifecycle import miss
+    from agent.turn_usage import _record_cache_event_for_response
+    from agent.usage_pricing import CanonicalUsage
+
+    agent = _agent("http://127.0.0.1:8317/v1", "gpt-6.3-astra")
+    monkeypatch.setattr(warmer, "fold_reply", lambda _agent, fold: fold())
+    monkeypatch.setattr(miss, "observe_response", lambda *_args, **_kwargs: None)
+    response = SimpleNamespace(id="resp_1", prompt_cache_retention="24h")
+    event = _record_cache_event_for_response(
+        agent, response, CanonicalUsage(input_tokens=904, cache_read_tokens=4096, cache_reported=True), None,
+        agent.model, agent.provider, agent.base_url, agent.api_mode,
+    )
+
+    assert event.reported_retention == "24h"
+    assert cache_window(agent).last_read_tokens == 4096
 
 
 def _retention(base_url, model):

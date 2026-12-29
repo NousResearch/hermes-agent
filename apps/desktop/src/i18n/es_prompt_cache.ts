@@ -11,6 +11,10 @@ export const esPromptCache: PromptCacheCopy = {
   unknown: "Caché",
   unknownTitle:
     "Esta ruta no indica cuánto dura su caché del prompt; ábrelo para ver el último fallo",
+  retentionUnknown: (retention, readTokens) =>
+    `Retención informada: ${retention}; caducidad desconocida${readTokens == null ? " · lecturas de caché no informadas" : ` · última lectura de caché: ${readTokens.toLocaleString()} tokens`}`,
+  retentionKnown: (retention, readTokens) =>
+    `Retención informada: ${retention}${readTokens == null ? " · lecturas de caché no informadas" : ` · última lectura de caché: ${readTokens.toLocaleString()} tokens`}`,
   missHeading: "Último fallo de caché",
   missNone: "Aún no hay fallos de caché en este chat.",
   missReplyUnreported: "La última respuesta no informó lecturas de caché.",

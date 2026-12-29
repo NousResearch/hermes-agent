@@ -165,6 +165,31 @@ def test_a_window_plans_gauge_rides_the_canonical_usage_feed():
     CANONICAL_METHODS['session.stats'].result.model_validate(usage_stats(agent))
 
 
+def test_response_retention_and_latest_cache_read_ride_the_usage_feed():
+    from agent.prompt_cache_clock import record_cache_response
+    from agent.usage_pricing import CanonicalUsage
+    from gateway.session_usage import tui_usage, usage_frame, usage_stats
+    from tui_gateway.contracts.registry import EVENTS
+
+    agent = _agent()
+    agent.base_url = 'http://127.0.0.1:8317/v1'
+    event = record_cache_response(
+        agent, CanonicalUsage(input_tokens=904, cache_read_tokens=4480, cache_reported=True),
+        model=agent.model, provider=agent.provider, base_url=agent.base_url, api_mode='responses',
+        reported_retention='24h',
+    )
+    assert event.reported_retention == '24h'
+    stats = usage_stats(agent)
+    frame = usage_frame(stats)
+
+    assert frame['prompt_cache_retention_reported'] == '24h'
+    assert frame['prompt_cache_last_read_tokens'] == 4480
+    assert frame['usage']['cache_retention_reported'] == '24h'
+    assert frame['usage']['cache_last_read_tokens'] == 4480
+    assert tui_usage(stats)['cache_last_read_tokens'] == 4480
+    EVENTS['session.usage'].payload.model_validate(frame)
+
+
 def test_turn_end_publishes_the_agents_banner_info():
     """Main re-emitted ``session.info`` at every turn end; the first turn's carries the built agent's
     ``system_prompt`` (the banner's ``▸ System Prompt — N chars`` row, FINDINGS row 2) and tools."""

@@ -242,8 +242,11 @@ def _extract_review_text(result: dict[str, Any], cap: int = _REVIEW_TEXT_CAP) ->
                 notes.append(note)
             if steer := missed_steer_of(entry):
                 notes.append(missed_steer_note(steer))
-        tail = "\n\n".join(notes)[: cap // 2]
         body = "\n\n".join(texts)
+        tail = "\n\n".join(notes)
+        tail_limit = max(cap // 2, cap - (len(body) + 2 if body else 0))
+        if len(tail) > tail_limit:
+            tail = tail[: max(0, tail_limit - 1)].rstrip() + "…"
         budget = cap - (len(tail) + 2 if tail else 0)
         if len(body) > budget:
             body = body[: budget - 1].rstrip() + "…"

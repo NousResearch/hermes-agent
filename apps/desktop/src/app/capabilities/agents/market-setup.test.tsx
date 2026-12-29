@@ -263,6 +263,51 @@ it('keeps a name typed before the machine’s release loads, but only for that a
   expect(posts()[0].body).toMatchObject({ id, display_name: 'Breakfast Digest', expected_version: '1.0' })
 })
 
+const nameBox = () => screen.queryByRole<HTMLInputElement>('textbox', { name: 'Agent name' })
+
+it.each(['Cancel', 'Escape'])(
+  'ends a first rename with %s, keeps the sheet open and adds the default name',
+  async way => {
+    mount()
+    await click('Rename')
+    const input = nameBox()!
+    expect(input.matches(':focus')).toBe(true)
+    expect(input.closest('.market-person')).toBeTruthy()
+    fireEvent.change(input, { target: { value: '!' } })
+    expect(screen.getByRole('alert').closest('.market-person')).toBeTruthy()
+    if (way === 'Cancel') {
+      await click('Cancel')
+    } else {
+      fireEvent.keyDown(input, { key: 'Escape' })
+    }
+    expect(nameBox()).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('dialog').getAttribute('data-state')).toBe('open')
+    await click('Rename')
+    expect(nameBox()?.value).toBe(paper.title)
+    await click('Cancel')
+    await click('Add agent')
+    await waitFor(() => expect(posts()).toHaveLength(1))
+    expect(posts()[0].body).toMatchObject({ name: id, display_name: paper.title })
+  }
+)
+
+it.each(['Cancel', 'Escape'])('returns from another copy to the existing one with %s', async way => {
+  mount(['copy-a'])
+  await click('Add another copy')
+  fireEvent.change(nameBox()!, { target: { value: 'Evening Digest' } })
+  if (way === 'Cancel') {
+    await click('Cancel')
+  } else {
+    fireEvent.keyDown(nameBox()!, { key: 'Escape' })
+  }
+  expect(nameBox()).toBeNull()
+  expect(await button('Start chat')).toBeTruthy()
+  expect(screen.getByText('Added · copy-a')).toBeTruthy()
+  await click('Add another copy')
+  expect(nameBox()?.value).toBe(paper.title)
+})
+
 it('drops a selected starter when the open copy is recalled, and keeps it dropped', async () => {
   const profile = 'copy-a'
   mount([profile])

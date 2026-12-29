@@ -294,6 +294,86 @@ function Starters({ starters, draft, busy, pick }: StartersProps) {
   )
 }
 
+interface AgentNameProps {
+  value: string
+  original: string
+  editing: boolean
+  focus: boolean
+  invalid?: string
+  busy: boolean
+  onChange: (value: string) => void
+  onCancel: () => void
+}
+
+/** The new copy's name, next to the agent's own. Closed, it still shows a name that differs from it. */
+function AgentName({ value, original, editing, focus, invalid, busy, onChange, onCancel }: AgentNameProps) {
+  const copy = useMarketCopy()
+  const { t } = useI18n()
+  return (
+    <div className="market-name">
+      <div className="market-target">
+        {editing ? (
+          <>
+            <label htmlFor="agent-name">{copy.name}</label>
+            <Button disabled={busy} onClick={onCancel} size="inline" variant="textStrong">
+              {t.common.cancel}
+            </Button>
+          </>
+        ) : (
+          <>
+            {value !== original && <bdi>{value}</bdi>}
+            <Button disabled={busy} onClick={() => onChange(value)} size="inline" variant="textStrong">
+              <Pencil aria-hidden />
+              {t.profiles.rename}
+            </Button>
+          </>
+        )}
+      </div>
+      {editing && (
+        <Input
+          aria-invalid={Boolean(invalid)}
+          autoFocus={focus}
+          disabled={busy}
+          id="agent-name"
+          maxLength={64}
+          onChange={event => onChange(event.target.value)}
+          onKeyDown={event => {
+            // While composing, Escape belongs to the input method.
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+              event.stopPropagation()
+              onCancel()
+            }
+          }}
+          value={value}
+        />
+      )}
+      {invalid && (
+        <p className="text-destructive" role="alert">
+          {invalid}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** The name a new copy gets: what the user typed, else the first free suggestion. */
+function useCopyName(recipe: AgentRecipe, names: string[], creating: boolean, custom: string | null | undefined) {
+  const copy = useMarketCopy()
+  const suggestion = suggestedTitle(recipe, names)
+  const value = custom ?? suggestion
+  const displayName = value.trim()
+  const name = profileIdFor(displayName)
+  const taken = names.some(n => n.toLowerCase() === name)
+  const field = {
+    value,
+    original: recipe.name,
+    editing: creating || (custom === undefined ? suggestion !== recipe.name : custom !== null),
+    focus: typeof custom === 'string',
+    invalid: name ? (taken ? copy.taken : undefined) : copy.invalidName
+  }
+  return { name, displayName, field }
+}
+
 interface DetailsProps {
   recipe: AgentRecipe
   market: ReturnType<typeof useMarketAgents>
@@ -304,14 +384,15 @@ interface DetailsProps {
 
 interface ReleaseProps extends DetailsProps {
   naming: [creating: boolean, setCreating: (value: boolean) => void]
-  title: [custom: string | undefined, setCustom: (value?: string) => void]
+  /** Null once the user cancels a rename: the suggested name, with its field closed. */
+  title: [custom: string | null | undefined, setCustom: (value?: string | null) => void]
 }
 
 /** The machine's own release can replace the hosted one in an open sheet. All that was read for the old
  *  release starts over, but the name the user typed for the new copy stays. */
 export function AgentDetails(props: DetailsProps) {
   const naming = useState(false)
-  const title = useState<string>()
+  const title = useState<string | null>()
   const { version, sha } = props.recipe
   return <ReleaseDetails {...props} key={JSON.stringify([version, sha])} naming={naming} title={title} />
 }
@@ -339,13 +420,9 @@ function ReleaseDetails({ recipe, market, busy, setBusy, onClose, naming, title 
   const { starters, draft, pick } = useStarters(recipe, installed, market.connectionId)
   const setup = useMarketSetup(recipe, installed?.name, market)
   const names = [...market.names, ...copies.flatMap(row => [row.name, profileIdFor(row.display_name ?? '')])]
-  const suggestion = suggestedTitle(recipe, names)
-  const editing = creating || custom !== undefined || suggestion !== recipe.name
-  const displayName = (custom ?? suggestion).trim()
-  const name = profileIdFor(displayName)
-  const taken = names.some(n => n.toLowerCase() === name)
+  const { name, displayName, field } = useCopyName(recipe, names, creating, custom)
   const label = installed ? (draft ? copy.draft : copy.chat) : draft && !setup.needsReview ? copy.addDraft : copy.add
-  const invalid = !installed && (!name || taken || setup.blocked)
+  const invalid = !installed && (Boolean(field.invalid) || setup.blocked)
   const copyName = (row: CatalogProfile) => {
     const title = row.display_name || recipe.name
     return copies.some(other => other.name !== row.name && (other.display_name || recipe.name) === title)
@@ -363,6 +440,20 @@ function ReleaseDetails({ recipe, market, busy, setBusy, onClose, naming, title 
     if (scroll.current) {
       scroll.current.scrollTop = 0
     }
+  }
+
+  function rename(value: string | null) {
+    setCustom(value)
+    setError(undefined)
+  }
+
+  function cancelRename() {
+    if (creating && current) {
+      switchCopy(current.name)
+      return
+    }
+    setCreating(false)
+    rename(null)
   }
 
   async function submit() {
@@ -455,41 +546,9 @@ function ReleaseDetails({ recipe, market, busy, setBusy, onClose, naming, title 
         ) : (
           <>
             <div className="market-target">
-              {editing ? (
-                <label htmlFor="agent-name">{copy.name}</label>
-              ) : (
-                <Button disabled={busy} onClick={() => setCustom(suggestion)} size="inline" variant="textStrong">
-                  <Pencil aria-hidden />
-                  {t.profiles.rename}
-                </Button>
-              )}
               <span>{market.machine}</span>
-              {creating && current && (
-                <Button disabled={busy} onClick={() => switchCopy(current.name)} size="inline" variant="textStrong">
-                  {t.common.cancel}
-                </Button>
-              )}
             </div>
-            {editing && (
-              <Input
-                aria-invalid={!name || taken}
-                disabled={busy}
-                id="agent-name"
-                maxLength={64}
-                onChange={event => {
-                  setCustom(event.target.value)
-                  setError(undefined)
-                }}
-                value={custom ?? suggestion}
-              />
-            )}
-            {!name || taken ? (
-              <p className="text-destructive" role="alert">
-                {taken && name ? copy.taken : copy.invalidName}
-              </p>
-            ) : (
-              <p>{copy.privateCopy}</p>
-            )}
+            {!field.invalid && <p>{copy.privateCopy}</p>}
           </>
         )}
       </>
@@ -549,6 +608,7 @@ function ReleaseDetails({ recipe, market, busy, setBusy, onClose, naming, title 
           </div>
           <div>
             <SheetTitle>{recipe.name}</SheetTitle>
+            {!installed && <AgentName {...field} busy={busy} onCancel={cancelRename} onChange={rename} />}
             <div className="market-byline">
               <AgentCredit recipe={recipe} />
             </div>

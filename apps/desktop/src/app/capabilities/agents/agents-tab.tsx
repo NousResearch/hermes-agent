@@ -302,6 +302,12 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
       >
         <SheetContent
           className="market-detail w-full gap-0 sm:max-w-lg"
+          onEscapeKeyDown={event => {
+            // The sheet hears Escape before the name field does. There it only ends the rename.
+            if (event.target instanceof HTMLElement && event.target.id === 'agent-name') {
+              event.preventDefault()
+            }
+          }}
           onExitComplete={release}
           showCloseButton={!busy}
         >

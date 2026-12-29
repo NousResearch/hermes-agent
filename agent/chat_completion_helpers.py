@@ -1,4 +1,3 @@
-# health: allow FILE_LINES -- Keep the terminal-summary guard at its existing send seam; splitting this module is a separate refactor.
 """API-call helpers extracted from :class:`AIAgent`: non-streaming and streaming
 request drivers, request kwargs builder, assistant-message materializer,
 provider-fallback activator, max-iterations handler, per-turn resource cleanup.
@@ -24,7 +23,6 @@ import hermes_time
 from hermes_scope import carry as _context_thread_target
 import uuid
 from dataclasses import dataclass
-from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Optional
 
@@ -40,6 +38,7 @@ from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
+from agent.iteration_summary import managed_summary_call
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
 from agent.request_tool_rows import tool_call_projection
@@ -2123,37 +2122,6 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     return api_messages
 
 
-def _managed_summary_call(agent, api_request_id: str, request, callback, *, retry_count: int):
-    from agent import relay_llm
-    from hermes_cli.middleware import run_llm_execution_middleware
-
-    def execute(next_request):
-        if agent.api_mode == "codex_responses":
-            from agent.codex_responses_adapter import drops_replay_item_ids
-
-            next_request = agent._get_transport().preflight_kwargs(
-                next_request, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
-                sanitize_harmony_tokens=agent._is_codex_backend(),
-            )
-        return relay_llm.execute_current(
-            next_request, callback,
-            name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),
-            metadata={"api_mode": str(getattr(agent, "api_mode", "") or "chat_completions"),
-                "api_request_id": api_request_id, "call_role": "iteration_summary", "retry_count": retry_count},
-            defer_logical_completion=True,
-        )
-
-    # Terminal summaries must not bypass policies that gate ordinary provider calls.
-    return run_llm_execution_middleware(
-        deepcopy(request), execute, original_request=deepcopy(request),
-        task_id=getattr(agent, "_current_task_id", "") or "", turn_id=getattr(agent, "_current_turn_id", "") or "",
-        api_call_count=getattr(agent, "_api_call_count", 0), middleware_trace=[],
-        api_request_id=api_request_id, session_id=getattr(agent, "session_id", "") or "",
-        platform=getattr(agent, "platform", "") or "", model=agent.model,
-        provider=agent.provider, base_url=getattr(agent, "base_url", ""), api_mode=agent.api_mode,
-    )
-
-
 def _summary_text(agent, response, **normalize_kwargs) -> str:
     if is_router_timeout_shim(response):
         # Router failure in a 200 envelope (#68396): an empty summary takes the retry slot.
@@ -2179,7 +2147,7 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
         # unattended cron summary could wedge forever (#70943).
-        response = _managed_summary_call(
+        response = managed_summary_call(
             agent, api_request_id, codex_kwargs, agent._interruptible_api_call,
             retry_count=retry_count)
         return _summary_text(agent, response)
@@ -2204,7 +2172,7 @@ def _planned_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
         # Use the ordinary request-local lifecycle: a summary can be interrupted
         # during a long prefill without closing the shared primary client.
-        response = _managed_summary_call(
+        response = managed_summary_call(
             agent, api_request_id, summary_kwargs, agent._interruptible_api_call,
             retry_count=retry_count)
         return _summary_text(agent, response, **normalize_kwargs)

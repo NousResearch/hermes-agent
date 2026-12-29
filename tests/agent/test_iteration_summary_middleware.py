@@ -1,7 +1,7 @@
 """Iteration-budget summaries honor the same execution policies as ordinary calls."""
 
 from copy import deepcopy
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -296,3 +296,37 @@ def test_iteration_summary_policy_requiring_turn_context_still_runs(summary_agen
     assert agent._handle_max_iterations([{"role": "user", "content": "Continue."}], 1) == "Local stop"
     assert provider_calls == []
     assert seen == [("summary-task", "summary-turn", 1, [])]
+
+
+@pytest.mark.parametrize("summary_agent", ["codex_responses"], indirect=True)
+def test_iteration_summary_without_middleware_sends_the_built_request(summary_agent, monkeypatch):
+    """The transport check is for rewritten requests: with no policy, a field it does not know still goes out."""
+    agent = summary_agent
+    build = agent._build_api_kwargs
+    sent = []
+    monkeypatch.setattr(agent, "_build_api_kwargs", lambda messages: {**build(messages), "metadata": {"tag": "example"}})
+    monkeypatch.setattr(agent, "_interruptible_api_call",
+                        lambda request: sent.append(request) or _response(agent.api_mode, "Summary"))
+
+    assert agent._handle_max_iterations([{"role": "user", "content": "Continue."}], 1) == "Summary"
+    assert [request["metadata"] for request in sent] == [{"tag": "example"}]
+
+
+@pytest.mark.parametrize("summary_agent", ["chat_completions"], indirect=True)
+def test_iteration_summary_retry_keeps_its_messages_beside_a_field_that_cannot_be_copied(summary_agent, monkeypatch):
+    agent = summary_agent
+    agent.request_overrides = {"extra_headers": MappingProxyType({"X-Test": "1"})}
+    seen = []
+    responses = iter(["", "Retry summary"])
+
+    def edit_in_place(request, next_call, original_request, **context):
+        seen.append(request["messages"][-1]["content"])
+        request["messages"][-1]["content"] = "edited"
+        assert original_request["messages"][-1]["content"] == seen[0]
+        return next_call(request)
+
+    get_plugin_manager()._middleware["llm_execution"] = [edit_in_place]
+    monkeypatch.setattr(agent, "_interruptible_api_call", lambda request: _response(agent.api_mode, next(responses)))
+
+    assert agent._handle_max_iterations([{"role": "user", "content": "Continue."}], 1) == "Retry summary"
+    assert len(seen) == 2 and seen[0] == seen[1] != "edited"

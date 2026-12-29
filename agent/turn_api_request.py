@@ -286,8 +286,9 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
     Context selection, attachments and middleware can still change the final payload at dispatch.
     """
     from copy import deepcopy
-    from agent.codex_persistent_turn import project_codex_persistent_turn, request_reasoning
+    from agent.codex_persistent_turn import carried_updates, project_codex_persistent_turn, request_reasoning
     from agent.compaction.context_accounting import anchored_context_tokens
+    from agent.compaction.host_views import usage_anchor
     from agent.reasoning_carriers import chat_wire_messages
     from agent.codex_responses_adapter import responses_wire_route
     from agent.transports import get_transport
@@ -326,12 +327,13 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
                 params.update(anthropic_wire_route(agent))
             body = transport.build_kwargs(model=agent.model, messages=rows, tools=deepcopy(tools), **params)
             if not set_aside:
-                anchored = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None)) is not None
+                anchored = anchored_context_tokens(messages, usage_anchor(agent)) is not None
                 projected = project_codex_persistent_turn(
                     body, agent, measured=_pressure_is_measured(agent, pressure, anchored))
                 return projected is not None and all(
-                    deferred_input_fits(agent, sent_body(request.body), pressure, reserve, request.unmeasured)
-                    for request in projected)
+                    deferred_input_fits(agent, sent, pressure, reserve, carried_updates(request.unmeasured,
+                                                                                        sent.get("input")))
+                    for request in projected for sent in (sent_body(request.body),))
         return deferred_input_fits(agent, sent_body(body), pressure, reserve)
     except Exception:
         logging.getLogger(__name__).debug("Cannot project request; compact inline", exc_info=True)
@@ -341,8 +343,9 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
 def _pressure_is_measured(agent: Any, pressure: int, anchored: bool) -> bool:
     """Whether ``pressure`` rests on the provider's usage (its anchor, or its last prompt count used as the floor)
     rather than on a rough count of the transcript, which turn start also shows as ``last_prompt_tokens``."""
-    compressor = getattr(agent, "context_compressor", None)
-    return anchored or (pressure > 0 and pressure == getattr(compressor, "last_real_prompt_tokens", None))
+    from agent.compaction.host_views import last_real_prompt_tokens
+
+    return anchored or (pressure > 0 and pressure == last_real_prompt_tokens(agent.context_compressor))
 
 
 def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
@@ -356,7 +359,7 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     if not isinstance(payload, dict):
         return False
     body = sent_body(payload)
-    anchored = getattr(agent, "_request_pressure_anchored", False) is True
+    anchored = agent._request_pressure_anchored is True  # agent_init default: False
     updates = unmeasured_updates(agent, body.get("input"), measured=_pressure_is_measured(agent, pressure, anchored))
     return deferred_input_fits(agent, body, pressure, _output_reserve(agent, payload), updates)
 

@@ -704,6 +704,15 @@ def test_default_output_cap_that_fits_still_skips_the_wait(tmp_path, monkeypatch
         wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
 
 
+def _fresh_catalog_record(monkeypatch, tiers, api_key="test-key-1234567890",
+                          base_url="https://chatgpt.com/backend-api/codex"):
+    """The account catalog dispatch reads is fresh: projection may price the texts it finds."""
+    from agent import model_metadata
+
+    monkeypatch.setattr(tiers, "_catalogs", {})
+    tiers.remember_catalog(model_metadata._codex_oauth_token_fingerprint(api_key, base_url), [{"slug": "gpt-6.3-astra"}])
+
+
 @pytest.mark.parametrize("room", ["for_the_turn_context", "for_the_history_only"])
 def test_codex_persistent_turn_context_counts_before_the_wait_is_skipped(tmp_path, monkeypatch, room):
     """Each Codex Persistent turn adds its own budget text when the request is built. A turn with room for it still
@@ -714,6 +723,7 @@ def test_codex_persistent_turn_context_counts_before_the_wait_is_skipped(tmp_pat
     budget = {"instructions": "Work until done. " * 750, "deadline_template": "Deadline: {{ deadline }}.",
               "budget_seconds": 86400, "refresh_interval_seconds": 43200}
     monkeypatch.setattr(tiers, "persistent_messages_for_model", lambda *_a: ("Persistent text.", budget))
+    _fresh_catalog_record(monkeypatch, tiers)
     base_msgs = _messages(80)  # compaction refreshes the prompt and tools: the window has to hold those
     threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
     agent, cc = _new_real_agent(
@@ -908,7 +918,8 @@ def test_codex_persistent_updates_the_usage_reading_does_not_hold_are_counted(
 
     assert not result.get("compression_deferred"), "the turn ended because its own context did not fit"
     assert result["completed"] and codex_wire.tokens[-1] <= cc.context_length
-    fits = room == "for_the_request"
+    # an expired catalog may come back larger: nothing bounds it, so the turn takes the running summary
+    fits = room == "for_the_request" and case != "expired_catalog"
     if fits:  # what was priced beforehand is what arrived
         assert updates_size(codex_wire.bodies[-1]) in projections[-1]
         assert ("'edited'" in str(codex_wire.bodies[-1]["input"])) is (case == "rewritten")
@@ -1022,3 +1033,25 @@ def test_output_cap_is_reused_only_for_the_settings_it_was_sent_with(tmp_path, m
     finally:
         release.set()
         thread.join(timeout=5.0)
+
+
+@pytest.mark.parametrize("override", ["drops_the_updates", "keeps_the_updates"])
+def test_projection_adds_only_the_persistent_updates_the_overridden_input_sends(tmp_path, monkeypatch, override):
+    """An ``extra_body`` input override replaces the projected rows on the wire: updates it drops add nothing."""
+    from agent import codex_persistent_turn as cpt
+    from agent.turn_api_request import projected_request_fits
+
+    rows = _messages(24)
+    agent, _cc = _new_real_agent(tmp_path, monkeypatch, context_length=12000, threshold_tokens=5000)
+    agent.api_mode = "codex_responses"
+    update = cpt._developer("<developer_instructions>" + "Work until done. " * 2400 + "</developer_instructions>")
+
+    def _project(body, _agent, **_kw):
+        original = list(body["input"])
+        with_update = [update, *original]
+        wire = original if override == "drops_the_updates" else with_update
+        return [cpt.ProjectedRequest({**body, "input": with_update, "extra_body": {"input": wire}}, [update])]
+
+    monkeypatch.setattr(cpt, "request_reasoning", lambda _agent: ({"effort": "disabled"}, False))
+    monkeypatch.setattr(cpt, "project_codex_persistent_turn", _project)
+    assert projected_request_fits(agent, rows, None, 5500, 1024) is (override == "drops_the_updates")

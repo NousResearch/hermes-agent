@@ -255,7 +255,11 @@ async def test_an_invalidated_preparation_falls_back_to_an_uncached_off_loop_bin
 
     monkeypatch.setattr(prefetch, "prepare_profile_scope", invalidated)
 
+    _WATCH.update(thread=threading.get_ident(), opens=[])
     async with _async_profile_runtime_scope(profile_home):
-        assert _reenter(profile_home) == "coder-secret"
+        opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+        value = _reenter(profile_home)
 
+    assert value == "coder-secret"  # the turn still runs on the right profile's secrets
+    assert opens == [], f"the event loop read the profile's files preparing the fallback: {opens}"
     assert prepared_for(profile_home) is None

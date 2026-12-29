@@ -91,6 +91,56 @@ it('starts a running chat folded onto its active task', () => {
   expect(screen.queryByText('Later task')).toBeNull()
 })
 
+it('folds a parent step and its running subtask onto only the subtask', () => {
+  // A nested plan leaves both the parent phase and its active subtask in progress.
+  $todosBySession.set({
+    owner: [
+      { content: 'Parent phase', id: 'phase', status: 'in_progress' },
+      { content: 'Active subtask', id: 'sub', parent: 'phase', status: 'in_progress' },
+      { content: 'Pending subtask', id: 'sub-later', parent: 'phase', status: 'pending' }
+    ]
+  })
+  render(visit())
+
+  const header = screen.getByRole('button', { name: /Tasks 0\/3/ })
+  const section = header.closest<HTMLElement>('[data-slot="status-section"]')!
+  expect(section.querySelectorAll('[data-slot="status-row"]')).toHaveLength(1)
+  expect(header.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.getByText('Active subtask')).toBeTruthy()
+  expect(screen.queryByText('Parent phase')).toBeNull()
+
+  // Expanding still lists every task, and the header count never changed.
+  fireEvent.click(header)
+  expect(header.getAttribute('aria-expanded')).toBe('true')
+  expect(section.querySelectorAll('[data-slot="status-row"]')).toHaveLength(3)
+  expect(screen.getByText('Parent phase')).toBeTruthy()
+  expect(screen.getByText('Active subtask')).toBeTruthy()
+  expect(screen.getByText('Pending subtask')).toBeTruthy()
+})
+
+it('shows only the last running task when a flat plan has several in progress', () => {
+  $todosBySession.set({
+    owner: [
+      { content: 'First running task', id: 'flat-a', status: 'in_progress' },
+      { content: 'Waiting task', id: 'flat-b', status: 'pending' },
+      { content: 'Second running task', id: 'flat-c', status: 'in_progress' }
+    ]
+  })
+  render(visit())
+
+  const header = screen.getByRole('button', { name: /Tasks 0\/3/ })
+  const section = header.closest<HTMLElement>('[data-slot="status-section"]')!
+  expect(section.querySelectorAll('[data-slot="status-row"]')).toHaveLength(1)
+  expect(header.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.getByText('Second running task')).toBeTruthy()
+  expect(screen.queryByText('First running task')).toBeNull()
+
+  fireEvent.click(header)
+  expect(section.querySelectorAll('[data-slot="status-row"]')).toHaveLength(3)
+  expect(screen.getByText('First running task')).toBeTruthy()
+  expect(screen.getByText('Second running task')).toBeTruthy()
+})
+
 it('keeps a folded plan folded as its tasks progress and grow', () => {
   $todosBySession.set({ owner: plan })
   render(visit())

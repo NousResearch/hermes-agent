@@ -292,7 +292,9 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       />
     )
     // The only row the folded plan keeps is the one running. Only todo items carry a
-    // `todoStatus`, so nothing else in this group can match.
+    // `todoStatus`, so nothing else in this group can match. A parent step and its
+    // active subtask can both be running; list order is depth-first, so the last one
+    // is the deepest active task and the single row the folded plan should show.
     const running = group.items.filter(item => item.todoStatus === 'in_progress' && item.state === 'running')
 
     sections.push({
@@ -303,7 +305,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
           icon={<Codicon className="text-muted-foreground/70" name={GROUP_ICON[group.type]} size="0.8rem" />}
           label={groupLabel(group, t.statusStack)}
           // Pressing the header is the only way to open the rest of the plan.
-          preview={running.length > 0 ? running.map(row) : undefined}
+          preview={running.length > 0 ? running.slice(-1).map(row) : undefined}
         >
           {group.items.map(row)}
         </StatusSection>

@@ -213,7 +213,11 @@ describe('useGatewayBoot primary request recovery', () => {
     let login = 'primary'
     const fixture = mountBootWithRequesters({ onMint: async () => `${oauthConn.wsUrl}&desktop_login=${login}` })
     let end!: (id: string) => void
-    Object.assign(window.hermesDesktop, { onRemoteLogout: (callback: typeof end) => { end = callback } })
+    Object.assign(window.hermesDesktop, {
+      onRemoteLogout: (callback: typeof end) => {
+        end = callback
+      }
+    })
     await flushAsync()
     expect($gatewayState.get()).toBe('open')
     await act(async () => {

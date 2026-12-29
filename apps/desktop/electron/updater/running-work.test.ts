@@ -20,7 +20,9 @@ describe('an install while this machine is working', () => {
   })
 
   it('goes ahead when nothing runs, and for updates that do not keep Hermes closed', async () => {
-    await expect(runningWorkRefusal({ mechanism: 'app-installer', activeWork: async () => [] }, false)).resolves.toBeNull()
+    await expect(
+      runningWorkRefusal({ mechanism: 'app-installer', activeWork: async () => [] }, false)
+    ).resolves.toBeNull()
     await expect(runningWorkRefusal({ mechanism: 'electron-updater' }, false)).resolves.toBeNull()
   })
 
@@ -34,7 +36,11 @@ describe('an install while this machine is working', () => {
       reason: 'active-work',
       activeWork: [chat]
     })
-    expect(localUpdateAllRow(base, { ok: false, message: 'no space' })).toEqual({ ...base, ok: false, detail: 'no space' })
+    expect(localUpdateAllRow(base, { ok: false, message: 'no space' })).toEqual({
+      ...base,
+      ok: false,
+      detail: 'no space'
+    })
     expect(localUpdateAllRow(base, { ok: true })).toEqual({ ...base, ok: true, detail: 'update started' })
   })
 })

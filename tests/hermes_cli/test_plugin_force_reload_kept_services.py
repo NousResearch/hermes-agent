@@ -453,3 +453,109 @@ def test_a_teardown_that_fails_loses_no_other(plugin, monkeypatch, caplog):
     assert "teardown after the reload failed" in caplog.text
     assert _torn_down(monkeypatch, first_load)
     assert plugins_mod.resolve_pre_tool_block("denied", {}) == "denied"
+
+
+_INSTALLED = """
+import sys
+VERSION = "%s"
+
+def seen(**kw):
+    import kept_services_installed
+    return VERSION, sys.modules["kept_services_installed"].__dict__ is globals()
+
+def register(ctx):
+    ctx.register_hook("post_tool_call", seen)
+"""
+
+
+@pytest.fixture
+def installed_plugin(tmp_path, monkeypatch):
+    """A plugin installed as a distribution with an entry point, loaded in the plugin host. Python imports such
+    a package again only once it was released, unlike a plugin directory, which every load imports anew."""
+    site = tmp_path / "site"
+    (site / "kept_services_installed").mkdir(parents=True)
+    source = site / "kept_services_installed" / "__init__.py"
+    source.write_text(_INSTALLED % "first")
+    metadata = site / "kept_services_installed-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: kept-services-installed\nVersion: 1.0\n")
+    (metadata / "entry_points.txt").write_text("[hermes_agent.plugins]\ninstalled = kept_services_installed\n")
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    home = _home_with_plugins(tmp_path, monkeypatch, {}, isolation="host")
+    (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["installed"], "isolation": "host"}}))
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+    manager.discover_and_load(force=True)
+    assert not manager.failed_loads()
+    yield source
+    manager.finalize()
+    plugins_mod._reset_plugin_managers_for_tests()
+
+
+def _installed_says():
+    return [tuple(answer) for answer in plugins_mod.invoke_hook("post_tool_call", tool_name="allowed")]
+
+
+def test_a_reload_loads_an_installed_hosted_plugin_anew(installed_plugin, monkeypatch):
+    """Its package is released at the unload, as without kept callbacks: the reload then runs the updated code,
+    and the callbacks it registers live in the one copy of the package that later imports find."""
+    assert _installed_says() == [("first", True)]
+    installed_plugin.write_text(_INSTALLED % "updated")
+    [during] = _reload_and_look(monkeypatch, look=_installed_says)
+    assert [version for version, _ in during] == ["first"], "the kept callback serves while the reload runs"
+    assert _installed_says() == [("updated", True)]
+
+
+def test_a_stopped_hosted_plugin_that_registered_nothing_leaves_no_package(tmp_path, monkeypatch):
+    """No callable of it is kept, so nothing would end the keeping of its package when the reload ends."""
+    quiet = "def register(ctx):\n    pass\n"
+    home = _home_with_plugins(tmp_path, monkeypatch, {"guard": quiet, "watch": _LOADED_MODULES}, isolation="host")
+    (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["guard"], "isolation": "host"}}))
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+    try:
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["watch"], "isolation": "host"}}))
+        plugins_mod.discover_plugins(force=True)
+        assert plugins_mod.invoke_hook("post_tool_call", tool_name="allowed") == [[]]
+    finally:
+        manager.finalize()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+_THIRD_LOAD_FAILS = _SECOND_LOAD_FAILS.replace("== 2", "== 3").replace("second", "third")
+
+
+def test_a_load_that_fails_after_a_nested_reload_ends_at_once(tmp_path, monkeypatch):
+    """A reload that a loading plugin starts finishes while the outer one still loads. What fails after it in
+    the outer reload is as little a kept load as before it."""
+    monkeypatch.setattr(builtins, "_kept_services_loads", [], raising=False)
+    _home_with_plugins(tmp_path, monkeypatch, {"a": "from hermes_sdk import Plugin\nplugin = Plugin()\n",
+                                               "b": _THIRD_LOAD_FAILS}, isolation="in_process")
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+    load, nested, seen = PluginManager._load_plugin, [], []
+
+    def load_and_reload_once(self, manifest):
+        load(self, manifest)
+        if not nested:
+            nested.append(manifest)
+            self.discover_and_load(force=True)
+        elif len(builtins._kept_services_loads) == 3 and not seen:
+            try:
+                seen.append(str(builtins._kept_services_loads[2].profile_home))
+            except RuntimeError as refusal:
+                seen.append(str(refusal))
+
+    try:
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        with monkeypatch.context() as patch:
+            patch.setattr(PluginManager, "_load_plugin", load_and_reload_once)
+            plugins_mod.discover_plugins(force=True)
+        assert manager.failed_loads() and "has been disposed" in seen[0]
+    finally:
+        manager.finalize()
+        plugins_mod._reset_plugin_managers_for_tests()

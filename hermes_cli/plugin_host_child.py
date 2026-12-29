@@ -794,6 +794,7 @@ class HostRuntime:
                 self._run(callback())
             except Exception as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
+        keeps = False
         with self._lock:
             # An object, and the services it was handed, stay until Hermes drops its proxy (``op_release``): a
             # command finishes through its sandbox, a chat stays connected. Nothing holds a callable, except
@@ -803,6 +804,7 @@ class HostRuntime:
                         if owner[0] == plugin_key and (owner[1] is None or not _outlives_unload(self.refs[r]))]:
                 if ref in self.kept or (params.get("keep") and _provider_base(self.refs[ref]) is None):
                     self.kept.add(ref)
+                    keeps = True
                     continue
                 self.refs.pop(ref, None)
                 self.owners.pop(ref, None)
@@ -813,10 +815,13 @@ class HostRuntime:
         held = (plugin_key, load) not in self._end_released_loads()
         module_name = self.modules.pop(plugin_key, "")
         if module_name:
-            from hermes_cli.plugins_loader import release_package
+            from hermes_cli.plugins_loader import _PackageSource, release_package
 
-            if params.get("keep") or module_name in self.kept_modules:
-                self.kept_modules[module_name] = sys.modules.get(module_name)
+            # Kept with the callables that may import from it, if the next load imports it anew whatever is
+            # loaded (a plugin directory). An installed package is imported again only once it was released.
+            module = sys.modules.get(module_name)
+            if keeps and isinstance(getattr(module, "__loader__", None), _PackageSource):
+                self.kept_modules[module_name] = module
             else:
                 release_package(module_name)
             for path, (_, module) in list(self.instance_modules.items()):

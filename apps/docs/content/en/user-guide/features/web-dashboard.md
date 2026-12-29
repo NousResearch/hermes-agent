@@ -1089,6 +1089,13 @@ renderer's Origin to a backend Desktop did not start (for example a remote backe
 yourself and reach directly) needs that backend started with `HERMES_DESKTOP_DEV_SERVER` set to the
 build's renderer URL.
 
+## Showing the dashboard in a frame
+
+The dashboard's pages and its sign-in page load in an `<iframe>` only on their own origin (the same
+scheme, host and port). A proxy that serves the dashboard under a path of its own site, such as Home
+Assistant ingress, keeps working. A portal on another host or port cannot embed the dashboard: link
+to it instead, or serve both from one origin. The Webapp's page allows no frame at all.
+
 ## Development
 
 If you're contributing to the web dashboard frontend:

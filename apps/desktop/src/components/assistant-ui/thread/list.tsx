@@ -54,6 +54,7 @@ import { PendingApprovalStack } from '../tool/approval'
 import { useFirstPaintFill } from './first-paint-fill'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
+import { pinnedWindows, pinnedWindowVersion } from './pinned-window'
 import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
 import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
@@ -749,11 +750,13 @@ function useTranscriptRenderBudget({
   hasGroups,
   paneBudget,
   paneHidden,
+  pinnedBudget,
   sessionKey
 }: {
   hasGroups: boolean
   paneBudget: number
   paneHidden: boolean
+  pinnedBudget?: number | null
   sessionKey: string | null | undefined
 }) {
   const [renderBudget, setRenderBudget] = useState(FIRST_PAINT_BUDGET)
@@ -763,7 +766,9 @@ function useTranscriptRenderBudget({
   if (budgetSessionKey !== sessionKey) {
     setBudgetSessionKey(sessionKey)
     setHadGroups(hasGroups)
-    setRenderBudget(FIRST_PAINT_BUDGET)
+    // A pinned revisit resumes the budget it had (the pin's window is already
+    // mounted), so the switch skips the first-paint cut and the backfill commits.
+    setRenderBudget(pinnedBudget ?? FIRST_PAINT_BUDGET)
   } else if (hadGroups !== hasGroups) {
     setHadGroups(hasGroups)
 
@@ -994,7 +999,19 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   const hasGroups = groups.length > 0
 
-  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({ hasGroups, paneBudget, paneHidden, sessionKey })
+  // The pin for this session (same content version) lets a revisit resume the
+  // render budget it had; a miss falls back to the first-paint budget.
+  const pinVersion = pinnedWindowVersion(structuralSignature)
+  const sessionPin = pinnedWindows.get(sessionKey, pinVersion)
+  const pinnedBudget = sessionPin ? Math.min(sessionPin.renderBudget, paneBudget) : null
+
+  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({
+    hasGroups,
+    paneBudget,
+    paneHidden,
+    pinnedBudget,
+    sessionKey
+  })
 
   const {
     baselineKeys: prependBaselineKeys,
@@ -1978,7 +1995,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           ) : (
             <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>
               {branch.fork == null ? (
-                <TranscriptWindowRows rows={rows} scrollRef={scrollRef} sessionKey={sessionKey} />
+                <TranscriptWindowRows
+                  pinVersion={pinVersion}
+                  renderBudget={renderBudget}
+                  rows={rows}
+                  scrollRef={scrollRef}
+                  sessionKey={sessionKey}
+                />
               ) : (
                 rows
               )}

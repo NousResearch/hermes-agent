@@ -6,7 +6,7 @@
  *
  * window-rows.tsx feeds this cache from the mounted TurnRows' rects after every
  * commit and reads it back to size the placeholder rows for the turns outside
- * the viewport window.
+ * the viewport window. A pinned revisit seeds it from the pin (warm start).
  */
 
 /** Matches the static `contain-intrinsic-size:auto_37.5rem` fallback on TurnRow. */
@@ -34,6 +34,18 @@ export class TranscriptRowHeights {
 
   delete(rowKey: string): void {
     this.heights.delete(rowKey)
+  }
+
+  /** Snapshot of the measured heights (the L1 pin carries this across a switch). */
+  entries(): Array<[string, number]> {
+    return [...this.heights.entries()]
+  }
+
+  /** Seed measured heights from a pin snapshot (warm start). */
+  seed(entries: ReadonlyArray<readonly [string, number]>): void {
+    for (const [rowKey, heightPx] of entries) {
+      this.set(rowKey, heightPx)
+    }
   }
 
   clear(): void {

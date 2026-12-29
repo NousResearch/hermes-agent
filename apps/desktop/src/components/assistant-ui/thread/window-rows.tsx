@@ -17,6 +17,12 @@
  * height has been measured, so an unlaid-out environment (jsdom: rects are 0, no
  * heights) mounts exactly what list.tsx asked for, unchanged.
  *
+ * Pinned warm start: a pin from an earlier visit to the session (same content
+ * version) seeds the height cache and the scroll position on the switch, so the
+ * first render already mounts the window slice instead of the inert full list.
+ * The pin is re-put after each commit and refreshed once the transcript has been
+ * idle for PINNED_WINDOW_IDLE_REFRESH_MS (late layout: fonts, images, scrollbar).
+ *
  * No scrollTop writes here: the scroll listener is passive and only mirrors
  * scrollTop/clientHeight into local state to recompute the split.
  */
@@ -24,6 +30,7 @@
 import { memo, useEffect, useLayoutEffect, useState } from 'react'
 import type { ReactElement, ReactNode, RefObject } from 'react'
 
+import { PINNED_WINDOW_IDLE_REFRESH_MS, pinnedWindows } from './pinned-window'
 import { TranscriptPlaceholderRow } from './placeholder-row'
 import { createTranscriptRowHeights } from './row-height-cache'
 import { splitTranscriptWindow } from './window-split'
@@ -42,6 +49,10 @@ export interface TranscriptWindowRowsProps {
   scrollRef: RefObject<HTMLElement | null>
   /** Session the row keys belong to; a change resets the height cache. */
   sessionKey: string | null | undefined
+  /** Pin content version (pinnedWindowVersion of the structural signature); null disables the pin. */
+  pinVersion?: string | null
+  /** Render budget the list has reached for this session (carried in the pin). */
+  renderBudget?: number
 }
 
 function rowKeyOf(row: ReactNode, index: number): string {
@@ -53,15 +64,47 @@ function rowKeyOf(row: ReactNode, index: number): string {
 export const TranscriptWindowRows = memo(function TranscriptWindowRows({
   rows,
   scrollRef,
-  sessionKey
+  sessionKey,
+  pinVersion = null,
+  renderBudget = 0
 }: TranscriptWindowRowsProps) {
-  const [cache, setCache] = useState(() => ({ sessionKey, heights: createTranscriptRowHeights() }))
+  // A pin from an earlier visit to this session (same content version) warm-starts
+  // the window: the heights and the scroll position are restored on the switch, so
+  // the first render already mounts the window slice instead of the inert full list.
+  const pin = pinVersion ? pinnedWindows.get(sessionKey, pinVersion) : null
+  const [cache, setCache] = useState(() => {
+    const heights = createTranscriptRowHeights()
+
+    if (pin) {
+      heights.seed(pin.heights)
+    }
+
+    return { sessionKey, heights }
+  })
 
   if (cache.sessionKey !== sessionKey) {
-    setCache({ sessionKey, heights: createTranscriptRowHeights() })
+    const heights = createTranscriptRowHeights()
+
+    if (pin) {
+      heights.seed(pin.heights)
+    }
+
+    setCache({ sessionKey, heights })
   }
 
-  const [viewport, setViewport] = useState({ scrollTop: 0, height: 0 })
+  const [viewport, setViewport] = useState(() =>
+    pin ? { scrollTop: pin.scrollTop, height: pin.viewportHeight } : { scrollTop: 0, height: 0 }
+  )
+  const [pinSessionKey, setPinSessionKey] = useState(sessionKey)
+
+  if (pinSessionKey !== sessionKey) {
+    setPinSessionKey(sessionKey)
+
+    if (pin) {
+      setViewport({ scrollTop: pin.scrollTop, height: pin.viewportHeight })
+    }
+  }
+
   const [, setMeasureTick] = useState(0)
 
   useEffect(() => {
@@ -122,6 +165,49 @@ export const TranscriptWindowRows = memo(function TranscriptWindowRows({
     if (changed) {
       setMeasureTick(tick => tick + 1)
     }
+
+    // Remember this session's window for the next visit (heights, scroll
+    // position, the budget the list reached).
+    if (pinVersion && sessionKey && viewport.height > 0 && cache.heights.size > 0) {
+      pinnedWindows.put({
+        sessionKey,
+        version: pinVersion,
+        renderBudget,
+        heights: cache.heights.entries(),
+        scrollTop: viewport.scrollTop,
+        viewportHeight: viewport.height
+      })
+    }
+  })
+
+  // Idle pin refresh. Late layout (fonts, images, a scrollbar appearing) changes
+  // measured heights and scrollTop after the last commit without a React commit;
+  // once the transcript has been quiet for PINNED_WINDOW_IDLE_REFRESH_MS, re-put
+  // the pin from the live state so a revisit warm-starts settled instead of
+  // mid-measure.
+  useEffect(() => {
+    if (!pinVersion || !sessionKey) {
+      return
+    }
+
+    const timer = window.setTimeout(() => {
+      const el = scrollRef.current
+
+      if (!el || cache.heights.size === 0) {
+        return
+      }
+
+      pinnedWindows.put({
+        sessionKey,
+        version: pinVersion,
+        renderBudget,
+        heights: cache.heights.entries(),
+        scrollTop: el.scrollTop,
+        viewportHeight: el.clientHeight
+      })
+    }, PINNED_WINDOW_IDLE_REFRESH_MS)
+
+    return () => window.clearTimeout(timer)
   })
 
   // Unlaid-out viewport (clientHeight 0, e.g. jsdom or a hidden pane), a short

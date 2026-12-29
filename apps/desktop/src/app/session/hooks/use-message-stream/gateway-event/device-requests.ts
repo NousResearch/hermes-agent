@@ -1,5 +1,6 @@
 import {
   agentUserDeviceMode,
+  DEVICE_NOT_ASKED,
   DEVICE_NOT_THIS,
   DEVICE_REFUSED,
   requestUserDeviceAgent,
@@ -104,38 +105,43 @@ const deviceAuthorize: Handler = ctx => {
     return false
   }
 
-  void bridgeFor(request).then(async bridge => {
-    if (!bridge) {
-      forgetServerRequest(request.id)
+  void bridgeFor(request)
+    .then(async bridge => {
+      if (!bridge) {
+        forgetServerRequest(request.id)
 
-      return
-    }
-
-    if (gone()) {
-      return
-    }
-
-    const state = await loadUserDevice()
-
-    if (gone()) {
-      return
-    }
-
-    const agent = agentOf(request)
-    let ask = state !== null && agentUserDeviceMode(state, agent) === 'unset'
-
-    // Light: main refuses a chat still on the gateway its connection named before. No card for that one.
-    if (ask && state?.boundToGateway) {
-      const answer = await bridge.authorize(params(request), agent)
+        return
+      }
 
       if (gone()) {
         return
       }
 
-      ask = answer.ok
-    }
+      const state = await loadUserDevice()
 
-    if (ask) {
+      if (gone()) {
+        return
+      }
+
+      const agent = agentOf(request)
+      const unset = state !== null && agentUserDeviceMode(state, agent) === 'unset'
+
+      // Light asks main first: a chat still on the gateway its connection named before is refused without a card.
+      if (!unset || state.boundToGateway) {
+        const answer = await bridge.authorize(params(request), agent)
+
+        if (gone()) {
+          return
+        }
+
+        if (!answer.ok || answer.result.reason !== DEVICE_NOT_ASKED) {
+          forgetServerRequest(request.id)
+          relay(request, answer)
+
+          return
+        }
+      }
+
       parkDeviceConsent({
         agent,
         gone,
@@ -150,19 +156,14 @@ const deviceAuthorize: Handler = ctx => {
         summary: str(request.params.summary)
       })
       markNeedsInput(ctx)
-
-      return
-    }
-
-    const answer = await bridge.authorize(params(request), agent)
-
-    if (gone()) {
-      return
-    }
-
-    forgetServerRequest(request.id)
-    relay(request, answer)
-  })
+    })
+    .catch((error: unknown) => {
+      // Main could not read what it judges by. The agent is told now, not left waiting out its deadline.
+      if (!gone()) {
+        forgetServerRequest(request.id)
+        request.fail(DEVICE_REFUSED, error instanceof Error ? error.message : String(error))
+      }
+    })
 }
 
 export const DEVICE_REQUEST_HANDLERS: Record<string, Handler> = {

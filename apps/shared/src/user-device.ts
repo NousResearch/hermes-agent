@@ -85,6 +85,8 @@ export function savedUserDeviceMode(value: unknown): null | UserDeviceMode {
 export const DEVICE_REFUSED = 4403
 export const DEVICE_NOT_THIS = 4404
 export const DEVICE_CANNOT_RUN = 4500
+/** `device.authorize`'s denial of an agent the user has not answered for yet: the app asks on a card. */
+export const DEVICE_NOT_ASKED = 'not allowed yet'
 
 export type DeviceGrantScope = 'once' | 'session'
 

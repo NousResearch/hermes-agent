@@ -22,7 +22,6 @@ import {
 } from '../../../shared/src/user-device'
 import type { CloudAgentRegistry } from '../cloud-agent-auth'
 import { onConnectionEvicted } from '../connection-caches'
-import { normalizeRemoteBaseUrl } from '../connection-config'
 import type { RegistryConnection } from '../connection-registry'
 import { isLightVariant } from '../install-stamp'
 import { registerLightRipgrepIpc } from '../light-ripgrep-ipc'
@@ -42,6 +41,8 @@ import {
   writeUserDeviceSettings
 } from './settings'
 import { DEVICE_TARGET_CHANGED } from './target'
+
+export { dialedRoute, dialedSource } from './settings'
 
 export const USER_DEVICE_CHANGED_CHANNEL = 'hermes:user-device:changed'
 
@@ -97,53 +98,6 @@ export interface UserDeviceIpcDeps {
   rememberLog: (line: string) => void
   /** Test seam: host facts (default: this machine's). */
   host?: () => DescriptorHost
-}
-
-/**
- * Light: name the gateway a dial really reached on the descriptor the window gets, so a request on that socket
- * is never judged by a gateway its saved connection was pointed at later. Left off when that cannot be told.
- */
-export function withDialedDeviceTarget<A extends unknown[], C>(
-  readConnections: () => RegistryConnection[],
-  dial: (...args: A) => Promise<C>
-): (...args: A) => Promise<C> {
-  const targetOf = (id: string, dialed?: string): string | undefined => {
-    const row = readConnections().find(entry => entry.id === id)
-
-    if (!row || row.kind === 'local') {
-      return undefined
-    }
-
-    // A kept descriptor can still name the old address. An ssh one names its tunnel, which closes on an edit.
-    const reached = !dialed || row.kind === 'ssh' || normalizeRemoteBaseUrl(row.url) === normalizeRemoteBaseUrl(dialed)
-
-    return reached ? deviceTarget(row) : undefined
-  }
-
-  return async (...args) => {
-    if (!isLightVariant()) {
-      return dial(...args)
-    }
-
-    let before = new Map<string, string | undefined>()
-
-    try {
-      before = new Map(readConnections().map(row => [row.id, targetOf(row.id)]))
-    } catch {
-      // An unreadable list must not stop the dial.
-    }
-
-    const connection = await dial(...args)
-    const { baseUrl, connectionId } = (connection ?? {}) as { baseUrl?: string; connectionId?: string }
-
-    try {
-      const target = connectionId ? targetOf(connectionId, baseUrl) : undefined
-
-      return target && before.get(connectionId!) === target ? { ...connection, deviceTarget: target } : connection
-    } catch {
-      return connection
-    }
-  }
 }
 
 export interface UserDeviceIpcApi {

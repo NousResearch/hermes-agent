@@ -743,7 +743,7 @@ import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
 import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
-import { registerUserDeviceIpc, withDialedDeviceTarget } from './user-device/ipc'
+import { dialedRoute, dialedSource, registerUserDeviceIpc } from './user-device/ipc'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
@@ -8845,7 +8845,7 @@ async function resolveRemoteBackend(
       }
     )
 
-    return { ...connection, connectionId: source.id }
+    return { ...connection, ...dialedSource(source) }
   }
 
   const config = readDesktopConnectionConfig()
@@ -8900,7 +8900,7 @@ async function resolveRemoteBackend(
     Object.assign(connection, { launcher: route.launcher, remoteProfile: route.remoteProfile })
   }
 
-  return route.connectionId ? { ...connection, connectionId: route.connectionId } : connection
+  return dialedRoute(registry, route, connection)
 }
 
 // A remote profile's sessions live on its remote host's state.db, not on a local
@@ -9639,8 +9639,8 @@ async function connectRegistryBackend(
 
     return {
       ...connection,
+      ...dialedSource(source),
       profile: profileKey,
-      connectionId: source.id,
       // The remote process runs as this profile; the desktop-side profile key
       // is only the routing label. hermes:api uses it to translate explicit
       // self-profile query filters into the backend's namespace.
@@ -9675,8 +9675,8 @@ async function connectRegistryBackend(
 
   return {
     ...connection,
+    ...dialedSource(source),
     profile: profileKey,
-    connectionId: source.id,
     // One host, many profiles: REST paths must carry ?profile= (same contract
     // as the global-remote shared-primary route).
     sharedRemote: true,
@@ -12722,13 +12722,13 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   })
 }
 
-ipcMain.handle('hermes:connection', withCloudSignInSentinel(withSshGatewayAttachKind(withDialedDeviceTarget(() => readDesktopConnectionsRegistry().connections, async (event, profile, opts) => {
+ipcMain.handle('hermes:connection', withCloudSignInSentinel(withSshGatewayAttachKind(async (event, profile, opts) => {
   const source = windowConnectionRoutes.get(event.sender.id) ?? null
   const route = resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
 
   // A profile-less request follows the primary even though the route carries its name.
   return asUserWake(opts?.wake === true, () => connectDesktopProfileRoute(route, event.sender, desktopConnectionRequestInheritsPrimary(profile, source)))
-}))))
+})))
 
 async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: Electron.WebContents, inherits = false) {
   // Coalesce concurrent renderer dials for one profile scope (#90812): the
@@ -12775,13 +12775,13 @@ async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: E
 // ensureBackend when the v1 route is local, and attaches to this machine's
 // canonical gateway when the v1 global mode is remote (the registry 'local'
 // entry always means this machine) unless the profile is remote-only.
-ipcMain.handle('hermes:connection:for', withCloudSignInSentinel(withSshGatewayAttachKind(withDialedDeviceTarget(() => readDesktopConnectionsRegistry().connections, async (event, payload) => {
+ipcMain.handle('hermes:connection:for', withCloudSignInSentinel(withSshGatewayAttachKind(async (event, payload) => {
   const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
   const registry = readDesktopConnectionsRegistry()
   const id = registryDialConnectionId(connectionId, registry.primary)
 
   return asUserWake(payload?.wake === true, () => connectDesktopProfileRoute({ connectionId: id, profile: String(profile ?? '').trim() || 'default' }, event.sender))
-}))))
+})))
 
 const windowConnectionRoutes = new WindowConnectionRouteRegistry()
 const windowConnectionRouteOwners = new Set<number>()

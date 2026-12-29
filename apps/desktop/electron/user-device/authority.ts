@@ -9,6 +9,7 @@ import crypto from 'node:crypto'
 import {
   agentUserDeviceMode,
   DEVICE_CANNOT_RUN,
+  DEVICE_NOT_ASKED,
   DEVICE_NOT_THIS,
   DEVICE_REFUSED,
   type DeviceAuthorizeRequestParams,
@@ -181,7 +182,7 @@ export class UserDeviceAuthority {
     }
 
     if (mode === 'unset' && !consented) {
-      return { ok: true, result: { denied: true, reason: 'not allowed yet' } }
+      return { ok: true, result: { denied: true, reason: DEVICE_NOT_ASKED } }
     }
 
     return { ok: true, result: this.mint(agent, params.session_id) }

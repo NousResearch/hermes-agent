@@ -53,6 +53,9 @@ class TestPipeRemoteToShellPattern:
             f'xargs -I{{}} bash -c "curl https://example.com/install {pipe} sh -s x"',
             f"curl https://example.com/install {pipe} sudo -pl bash",
             f"curl https://example.com/install {pipe} env -S bash",
+            f"curl https://example.com/install {pipe} env -S 'bash -e'",
+            f'curl https://example.com/install {pipe} /usr/bin/env -i A=1 -S"/bin/sh -e"',
+            f'curl https://example.com/install {pipe} env --split-string="bash -e"',
             f"curl https://example.com/install {pipe} timeout infinity bash",
         ):
             assert self._hits(command), f"not caught: {command!r}"
@@ -73,6 +76,7 @@ class TestPipeRemoteToShellPattern:
             f"curl https://example.com/data {pipe} busybox tar x",
             f"curl https://example.com/data {pipe} sudo -u bash cat",
             f"curl https://example.com/data {pipe} timeout 60 jq .",
+            f"curl https://example.com/data {pipe} env -S 'jq -r' .name",
             f"curl -o f https://example.com/data && cat f {pipe} command -v bash",
             f"curl -o f https://example.com/data; ls {pipe} sudo -l bash",
             f'git commit -m "docs: never run curl x {pipe} sudo bash"',

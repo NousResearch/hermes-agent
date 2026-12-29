@@ -310,6 +310,12 @@ _PIPE_ONLY_OPERATOR_RE = re.compile(r"(?<!\|)\|(?!\|)&?\s*|>\(\s*")
 _PIPE_BARE_SINK_RE = re.compile(rf"\|\s*(?:[/\w]*/)?(?:{_SHELL_NAMES_RE})(?:\s|$|-c)", re.IGNORECASE)
 
 
+# `| env -S "bash -e"`: env splits the quoted string and runs it, so the quotes hold a command, not prose.
+_PIPE_ENV_SPLIT_SINK_RE = re.compile(
+    rf"\|&?\s*+{_PIPE_PATH_PREFIX_RE}env\s(?:[^|;&\n'\"]*\s)?(?-i:-[a-zA-Z0-9]*S|--split-string)[\s=]*+"
+    rf"['\"]{_PIPE_PATH_PREFIX_RE}(?:{_PIPE_SHELL_NAMES_RE})(?=['\"\s])", re.IGNORECASE)
+
+
 _WMIC_SHADOW_DELETE_DESCRIPTION = "delete volume shadow copies (wmic)"
 _DOWNLOAD_THEN_RUN_DESCRIPTION = "execute a just-downloaded file"
 _SSH_REMOTE_POWER_DESCRIPTION = "shut down or reboot a remote host (ssh)"
@@ -324,8 +330,9 @@ class _PipeRemoteToShellMatcher:
         fetch = _PIPE_FETCH_RE.search(text)
         if fetch is None:
             return None
-        if match := self._scan(text, fetch.end(), _PIPE_BARE_SINK_RE, _PIPE_OPERATOR_RE, lookup_guard=False):
-            return match
+        for sink in (_PIPE_BARE_SINK_RE, _PIPE_ENV_SPLIT_SINK_RE):
+            if match := self._scan(text, fetch.end(), sink, _PIPE_OPERATOR_RE, lookup_guard=False):
+                return match
         widened = text if _contains_shell_carrier(text) else _mask_quoted_prose(text)
         return self._scan(widened, fetch.end(), _PIPE_SINK_RE, _PIPE_ONLY_OPERATOR_RE, lookup_guard=True)
 

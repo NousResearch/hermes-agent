@@ -125,7 +125,8 @@ describe('terminal file links', () => {
 
   it.each([
     ['Ctrl+L', '\r\n\r\n\r\n\r\n\r\n', '\x1b[H\x1b[2J'],
-    ['a prompt redrawn from a row above', '', '\x1b[A\x1b[J']
+    ['a prompt redrawn from a row above', '', '\x1b[A\x1b[J'],
+    ['a redraw starting right after the old path', '', '\x1b[3A\x1b[6C\x1b[J\r\n']
   ])('%s after a `cd` never lets an older row borrow the new directory', async (_name, gap, erase) => {
     // 5 rows: `./a.ts` printed in /repo stays above whatever is erased.
     const { linksAt, noteCwd, term } = await terminalWith(`./a.ts\r\n\r\n${gap}`)

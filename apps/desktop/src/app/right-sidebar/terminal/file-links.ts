@@ -390,17 +390,18 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
   // Erasing the marker's row disposes it while older rows survive above, which
   // would read as trimmed scrollback. Move it out of the erased rows first.
   const eraseHandler = term.parser.registerCsiHandler({ final: 'J' }, params => {
-    const { baseY, cursorY, type } = term.buffer.active
+    const { baseY, cursorX, cursorY, type } = term.buffer.active
 
     if (type !== 'normal' || !since || since.isDisposed || since.line < baseY) {
       return false
     }
 
     if (params[0] === 0 && since.line > baseY + cursorY) {
-      // Erase below: this cwd's next output starts at the cursor.
+      // Erase below: this cwd's next output starts at the cursor, or on the next
+      // row when older text survives to the cursor's left.
       since.dispose()
       since = term.registerMarker(0)
-      sinceOffset = 0
+      sinceOffset = cursorX > 0 ? 1 : 0
     } else if (params[0] === 2 && baseY > 0) {
       // Whole screen (Ctrl+L): every row left in the scrollback is older.
       since.dispose()

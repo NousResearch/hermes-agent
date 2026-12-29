@@ -703,12 +703,11 @@ class AIAgent(
             return False
         last = stripped[-1]
         # Closing punctuation/brackets, a fenced-code close, or an emoji (Misc Symbols, Dingbats, Emoticons, ...).
-        if stripped.endswith("```") or last in '.!?:)"\']}。！？：）】」』》〉^' or ord(last) >= 0x1F300:
+        if stripped.endswith("```") or last in '.!?:)"\']}。！？：）】」』》^' or ord(last) >= 0x1F300:
             return True
-        # Khmer terminals and digits also mean a finished reply; without this, completed Khmer
-        # answers were flagged as truncated and re-nudged for a continuation.
-        khmer_terminals = "\u17D4\u17D5\u17D6\u17D7\u17DB" + "".join(chr(c) for c in range(0x17E0, 0x17EA))
-        return last in khmer_terminals
+        # Khmer signs ។ ៕ ៖ ៗ ៛ and the digits ០-៩ (U+17E0-U+17E9) also mark a finished reply;
+        # without this, completed Khmer answers were flagged as truncated and re-nudged for a continuation.
+        return last in "\u17D4\u17D5\u17D6\u17D7\u17DB" or "\u17E0" <= last <= "\u17E9"
 
     def _is_ollama_glm_backend(self) -> bool:
         """Ollama-hosted GLM models misreport finish_reason='stop'. Matches only explicit Ollama signatures

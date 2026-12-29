@@ -4379,19 +4379,46 @@ class TestRunConversation:
     @pytest.mark.parametrize(
         "text",
         [
-            "ចម្លើយបានបញ្ចប់ហើយ។",
-            "លេខកូដ៖ ១២៣៤",
-            "សរុប ១២៣៤៥ ៛",
+            "ចម្លើយបានបញ្ចប់ហើយ។",   # ។ U+17D4 full stop
+            "រួចរាល់៕",              # ៕ U+17D5 stop sign
+            "លេខកូដ៖",               # ៖ U+17D6 colon (ends in the colon itself, no digit)
+            "ខ្ញុំចង់បានដូច្នេះៗ",    # ៗ U+17D7 repetition mark
+            "សរុប ១២៣៤៥ ៛",          # ៛ U+17DB riel sign
+            "លេខកូដ ១២៣៤",          # Khmer digit ៤ U+17E4
+            "លេខកូដ ១២៣៩",          # last digit of the range, ៩ U+17E9
         ],
     )
     def test_khmer_terminals_are_a_natural_ending(self, text):
-        """Khmer uses ។ ៕ ៖ and Khmer digits instead of ASCII '.' — treat them as finished.
+        """Khmer uses ។ ៕ ៖ ៗ and Khmer digits instead of ASCII '.' — treat them as finished.
 
         Without this, a complete Khmer reply that ends with a Khmer full stop (or an
         amount) looks truncated, so the stop→length rewrite path keeps nudging the
         model to continue and the user sees duplicated/rambling text.
         """
         assert AIAgent._has_natural_response_ending(text) is True
+
+    def test_ollama_glm_long_khmer_reply_passing_guards_is_not_truncated(self, agent):
+        """A long Khmer reply with whitespace that ends in ៖ must not be treated as cut off.
+
+        Passes the production guards (len >= 20 and containing whitespace), so the
+        decision rests on the Khmer terminal itself rather than on a short string.
+        """
+        self._setup_agent(agent)
+        agent.api_mode = "chat_completions"
+        agent.base_url = "http://localhost:11434/v1"
+        agent._base_url_lower = agent.base_url.lower()
+        agent.model = "glm-4-9b"
+        messages = [{"role": "tool", "content": "search result"}]
+
+        finished_text = "ខាងក្រោមនេះ ជាលទ្ធផលដែលខ្ញុំបានពិនិត្យ៖"
+        assert len(finished_text.strip()) >= 20 and " " in finished_text
+        finished = SimpleNamespace(content=finished_text, tool_calls=None)
+        assert agent._should_treat_stop_as_truncated("stop", finished, messages) is False
+
+        # Same shape, but cut mid-sentence with no terminal — the misreported stop is rewritten.
+        cut_text = "ខាងក្រោមនេះ ជាលទ្ធផលដែលខ្ញុំបានពិនិត្យរួចហើយ ហើយខ្ញុំកំពុង"
+        cut = SimpleNamespace(content=cut_text, tool_calls=None)
+        assert agent._should_treat_stop_as_truncated("stop", cut, messages) is True
 
     @pytest.mark.parametrize(
         "text",

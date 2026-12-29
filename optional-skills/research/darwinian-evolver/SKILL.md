@@ -167,8 +167,9 @@ shipped `scripts/parrot_openrouter.py` is the reference.
 3. **`loop.run()` is a generator** — calling it doesn't run anything until
    you iterate. Use `for snap in loop.run(num_iterations=N):`.
 4. **Snapshots are nested pickles.** `iteration_N.pkl` contains a dict with
-   `population_snapshot` (more pickled bytes). To unpickle you must have the
-   `Organism` class importable under the same dotted path it was pickled at.
+   `population_snapshot` (more pickled bytes). `scripts/show_snapshot.py` can
+   read organisms whose class is defined in the driver script itself. Classes
+   from any other module must be importable under the same dotted path.
 5. **Concurrency defaults are aggressive.** 10/10 will hit rate limits on
    most providers. Start with 2/2.
 6. **CLI is hardcoded to Anthropic.** `uv run darwinian_evolver <problem>`

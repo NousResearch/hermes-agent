@@ -32,7 +32,7 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("addressed", "answered_by", "declined", "deadline", "error", "event", "events", "locked", "method",
+    __slots__ = ("addressed", "answered_by", "deadline", "declined", "error", "event", "events", "locked", "method",
                  "params", "qids", "recipients", "replay", "result", "session_id", "target", "timeout_s", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):

@@ -215,7 +215,12 @@ def _image_from_tool_result(out: dict[str, Any]) -> tuple[Optional[str], Optiona
         mimes = out.get("image_mime_types") or []
         return images[0], (mimes[0] if mimes and mimes[0] else None)
     structured = out.get("structuredContent") or {}
-    b64 = structured.get("screenshot_png_b64") or structured.get("png_b64")
+    b64 = (
+        structured.get("screenshot_jpeg_b64")
+        or structured.get("screenshot_png_b64")
+        or structured.get("screenshot_b64")
+        or structured.get("png_b64")
+    )
     if b64:
         return b64, (structured.get("screenshot_mime_type") or structured.get("mime_type") or None)
     return None, None

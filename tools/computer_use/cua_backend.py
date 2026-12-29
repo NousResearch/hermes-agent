@@ -142,6 +142,27 @@ def _computer_use_max_image_dimension() -> Optional[int]:
         dim = 1456
     return dim if dim > 0 else None
 
+
+def _computer_use_screenshot_format() -> str:
+    """``computer_use.screenshot_format`` wire encoding (default ``'jpeg'``; ``'png'`` opt-in)."""
+    fmt = str(_computer_use_cfg().get("screenshot_format", "jpeg") or "jpeg").strip().lower()
+    return "png" if fmt == "png" else "jpeg"
+
+
+def _computer_use_screenshot_quality() -> int:
+    """``computer_use.screenshot_quality`` JPEG quality 1..100 (default 75)."""
+    try:
+        q = int(_computer_use_cfg().get("screenshot_quality", 75))
+    except (TypeError, ValueError):
+        q = 75
+    return max(1, min(100, q))
+
+
+def _computer_use_post_action_wait() -> str:
+    """``computer_use.post_action_wait`` driver settle policy (default ``'none'``; ``'default'`` keeps driver wait)."""
+    val = str(_computer_use_cfg().get("post_action_wait", "none") or "none").strip().lower()
+    return val if val in {"none", "fast", "default"} else "none"
+
 def desktop_identity(env: Optional[dict[str, str]] = None) -> str:
     """The screen a backend spawned from ``env`` acts on: its DISPLAY (``''`` when none). Recorded next to the
     cached backend so a Bot Desktop that starts (or restarts on another number) AFTER the backend was cached is
@@ -446,6 +467,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             if _cua_no_overlay():  # belt-and-suspenders when --no-overlay is unsupported or ignored
                 self._best_effort("set_agent_cursor_enabled failed",
                                   self.set_agent_cursor_enabled, False, cursor_id=self._session_id)
+                self._best_effort("set_config(cursor.motion.timing=native) failed",
+                                  self.set_config, **{"cursor.motion.timing": "native"})
 
     def stop(self) -> None:
         if hasattr(self, "notebook"):
@@ -489,6 +512,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._invalidated_indices: set[int] = set()
         self._write_only_indices: set[int] = set()
         self._snapshot_read: Optional[tuple[dict[str, Any], Any]] = None  # (request, the window_bounds it saw)
+        self._apps_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
 
     _pages: Optional[PageReader] = None
 
@@ -686,6 +710,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                                 message=f"element {idx} has no token from the latest capture — call capture first")
         if inject_session:  # setdefault preserves any explicit session a caller already supplied
             args.setdefault("session", self._session_id)
+        if "post_action_wait" not in args:
+            wait_mode = _computer_use_post_action_wait()
+            if wait_mode != "default" and self._session.supports_input_property(name, "post_action_wait") is True:
+                args["post_action_wait"] = wait_mode
         try:
             out = self._session.call_tool(name, args)
         except Exception as e:

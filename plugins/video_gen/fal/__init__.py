@@ -116,6 +116,14 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                                      "minimax/h3-max/camera-controls", duration_int=True, resolutions=("480P", "768P", "1080P"),
                                      resolution_aliases=_H3_MAX_TURBO_ALIASES, durations=(1, 15), direct_static_payload={"prompt_expansion_mode": "balanced"},
                                      seed=True, camera_param_key="free_camera_preset", camera_motions=_H3_MAX_CAMERA_PRESETS),
+    # HeyGen Video (Oct 2026): MiniMax H3 post-trained by HeyGen, $0.02/s at 480p/768p, $0.06/s at 1080p/2k. Lower-case
+    # 480p/768p/1080p/2k enum (the tool's 720p maps to 768p; "2K" needs the identity alias), int duration 5-15, `seed` on both
+    # endpoints, sound always generated (no toggle). The i2v schema declares no aspect_ratio — the clip follows the image.
+    "heygen-video": _family("HeyGen Video", "~30-90s", "cheap", "HeyGen post-train of MiniMax H3. Speaking characters with their own sound, "
+                            "5-15s, $0.02/s up to 768p.", "heygen/heygen-video/text-to-video", "heygen/heygen-video/image-to-video",
+                            duration_int=True, image_drop_keys=("aspect_ratio",), aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "768p", "1080p", "2k"),
+                            resolution_aliases={"540p": "480p", "720p": "768p", "2k": "2k", "1440p": "2k", "2160p": "2k", "4k": "2k"},
+                            durations=(5, 15), audio_native=True, seed=True),
     "flux-3": _family("FLUX 3 (via FAL)", "~60-120s", "premium", "Black Forest Labs frontier video. Native audio, 5-20s, 8 aspect ratios.",
                       "blackforestlabs/flux-3/text-to-video", "blackforestlabs/flux-3/image-to-video", duration_int=True,  # enum "auto" | 5..20 ints
                       aspect_ratios=("21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"), resolutions=("720p", "1080p", "1440p", "2160p"), durations=(5, 20), audio=True),

@@ -1533,7 +1533,7 @@ class ContextCompressor(
         args = _redact_compaction_text(arguments or "")
         args = args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
         # Legacy records carry the JSON form typed input sends, so the input cap counts its escaped quotes too.
-        return call_arguments(args) if getattr(self, "tail_mode", "lean") == "legacy" else args
+        return call_arguments(args) if self.tail_mode == "legacy" else args
 
     def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
         return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)

@@ -1,0 +1,28 @@
+name: hermes-tiny-tv
+title: Hermes Tiny TV
+repo: https://github.com/MrRosc/hermes-tiny-tv
+sha: 2fa618cf898f592e875f81986bb81d6e9700b5c7
+maintainer: MrRosc
+tier: community
+category: general
+version: "0.1.0-alpha.7"
+requires_hermes: ">=1.1.1"
+description: Watch Hermes think, search and code on a tiny USB display or in a desktop window. A bell shows pending Telegram reports.
+docs_url: https://github.com/MrRosc/hermes-tiny-tv/blob/2fa618cf898f592e875f81986bb81d6e9700b5c7/docs/install.md
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/MrRosc/hermes-tiny-tv/2fa618cf898f592e875f81986bb81d6e9700b5c7/docs/media/hermes-tiny-tv.gif
+  - https://raw.githubusercontent.com/MrRosc/hermes-tiny-tv/2fa618cf898f592e875f81986bb81d6e9700b5c7/docs/media/hermes-tiny-tv-banner.gif
+known_issues:
+  - "Live activity requires an allowed Telegram sender and a separate viewer. The demo runs without a device."
+  - "The optional bell reads the profile's shared reply index. Acknowledge reports in the owner's private chat with /tvseen or /tvseen_all."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_end
+    - on_tool_start
+    - post_tool_call
+    - pre_gateway_dispatch
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

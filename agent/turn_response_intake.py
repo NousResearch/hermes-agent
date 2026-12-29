@@ -313,3 +313,59 @@ def normalize_model_response(
         agent._codex_incomplete_retries = 0
         agent._codex_reasoning_only_streak = 0
     return _verdict("fallthrough")
+
+
+def process_turn_response(agent, state) -> tuple[str, dict[str, Any] | None]:
+    """Run the normal response phases; a repetition recovery is answer-only and terminal."""
+    from agent.conversation_loop import _run_phase
+    from agent.stream_delivery import settle_repetition_recovery_stream
+    from agent.turn_final_response import finish_text_response
+    from agent.turn_loop_errors import handle_outer_loop_error
+    from agent.turn_repetition_recovery import end_repetition_recovery
+    from agent.turn_tool_round import run_tool_round
+
+    def _settle_recovered_result(result: Any) -> None:
+        """Publish the adjudicated recovery outcome on the stream observer channel (once)."""
+        result = result if isinstance(result, dict) else {}
+        if result.get("completed"):
+            settle_repetition_recovery_stream(agent, final_text=str(result.get("final_response") or ""))
+        else:
+            settle_repetition_recovery_stream(
+                agent, final_text="",
+                error=str(result.get("error") or result.get("final_response") or "The recovered answer was not accepted."))
+
+    recovery = state.repetition_retry is not None
+    try:
+        intake = _run_phase(normalize_model_response, agent, state)
+        if intake.action == "return":
+            if recovery:
+                _settle_recovered_result(intake.result)
+            return "return", intake.result
+        if intake.action == "continue":
+            if recovery:
+                return "return", end_repetition_recovery(agent, state,
+                    "The recovered answer was incomplete. No further retry was made.")
+            return "continue", None
+        has_tools = bool(state.assistant_message.tool_calls)
+        if recovery and has_tools:
+            return "return", end_repetition_recovery(agent, state,
+                "The recovered answer requested tools; none were run by the retry.")
+        verdict = _run_phase(run_tool_round if has_tools else finish_text_response, agent, state)
+    except Exception as exc:
+        if not recovery:
+            return _run_phase(handle_outer_loop_error, agent, state, e=exc).action, None
+        logger.debug("Could not finalize a repetition recovery", exc_info=True)
+        return "return", end_repetition_recovery(agent, state,
+            "The recovered answer could not be finalized. No further retry was made.")
+    if recovery and verdict.action == "continue":
+        from agent.turn_finalizer import _drop_transcript_scaffolding
+
+        _drop_transcript_scaffolding(agent, state.messages)
+        return "return", end_repetition_recovery(agent, state,
+            "The recovered answer required further work or verification. No further model request was made.")
+    if recovery:
+        if verdict.action == "break":
+            settle_repetition_recovery_stream(agent, final_text=str(state.final_response or ""))
+        elif verdict.action == "return":
+            _settle_recovered_result(verdict.result)
+    return verdict.action, verdict.result

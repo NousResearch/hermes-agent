@@ -135,6 +135,49 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
     return finish_reason, blank_stop
 
 
+def _book_ledger_only(agent: Any, response: Any, *, messages: Any, api_call_count: Any,
+                      api_duration: Any, compression_attempts: Any,
+                      max_compression_attempts: Any) -> None:
+    """Book a discarded response in the ledger, never as context; safe to call for any response."""
+    from agent.turn_repetition_recovery import _mark_recovery_usage_booked
+
+    record_response_usage(
+        agent, response, messages=messages, api_call_count=api_call_count,
+        api_duration=api_duration, compression_attempts=compression_attempts,
+        max_compression_attempts=max_compression_attempts, accepted=False,
+    )
+    _mark_recovery_usage_booked(response)
+
+
+def _check_recovery_finish_reason(agent: Any, response: Any, *, finish_reason: Any, ledger_only: bool,
+                                  messages: Any, api_call_count: Any, api_duration: Any,
+                                  compression_attempts: Any, max_compression_attempts: Any) -> None:
+    """A repetition-recovery reply is answer-only: refuse any non-stop finish, booking it once."""
+    if finish_reason == "stop":
+        return
+    from agent.turn_repetition_recovery import RepetitionRetryBlocked, _mark_recovery_usage_booked
+
+    if ledger_only:
+        _mark_recovery_usage_booked(response)
+    else:
+        _book_ledger_only(agent, response, messages=messages, api_call_count=api_call_count,
+                          api_duration=api_duration, compression_attempts=compression_attempts,
+                          max_compression_attempts=max_compression_attempts)
+    raise RepetitionRetryBlocked("The recovery did not produce a complete answer.")
+
+
+def _reject_recovery_response(agent: Any, response: Any, *, messages: Any, api_call_count: Any,
+                              api_duration: Any, compression_attempts: Any,
+                              max_compression_attempts: Any, detail: str) -> None:
+    """Book a received recovery response once (ledger only) and raise the typed rejection."""
+    from agent.turn_repetition_recovery import RepetitionRetryBlocked
+
+    _book_ledger_only(agent, response, messages=messages, api_call_count=api_call_count,
+                      api_duration=api_duration, compression_attempts=compression_attempts,
+                      max_compression_attempts=max_compression_attempts)
+    raise RepetitionRetryBlocked(detail)
+
+
 def check_api_response(
     agent: Any, *, response: Any, _retry: Any, thinking_spinner: Any, messages: Any,
     api_messages: Any, api_kwargs: Any, active_system_prompt: Any, conversation_history: Any,
@@ -143,7 +186,7 @@ def check_api_response(
     truncated_tool_call_retries: Any, current_turn_user_idx: Any, api_call_count: Any,
     api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
     _preflight_compression_blocked: Any, _last_preflight_pressure: Any,
-    route_attempts: Optional[RouteAttemptTally] = None,
+    route_attempts: Optional[RouteAttemptTally] = None, repetition_retry=None,
 ) -> ResponseCheckVerdict:
     """Verify ``response`` in the original order. The retry buffer is NOT cleared on success
     (bytes back != usable content); ``_preflight_compression_blocked``/``_last_preflight_pressure``
@@ -190,6 +233,12 @@ def check_api_response(
         return _verdict("return", refused_persistent_result(_refused, messages, api_call_count))
     response_invalid, error_details = validate_response_shape(agent, response)
     if response_invalid:
+        if repetition_retry is not None:
+            _reject_recovery_response(
+                agent, response, messages=messages, api_call_count=api_call_count,
+                api_duration=api_duration, compression_attempts=compression_attempts,
+                max_compression_attempts=max_compression_attempts,
+                detail="The recovery did not return a valid provider response.")
         # Charge the original route before retry/fallback, without pricing discarded context.
         if agent.api_mode == "chat_completions" and is_metered_empty_completion(response):
             record_response_usage(
@@ -238,11 +287,16 @@ def check_api_response(
     # A blank stop goes to the empty-response retry/terminal path: same, ledger only.
     _ledger_only = finish_reason in ("content_filter", "length") or _blank_stop
     if _ledger_only:
-        record_response_usage(
+        _book_ledger_only(
             agent, response, messages=messages, api_call_count=api_call_count,
             api_duration=api_duration, compression_attempts=compression_attempts,
-            max_compression_attempts=max_compression_attempts, accepted=False,
+            max_compression_attempts=max_compression_attempts,
         )
+    if repetition_retry is not None:
+        _check_recovery_finish_reason(
+            agent, response, finish_reason=finish_reason, ledger_only=_ledger_only,
+            messages=messages, api_call_count=api_call_count, api_duration=api_duration,
+            compression_attempts=compression_attempts, max_compression_attempts=max_compression_attempts)
 
     # HTTP-200 refusals are deterministic: one fallback try, else return the refusal.
     if finish_reason == "content_filter":
@@ -294,13 +348,16 @@ def check_api_response(
             api_duration=api_duration, compression_attempts=compression_attempts,
             max_compression_attempts=max_compression_attempts,
         )
+        from agent.turn_repetition_recovery import _mark_recovery_usage_booked
+        _mark_recovery_usage_booked(response)
         compression_attempts = _usage_outcome.compression_attempts
         if _usage_outcome.rearmed:
             _preflight_compression_blocked = False
             _last_preflight_pressure = None
     # Arm a bounded replay (smallest output cap) of THIS request before the clock's guaranteed window
     # ends, so a tool round longer than the TTL does not turn the next request into a full-price cache write.
-    start_prompt_cache_warming(agent, api_kwargs, response)
+    if repetition_retry is None:
+        start_prompt_cache_warming(agent, api_kwargs, response)
 
     _retry.has_retried_429 = False
     # Clearing Nous rate-limit state proves the limit reset so other sessions may resume.

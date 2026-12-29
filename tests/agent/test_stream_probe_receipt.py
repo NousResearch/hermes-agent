@@ -170,7 +170,7 @@ def test_replacement_worker_revalidates_route_after_stream_start_emitter(agent, 
         agent.model = "new/model"
         return fn()
 
-    monkeypatch.setattr(h, "_with_stream_emitters", _switch_in_emitter)
+    monkeypatch.setattr(h, "with_stream_emitters", _switch_in_emitter)
     call = h._StreamingCall(agent, {"model": "old/model", "messages": []}, None)
     orig_err = httpx.ReadError("drop")
     call._last_retry_error = orig_err

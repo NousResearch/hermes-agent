@@ -223,6 +223,28 @@ Each recovery episode in a turn gets one receipt, even when the internal retry c
 
 A model that keeps sending tool arguments that are not a JSON object gets two recovery rounds, which is nine responses. After that the turn ends with `failure_reason: malformed_tool_call` and the receipt reads `exhausted`.
 
+### Reasoning repetition cut
+
+On a supported local Inkling 2 Chat Completions route, a live repetition-guard cut in the
+reasoning channel can get one lower-effort, answer-only request on the same route. Hermes
+verifies the lower effort with the server's stateless `/apply-template` endpoint using a
+synthetic prompt. It reuses the original request and committed read-only tool results, but
+does not dispatch tools from the recovery response. It does not resend partial reasoning or
+change the session's reasoning settings.
+
+Recovery is skipped if the checkpoint or effort cannot be verified, a tool might have
+changed state, or the cut attempt already started an answer. Stop, drain, lease, and turn
+budget still apply. A second loop ends the turn without another attempt or provider fallback.
+Ordinary truncation and provider errors keep their existing recovery paths.
+
+Retry deltas stay buffered until response intake decides the outcome. The terminal stream
+observer event is then published once, with the validated answer (after output transforms)
+or the rejection error — never discarded partial text. The guard cut and any received but
+rejected retry response are each booked once to the session usage ledger without entering the
+context; an unsent retry is not charged. A fresh per-attempt `traceparent` span from Managed
+Relay is the only request metadata excluded from the checkpoint equality check; every other
+header, the route, credential digest, and request body still have to match exactly.
+
 ## Compression and Persistence
 
 ### When Compression Triggers

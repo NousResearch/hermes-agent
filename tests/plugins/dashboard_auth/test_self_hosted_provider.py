@@ -31,7 +31,7 @@ from fastapi.testclient import TestClient
 
 import plugins.dashboard_auth.self_hosted as oidc_plugin
 from hermes_cli import web_server
-from hermes_cli.config import load_config
+from hermes_cli.config import get_config_path, load_config
 from hermes_cli.dashboard_auth import (
     InvalidCodeError,
     ProviderError,
@@ -775,9 +775,9 @@ class TestSigninAllowlist:
             self._login(provider, rsa_keypair, email="a.l.i.c.e@example.org")
 
     def test_case_insensitive_for_any_domain(self, rsa_keypair):
-        provider = _make_provider(rsa_keypair, allowed_emails=["Alice@Example.ORG"])
-        session = self._login(provider, rsa_keypair, email="ALICE@example.org")
-        assert isinstance(session, Session)
+        provider = _make_provider(rsa_keypair, allowed_emails=["Alice@Example.ORG", "Zoë@Example.org"])
+        for email in ("ALICE@example.org", "zoë@example.org"):
+            assert isinstance(self._login(provider, rsa_keypair, email=email), Session)
 
     def test_case_folding_is_ascii_only(self, rsa_keypair):
         # str.lower() turns the Kelvin sign into a plain "k": another mailbox, not another spelling.
@@ -1030,6 +1030,10 @@ class TestPluginRegister:
     def test_config_loader_error_does_not_drop_the_list(self, register_from_file, monkeypatch):
         monkeypatch.setattr("hermes_cli.config.load_config", MagicMock(side_effect=RuntimeError("boom")))
         assert "config.yaml could not be read" in register_from_file(self._LIST.encode())
+        get_config_path().unlink()  # no file, so no list to lose
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        ctx.register_dashboard_auth_provider.assert_called_once()
 
     def test_absent_allowed_emails_keeps_allow_all(self, patch_config, monkeypatch):
         patch_config(

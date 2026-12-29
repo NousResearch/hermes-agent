@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import string
 import threading
 import time
 import urllib.parse
@@ -60,6 +61,8 @@ _DISCOVERY_CACHE_TTL_SEC = 3600
 
 LAST_SKIP_REASON: str = ""
 
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
 
 def _require_https_or_loopback(url: str, *, field: str) -> str:
     """Reject non-HTTPS endpoint URLs (loopback http allowed) so a misconfigured
@@ -75,8 +78,7 @@ def _normalize_email(email: str) -> str:
     letters onto ASCII ones), and for ``@gmail.com`` without dots in the local part (Google treats
     ``a.lice@gmail.com`` and ``alice@gmail.com`` as one account). ``""`` when *email* is not a
     name and a domain."""
-    address = email.strip()
-    local, _, domain = (address.lower() if address.isascii() else address).rpartition("@")
+    local, _, domain = email.strip().translate(_ASCII_LOWER).rpartition("@")
     if domain == "gmail.com":
         local = local.replace(".", "")
     return f"{local}@{domain}" if local and domain else ""
@@ -104,6 +106,8 @@ def _allowlist_may_be_lost(section: dict) -> bool:
         return False
     try:
         text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
+    except FileNotFoundError:
+        return False
     except OSError:
         return section.fallback == "defaults"  # an earlier good copy says there was no list
     return "\x00" in text or "allowed_emails" in text  # NUL: UTF-16, which hides the key

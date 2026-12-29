@@ -33,6 +33,14 @@ timeout without one), on cancellation, or when the pass is discarded. A pass
 that compaction or a session boundary supersedes is cancelled: its summary
 stream is closed instead of being billed to completion for nothing.
 
+On the ChatGPT Codex subscription the server condenses the chat, so the pass there asks it for its encrypted
+checkpoint instead of writing a summary (``modes.native.checkpoint_ahead``): the chat's last request exactly as
+sent, plus a ``compaction_trigger``, over HTTP beside the chat's own WebSocket. It covers every row before the
+newest assistant row. At the trigger ``modes.native`` attaches the checkpoint to that assistant row, so it and
+every later row stay verbatim. State, matching, waiting, cancelling and saving are the ones below; a window's
+``route`` (model, instructions and tools it was asked with) must match too, and tells the two kinds apart. One
+such pass runs per approach to the trigger, whatever became of it, and the user's Stop cancels it.
+
 State is per compressor. A completed summary outlives its agent: when the chat
 closes (the agent is released or evicted, the session ends, the user switches
 to another chat, or the compressor is rebound to another id) it is saved on the session row (``SAVED_SUMMARY_KEY`` in its
@@ -146,6 +154,8 @@ class _Window:
     compress_start: int
     compress_end: int
     identities: tuple[_Identity, ...]  # one per message of ``messages[:compress_end]``
+    # Digest of the model, instructions and tools a server checkpoint was asked with; None for a text summary.
+    route: Optional[str] = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -156,6 +166,26 @@ class PreparedSummary(_Window):
     telemetry: dict[str, Any] = field(default_factory=dict, compare=False)  # _SUMMARY_CALL_TELEMETRY of the pass
     waited: Optional[float] = field(default=None, compare=False)  # seconds the taking compaction waited on the pass
     restored: bool = field(default=False, compare=False)  # loaded from the session row a closed agent saved it on
+
+
+@dataclass(frozen=True)
+class PreparedCheckpoint(_Window):
+    """A server checkpoint of the rows before ``compress_end - 1``, the assistant row it will be attached to."""
+
+    items: tuple[dict[str, Any], ...] = field(compare=False)
+    waited: Optional[float] = field(default=None, compare=False)
+    restored: bool = field(default=False, compare=False)
+
+
+_Prepared = PreparedSummary | PreparedCheckpoint
+
+
+class _PassFailed(Exception):
+    """A pass that ended without anything to publish; ``retry_after`` is the summariser's own cooldown."""
+
+    def __init__(self, error: str, failure_class: Optional[str], retry_after: float = 0.0) -> None:
+        super().__init__(error)
+        self.failure_class, self.retry_after = failure_class, retry_after
 
 
 class _PendingPass:
@@ -293,7 +323,8 @@ def defer_for_running_prepared(
 
     reserve = _next_output_reserve(agent)
     fits = reserve is not None and projected_request_fits(agent, messages, active_system_prompt, request_tokens, reserve)
-    pending = _matching_running_pass(compressor, prepared, messages, session_id) if fits else None
+    pending = _matching_running_pass(
+        compressor, prepared, messages, session_id, _checkpoint_route(agent)) if fits else None
     from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
     from agent.context_engine import ContextEngine
 
@@ -313,10 +344,21 @@ def defer_for_running_prepared(
     return True
 
 
+def _checkpoint_route(agent: Any) -> Optional[str]:
+    """What a checkpoint for *agent*'s next request must have been asked with; None where text summaries are."""
+    from agent.compaction.modes.native import checkpoint_route, native_compaction_enabled
+
+    return checkpoint_route(agent) if native_compaction_enabled(agent) else None
+
+
 def _matching_running_pass(
     compressor: Any, prepared: PreparedCompaction, messages: list[dict[str, Any]], session_id: str,
+    route: Optional[str] = None,
 ) -> Optional[_PendingPass]:
-    """The running pass whose window still splices into *messages* at the tail cut compress() would take."""
+    """The running pass whose window still splices into *messages*: at the tail cut compress() would take, or,
+    with the chat's *route*, a checkpoint pass that fits it."""
+    if route is not None:
+        return prepared.matching_running_pass(messages, session_id, 0, route)
     engine = _preparing_engine(compressor)
     if engine is not None:
         working, _pruned, start, _end = engine._plan_compaction_window(messages)
@@ -370,11 +412,15 @@ def is_deferred_prepared_active(agent: Any) -> bool:
     return False
 
 
-def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, start: int) -> Optional[_Miss]:
+def _mismatch(
+    window: _Window, messages: list[dict[str, Any]], session_id: str, start: int, route: Optional[str] = None,
+) -> Optional[_Miss]:
     """Why *window* cannot splice into ``messages`` with the head ending at ``start``, or None. The fresh tail
     cut is not consulted: the candidate's boundary is where the tail starts (one summary, never redone)."""
     if window.session_id != session_id:
         return _Miss("other_session", "another session")
+    if window.route != route:
+        return _Miss("superseded", "asked for another model, instructions, tools or kind of compaction")
     if window.compress_start != start:
         return _Miss("head_moved", f"head moved ({window.compress_start} -> {start})")
     if window.compress_end > len(messages):
@@ -394,22 +440,24 @@ def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, 
     return None
 
 
-def _origin(entry: Optional[PreparedSummary]) -> Optional[str]:
+def _origin(entry: Optional[_Prepared]) -> Optional[str]:
     """The ``origin`` a compaction-side event of *entry* records: ``restored`` for a summary a closed chat saved."""
     return "restored" if entry is not None and entry.restored else None
 
 
-def _saved_row(entry: PreparedSummary) -> dict[str, Any]:
+def _saved_row(entry: _Prepared) -> dict[str, Any]:
     """*entry* as the JSON object saved on the session row. The pass's per-call summary state (the summary model it
     fell back to, its aux failure) is the closed agent's and is not saved: the next agent resolves its own."""
-    return {
+    row = {
         "version": _SAVED_VERSION, "session_id": entry.session_id, "compress_start": entry.compress_start,
         "compress_end": entry.compress_end, "identities": [list(identity) for identity in entry.identities],
-        "summary": entry.summary, "body": entry.body, "telemetry": entry.telemetry,
     }
+    if isinstance(entry, PreparedCheckpoint):  # a release without checkpoints finds no summary and drops the row
+        return {**row, "route": entry.route, "checkpoint": list(entry.items)}
+    return {**row, "summary": entry.summary, "body": entry.body, "telemetry": entry.telemetry}
 
 
-def _from_saved_row(row: Any) -> Optional[PreparedSummary]:
+def _from_saved_row(row: Any) -> Optional[_Prepared]:
     """The summary a saved row holds, or None for a row this version cannot read."""
     try:
         if row.get("version") != _SAVED_VERSION:
@@ -420,6 +468,11 @@ def _from_saved_row(row: Any) -> Optional[PreparedSummary]:
         # transcript, so a short list would vouch only for the messages it covers.
         if not 0 <= start < end or len(identities) != end:
             return None
+        if "checkpoint" in row:
+            return PreparedCheckpoint(
+                str(row["session_id"]), start, end, identities, items=tuple(dict(item) for item in row["checkpoint"]),
+                route=str(row["route"]), restored=True,
+            )
         return PreparedSummary(
             str(row["session_id"]), start, end, identities,
             str(row["summary"]), str(row["body"]), telemetry=dict(row.get("telemetry") or {}), restored=True,
@@ -469,13 +522,13 @@ class PreparedCompaction:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._entry: Optional[PreparedSummary] = None
+        self._entry: Optional[_Prepared] = None
         self._pending: Optional[_PendingPass] = None  # the one pass allowed to publish
         self._retry_after = 0.0  # monotonic; set by a failed pass
         # Set by the first compaction that needed memory-provider context; such compactions summarise fresh.
         self._needs_provider_context = False
         self._busy_window: Optional[tuple[str, int, int]] = None  # last window the slot cap refused (counted once)
-        self._taken: Optional[PreparedSummary] = None  # handed to compress(), not yet spliced by adopt()
+        self._taken: Optional[_Prepared] = None  # handed to compress(), not yet spliced by adopt()
         # The attempt that spliced the last summary. Lives here, not on the compressor, because a pre-commit
         # cancel restores the compressor's attempt telemetry (and its prepared_summary flag) before the
         # attempt record is emitted.
@@ -485,6 +538,10 @@ class PreparedCompaction:
         # The held candidate is not yet checked against the live transcript: it was restored from the
         # session row, or held across a rewind on this agent (revalidate()).
         self._unchecked = False
+        # The chat's last request and the rows it carried, from its send to the next pass hook.
+        self._sent: Optional[tuple[dict[str, Any], int]] = None
+        # A checkpoint pass was started since the prompt last read below the band: no other one is paid for.
+        self._checkpoint_spent = False
 
     def _count_unspliced(self) -> None:
         """A summary take() handed out that adopt() never spliced (the compaction aborted or no-opped after
@@ -498,6 +555,7 @@ class PreparedCompaction:
         """Drop the candidate and cancel a running pass (it can no longer publish); ``code`` is the closed
         reason opt-in shared metrics count."""
         self._count_unspliced()
+        self._sent = None
         with self._lock:
             entry, pending, self._entry, self._pending = self._entry, self._pending, None, None
             if pending is not None:
@@ -594,8 +652,8 @@ class PreparedCompaction:
         window = entry if entry is not None else (pending.window if pending is not None else None)
         if window is None:
             return
-        working = compressor._plan_compaction_window(messages)[0]
-        miss = _mismatch(window, working, compressor._session_id, window.compress_start)
+        working = messages if window.route is not None else compressor._plan_compaction_window(messages)[0]
+        miss = _mismatch(window, working, compressor._session_id, window.compress_start, window.route)
         if miss is not None:
             # Only this thread starts passes, so what is held now is this window (a pass may have published it).
             self.discard(f"splice miss ({miss})", miss.code)
@@ -622,7 +680,7 @@ class PreparedCompaction:
         )
 
     def matching_running_pass(
-        self, messages: list[dict[str, Any]], session_id: str, start: int,
+        self, messages: list[dict[str, Any]], session_id: str, start: int, route: Optional[str] = None,
     ) -> Optional[_PendingPass]:
         """Read-only peek: return the actively running pass when it matches *messages* at
         planned *start* and no completed summary is ready to splice yet. Never clears
@@ -635,7 +693,7 @@ class PreparedCompaction:
             return None
         if pending.done.is_set() or pending.cancelled.is_set():
             return None
-        if _mismatch(pending.window, messages, session_id, start) is not None:
+        if _mismatch(pending.window, messages, session_id, start, route) is not None:
             return None
         return pending
 
@@ -648,9 +706,43 @@ class PreparedCompaction:
                 and not pending.cancelled.is_set()
             )
 
+    def take_checkpoint(
+        self, messages: list[dict[str, Any]], session_id: str, route: str,
+    ) -> Optional[PreparedCheckpoint]:
+        """``take`` for a compaction by server checkpoint. A held text summary (the chat ran on another model)
+        is left alone, as the inline checkpoint request leaves it."""
+        with self._lock:
+            held = self._entry or (self._pending.window if self._pending is not None else None)
+        if held is None or held.route is None:
+            return None
+        taken = self._take(messages, session_id, 0, eligible=True, route=route)
+        return taken if isinstance(taken, PreparedCheckpoint) else None
+
+    def checkpoint_attached(self, taken: PreparedCheckpoint, attempt_id: Optional[str]) -> None:
+        """The compaction *attempt_id* attached *taken*: it is counted as used."""
+        with self._lock:
+            if self._taken is taken:
+                self._taken = None
+            self.spliced_attempt_id = attempt_id
+        _record("used", wait_seconds=taken.waited, origin=_origin(taken))
+
+    def stop_checkpoint_pass(self) -> None:
+        """The user pressed Stop: close a running checkpoint request (its thread then clears it)."""
+        self._sent = None
+        with self._lock:
+            if self._pending is not None and self._pending.window.route is not None:
+                self._pending.cancel("host_cancelled")
+
     def take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool,
     ) -> Optional[PreparedSummary]:
+        """The text summary ``compress()`` splices, under the rules of ``_take``; a held checkpoint is dropped."""
+        taken = self._take(messages, session_id, start, eligible=eligible, route=None)
+        return taken if isinstance(taken, PreparedSummary) else None
+
+    def _take(
+        self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool, route: Optional[str],
+    ) -> Optional[_Prepared]:
         """The completed candidate when it still covers the same messages after ``compress()``'s head, else
         what a running pass whose window does publishes while this compaction waits for it, else None. Either way the state is
         cleared and a running pass is cancelled: this compaction consumes or supersedes it."""
@@ -663,11 +755,11 @@ class PreparedCompaction:
             "provider_context" if self._needs_provider_context else "fresh_required", "fresh summary required",
         )
         if reason is None and entry is not None:
-            reason = _mismatch(entry, messages, session_id, start)
+            reason = _mismatch(entry, messages, session_id, start, route)
         waited = None
         try:
             if eligible and (entry is None or reason is not None):
-                if pending is not None and _mismatch(pending.window, messages, session_id, start) is None:
+                if pending is not None and _mismatch(pending.window, messages, session_id, start, route) is None:
                     wait_started = time.monotonic()
                     with pending.clock.share_with_waiter():
                         entry, reason = self._await(pending)
@@ -680,7 +772,7 @@ class PreparedCompaction:
                     reason = _Miss(
                         "running_not_fit", "running pass does not fit",
                     ) if pending is not None else _Miss("none", "no candidate")
-            if reason is None and entry is not None:
+            if reason is None and isinstance(entry, PreparedSummary):
                 reason = _no_shrink(entry, messages, start)
         finally:
             with self._lock:
@@ -707,7 +799,7 @@ class PreparedCompaction:
             self._taken = taken
         return taken
 
-    def _await(self, pending: _PendingPass) -> tuple[Optional[PreparedSummary], Optional[_Miss]]:
+    def _await(self, pending: _PendingPass) -> tuple[Optional[_Prepared], Optional[_Miss]]:
         """Wait on the compacting thread for *pending*: what it published, or None and why (the host's
         deadline, or the compression aux timeout without one; a host cancel; a discard; a failed pass).
         Meanwhile the pass's streamed progress and local prompt reading feed this thread's hooks, so the
@@ -769,9 +861,42 @@ class PreparedCompaction:
         threshold = plan.threshold_tokens
         band_floor = int(threshold * (1 - PREPARE_BAND_RATIO))
         if tokens <= 0 or threshold <= 0 or tokens < band_floor:
+            self._checkpoint_spent = False  # the next time the prompt gets here is another approach
             return True
         now = time.monotonic()
         return now < compressor._summary_failure_cooldown_until or now < self._retry_after
+
+    def _plan_summary(
+        self, compressor: Any, messages: list[dict[str, Any]],
+    ) -> Optional[tuple[_Window, list[dict[str, Any]], Optional[str]]]:
+        """``(window, pruned rows, focus)`` of the next text summary, or None when there is nothing to prepare."""
+        working, _pruned, start, end = compressor._plan_compaction_window(messages)
+        if start >= end:
+            return None
+        worker = _worker_copy(compressor)
+        # Same handoff rehydration and window rows compress() uses (mutates only the worker).
+        scan = worker._scan_window_handoffs(working, start, end, working[start:end])
+        # A handoff inside the protected tail is left to compress().
+        if scan.tail_start != end or not scan.turns_to_summarize:
+            return None
+        focus = worker._derive_auto_focus_topic(working)
+        return _Window(compressor._session_id, start, end, prefix_identities(working, end)), working, focus
+
+    def _claim(self, window: _Window, origin: str) -> Optional[_PendingPass]:
+        """Take a slot and publish the pass for *window*, or None. Never queue threads that retain transcripts
+        while every slot is busy."""
+        key = (window.session_id, window.compress_start, window.compress_end)
+        if not _slots.acquire(blocking=False):
+            if self._busy_window != key:  # count refused passes, not tool batches
+                self._busy_window = key
+                _record("skipped_busy", origin=origin)
+            return None
+        with self._lock:
+            if self._pending is not None or self._entry is not None:
+                _slots.release()
+                return None
+            token = self._pending = _PendingPass(window)
+        return token
 
     def maybe_prepare(
         self, agent: Any, compressor: Any, messages: list[dict[str, Any]], origin: str,
@@ -779,6 +904,7 @@ class PreparedCompaction:
         """Start the pass when the next compaction is near and none ran yet; returns the started thread.
         Never raises."""
         token: Optional[_PendingPass] = None
+        sent, self._sent = self._sent, None
         try:
             self._count_unspliced()
             if self._blocked(agent, compressor, origin):
@@ -786,45 +912,48 @@ class PreparedCompaction:
             self.restore(compressor)
             if self._unchecked:
                 self._check_held(compressor, messages)
+            route = _checkpoint_route(agent)
             with self._lock:
-                if self._pending is not None or self._entry is not None:
+                held = self._entry or (self._pending.window if self._pending is not None else None)
+            if held is not None:
+                if held.route == route:
                     return None  # one summary per compaction: later messages join the tail at the splice
-            working, _pruned, start, end = compressor._plan_compaction_window(messages)
-            if start >= end:
-                return None
-            worker = _worker_copy(compressor)
-            # Same handoff rehydration and window rows compress() uses (mutates only the worker).
-            scan = worker._scan_window_handoffs(working, start, end, working[start:end])
-            if scan.tail_start != end:
-                return None  # a handoff inside the protected tail: leave it to compress()
-            if not scan.turns_to_summarize:
-                return None
-            focus = worker._derive_auto_focus_topic(working)
-            window = _Window(compressor._session_id, start, end, prefix_identities(working, end))
-            # Never queue threads that retain transcripts while every slot is busy.
-            if not _slots.acquire(blocking=False):
-                if self._busy_window != (window.session_id, start, end):  # count refused passes, not tool batches
-                    self._busy_window = (window.session_id, start, end)
-                    _record("skipped_busy", origin=origin)
-                return None
-            with self._lock:
-                if self._pending is not None or self._entry is not None:
-                    _slots.release()
-                    return None
-                token = self._pending = _PendingPass(window)
-            # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
-            # archives what it replaces once its summary is adopted (summarize first, archive after).
-            from agent.compaction.attempt import summary_view
-
-            source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
-            worker = _worker_copy(compressor)  # the gating scan mutated the first copy
-            turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize
+                self.discard("the chat moved to another model, instructions or tools", "superseded")
+            # Profile and secret scope ride the contextvars into the pass.
             from agent.memory_provider import spawn_context_thread
 
-            # Profile and secret scope ride the contextvars into the pass.
-            thread = spawn_context_thread(
-                self._run_pass, name="compaction-prepare", args=(worker, copy.deepcopy(turns), focus, token, origin),
-            )
+            if route is not None:
+                from agent.compaction.modes.native import checkpoint_ahead
+
+                request = None if self._checkpoint_spent else checkpoint_ahead(agent, messages, sent)
+                if request is None:
+                    return None
+                end = request.covered + 1  # with the assistant row the checkpoint goes on
+                window = _Window(compressor._session_id, 0, end, prefix_identities(messages, end), route=route)
+                token = self._claim(window, origin)
+                if token is None:
+                    return None
+                self._checkpoint_spent = True
+                thread = spawn_context_thread(
+                    self._run_checkpoint_pass, name="compaction-prepare", args=(request, token, origin))
+            else:
+                plan = self._plan_summary(compressor, messages)
+                token = self._claim(plan[0], origin) if plan is not None else None
+                if plan is None or token is None:
+                    return None
+                (window, working, focus), start = plan, token.window.compress_start
+                # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
+                # archives what it replaces once its summary is adopted (summarize first, archive after).
+                from agent.compaction.attempt import summary_view
+
+                end = window.compress_end
+                source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
+                worker = _worker_copy(compressor)  # the gating scan mutated the first copy
+                turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize
+                thread = spawn_context_thread(
+                    self._run_pass, name="compaction-prepare",
+                    args=(worker, copy.deepcopy(turns), focus, token, origin),
+                )
             thread.start()
             _record("pass_started", origin=origin)
             return thread
@@ -842,43 +971,81 @@ class PreparedCompaction:
     def _run_pass(
         self, worker: Any, turns: list[dict[str, Any]], focus: Optional[str], token: _PendingPass, origin: str,
     ) -> None:
+        """Write the text summary of *turns* on *worker*."""
+
+        def summarize() -> _Prepared:
+            from agent.compaction.modes.summary_call_state import SummaryCallState, summary_failure_class
+
+            window, summary = token.window, worker._generate_summary(turns, focus_topic=focus)
+            if not summary:
+                raise _PassFailed(
+                    worker._last_summary_error or "summariser returned nothing", summary_failure_class(worker),
+                    worker._summary_failure_cooldown_until,
+                )
+            telemetry = worker._active_compression_telemetry or {}
+            return PreparedSummary(
+                window.session_id, window.compress_start, window.compress_end, window.identities,
+                summary, worker._previous_summary,
+                call_state=SummaryCallState.of(worker),
+                telemetry={key: telemetry.get(key) for key in _SUMMARY_CALL_TELEMETRY},
+            )
+
+        self._publish(summarize, token, origin, f"turns={len(turns)}")
+
+    def _run_checkpoint_pass(self, request: Any, token: _PendingPass, origin: str) -> None:
+        """Ask the server for the checkpoint *request* (``native.CheckpointRequest``) describes."""
+
+        def ask() -> _Prepared:
+            window = token.window
+            try:
+                items = request.send()
+            except Exception as exc:  # health: allow BLE001 -- whatever refused it, compaction asks again inline
+                raise _PassFailed(f"{type(exc).__name__}: {exc}", "exception") from exc
+            if not items:
+                raise _PassFailed("the server returned no checkpoint", "exception")
+            return PreparedCheckpoint(
+                window.session_id, window.compress_start, window.compress_end, window.identities,
+                items=tuple(items), route=window.route,
+            )
+
+        self._publish(ask, token, origin, "server checkpoint")
+
+    def _publish(self, produce: Callable[[], _Prepared], token: _PendingPass, origin: str, what: str) -> None:
+        """Run *produce* on this thread under the pass's cancel, clock and progress hooks and publish what it
+        returns, unless the pass was cancelled or overtaken meanwhile."""
         from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection, aux_progress_hook
-        from agent.compaction.modes.summary_call_state import SummaryCallState, summary_failure_class
         from agent.local_prompt_progress import prompt_reading_hook
         from agent.thread_scoped_output import thread_scoped_silence
 
         window = token.window
-        entry: Optional[PreparedSummary] = None
+        entry: Optional[_Prepared] = None
         event, failure_class = "pass_cancelled", None  # a published summary records pass_completed instead
-        started = time.monotonic()
+        started, retry_after = time.monotonic(), 0.0
         try:
             logger.info(
-                "prepared compaction: pass started session=%s origin=%s window=%d-%d turns=%d",
-                window.session_id, origin, window.compress_start, window.compress_end, len(turns),
+                "prepared compaction: pass started session=%s origin=%s window=%d-%d %s",
+                window.session_id, origin, window.compress_start, window.compress_end, what,
             )
+            failed: Optional[_PassFailed] = None
             with (
                 thread_scoped_silence(), aux_interrupt_protection(cancel_event=token.cancelled),
                 token.clock.bind(), aux_progress_hook(token.touch), prompt_reading_hook(token.read),
             ):
-                summary = worker._generate_summary(turns, focus_topic=focus)
+                try:
+                    entry = produce()
+                except _PassFailed as exc:
+                    failed, retry_after = exc, exc.retry_after
             if token.cancelled.is_set():
+                entry = None
                 logger.info("prepared compaction: pass cancelled session=%s after %.1fs (%s)", window.session_id,
                             time.monotonic() - started, token.cancel_reason)
-            elif summary:
-                telemetry = worker._active_compression_telemetry or {}
-                entry = PreparedSummary(
-                    window.session_id, window.compress_start, window.compress_end, window.identities,
-                    summary, worker._previous_summary,
-                    call_state=SummaryCallState.of(worker),
-                    telemetry={key: telemetry.get(key) for key in _SUMMARY_CALL_TELEMETRY},
-                )
+            elif failed is None:
                 logger.info("prepared compaction: pass completed session=%s window=%d-%d in %.1fs",
                             window.session_id, window.compress_start, window.compress_end, time.monotonic() - started)
             else:
                 logger.warning("prepared compaction: pass failed session=%s after %.1fs: %s", window.session_id,
-                               time.monotonic() - started,
-                               worker._last_summary_error or "summariser returned nothing")
-                event, failure_class = "pass_failed", summary_failure_class(worker)
+                               time.monotonic() - started, failed)
+                event, failure_class = "pass_failed", failed.failure_class
         except AuxiliaryExplicitCancellation:
             # The closed stream raises a BaseException; it must not reach the thread's excepthook (stderr).
             logger.info("prepared compaction: pass cancelled session=%s after %.1fs (%s)", window.session_id,
@@ -895,15 +1062,28 @@ class PreparedCompaction:
                     if entry is not None:
                         self._entry = entry
                     else:
-                        self._retry_after = max(
-                            worker._summary_failure_cooldown_until, time.monotonic() + _FAILED_PASS_BACKOFF_SECONDS,
-                        )
+                        self._retry_after = max(retry_after, time.monotonic() + _FAILED_PASS_BACKOFF_SECONDS)
             token.done.set()
             _slots.release()
             _record(
                 event, origin=origin, reason=token.cancel_reason if event == "pass_cancelled" else None,
                 failure_class=failure_class,
             )
+
+
+def note_main_request(agent: Any, api_kwargs: dict[str, Any], rows: int) -> None:
+    """Keep the chat's outgoing request, which carries its first *rows* messages, until the next pass hook: a
+    checkpoint is asked for with exactly these bytes, so the server reads them from its prompt cache."""
+    _, state = _agent_prepared(agent)
+    if state is not None and agent.api_mode == "codex_responses":
+        state._sent = (api_kwargs, rows)
+
+
+def stop_checkpoint_for_agent(agent: Any) -> None:
+    """The user pressed Stop on *agent*'s turn."""
+    _, state = _agent_prepared(agent)
+    if state is not None:
+        state.stop_checkpoint_pass()
 
 
 def release_for_agent(agent: Any) -> None:

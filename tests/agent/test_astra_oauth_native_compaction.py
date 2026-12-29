@@ -127,6 +127,90 @@ def test_large_context_picker_replays_checkpoint_only_with_native_compaction(mod
     assert any(item.get("content") == old_reply for item in local["input"])
 
 
+@pytest.mark.parametrize("reject_parameter", [False, True])
+@pytest.mark.parametrize("repeats,reserve", [(100_000, 0), (85_000, 32_000)])
+def test_checkpoint_rejection_does_not_send_oversized_plaintext(
+    tmp_path, monkeypatch, reject_parameter, repeats, reserve,
+):
+    import json
+
+    import httpx
+
+    from agent.chat_completion_helpers import estimate_request_context_tokens
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch, mode="true")
+    agent.max_tokens = reserve or None
+    history = _checkpoint_history(agent.model)
+    history[1]["content"] = "discardable " * repeats
+    requests = []
+
+    def send(client, request, **kwargs):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            error = {"code": "invalid_encrypted_content", "message": "The encrypted content could not be verified."}
+            if reject_parameter:
+                error = {"code": "invalid_request_error", "message": "Unknown parameter: 'context_management'"}
+            return httpx.Response(400, request=request, json={"error": error})
+        return httpx.Response(400, request=request, json={"error": {"message": "bad format"}})
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    result = agent.run_conversation("NEW_TASK", conversation_history=history)
+    assert requests[0]["input"][0]["type"] == "compaction"
+    assert "context_management" in requests[0]
+    sizes = [estimate_request_context_tokens(body) for body in requests]
+    assert max(sizes) + reserve <= agent.context_compressor.context_length, sizes
+    assert len(requests) == 1
+    assert result["failure_reason"] == "context_overflow"
+    assert not result.get("compression_exhausted")
+    assert sum(row.get("content") == "NEW_TASK" for row in result["messages"]) == 1
+
+
+def test_checkpoint_retry_compacts_without_repeating_tool(tmp_path, monkeypatch):
+    from tests.agent.test_run_agent_codex_responses import (
+        _codex_message_response, _codex_tool_call_response, _patch_agent_bootstrap,
+    )
+
+    _patch_agent_bootstrap(monkeypatch)
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch, mode="true")
+    history = _checkpoint_history(agent.model)
+    history[2:2] = [row for i in range(30) for row in (
+        {"role": "user", "content": f"question {i}"},
+        {"role": "assistant", "content": "discardable " * 3500},
+    )]
+    requests, calls = [], []
+
+    class RejectedCheckpoint(Exception):
+        status_code = 400
+
+    def respond(kwargs):
+        requests.append(kwargs["input"])
+        if len(requests) == 1:
+            return _codex_tool_call_response()
+        if len(requests) == 2:
+            raise RejectedCheckpoint("invalid_encrypted_content: The encrypted content could not be verified.")
+        return _codex_message_response("done")
+
+    def execute(assistant, messages, task_id, *args):
+        for call in assistant.tool_calls:
+            calls.append(call.id)
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": "TOOL_RESULT"})
+
+    monkeypatch.setattr(agent, "_interruptible_api_call", respond)
+    monkeypatch.setattr(agent, "_execute_tool_calls", execute)
+    monkeypatch.setattr(agent.context_compressor, "_generate_summary", lambda *a, **kw: "LOCAL_SUMMARY")
+    result = agent.run_conversation("NEW_TASK", conversation_history=history)
+    assert result["final_response"] == "done"
+    first, rejected, retry = requests
+    assert first[0]["type"] == rejected[0]["type"] == "compaction"
+    assert "LOCAL_SUMMARY" in str(retry)
+    assert str(retry).count("NEW_TASK") == str(retry).count("TOOL_RESULT") == 1
+    followup = agent.run_conversation("NEXT_TASK", conversation_history=result["messages"])
+    assert followup["final_response"] == "done"
+    assert len(requests) == 4 and str(requests[-1]).count("NEXT_TASK") == 1
+    assert calls == ["call_1"]
+
+
 @pytest.mark.parametrize("mode", [None, "true"])
 def test_new_codex_model_retries_without_native_compaction_on_rejection(tmp_path, monkeypatch, mode):
     agent = _native_codex_agent("future-model", tmp_path, monkeypatch, mode=mode)

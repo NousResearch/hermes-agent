@@ -900,6 +900,7 @@ class PreflightGateVerdict:
     _provider_overflow_recovery_pending: Any
     _last_preflight_pressure: Any
     result: Optional[dict[str, Any]] = None
+    plaintext_retry_pressure: Optional[int] = None
 
 
 def _compaction_committed(agent: Any, result_messages: Any, input_messages: Any) -> bool:
@@ -1758,6 +1759,7 @@ def run_preflight_gate(
     final_response: Any, failed: Any, _turn_exit_reason: Any, _compression_timeout_exhausted: Any,
     _preflight_compression_blocked: Any, _provider_overflow_recovery_pending: Any,
     _last_preflight_pressure: Any, turn_compaction_guard: Any, current_turn_user_idx: Any = None,
+    plaintext_retry_pressure: Optional[int] = None,
 ) -> PreflightGateVerdict:
     """Run the pre-API guard chain in the original order. ``_last_preflight_pressure`` is
     consumed here (set to None) and re-armed only by a compression pass, so a blocked
@@ -1780,6 +1782,11 @@ def run_preflight_gate(
         _last_preflight_pressure=None,
     )
 
+    if plaintext_retry_pressure is not None:
+        # Use the restored wire size once. Keep admission armed through any rebuild,
+        # without charging the compressed request for the discarded history.
+        request_pressure_tokens = max(request_pressure_tokens, plaintext_retry_pressure)
+        v.plaintext_retry_pressure = 0
     _runtime_context_error = _ollama_context_limit_error(agent, request_pressure_tokens)
     if _runtime_context_error:
         v.final_response = _runtime_context_error
@@ -1829,8 +1836,9 @@ def run_preflight_gate(
         agent, v, compressor=_compressor, request_pressure_tokens=request_pressure_tokens,
         provider_overflow_preflight=_provider_overflow_preflight,
         # An anchored figure is real usage + delta: never deferred. Only a whole-context rough
-        # estimate waits for the provider's count.
-        defer_preflight=lambda tokens: _defers_to_real_usage(agent, _compressor, tokens),
+        # estimate waits for the provider's count. A plaintext retry already blocked
+        # at wire admission cannot supply that count. All other session holds still apply.
+        defer_preflight=lambda tokens: not plaintext_retry_pressure and _defers_to_real_usage(agent, _compressor, tokens),
         moa_prepared_request=_moa_prepared_request, system_message=system_message,
         user_message=user_message, max_compression_attempts=max_compression_attempts,
         effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,

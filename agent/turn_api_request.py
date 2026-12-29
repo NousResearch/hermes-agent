@@ -131,10 +131,18 @@ class RequestDeferred(Exception):
     """A main-turn request that no longer fits while its session's background compression runs."""
 
 
+class OversizedPlaintextRetry(Exception):
+    """Removing a Responses checkpoint exposed more history than the window admits."""
+
+    def __init__(self, pressure: int):
+        self.pressure = pressure
+        super().__init__(pressure)
+
+
 def build_request_payload(
     agent: Any, *, api_messages: Any, _moa_prepared_request: Any, tools_for_api: Any,
     system_message: Any, api_call_count: Any, api_request_id: Any, effective_task_id: Any,
-    turn_id: Any, deferred_pressure: int | None = None,
+    turn_id: Any, deferred_pressure: int | None = None, check_plaintext_retry: bool = False,
 ) -> ApiRequestBuild:
     """The provider payload through the LLM request middleware, with no turn hook fired: the
     turn loop's :func:`build_api_request` and off-turn side requests (``ctx.side_question``,
@@ -197,6 +205,16 @@ def build_request_payload(
             note_output_reserve(agent, max(planned_reserve, _output_reserve(agent, api_kwargs)))
         if _deferred_marker_active(agent) and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
             raise RequestDeferred(agent.session_id)
+    if check_plaintext_retry:
+        from agent.compaction.persistence.locks import configured_output_reserve
+        from session_rules.checkpoints import has_compaction_checkpoint
+
+        body = sent_body(api_kwargs)
+        if not has_compaction_checkpoint(body.get("input")):
+            reserve = max(configured_output_reserve(agent), _output_reserve(agent, api_kwargs))
+            wire, fits = _wire_input_fit(agent, body, deferred_pressure or 0, reserve)
+            if not fits:
+                raise OversizedPlaintextRetry(wire)
     from agent.prompt_cache_clock import record_attempt_sent
     record_attempt_sent(agent, api_kwargs)
     return ApiRequestBuild(
@@ -210,16 +228,23 @@ def build_api_request(
     system_message: Any, messages: Any, original_user_message: Any, approx_tokens: Any,
     total_chars: Any, retry_count: Any, api_call_count: Any, api_request_id: Any,
     api_start_time: Any, effective_task_id: Any, turn_id: Any, request_pressure_tokens: Any = None,
+    api_kwargs: Any = None, plaintext_retry_pressure: int | None = None,
 ) -> ApiRequestBuild:
     """Assemble the attempt's request in the original order (every mutation happens BEFORE
     middleware/hooks/debug dumps observe the payload)."""
     from agent.conversation_loop import _moa_client_consumes_prepared_request
+    from session_rules.checkpoints import has_compaction_checkpoint
 
+    # api_kwargs still describes the failed attempt. Only a retry losing its checkpoint
+    # needs fresh admission; its usage anchor priced the checkpoint, not the plaintext.
+    check_retry = agent.api_mode == "codex_responses" and (
+        plaintext_retry_pressure is not None or has_compaction_checkpoint(sent_body(api_kwargs or {}).get("input"))
+    )
     built = build_request_payload(
         agent, api_messages=api_messages, _moa_prepared_request=_moa_prepared_request,
         tools_for_api=tools_for_api, system_message=system_message, api_call_count=api_call_count,
         api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
-        deferred_pressure=request_pressure_tokens or 0,
+        deferred_pressure=request_pressure_tokens or 0, check_plaintext_retry=check_retry,
     )
     # The request about to go out keeps its own prefix warm while its reply generates.
     start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
@@ -345,15 +370,19 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
 
 def deferred_input_fits(agent: Any, body: dict[str, Any], pressure: int, reserve: int) -> bool:
     """Use the larger of measured pressure and serialized inputs, both before scheduling and before send."""
+    if type(pressure) is not int or pressure < 0:
+        return False
+    return _wire_input_fit(agent, body, pressure, reserve)[1]
+
+
+def _wire_input_fit(agent: Any, body: dict[str, Any], pressure: int, reserve: int) -> tuple[int, bool]:
+    """Return the measured input as well as admission so a rebuild can reuse the measurement."""
     from agent.chat_completion_helpers import estimate_request_context_tokens
     from agent.compaction.persistence.locks import request_exceeds_model_window
 
-    if type(pressure) is not int or pressure < 0:
-        return False
     wire = estimate_request_context_tokens([body[key] for key in _INPUT_KEYS if key in body])
-    return wire > 0 and request_exceeds_model_window(
-        agent, max(pressure, wire) + reserve
-    ) is False
+    tokens = max(pressure, wire)
+    return tokens, wire > 0 and request_exceeds_model_window(agent, tokens + reserve) is False
 
 
 def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
@@ -370,12 +399,27 @@ def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
 
 
 def handle_refused_api_attempt(agent: Any, state: Any, exc: BaseException) -> dict[str, Any] | None:
-    """Withhold the first blocked user prompt, refund the unsent attempt, and end the turn.
+    """Rebuild an oversized plaintext retry once; otherwise end a refused attempt.
     A policy veto is a completed turn; a crashed plugin wrapper is a failed one; a deferred
     request is a soft ``compression_deferred`` turn."""
     from agent.conversation_loop import _compression_deferred_result, _turn_without_loop
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
 
+    if isinstance(exc, OversizedPlaintextRetry):
+        # One bounded rebuild through normal local preflight. A local estimate is
+        # not a provider overflow: don't reset the session if it still won't fit.
+        if state.plaintext_retry_pressure is None:
+            state.plaintext_retry_pressure = exc.pressure
+            state._retry.restart_with_rebuilt_messages = True
+            return None
+        from agent.conversation_loop import _partial_turn_result
+        from agent.turn_failure_copy import site_copy
+
+        agent._persist_session(state.messages, state.conversation_history)
+        return _partial_turn_result(
+            site_copy("context_overflow", model=agent.model), state.messages, state.api_call_count,
+            failed=True, failure_reason="context_overflow", failure_retryable=False,
+        )
     if isinstance(exc, RequestDeferred):
         refund_unsent_api_attempt(agent, state)
         agent._persist_session(state.messages, state.conversation_history)

@@ -46,7 +46,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 # skewed phase mid-turn.
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
-from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
+from agent.turn_api_request import OversizedPlaintextRetry, RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
@@ -1519,6 +1519,7 @@ class _LoopState:
     _moa_prepared_request: Any = None
     approx_tokens: Any = None
     request_pressure_tokens: Any = None
+    plaintext_retry_pressure: Optional[int] = None
     total_chars: Any = None
     thinking_spinner: Any = None
     api_start_time: Any = None
@@ -1587,6 +1588,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             return None
         try:
             _run_phase(build_api_request, agent, s)
+            s.plaintext_retry_pressure = None
             if _run_phase(perform_api_call, agent, s).action == "break":
                 return None
             _rc = _run_phase(check_api_response, agent, s)
@@ -1594,7 +1596,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _rc.result
             if _rc.action == "break":
                 return None
-        except (RequestBlocked, SdkMiddlewareError, RequestDeferred) as refusal:
+        except (RequestBlocked, SdkMiddlewareError, RequestDeferred, OversizedPlaintextRetry) as refusal:
             return handle_refused_api_attempt(agent, s, refusal)
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":

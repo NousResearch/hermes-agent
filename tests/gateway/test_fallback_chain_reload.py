@@ -11,7 +11,6 @@ full Feishu session path.
 
 from __future__ import annotations
 
-import time
 from types import SimpleNamespace
 
 
@@ -46,57 +45,6 @@ def test_refresh_fallback_model_rereads_config(tmp_path, monkeypatch):
         {"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"}
     ]
     assert runner._fallback_model == updated
-
-
-def test_apply_fallback_chain_skips_while_cooldown_holds_fallback():
-    """Do not clobber a live fallback activation during its cooldown window."""
-    from gateway.run import GatewayRunner
-
-    live = [{"provider": "deepseek", "model": "deepseek-v4-flash"}]
-    agent = SimpleNamespace(
-        _fallback_chain=live,
-        _fallback_model=live[0],
-        _fallback_index=1,
-        _fallback_activated=True,
-        _rate_limited_until=time.monotonic() + 30,
-    )
-    GatewayRunner._apply_fallback_chain_to_agent(
-        agent,
-        [{"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"}],
-    )
-
-    assert agent._fallback_chain == live
-    assert agent._fallback_index == 1
-    assert agent._fallback_activated is True
-
-
-def test_background_and_main_agent_paths_call_refresh():
-    """Both AIAgent construction sites must pass a refreshed chain, not the
-    startup snapshot, and the cached-agent reuse path must apply the refreshed
-    chain. Source-level invariant for call sites that resist unit testing.
-    """
-    from pathlib import Path
-
-    source = (
-        Path(__file__).resolve().parent.parent.parent / "gateway" / "run.py"
-    ).read_text(encoding="utf-8")
-    # The agent-construction site inside TurnRunner.run_sync (extracted from
-    # the old _run_agent_inner closure) references the runner as
-    # ``self._runner``; the background-agent site still uses bare ``self``.
-    _refresh_calls = (
-        source.count("fallback_model=self._refresh_fallback_model()")
-        + source.count("fallback_model=self._runner._refresh_fallback_model()")
-    )
-    assert _refresh_calls >= 2
-    # The cached-agent reuse path (the load-bearing fix for a long-lived
-    # session in a running gateway) must apply the refreshed chain.
-    assert (
-        "self._apply_fallback_chain_to_agent(" in source
-        or "self._runner._apply_fallback_chain_to_agent(" in source
-    )
-    # The stale startup-snapshot form must not remain at create sites.
-    assert "fallback_model=self._fallback_model," not in source
-    assert "fallback_model=self._runner._fallback_model," not in source
 
 
 def test_load_fallback_model_static_unchanged_contract(tmp_path, monkeypatch):

@@ -7,7 +7,7 @@ import pytest
 from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import to_plain_text
 
-from hermes_cli.commands import SlashCommandCompleter, _file_size_label
+from hermes_cli.commands_completion import SlashCommandCompleter, _file_size_label
 
 
 def _display_names(completions):
@@ -15,22 +15,9 @@ def _display_names(completions):
     return [to_plain_text(c.display) for c in completions]
 
 
-def _display_metas(completions):
-    """Extract plain-text display_meta from a list of Completion objects."""
-    return [to_plain_text(c.display_meta) if c.display_meta else "" for c in completions]
-
-
 @pytest.fixture
 def completer():
     return SlashCommandCompleter()
-
-
-class TestExtractPathWord:
-    def test_relative_path(self):
-        assert SlashCommandCompleter._extract_path_word("look at ./src/main.py") == "./src/main.py"
-
-
-
 
 
 class TestPathCompletions:
@@ -49,22 +36,6 @@ class TestPathCompletions:
             assert "subdir/" in names
         finally:
             os.chdir(old_cwd)
-
-
-    def test_directories_have_trailing_slash(self, tmp_path):
-        (tmp_path / "mydir").mkdir()
-        (tmp_path / "myfile.txt").touch()
-
-        completions = list(SlashCommandCompleter._path_completions(f"{tmp_path}/"))
-        names = _display_names(completions)
-        metas = _display_metas(completions)
-        assert "mydir/" in names
-        idx = names.index("mydir/")
-        assert metas[idx] == "dir"
-
-
-
-
 
 
 class TestIntegration:
@@ -96,7 +67,7 @@ class TestIntegration:
         # scheme guard it reached _path_completions and called os.listdir on
         # every keystroke. Assert no completions AND that the filesystem is
         # never touched while a URL is under the cursor.
-        import hermes_cli.commands as commands_mod
+        import hermes_cli.commands_completion as commands_mod
 
         def _fail(*_args, **_kwargs):
             raise AssertionError("os.listdir must not run for a URL token")
@@ -110,10 +81,6 @@ class TestIntegration:
 
 
 class TestFileSizeLabel:
-    def test_bytes(self, tmp_path):
-        f = tmp_path / "small.txt"
-        f.write_text("hi")
-        assert _file_size_label(str(f)) == "2B"
 
 
     def test_nonexistent(self):

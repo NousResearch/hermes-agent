@@ -2,7 +2,7 @@
 // usage bands. Each trigger emits ONE synthetic `notification.show` /
 // `notification.clear` gateway event through the real fan-out
 // (`emitLocalGatewayEvent`), so it exercises the actual dispatcher branch in
-// `use-message-stream/gateway-event.ts` — toast render, key-replacement
+// `use-message-stream/gateway-event/status.ts` — toast render, key-replacement
 // escalation, TTL self-dismiss, native OS notification, and billing re-poll.
 //
 // Installed only under `import.meta.env.DEV` (see contrib/wiring.tsx), so none
@@ -35,7 +35,7 @@ const STEPS: readonly NoticeStep[] = [
   { key: 'credits.usage', kind: 'sticky', level: 'warn', text: "⚠ You've used $165.00 of your $220.00 cap" },
   { key: 'credits.usage', kind: 'sticky', level: 'warn', text: "⚠ You've used $198.00 of your $220.00 cap" },
   { key: 'credits.grant_spent', kind: 'sticky', level: 'info', text: '• Grant spent · $12.00 top-up left' },
-  { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /topup to top up' },
+  { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /billing topup to top up' },
   { key: 'credits.restored', kind: 'ttl', level: 'success', text: '✓ Credit access restored', ttl_ms: 8000 }
 ]
 

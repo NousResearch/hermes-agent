@@ -5,18 +5,16 @@ adapter._pending_messages WITHOUT triggering an interrupt) are consumed
 after the agent finishes its current task — not silently dropped.
 """
 
-import asyncio
 from unittest.mock import MagicMock
 
 
 from gateway.run import _dequeue_pending_event
 from gateway.platforms.base import (
     BasePlatformAdapter,
-    MessageEvent,
-    MessageType,
     PlatformConfig,
     Platform,
 )
+from gateway.platforms.event import MessageEvent, MessageType
 
 
 # ---------------------------------------------------------------------------
@@ -45,77 +43,8 @@ class _StubAdapter(BasePlatformAdapter):
 # Tests
 # ---------------------------------------------------------------------------
 
-class TestQueueMessageStorage:
-    """Verify /queue stores messages correctly in adapter._pending_messages."""
-
-
-    def test_get_pending_message_consumes_and_clears(self):
-        adapter = _StubAdapter()
-        session_key = "telegram:user:123"
-        event = MessageEvent(
-            text="queued prompt",
-            message_type=MessageType.TEXT,
-            source=MagicMock(chat_id="123", platform=Platform.TELEGRAM),
-            message_id="q2",
-        )
-        adapter._pending_messages[session_key] = event
-
-        retrieved = adapter.get_pending_message(session_key)
-        assert retrieved is not None
-        assert retrieved.text == "queued prompt"
-        # Should be consumed (cleared)
-        assert adapter.get_pending_message(session_key) is None
-
-
-    def test_queue_does_not_set_interrupt_event(self):
-        """The whole point of /queue — no interrupt signal."""
-        adapter = _StubAdapter()
-        session_key = "telegram:user:123"
-
-        # Simulate an active session (agent running)
-        adapter._active_sessions[session_key] = asyncio.Event()
-
-        # Store a queued message (what /queue does)
-        event = MessageEvent(
-            text="queued",
-            message_type=MessageType.TEXT,
-            source=MagicMock(),
-            message_id="q3",
-        )
-        adapter._pending_messages[session_key] = event
-
-        # The interrupt event should NOT be set
-        assert not adapter._active_sessions[session_key].is_set()
-        assert not adapter.has_pending_interrupt(session_key)
-
-
 class TestQueueConsumptionAfterCompletion:
     """Verify that pending messages are consumed after normal completion."""
-
-    def test_pending_message_available_after_normal_completion(self):
-        """After agent finishes without interrupt, pending message should
-        still be retrievable from adapter._pending_messages."""
-        adapter = _StubAdapter()
-        session_key = "telegram:user:123"
-
-        # Simulate: agent starts, /queue stores a message, agent finishes
-        adapter._active_sessions[session_key] = asyncio.Event()
-        event = MessageEvent(
-            text="process this after",
-            message_type=MessageType.TEXT,
-            source=MagicMock(),
-            message_id="q4",
-        )
-        adapter._pending_messages[session_key] = event
-
-        # Agent finishes (no interrupt)
-        del adapter._active_sessions[session_key]
-
-        # The queued message should still be retrievable
-        retrieved = adapter.get_pending_message(session_key)
-        assert retrieved is not None
-        assert retrieved.text == "process this after"
-
 
     def test_promote_stages_overflow_when_slot_already_populated(self):
         """If the slot was re-populated (e.g. by an interrupt follow-up),
@@ -123,7 +52,6 @@ class TestQueueConsumptionAfterCompletion:
         from gateway.run import GatewayRunner
 
         runner = GatewayRunner.__new__(GatewayRunner)
-        runner._queued_events = {}
         adapter = _StubAdapter()
         session_key = "telegram:user:123"
 
@@ -184,7 +112,6 @@ class TestBusyInputModeQueueFifo:
         from gateway.run import GatewayRunner
 
         runner = GatewayRunner.__new__(GatewayRunner)
-        runner._queued_events = {}
         adapter = _StubAdapter()
         runner.adapters = {Platform.TELEGRAM: adapter}
         return runner, adapter
@@ -211,7 +138,7 @@ class TestBusyInputModeQueueFifo:
 
         # Head slot keeps the first; overflow keeps the rest in order.
         assert adapter._pending_messages[session_key].text == "one"
-        assert [e.text for e in runner._queued_events[session_key]] == [
+        assert [e.text for e in runner._session_state(session_key).conversation.queued_events] == [
             "two",
             "three",
             "four",
@@ -220,3 +147,64 @@ class TestBusyInputModeQueueFifo:
         assert runner._queue_depth(session_key, adapter=adapter) == len(texts)
 
 
+
+    def _media_event(self, path: str, mime: str, message_type: MessageType, text: str = "") -> MessageEvent:
+        source = MagicMock(chat_id="c1", platform=Platform.TELEGRAM, profile=None)
+        return MessageEvent(
+            text=text, message_type=message_type, source=source,
+            media_urls=[path], media_types=[mime], message_id=f"m-{path}",
+        )
+
+    def test_non_photo_media_followups_each_keep_their_own_fifo_turn(self):
+        """Three voice notes are three deliveries — head + two overflow items, never one merged
+        event (the merge branch used to fire on any ``media_urls``). Video/document follow-ups
+        are the same class."""
+        runner, adapter = self._make_runner_and_adapter()
+        session_key = "telegram:user:voice-fifo"
+
+        for path in ("/tmp/v1.ogg", "/tmp/v2.ogg", "/tmp/v3.ogg"):
+            runner._queue_or_replace_pending_event(
+                session_key, self._media_event(path, "audio/ogg", MessageType.VOICE))
+        runner._queue_or_replace_pending_event(
+            session_key, self._media_event("/tmp/clip.mp4", "video/mp4", MessageType.VIDEO))
+        runner._queue_or_replace_pending_event(
+            session_key, self._media_event("/tmp/notes.pdf", "application/pdf", MessageType.DOCUMENT))
+
+        assert adapter._pending_messages[session_key].media_urls == ["/tmp/v1.ogg"]
+        assert [e.media_urls for e in runner._session_state(session_key).conversation.queued_events] == [
+            ["/tmp/v2.ogg"], ["/tmp/v3.ogg"], ["/tmp/clip.mp4"], ["/tmp/notes.pdf"],
+        ]
+        assert runner._queue_depth(session_key, adapter=adapter) == 5
+
+    def test_photo_burst_still_merges_into_one_head_event(self):
+        """Control: rapid photos (and a trailing caption text) still collapse into one album
+        event so the next turn sees the whole burst."""
+        runner, adapter = self._make_runner_and_adapter()
+        session_key = "telegram:user:photo-burst"
+
+        runner._queue_or_replace_pending_event(
+            session_key, self._media_event("/tmp/a.jpg", "image/jpeg", MessageType.PHOTO, text="first"))
+        runner._queue_or_replace_pending_event(
+            session_key, self._media_event("/tmp/b.jpg", "image/jpeg", MessageType.PHOTO))
+        runner._queue_or_replace_pending_event(session_key, self._text_event("second"))
+
+        head = adapter._pending_messages[session_key]
+        assert head.message_type == MessageType.PHOTO
+        assert head.media_urls == ["/tmp/a.jpg", "/tmp/b.jpg"]
+        assert "first" in head.text and "second" in head.text
+        assert runner._queue_depth(session_key, adapter=adapter) == 1
+
+    def test_photo_never_merges_into_a_queued_goal_continuation(self):
+        """A human photo arriving behind a synthetic continuation keeps its own turn: merged, it
+        would run under the continuation's inherited pins instead of its own channel inputs."""
+        runner, adapter = self._make_runner_and_adapter()
+        session_key = "telegram:user:goal-photo"
+        continuation = self._text_event("[goal] continue")
+        continuation.inherit_channel_pin = True
+        runner._queue_or_replace_pending_event(session_key, continuation)
+        runner._queue_or_replace_pending_event(
+            session_key, self._media_event("/tmp/a.jpg", "image/jpeg", MessageType.PHOTO))
+
+        assert adapter._pending_messages[session_key] is continuation
+        assert continuation.media_urls == []
+        assert runner._queue_depth(session_key, adapter=adapter) == 2

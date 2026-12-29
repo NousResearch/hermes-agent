@@ -12,12 +12,11 @@ from hermes_cli.debug_redaction import redact_debug_support_text
 
 def format_probe_error(error: Exception, *secrets: str | None) -> str:
     """Scrub known probe credentials before applying the shared support redactor."""
-    from httpx import LocalProtocolError
-
     message = str(error)
     # httpx includes the entire rejected header as a bytes repr, without its name.
     # Opaque API keys therefore cannot reliably be recognized by a text redactor.
-    if isinstance(error, LocalProtocolError) and message.startswith("Illegal header value "):
+    # Matched on the text, not the type: the MCP client uses httpx2, whose class is a different one.
+    if "Illegal header value " in message:
         return "Invalid HTTP header value; check configured credentials for line breaks or other invalid characters"
     # Exceptions may interpolate the value or its repr. Replace longer forms first
     # so an overlapping credential cannot leave a suffix of another one visible.

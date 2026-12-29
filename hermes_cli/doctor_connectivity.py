@@ -200,7 +200,7 @@ def _probe_anthropic() -> ProbeResult:
     name = "Anthropic API"
     from hermes_cli.auth import get_anthropic_key
     from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
-    key = get_anthropic_key()
+    key = route_key = get_anthropic_key()
     base = _anthropic_probe_base()
     try:
         import httpx
@@ -223,7 +223,7 @@ def _probe_anthropic() -> ProbeResult:
             headers["anthropic-beta"] = ",".join([b for b in _COMMON_BETAS if b != _CONTEXT_1M_BETA] + list(_OAUTH_ONLY_BETAS))
             r = httpx.get(url, headers=headers, timeout=10)
     except Exception as e:
-        return _row(name, "warn", f"({format_probe_error(e, key)})")
+        return _row(name, "warn", f"({format_probe_error(e, key, route_key)})")
     return _row(name, *{200: ("ok",), 401: ("fail", "(invalid API key)")}.get(r.status_code, ("warn", "(couldn't verify)")))
 
 

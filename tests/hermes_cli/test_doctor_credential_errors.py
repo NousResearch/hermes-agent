@@ -43,7 +43,7 @@ def _run_probe(route, key, url, monkeypatch):
     monkeypatch.setenv("AUDIT_API_KEY", key)
     monkeypatch.setenv("FIRECRAWL_API_KEY", key)
     monkeypatch.setenv("FAL_KEY", key)
-    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    monkeypatch.setattr("hermes_cli.auth_openrouter.resolve_openrouter_api_key", lambda: key)
     monkeypatch.setenv("GITHUB_TOKEN", key)
     monkeypatch.setenv("ELEVENLABS_API_KEY", key)
     monkeypatch.setattr("hermes_cli.auth.get_anthropic_key", lambda: key)
@@ -121,3 +121,37 @@ def test_known_opaque_credentials_are_removed_from_probe_outputs(route, escaped,
     output = detail + str(issues) + capsys.readouterr().out
     assert "OpaqueSyntheticCredential" not in output
     assert "connection failed" in output
+
+
+def test_live_mcp_probe_does_not_echo_a_malformed_custom_header(local_http, monkeypatch, capsys):
+    """The MCP client sends through httpx2, so the error is not httpx's own exception class."""
+    from tools.mcp import models
+
+    monkeypatch.setattr(models, "_MAX_INITIAL_CONNECT_RETRIES", 0)
+    secret = "OpaqueSyntheticCredentialA1B2C3D4E5"
+    server = {"url": local_http, "headers": {"X-Audit": f"{secret}\ninvalid"}}
+    issues = []
+
+    detail = live._run_one("MCP: audit", lambda: live._probe_mcp_server("audit", server, 10), issues).detail
+
+    assert secret not in detail + str(issues) + capsys.readouterr().out
+    assert "header value" in detail
+
+
+def test_anthropic_gateway_errors_do_not_echo_the_routes_own_key(monkeypatch):
+    """A gateway's key can belong to its ``providers:`` entry, with no ANTHROPIC_* key set."""
+    secret = "OpaqueSyntheticCredentialA1B2C3D4E5"
+    monkeypatch.setattr("hermes_cli.auth.get_anthropic_key", lambda: "")
+    monkeypatch.setattr(dc, "_model_cfg", lambda: {"provider": "anthropic", "base_url": "http://gateway.invalid/anthropic"})
+    monkeypatch.setattr(dc, "_anthropic_probe_base", lambda: "http://gateway.invalid/anthropic")
+    monkeypatch.setattr(dc, "_anthropic_gateway_key", lambda base, key: secret)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(f"connection failed while sending {secret}")
+
+    monkeypatch.setattr(httpx, "post", fail)
+
+    detail = str(dc._probe_anthropic().lines)
+
+    assert secret not in detail
+    assert "connection failed" in detail

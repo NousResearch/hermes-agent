@@ -244,7 +244,10 @@ export function useSelectModelFamily({
         },
         { model: family.id, provider: provider.slug },
         pickToken,
-        { inheritEffort: preset.effort === undefined }
+        {
+          inheritEffort: preset.effort === undefined,
+          inheritSpeed: (preset.serviceTier ?? preset.fast) === undefined
+        }
       )
 
       if (recordRecent) {

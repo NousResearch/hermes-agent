@@ -6,6 +6,7 @@ import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-vi
 import { getHermesConfig } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { getComposerReasoningEffort, setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { applyModelPreset } from '@/store/model-presets'
 import { $activeGatewayProfile, $newChatProfile, $newChatRoute, ensureGatewayProfile } from '@/store/profile'
 import {
@@ -149,7 +150,8 @@ describe('fresh-session reasoning inheritance', () => {
       }
     })
     const params = request.mock.calls.find(([method]) => method === 'session.create')?.[1]
-    expect(params).toMatchObject({ profile: 'profile-b', fast: false })
+    expect(params).toMatchObject({ profile: 'profile-b' })
+    expect(params).not.toHaveProperty('fast')
     expect(params).not.toHaveProperty('reasoning_effort')
 
     if (source === 'manual') {
@@ -214,6 +216,50 @@ describe('fresh-session reasoning inheritance', () => {
     expect(request.mock.calls.find(([method]) => method === 'session.create')?.[1]).toMatchObject({
       reasoning_effort: effort
     })
+  })
+})
+
+// Sending only `fast` would turn a profile's Ultrafast into Priority, so without a pick neither field goes out.
+describe('fresh-session speed', () => {
+  it("comes from the user's own pick or the profile, never from the chat that was open", async () => {
+    const { result, request } = setup()
+    const fail = () => Promise.reject(new Error('refused'))
+
+    const created = async () => {
+      request.mockClear()
+      $activeSessionId.set(null)
+      await act(async () => {
+        await result.current.actions.createBackendSessionForSend()
+      })
+      const params = request.mock.calls.find(([method]) => method === 'session.create')?.[1]
+
+      return [params?.fast, params?.service_tier]
+    }
+
+    vi.mocked(getHermesConfig).mockResolvedValue({ agent: { service_tier: 'ultrafast' } })
+    await act(async () => {
+      await result.current.config.refreshHermesConfig(true)
+    })
+    $activeSessionId.set('runtime-old')
+    applyRuntimeInfo({ fast: false, service_tier: 'normal' })
+    expect(PRIMARY_SESSION_VIEW.$serviceTier!.get()).toBe('normal')
+    expect(await created()).toEqual([undefined, undefined])
+    $activeSessionId.set(null)
+    expect(PRIMARY_SESSION_VIEW.$serviceTier!.get()).toBe('ultrafast')
+
+    // Picked for new chats, then a refused edit in an open one: the pick stays, Ultrafast included.
+    for (const [serviceTier, sent] of [
+      ['normal', [false, undefined]],
+      ['ultrafast', [true, 'ultrafast']]
+    ] as const) {
+      await applyModelPreset({ serviceTier }, { failMessage: 'x', request, sessionId: null })
+      $activeSessionId.set('runtime-old')
+      applyRuntimeInfo({ fast: true, service_tier: 'priority' })
+      await applyModelPreset({ fast: true }, { failMessage: 'x', request: fail, sessionId: 'runtime-old' })
+      expect(await created()).toEqual(sent)
+    }
+
+    composerSpeed.set('')
   })
 })
 

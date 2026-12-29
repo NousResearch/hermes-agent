@@ -62,6 +62,11 @@ def bridge_revision() -> int:
     return _revision
 
 
+def copy_process_env() -> dict[str, str]:
+    """Skip keys removed between enumeration and lookup. Callers coordinate bridge writes."""
+    return {key: value for key in os.environ if (value := os.environ.get(key)) is not None}
+
+
 def prepare_launch_env() -> tuple[int, dict[str, str]]:
     """Read without waiting for a YAML writer that may need this thread.
 
@@ -69,8 +74,7 @@ def prepare_launch_env() -> tuple[int, dict[str, str]]:
     candidate so unrelated dotenv updates during the transaction survive.
     """
     revision = _revision
-    # A retraction can remove a key between enumeration and lookup.
-    env = {key: value for key in os.environ if (value := os.environ.get(key)) is not None}
+    env = copy_process_env()
     for name, pair in _pending.copy().items():
         for key, value in zip((name, BRIDGED_ENV_MARKER_PREFIX + name), pair):
             # Match the environment's key spelling (case-folded on Windows).
@@ -91,11 +95,9 @@ def pre_load_env() -> Optional[tuple[dict[str, str], Optional[str]]]:
 def under_plugin_discovery() -> bool:
     """True when this thread holds a plugin discovery lock, or is a plugin-load worker whose parent holds one
     while it waits for the worker."""
-    plugins: Any = sys.modules.get("hermes_cli.plugins")
-    # Not imported, or another thread is still importing it: there is no manager yet, so no discovery to be under.
-    managers = getattr(plugins, "_plugin_managers_by_home", None)
-    return managers is not None and (plugins.in_plugin_load_worker() or any(
-        manager._discovery_lock._is_owned() for manager in list(managers.values())))
+    # Do not import the loader on startup or wait for an import in progress.
+    check = getattr(sys.modules.get("hermes_cli.plugins_loader"), "in_plugin_discovery", None)
+    return check is not None and check()
 
 
 def acquire_unless_loading() -> Optional[tuple[dict[str, str], Optional[str]]]:
@@ -169,7 +171,7 @@ def read_bridge_state() -> tuple[dict[str, str], BridgeGrant]:
     if before is not None:
         return before[0].copy(), BridgeGrant(before[1])
     try:
-        return dict(os.environ), BridgeGrant(bridged_allow_all_users())
+        return copy_process_env(), BridgeGrant(bridged_allow_all_users())
     finally:
         YAML_ENV_LOCK.release()
 

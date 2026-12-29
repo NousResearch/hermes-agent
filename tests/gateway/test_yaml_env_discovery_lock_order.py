@@ -480,12 +480,12 @@ def test_a_load_that_cannot_start_leaves_no_trace_on_its_thread(home, monkeypatc
     assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
 
 
-def test_a_reader_works_while_the_plugins_module_is_still_being_imported(home, monkeypatch):
-    """Another thread's first import has put the module in ``sys.modules`` but has not defined its managers yet."""
+def test_a_reader_works_while_the_plugin_loader_is_still_being_imported(home, monkeypatch):
+    """Another thread's first import has put the module in ``sys.modules`` but has not defined its discovery check yet."""
     from gateway.config import load_gateway_config
     from tui_gateway.launch_profile_policy import launch_secret_scope
     load_gateway_config()
-    monkeypatch.setitem(sys.modules, "hermes_cli.plugins", types.ModuleType("hermes_cli.plugins"))
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugins_loader", types.ModuleType("hermes_cli.plugins_loader"))
     assert launch_secret_scope(home)["TELEGRAM_ALLOWED_USERS"] == "111"
 
 
@@ -605,3 +605,65 @@ def test_failed_first_capture_publishes_nothing(first_capture, monkeypatch):
             first_capture()
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "333")
     assert first_capture()["TELEGRAM_ALLOWED_USERS"] == "333"
+
+
+def test_retiring_discovery_reader_keeps_the_committed_view(home, threads, monkeypatch):
+    """A manager leaves the cache before finalize can acquire its discovery lock."""
+    from gateway.bridged_env import read_bridge_state, under_plugin_discovery
+    from gateway.platforms._shared import yaml_env_transaction
+    from hermes_cli import plugins
+
+    manager = _manager()
+    lock = manager._discovery_lock
+    held, retiring, read = threading.Event(), threading.Event(), threading.Event()
+    finalize = manager.finalize
+
+    def signal_retirement():
+        retiring.set()
+        finalize()
+
+    def reader():
+        with lock:
+            with lock:
+                held.set()
+                assert retiring.wait(_JOIN_SECONDS)
+            value = read_bridge_state()[0]["TELEGRAM_ALLOWED_USERS"]
+            read.set()
+        return value, under_plugin_discovery()
+
+    monkeypatch.setattr(manager, "finalize", signal_retirement)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+    with yaml_env_transaction():
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "222")
+        threads.start("reader", reader)
+        assert held.wait(_JOIN_SECONDS)
+        assert not lock.acquire(blocking=False)
+        assert not under_plugin_discovery()
+        threads.start("retire", lambda: plugins._drop_plugin_manager(manager.scope_key))
+        assert retiring.wait(_JOIN_SECONDS)
+        completed = read.wait(3)
+    results = threads.join()
+    assert completed, "discovery waited for the YAML writer after its manager left the cache"
+    assert results["reader"] == ("111", False)
+    assert read_bridge_state()[0]["TELEGRAM_ALLOWED_USERS"] == "222"
+
+
+def test_bridge_snapshots_tolerate_a_key_removed_during_copy(home, monkeypatch):
+    """An unrelated environment writer can retract a key after enumeration."""
+    from gateway.bridged_env import prepare_launch_env, read_bridge_state
+    from gateway.platforms._shared import yaml_env_transaction
+
+    original = type(os.environ).__getitem__
+
+    def disappearing(env, key):
+        if key == "VANISHING_BRIDGE_TEST_KEY":
+            raise KeyError(key)
+        return original(env, key)
+
+    monkeypatch.setenv("VANISHING_BRIDGE_TEST_KEY", "temporary")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+    monkeypatch.setattr(type(os.environ), "__getitem__", disappearing)
+    with yaml_env_transaction():
+        for snapshot in (read_bridge_state()[0], prepare_launch_env()[1]):
+            assert "VANISHING_BRIDGE_TEST_KEY" not in snapshot
+            assert snapshot["TELEGRAM_ALLOWED_USERS"] == "111"

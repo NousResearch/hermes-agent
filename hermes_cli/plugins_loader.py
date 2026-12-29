@@ -55,6 +55,38 @@ _ABANDONED_LOADERS_LOCK = threading.Lock()
 _PLUGIN_HOST_CREATE_LOCK = threading.Lock()
 
 
+# Lock ownership follows the thread, even after retirement removes a manager
+# from the cache. A copied context must never inherit the parent's locks.
+_discovery = threading.local()
+
+
+class DiscoveryLock:
+    """Reentrant manager lock tracking discovery across nested managers on this thread."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not self._lock.acquire(blocking, timeout):
+            return False
+        _discovery.depth = getattr(_discovery, "depth", 0) + 1
+        return True
+
+    def release(self) -> None:
+        self._lock.release()
+        _discovery.depth -= 1
+
+    def _is_owned(self) -> bool:
+        """Per-manager ownership differs from the thread's aggregate discovery depth."""
+        return self._lock._is_owned()  # ty: ignore[missing-attribute] -- RLock ownership probe
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
 @dataclass
 class _PluginLoadScope:
     """Copied contexts share the deadline only for the lifetime of the outer load."""
@@ -80,6 +112,11 @@ def _active_load() -> Optional[_PluginLoadScope]:
 def in_plugin_load_worker() -> bool:
     """True on a deadline worker thread; re-entrant discovery from there must not block on its own parent."""
     return _active_load() is not None
+
+
+def in_plugin_discovery() -> bool:
+    """Discovery owners and workers joined by those owners cannot wait for a YAML writer."""
+    return getattr(_discovery, "depth", 0) > 0 or in_plugin_load_worker()
 
 
 def plugin_load_parent_holds(lock: object) -> bool:

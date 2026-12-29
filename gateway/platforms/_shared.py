@@ -24,7 +24,7 @@ from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
-from gateway.bridged_env import acquire_unless_loading, bridge_change, set_pre_load_env, under_plugin_discovery
+from gateway.bridged_env import acquire_unless_loading, bridge_change, copy_process_env, set_pre_load_env, under_plugin_discovery
 from persistence.authority.coordination import is_peer_wait
 
 logger = logging.getLogger(__name__)
@@ -365,7 +365,7 @@ def yaml_env_transaction():
             yield  # A nested load participates in the outer load, never clears its partial writes.
             return
         from gateway.config_loader import bridged_allow_all_users
-        before = dict(os.environ)  # can raise while another thread edits the env: nothing is set yet
+        before = copy_process_env()
         pre_load = (before, bridged_allow_all_users())
         load = _YamlEnvLoad(before={
             key[len(BRIDGED_ENV_MARKER_PREFIX):]: value for key, value in before.items()

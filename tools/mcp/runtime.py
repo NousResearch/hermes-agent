@@ -567,7 +567,8 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
             selected = [key for key in selected if _key_name(key) in names]
         servers_snapshot = [_store.servers[key] for key in selected]
         if names is not None:
-            selected_status = set(selected)
+            # A server that failed or is still connecting has status under its own key but no live entry.
+            selected_status = set(selected) | {_server_key(name, scope, current=False) for name in names}
         elif wildcard:
             selected_status = (
                 set(_store.servers)

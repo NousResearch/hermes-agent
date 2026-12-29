@@ -260,6 +260,10 @@ def refresh_agent_mcp_tools(
     accepted the cache break, or nothing has been cached yet.
 
     ``undo``: an empty dict, filled for ``undo_tool_refresh`` if this refresh published."""
+    # A fork keeps the tools it was built with. The between-turns refresh checks this itself, but compaction
+    # and the reload paths call here directly.
+    if getattr(agent, "_skip_mcp_refresh", False):
+        return set()
     from tools.schemas import get_tool_definitions
     from tools.registry import registry
     from tools.toolsets import agent_tool_surface, tool_selection_key

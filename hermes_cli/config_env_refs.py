@@ -126,7 +126,7 @@ def _coerce_ref_text(text: str, default: Any) -> Any:
 
     try:
         value = parse_setting_text(text, default)
-    except YAMLError:
+    except (YAMLError, ValueError, TypeError, RecursionError):  # an impossible date, absurd nesting
         return text
     if isinstance(default, bool) and value in (0, 1):  # ``X=1`` is on: some readers take a bool or a word, not 1
         return bool(value)
@@ -143,7 +143,9 @@ def _type_whole_refs(raw: dict, expanded: dict, defaults: dict) -> None:
                 _type_whole_refs(value, expanded[key], default)
         elif (isinstance(value, str) and expanded[key] != value and _ENV_REF_RE.fullmatch(value)
                 and not isinstance(default, (str, dict))):  # a mapping may hold keys: refs go inside it, per entry
-            expanded[key] = _coerce_ref_text(expanded[key], default)
+            typed = _coerce_ref_text(expanded[key], default)
+            # "none" for a setting that ships unset (agent.max_turns) means unlimited; None would read as absent.
+            expanded[key] = expanded[key] if typed is None and default is None else typed
 
 
 def expand_config_refs(config: Any) -> Any:

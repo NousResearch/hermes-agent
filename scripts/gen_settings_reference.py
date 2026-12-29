@@ -52,6 +52,9 @@ MODEL_FIELDS = (
     "persist_switch_by_default", "provider", "reasoning_efforts", "streaming", "supports_vision",
     "switch_context_confirm_tokens")
 
+# The gateway applies config.yaml at startup, then reloads .env on each turn.
+_RELOADED = "a value in `.env` wins again after the gateway's first message, unless it serves several profiles"
+
 # (setting, variable, the variable beats config.yaml or a note when neither side always wins, file that reads it)
 SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("agent.max_turns", "HERMES_MAX_ITERATIONS", False, "gateway/run.py"),
@@ -67,10 +70,13 @@ SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("gateway.respawn_storm.max_starts", "HERMES_GATEWAY_MAX_STARTS", True, "hermes_cli/gateway.py"),
     ("gateway.respawn_storm.window_seconds", "HERMES_GATEWAY_START_WINDOW_S", True, "hermes_cli/gateway.py"),
     ("gateway.startup_watchdog", "HERMES_STARTUP_WATCHDOG", True, "hermes_startup_watchdog.py"),
+    ("gateway.startup_watchdog_timeout_seconds", "HERMES_STARTUP_WATCHDOG_TIMEOUT_S", True, "hermes_startup_watchdog.py"),
+    ("gateway.trust_recent_files_seconds", "HERMES_MEDIA_TRUST_RECENT_SECONDS", _RELOADED, "gateway/run.py"),
     ("hooks_auto_accept", "HERMES_ACCEPT_HOOKS", "can only turn it on", "agent/shell_hooks/consent.py"),
     ("openrouter.response_cache", "HERMES_OPENROUTER_CACHE", True, "agent/auxiliary_client.py"),
     ("openrouter.response_cache_ttl", "HERMES_OPENROUTER_CACHE_TTL", True, "agent/auxiliary_client.py"),
     ("security.redact_secrets", "HERMES_REDACT_SECRETS", "wins in terminal commands", "gateway/run.py"),
+    ("timezone", "HERMES_TIMEZONE", "wins outside the gateway", "hermes_time.py"),
     ("vertex.project_id", "VERTEX_PROJECT_ID", True, "agent/vertex_adapter.py"),
     ("vertex.region", "VERTEX_REGION", True, "agent/vertex_adapter.py"),
 )
@@ -165,11 +171,14 @@ def environment() -> dict[str, list[tuple[str, bool | str]]]:
     from gateway.media_policy import _ALLOW_DIRS_ENV, _FLAG_ENVS
     from hermes_cli.terminal_env import TERMINAL_CONFIG_ENV_MAP
 
-    rows: list[tuple[str, str, bool | str]] = [(f"terminal.{key}", env, False) for key, env in TERMINAL_CONFIG_ENV_MAP.items()]
+    rows: list[tuple[str, str, bool | str]] = [
+        (f"terminal.{key}", env, "used unless `config.yaml` names a real folder" if key == "cwd" else False)
+        for key, env in TERMINAL_CONFIG_ENV_MAP.items()]
     source = (ROOT / current_path("gateway/run.py")).read_text(encoding="utf-8-sig")
-    rows += [(f"{section}.{key}", env, False) for name, section in _GATEWAY_BRIDGES.items()
+    # config.yaml wins at startup; each turn reloads .env, then restores only max_turns and sessions.*
+    rows += [(f"{section}.{key}", env, False if section == "sessions" else _RELOADED) for name, section in _GATEWAY_BRIDGES.items()
              for key, env in _source_dict(source, name).items() if env not in _INTERNAL_ENV]
-    rows += [(f"gateway.{key}", env, True) for key, env in (*_FLAG_ENVS, ("media_delivery_allow_dirs", _ALLOW_DIRS_ENV))]
+    rows += [(f"gateway.{key}", env, "wins, except in a profile the gateway also serves") for key, env in (*_FLAG_ENVS, ("media_delivery_allow_dirs", _ALLOW_DIRS_ENV))]
     rows += [(key, env, wins) for key, env, wins, _reader in SINGLE_ENV]
     found: dict[str, list[tuple[str, bool | str]]] = {}
     for key, env, wins in rows:

@@ -89,8 +89,7 @@ def prepare_result(row, response, outcome, result=None):
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
-    if TURN_OUTCOME_KEY in value:
-        stamp_turn_outcome(value)  # the flags just changed; keep the boundary's record in step
+    stamp_turn_outcome(value)  # ensure receipts/rebuilt dicts always carry canonical turn_outcome
     if value.get('silenced') is True and outcome == 'completed':
         # Preserve the structured receipt and model-facing rows, but never replay the
         # suppressed marker or the prose that a transform replaced.

@@ -5,6 +5,7 @@ import type { KeyboardEvent } from 'react'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import { isSubmitEnter } from '@/lib/ime'
+import { returnSends } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import type { ClarifyQuestion } from '@/store/clarify'
 
@@ -122,13 +123,13 @@ export function QuestionBlock({
   )
 }
 
-/** Enter (not Shift+Enter, not an IME commit) answers; Esc gives the keyboard back to the choice rows.
+/** Enter (not Shift+Enter, not an IME commit, not on touch) answers; Esc gives the keyboard back to the choice rows.
  *  Enter in an empty field sends nothing: it must never submit a different, earlier pick. */
 function otherFieldKeyDown(event: KeyboardEvent<HTMLTextAreaElement>, submit: () => void) {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.currentTarget.blur()
-  } else if (isSubmitEnter(event) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+  } else if (isSubmitEnter(event) && returnSends(event) && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault()
 
     if (event.currentTarget.value.trim()) {

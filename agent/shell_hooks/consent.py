@@ -370,10 +370,12 @@ def _opt_in_in_force() -> bool:
 def _accept_in_force(cfg: dict[str, Any]) -> bool:
     """The opt-ins that count for the active home: ``--accept-hooks`` / ``HERMES_ACCEPT_HOOKS`` of a process
     started for another profile are not this profile's consent; its own ``hooks_auto_accept`` is."""
+    return _resolve_effective_accept(cfg, False) if _process_opt_in_counts() else _config_accept(cfg)
+
+
+def _process_opt_in_counts() -> bool:
     home = get_hermes_home()
-    if is_process_home(home) or hermes_home_key(home) in _process_consent_homes:
-        return _resolve_effective_accept(cfg, False)
-    return _config_accept(cfg)
+    return is_process_home(home) or hermes_home_key(home) in _process_consent_homes
 
 
 def script_is_executable(command: str) -> bool:

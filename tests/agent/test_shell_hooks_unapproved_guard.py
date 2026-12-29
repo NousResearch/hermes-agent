@@ -138,6 +138,59 @@ def test_an_approved_guard_keeps_running_while_the_allowlist_cannot_be_read(home
     assert _blocks() == ["guard ran"]
 
 
+def _fresh_worker_process():
+    """What a worker process starts with: nothing registered, no opt-in of the gateway's."""
+    shell_hooks.reset_for_tests()
+    plugins.get_plugin_manager()._hooks.clear()
+
+
+def _gateway_accepts_a_guard_added_after_its_start(home):
+    """``hermes gateway run --accept-hooks``, then the guard is added to config.yaml and re-synced."""
+    command = _guard(home)
+    cfg = {**_cfg(command), "model": "kept"}
+    (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+    shell_hooks.accept_for_process()
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+    return cfg
+
+
+def test_a_guard_the_gateways_accept_hooks_accepts_later_runs_in_a_managed_worker(home, tmp_path):
+    from gateway.session_policy import build_policy, register_worker_hooks
+    cfg = _gateway_accepts_a_guard_added_after_its_start(home)
+    _fresh_worker_process()
+    launch = {"cwd": str(tmp_path), "model": "m", "provider": "custom", "base_url": "http://127.0.0.1:9/v1"}
+    register_worker_hooks(build_policy(launch, {"hooks": cfg["hooks"]}))
+    assert _blocks() == ["guard ran"]
+
+
+def test_a_guard_the_gateways_accept_hooks_accepts_later_runs_in_a_cron_worker(home):
+    from gateway.run_startup import GatewayStartupMixin
+    _gateway_accepts_a_guard_added_after_its_start(home)
+    _fresh_worker_process()
+    GatewayStartupMixin._register_config_hooks("failed")
+    assert _blocks() == ["guard ran"]
+
+
+def test_a_resync_under_another_opt_in_saves_no_approval(home, monkeypatch):
+    """HERMES_ACCEPT_HOOKS and hooks_auto_accept reach the workers themselves; only the gateway's flag does not."""
+    monkeypatch.setenv("HERMES_ACCEPT_HOOKS", "1")
+    cfg = {**_cfg(_guard(home)), "hooks_auto_accept": True}
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+    assert not (home / "shell-hooks-allowlist.json").exists()
+
+
+def test_the_gateways_accept_hooks_does_not_replace_an_allowlist_it_cannot_read(home):
+    allowlist = home / "shell-hooks-allowlist.json"
+    allowlist.write_text("{half a file", encoding="utf-8")
+    shell_hooks.accept_for_process()
+    cfg = _cfg(_guard(home))
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+    assert allowlist.read_text(encoding="utf-8") == "{half a file"
+
+
 @pytest.fixture
 def routed(tmp_path):
     """Another profile's home, served by this process, with one unapproved fail-closed guard."""
@@ -159,6 +212,14 @@ def test_a_routed_profiles_unapproved_guard_blocks_and_gives_way_once_approved(r
     assert not (routed / "ran").exists()
     _approve(routed, str(routed / "guard.sh"))
     assert _blocks() == ["guard ran"]
+
+
+def test_the_gateways_accept_hooks_saves_no_approval_for_a_profile_it_does_not_serve(routed):
+    """The flag speaks for the profiles the gateway serves, not for one that is only armed on delivery."""
+    shell_hooks.accept_for_process()
+    [message] = _blocks()
+    assert "not approved for this profile" in message
+    assert not (routed / "shell-hooks-allowlist.json").exists()
 
 
 def test_switching_fail_closed_off_frees_a_routed_profiles_tools(routed):

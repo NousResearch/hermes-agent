@@ -102,7 +102,8 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
     configured and consented since start register, hooks removed from config or revoked are
     unregistered. Consent is the allowlist, an opt-in in force (``hooks_auto_accept`` /
     ``HERMES_ACCEPT_HOOKS`` / this process's own ``--accept-hooks``), or a launch's ``--accept-hooks``
-    whose allowlist write failed (``accept_for_launch``). Never prompts or writes. An empty config
+    whose allowlist write failed (``accept_for_launch``). Never prompts, and writes only the approval
+    of a hook this process's own ``--accept-hooks`` accepts. An empty config
     (a loader that failed open), a malformed ``hooks:`` entry or an unreadable allowlist must never
     disarm a ``fail_closed`` guard, so each adds but never removes. Config and allowlist are read
     under the same lock as the apply, so the last sync to run always applies the newest state.
@@ -118,6 +119,12 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
             return True
         allowlist, readable = _read_allowlist()
         allowed = _approved_pairs(allowlist["approvals"])
+        if consent._process_accept and readable and consent._process_opt_in_counts():
+            # --accept-hooks is not handed to the worker processes that run cron jobs and managed sessions;
+            # they register from the allowlist, so a hook added after the launch is saved as the launch
+            # saved the others. Without it the worker would not run the guard.
+            for pair in sorted({(spec.event, spec.command) for spec in specs} - allowed):
+                consent.record_approval(*pair)
         home_key = _home_key()
         # A launch approval the allowlist now holds is the allowlist's to keep (or revoke).
         _launch_consent.difference_update({(home_key, *pair) for pair in allowed})

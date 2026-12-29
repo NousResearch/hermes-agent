@@ -193,6 +193,38 @@ def _loads_ok(text: str) -> bool:
 _JSON_CLOSERS = {"{": "}", "[": "]"}
 
 
+def _net_delimiter_counts(raw: str) -> tuple[int, int]:
+    """Net (open ``{`` − close ``}``, open ``[`` − close ``]``) counting ONLY delimiters
+    outside string values. The excess-closer trim below used raw ``str.count``, where a
+    delimiter inside a string value skews the counts (a ``}`` riding inside ``"}"`` reads
+    as one extra closer); string-aware counting pins that shape class. The executor shape
+    gate (``tool_executor._parse_tool_arguments``) refuses unclosed structures on these
+    same counts."""
+    braces = brackets = 0
+    in_string = False
+    i, n = 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if in_string:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == "{":
+            braces += 1
+        elif ch == "}":
+            braces -= 1
+        elif ch == "[":
+            brackets += 1
+        elif ch == "]":
+            brackets -= 1
+        i += 1
+    return braces, brackets
+
+
 def _rebalance_json_closers(raw: str) -> str | None:
     """Close a JSON prefix's open braces/brackets in stack order, ignoring delimiters
     inside string values (``{"code": "}"}`` keeps one open brace, not a balanced
@@ -261,10 +293,10 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     fixed = re.sub(r",\s*([}\]])", r"\1", raw_stripped)
     fixed = _rebalance_json_closers(fixed) or fixed
     for _ in range(50):
-        if _loads_ok(fixed) or not (
-            (fixed.endswith('}') and fixed.count('}') > fixed.count('{'))
-            or (fixed.endswith(']') and fixed.count(']') > fixed.count('['))
-        ):
+        if _loads_ok(fixed):
+            break
+        net_braces, net_brackets = _net_delimiter_counts(fixed)
+        if not ((fixed.endswith('}') and net_braces < 0) or (fixed.endswith(']') and net_brackets < 0)):
             break
         fixed = fixed[:-1]
 

@@ -45,7 +45,7 @@ def test_a_malformed_call_is_an_attempt_not_a_refusal(monkeypatch, segment):
 
     real_parse = tool_executor._parse_tool_arguments
     monkeypatch.setattr(tool_executor, "_parse_tool_arguments",
-                        lambda raw: real_parse("[]" if "malformed" in (raw or "") else raw))
+                        lambda raw, tool_name="?": real_parse("[]" if "malformed" in (raw or "") else raw, tool_name))
     agent = _loop_agent()
     monkeypatch.setattr("tools.calls.handle_function_call", MagicMock(return_value="probe ok"))
     monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",

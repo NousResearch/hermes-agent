@@ -3,6 +3,7 @@
 Split out of ``tests/agent/test_run_agent.py`` (code-health size ratchet); shares its fixtures.
 """
 
+import logging
 from unittest.mock import patch
 
 import pytest
@@ -83,3 +84,37 @@ class TestMalformedToolArguments:
         result, dispatch = self._run_with_responses(agent, [bad] * 6 + [good] + [bad] * 6 + [good, done])
         assert result["final_response"] == "Done"
         assert dispatch.call_count == 2
+
+    # -- Fix-1 acceptance (#125368 follow-up): informed re-ask + health-walk visibility ----
+
+    def test_error_results_carry_the_tool_name_and_the_complaint(self, agent):
+        """The retry message carries the checker's complaint next to the bad call: tool name
+        AND what the checker disliked ("got list"), never a blind re-ask."""
+        self._run_with_responses(agent, [self._tool_response("[1]")] * 50)
+        persisted = self.persist.call_args.args[0]
+        error_rows = [m for m in persisted if m.get("role") == "tool"]
+        assert error_rows, "recovery rounds must append error results the model can read"
+        for row in error_rows:
+            assert "Invalid JSON arguments for 'web_search'" in row["content"]
+            assert "arguments must be a JSON object, got list" in row["content"]
+
+    def test_loud_failure_copy_is_turn_wide_not_tool_specific(self, agent):
+        """Retry exhaustion ends the turn with a typed failure. The retry budget is turn-wide,
+        so the copy describes the turn and never blames the last response's first malformed
+        call's tool name as if only that tool's arguments were bad."""
+        result, _ = self._run_with_responses(agent, [self._tool_response("[1]")] * 50)
+        assert result["failure_reason"] == "malformed_tool_call"
+        assert "this turn" in result["final_response"]
+        assert "'web_search'" not in result["final_response"]
+        assert agent.model in result["final_response"] and "/model" in result["final_response"]
+
+    def test_health_walk_reads_gate_rejection_and_exhaustion_lines(self, agent, caplog):
+        """Counters/log lines: gate rejections and retry exhaustion are WARNING log lines
+        (logger ``agent.conversation_loop``), readable by the existing health walk."""
+        with caplog.at_level(logging.WARNING, logger="agent.conversation_loop"):
+            self._run_with_responses(agent, [self._tool_response("[1]")] * 50)
+        lines = [record.getMessage() for record in caplog.records]
+        assert any("Gate rejected tool-call arguments for 'web_search'" in line for line in lines)
+        assert any("Retry budget exhausted this turn" in line
+                   and "first malformed call of the last response: 'web_search'" in line
+                   for line in lines)

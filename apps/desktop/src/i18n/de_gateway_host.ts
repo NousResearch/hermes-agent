@@ -59,6 +59,9 @@ export const deGatewayHost: GatewayHostTranslations = {
     lanUnencrypted:
       'Die Verbindung ist nicht verschlüsselt: Andere in diesem Netzwerk könnten mitlesen, was du sendest und empfängst.',
     noLan: 'Dieser Computer hat keine Netzwerkadresse, die andere Geräte erreichen können.',
+    lanMovedTitle: 'Adresse geändert',
+    lanMoved: origin =>
+      `Die Anmeldung ist noch für ${origin} registriert, eine Adresse, die dieser Computer nicht mehr hat. Andere Geräte können sich deshalb nicht anmelden. Wähle „Stoppen“ und dann „Starten“, um die neue Adresse zu registrieren.`,
     modePublic: 'Eigene URL',
     modePublicDetail: port =>
       `Eine HTTPS-Adresse, die du bereits betreibst, etwa Tailscale Serve oder ein Tunnel, die an http://127.0.0.1:${port} weiterleitet.`,

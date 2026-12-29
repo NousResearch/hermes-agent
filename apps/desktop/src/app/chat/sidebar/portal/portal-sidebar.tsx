@@ -50,6 +50,7 @@ import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinI
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
+import { trackGlassRail } from '@/store/translucency'
 
 import type { ChatSidebar } from '../index'
 import { ProjectDialog } from '../project-dialog'
@@ -824,9 +825,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }
 
   return (
-    <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">
+    <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar" ref={trackGlassRail}>
       <SidebarContent className="portal-sidebar-content">
-        <PortalSidebarHead search={searchBox} />
+        <PortalSidebarHead
+          onMarkedRead={read => read.forEach(row => search.saveUnread(row, false))}
+          search={searchBox}
+        />
         {/* One slot under the header: New chat's row, or the search field in its place while it is
             out — never both, so the sections below keep their place when search opens (HADESK-53).
             SimplifiedNewSession stays mounted (`hidden`) so its `session.new` agent claim survives

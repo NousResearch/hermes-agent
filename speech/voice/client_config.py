@@ -182,7 +182,7 @@ def _resolve_stt_client_config() -> dict[str, Any]:
 # ── TTS ──
 def _resolve_tts_client_config() -> dict[str, Any]:
     from tools import tts_tool as tts
-    from speech.synthesis import openai_compatible as tts_tool_openai, providers as tts_tool_providers
+    from speech.synthesis import openai_compatible as tts_tool_openai, openai_realtime, providers as tts_tool_providers
 
     tts_config = tts._load_tts_config()
     provider = tts._get_provider(tts_config)
@@ -209,6 +209,8 @@ def _resolve_tts_client_config() -> dict[str, Any]:
         # coercion text_to_speech applies server-side.
         if is_managed and not config_base and model not in tts_tool_openai.MANAGED_OPENAI_TTS_MODELS:
             model = tts_tool_openai.DEFAULT_OPENAI_MODEL
+        if openai_realtime.realtime_model_for(model, api_key, base_url):
+            return _relay("realtime speech is synthesized on the host")
         speed_default = tts_config.get("speed", 1.0) if isinstance(tts_config, dict) else 1.0
         try:
             speed = float(oai.get("speed", speed_default))

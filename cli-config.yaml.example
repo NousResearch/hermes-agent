@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 61
+_config_version: 64
 
 # =============================================================================
 # Database Configuration
@@ -1130,6 +1130,14 @@ hosted_rooms:
 #   min_vacuum_interval_days: 30
 #   min_interval_hours: 24
 #   orphan_end_grace_s: 300
+#
+# Set allow_cross_profile to false (default: true) to keep this profile out of
+# cross-profile session_search, in both directions: its agent cannot read other
+# profiles' sessions and theirs cannot read its own. It limits session_search
+# only and does not isolate profiles: an agent with terminal or file tools can
+# still read another profile's files.
+# session_search:
+#   allow_cross_profile: false
 
 # Optional direct endpoint for autonomous Bot Mode rooms spanning gateways.
 # Leave unset for the safe default: Desktop coordinates cross-gateway rooms and
@@ -1336,6 +1344,11 @@ agent:
   # with a bare HTTP 400; Hermes then resends that request once as plain JSON.
   # Set false to always send plain JSON.
   # codex_request_compression: true
+
+  # With a ChatGPT login (provider openai-codex), keep one WebSocket per session and
+  # send only what is new at each step instead of the whole conversation. Falls back
+  # to ordinary HTTP requests when the WebSocket fails. Set false to always use HTTP.
+  # codex_websocket: true
 
   # Once api_max_retries AND the fallback chain are spent on a transient outage
   # (5xx, overloaded/529, connect/read timeouts) and nothing has been delivered
@@ -1749,10 +1762,11 @@ platform_toolsets:
 #       max_file_bytes: 52428800
 #       safety_ratio: 0.85
 #   gemini:
-#     model: "gemini-3.1-flash-tts-preview"
+#     model: "gemini-3.8-flash-tts"   # 2.5/3.1 preview TTS models retire 2027-01-30
 #     voice: "Kore"
 #     audio_tags: false
 #     persona_prompt_file: ""  # e.g. ~/.hermes/tts/radio-host.md
+#     style: ""  # Gemini 3.8: optional concise speech_metadata.style; overrides persona file
 #   xai:
 #     voice_id: "eve"       # built-in or custom voice ID from xAI Console
 #     language: "en"        # BCP-47 code ("en", "pt-BR") or "auto"

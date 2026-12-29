@@ -189,7 +189,7 @@ it('refuses to overwrite a file that changed after the comparison, then compares
 
 it('blocks a restore while the preview of the file holds unsaved edits', async () => {
   $previewTabs.set([{ id: 'file:t', target: { kind: 'file', label: 'note.txt', path: file, source: file, url: 'file://note' } }])
-  $dirtyPreviewUrls.set({ 'file://note': true })
+  $dirtyPreviewUrls.set({ 'file:t': true })
   open()
 
   expect(await screen.findByTestId('file-history-unsaved')).toBeTruthy()

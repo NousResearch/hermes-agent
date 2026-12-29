@@ -46,6 +46,7 @@ import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $newChatShown } from '@/store/launch-restore'
+import { useListedChats } from '@/store/mark-all-read'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
@@ -368,7 +369,7 @@ function beginRowGesture(input: {
   onSessionDrag: () => void
   reorderHandle?: HTMLAttributes<HTMLElement>
 }): void {
-  if (input.event.button !== 0 || !shellOwnsPress(input.event) || input.event.pointerType === 'touch') {
+  if (input.event.button !== 0 || !shellOwnsPress(input.event)) {
     return
   }
 
@@ -1341,6 +1342,14 @@ export function SimplifiedSessionList({
     now
   )
   const { shown } = fold
+  const branchesOf = (cluster: PortalBranchCluster) =>
+    visibleBranchesForCluster(
+      cluster.branches,
+      Boolean(props.searching || expandedBranchParents[sessionRowKey(cluster.parent)]),
+      isSelected,
+      cluster.nesting
+    )
+  useListedChats(shown.flatMap(cluster => [cluster.parent, ...branchesOf(cluster).visible]))
   const reorder = props.searching ? undefined : onReorder
 
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
@@ -1453,13 +1462,7 @@ export function SimplifiedSessionList({
         return parentRow
       }
 
-      const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
-      const { hiddenCount, visible } = visibleBranchesForCluster(
-        cluster.branches,
-        branchesExpanded,
-        isSelected,
-        cluster.nesting
-      )
+      const { hiddenCount, visible } = branchesOf(cluster)
 
       return (
         <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>

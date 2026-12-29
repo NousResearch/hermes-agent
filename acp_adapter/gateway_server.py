@@ -31,6 +31,11 @@ from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
 logger = logging.getLogger(__name__)
 
+#: The calls that make the gateway start an editor's MCP servers answer only after it has listed every
+#: server's tools; a cold ``npx``/``uvx`` start on a loaded machine takes minutes, far past the 30 s
+#: default. A lost connection still ends the wait at once.
+EDITOR_MCP_RPC_TIMEOUT = 300
+
 
 def _slash_command(text):
     """Canonical Hermes command name ``text`` invokes, or None for ordinary text.
@@ -143,7 +148,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._aliases = {}
         self._form_elicitation = False
         from hermes_cli.gateway_mutations import PreparedMutations
-        self._mutations = PreparedMutations()
+        # A changed server list on load/resume, and a fork (its child gets its own servers).
+        self._mutations = PreparedMutations(dict.fromkeys(('editor_mcp', 'branch'), EDITOR_MCP_RPC_TIMEOUT))
         # Session -> title the editor was last shown (``session_info_update`` fires on a change).
         self._titles = {}
         # Session -> the mode (edit approval policy) the editor was last shown (``current_mode_update``).
@@ -174,7 +180,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         return InitializeResponse(protocol_version=acp.PROTOCOL_VERSION,
             agent_info=Implementation(name="hermes-agent", version=__version__),
             agent_capabilities=AgentCapabilities(load_session=True,
-                prompt_capabilities=PromptCapabilities(image=True),
+                prompt_capabilities=PromptCapabilities(image=True, embedded_context=True),
                 session_capabilities=SessionCapabilities(close=SessionCloseCapabilities(), fork=SessionForkCapabilities(),
                                                          list=SessionListCapabilities(), resume=SessionResumeCapabilities())),
             auth_methods=build_auth_methods())
@@ -343,7 +349,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         flags = env_launch_flags()
         if flags.get("safe_mode") or flags.get("ignore_user_config"):
             flags.update(_bypass_route())
-        snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex,
+        snapshot = await client.rpc("session.create", _timeout=EDITOR_MCP_RPC_TIMEOUT,
+            request_id=uuid.uuid4().hex,
             source="acp", cwd=_translate_acp_cwd(cwd),
             editor={"mcp_servers": [s.model_dump(by_alias=True) for s in mcp_servers or []],
                     "edit_approval_policy": "ask"}, **flags)
@@ -528,6 +535,14 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         current = self._admissions.get(session_id)
         return list(dict.fromkeys([*reversed(inflight), *([current] if current is not None else [])]))
 
+    def _automation_admissions(self, session_id):
+        """The running turn's admissions when the gateway started it itself (finished background work, a
+        timer), by the owner's own ``automation`` label. Nobody is waiting on that turn, so Stop here is
+        its Stop. A person's input in the same execution makes it theirs, and it is left alone."""
+        running = [row for row in self._snapshots.get(session_id, {}).get("pending", [])
+                   if row.get("status") == "started"]
+        return [row["admission_id"] for row in running] if all(row.get("automation") for row in running) else []
+
     def _session_input_ids(self, session_id):
         retained = self._unacked.get(session_id)
         return list(dict.fromkeys([
@@ -586,12 +601,14 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def _cancel_session_work(self, session_id, *, tolerate_not_found=False, extra_admission=None):
         """Cancel all ACP-owned work for *session_id* (unacked/in-flight input_ids + owned
-        admissions) queued-first on the authority, falling back cleanly on older owners."""
+        admissions) and a running turn the gateway started itself, queued-first on the authority,
+        falling back cleanly on older owners."""
         from hermes_cli.gateway_client import GatewayRPCError
         self._cancel_active_staging(session_id)
         owned = self._owned_admissions(session_id)
         if extra_admission is not None and extra_admission not in owned:
             owned.append(extra_admission)
+        owned.extend(aid for aid in self._automation_admissions(session_id) if aid not in owned)
         input_ids = self._session_input_ids(session_id)
         if not input_ids and not owned:
             return

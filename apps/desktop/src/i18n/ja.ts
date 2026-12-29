@@ -364,6 +364,7 @@ export const jaOverrides = {
     connections: {
       updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
       updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
+      updateSkippedRunningWork: 'まだ更新されていません: ここで作業が実行中です',
       updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています',
       updateUpToDate: '最新',
       updateAvailableShort: 'アップデートあり',
@@ -1419,6 +1420,9 @@ export const jaOverrides = {
       authenticatedTitle: '認証済み',
       authenticatedMessage: (server, count) => `${server}: ツール ${count} 個`,
       authenticate: '認証',
+      signInKept: server => `${server} への以前のサインインを引き続き使用しています。`,
+      keepSignIn: '維持する',
+      signedOut: server => `${server} からサインアウトしました。`,
       noOutput: 'まだ出力がありません。',
       deepLinkTitle: 'MCP サーバーを追加しますか？',
       deepLinkDescription:
@@ -1441,6 +1445,7 @@ export const jaOverrides = {
     localModels: jaLocalModels,
     providers: {
       connectAccount: 'アカウントを接続',
+      signInCheckFailed: 'このサインインを確認できませんでした',
       haveApiKey: 'API キーをお持ちですか？',
       intro:
         'サブスクリプションでサインインします。API キーのコピーは不要です。Hermes がアプリ内でブラウザーサインインを代行します。',
@@ -1893,7 +1898,7 @@ export const jaOverrides = {
     sectionEntries: {
       sessions: { title: 'セッションパネル', detail: 'セッションの検索、ピン留め、管理' },
       system: { title: 'システムパネル', detail: 'ゲートウェイのステータス、ログ、診断' },
-      usage: { title: '使用状況パネル', detail: 'トークン、コスト、スキルの活動' }
+      usage: { title: '使用状況パネル', detail: 'トークンとスキルの活動' }
     },
     providerNavigate: 'ナビゲート',
     providerSessions: 'セッション',
@@ -1929,8 +1934,6 @@ export const jaOverrides = {
     statSessions: 'セッション',
     statApiCalls: 'API コール',
     statTokens: 'トークン入力/出力',
-    statCost: '推定コスト',
-    actualCost: cost => `実際 ${cost}`,
     loadingUsage: '使用状況を読み込み中...',
     noUsage: period => `過去 ${period} 日間に使用履歴がありません。`,
     retry: '再試行',
@@ -2587,7 +2590,6 @@ export const jaOverrides = {
       updated: '更新',
       created: '作成',
       tokens: 'トークン',
-      cost: 'コスト',
       manual: '手動',
       preview: 'プレビュー',
       pr: 'PR',
@@ -2660,6 +2662,8 @@ export const jaOverrides = {
     row: {
       pin: 'ピン留め',
       unpin: 'ピン留めを解除',
+      pinFailed: 'セッションをピン留めできませんでした',
+      unpinFailed: 'セッションのピン留めを解除できませんでした',
       markUnread: '未読にする',
       markRead: '既読にする',
       unreadFailed: '未読状態を更新できませんでした',
@@ -2740,6 +2744,7 @@ export const jaOverrides = {
     switchProfileFailed: profile => `${profile} に切り替えられませんでした`,
     willSendTo: profile => `${profile} に送信します`,
     placeholderStarting: 'Hermes を起動中...',
+    placeholderPreparingPlugins: '更新後のプラグインを準備中（数分かかります）…',
     placeholderReconnecting: 'Hermes に再接続中…',
     placeholderFollowUp: 'フォローアップを送信',
     useSuggestion: '提案を使う',
@@ -2971,6 +2976,9 @@ export const jaOverrides = {
     queueStuckTitle: 'キュー内のメッセージを送信できません',
     queueStuckBody:
       'キューに入れたターンの送信が繰り返し失敗しました。まだキューに残っています。もう一度送信してください。',
+    queueUnsavedTitle: 'キュー内のメッセージを保存できません',
+    queueUnsavedBody:
+      'キューに入れたメッセージをこのデバイスに保存できませんでした。メッセージは送信されますが、送信されるまで Hermes を開いたままにしてください。閉じるとメッセージは失われます。',
     queueDroppedTitle: 'キューのエントリを破棄しました',
     queueDroppedBody:
       'このバックグラウンドのエントリは、セッションを繰り返し再開できなかったため破棄されました。キューの他のエントリには影響しません。',
@@ -3024,6 +3032,7 @@ export const jaOverrides = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `サブエージェントの更新が遅れています · ${seconds}秒`,
     hideStack: 'ステータススタックを隠す',
     showStack: 'ステータススタックを表示',
     agents: 'エージェント',
@@ -3162,7 +3171,12 @@ export const jaOverrides = {
       revert: '取り消し',
       revertAll: 'すべて取り消し',
       revertConfirm: 'このファイルの変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
+      revertFolderConfirm: 'このフォルダーは全体が新規です。中身ごとすべて削除しますか？この操作は元に戻せません。',
       revertAllConfirm: 'すべての変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `破棄される変更: ${count} 件${newFolders > 0 ? `（新しいフォルダー ${newFolders} 件とその中身すべてを含む）` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `${total} 件中 ${shown} 件の変更を表示しています。一括操作とコミットは、表示されていない変更にも及びます。`,
       staged: 'ステージ済み',
       noChanges: '変更なし',
       notRepo: 'Git リポジトリではありません',
@@ -3931,7 +3945,6 @@ export const jaOverrides = {
       loadingResponse: 'Hermes が応答を読み込み中',
       waitingForModel: model => `${model} を待機中`,
       waitingForResponse: '応答を待機中',
-      waitingFirstToken: model => `${model} の初回トークンを待機中`,
       waitingSlowModel: model => `${model} を待機中 · 通常より時間がかかっています`,
       waitingSlowResponse: '通常より時間がかかっています',
       stillThinking: '思考を継続中',
@@ -4057,6 +4070,11 @@ export const jaOverrides = {
       errorRetryScheduledCancel: 'キャンセル',
       errorStartNewSession: '新しいセッションを開始',
       errorSwitchProvider: 'プロバイダーを切り替え',
+      errorProviderMissing: {
+        title: 'AI プロバイダーがまだ接続されていません',
+        body: 'プロバイダーを接続してから、メッセージを再送してください。',
+        action: 'プロバイダーを接続'
+      },
       errorConnectProvider: '別のプロバイダーを使う',
       errorSignInAgain: provider => `${provider} に再度サインイン`,
       errorOauthExpired: provider =>
@@ -4163,7 +4181,8 @@ export const jaOverrides = {
         ran: '実行完了',
         running: '実行中',
         ranCode: 'コード実行完了',
-        runningCode: 'スクリプト作成中'
+        runningCode: 'スクリプト作成中',
+        blocked: 'ブロック済み'
       },
       prefixes: {
         browser: 'ブラウザー',

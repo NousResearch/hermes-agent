@@ -23,7 +23,8 @@ from contextlib import suppress
 from agent.notice_clear import deliver_notice_clear
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
-from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
+from hermes_cli.gateway_connection import (DISCONNECTED, NOT_SENT, CallStopped, UploadNotDeclared, lost_before,
+                                           usage_warm_until)
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +136,7 @@ def _stage_clip(connection, session_id, path):
 
 
 class _CompressorView:
-    """``agent.context_compressor`` as the status bar / banner read it (plain attributes)."""
+    """``agent.compaction.context_compressor`` as the status bar / banner read it (plain attributes)."""
 
     def __init__(self):
         self.last_prompt_tokens = 0
@@ -264,6 +265,9 @@ class GatewayAgent:
         # The client surface of the next turn (``"voice-live"`` for a CLI Grok Voice hand-off),
         # set by the CLI each turn and sent as ``prompt.submit``'s ``surface``.
         self._client_surface_pending: str | None = None
+        # Whether a person typed (or spoke) the next turn, set by the CLI each turn; one the CLI starts by
+        # itself (a /goal or /loop round, a job notice) is sent as ``automatic``.
+        self._typed_turn_pending = False
         self._auto_load_skills_result = None
         self._auto_load_skills_resolved = False
         self._session_db_created = True
@@ -818,8 +822,8 @@ class GatewayAgent:
         The gateway's own report (``summary``: flags and note (with the reason)) is kept for ``compress_now``;
         a ``noop`` answer (a failed summary or nothing removable) committed nothing, so the history,
         the tail and the compression count stay as they were."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
-        from agent.conversation_compression import COMPACTION_STATUS
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.conversation_compression import COMPACTION_STATUS
         from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT
         payload = {}
         if focus_topic:
@@ -888,6 +892,8 @@ class GatewayAgent:
             params["finite"] = True
             if launched_by_hermes_turn():  # a Hermes turn ran this `chat -q`: not a person's own request
                 params["hermes_launched"] = True
+        elif not self._typed_turn_pending:
+            params["automatic"] = True
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True
@@ -999,6 +1005,8 @@ class GatewayAgent:
                                         failure_reason=None)
             except ClipRefused as exc:  # an attached clip _stage_clip refused to read; nothing was sent
                 return self._unadmitted(history, user_message, f"{exc}; nothing was sent.")
+            except UploadNotDeclared as exc:  # an upload's socket could not declare explicit attachments
+                return self._unadmitted(history, user_message, str(exc))
             except GatewayRPCError as exc:
                 # The owner answered and refused: not a lost connection. Only its own site code
                 # (session_busy: send again) is a verdict; any other refusal stays unclassified.

@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $liveWorkRoster, latestRosterKindAt } from '@/store/live-work-roster'
 import { $onBattery, batteryPollInterval } from '@/store/power'
 import { $gatewayState, $sessions, lineageAliases } from '@/store/session'
@@ -34,68 +35,95 @@ export const rejectUnownedSubagentRequest = async <T>(): Promise<T> => {
 export function useSubagentSnapshot(sessionId: string | null, poll = true, storedSessionId: string | null = null) {
   const gatewayState = useStore($gatewayState)
   const paneVisible = usePaneVisible()
-  const stateRef = useRef({ failures: 0, gen: 0, lastRefreshAt: -Infinity, pending: false, reconciling: false })
+  const [stale, setStale] = useState<{ id: string; since: number } | null>(null)
 
-  const refresh = useCallback(async () => {
-    if (!sessionId) {
-      return
-    }
+  const stateRef = useRef({
+    failures: 0,
+    gen: 0,
+    lastRefreshAt: -Infinity,
+    pending: false,
+    reconciling: false,
+    retryAt: 0,
+    unsupported: null as string | null
+  })
 
-    const state = stateRef.current
+  const refresh = useCallback(
+    async (force = false) => {
+      if (!sessionId) {
+        return
+      }
 
-    if (state.pending || state.failures >= 3) {
-      return
-    }
+      const state = stateRef.current
+      const owner = JSON.stringify(knownOwnerForSession(sessionId))
 
-    const gen = state.gen
-    state.pending = true
-    state.lastRefreshAt = Date.now()
-    const before = $subagentsBySession.get()[sessionId]
-    const owner = JSON.stringify(knownOwnerForSession(sessionId))
+      if (state.pending || state.unsupported === owner || (!force && Date.now() < state.retryAt)) {
+        return
+      }
 
-    try {
-      const snapshot = await requestForOwnedSession<{
-        delegations?: SubagentPayload[]
-        /** Optional on newer backends: terminal `{delegation_id, task_index, status}` per finished task. */
-        outcomes?: SubagentPayload[]
-        subagents: SubagentPayload[]
-      }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
+      const gen = state.gen
+      state.pending = true
+      state.lastRefreshAt = Date.now()
+      const before = $subagentsBySession.get()[sessionId]
 
-      if (state.gen === gen) {
-        if (
-          owner === JSON.stringify(knownOwnerForSession(sessionId)) &&
-          before === $subagentsBySession.get()[sessionId] &&
-          Array.isArray(snapshot.subagents)
-        ) {
-          state.reconciling = true
+      try {
+        const snapshot = await requestForOwnedSession<{
+          delegations?: SubagentPayload[]
+          /** Optional on newer backends: terminal `{delegation_id, task_index, status}` per finished task. */
+          outcomes?: SubagentPayload[]
+          subagents: SubagentPayload[]
+        }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
 
-          try {
-            reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
-            recordDelegationOutcomes(sessionId, Array.isArray(snapshot.outcomes) ? snapshot.outcomes : [])
-          } finally {
-            state.reconciling = false
+        if (state.gen === gen) {
+          if (
+            owner === JSON.stringify(knownOwnerForSession(sessionId)) &&
+            before === $subagentsBySession.get()[sessionId] &&
+            Array.isArray(snapshot.subagents)
+          ) {
+            state.reconciling = true
+
+            try {
+              reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
+              recordDelegationOutcomes(sessionId, Array.isArray(snapshot.outcomes) ? snapshot.outcomes : [])
+            } finally {
+              state.reconciling = false
+            }
           }
-        }
 
-        state.failures = 0
+          state.failures = 0
+          state.retryAt = 0
+          setStale(null)
+        }
+      } catch (error) {
+        // Older backends retain their event-fed frame; don't hot-loop a missing RPC.
+        if (state.gen === gen && owner === JSON.stringify(knownOwnerForSession(sessionId))) {
+          if (isMissingRpcMethod(error)) {
+            state.unsupported = owner
+            setStale(null)
+
+            return
+          }
+
+          state.retryAt = Date.now() + Math.min(60_000, 5000 * 2 ** state.failures)
+          state.failures++
+          const since = Date.now()
+          setStale(previous => (previous?.id === sessionId ? previous : { id: sessionId, since }))
+        }
+      } finally {
+        if (state.gen === gen) {
+          state.pending = false
+        }
       }
-    } catch {
-      // Older backends retain their event-fed frame; don't hot-loop a missing RPC.
-      if (state.gen === gen) {
-        state.failures++
-      }
-    } finally {
-      if (state.gen === gen) {
-        state.pending = false
-      }
-    }
-  }, [sessionId])
+    },
+    [sessionId]
+  )
 
   useEffect(() => {
     const state = stateRef.current
     state.gen += 1
     state.failures = 0
     state.pending = false
+    state.retryAt = 0
+    state.unsupported = null
 
     if (!sessionId || !paneVisible) {
       // Keep-alive tiles stay mounted; only poll while this pane is the visible tab (reveal re-runs the effect).
@@ -105,8 +133,7 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
     void refresh()
 
     const retry = () => {
-      state.failures = 0
-      void refresh()
+      void refresh(true)
     }
 
     const retryOnVisible = () => {
@@ -210,7 +237,7 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
 
       if (rosterAt !== null && rosterAt > lastProbedAt) {
         lastProbedAt = rosterAt
-        void refresh()
+        void refresh(true)
       }
     }
 
@@ -218,4 +245,8 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
 
     return $liveWorkRoster.listen(syncFromRoster)
   }, [paneVisible, poll, refresh, sessionId, storedSessionId])
+
+  return poll && paneVisible && stale && stale.id === sessionId
+    ? { retry: () => void refresh(true), since: stale.since }
+    : null
 }

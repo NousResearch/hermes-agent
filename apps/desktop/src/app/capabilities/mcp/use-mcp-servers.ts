@@ -1,9 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { capabilityScoped } from '@/api/client'
 import {
   deleteMcpServer,
   getHermesConfigRecord,
+  hasStoredMcpSignIn,
   type HermesGateway,
   type McpTestResult,
   peekConfigReadOrigin,
@@ -11,7 +13,8 @@ import {
   profileScopeKey,
   saveMcpServerEnabled,
   saveMcpServers,
-  saveMcpServerTools
+  saveMcpServerTools,
+  signOutMcpServer
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isUnroutedRestPath } from '@/lib/gateway-rpc'
@@ -21,7 +24,7 @@ import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
 import { getServers, type McpServerEntry, type McpServers } from '@/lib/mcp-servers'
 import { type McpToolsFilter, readToolsFilter, setDisabledTools, toggleToolInServer } from '@/lib/mcp-tool-filter'
 import { queryClient } from '@/lib/query-client'
-import { notify, notifyError } from '@/store/notifications'
+import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $activeSessionId } from '@/store/session'
 import type { HermesConfigRecord } from '@/types/hermes'
@@ -144,8 +147,32 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     }
   }
 
+  // `scope` is where the failed sign-in ran: the button can be clicked after a switch.
+  const signOut = async (serverName: string, scope: ProfileScope) => {
+    const epoch = profileEpoch.current
+
+    try {
+      await signOutMcpServer(serverName, scope)
+    } catch (err) {
+      notifyError(err, t.settings.gateway.signOutFailed)
+
+      return
+    }
+
+    notify({ kind: 'success', message: m.signedOut(serverName) })
+
+    if (profileEpoch.current === epoch) {
+      await silentReload()
+      void fleet.runProbe(serverName, { refresh: true })
+    }
+  }
+
   const authenticate = async (serverName: string) => {
     const epoch = profileEpoch.current
+    const scope = capabilityScoped(profile)
+    const keptNotice = `mcp-sign-in-kept:${scopeProfileKey}:${serverName}`
+    // Its Sign out is about the sign-in before this attempt; left up, it would delete the new one.
+    dismissNotification(keptNotice)
     setAuthing(serverName)
     fleet.setProbe(serverName, 'probing')
 
@@ -193,7 +220,22 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
         notifyError(new Error(result.error), serverName)
       }
     } catch (err) {
+      const kept = profileEpoch.current === epoch && (await hasStoredMcpSignIn(serverName, scope))
+
       if (profileEpoch.current !== epoch) {
+        return
+      }
+
+      if (kept) {
+        // The row shows how the sign-in still in use does, not the attempt that failed.
+        void fleet.runProbe(serverName)
+        notifyError(err, serverName, {
+          action: { label: m.keepSignIn, onClick: () => undefined },
+          id: keptNotice,
+          note: m.signInKept(serverName),
+          secondaryAction: { label: t.settings.gateway.signOut, onClick: () => void signOut(serverName, scope) }
+        })
+
         return
       }
 

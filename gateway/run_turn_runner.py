@@ -24,7 +24,8 @@ from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
-from agent.turn_facade_lease import STOPPED_BEFORE_START
+from agent.turn_facade_lease import STOPPED_BEFORE_START, STOPPED_BEFORE_START_EXIT
+from gateway.bot_peer_notices import reply_for_author
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -151,7 +152,7 @@ def _agent_persisted_flag(result, agent) -> bool:
     # retryable user row only when the agent never wrote it. The turn-start flush stamps the row it wrote
     # (``_db_persisted``), and a later tool-round failure must not get a second copy of that row.
     if str(result.get("failure_reason") or "").startswith("session_persistence_failed:"):
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         idx, messages = getattr(agent, "_persist_user_message_idx", None), result.get("messages") or []
         user_row = messages[idx] if isinstance(idx, int) and 0 <= idx < len(messages) else None
         return isinstance(user_row, dict) and bool(user_row.get(_DB_PERSISTED_MARKER))
@@ -174,21 +175,28 @@ class _ExecApprovalDeclined(RuntimeError):
 
 
 from gateway.run_turn_progress import GatewayTurnProgressMixin
-from gateway.session_execution import GatewaySessionAgentMixin, wait_for_mcp_servers
+from gateway.session_execution import GatewaySessionAgentMixin, ready_to_build_agent
 
 
 def _settle_api_runtime_lock(agent, result, captured):
-    """A confirmed API model lock settles only on the runtime it named (main's
-    ``_finish_turn_result``): the served runtime rides the usage, a mismatch fails the turn."""
-    from gateway.session_api_turn import api_runtime_locked
-    api = api_runtime_locked()
+    """Main's ``_finish_turn_result`` for an API admission: a request that named a model or
+    route records the served runtime on the usage (the OpenAI-compatible doors report it as the
+    response ``model``, #118254), and a confirmed model lock settles only on the runtime it
+    named — a mismatch fails the turn."""
+    from gateway.session_api_turn import api_execution
+    api = api_execution.get()
     if api is None or not isinstance(result, dict):
         return
     settings = api['settings']
+    locked = bool(settings.get('confirmed_runtime_lock'))
+    route_source = settings.get('route_source') or ''
+    if not (locked or settings.get('route') or settings.get('requested_runtime')
+            or route_source not in ('', 'global')):
+        return
     try:
         captured['usage']['runtime'] = api['adapter']._turn_runtime_metadata(
             agent, route=settings.get('route'), requested_runtime=settings.get('requested_runtime'),
-            route_source=settings.get('route_source') or '', confirmed_runtime_lock=True,
+            route_source=route_source, confirmed_runtime_lock=locked,
             resolved_runtime=api.get('resolved_runtime'))
     except RuntimeError as exc:
         result.update(final_response='', failed=True, completed=False, error=str(exc))
@@ -204,13 +212,15 @@ def _cause_chain(exc: BaseException):
         link = link.__cause__ or link.__context__
 
 
-def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, str]:
+def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, Any]:
     """Best-effort ``{"provider", "model"}`` for a pre-agent resolution failure so ``error_surface``
     can classify OAuth vs API-key recovery instead of defaulting to "Update API key"."""
     from hermes_cli.auth import AuthError
 
     auth_links = [link for link in _cause_chain(exc) if isinstance(link, AuthError)]
-    if any(link.code in ("no_provider_configured", "invalid_provider") for link in auth_links):
+    if any(link.code == "no_provider_configured" for link in auth_links):
+        return {"provider_missing": True}
+    if any(link.code == "invalid_provider" for link in auth_links):
         return {}
     auth_provider = next(
         (p for link in auth_links if (p := str(link.provider or "").strip().lower()) not in ("", "auto")), "")
@@ -292,7 +302,14 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         return _gateway_provider_error_reply(str(exc)), code, True
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
-        # resolved without credentials ...") is the diagnosis; /login is not.
+        # resolved without credentials ...") is the diagnosis; /login is not. A missing or dead
+        # sign-in also carries the command that restores it (``format_auth_error``), which the
+        # bare sentence ("Hermes is not logged into Nous Portal.") leaves out.
+        relogin = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.relogin_required), None)
+        if relogin is not None:
+            from hermes_cli.auth import format_auth_error
+            return f"⚠️ {format_auth_error(relogin)}", auth_permanent, False
         return f"⚠️ {exc}", auth_permanent, False
     links = list(_cause_chain(exc))
     host = any(isinstance(link, OSError) for link in links)
@@ -530,15 +547,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if not ctx._run_still_current():
                 return
             unseen = False
-            if local_viewer_route and str(text or "").strip():
+            if str(text or "").strip():
                 # Publish the in-process TUI's message.interim contract for both streamed and
                 # unstreamed commentary so viewers seal the segment and advance TurnSegments.segment.
+                # A messaging chat open in Desktop / Mobile has viewers too (#176879); its own adapter
+                # still gets the text below, whoever is watching.
                 # For unstreamed commentary (e.g. codex app-server without deltas), LocalSessionAdapter
                 # publishes nothing, so count it as delivered only when a viewer or observer took it.
                 payload = {"text": text, "already_streamed": bool(already_streamed)}
                 published = self._publish_execution("message.interim", payload)
                 segment_has_deltas = False
-                if not already_streamed:
+                if local_viewer_route and not already_streamed:
                     unseen = not published
             if stts is not None:
                 # Flush accepted deltas; completed commentary is a separate speech segment.
@@ -710,7 +729,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.notice_clear_callback = self._local_notice_clear_callback_sync if local_viewer_turn(self) else None
         agent.event_callback = ctx._event_callback_sync
         from gateway.session_usage import idle_usage_publisher  # kept past the turn: keep-alives fire between turns
-        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent) if local_viewer_turn(self) else None
+        # Every turn keeps its cache deadline current: a messaging chat opened in a local viewer
+        # reads the same keep-alive frame a local route's own viewer does.
+        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent)
         agent.reasoning_config, agent.service_tier = reasoning_config, turn_route.get("service_tier")
         _load_daybreak = getattr(runner, "_load_daybreak", None)  # absent on minimal test runners
         agent.daybreak = callable(_load_daybreak) and _load_daybreak(ctx.source) is True
@@ -741,7 +762,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
         agent.clarify_callback = self._clarify_callback_sync
         from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
-        agent.clarify_context_callback = None if want_interim_messages else clarify_context_sink(self)
+        # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
+        agent.clarify_context_callback = (
+            None if want_interim_messages or _finite_viewer_turn() else clarify_context_sink(self))
         # Thinking between tool calls is independent of tool_progress mode (Mattermost opts in
         # per platform so global scratch-text doesn't leak into threads).
         agent.thinking_progress = ctx._thinking_enabled
@@ -1410,8 +1433,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             and result.get("completed") is not False
         ):
             fr = result.get("final_response")
+            # The stream shows what final shaping would: the author-aware presented text, never
+            # runtime copy to a bot peer (#137027). ``result`` keeps the agent's own text.
             if isinstance(fr, str) and fr.strip() and fr != "(empty)":
-                _final_for_stream = fr
+                _final_for_stream = reply_for_author(ctx.source, result, fr) or None
         if _final_for_stream is None:
             stream_consumer.finish()
             return
@@ -1559,7 +1584,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if not media_tags:
             return final_response
         unique_tags = (["[[audio_as_voice]]"] if has_voice_directive else []) + list(dict.fromkeys(media_tags))
-        return final_response + "\n" + "\n".join(unique_tags)
+        # Provenance, recorded before the tags join the text: only these runtime-added tags are split off
+        # again to judge the reply's own words (``present_reply``); tags the model wrote stay authored.
+        result["auto_media_suffix"] = "\n" + "\n".join(unique_tags)
+        return final_response + result["auto_media_suffix"]
 
     def run_sync(self):
         from contextlib import ExitStack
@@ -1590,11 +1618,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
-                    result = self._run_sync_scoped() if wait_for_mcp_servers(self) else {
+                    result = self._run_sync_scoped() if ready_to_build_agent(self) else {
                         "final_response": STOPPED_BEFORE_START, "messages": [], "api_calls": 0, "tools": [],
-                        "completed": False, "interrupted": True, "agent_persisted": False}
+                        "completed": False, "interrupted": True, "agent_persisted": False,
+                        "turn_exit_reason": STOPPED_BEFORE_START_EXIT}
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
+            # Every return of a built agent says who wrote the turn. A result without the flag ended
+            # before an agent existed (signed out, unknown provider, refused at scope entry), so the
+            # gateway writes the user's message; its absent-key default would claim an agent did.
+            result.setdefault("agent_persisted", False)
             from gateway.session_results import execution_result
             captured = execution_result.get()
             if captured is not None:
@@ -1740,13 +1773,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
             raise TurnAbandoned(ctx.session_key)
         from gateway.run_turn_progress import local_viewer_turn
+        from gateway.session_usage import TURN_BASE_ATTR
+        # This turn's own output-token mark (``last_turn_tokens``), for every turn's usage frames.
+        setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:
             # Per turn on the shared cached agent: installed here, restored when the run returns.
             from gateway import local_viewer_events
             local_sinks = local_viewer_events.wire(self, agent)
-            from gateway.session_usage import TURN_BASE_ATTR
-            setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
         from gateway import user_device_bridge
         device_token = user_device_bridge.bind_turn(self)  # device="user" calls of this turn reach the session's device
         try:
@@ -1764,11 +1798,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
             user_device_bridge.release_turn(device_token)
+            from gateway.session_usage import publish_usage
+            publish_usage(self, agent, record=True)  # turn end: the final API call's counters
             if local_sinks is not None:
                 from gateway import local_viewer_events
                 local_viewer_events.restore(agent, local_sinks)
-                from gateway.session_usage import publish_usage
-                publish_usage(self, agent, record=True)  # turn end: the final API call's counters
                 from gateway.session_local_inventory import publish_settled_info
                 publish_settled_info(self, agent)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)
@@ -1867,10 +1901,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return {"final_response": final_response, **common,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
+        media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {
-            "final_response": final_response, "last_reasoning": result.get("last_reasoning"), **common, **viewer_meta,
+            "final_response": final_response, "last_reasoning": result.get("last_reasoning"), **common, **viewer_meta, **media_meta,
             "response_previewed": previewed,
             "response_transformed": result.get("response_transformed", False),
             "response_reused": result.get("response_reused", False),

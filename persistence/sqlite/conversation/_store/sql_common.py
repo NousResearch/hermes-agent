@@ -15,8 +15,8 @@ from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, EPOCH_MAX, EPOCH_MIN, SKILL_SCAFFOLD_SQL_LIKE,
 )
 from session_rules.turns import (
-    LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER,
-    _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
+    LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES, _MERGED_PRIOR_CONTEXT_HEADER,
+    _MERGED_SUMMARY_DELIMITER, _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
 )
 
 
@@ -80,12 +80,12 @@ def _sql_after_marker(marker: str) -> str:
     return f"SUBSTR(m.content, INSTR(m.content, {_sql_literal(marker)}) + {len(marker)})"
 
 
-# Match the whole introduction shared by current and legacy prefixes, so a message that merely starts with the
-# bracketed label is not a compaction carrier.
-_PREVIEW_LONG_FORM_PREFIX = SUMMARY_PREFIX.split("Do NOT answer", 1)[0]
-
-
-_PREVIEW_SUMMARY_PREFIXES = (_PREVIEW_LONG_FORM_PREFIX, LEGACY_SUMMARY_PREFIX)
+# Match the opening sentence of every prefix ever stored ("... into the summary below"), so a message that merely
+# starts with the bracketed label is not a compaction carrier and a reworded prefix keeps older rows hidden.
+_PREVIEW_SUMMARY_PREFIXES = (
+    *dict.fromkeys(prefix.partition(" below")[0] + " below" for prefix in (SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES)),
+    LEGACY_SUMMARY_PREFIX,
+)
 
 
 _PREVIEW_STANDALONE_SUMMARY_SQL = _sql_starts_with("m.content", _PREVIEW_SUMMARY_PREFIXES)
@@ -205,16 +205,21 @@ def _sql_in_window(expr: str) -> str:
     return f"(SELECT _win.v FROM (SELECT {expr} AS v) _win WHERE _win.v {_SQL_IN_WINDOW})"
 
 
+def _sql_last_message_at(session_id_expr: str = "s.id") -> str:
+    """Newest trusted message stamp, independent of maintenance heartbeats."""
+    # Pinned for the same reason as _sql_preview_raw (#119403).
+    return (f"(SELECT MAX(_act_m.timestamp) FROM messages _act_m INDEXED BY idx_messages_session"
+            f" WHERE _act_m.session_id = {session_id_expr}"
+            f" AND _act_m.timestamp {_SQL_IN_WINDOW})")
+
+
 def _sql_freshest_of(activity: str, session_id_expr: str, started: str) -> str:
     """Freshest of *activity* and the latest message timestamp for *session_id_expr*, else *started*.
     Heartbeats are rate-limited (~60s) so ``last_activity_at`` can lag a newer message; never use it alone.
     Cells outside the ``coerce_epoch`` window (garbage doubles salvaged from a damaged page, TEXT) are
     skipped, fallback included, or one bad row pins the session's recency to ``5e+246`` (#91536); a
     session with no trusted cell at all is NULL."""
-    # Pinned for the same reason as _sql_preview_raw (#119403).
-    msg_max = (f"(SELECT MAX(_act_m.timestamp) FROM messages _act_m INDEXED BY idx_messages_session"
-        f" WHERE _act_m.session_id = {session_id_expr}"
-        f" AND _act_m.timestamp {_SQL_IN_WINDOW})")
+    msg_max = _sql_last_message_at(session_id_expr)
     return (f"COALESCE((SELECT MAX(_act_v.v) FROM (SELECT {activity} AS v UNION ALL SELECT {msg_max}) _act_v"
         f" WHERE _act_v.v {_SQL_IN_WINDOW}), {_sql_in_window(started)})")
 

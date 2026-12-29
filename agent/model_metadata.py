@@ -468,8 +468,10 @@ def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optiona
     # The bound home's providers may change between calls. Discover inferred
     # hostnames only on a miss, after explicit registry claims and static mappings.
     from providers import list_providers
+    from providers.base import inferred_hostname
+
     for candidate in list_providers():
-        domain = candidate.get_hostname()
+        domain = inferred_hostname(candidate)
         if domain and base_url_host_matches(host, domain):
             return candidate.name
     return "vertex" if host.endswith("-aiplatform.googleapis.com") else None

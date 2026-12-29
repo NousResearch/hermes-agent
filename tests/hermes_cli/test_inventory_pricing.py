@@ -593,6 +593,28 @@ def test_malformed_provider_base_url_preserves_exact_host_claims(monkeypatch):
     assert resolve("custom:alias", base_url="https://proxy.claimed.example/v1") == ""
 
 
+def test_failing_hostname_hook_preserves_exact_pricing_claims(monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    calls = []
+
+    class BrokenProfile(ProviderProfile):
+        def get_hostname(self) -> str:
+            calls.append(self.name)
+            raise RuntimeError("plugin configuration unavailable")
+
+    profile = BrokenProfile(name="broken", hostnames=("explicit.example",), metadata_hostnames=("catalog.example",))
+    monkeypatch.setattr(providers, "list_providers", lambda: [profile])
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: profile if name == profile.name else None)
+
+    resolve = models_pricing.resolve_pricing_provider
+    assert resolve("custom:alias", base_url="https://explicit.example/v1") == "broken"
+    assert resolve("custom:alias", base_url="https://catalog.example/v1") == "broken"
+    assert not calls
+    assert resolve("custom:alias", base_url="https://proxy.explicit.example/v1") == ""
+
+
 def test_custom_alias_requires_exact_profile_base_hostname():
     for host in ("proxy.ai-gateway.vercel.sh", "ai-gateway.vercel.sh.example.org"):
         assert models_pricing.resolve_pricing_provider("custom:vercel", base_url=f"https://{host}/v1") == ""

@@ -28,6 +28,16 @@ logger = logging.getLogger(__name__)
 OMIT_TEMPERATURE = object()
 
 
+def inferred_hostname(profile: ProviderProfile) -> str:
+    """A failed plugin hook contributes no host, without masking other providers."""
+    try:
+        host = profile.get_hostname()
+    except Exception:
+        logger.debug("Hostname lookup for %s failed", profile.name, exc_info=True)
+        return ""
+    return host if isinstance(host, str) else ""
+
+
 def check_default_timeouts(**timeouts: float | None) -> None:
     """Refuse a declared default timeout that is not a finite, positive number of seconds."""
     for name, value in timeouts.items():

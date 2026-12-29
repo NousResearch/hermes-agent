@@ -66,3 +66,18 @@ def test_malformed_provider_does_not_interrupt_url_fallback(monkeypatch):
 
     assert _infer_provider_from_url("https://valid.example/v1") == "valid"
     assert _infer_provider_from_url("https://europe-aiplatform.googleapis.com") == "vertex"
+
+
+def test_failing_hostname_hook_does_not_hide_later_providers(monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    class BrokenProfile(ProviderProfile):
+        def get_hostname(self) -> str:
+            raise RuntimeError("plugin configuration unavailable")
+
+    valid = ProviderProfile(name="working", base_url="https://working.example/v1")
+    monkeypatch.setattr(providers, "list_providers", lambda: [BrokenProfile(name="broken"), valid])
+
+    assert _infer_provider_from_url("https://working.example/v1") == "working"
+    assert _infer_provider_from_url("https://unknown.example/v1") is None

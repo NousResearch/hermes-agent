@@ -8,20 +8,10 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { serializeJsonBody, setJsonRequestHeaders } from './oauth-net-request'
-
-test('serializeJsonBody returns undefined for absent bodies', () => {
-  assert.equal(serializeJsonBody(undefined), undefined)
-})
-
-test('serializeJsonBody JSON-encodes request bodies', () => {
-  const body = serializeJsonBody({ archived: true })
-  assert.ok(Buffer.isBuffer(body))
-  assert.equal(body.toString('utf8'), '{"archived":true}')
-})
+import { setJsonRequestHeaders } from './oauth-net-request'
 
 test('setJsonRequestHeaders does not set Electron-restricted Content-Length', () => {
-  const headers = []
+  const headers: Array<[string, string]> = []
 
   const request = {
     setHeader(name, value) {

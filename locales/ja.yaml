@@ -1596,6 +1596,8 @@ slash:
     help-pages: "すべてのコマンドとスキルを閲覧（ページ送り）"
     reload-mcp: "設定から MCP サーバーを再読み込み"
     reload-skills: "{home}/skills/ を再スキャンしてスキルの追加・削除を反映します"
+    memory approval: "メモリ書き込みの承認設定を表示または切り替え"
+    skills approval: "スキル書き込みの承認設定を表示または切り替え"
   rewind:
     description: "以前のプロンプトまで巻き戻して編集・再送信、またはそこから分岐 (Esc Esc)"
   approve:

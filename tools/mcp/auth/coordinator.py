@@ -475,7 +475,7 @@ def enforce_refresh_token_issuer(context: Any) -> None:
 
 
 def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict | None) -> tuple[dict, HermesTokenStorage]:
-    cfg = dict(oauth_config or {})
+    cfg = _auth_flows.drop_unset_client(dict(oauth_config or {}), server_name)
     _auth_flows.apply_oauth_provider_defaults(cfg, server_name=server_name, server_url=server_url)
     return cfg, _auth_flows.HermesTokenStorage(server_name, server_url=server_url)
 
@@ -485,11 +485,14 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
     client_metadata = _auth_flows._build_client_metadata(cfg)
     _auth_flows._maybe_preregister_client(storage, cfg, client_metadata)
     redirect_uri = (cfg.get("redirect_uri") or None) if ssh_proxy_hint else None
+    flow_state: dict[str, str] = {}  # redirect handler records the auth URL's state; the waiter checks it
     return {
         "client_metadata": client_metadata,
         "storage": storage,
-        "redirect_handler": _auth_flows._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host")),
-        "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300))),
+        "redirect_handler": _auth_flows._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host"),
+                                                               state_sink=flow_state),
+        "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300)),
+                                                             expected_state=flow_state),
         "token_user_agent": _auth_flows.token_request_user_agent(cfg),
         "oauth_flow": cfg.get("flow", "browser"),
         "configured_client_id": cfg.get("client_id") or None,
@@ -939,10 +942,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         SDK's ``_exchange_token_authorization_code``/``_refresh_token`` and ``tools.mcp.auth.flows``
         — and travel through ``client.send()``, which never merges the client's default headers, so
         without a stamp the POST leaves with NO ``User-Agent`` at all and a WAF-fronted authorization
-        server answers 403 (#115329)."""
+        server answers 403 (#115329). ``Accept: application/json`` too: GitHub's token endpoint
+        answers form-encoded without it, which the SDK's JSON-only parser rejects (#44592)."""
         ua = getattr(self, "_hermes_token_user_agent", None)
         if ua:
             request.headers["User-Agent"] = ua
+        request.headers.setdefault("Accept", "application/json")
         return stamp_default_user_agent(request)
 
     def _coerce_client_secret_post(self) -> None:

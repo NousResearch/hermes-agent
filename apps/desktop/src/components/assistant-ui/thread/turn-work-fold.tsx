@@ -797,6 +797,13 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
   return <WorkTaskList tasks={rows} />
 })
 
+function TurnActionLogo({ action }: { action?: TurnWorkAction }) {
+  const mcpServerLogos = useStore($mcpServerLogos)
+  const subject = action ? toolServiceSubject(action.toolName, undefined, mcpServerLogos) : null
+
+  return subject ? <ToolServiceLogo fallback={null} size="0.875rem" subject={subject} /> : null
+}
+
 /** The line one run of a finished turn's work folds into. */
 export const TurnWorkSummary = memo(function TurnWorkSummary({
   action,
@@ -813,7 +820,6 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
   userDevice: boolean
 }): ReactNode {
   const { t } = useI18n()
-  const mcpServerLogos = useStore($mcpServerLogos)
   const copy = t.assistant.thread.work
   const tasks = action?.tasks && action.tasks.length > 0 ? action.tasks : undefined
   const runningTasks = tasks?.filter(task => task.status === 'checking') ?? []
@@ -850,12 +856,11 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
       : t.assistant.thread.workedFor(formatWorkDuration(durationS))
   const actionDuration = action?.durationS
   const details = !action || action.hasDetail
-  const actionService = action ? toolServiceSubject(action.toolName, undefined, mcpServerLogos) : null
 
   return (
     <div className="min-w-0" data-conversation-scaffold="" data-slot="aui_turn-work-summary">
       <ScaffoldRow onToggle={details ? onToggle : undefined} open={open}>
-        {actionService && <ToolServiceLogo fallback={null} size="0.875rem" subject={actionService} />}
+        <TurnActionLogo action={action} />
         <span className={SCAFFOLD_LABEL_CLASS}>{label}</span>
         {actionDuration !== undefined && (
           <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(actionDuration)}</span>

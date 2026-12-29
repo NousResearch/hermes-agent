@@ -191,3 +191,11 @@ def test_assignment_masks_with_url(home, line):
     # With a URL the uppercase pass runs without the overlapping config pass.
     expected = "API_TOKEN=Zq8vK2...J0aS" if line.startswith("API_TOKEN=") else terminal
     assert redact_terminal_output(mixed, "cat .env") == URL + "\n" + expected
+
+
+@pytest.mark.parametrize("text", [
+    '"auth": "oauth"', '[{"auth": "none"}]', "'{\"auth\": \"${TOKEN}\"}'",
+    '# e.g. {"auth": "<your token>"}', '"identitytoken": "<your token>"',
+])
+def test_auth_examples(home, text):
+    assert _output(_store(home, ".hermes/config.yaml", text)) == text

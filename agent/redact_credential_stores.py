@@ -83,7 +83,7 @@ _LINE_NUMBER_GUTTER = r"(?:[0-9]+(?:[|:\-]|\t)[ \t]*)?"
 _STORE_START = rf"^[ \t]*+{_LINE_NUMBER_GUTTER}"
 _DOCKER_FIELD = re.compile(
     rf'((?:{_STORE_START}|[{{,][ \t]*+)"(?:auth|identitytoken|registrytoken)"[ \t]*+:[ \t]*+")'
-    r'((?:[^"\\\r\n]|\\[^\r\n])++)(?=")', re.IGNORECASE | re.MULTILINE)
+    r'([A-Za-z0-9+/=._-]{16,}+)(?=")', re.IGNORECASE | re.MULTILINE | re.ASCII)
 _GPG_PARAM = re.compile(
     rf"((?:{_STORE_START}|\)[ \t]*+|\((?:rsa|ecc|dsa|elg)[ \t]++)\([a-z][ \t]++#)([A-Za-z0-9]++)(?=#\))", re.MULTILINE)
 # The general keyword scan consumes auth_token inside oauth_token, then rejects

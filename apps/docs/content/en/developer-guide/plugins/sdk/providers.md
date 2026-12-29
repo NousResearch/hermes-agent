@@ -813,8 +813,11 @@ See [`InputTarget`](./providers.md#input-target).
 Optional notebook support for the `program` and `run_steps` actions. Return a
 `hermes_sdk.providers.Notebook` and the dispatcher adopts it for this backend: it fills
 `target`/`elements`/`windows` from the backend's `capture()` results and reads `input_target()` for
-the live target. The default returns `None`, meaning the backend cannot serve notebook actions (the
-dispatcher refuses them, whatever the provider's `supports_program` flag says).
+the live target. The dispatcher owns the notebook and closes it when the backend is stopped. The
+default returns `None`, meaning the backend cannot serve notebook actions (the dispatcher refuses
+them, whatever the provider's `supports_program` flag says). Notebook operations that need extra
+driver capabilities (window raising, native control waits, live AX re-reads, cursor moves, drag paths,
+label-capture presses) are refused with an explicit unsupported error when the backend lacks them.
 
 ```python
 from hermes_sdk.providers import ComputerUseBackend, Notebook

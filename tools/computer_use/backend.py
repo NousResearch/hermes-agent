@@ -112,7 +112,8 @@ class ComputerUseBackend(ABC):
         Return a :class:`hermes_sdk.providers.Notebook` to let the dispatcher keep the notebook state
         for this backend: it fills target/elements/windows from this backend's ``capture()`` results and
         reads ``input_target()`` for the live target. ``None`` (the default) means the backend cannot
-        serve notebook actions and they are refused. The dispatcher owns the returned notebook.
+        serve notebook actions and they are refused. The dispatcher owns the returned notebook and closes it
+        when the backend is stopped.
         """
         return None
 

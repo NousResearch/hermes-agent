@@ -14,8 +14,6 @@ from tools.computer_use import program, tool
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.notebook import Notebook
 
-pytestmark = pytest.mark.skipif(not program.available(), reason="requires quickjs-ng")
-
 SESSION = "sdk-notebook"
 
 
@@ -123,6 +121,7 @@ def test_run_steps_runs_through_a_non_cua_backend(backend):
     assert ("type", "hi") in backend.calls
 
 
+@pytest.mark.skipif(not program.available(), reason="requires quickjs-ng")
 def test_program_runs_through_a_non_cua_backend(backend):
     capture()
     out = call({"action": "program", "code": "press(1); type('hi'); emit('done')"})
@@ -138,4 +137,39 @@ def test_backend_without_create_notebook_is_refused(backend):
     capture()
     out = call({"action": "run_steps", "steps": [{"action": "click", "element": 1}]})
     assert "error" in out and "notebook support" in out["error"]
+    assert not backend.calls
+
+
+def test_dispatcher_closes_the_adopted_notebook_on_stop(backend):
+    capture()
+    book = backend.notebook
+    assert isinstance(book, Notebook) and book.target == {"pid": 41, "window_id": 12}
+    book.state = {"kept": True}
+    tool.release_computer_use_session(SESSION)
+    assert book.owner is None and book.target is None and book.state == {}
+    assert "click" not in {name for name, _ in backend.calls}
+
+
+def test_unsupported_notebook_operations_are_refused_not_raised(backend):
+    capture()
+    target = {"pid": 41, "window_id": 12}
+    anchor = tool.lookup(backend.notebook.windows, target)
+    # bind(..., foreground): needs bring_to_front
+    out = json.loads(tool._bind_window(backend, {"action": "program", "delivery_mode": "foreground"},
+                                       {"action": "bind", "pid": 41, "window_id": 12},
+                                       lambda: None, SESSION, {}, []))
+    assert "bring_to_front" in out["error"]
+    # move()/drag-path gestures: need gesture_focused + move_cursor/drag_path
+    for step in ({"action": "move", "coordinate": [4, 5]}, {"action": "drag", "path": [[1, 1], [2, 2]]}):
+        out = json.loads(tool._send_step(backend, step, lambda: None, SESSION, False))
+        assert out["ok"] is False and out["code"] == "unsupported_action" and "not supported" in out["error"]
+    # label waits / live AX re-reads: need wait_for_label + read_ax
+    with pytest.raises(ValueError, match="does not support"):
+        tool._wait_projection(backend, target, anchor, "Ready", lambda: None)
+    # bindApp().press(): needs capture_for_press
+    backend.notebook.observed = True  # a live observation established the bound row
+    out = tool._run_bound_press(backend, {"action": "program"}, backend.notebook.target,
+                                {"action": "bound_press", "label": "Save", "window": anchor},
+                                lambda: None, SESSION)
+    assert "capture_for_press" in out["error"]
     assert not backend.calls

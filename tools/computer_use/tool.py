@@ -348,6 +348,9 @@ def _stop_backend(backend: ComputerUseBackend, call_lock: Optional[threading.RLo
     try:
         with call_lock if call_lock is not None else contextlib.nullcontext():
             backend.stop()
+            book = getattr(backend, "notebook", None)  # the dispatcher owns an adopted notebook too
+            if isinstance(book, Notebook):
+                book.close()
     except Exception as e:
         on_error(e)
 
@@ -1005,7 +1008,11 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
     if not _still_bound(backend, old) or fresh != window:
         return json.dumps({"error": "Window changed during bind. Use shot() first.", "completed": 0})
     if raise_window:
-        res = backend.bring_to_front(**target)
+        raise_fn = getattr(backend, "bring_to_front", None)
+        if not callable(raise_fn):
+            return json.dumps({"error": "bind with foreground needs bring_to_front, which this backend does not "
+                                        "support. Bind in the background, or raise the window yourself."})
+        res = raise_fn(**target)
         fence()
         if not res.ok:
             return _text_response(res)
@@ -1037,8 +1044,12 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
     if not _still_bound(backend, target):
         return {**result, "error": "Bound window changed before press."}
     page = backend.notebook.page  # the fresh read below must not vouch for a page the model has not seen
+    capture_press = getattr(backend, "capture_for_press", None)
+    if not callable(capture_press):
+        return {**result, "error": "bindApp().press() is not supported by this backend (no capture_for_press). "
+                                   "Capture fresh and click the bound label."}
     try:
-        cap = backend.capture_for_press(app=anchor["app"], label=label, **target)
+        cap = capture_press(app=anchor["app"], label=label, **target)
     except Exception as exc:  # health: allow BLE001 -- no input was sent; do not leak screen data
         fence()
         if isinstance(exc, ValueError):
@@ -1120,8 +1131,12 @@ def _window_changed(backend, target, anchor, current, message) -> ValueError:
 
 def _wait_projection(backend, target, anchor, label, fence):
     # The native predicate is a substring wakeup. A transient "Loading Ready" isn't "Ready".
+    wait_for_label, read_ax = getattr(backend, "wait_for_label", None), getattr(backend, "read_ax", None)
+    if not callable(wait_for_label) or not callable(read_ax):
+        raise ValueError("Label-based waits need wait_for_label/read_ax, which this backend does not support; "
+                         "use yield refresh()")
     deadline = time.monotonic() + 1.5
-    backend.wait_for_label(**target, label=label)
+    wait_for_label(**target, label=label)
     while True:
         fence()
         windows = observation.inventory(backend, target)
@@ -1132,7 +1147,7 @@ def _wait_projection(backend, target, anchor, label, fence):
             _clear_active_target(backend)
             raise error
         # Require a complete, token-validated walk and keep pixel grounding for the next input.
-        cap = backend.read_ax(**target, include_screenshot=True).capture
+        cap = read_ax(**target, include_screenshot=True).capture
         fence()
         if not cap or not cap.elements or _current_target(backend) != target:
             break
@@ -1187,8 +1202,10 @@ def _execute_live(backend, args, target, plan, fence, session_id):
             steps, state, output = plan
             if report["completed"] + len(steps) > _MAX_BATCH_STEPS:
                 raise ValueError("At most 16 inputs across live segments")
-            if runtime.wait_label is not None and not backend.can_wait_for_label(**target, label=runtime.wait_label):
-                raise ValueError("Driver lacks control waits; use yield refresh()")
+            if runtime.wait_label is not None:
+                can_wait = getattr(backend, "can_wait_for_label", None)
+                if not callable(can_wait) or not can_wait(**target, label=runtime.wait_label):
+                    raise ValueError("Driver lacks control waits; use yield refresh()")
             if book.runtime.pending and report["live_ax_reads"] >= 4:
                 raise ValueError("At most four live refreshes per program")
             if not anchor:
@@ -1295,6 +1312,12 @@ def _step_stops(payload: dict[str, Any]) -> bool:
 
 def _send_step(backend, step, fence, session_id, capture_after):
     if step["action"] == "move" or "path" in step:
+        needed = ("move_cursor", "gesture_focused") if step["action"] == "move" else ("drag_path", "gesture_focused")
+        missing = [name for name in needed if not callable(getattr(backend, name, None))]
+        if missing:
+            return json.dumps({"ok": False, "action": step["action"], "code": "unsupported_action",
+                               "error": f"{step['action']} is not supported by this backend ({', '.join(missing)} missing). "
+                                        "Use click/drag or yield refresh()."})
         target = _current_target(backend)
         bound = _input_target(backend) if capture_after else None
 

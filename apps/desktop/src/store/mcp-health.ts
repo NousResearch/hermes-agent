@@ -252,7 +252,19 @@ function buildServerLogoMap(
     }
   }
 
-  return indexLogosByKey(byName)
+  const indexed = indexLogosByKey(byName)
+
+  if (!rows && existing) {
+    // Preserve runtime/plugin-only advertised icons (entries with no native config URL)
+    // when `mcp.servers.status` fails or native config is saved without a fresh status read.
+    for (const [key, prev] of Object.entries(existing)) {
+      if (!(key in indexed) && !prev.url && (prev.iconUrl || prev.iconUrlDark)) {
+        indexed[key] = prev
+      }
+    }
+  }
+
+  return indexed
 }
 
 function clearSettleTimer(): void {

@@ -1141,6 +1141,8 @@ def reassign_task_endpoint(task_id: str, payload: ReassignBody, board: Optional[
 
 
 # Estimate: rough token/complexity read via the auxiliary model. NOT a dollar cost.
+# Thinking counts toward this limit too, so it is far above what the small JSON answer needs.
+_ESTIMATE_MAX_TOKENS = 2048
 _ESTIMATE_SYSTEM_PROMPT = (
     "You estimate how much work an autonomous coding agent will spend on a "
     "kanban task. Given the task title and description, respond with STRICT "
@@ -1183,7 +1185,6 @@ def _run_estimate(title: str, body: Optional[str], *, task_id: Optional[str]) ->
         return {"ok": False, "reason": "a title is required to estimate"}
     try:
         from agent.auxiliary_client import call_llm
-        from agent.auxiliary_reasoning_floor import SHORT_ANSWER_MAX_TOKENS
     except Exception:
         return {"ok": False, "reason": "auxiliary client unavailable"}
     user_msg = f"Title: {_cap(title, 400)}\n\nDescription:\n{_cap(body, 4000) or '(none)'}"
@@ -1196,7 +1197,7 @@ def _run_estimate(title: str, body: Optional[str], *, task_id: Optional[str]) ->
         resp = call_llm(
             task="kanban_estimator",
             messages=[{"role": "system", "content": _ESTIMATE_SYSTEM_PROMPT}, {"role": "user", "content": user_msg}],
-            temperature=0.0, max_tokens=SHORT_ANSWER_MAX_TOKENS, timeout=60)
+            temperature=0.0, max_tokens=_ESTIMATE_MAX_TOKENS, timeout=60)
     except Exception as exc:
         return {"ok": False, "reason": f"LLM error: {type(exc).__name__}"}
     finally:

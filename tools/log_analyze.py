@@ -18,7 +18,7 @@ LOG_LEVELS = ["DEBUG", "INFO", "WARN", "WARNING", "ERROR", "CRITICAL", "FATAL", 
 _LEVEL_RE = re.compile(r"\b(CRITICAL|ERROR|WARNING|WARN|INFO|DEBUG|FATAL)\b", re.IGNORECASE)
 
 
-def _parse_log_line(line: str) -> Dict[str, str]:
+def _parse_log_line(line: str) -> dict[str, str]:
     """Parse a log line to extract level and message.
 
     The level is a case-insensitive, word-boundary token match (so lowercase
@@ -50,7 +50,7 @@ def log_analyze(
     limit: int = 100,
     statistics: bool = False,
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     """
     Analyze log files.
 
@@ -126,7 +126,7 @@ def log_analyze(
         }
 
         if statistics:
-            level_counts: Dict[str, int] = {}
+            level_counts: dict[str, int] = {}
             for line in parsed_lines:
                 lvl = line.get("level") or "UNKNOWN"
                 level_counts[lvl] = level_counts.get(lvl, 0) + 1

@@ -36,7 +36,7 @@ def _validate_ref(value: Optional[str], label: str) -> Optional[str]:
     return None
 
 
-def _run_git(args: List[str], cwd: Optional[str] = None, task_id: Optional[str] = None) -> Dict[str, any]:
+def _run_git(args: list[str], cwd: Optional[str] = None, task_id: Optional[str] = None) -> dict[str, any]:
     """Run a git command through the configured terminal backend.
 
     Delegates to ``tools.terminal_tool.terminal_tool`` so backend selection (local,
@@ -72,7 +72,7 @@ def git_branch(
     cwd: Optional[str] = None,
     force: bool = False,
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     """
     Perform Git branch operations.
 

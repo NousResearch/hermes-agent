@@ -3044,6 +3044,12 @@ re-discovery. Every one of those paths runs a **real forced rescan** (`discover_
   always does.
 - There is no un-wire: disabling a plugin mid-run keeps its already-wired handlers until the gateway
   restarts, and the surfaces say so.
+- **A tool call checked before the rescan is not run by what replaced the tool.** A call whose
+  `pre_tool_call` check (and approval prompt, if one was shown) finished before the rescan, and whose handler
+  has not started, is refused with an error saying that the tool or its hooks changed. The model can call the
+  tool again; that call is checked, and asked about, afresh. A handler that is already running finishes. The
+  same applies outside a rescan when a tool is registered again with another handler, schema or check, or
+  when a `pre_tool_call` hook is added or removed in between.
 
 Install surfaces report exactly this split: `hermes plugins install/enable` prints it after nudging the running
 gateway (`reload-plugins` control-socket verb), `plugins.manage install/toggle/update` returns `activation` +

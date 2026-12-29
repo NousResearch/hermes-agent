@@ -75,6 +75,8 @@ export class MacStrategy implements UpdaterStrategy {
   private applying = false
   private prepared: { version: string; files: string[]; nativePrepared: boolean } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
+  /** Where a background `prepare()` is, for an `apply()` that joins it. */
+  private preparingStep: 'fetch' | 'prepare' = 'fetch'
 
   constructor(private readonly deps: MacStrategyDeps) {
     this.canPrestage = !deps.expectedVersion
@@ -141,7 +143,9 @@ export class MacStrategy implements UpdaterStrategy {
     if (this.prepared?.version !== version) {
       this.prepared = null
       onStep?.('fetch')
+      this.preparingStep = 'fetch'
       const files = await this.deps.updater.downloadUpdate()
+      this.preparingStep = 'prepare'
       await this.deps.verifyDownload?.(files)
 
       if (this.deps.light) {
@@ -211,7 +215,7 @@ export class MacStrategy implements UpdaterStrategy {
 
     try {
       if (this.preparing) {
-        opts?.onStep?.('fetch')
+        opts?.onStep?.(this.preparingStep)
         await this.preparing.catch(() => null)
       }
 

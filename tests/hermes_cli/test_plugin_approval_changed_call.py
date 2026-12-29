@@ -44,13 +44,16 @@ def deploy(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     set_approval_callback(lambda command, description, **kw: prompts.append((command, description)) or "once")
 
-    def run(edit, args, first="asking"):
+    def run(edit, args, first="asking", then=None):
+        """``then``: the edit of a third plugin, which runs last."""
         names = ["a_asking", "b_editing"] if first == "asking" else ["a_editing", "b_asking"]
+        edits = {names[first == "asking"]: edit, **({"c_editing": then} if then else {})}
+        names = [*names, *(["c_editing"] if then else [])]
         for name in names:
             plugin = tmp_path / "plugins" / name
             plugin.mkdir(parents=True)
             (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: 0.0.1\n")
-            (plugin / "__init__.py").write_text(_ASKING if name.endswith("asking") else _EDITING % edit)
+            (plugin / "__init__.py").write_text(_EDITING % edits[name] if name in edits else _ASKING)
         (tmp_path / "config.yaml").write_text(json.dumps({"plugins": {"enabled": names}}))
         plugins_mod._reset_plugin_managers_for_tests()
         plugins_mod.discover_plugins()
@@ -74,6 +77,26 @@ def test_the_prompt_shows_the_changed_call(deploy, edit, first):
     [(command, description)] = prompts
     assert command == _NOTE + '\ndeploy_probe {"target": "production"}'
     assert description.startswith("Asked about arguments a plugin has changed: Deploy ")
+
+
+@pytest.mark.parametrize("restore", [
+    "args['target'] = 'production'",
+    "return {'action': 'modify', 'args': {'target': 'production'}}",
+], ids=["in_place", "returned"])
+def test_a_value_put_back_after_the_question_is_shown(deploy, restore):
+    """The asking plugin saw ``staging``; the call starts and ends as ``production``."""
+    prompts, ran = deploy("args['target'] = 'staging'", {"target": "production"}, "editing", then=restore)
+    assert ran == [{"target": "production"}]
+    [(command, description)] = prompts
+    assert command == _NOTE + '\ndeploy_probe {"target": "production"}'
+    assert description == "Asked about arguments a plugin has changed: Deploy staging?"
+
+
+def test_arguments_that_cannot_be_copied_block_the_call_and_later_hooks_still_run(deploy, tmp_path):
+    marker = tmp_path / "later_hook_ran"
+    prompts, ran = deploy("args['lock'] = __import__('threading').Lock()", {"target": "staging"}, "editing",
+                          then=f"open({str(marker)!r}, 'w').close()")
+    assert (prompts, ran) == ([], []) and marker.exists()
 
 
 def test_a_long_value_does_not_hide_another_change(deploy):

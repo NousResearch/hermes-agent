@@ -604,8 +604,9 @@ browser:
 
 With `sandbox`:
 
-- The code sees the sandbox's filesystem, network and credentials, never the
-  host's. Its `workspace` (with `agent_helpers.py` and `.env`) is a directory
+- The code sees what a terminal command in that sandbox sees: its filesystem
+  and network, plus whatever you mount or forward into it (`docker_volumes`,
+  forwarded credentials), and nothing else of the host. Its `workspace` (with `agent_helpers.py` and `.env`) is a directory
   inside the sandbox. A screenshot the code prints is copied to the host as
   bytes, so `screenshot_path` and native vision keep working; Hermes keeps the
   20 newest copies.
@@ -613,8 +614,9 @@ With `sandbox`:
   not be the one in the sandbox: the Agent Screen is not placed on the terminal
   backend (a `local` backend, `bot_desktop.placement: gateway`, or a backend
   that cannot host a screen), a cloud provider is configured, `/browser
-  connect` or `browser.cdp_url` is set, `browser.use_real_profile` is on (also
-  through the `local` argument), or `browser.engine` is `lightpanda`.
+  connect`, `browser.cdp_url`, `BROWSER_CDP_URL` or a `BU_CDP_*` variable is
+  set, `browser.use_real_profile` is on (also through the `local` argument),
+  or `browser.engine` is `lightpanda`.
 - Approval follows [`execute_code`](../security.md#execute-code-scripts) on
   that backend: on `docker` without host mounts the script is not shown for
   approval; on `docker` with host mounts and on `ssh` it is, where the default
@@ -632,16 +634,16 @@ With `sandbox`:
   the version Hermes pins (`pip install "browser-harness==<version>"`, the
   version in Hermes's `pyproject.toml`).
 - `browser_vault` is not connected to the code's tab. `browser_exec` does not
-  tell the vault which tab the code drives, so a fill for a call with `session`
-  is refused, and one for a call without `session` goes to the first open tab
-  on the saved site, which may not be the tab the code is on. Sign in by taking
-  over the Agent Screen instead.
+  tell the vault which tab the code drives, so a fill goes to the first open
+  tab on the saved site, which may not be the tab the code is on, or is
+  refused when the vault finds no session to use. Sign in by taking over the
+  Agent Screen instead.
 - Nothing on the host stops the harness processes in the sandbox. An unused
-  one exits after 30 minutes; all of them end with the container.
+  one exits after 30 minutes; in a container all of them end with it.
 - While `config.yaml` cannot be parsed, Hermes runs on the last settings it
-  loaded, this one included. If the broken file sets `harness_placement` and
-  no earlier value is known, calls are refused on a sandboxed terminal until
-  the file is fixed.
+  loaded, this one included. If the broken file sets `harness_placement`
+  (outside a comment) or cannot be opened, and no earlier value is known,
+  calls are refused on a sandboxed terminal until the file is fixed.
 
 ## Companion tools
 

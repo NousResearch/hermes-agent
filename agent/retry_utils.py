@@ -31,18 +31,29 @@ _ZAI_CODING_OVERLOAD_SHORT_ATTEMPTS = 3
 
 def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
     """Parse a ``Retry-After`` value (numeric / HTTP-date) or a headers mapping (both casings tried) into
-    seconds, clamped at 0.0; None when absent / unparseable."""
+    seconds, clamped at 0.0; None when absent / unparseable. A mapping's ``retry-after-ms`` wins over
+    ``Retry-After``, matching the OpenAI SDK whose own retries Hermes disables (Azure sends it); under a second
+    it counts as 1 s, the least ``Retry-After`` can ask for, so a 20 ms hint cannot spend every retry at once."""
     raw = value_or_headers
     if raw is not None and not isinstance(raw, (str, int, float)):
         getter = getattr(raw, "get", None)
         if not callable(getter):
             return None
         try:
+            millis = getter("retry-after-ms")
+            if millis is None:
+                millis = getter("Retry-After-Ms")
             raw = getter("Retry-After")
             if raw is None:
                 raw = getter("retry-after")
         except Exception:
             return None
+        try:
+            seconds = float(str(millis).strip()) / 1000.0 if millis is not None else math.nan
+        except ValueError:
+            seconds = math.nan  # malformed millis: fall back to Retry-After
+        if math.isfinite(seconds):
+            return max(1.0, seconds) if seconds > 0 else 0.0
     if raw is None or isinstance(raw, bool):
         return None
     try:
@@ -171,6 +182,201 @@ def reset_delay_from_message(message: str) -> Optional[float]:
     return None
 
 
+# A weekly plan wall names a wall-clock instant instead of a delay ("You've hit your weekly
+# limit · resets Nov 20, 3pm (Asia/Tokyo)"), so the relative grammars above cannot answer it.
+# Only these two absolute shapes are trusted, and only when a limit word sits just before the
+# verb: prose that merely mentions a reset must not turn into a multi-day wait.
+_MONTH_NUMBERS = {
+    name: number for number, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)
+}
+_LIMIT_CONTEXT_RE = re.compile(r"rate[\s_-]?limit|limit|quota|usage|window", re.IGNORECASE)
+_ABSOLUTE_RESET_RE = re.compile(
+    r"resets?\s+(?:at\s+)?(?:"
+    r"(?P<iso>\d{4}-\d{2}-\d{2})[T ](?P<iso_time>\d{2}:\d{2}(?::\d{2})?)"
+    r"(?P<iso_zone>Z|[+-]\d{2}:?\d{2})?"
+    r"|(?:(?P<mon>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?)"
+    r")(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?",
+    re.IGNORECASE,
+)
+# Time-first dated form: "resets at 3pm (Asia/Tokyo) on Nov 20" or "resets 3pm on Nov 20 (Asia/Tokyo)".
+_TIME_FIRST_RESET_RE = re.compile(
+    r"resets?\s+(?:at\s+)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
+    r"(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?"
+    r"\s+on\s+(?P<mon>[a-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2})\b"
+    r"(?:\s*\((?P<zone_after>[A-Za-z][A-Za-z0-9_+\-/]*)\))?",
+    re.IGNORECASE,
+)
+# A reset instant is evidence about a window, not a licence to park forever: beyond two weeks
+# the hint is more likely a misparse than a real plan boundary.
+_MAX_RESET_HORIZON_SECONDS = 14 * 86400.0
+
+
+# Not every wall names a date. The subscription limits this host actually hits say
+#   "You've hit your weekly limit · resets 3pm (Asia/Tokyo)"   (clock + zone, no day)
+#   "Limit resets at 09:31 (in 38m)"                             (clock + the provider's own delta)
+#   "Limit resets at 09:31 (in 1h 38m)"                          (clock + compound delta)
+#   "You've hit your daily limit · resets 23:52"                 (24-hour bare clock)
+# so a bare clock is read as the NEXT occurrence of that wall-clock time. The provider's delta is
+# a cross-check, not decoration: a zone-less clock may be written in the provider's zone, so when
+# the two disagree the delta wins. A trailing "on <Mon D>" / "on <YYYY-MM-DD>" is refused here so
+# a stale or invalid dated boundary can never silently downgrade into today/tomorrow's clock.
+_CLOCK_IN_DELTA_RE = (
+    r"(?:\s*\(\s*in\s*~?\s*"
+    rf"(?:(?P<in_d>\d+)\s*(?:d|day|days){_UNIT_END}\s*,?\s*)?"
+    rf"(?:(?P<in_h>\d+)\s*(?:h|hr|hrs|hour|hours){_UNIT_END}\s*,?\s*)?"
+    rf"(?:(?P<in_m>\d+)\s*(?:m|min|mins|minute|minutes){_UNIT_END}\s*,?\s*)?"
+    rf"(?:(?P<in_s>\d+)\s*(?:s|sec|secs|second|seconds){_UNIT_END})?"
+    r"\s*\))?"
+)
+_CLOCK_RESET_RE = re.compile(
+    r"resets?\s+(?:at\s+)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
+    r"(?!\s+\d{1,2}:\d{2})(?=[\s(]|[.,;]|$)"
+    r"(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?"
+    + _CLOCK_IN_DELTA_RE,
+    re.IGNORECASE,
+)
+# Checked in Python after greedy ``_CLOCK_RESET_RE`` matching so backtracking cannot drop an
+# optional ``(zone)`` group to sneak past a regex lookahead.
+_TRAILING_ON_DATE_RE = re.compile(
+    r"\s+on\s+(?:[A-Za-z]{3,9}\.?\s+\d{1,2}|\d{4}-\d{2}-\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def _resolve_message_zone(name: Optional[str]):
+    """``tzinfo`` for an IANA name (the host's zone when absent), or None when unknown."""
+    if not name:
+        return datetime.now().astimezone().tzinfo
+    from zoneinfo import ZoneInfo
+
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):  # ZoneInfoNotFoundError subclasses KeyError
+        return None
+
+
+def _parse_clock_hm(hour_str: str, minute_str: Optional[str], meridiem_str: Optional[str]) -> Optional[tuple[int, int]]:
+    """``(hour_24, minute)`` for a clock token, or None when bare/invalid.
+
+    A bare integer with neither ``:MM`` nor ``am``/``pm`` ("resets 5 times", "resets at 15")
+    is not a trustworthy clock time.
+    """
+    meridiem = (meridiem_str or "").lower()
+    if minute_str is None and not meridiem:
+        return None
+    try:
+        hour = int(hour_str)
+        minute = int(minute_str or 0)
+    except (TypeError, ValueError):
+        return None
+    if meridiem:
+        if not 1 <= hour <= 12:
+            return None
+        hour = (hour % 12) + (12 if meridiem == "pm" else 0)
+    elif hour > 23:
+        return None
+    return (hour, minute) if 0 <= minute <= 59 else None
+
+
+def _dated_reset_instant(match: "re.Match[str]", now: float, zone_name: Optional[str]) -> Optional[float]:
+    """Epoch of one ``<Mon D>`` + clock match, or None when unreadable or out of horizon."""
+    month = _MONTH_NUMBERS.get((match.group("mon") or "").lower()[:3])
+    hm = _parse_clock_hm(match.group("hour"), match.group("minute"), match.group("meridiem"))
+    tzinfo = _resolve_message_zone(zone_name)
+    if month is None or hm is None or tzinfo is None:
+        return None
+    try:
+        local_now = datetime.fromtimestamp(now, tz=tzinfo)
+        instant = datetime(local_now.year, month, int(match.group("day")), hm[0], hm[1], tzinfo=tzinfo)
+        if instant.timestamp() < now - 86400.0:  # a fresh year boundary, not last year
+            instant = instant.replace(year=instant.year + 1)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    epoch = instant.timestamp()
+    return epoch if now - 86400.0 < epoch <= now + _MAX_RESET_HORIZON_SECONDS else None
+
+
+def _absolute_reset_instant(match: "re.Match[str]", now: float) -> Optional[float]:
+    """Epoch of one absolute ``resets <when>`` match, or None when it cannot be trusted."""
+    if not match.group("iso"):
+        return _dated_reset_instant(match, now, match.group("zone"))
+    try:
+        instant = datetime.fromisoformat(f"{match.group('iso')}T{match.group('iso_time')}")
+        designator = match.group("iso_zone")
+        if designator:
+            tzinfo = (UTC if designator.upper() == "Z"
+                      else datetime.strptime(designator.replace(":", ""), "%z").tzinfo)
+        else:
+            tzinfo = _resolve_message_zone(match.group("zone"))
+        if tzinfo is None:
+            return None
+        epoch = instant.replace(tzinfo=tzinfo).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return epoch if now - 86400.0 < epoch <= now + _MAX_RESET_HORIZON_SECONDS else None
+
+
+def _clock_reset_instant(match: "re.Match[str]", now: float) -> Optional[float]:
+    """Epoch of one date-less ``resets <clock>`` match, or None when it cannot be trusted.
+
+    The provider's own ``(in 38m)`` / ``(in 1h 38m)`` is preferred whenever it is present: it is a
+    delta the provider measured, while a zone-less clock may be written in the provider's zone
+    rather than the host's ("resets at 09:31" is 09:31 for the provider, not necessarily here).
+    Without a delta a bare clock means the next occurrence of that wall-clock time, so a sentence
+    left over from a window that already closed cannot resolve into the past and stall the task for
+    a day.
+    """
+    if _TRAILING_ON_DATE_RE.match(match.string, match.end()):
+        return None
+    delta_parts = (match.group("in_d"), match.group("in_h"), match.group("in_m"), match.group("in_s"))
+    if any(delta_parts):
+        days, hours, minutes, seconds = (int(part or 0) for part in delta_parts)
+        return now + days * 86400.0 + hours * 3600.0 + minutes * 60.0 + seconds
+    hm = _parse_clock_hm(match.group("hour"), match.group("minute"), match.group("meridiem"))
+    if hm is None:
+        return None
+    tzinfo = _resolve_message_zone(match.group("zone"))
+    if tzinfo is None:  # unknown zone name: the clock is unreadable, the delta is not
+        return None
+    local_now = datetime.fromtimestamp(now, tz=tzinfo)
+    instant = local_now.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
+    if instant.timestamp() < now - 60.0:  # that clock already passed: the next one
+        instant += timedelta(days=1)
+    return instant.timestamp()
+
+
+def reset_instant_from_message(message: str, *, now: Optional[float] = None) -> Optional[float]:
+    """Epoch a provider's absolute ``resets <when>`` names, or None when the text carries none.
+
+    Distinct from :func:`reset_delay_from_message`: that one answers a *delay* for an in-turn
+    retry and stays untouched, while this answers the calendar boundary a long quota window
+    reopens at. ``now`` is injectable so callers can reason about a recorded run rather than
+    the wall clock.
+    """
+    if not message:
+        return None
+    text = str(message)
+    reference = time.time() if now is None else float(now)
+    for pattern, parse in (
+        (_ABSOLUTE_RESET_RE, _absolute_reset_instant),
+        (_TIME_FIRST_RESET_RE, lambda m, ref: _dated_reset_instant(
+            m, ref, m.group("zone") or m.group("zone_after"))),
+        (_CLOCK_RESET_RE, _clock_reset_instant),
+    ):
+        for match in pattern.finditer(text):
+            context = text[max(0, match.start() - 90):match.start()]
+            if not _LIMIT_CONTEXT_RE.search(context):
+                continue
+            instant = parse(match, reference)
+            if instant is not None and reference - 86400.0 < instant <= reference + _MAX_RESET_HORIZON_SECONDS:
+                return instant
+    return None
+
+
 def jittered_backoff(attempt: int, *, base_delay: float = 5.0, max_delay: float = 120.0, jitter_ratio: float = 0.5) -> float:
     """min(base * 2^(attempt-1), max_delay) + uniform jitter in
     [0, jitter_ratio * delay]. ``attempt`` is 1-based."""
@@ -282,8 +488,16 @@ def retry_error_source(error: Any) -> Any:
     return source if _status_of(source) == 429 else error
 
 
+def unwrap_error_list(body: Any) -> Any:
+    """``[{"error": {...}}]`` -> ``{"error": {...}}``: Google's OpenAI-compatible endpoints list-wrap every error."""
+    if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict) and "error" in body[0]:
+        return body[0]
+    return body
+
+
 def reset_envelope(error: Any, body: Any) -> Any:
     """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
+    body = unwrap_error_list(body)
     if not isinstance(body, (dict, str)) or getattr(error, "status_code", None) != 429:
         return body
     response = getattr(error, "response", None)
@@ -320,10 +534,24 @@ def edge_error_page(error: Any) -> bool:
     return header is None or header == parse_retry_after_seconds(body.get("retry_after"))
 
 
+def in_flight_credit_hold(error: Any) -> Optional[dict[str, Any]]:
+    """``error.metadata`` of the one OpenRouter 402 that clears by waiting, else None. OpenRouter sets credit
+    aside for running and just-finished requests; when they fill the budget the next one is refused with this
+    marker and a ``Retry-After``, though the account has credit. ``error`` is the exception or its body."""
+    body = error if isinstance(error, dict) else getattr(error, "body", None)
+    err = body.get("error", body) if isinstance(body, dict) else None
+    metadata = err.get("metadata") if isinstance(err, dict) else None
+    held = isinstance(metadata, dict) and (
+        metadata.get("reason") == "in_flight_budget_exhausted"
+        or metadata.get("limit_source") == "openrouter_in_flight_budget")
+    return metadata if held else None
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
-    (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
-    cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
+    (top level or nested under ``error``), else the header OpenRouter repeats in a credit hold's metadata.
+    None when absent, unparseable or zero: a zero or expired cooldown carries no usable wait, and treating
+    it as one would hot-loop the provider."""
     error = retry_error_source(error)
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
     if not value:
@@ -334,4 +562,5 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
             if not value and isinstance(nested, dict):
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
+            value = value or parse_retry_after_seconds((in_flight_credit_hold(body) or {}).get("headers"))
     return value if value is not None and value > 0 else None

@@ -22,9 +22,10 @@ from hermes_cli.web_models import (
     ToolsetProviderSelect, ToolsetToggle)
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
-    _profile_cli_args, _profile_scope, _spawn_hermes_action,
+    _config_profile_scope, _profile_cli_args, _profile_scope, _spawn_hermes_action,
     config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
     log as _log, scoped_to_thread, spawn_profile_action)
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 router = APIRouter()
 
@@ -289,7 +290,8 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
     """Enable/disable a configurable toolset for its configuration platform
     (``platform_toolsets.cli`` for most; platform-restricted toolsets target
     their own platform) via the same ``_save_platform_tools`` the CLI uses."""
-    from hermes_cli.tools_config import _CONFIG_ONLY_TOOLSETS, _save_platform_tools, _toolset_configuration_platform
+    from hermes_cli.tools_config import (
+        _CONFIG_ONLY_TOOLSETS, _configurable_keys, _save_platform_tools, _toolset_configuration_platform)
     from tools.toolsets import _get_platform_tools
 
     target_platform = _toolset_configuration_platform(name)
@@ -312,7 +314,10 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
                 enabled.add(name)
             else:
                 enabled.discard(name)
-            _save_platform_tools(config, target_platform, enabled)
+            _save_platform_tools(
+                config, target_platform, enabled,
+                offered_plugin_toolset_keys=set() if name in _configurable_keys() else {name},
+            )
 
     await asyncio.to_thread(_run)
 
@@ -670,15 +675,16 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
 
             saved: list[str] = []
             skipped: list[str] = []
-            for key, value in body.env.items():
-                if key in submitted:
-                    try:
-                        save_env_value(key, submitted[key])
-                    except ValueError as exc:
-                        raise _bad_request(str(exc))
-                    saved.append(key)
-                else:
-                    skipped.append(key)
+            with SAVE_GATE.save():
+                for key in body.env:
+                    if key in submitted:
+                        try:
+                            save_env_value(key, submitted[key])
+                        except ValueError as exc:
+                            raise _bad_request(str(exc))
+                        saved.append(key)
+                    else:
+                        skipped.append(key)
 
             status = {k: bool(get_env_value(k)) for k in allowed}
         return saved, skipped, status
@@ -715,9 +721,10 @@ async def run_toolset_post_setup(
 async def get_terminal_backends(profile: Optional[str] = None):
     """Terminal backend rows with health probes: ``status`` is ``ready`` /
     ``needs_setup`` / ``unavailable``; a probe failure is a status, never an
-    error response."""
+    error response. A probe can take seconds (``docker version`` on a stopped engine), so it
+    never runs under ``_profile_scope``'s process-wide lock."""
     def _read():
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             config = load_config()
             terminal_cfg = config.get("terminal")
             if not isinstance(terminal_cfg, dict):

@@ -211,6 +211,17 @@ def _owes_any() -> bool:
         return True
 
 
+def hand_backs_pending() -> bool:
+    """A claim some failed start could not hand back yet; the next ``tick`` in any profile retries it."""
+    from agent.subagents.resumable import _PENDING_HAND_BACKS
+    return bool(_PENDING_HAND_BACKS)
+
+
+def nothing_to_do() -> bool:
+    """``tick`` would do nothing in the bound profile, and that stays true until its config or store changes."""
+    return not hand_backs_pending() and not enabled() and not _owes_any()
+
+
 def _settle_disabled(now: float) -> None:
     if not _owes_any():
         return

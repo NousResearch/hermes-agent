@@ -300,6 +300,8 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
                        provider_name, e, cache_key, exc_info=True)
         try:
             local = _create_local_session(cache_key)
+        except browser_connect.RealProfileSettingsUnreadable:
+            raise
         except Exception as local_error:  # health: allow BLE001 -- report both failures together
             raise RuntimeError(f"Cloud provider {provider_name} failed ({e}) and local "
                                f"fallback also failed ({local_error})") from e

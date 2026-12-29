@@ -144,6 +144,44 @@ async def apply_pending_reasoning(authority, ref, live):
         logger.exception('Reasoning command on %s failed to commit', ref.session_id)
 
 
+def leave_rejected_persistent(runner, source, session_key, model, result, session_reasoning):
+    """A turn that ended because the endpoint refused Persistent (``failure_reason`` ``persistent_rejected``):
+    the chat's level becomes its ordinary effort, so the resent message is not refused again. Only when
+    Persistent is the chat's own level (*session_reasoning*, what the turn started from before a one-turn
+    level or a request option): a refused Persistent that only this turn asked for changes nothing stored,
+    and the resent message runs at the level the chat has. The chat gives
+    its level back to the profile, as ``/reasoning reset`` does; a profile that itself says ``persistent``
+    cannot take it back, so that chat is set to ``medium`` (what an unset effort sends where Persistent
+    runs). A local session's drain commits it to the policy at the turn boundary, so a restart keeps it; a
+    messaging chat holds it as its session override. The profile's config file is never written."""
+    from agent.codex_persistent_turn import PERSISTENT_REJECTED
+    if not isinstance(result, dict) or result.get('failure_reason') != PERSISTENT_REJECTED:
+        return
+    from hermes_cli.reasoning_persistent import is_persistent
+    if not (isinstance(session_reasoning, dict) and session_reasoning.get('enabled') is not False
+            and is_persistent(session_reasoning.get('effort'))):
+        return
+    try:
+        from gateway.run import _load_gateway_config
+        from gateway.session_persistence import authority_persistence
+        from gateway.session_policy import profile_config
+        from hermes_cli.reasoning_persistent import ordinary_reasoning_config
+        from hermes_constants import resolve_reasoning_config
+        authority, live = local_authority_live(runner, source)
+        profile = profile_config(authority) if live is not None else _load_gateway_config()
+        # The profile's level is the ordinary one unless the helper had to leave ``persistent`` out of it.
+        reset = ordinary_reasoning_config(profile, model) == resolve_reasoning_config(profile, model or '')
+        if live is None:
+            runner._set_session_reasoning_override(session_key, None if reset else {'enabled': True, 'effort': 'medium'})
+            runner._evict_cached_agent(session_key)
+        elif live.pending_reasoning is None:  # a level typed while the turn ran is the newer choice
+            owner = authority_persistence(authority).bindings.receipt(source.chat_id).principal_id
+            live.pending_reasoning = (owner, None if reset else 'medium')
+    except Exception:
+        # The turn already ended with its notice; a level that could not be stored is refused once more.
+        logger.exception('Could not turn Persistent off after its refusal on %s', session_key)
+
+
 def defer_local_model_pick(authority, live, result, effort=''):
     """A typed ``/model`` on a local session: the resolved target becomes the session's canonical
     ``model`` mutation, committed by the owner at the next turn boundary (the typed command is

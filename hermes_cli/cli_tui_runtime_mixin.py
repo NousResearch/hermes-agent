@@ -119,6 +119,7 @@ class CLITuiRuntimeMixin:
         original = user_input[0] if isinstance(user_input, tuple) else user_input
         original = getattr(original, "text", original)
         automatic = original if isinstance(original, AutomaticPrompt) else None
+        typed = automatic is None or automatic.typed
         self._tui_dock_drop_dequeued()
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
         if not user_input:
@@ -198,9 +199,11 @@ class CLITuiRuntimeMixin:
         self._pet_turn_error = self._pet_reasoning = False
         self._turn_summary_begin()
         self._app.invalidate()
+        self._typed_turn = typed and notification_preview is None
         try:
             self.chat(notification_preview or user_input, images=submit_images or None, voice_input=is_voice_input)
         finally:
+            self._typed_turn = False
             reply = automatic.human_text if automatic else ("" if notification_preview else user_input)
             if isinstance(original, SubmittedPrompt):
                 reply = SubmittedPrompt(reply, submitted_at=original.submitted_at)
@@ -354,7 +357,8 @@ class CLITuiRuntimeMixin:
             raise SystemExit(130) from None
         except GatewayClientError as exc:
             # A refused open (a changed launch flag on --resume) is a startup error, not a traceback.
-            print(f"Error: {exc}", file=sys.stderr)
+            from hermes_cli.cli_chat_error_copy import refusal_text
+            print(f"Error: {refusal_text(exc)}", file=sys.stderr)
             raise SystemExit(2) from None
         self.show_banner()
         self._show_security_advisories()

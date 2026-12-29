@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 from collections import Counter
 from itertools import chain
 from pathlib import Path
@@ -38,18 +39,20 @@ from agent.skill_utils import (
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools import skill_ledger, skill_provenance, skill_usage
+from tools.builtin.files.lint import LINTERS_INPROC
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
-    _provider_changed, _provider_claim, _skill_manage_batch)
+    _batch_history, _provider_changed, _provider_claim, _skill_manage_batch, _stale_match_error)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
+from utils.files import read_regular_text
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +268,7 @@ def _read_frontmatter_name(skill_md: Path, wanted: Optional[str] = None) -> Opti
     With ``wanted``, a header that cannot declare that name is None without a YAML parse.
     """
     try:
-        content = skill_md.read_text(encoding="utf-8-sig", errors="replace")
+        content = read_regular_text(skill_md, errors="replace")
         return None if wanted is not None and not may_declare_name(content[:4000], wanted) else _frontmatter_name(content)
     except OSError:
         logger.debug("frontmatter read failed for %s", skill_md, exc_info=True)
@@ -531,6 +534,19 @@ def _attach_lint_findings(result: dict[str, Any], skill_md: Path, before: Option
         "— fix them with skill_manage(action='patch') to match Hermes skill standards.")
 
 
+def _attach_syntax_error(result: dict[str, Any], file_path: str, content: str) -> None:
+    """Tell the author when the ``scripts/*.py`` helper just saved does not compile. Advisory: the write
+    stands and the script is never run. Only ``scripts/``: a ``templates/`` file may hold placeholders."""
+    path = Path(file_path)
+    if path.parts[0] != "scripts" or path.suffix.lower() != ".py":
+        return
+    ok, error = LINTERS_INPROC[".py"](content)
+    if not ok:
+        result["syntax_error"] = (
+            f"{file_path} was saved, but Python {sys.version_info.major}.{sys.version_info.minor} cannot compile "
+            f"it: {error}. Fix it with skill_manage(action='patch') before relying on this script.")
+
+
 def _clip(text: str, n: int, ellipsis: str) -> str:
     return text[:n] + (ellipsis if len(text) > n else "")
 
@@ -625,8 +641,12 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     # Use the same fuzzy matching engine as the file patch tool.
     from tools.builtin.files.fuzzy import fuzzy_find_and_replace
     correction_notes = []
-    new_content, match_count, _strategy, match_error = fuzzy_find_and_replace(
+    new_content, match_count, strategy, match_error = fuzzy_find_and_replace(
         content, old_string, new_string, replace_all, correction_notes=correction_notes)
+    batch = _batch_history.get()
+    history = [] if batch is None else batch.setdefault(os.path.realpath(target), [])
+    if not match_error and (stale := _stale_match_error(history, content, old_string, strategy)):
+        return _err(stale) | {"file_preview": _clip(content, 500, "...")}
     if match_error:
         with suppress(Exception):
             from tools.builtin.files.fuzzy import format_no_match_hint
@@ -638,6 +658,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         return _err(f"Patch would break SKILL.md structure: {err}")
     if guard := _guarded_write(name, skill_dir, target, "patch", target_label, new_content):
         return guard
+    history.append(content)
     result = {
         "success": True,
         "message": f"Patched {target_label} in skill '{name}' ({match_count} replacement{'s' if match_count > 1 else ''}).",
@@ -648,6 +669,8 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     # (oversized-body, incident-log-shape) — a clean patch attaches nothing and stays quiet.
     if not file_path:
         _attach_lint_findings(result, target, before=content)
+    else:
+        _attach_syntax_error(result, file_path, new_content)
     return result
 
 
@@ -725,6 +748,7 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     # that crosses the line so the review fork sees it in the same turn.
     if file_path.startswith("references/") and (skill_dir / "SKILL.md").exists():
         _attach_lint_findings(result, skill_dir / "SKILL.md")
+    _attach_syntax_error(result, file_path, file_content)
     return result
 
 

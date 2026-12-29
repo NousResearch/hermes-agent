@@ -147,8 +147,7 @@ it('deletes only the captured gateway owner when a same-named agent is foregroun
   expect(deleteProfile).toHaveBeenCalledWith(profile, { connectionId: 'remote', profile })
   expect($activeGatewayProfile.get()).toBe(profile)
   expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['keep-local'])
+  // The redesign's tabs belong to the window, so the kept one stays on either machine.
   setConnection(remote)
-  expect($sessionTiles.get()).toEqual([])
-  setConnection(local)
   expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['keep-local'])
 })

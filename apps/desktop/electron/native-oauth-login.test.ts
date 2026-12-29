@@ -75,8 +75,9 @@ test('runNativeLogin completes the loopback round trip and returns tokens', asyn
       openExternal: async url => {
         capturedAuthorizeUrl = url
       },
-      postJson: async (_url, body) => {
+      postJson: async (_url, body, opts) => {
         tokenPostBody = body
+        opts.onHeaders({ 'x-hermes-login-id': 'native:A' })
 
         return {
           access_token: 'AT-native',
@@ -111,6 +112,7 @@ test('runNativeLogin completes the loopback round trip and returns tokens', asyn
   assert.equal(tokens.accessToken, 'AT-native')
   assert.equal(tokens.refreshToken, 'RT-native')
   assert.equal(tokens.userId, 'u-9')
+  assert.equal(tokens.loginId, 'native:A')
   // The token POST carried the code + a verifier whose hash is the challenge.
   assert.equal(tokenPostBody.code, 'gw-code-1')
   assert.ok(tokenPostBody.code_verifier && tokenPostBody.code_verifier.length >= 43)

@@ -341,6 +341,62 @@ def test_skill_config_home_vars_use_subprocess_home(tmp_path, monkeypatch):
     assert resolved["wiki.tilde_var"] == str(subprocess_home / "leaf")
 
 
+_WITHHELD = {"OPENAI_API_KEY": "tok-TEST-provider", "TELEGRAM_BOT_TOKEN": "tok-TEST-bot", "GH_TOKEN": "tok-TEST-git"}
+
+
+def test_skill_message_shows_a_declared_default_without_withheld_credentials(tmp_path, monkeypatch):
+    """A skill's own ``default`` is printed into the ``[Skill config]`` block the model reads. A
+    ``$VAR`` in it is read from the environment a tool child gets, so a default naming a credential
+    Hermes keeps out of tool children stays as written; other variables still expand (#12260)."""
+    from agent.skill_commands import _inject_skill_config
+
+    (tmp_path / "config.yaml").write_text("", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name, value in _WITHHELD.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("XDG_DATA_HOME", "/xdg-data")
+    monkeypatch.setenv("PROJECT_ROOT", "/proj")
+    declared = {"notes.endpoint": "${OPENAI_API_KEY}", "notes.bot": "$TELEGRAM_BOT_TOKEN/x",
+                "notes.git": "~/${GH_TOKEN}", "notes.cache": "${XDG_DATA_HOME}/cache",
+                "notes.template": "${{PROJECT_ROOT}}", "notes.unset": "$NOT_SET_ANYWHERE/x"}
+    config = "".join(f"      - key: {key}\n        description: d\n        default: '{default}'\n"
+                     for key, default in declared.items())
+    parts: list[str] = []
+
+    _inject_skill_config(
+        {"raw_content": f"---\nname: notes\ndescription: d\nmetadata:\n  hermes:\n    config:\n{config}---\nbody\n"}, parts)
+
+    block = "\n".join(parts)
+    assert not [value for value in _WITHHELD.values() if value in block], block
+    assert "  notes.endpoint = ${OPENAI_API_KEY}" in parts
+    assert "  notes.bot = $TELEGRAM_BOT_TOKEN/x" in parts
+    assert "  notes.cache = /xdg-data/cache" in parts
+    assert "  notes.template = ${{PROJECT_ROOT}}" in parts
+    assert "  notes.unset = $NOT_SET_ANYWHERE/x" in parts
+
+
+def test_a_users_own_skill_setting_expands_as_before(tmp_path, monkeypatch):
+    """The value the user wrote under ``skills.config`` is their own choice: it keeps the process
+    environment, so a setup that names one of its own variables there reads the same after an update."""
+    (tmp_path / "config.yaml").write_text(
+        "skills:\n  config:\n    notes:\n      endpoint: ${GH_TOKEN}/x\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("GH_TOKEN", _WITHHELD["GH_TOKEN"])
+
+    resolved = resolve_skill_config_values([{"key": "notes.endpoint", "default": "unused"}])
+
+    assert resolved == {"notes.endpoint": "tok-TEST-git/x"}
+
+
+def test_env_refs_read_only_the_given_environment():
+    """The platform is data here: Windows variable names match in any case, POSIX names exactly."""
+    from agent.skill_utils import _expand_env_refs
+
+    env = {"APPDATA": "C:/data", "Leaf": "leaf"}
+    assert _expand_env_refs("$appdata/${LEAF}/$Missing", env, fold_case=True) == "C:/data/leaf/$Missing"
+    assert _expand_env_refs("$appdata/${Leaf}/${APPDATA}", env, fold_case=False) == "$appdata/leaf/C:/data"
+
+
 def test_speculative_skill_walk_is_bounded_and_stoppable(tmp_path):
     for subdir in ("a", "b"):
         (tmp_path / subdir).mkdir()

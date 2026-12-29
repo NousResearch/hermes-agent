@@ -11,7 +11,7 @@ import re
 import stat
 import sys
 from pathlib import Path, PurePath
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from hermes_constants import (
     get_config_path,
@@ -956,14 +956,20 @@ def _resolve_dotpath(config: dict[str, Any], dotted_key: str):
 
 
 _HOME_VAR_RE = re.compile(r"\$(?:\{HOME\}|HOME)(?=$|[/\\])")
+_ENV_REF_RE = re.compile(r"\$(\w+|\{[^}]*\})", re.ASCII)  # the reference shapes posixpath.expandvars reads
 
 
-def _expand_skill_config_path(value: str) -> str:
+def _expand_skill_config_path(value: str, *, tool_env_only: bool = False) -> str:
     """Expand ``~`` / ``$HOME`` against the HOME Hermes injects into tool subprocesses.
 
     Skill config defaults describe paths the agent hands to tools, so in a container where the
     control process HOME (``/opt/data``) differs from the tool HOME (``{HERMES_HOME}/home``) a
     plain ``expanduser`` pointed the prompt at a path no tool would ever read (#12260).
+
+    *tool_env_only*: the value is the skill's own declared default, not the user's setting. Its
+    other ``$VAR`` references are read from the environment a tool child gets, because the result
+    is printed into the skill message the model reads: a default naming a credential Hermes keeps
+    out of tool children (a provider key, a bot token) stays as written instead of becoming it.
     """
     subprocess_home = get_subprocess_home()
     if subprocess_home:
@@ -972,7 +978,27 @@ def _expand_skill_config_path(value: str) -> str:
         # Callable replacement: a literal template would parse backslashes in the home path
         # as regex escapes.
         value = _HOME_VAR_RE.sub(lambda _m: subprocess_home, value)
-    return os.path.expanduser(os.path.expandvars(value))
+    if tool_env_only:
+        from terminal_backends.local import hermes_subprocess_env, strip_launch_profile_env
+        tool_env = hermes_subprocess_env(base_env=strip_launch_profile_env(dict(os.environ)))
+        value = _expand_env_refs(value, tool_env, fold_case=sys.platform == "win32")
+    else:
+        value = os.path.expandvars(value)
+    return os.path.expanduser(value)
+
+
+def _expand_env_refs(value: str, env: Mapping[str, str], *, fold_case: bool) -> str:
+    """``posixpath.expandvars`` over *env* instead of the process environment: ``$VAR`` / ``${VAR}``
+    become the value *env* holds, a name it lacks stays as written. *fold_case*: Windows names."""
+    if fold_case:
+        env = {name.upper(): val for name, val in env.items()}
+
+    def _value(ref: re.Match) -> str:
+        name = ref.group(1)
+        name = name[1:-1] if name.startswith("{") else name  # one brace pair: ``${{X}}`` stays as written
+        return env.get(name.upper() if fold_case else name, ref.group(0))
+
+    return _ENV_REF_RE.sub(_value, value)
 
 
 def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, Any]:
@@ -982,10 +1008,11 @@ def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, 
     resolved: dict[str, Any] = {}
     for var in config_vars:
         value = _resolve_dotpath(config, f"{SKILL_CONFIG_PREFIX}.{var['key']}")
-        if value is None or (isinstance(value, str) and not value.strip()):
+        declared = value is None or (isinstance(value, str) and not value.strip())
+        if declared:
             value = var.get("default", "")
         if isinstance(value, str) and ("~" in value or "$" in value):
-            value = _expand_skill_config_path(value)
+            value = _expand_skill_config_path(value, tool_env_only=declared)
         resolved[var["key"]] = value
     return resolved
 

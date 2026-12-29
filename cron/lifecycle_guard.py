@@ -487,6 +487,9 @@ _MAX_LIFECYCLE_SCAN_LINES = 16384
 _MAX_LIFECYCLE_SCAN_LINE_BYTES = 64 * 1024
 _MAX_LIFECYCLE_SCAN_PATHS = 1024
 _MAX_LIFECYCLE_SCAN_REMOTE_READS = 64
+# For the data behind remote scripts (an installer's or zipapp's archive), which has a budget of its own.
+_MAX_APPENDED_DATA_WALK_CHARS = 64 * 1024
+_MAX_APPENDED_DATA_REMOTE_READS = 8
 
 
 class _LifecycleScanBudget:
@@ -498,7 +501,7 @@ class _LifecycleScanBudget:
         "accepted_texts",
         "body_levels",
         "bytes_remaining",
-        "data_carriers",
+        "data_walk",
         "failed_reads",
         "lines_remaining",
         "paths_remaining",
@@ -527,8 +530,8 @@ class _LifecycleScanBudget:
         # Directory of each path a remote backend supplied, as the backend spells it: resolving it here
         # would follow this host's symlinks (macOS `/tmp`) or add its drive (`C:/srv`).
         self.remote_dirs: dict[Path, str] = {}
-        # Remote scripts with a NUL: mostly an archive behind a script (installers, zipapps).
-        self.data_carriers: set[Path] = set()
+        # Budget and visited paths for the data behind remote scripts (see _scan_appended_data).
+        self.data_walk: Optional[tuple[_LifecycleScanBudget, dict[Path, int]]] = None
         # (path, heredoc body) -> strongest check level it was scanned at.
         self.body_levels: dict[tuple[Path, str], int] = {}
 
@@ -1469,13 +1472,62 @@ def _read_referenced_script_isolated(
 _DECODED_BINARY_MAGICS = tuple(magic.decode("utf-8", errors="replace") for magic in script_reader.BINARY_MAGICS)
 
 
+def _is_decoded_binary(text: str) -> bool:
+    # U+FFFD also stands for text in another encoding, so there a NUL has to confirm it.
+    return text.startswith(_DECODED_BINARY_MAGICS) and ("\x00" in text or "\ufffd" not in text[:4])
+
+
+def _split_appended_data(text: str) -> tuple[str, str]:
+    """``(script, data)``: the whole lines of *text* before its first NUL, and the rest. The data is
+    empty without a NUL and for a compiled binary."""
+    if "\x00" not in text or _is_decoded_binary(text):
+        return text, ""
+    end = text.rfind("\n", 0, text.index("\x00")) + 1
+    return text[:end], text[end:]
+
+
+# A word of every command the direct scan refuses, once the quotes and backslashes inside it are gone.
+_LIFECYCLE_WORD_RE = re.compile(r"(?i)hermes|gateway|launchctl|kill|stop-process")
+_SHELL_QUOTING_RE = re.compile(r"[\"'\\]")
+_LOGICAL_LINE_END_RE = re.compile(r"(?<!\\)\n")
+
+
+def _scan_appended_data(
+    data: str, *, cwd: str, depth: int, budget: _LifecycleScanBudget,
+    read_remote_script: Optional[_ReadRemoteScriptFn], written: dict[Path, list[str]],
+) -> bool:
+    """Whether the text behind a remote script's first NUL holds a lifecycle command. Mostly that is the
+    archive of an installer or zipapp, but bash runs a script straight past a stray NUL. So the text is
+    checked like a mention, on a budget of its own: neither its size nor what it names is a reason to
+    refuse the script, or the next one. Lines that are not UTF-8 are archive data, and the paths in them
+    do not exist. They, and data too large to walk, are only checked line by line for the command itself."""
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+
+    if budget.data_walk is None:
+        own = _LifecycleScanBudget()
+        own.remote_reads_remaining = _MAX_APPENDED_DATA_REMOTE_READS
+        budget.data_walk = own.data_walk = (own, {})
+    own, visited = budget.data_walk
+    # Heredocs piece by piece: an odd quote or `<<` in one file of an archive must not hide those of the next.
+    unprinted = "".join(strip_inert_heredoc_bodies(piece, mask_code_consumers=False) for piece in data.split("\x00"))
+    suspects = [
+        line for line in _LOGICAL_LINE_END_RE.split(unprinted)
+        if len(line) <= _MAX_LIFECYCLE_SCAN_LINE_BYTES and _LIFECYCLE_WORD_RE.search(_SHELL_QUOTING_RE.sub("", line))]
+    if own.charge_text("\n".join(suspects)) and any(map(_direct_lifecycle_scan, suspects)):
+        return True
+    text = "\n".join(line for line in _LOGICAL_LINE_END_RE.split(data.replace("\x00", "")) if "\ufffd" not in line)
+    own.refusal = None
+    return len(text) <= _MAX_APPENDED_DATA_WALK_CHARS and _contains_unsafe_gateway_action(
+        text, cwd=cwd, depth=depth, visited=visited, budget=own, read_remote_script=read_remote_script,
+        executed=False, written=written) and own.refusal is None
+
+
 def _sanitize_remote_script_text(
     text: Optional[str], *, max_bytes: Optional[int] = None
 ) -> tuple[Optional[str], bool]:
     """Apply the local-read contract to text from an untrusted ``read_remote_script`` callback: a
     compiled binary is nothing to scan (checked first); NULs in other text are dropped, since bash runs
-    a script straight past them (#77927), and so are the lines that are not UTF-8 beside a NUL (archive
-    data); oversized is unsafe (the walk refuses it, unless the text carries data). Size compares re-encoded
+    a script straight past them (#77927); oversized fails closed. Size compares re-encoded
     *bytes* (matching the ``head -c`` wire bound): a >1 MiB multibyte file truncated at the byte cap
     decodes to fewer chars, and a char count would scan instead of failing.
 
@@ -1484,11 +1536,8 @@ def _sanitize_remote_script_text(
     inside each callback so the guarantee holds for every callback, not just the ones we hardened. See
     #76762, #77703.
     """
-    # U+FFFD also stands for text in another encoding, so there a NUL has to confirm it.
-    if not text or (text.startswith(_DECODED_BINARY_MAGICS) and ("\x00" in text or "\ufffd" not in text[:4])):
+    if not text or _is_decoded_binary(text):
         return None, False
-    if "\x00" in text:  # lines of appended data are not shell text; the paths in them do not exist
-        text = "\n".join(line for line in text.split("\n") if "\ufffd" not in line)
     byte_limit = _capped_read_limit(max_bytes)
     if len(text) > byte_limit:
         return None, True  # chars <= bytes: over the cap without encoding
@@ -1512,7 +1561,7 @@ def _read_script_for_scanning(script_path: str) -> tuple[str, Optional[str]]:
 
 def _read_walk_candidate(
     script_path: Path, candidate_executed: bool, budget: _LifecycleScanBudget,
-    read_remote_script: Optional[_ReadRemoteScriptFn], depth: int,
+    read_remote_script: Optional[_ReadRemoteScriptFn], depth: int, written: dict[Path, list[str]],
 ) -> tuple[Optional[str], Optional[bool]]:
     """``(text, stop)`` for one walk candidate. *stop* None: use *text* (None = nothing to scan);
     True/False: the walk's verdict on a refusal or exhausted budget (False ends the mention walk)."""
@@ -1536,13 +1585,15 @@ def _read_walk_candidate(
             if candidate_executed:
                 return None, _budget_exhausted(budget, "remote reads", depth)
             return None, False
-        remote_text = read_remote_script(str(script_path))
-        carries_data = "\x00" in (remote_text or "")
+        remote_text, data = _split_appended_data(read_remote_script(str(script_path)) or "")
+        if data and _scan_appended_data(
+            data, cwd=str(script_path.parent), depth=depth + 1, budget=budget,
+            read_remote_script=read_remote_script, written=written,
+        ):
+            return None, True
         script_text, unsafe = _sanitize_remote_script_text(remote_text, max_bytes=budget.bytes_remaining)
-        if carries_data:
-            budget.data_carriers.add(_resolve_lenient(script_path))
         if unsafe:
-            if candidate_executed and not carries_data:
+            if candidate_executed:
                 return None, _refuse_unreadable(
                     budget, script_path,
                     f"`{script_path}` read from the backend exceeds the scan cap "
@@ -1669,7 +1720,7 @@ def _contains_unsafe_gateway_action(
         rescan = script_text is not None
         if not rescan:
             script_text, stop = _read_walk_candidate(
-                script_path, candidate_executed, budget, read_remote_script, depth)
+                script_path, candidate_executed, budget, read_remote_script, depth, written)
             if stop is not None:
                 if stop:
                     return True
@@ -1677,10 +1728,6 @@ def _contains_unsafe_gateway_action(
             if not script_text:
                 continue
             budget.read_texts[resolved] = script_text
-        # Checked for a lifecycle command like a mention: what cannot be followed in the data an
-        # installer or zipapp carries is no reason to refuse it.
-        carries_data = resolved in budget.data_carriers
-        candidate_executed, soft = candidate_executed and not carries_data, soft and not carries_data
         # Relative references inside a script resolve against that script's directory, not the cwd.
         # A shell launcher (`bash X`, `source X`) ignores X's shebang; a direct run follows it; a
         # file non-shell code names is read by its shebang, else its suffix. Shell text that runs

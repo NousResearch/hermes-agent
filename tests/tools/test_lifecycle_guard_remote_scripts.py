@@ -4,6 +4,7 @@ import os
 import random
 import shlex
 import subprocess
+import sys
 
 import pytest
 
@@ -36,12 +37,14 @@ class _RemoteEnv:
     def __init__(self, files, store, wire):
         self.wire = wire
         self.read = []
+        self.calls = 0
         self.stored = {}
         for index, (path, data) in enumerate(files.items()):
             self.stored[path] = store / str(index)
             self.stored[path].write_bytes(data)
 
     def execute(self, command, **_kwargs):
+        self.calls += 1
         for path, stored in self.stored.items():
             if f"< {shlex.quote(path)}" in command:
                 self.read.append(path)
@@ -58,7 +61,7 @@ def refusal(monkeypatch, tmp_path):
     monkeypatch.setattr("gateway.systemd_scope._is_supervised_gateway_process", lambda: True)
 
     def _refusal(command, files, wire=_plain):
-        env = _RemoteEnv(files, tmp_path, wire)
+        env = _refusal.env = _RemoteEnv(files, tmp_path, wire)
         answer = gateway_lifecycle_block(
             command=command, env=env, env_type="ssh", cwd="/srv", workdir=None, session_key="remote-test")
         assert env.read == [*files]  # the verdict is about the content, not about a failed read
@@ -83,6 +86,9 @@ def blocked(refusal):
     b"\xe9\xe8\xe9\xe8\n" + RESTART,
     b"hermes gateway restart  # caf\xe9\n",
     b"#!/bin/sh\n\x7fELF\x00\n" + RESTART,
+    b"#\x00\nhermes gateway restart  # caf\xe9\n",
+    b"#\x00\nhermes \\\n gateway restart  # caf\xe9\n",
+    b"#\x00\npk'il'l python3  # caf\xe9\n",
 ])
 @pytest.mark.parametrize("wire", [_plain, _after_ssh_notice, _desktop_tail])
 def test_remote_script_is_scanned_past_a_nul(blocked, data, wire):
@@ -130,17 +136,108 @@ def test_script_that_carries_an_archive_is_judged_by_its_text(refusal, header, r
     assert answer is not None and "cannot restart, stop, or uninstall the gateway" in answer
 
 
-@pytest.mark.parametrize("stored", [b"".join(b"./part/%d.sh\n" % i for i in range(100)), _PADDING * 2], ids=["paths", "over-cap"])
+@pytest.mark.parametrize("stored", [
+    b"".join(b"./part/%d.sh\n" % i for i in range(100)), b"#\n" * 17000, _PADDING * 2,
+], ids=["paths", "lines", "over-cap"])
 def test_archive_stored_as_plain_text_is_no_reason_to_refuse(refusal, stored):
     tool = _INSTALLER + b"\x00\n" + stored
     assert refusal("bash /srv/tool", {"/srv/tool": tool}) is None
     runner = b'#!/usr/bin/env python3\n"/srv/tool.sh"\n'
     assert refusal("/srv/run", {"/srv/run": runner, "/srv/tool.sh": tool}) is None
+    answer = refusal("bash /srv/tool", {"/srv/tool": RESTART + tool})
+    assert answer is not None and "cannot restart, stop, or uninstall the gateway" in answer
+
+
+@pytest.mark.parametrize("stored", [
+    b"".join(b"\xffhermes_cli/%d.py ./part/%d.sh\n" % (i, i) for i in range(100)),
+    b"".join(b"./part/%d.sh\n" % i for i in range(100)),
+    b"#\n" * 16000, _PADDING[:800_000],
+], ids=["hermes", "paths", "lines", "size"])
+def test_archive_leaves_the_scan_limits_to_the_scripts_that_run(refusal, stored):
+    script = _PADDING[:270_000]
+    tool = b"bash /srv/child.sh\n" + _INSTALLER + b"\x00\n" + stored
+    files = {"/srv/tool": tool, "/srv/child.sh": script, "/srv/after.sh": script + b"echo ok\n"}
+    assert refusal("bash /srv/tool && bash /srv/after.sh", files) is None
+
+
+@pytest.mark.parametrize("data", [b"\x00", b"\x00\xff\xfe" * 100, b"\x00\n" + _PADDING * 2], ids=["end", "archive", "over-cap"])
+def test_mentioned_script_is_scanned_before_its_nul(blocked, data):
+    assert blocked("cat <<'EOF'\nbash /srv/tool\nEOF", {"/srv/tool": RESTART + data})
+
+
+@pytest.mark.parametrize("command", [RESTART, b"python3 - <<'EOF'\nos.system('hermes gateway restart')\nEOF\n"])
+def test_command_behind_a_large_archive_is_found(blocked, command):
+    assert blocked("bash /srv/tool", {"/srv/tool": _INSTALLER + b"\x00\n" + _PADDING[:800_000] + command})
+
+
+def test_text_in_an_archive_is_not_taken_for_a_command(refusal):
+    """Lines of unrelated files are not joined into one command, and a printed heredoc stays text."""
+    printed = b"cat <<'EOF'\n" + b"." * 99 + b"\nThen run: hermes gateway restart\nEOF\n"
+    apart = b"# hermes isn't up\npkill -f 'ssh'\npython gateway.py  # it's up\n"
+    odd = b"it isn't\n\x00x = 1 << 3\n\x00"  # one file's quotes and `<<` say nothing about the next file
+    for data in (printed, _PADDING[:200_000] + odd + printed + apart):
+        assert refusal("bash /srv/tool", {"/srv/tool": _INSTALLER + b"\x00\n" + data}) is None
+
+
+def test_command_among_many_lines_about_hermes_is_found(blocked):
+    data = b"\x00\n" + b"# hermes gateway notes, line after line\n" * 5000 + RESTART
+    assert blocked("bash /srv/tool", {"/srv/tool": data})
+
+
+def test_paths_in_archives_cost_few_remote_reads(refusal):
+    tools = {f"/srv/tool{n}": b"#!/bin/sh\nexit 0\n\x00\n" + b"".join(b"./part%d/%d.sh\n" % (n, i) for i in range(50)) for n in range(3)}
+    assert refusal("; ".join(f"bash {path}" for path in tools), tools) is None
+    assert refusal.env.calls <= len(tools) + 8
+
+
+def test_script_named_behind_a_nul_is_scanned(blocked):
+    not_utf8 = b"".join(b"./part/%d.sh \xff\n" % i for i in range(100))
+    tool = b"echo \x00\n" + not_utf8 + b"bash huge.sh\nbash child.sh\n"
+    assert blocked("bash /srv/tool", {"/srv/tool": tool, "/srv/huge.sh": _PADDING * 2, "/srv/child.sh": RESTART})
+
+
+def test_long_line_of_data_does_not_hide_a_command(blocked):
+    data = b"\x00\xffkill" + b"x" * 70_000 + b"\n\xff; " + RESTART
+    assert blocked("bash /srv/tool", {"/srv/tool": _INSTALLER + data})
+
+
+def test_path_in_the_data_that_cannot_be_checked_is_no_reason_to_refuse(refusal, monkeypatch, tmp_path):
+    (tmp_path / "local.sh").write_text("echo ok\n")
+    tool = _INSTALLER + b"\x00\nbash " + str(tmp_path / "local.sh").encode() + b"\n"
+    monkeypatch.setattr("cron.lifecycle_guard._reader_argv", lambda path, limit: [sys.executable, "-c", ""])
+    assert refusal("bash /srv/tool; bash /srv/after.sh", {"/srv/tool": tool, "/srv/after.sh": b"echo \x00\n"}) is None
+    assert "cannot restart" in refusal("bash /srv/tool; bash /srv/after.sh", {
+        "/srv/tool": tool, "/srv/after.sh": b"echo \x00\nbash child.sh\n", "/srv/child.sh": RESTART})
+
+
+def test_script_before_a_nul_keeps_the_scan_limits(refusal):
+    answer = refusal("bash /srv/tool", {"/srv/tool": b"#" * 70_000 + b"\n\x00\n"})
+    assert answer is not None and "scan budget was exhausted" in answer
+
+
+def test_script_before_a_nul_is_charged_once(refusal):
+    script, after = _PADDING[:500_000] + b"\x00", _PADDING[:100_000]
+    assert refusal("bash /srv/a.sh && bash /srv/b.sh", {"/srv/a.sh": script, "/srv/b.sh": after}) is None
+    mention = b"cat <<'EOF'\nbash /srv/a.sh\nEOF\n"
+    files = {"/srv/m.sh": mention, "/srv/a.sh": _PADDING[:600_000] + b"\x00"}
+    assert refusal("bash /srv/m.sh && bash /srv/a.sh", files) is None
+
+
+@pytest.mark.parametrize("parent", [
+    b"bash /srv/child.sh\n", b"bash /srv/child.sh\n\x00\n", b"bash /srv/child.sh  # caf\xe9\nexit 0\n\x00\xff\n"])
+def test_oversized_script_run_before_a_nul_is_refused(refusal, parent):
+    answer = refusal("bash /srv/parent.sh", {"/srv/parent.sh": parent, "/srv/child.sh": _PADDING * 2 + RESTART})
+    assert answer is not None and "exceeds the scan cap" in answer
 
 
 def test_remote_script_is_scanned_where_od_is_missing(blocked, monkeypatch):
     monkeypatch.setattr(_RemoteEnv, "setup", "od() { return 127; }; ")
     assert blocked("bash /srv/nightly-task.sh", {"/srv/nightly-task.sh": b"printf ok\n\x00\n" + RESTART})
+
+
+def test_binary_is_skipped_where_od_is_missing(blocked, monkeypatch):
+    monkeypatch.setattr(_RemoteEnv, "setup", "od() { return 127; }; ")
+    assert not blocked("/srv/bin/tool --version", {"/srv/bin/tool": b"\x7fELF\x02\x00\n" + RESTART})
 
 
 def test_remote_script_without_a_lifecycle_command_stays_allowed(blocked):

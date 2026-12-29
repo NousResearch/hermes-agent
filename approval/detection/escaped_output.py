@@ -12,10 +12,19 @@ from collections.abc import Callable, Iterable, Iterator
 ESCAPED_OUTPUT_TO_SHELL_DESCRIPTION = "pipe escape-encoded text to shell (possible command obfuscation)"
 
 _MARK = "\ue000"  # private use: no normalization step changes it
-_ESCAPE_RE = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|(0[0-7]{3}|[0-7]{2,3}))")
+# An escape may be spelled over adjacent quotes and line continuations, which the shell joins (`'\x7''4'`, `'\x7'4`).
+_JOIN = r"(?:['\"]|\\\n)"
+# Outside single quotes the backslash itself is written `\\`, and one before a digit is dropped (`\\x7\4`). Not read:
+# a quote right after a single backslash, which is nearly always the quote of `'grep '\''127.0.0.1'`.
+_BARE_JOIN = r"(?:['\"]|\\\n|\\(?=[0-9A-Fa-f]))"
+_CODE = r"(?:x(?:{0}*+[0-9A-Fa-f]){{1,2}}|u(?:{0}*+[0-9A-Fa-f]){{1,4}}|U(?:{0}*+[0-9A-Fa-f]){{1,8}}" \
+        r"|0(?:{0}*+[0-7]){{3}}|[0-7](?:{0}*+[0-7]){{1,2}})"
+_ESCAPE_RE = re.compile(
+    rf"(?<!\\)\\\\{_JOIN}*+{_CODE.format(_BARE_JOIN)}|\\{_CODE.format(_JOIN)}")
 _PRINT_RE = re.compile(r"(?<![\w-])(?:printf|echo)\b")  # not `find -printf`
-# One pipeline stage. Quotes are paired from the printing word on, so an apostrophe in an earlier comment hides nothing.
-_STAGE_RE = re.compile(r"(?:[^|;&\n'\"]|'[^']*+'|\"[^\"]*+\"|['\"]|(?<=[<>])&|&(?=>)|(?<=>)\|)*+")
+# One piece of a pipeline stage: a quoted string, a word, a redirect's `&` or `|`, or one other character. A printing
+# word always starts a piece. No match: the pipeline ends here, or `_PIPE_RE` matches.
+_PIECE_RE = re.compile(r"'[^']*+'|\"[^\"]*+\"|[\w-]++|[^\S\n]++|[^|;&\n]|(?<=[<>])&|&(?=>)|(?<=>)\|")
 _PIPE_RE = re.compile(r"\|(?!\|)&?\s*+")
 # An argument of the shell: a redirect (its fd and direction are named) or a word; `$(…)`, `<(…)` and quotes are whole.
 # A `#` word starts a comment.
@@ -32,7 +41,7 @@ def _runs_its_stdin(text: str, pos: int) -> bool:
     if text[pos:pos + 1] in tuple("'\"`"):  # the quote of `ssh host "… | sh"` ends the command
         return True
     while arg := _ARG_RE.match(text, pos):
-        pos, word = arg.end(), arg["word"].strip("'\"")
+        pos, word = arg.end(), re.sub("['\"]", "", arg["word"])
         if arg["op"]:
             if arg["op"].startswith("<") and arg["fd"] in ("", "0") and word not in _STDIN_PATHS:
                 return False
@@ -50,27 +59,35 @@ def _runs_its_stdin(text: str, pos: int) -> bool:
 
 
 def _pipes_marked_text(text: str, shell_re: re.Pattern[str]) -> bool:
-    """Whether a pipeline prints marked text into a shell. Each stage is read once: linear."""
-    pos = 0
-    while printed := _PRINT_RE.search(text, pos):
+    """Whether a pipeline prints marked text into a shell.
+
+    Every printing word is read as the start of a command, with quotes paired from there on. So a word in a comment
+    or in quotes hides no later command, and a script in quotes (`ssh host "printf … | sh"`) is read too. A reading
+    that reaches a place an earlier one passed stops there, which keeps the scan linear: the earlier one read the
+    same text and more, so it is marked if this one is."""
+    seen: set[int] = set()
+    for printed in _PRINT_RE.finditer(text):
         pos, marked = printed.start(), False
-        while stage := _STAGE_RE.match(text, pos):
-            word = _PRINT_RE.search(text, pos, stage.end())
-            marked = marked or bool(word and text.find(_MARK, word.end(), stage.end()) >= 0)
-            pos = stage.end()
-            if (pipe := _PIPE_RE.match(text, pos)) is None:
+        while pos not in seen:
+            seen.add(pos)
+            if piece := _PIECE_RE.match(text, pos):
+                pos, marked = piece.end(), marked or _MARK in piece[0]
+            elif marked and (pipe := _PIPE_RE.match(text, pos)):
+                pos = pipe.end()
+                if (shell := shell_re.match(text, pos)) and _runs_its_stdin(text, shell.end()):
+                    return True
+            else:
                 break
-            pos = pipe.end()
-            if marked and (shell := shell_re.match(text, pos)) and _runs_its_stdin(text, shell.end()):
-                return True
-        pos = max(pos, printed.end())
     return False
 
 
 def _mark(match: re.Match[str]) -> str:
-    """The marker for an escape that spells a space or a visible character; `\\012`, `\\x1b` and other controls stay."""
-    digits = match[1] or match[2] or match[3]
-    return _MARK if (int(digits, 16) if digits else int(match[4], 8)) >= 32 else match[0]
+    """The marker for an escape that spells a space or a visible character; `\\012`, `\\x1b` and other controls stay.
+    Quotes inside the escape are kept, so the text around it still pairs."""
+    code = re.sub(r"[^0-9A-Za-z]", "", match[0])
+    if (int(code[1:], 16) if code[0] in "xuU" else int(code, 8)) < 32:
+        return match[0]
+    return _MARK + re.sub(r"[^'\"]", "", match[0])
 
 
 def escaped_output_findings(

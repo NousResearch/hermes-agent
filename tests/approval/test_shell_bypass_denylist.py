@@ -142,6 +142,25 @@ class TestEscapedTextPipedToShell:
         "# let's go\nprintf '\\x74ouch marker' | sh",
         "cat > a <<'EOF'\nit's\nEOF\nprintf '\\x74ouch marker' | sh",
         "x=`printf '\\x74ouch marker' | sh`",
+        # A printing word in quotes or a comment hides no later pipeline.
+        r"grep 'echo' f; printf '\x74ouch;x' | sh",
+        r"""grep "echo" f; printf "\x74ouch;x" | sh""",
+        r"grep 'foo echo bar' f; printf '\x74ouch;x' | sh",
+        "# 'echo'\nprintf '\\x74ouch;x' | sh",
+        # The shell joins the pieces of an escape.
+        r"printf '\x7''4ouch marker' | sh",
+        r"printf '\x''74ouch marker' | sh",
+        r"printf '\x7'4ouch | sh",
+        r"printf '\16'4ouch | sh",
+        r"printf '\x7'4ouch' a;b' | sh",
+        r"""printf '\x7'"4"'ouch marker' | sh""",
+        r"printf '\u''0074ouch marker' | sh",
+        r"printf \\x7\4ouch | sh",
+        r"""printf "\\"x74ouch | sh""",
+        "printf \"\\x\\\n74ouch marker\" | sh",
+        "printf \"\\x7\\\n4ouch marker\" | sh",
+        r"""printf '\x74ouch marker' | sh '/dev/'"stdin" """,
+        r"printf '\x74ouch marker' | sh /dev/'s'tdin",
     ])
     def test_is_flagged(self, cmd):
         dangerous, _key, desc = detect_dangerous_command(cmd)
@@ -163,6 +182,12 @@ class TestEscapedTextPipedToShell:
         r"printf '\x41\x42' | bash <(cat a)",
         r"printf '\x41\x42' | sh 2>err.log build.sh",
         r"printf '\x41\x42' | sh < build.sh",
+        r"""printf '\x7'"4" | sh build.sh""",
+        r"printf '\x0''a' | sh",
+        r"printf '\012\012' | sh",
+        r"echo 'grep '\''127.0.0.1'\'' f' | sh",  # these backslashes escape a quote, not a character code
+        r"echo grep \'127.0.0.1\' f | sh",
+        r"""echo "echo \\\"123\\\"" | sh""",
         # Another pipeline of the same line feeds the shell.
         r"printf '\x41'; cat setup.sh | bash",
         r"printf '\x41'; printf 'ls' | sh",
@@ -186,6 +211,16 @@ class TestEscapedTextPipedToShell:
 
         started = time.monotonic()
         _pipes_marked_text("printf '\ue000' | sh" + arguments * 4000 + " x.sh", _ESCAPED_OUTPUT_SHELL_RE)
+        assert time.monotonic() - started < 2
+
+    @pytest.mark.parametrize("words", ['echo "echo" ', "echo ", "/echo", "echo 'echo \"", "echo \ue000|", "echo \ue000 'a' | cat "])
+    def test_many_printing_words_stay_linear(self, words):
+        """Each printing word starts a reading of its own; readings that meet are not repeated."""
+        from approval.detection.escaped_output import _pipes_marked_text
+        from approval.detection.patterns import _ESCAPED_OUTPUT_SHELL_RE
+
+        started = time.monotonic()
+        assert _pipes_marked_text(words * 8000, _ESCAPED_OUTPUT_SHELL_RE) is False
         assert time.monotonic() - started < 2
 
 

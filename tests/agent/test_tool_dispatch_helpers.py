@@ -174,6 +174,16 @@ class TestMakeToolResultMessage:
         assert post in msg["content"]
         assert msg["_tool_output_risk"]["findings"] == ["prompt_injection"]
 
+    @pytest.mark.parametrize("name, source, noted", [
+        ("read_file", "web_extract", False), ("search_files", "web_extract", False), ("x_search", None, False),
+        ("mcp__crm__list", None, True)])
+    def test_only_a_provider_s_own_cut_marker_gets_the_incomplete_note(self, name, source, noted):
+        body = '{"query": "data_preview", "text": "' + "documented field data_preview, " * 60 + '"}'
+        content = make_tool_result_message(name, body, "call_1", untrusted_source=source)["content"]
+
+        assert content.startswith("<untrusted_tool_result ") and body in content
+        assert ("INCOMPLETE" in content) is noted
+
     def test_scanner_failure_never_blocks_tool_output(self, monkeypatch):
         def fail_scan(*_args, **_kwargs):
             raise RuntimeError("scanner unavailable")

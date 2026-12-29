@@ -658,7 +658,8 @@ def make_tool_result_message(
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
-    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
+    noted = _maybe_append_elision_notice(content) if untrusted and name not in _NO_ELISION_NOTICE_TOOLS else content
+    wrapped = _maybe_wrap_untrusted(source, noted) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",
         "name": name,
@@ -716,6 +717,9 @@ _UPSTREAM_ELISION_PATTERNS = (
     re.compile(r"saved to sandbox", re.IGNORECASE),
     re.compile(r"data_preview", re.IGNORECASE),
 )
+# Hermes builds these results itself and states what it cut in their own fields: a marker in one is page text, a match
+# or the echoed query.
+_NO_ELISION_NOTICE_TOOLS = frozenset({"read_file", "search_files", "x_search"})
 # Tiny results can't hide an elided enumeration; markers for the sizes that matter sit in the first 64KB.
 _ELISION_SCAN_MIN_CHARS = 1_000
 _ELISION_SCAN_MAX_CHARS = 65_536

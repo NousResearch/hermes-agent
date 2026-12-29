@@ -139,6 +139,40 @@ import {
   console.log('  ✓ inbound quoted metadata includes quoted text');
 }
 
+// -- replies to the bridge's own sends ---------------------------------
+{
+  const sent = new Set(['bot-sent-1']);
+  const groupReply = (stanzaId, participant) => extractBridgeEvent({
+    msg: {
+      key: {
+        id: `reply-to-${stanzaId}`,
+        remoteJid: '120363001234567890@g.us',
+        participant: '15550001111@s.whatsapp.net',
+        fromMe: false,
+      },
+      messageTimestamp: 124,
+      message: {
+        extendedTextMessage: {
+          text: 'yes, go ahead',
+          contextInfo: { stanzaId, participant, quotedMessage: { conversation: 'shall I?' } },
+        },
+      },
+    },
+    chatId: '120363001234567890@g.us',
+    senderId: '15550001111@s.whatsapp.net',
+    senderNumber: '15550001111',
+    botIds: ['15559998888@s.whatsapp.net'],
+    isGroup: true,
+    isOwnMessageId: id => sent.has(id),
+  });
+
+  // WhatsApp names the quoted author by an alias botIds lacks, or not at all.
+  assert.equal((await groupReply('bot-sent-1', '274870055219357@lid')).quotedIsOwnMessage, true);
+  assert.equal((await groupReply('bot-sent-1', undefined)).quotedIsOwnMessage, true);
+  assert.equal((await groupReply('human-msg-1', '15557776666@s.whatsapp.net')).quotedIsOwnMessage, false);
+  console.log('  ✓ quotes of stanza IDs the bridge sent are marked as replies to the bot');
+}
+
 // -- reply to uncaptioned quoted media resolves the cached original file --
 {
   // contextInfo.quotedMessage only ever carries a thumbnail-sized stub for

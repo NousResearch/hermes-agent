@@ -260,3 +260,18 @@ def test_device_qualified_bot_ids_match_bare_mention_and_quote_ids():
         _group_message("and this?", botIds=device_qualified, quotedParticipant="447999674698@s.whatsapp.net")
     ) is True
     assert adapter._should_process_message(_group_message("hello everyone", botIds=device_qualified)) is False
+
+
+def test_group_reply_to_bridge_sent_message_wakes_without_participant_match():
+    """The bridge marks quotes of its own stanza IDs; no participant ID is needed."""
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+
+    reply = _group_message("yes, go ahead", quotedParticipant="", quotedIsOwnMessage=True)
+    assert adapter._should_process_message(reply) is True
+    assert adapter._should_process_message(_group_message("yes, go ahead", quotedParticipant="")) is False
+
+
+def test_group_reply_to_bridge_sent_message_does_not_bypass_group_policy():
+    adapter = _make_adapter(require_mention=True, group_policy="allowlist", group_allow_from=[])
+
+    assert adapter._should_process_message(_group_message(quotedIsOwnMessage=True)) is False

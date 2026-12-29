@@ -885,6 +885,7 @@ async function startSocket() {
           audio: AUDIO_CACHE_DIR,
         },
         lookupQuotedMedia: (quotedChatId, quotedMessageId) => quotedMediaCache.get(quotedChatId, quotedMessageId),
+        isOwnMessageId: id => recentlySentIds.has(id),
       });
       event.fromOwner = fromOwner;
 

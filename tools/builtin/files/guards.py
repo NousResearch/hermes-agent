@@ -204,10 +204,12 @@ def _name_key(name: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
-def _is_cursor_rule_file(path: str) -> bool:
-    """``.cursor/rules/*.mdc``: only Cursor's instruction directory makes .mdc files protected."""
-    parts = [_name_key(part) for part in path.replace("\\", "/").rstrip("/").split("/")[-3:]]
-    return parts[:-1] == [".cursor", "rules"] and parts[-1].endswith(".mdc")
+def _cursor_rule_name(path: str) -> str | None:
+    """The file name of a ``.cursor/rules/*.mdc`` path, else None: only Cursor's instruction directory
+    makes .mdc files protected."""
+    parts = path.replace("\\", "/").rstrip("/").split("/")[-3:]
+    keys = [_name_key(part) for part in parts]
+    return parts[-1] if keys[:-1] == [".cursor", "rules"] and keys[-1].endswith(".mdc") else None
 
 
 def _protected_instruction_config() -> tuple[bool, list[str]]:
@@ -270,8 +272,8 @@ def _protected_instruction_reason(filepath: str, task_id: str = "default",
                 fnmatch.fnmatch(key, norm(pattern)) for pattern in extra_patterns
                 for key, norm in zip(keys, (str.lower, _name_key))):
             return base
-        if _is_cursor_rule_file(candidate):
-            return f".cursor/rules/{base}"
+        if rule := _cursor_rule_name(candidate):
+            return f".cursor/rules/{rule}"
 
     # The ``.hermes`` component rule below targets PROJECT-LOCAL config, and the home
     # itself is usually named ``.hermes``; without this every state/cache/session write

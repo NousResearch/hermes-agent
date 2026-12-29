@@ -322,6 +322,13 @@ def test_symlink_to_a_cursor_rule_asks(tmp_path, monkeypatch):
     assert rule_file.read_text(encoding="utf-8") == "original\n"
 
 
+def test_cursor_rule_prompt_names_the_rule_once_for_a_backslash_path(tmp_path, monkeypatch):
+    """A Windows spelling relayed to a remote backend: the label is the rule, not the whole path again."""
+    _bind_local(monkeypatch, tmp_path)
+    assert file_tools_write_guards._protected_instruction_reason(
+        "proj\\.cursor\\rules\\style.mdc", enabled=True, extra_patterns=[]) == ".cursor/rules/style.mdc"
+
+
 def test_every_subdirectory_hint_filename_is_protected(tmp_path):
     """The next filename the subdirectory loader learns must not slip past the gate."""
     for name in _HINT_FILENAMES:

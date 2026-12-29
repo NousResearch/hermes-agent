@@ -64,7 +64,7 @@ estruturados e não por análise de texto.
 
 ## Portões contra loop
 
-`guardrails.go` acompanha as chamadas do run (nome + argumentos canônicos + resultado):
+`guard.go` acompanha as chamadas do run (nome + argumentos canônicos + resultado):
 
 - terceira chamada idêntica com resultado idêntico: a ferramenta não roda de novo e o resultado
   orienta a mudar de abordagem;
@@ -74,14 +74,14 @@ estruturados e não por análise de texto.
 
 ## Paralelismo
 
-Mesmo planejador do Hermes: segmentos ordenados, nunca atravessando uma barreira. Cada ferramenta
+Mesmo planejador do Hermes (`planner.go`): segmentos ordenados, nunca atravessando uma barreira. Cada ferramenta
 declara seu modo (`Exclusive`, `Shared` ou `Scoped`, com os recursos que lê e escreve). Os resultados
 entram na transcrição na ordem das chamadas.
 
 ## Eventos
 
-`EventSink` recebe `text_delta`, `reasoning_delta`, `stream_reset`, `tool_started`, `tool_finished`,
-`approval_required`, `compacted`, `run_status`. Os deltas são efêmeros; os demais são gravados em
+Um run publica `text_delta`, `reasoning_delta`, `stream_reset`, `tool_started`, `tool_finished`,
+`approval_required`, `compacted` e `run_status`. Os deltas são efêmeros; os demais são gravados em
 `run_events` com sequência, e um cliente que reconecta retoma do último `seq` que viu.
 `stream_reset` avisa que o texto parcial de uma tentativa que falhou deve ser descartado.
 

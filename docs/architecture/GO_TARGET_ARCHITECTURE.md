@@ -22,7 +22,7 @@ esquema de banco e quatro binários que compartilham a mesma composição.
 ┌─────────────── domínio ──────────────────┐      portas          adaptadores
 │ agent  tools  memory  skills  tasks      │──► llm.Provider ──► openaicompat → nvidia, ollama
 │ scheduler  devices  permissions          │──► *Store       ──► repository/postgres (pgx)
-└──────────────────────────────────────────┘──► devices.Driver ► wol, probe, system
+└──────────────────────────────────────────┘    gateway.Driver ► computer, host, http
 ```
 
 ## Regras de dependência
@@ -34,7 +34,8 @@ esquema de banco e quatro binários que compartilham a mesma composição.
 4. Particularidades de fornecedor ficam em `internal/llm/<fornecedor>`.
 5. Toda a injeção é feita à mão em `internal/app`. Não há contêiner de DI nem registro por `init()`.
 
-`internal/arch_test.go` verifica as regras 1, 3 e 4 a cada `go test`.
+`internal/arch_test.go` verifica as regras 1, 3 e 4 a cada `go test`. `tests/` sobe os quatro binários e os
+exercita juntos.
 
 ## Pacotes
 
@@ -45,18 +46,23 @@ esquema de banco e quatro binários que compartilham a mesma composição.
 | `internal/llm` | Tipos neutros, porta `Provider`, taxonomia de erros |
 | `internal/llm/openaicompat` | Protocolo chat-completions, SSE, montagem de tool calls |
 | `internal/llm/nvidia`, `internal/llm/ollama` | Ajustes de cada fornecedor |
+| `internal/llm/privacy` | Troca dados pessoais por marcadores antes do envio e os devolve na resposta |
 | `internal/llm/resilient` | Retry, `Retry-After`, fallback e resfriamento de rota |
 | `internal/tools` | `Tool`, `Registry`, `Executor` |
 | `internal/tools/*` | Ferramentas: arquivos, terminal, web, navegador, tarefas do agente |
-| `internal/permissions` | Permissões, política e aprovações |
+| `internal/identity` | Usuários, tokens e escopos |
+| `internal/permissions` | Permissões, política, aprovações e auditoria |
 | `internal/security` | Injeção, redação, conteúdo não confiável, SSRF |
 | `internal/memory`, `internal/skills` | Memória com procedência; skills versionadas |
 | `internal/subagents` | Delegação com atenuação |
 | `internal/tasks`, `internal/scheduler` | Fila com lease; agendamentos |
-| `internal/devices` | Registro de dispositivos, fila de comandos, drivers, Wake-on-LAN |
+| `internal/devices` | Registro de dispositivos, fila de comandos e ferramentas de dispositivo |
+| `internal/gateway` | O processo da casa: cliente da API, drivers, Wake-on-LAN |
 | `internal/api`, `internal/transport/http` | Serviço, endpoints Go kit, HTTP e SSE |
 | `internal/repository/postgres` | Migrações e armazenamento |
 | `internal/observability`, `internal/config`, `internal/app` | Telemetria, configuração, composição |
+| `internal/apperr` | Erros com significado para o cliente: não encontrado, conflito, proibido |
+| `internal/testdb`, `internal/testllm` | Só para testes: PostgreSQL descartável e provedor HTTP roteirizado |
 
 Diferenças em relação à estrutura proposta no pedido, e o motivo:
 

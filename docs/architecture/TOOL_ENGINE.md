@@ -26,7 +26,7 @@ principal. Interfaces opcionais acrescentam capacidade sem engordar a principal:
 | `Name` | Nome enviado ao modelo: `computer_power_on` (as APIs não aceitam ponto) |
 | `Parameters` | JSON Schema, compilado no registro. Schema inválido impede a inicialização |
 | `Permissions` | Permissões exigidas, ex.: `fs:write` |
-| `Effect` | `read`, `write` ou `destructive`; define a política padrão |
+| `Effect` | `read`, `internal` (só mexe em registros do próprio agente), `write` ou `destructive`; define a política padrão |
 | `Location` | `local`, `remote` ou `device` |
 | `Idempotent` | Pode ser repetida após uma queda |
 | `Untrusted` | O resultado traz conteúdo de terceiros e será delimitado |
@@ -42,7 +42,7 @@ resolver nome → validar schema → avaliar risco → política (allow / ask / 
 
 - **Nada roda sem registro.** A linha em `tool_executions` é gravada como `running` antes do handler.
   A chave única é `(run_id, tool_call_id)`.
-- **Aprovação** não bloqueia uma goroutine: o executor devolve `ErrApprovalRequired`, o run passa a
+- **Aprovação** não bloqueia uma goroutine: o executor devolve `ApprovalRequired`, o run passa a
   `waiting_approval` e continua depois, possivelmente em outro processo.
 - **A aprovação vale para os argumentos exatos.** Ela guarda o digest dos argumentos; argumentos
   diferentes pedem nova aprovação.
@@ -59,17 +59,17 @@ resolver nome → validar schema → avaliar risco → política (allow / ask / 
 | `fs.write`, `fs.patch` | `fs:write` | write | Mesma raiz; pedem aprovação por padrão |
 | `terminal.run` | `terminal:exec` | dinâmico | Desligada por padrão; ver o modelo de segurança |
 | `web.fetch` | `net:fetch` | read | Proteção contra SSRF no nível do dial |
-| `browser.navigate`, `browser.click`, `browser.extract` | `browser:use` | read / write | Desligadas por padrão; exigem Chromium |
+| `browser.navigate`, `browser.extract`, `browser.click`, `browser.type` | `browser:use` | read / write | Desligadas por padrão; exigem Chromium. O pedido de aprovação diz em qual elemento será o clique |
 | `memory.manage`, `memory.search` | `memory:write`, `memory:read` | write / read | Gravações do modelo nascem como não confirmadas |
 | `session.search` | `memory:read` | read | Busca textual em conversas anteriores do próprio usuário |
 | `skill.list`, `skill.view`, `skill.propose` | `skills:read`, `skills:propose` | read / write | Proposta nunca ativa a skill |
-| `todo.update` | — | write | Plano de trabalho da sessão |
+| `todo.update` | — | internal | Plano de trabalho da sessão |
 | `agent.delegate` | `agent:delegate` | write | Subagentes |
 | `schedule.manage` | `schedule:write` | write | Pede aprovação para criar |
-| `computer.*`, `device.*` | `device:read`, `device:control` | read / write / destructive | Só aparecem se houver dispositivo com a capacidade |
+| `computer.status`, `computer.power_on`, `computer.restart`, `computer.shutdown`, `device.list`, `device.status`, `device.turn_on`, `device.turn_off` | `device:read`, `device:control` | read / write / destructive | Só aparecem se houver dispositivo com a capacidade |
 | `tool_output.read` | — | read | Continuação de resultado grande |
 
 ## Como adicionar uma ferramenta
 
-Implemente `Tool` em um pacote sob `internal/tools/` e registre-a em `internal/app/tools.go`. O motor
-não muda.
+Implemente `Tool` no pacote do assunto (sob `internal/tools/`, ou junto do domínio, como
+`internal/devices/tools.go`) e registre-a em `internal/app/tools.go`. O motor não muda.

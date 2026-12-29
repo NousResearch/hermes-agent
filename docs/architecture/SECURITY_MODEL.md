@@ -28,7 +28,7 @@ A decisão mais restritiva vence: `deny` > `ask` > `allow`.
 1. **Bloqueio fixo.** Comandos catastróficos são negados sempre. Não há configuração que os libere.
 2. **Permissão.** O principal precisa ter todas as permissões da ferramenta.
 3. **Regra do usuário** em `tool_policies`, por ferramenta.
-4. **Padrão por efeito:** `read` → allow, `write` → ask, `destructive` → ask.
+4. **Padrão por efeito:** `read` e `internal` → allow, `write` e `destructive` → ask.
 5. **Risco dinâmico** só pode endurecer a decisão.
 
 Sem humano presente (agendamentos, subagentes), `ask` vira `deny`. `destructive` pede aprovação a
@@ -84,9 +84,16 @@ Redação por padrão é heurística e não substitui a decisão de não enviar 
 ## Dispositivos
 
 - Comando tem prazo de validade: um "desligar" que ficou na fila não executa horas depois.
-- O sucesso é o **estado observado**. Enviar o pacote Wake-on-LAN gera `sent`; só a máquina
-  respondendo gera `succeeded`.
+- O sucesso é o **estado observado**. Enviar o pacote Wake-on-LAN não basta: só a máquina respondendo
+  gera `succeeded`. O que não pôde ser observado termina como `unknown`, nunca como sucesso.
 - `computer.shutdown` e `computer.restart` são `destructive`.
+
+## Auditoria
+
+`audit_log` registra decisões de aprovação, mudanças de regra, parada de emergência, suspeitas de injeção,
+skills aprovadas ou recusadas e gateways criados ou revogados. O usuário lê a própria trilha em
+`GET /v1/audit` (escopo `manage`). As chamadas de ferramenta de cada run, inclusive as negadas, ficam em
+`GET /v1/runs/{id}/calls`, com argumentos e resultado.
 
 ## Segredos
 
@@ -99,3 +106,5 @@ Somente por variável de ambiente ou arquivo (`*_FILE`, para Docker secrets). A 
   multiplica; use também o do provedor de borda.
 - Não há criptografia em nível de coluna: o conteúdo das conversas depende da criptografia em repouso
   do provedor do banco.
+- O sandbox do Chromium não funciona como root: nesse caso ele é desligado e um aviso vai para o log.
+  Rode o processo sem root.

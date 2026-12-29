@@ -45,10 +45,21 @@ def _headers():
     return {"Authorization": f"Bearer {CANVAS_API_TOKEN}"}
 
 
+def _origin(url: str):
+    """(scheme, host, port) of ``url`` with the scheme's default port filled in; None if unparsable."""
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname or "", port or {"http": 80, "https": 443}.get(scheme)
+
+
 def _same_origin(url: str) -> bool:
-    """True when ``url`` shares the configured Canvas origin (scheme + host)."""
-    base, other = urlsplit(CANVAS_BASE_URL), urlsplit(url)
-    return bool(base.netloc) and other.scheme == base.scheme and other.netloc == base.netloc
+    """True when ``url`` shares the configured Canvas origin (scheme + host + port)."""
+    base = _origin(CANVAS_BASE_URL)
+    return bool(base and base[1]) and _origin(url) == base
 
 
 def _paginated_get(url, params=None, max_items=200):
@@ -70,6 +81,14 @@ def _paginated_get(url, params=None, max_items=200):
                 candidate = part.split(";")[0].strip().strip("<>")
                 if _same_origin(candidate):
                     url = candidate
+                else:
+                    # Say so: a silently shorter list reads as "that is everything".
+                    print(
+                        f"Stopped paging: the next page is on {urlsplit(candidate).hostname!r}, "
+                        f"not on {CANVAS_BASE_URL}. Results are incomplete; set CANVAS_BASE_URL "
+                        "to the address Canvas itself uses.",
+                        file=sys.stderr,
+                    )
     return results[:max_items]
 
 

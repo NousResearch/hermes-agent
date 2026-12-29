@@ -89,6 +89,8 @@ def prepare_result(row, response, outcome, result=None):
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
+        if outcome == 'failed' and value.get('final_response') and not value.get('error'):
+            value['partial'] = True
     stamp_turn_outcome(value)  # ensure receipts/rebuilt dicts always carry canonical turn_outcome
     if value.get('silenced') is True and outcome == 'completed':
         # Preserve the structured receipt and model-facing rows, but never replay the

@@ -1185,7 +1185,7 @@ class _CodexResponseAssembler:
             pending["arguments"] += delta
             if self.abort_degenerate_args:
                 # Deferred: it needs httpx, which the fresh-install CI env lacks when it loads this module.
-                from agent.repetition_guard import ToolArgsWhitespaceWatch
+                from agent.transports.tool_arguments import ToolArgsWhitespaceWatch
 
                 pending.setdefault("ws_watch", ToolArgsWhitespaceWatch()).feed(delta)
         elif event_type.endswith("function_call_arguments.done"):

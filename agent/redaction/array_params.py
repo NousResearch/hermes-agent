@@ -5,13 +5,14 @@ Only empty brackets after ``?``, ``#`` or ``&`` (also HTML-escaped, ``&amp;``) c
 and ``token[0]===42`` are statements in program text.
 """
 
-import re
 from collections.abc import Callable
 
-_KEY_RE = re.compile(r"(?:&(?:[Aa][Mm][Pp]|#0*38|#[Xx]0*26);|[?#&])([A-Za-z0-9_.~+%\-]+(?:\[\])+)=")
+from agent.redaction.lazy_pattern import lazy_compile
+
+_KEY_RE = lazy_compile(r"(?:&(?:[Aa][Mm][Pp]|#0*38|#[Xx]0*26);|[?#&])([A-Za-z0-9_.~+%\-]+(?:\[\])+)=")
 # The scalar pattern's value rule: an apostrophe followed by a token character belongs to the value,
 # any other one closes a quoted URL.
-_VALUE_RE = re.compile(r"[^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*+")
+_VALUE_RE = lazy_compile(r"[^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*+")
 
 
 def mask_array_params(text: str, is_sensitive: Callable[[str], bool]) -> str:

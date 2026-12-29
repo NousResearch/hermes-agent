@@ -4,7 +4,7 @@ import json
 from typing import Optional
 
 from agent.reasoning_carriers import field
-from agent.repetition_guard import ToolArgsWhitespaceWatch
+from agent.transports.tool_arguments import ToolArgsWhitespaceWatch
 
 
 class _ToolCallAccumulator:

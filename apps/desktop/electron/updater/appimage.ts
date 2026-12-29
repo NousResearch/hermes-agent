@@ -107,7 +107,7 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
   }
 
-  private async prepareRelease(): Promise<
+  private async prepareRelease(onStep?: UpdaterApplyOptions['onStep']): Promise<
     | { kind: 'ready'; version: string; files: string[] }
     | { kind: 'up-to-date' }
     | { kind: 'not-replaceable'; info: UpdateInfo }
@@ -126,6 +126,7 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== info.version) {
       this.prepared = null
+      onStep?.('fetch')
       const files = await this.deps.updater.downloadUpdate()
 
       if (files.length === 1 && this.deps.unpackDownload) {
@@ -189,6 +190,7 @@ export class AppImageStrategy implements UpdaterStrategy {
     try {
       if (this.preparing) {
         this.deps.emitProgress({ stage: 'prepare', message: 'Preparing the update.', percent: null })
+        opts?.onStep?.('fetch')
         await this.preparing.catch(() => null)
       }
 
@@ -200,7 +202,7 @@ export class AppImageStrategy implements UpdaterStrategy {
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-          const outcome = await this.prepareRelease()
+          const outcome = await this.prepareRelease(opts?.onStep)
 
           if (outcome.kind === 'up-to-date') {
             // Without updateAvailable: false the app announces a new version on restart.

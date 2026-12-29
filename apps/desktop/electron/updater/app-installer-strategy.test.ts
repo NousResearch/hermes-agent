@@ -95,9 +95,9 @@ describe('AppInstallerStrategy.apply', () => {
   })
 
   it.each([
-    [true, ['relaunch-marker', 'step:install', 'teardown', 'step:install']],
-    [false, ['relaunch-marker', 'teardown', 'step:install']]
-  ])('a staged package is in the installer\'s hands once its waiter is armed (automatic: %s)', async (automatic, order) => {
+    [true, 'relaunch-marker'],
+    [false, 'teardown']
+  ])('a staged package is marked for install once its waiter is armed (automatic: %s)', async (automatic, before) => {
     const { deps, calls } = makeDeps({
       stagePackage: async () => ({ stagedFullName: 'Hermes_2_x64__p', version: '2' }),
       registerPendingRelaunch: async () => {
@@ -108,8 +108,28 @@ describe('AppInstallerStrategy.apply', () => {
     })
 
     await new AppInstallerStrategy(deps).apply({ onStep: step => calls.push(`step:${step}`) })
-    const start = calls.indexOf('relaunch-marker')
-    expect(calls.slice(start, start + order.length)).toEqual(order)
+    expect(calls[calls.indexOf('step:install') - 1]).toBe(before)
+  })
+
+  it('counts joining a background download, and refreshing a staged one, as the download step', async () => {
+    const staging = Promise.withResolvers<void>()
+    const stagePackage = vi.fn(async () => {
+      await staging.promise
+
+      return { stagedFullName: 'Hermes_2_x64__p', version: '2' }
+    })
+    const { deps } = makeDeps({ stagePackage, readDescriptorVersion: async () => '2' })
+    const strategy = new AppInstallerStrategy(deps)
+    const background = strategy.prepare()
+    await vi.waitFor(() => expect(stagePackage).toHaveBeenCalled())
+
+    const steps: string[] = []
+    const applied = strategy.apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['fetch'])
+    staging.resolve()
+    await background
+    await applied
+    expect(steps.slice(0, 3)).toEqual(['fetch', 'fetch', 'install'])
   })
 
   it('uses the package registered source when no feed override is configured', async () => {

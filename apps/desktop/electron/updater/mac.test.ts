@@ -64,10 +64,26 @@ describe('macOS strategy', () => {
     return { getPath: () => dir }
   }
 
-  it('marks the install step after teardown and before the installer runs', async () => {
+  it('counts joining a background download as the download step', async () => {
+    const { deps, strategy } = fixture()
+    const download = Promise.withResolvers<string[]>()
+    vi.mocked(deps.updater.downloadUpdate).mockReturnValueOnce(download.promise)
+    const background = strategy.prepare()
+    await vi.waitFor(() => expect(deps.updater.downloadUpdate).toHaveBeenCalled())
+
+    const steps: string[] = []
+    const applied = strategy.apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['fetch'])
+    download.resolve([])
+    await background
+    await applied
+    expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks the download before it starts and the install once the update can no longer be called back', async () => {
     const { events, strategy } = fixture()
     await strategy.apply({ onStep: step => events.push(`step:${step}`) })
-    expect(events.slice(events.indexOf('stop'))).toEqual(['stop', 'step:install', 'install'])
+    expect(events.slice(events.indexOf('step:fetch'))).toEqual(['step:fetch', 'download', 'verify', 'step:install', 'stop', 'step:install', 'install'])
   })
 
   it('records the intended build only after teardown and reports the old build once', async () => {

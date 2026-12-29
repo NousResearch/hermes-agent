@@ -92,7 +92,7 @@ def attach_to_tool_tail(agent: Any, messages: list) -> list[_Offer]:
     state = vars(agent).get(_STATE_ATTR)
     if state is None:
         return []
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from session_rules.turns import _DB_PERSISTED_MARKER
     if (not messages or not isinstance(messages[-1], dict) or messages[-1].get("role") != "tool"
             or messages[-1].get(_DB_PERSISTED_MARKER)):
         return []

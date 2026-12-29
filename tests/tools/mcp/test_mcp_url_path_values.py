@@ -104,7 +104,10 @@ def test_a_recorded_http_rejection_hides_the_path_value() -> None:
     "k3Jx-Qz8_Lm2-Vb7n-Tr5w-Yp9c-Hd4s",
     "kJxQ-zLmVb-nTrwY-pcHds-QwErT",
     "tok_4f9a2c7e1b8d3a6f5c0e",
-], ids=["uuid", "hex", "urlsafe-with-dashes", "urlsafe-letters", "prefixed"])
+    f"{_OPAQUE}:d8Fk5vL2",
+    f"bot12@{_OPAQUE}",
+    f"{_OPAQUE},d8Fk;5vL2",
+], ids=["uuid", "hex", "urlsafe-with-dashes", "urlsafe-letters", "prefixed", "colon", "at-sign", "comma-semicolon"])
 def test_a_generated_path_segment_is_masked(hermes_home, capsys, segment: str) -> None:
     hermes_home.write_config({"mcp_servers": {"s": {"url": f"https://mcp.example.test/api/{segment}/sse", "enabled": False}}})
     assert _listed_targets(capsys)["s"] == "https://mcp.example.test/api/***/sse"

@@ -11,9 +11,10 @@ and loads newer modules beside them, so a name added to those would fail there.
 import re
 
 _URL_PATH_RE = re.compile(r'(https?://[^\s/?#"<>]+)(/[^\s?#"<>]*)', re.IGNORECASE)
-# Matches the value itself, not "up to a closing character": quotes, brackets and commas may follow a URL
-# in prose, and an apostrophe may also be part of its path.
-_VALUE_RE = re.compile(r"[A-Za-z0-9_-](?:[A-Za-z0-9_.~%+=-]*[A-Za-z0-9_=-])?")
+# Matches the whole value by what RFC 3986 allows in a segment, not "up to a closing character": quotes,
+# brackets and punctuation may follow a URL in prose. An apostrophe may be part of a path but not of a value.
+_VALUE_RE = re.compile(
+    r"[A-Za-z0-9_-](?:(?:[A-Za-z0-9._~%!$&()*+;=:@-]|,(?!https?:))*[A-Za-z0-9_=-])?", re.IGNORECASE)
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 _LONG_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}")
 # base64url draws "-" and "_" too, which can cut a generated value into runs shorter than the one above.

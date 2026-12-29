@@ -28,6 +28,7 @@ REMOTE_WRITES = [
     "gh variable remove NAME", "gh issue delete 5 --yes", "gh issue transfer 5 o/other",
     "gh workflow run ci.yml", "gh workflow -R o/r run ci.yml --ref main", "gh run rerun 123 --failed",
     "gh run cancel 123", "cd repo && gh repo delete o/r --yes", "timeout 30 gh workflow run ci.yml",
+    "gh workflow -R run-llama/llama_index run ci.yml", "gh release -R new-org/x new v1",
     "gh api -X POST repos/o/r/merges", "gh api --method=DELETE repos/o/r/git/refs/heads/x",
     "gh api repos/o/r/issues -f title=x",
     "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
@@ -51,6 +52,9 @@ NOT_REMOTE_WRITES = [
     "gh pr review 5 --approve", "gh pr edit 5 --title t", "gh pr close 5", "gh label create bug",
     "gh workflow list", "gh workflow view ci.yml", "gh run list --workflow ci.yml", "gh run view 123 --log",
     "gh run watch 123", "gh run download 123", "gh search repos delete", "echo 'gh repo delete o/r'",
+    # `-R`'s value before the verb is a repository, also when its owner's name starts like a refused verb.
+    "gh workflow -R run-llama/llama_index list", "gh release -R new-org/x view v1", "gh secret -R set-org/x list",
+    "gh run -R cancel-org/x list", "gh issue -R delete/x list", "gh repo -R rename-me/x view",
     "echo 'gh pr merge 5'", "git push origin feature-x", "git push -u origin fix/main-menu", "git push origin main-fix",
     "git push --dry-run origin main", "git pull origin main", "git checkout main", "grep -r 'git push origin main' docs",
     # A quoted GraphQL endpoint is still a read; a remote or option value named main is not a branch.

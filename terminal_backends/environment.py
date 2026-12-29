@@ -622,7 +622,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             proc.stdout.close()
         except Exception:
             pass
-        if getattr(proc, "_hermes_exit_killed", False):  # killed by the exit sweep, not finished
+        if getattr(proc, "_hermes_exit_killed", None) is True:  # killed by the exit sweep, not finished
             trace.interrupted()
             return _interrupted()
         trace.natural_exit(proc.returncode)

@@ -879,6 +879,11 @@ class DurableStateMixin:
         compression_count: int
         _ineffective_compression_count: int
 
+    # Committed compactions whose count write failed (an owner that did not take the verb, a locked store): the next
+    # successful write still stores them (#146153). Kept apart from ``compression_count``, which ``compress()``
+    # also advances for attempts the caller then refuses. Per bound session.
+    _unsaved_committed_compactions: int = 0
+
     def _restore_compression_count(self, *, carry: bool) -> None:
         """Restore the committed-compaction count from the bound row (#146153).
 
@@ -886,6 +891,8 @@ class DurableStateMixin:
         counting from 0. With ``carry`` (the same session again, or a commit this compressor just made) the
         count never drops: the higher of memory and row wins and a higher memory count is written back. No row
         (unbound, or no store) leaves memory as it was."""
+        if not carry:
+            self._unsaved_committed_compactions = 0
         found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
         if not found:
             return
@@ -913,11 +920,14 @@ class DurableStateMixin:
 
         The row, not memory, is the base: ``compress()`` counts every attempt it summarizes, including one the
         caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
-        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count."""
+        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count,
+        and the compaction waits in ``_unsaved_committed_compactions`` for the next write that succeeds."""
         found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
-        count = (stored or 0) + 1
+        count = (stored or 0) + 1 + self._unsaved_committed_compactions
         if found and self._durable_write("set_compression_count", "compression count", count):
-            self.compression_count = count
+            self.compression_count, self._unsaved_committed_compactions = count, 0
+        else:
+            self._unsaved_committed_compactions += 1
 
     def _store_interface(self) -> Any:
         """The bound store's storage interface handle when it is a writer's beside it, else None."""

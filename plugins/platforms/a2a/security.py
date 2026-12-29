@@ -337,7 +337,7 @@ def audit(direction: str, peer: str, task_id: str, summary: str) -> None:
         from agent.redact import redact_for_egress
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
         rec = {"ts": time.time(), "direction": direction, "peer": peer, "task_id": task_id,
-               "summary": redact_for_egress(summary or "")[:500]}
+               "summary": redact_for_egress(summary or "", urls=True)[:500]}
         with (mkdir_under_hermes_home(get_hermes_home()) / "a2a_audit.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:

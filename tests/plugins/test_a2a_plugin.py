@@ -308,12 +308,15 @@ class TestAudit:
         assert rec["peer"] == "peer-y"
         assert rec["task_id"] == "task-1"
 
-    @pytest.mark.parametrize("lead", ("use ", "x" * 489 + " "), ids=("whole", "cut_by_the_length_limit"))
-    def test_inbound_credential_is_masked_in_the_audit_log(self, monkeypatch, tmp_path, lead):
-        """A token a peer pastes into a task must not stay readable in the audit log, whole or as the
-        part left of the summary's length limit."""
+    @pytest.mark.parametrize("lead, token", (
+        ("use ", "gh" + "p_" + "Qq7zP2mX9vLk4nRt8wYb1cDf6gHj3sA05tUv"),
+        ("x" * 489 + " ", "gh" + "p_" + "Qq7zP2mX9vLk4nRt8wYb1cDf6gHj3sA05tUv"),
+        ("get https://files.example/report?access_token=", "plainvalue0123456789"),
+    ), ids=("whole", "cut_by_the_length_limit", "url_query"))
+    def test_inbound_credential_is_masked_in_the_audit_log(self, monkeypatch, tmp_path, lead, token):
+        """A credential a peer pastes into a task must not stay readable in the audit log, whole, as the
+        part left of the summary's length limit, or inside a URL."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        token = "gh" + "p_" + "Qq7zP2mX9vLk4nRt8wYb1cDf6gHj3sA05tUv"
         adapter, base = _make_live_adapter(monkeypatch)
 
         async def run():

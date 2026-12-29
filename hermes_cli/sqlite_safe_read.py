@@ -137,6 +137,15 @@ def has_live_connection(path: Path | str) -> bool:
         return _live_main_key(key) is not None
 
 
+def live_database_under(folder: Path | str) -> Optional[str]:
+    """A database in *folder*, at any depth, that this process holds a connection to, or ``None``.
+    Point-in-time, as :func:`has_live_connection`: a tree delete is too long to hold the lock for."""
+    root = Path(_key(folder))
+    with _live_lock:
+        _apply_releases()
+        return next((key for key in _live_connections if root in Path(key).parents), None)
+
+
 class _TrackingMixin:
     """Untrack-on-close behaviour, mixable into any Connection subclass.
 

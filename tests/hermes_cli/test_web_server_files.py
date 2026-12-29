@@ -1372,6 +1372,34 @@ def test_recursive_delete_refuses_a_folder_that_holds_a_home_or_credential_store
         assert not folder.exists()
 
 
+def test_managed_writes_refuse_a_database_this_process_has_open(forced_files_client):
+    """Replacing or deleting a live database loses every later write of the open connection:
+    409 as for reads, on the file, its WAL and a folder above it, until the connection closes."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    client, root = forced_files_client
+    db = root / "app" / "data" / "live.db"
+    db.parent.mkdir(parents=True)
+    conn = connect_tracked(str(db))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE t (a)")
+        conn.commit()
+        inode = db.stat().st_ino
+        for path in (db, db.with_name("live.db-wal")):
+            assert _refused_writes(client, path) == (409, 409), path
+            assert _delete_tree(client, path) == 409, path
+        assert _delete_tree(client, root / "app") == 409
+        assert not list(db.parent.glob(".*.upload"))
+        assert db.stat().st_ino == inode
+        _seed_file(client, root, "app-2/plain.txt")
+        assert _delete_tree(client, root / "app-2") == 200
+    finally:
+        conn.close()
+    assert _refused_writes(client, db) == (200, 200)
+    assert _delete_tree(client, root / "app") == 200
+
+
 @pytest.mark.require_symlinks
 @pytest.mark.parametrize("link, real, folder", [
     ("users/me/.config/gh", "dotfiles/gh", "users/me/.config"),

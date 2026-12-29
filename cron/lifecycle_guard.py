@@ -1730,6 +1730,24 @@ def _scan_written_bodies(
     return len(bodies) > 1 and recurse("".join(bodies), cwd, executed)
 
 
+def _text_scans_match(
+    command: str, with_fallbacks: list[str], gateway_pid: Optional[int], depth: int, executed: bool,
+) -> bool:
+    """The direct scan of *command*, then the checks of its readings with fallbacks. Such a reading is
+    only ever scanned as text (the direct scan has seen all of it): it opens no file and takes nothing
+    from the budget, so the walk is the same with and without it. Its ``sh -c`` strings get the two
+    checks that read nothing, and what they name is not opened."""
+    if _direct_lifecycle_scan(command):
+        return True
+    for view in with_fallbacks:
+        payloads = tuple(dict.fromkeys(_iter_shell_command_payloads(view)))
+        if any(_direct_lifecycle_scan(payload) for payload in payloads) or (
+                executed and gateway_pid is not None
+                and any(_targets_gateway_pid(text, gateway_pid, depth=depth) for text in (view, *payloads))):
+            return True
+    return False
+
+
 def _contains_unsafe_gateway_action(
     command: str, *, cwd: Optional[str], depth: int, visited: dict[Path, int], budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
@@ -1767,11 +1785,11 @@ def _contains_unsafe_gateway_action(
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
     # Heredoc bodies masked first: an assignment in a note that is only written sets nothing here.
-    expanded = _expanded_views(strip_inert_heredoc_bodies(command))
-    if _direct_lifecycle_scan(command) or (
+    expanded, *with_fallbacks = _expanded_views(strip_inert_heredoc_bodies(command))
+    if _text_scans_match(command, with_fallbacks, gateway_pid, depth, executed) or (
         executed and gateway_pid is not None
         and any(_targets_gateway_pid(view, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
-                for view in dict.fromkeys((command, *expanded)))
+                for view in dict.fromkeys((command, expanded)))
     ):
         return True
     if depth >= _MAX_REFERENCED_SCRIPT_DEPTH:
@@ -1787,8 +1805,8 @@ def _contains_unsafe_gateway_action(
     walk_command = strip_inert_heredoc_bodies(command)
 
     # The expanded view too: `H=/x/hermes; sh -c "sleep 3; $H gateway stop"`.
-    for payload in dict.fromkeys(payload for view in (walk_command, *expanded)
-                                 for payload in _iter_shell_command_payloads(view)):
+    for payload in dict.fromkeys((*_iter_shell_command_payloads(walk_command),
+                                  *_iter_shell_command_payloads(expanded))):
         if recurse(payload, cwd, executed):
             return True
 

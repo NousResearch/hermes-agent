@@ -25,10 +25,11 @@ _ASSIGNMENT_OR_REFERENCE_RE = re.compile(
     r"|\$(?:(?P<plain>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)(?::?-[^{}\n]*)?\})"
 )
 _QUOTES = str.maketrans("", "", "\"'\\")
-# `H="${HERMES_BIN:-/opt/hermes/bin/hermes}"`: a whole value that is one reference with a fallback of
-# plain characters, which need no quoting wherever the value is used.
+# `H="${HERMES_BIN:-/opt/hermes/bin/hermes}"`, `V="${1:-restart}"`: a whole value that is one reference
+# with a fallback of plain characters, which need no quoting wherever the value is used. Not an empty
+# one: a name that stands for nothing joins what is around its references (`"\$A"`, `$A#1`).
 _FALLBACK_VALUE_RE = re.compile(
-    r'(?P<quote>"?)\$\{(?P<name>[A-Za-z_]\w*)(?P<empty>:?)-(?P<fallback>(?:\$?[\w./:@+=-])++)\}(?P=quote)')
+    r'(?P<quote>"?)\$\{(?P<name>\w+)(?P<empty>:?)-(?P<fallback>(?:\$?[\w./:@+=-])++)\}(?P=quote)', re.ASCII)
 _FALLBACK_RE = re.compile(r"\$\{\w+:?-")
 # `A=$A$A` chains: the view stays near the size of the text the caller already accepted.
 _MAX_GROWTH_CHARS = 64 * 1024

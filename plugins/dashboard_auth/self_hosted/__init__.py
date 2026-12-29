@@ -68,16 +68,6 @@ def _require_https_or_loopback(url: str, *, field: str) -> str:
     raise ProviderError(f"OIDC {field} must be https:// (or http on localhost), got {url!r}")
 
 
-def _google_offline_access_params(issuer: str) -> dict[str, str]:
-    """Authorize params that make Google issue a refresh token (#117510): Google replaces
-    the OIDC ``offline_access`` scope with ``access_type=offline``, and only re-issues a
-    refresh token on EVERY sign-in when ``prompt=consent`` forces fresh consent. Non-Google
-    issuers use the standard ``offline_access`` scope and keep their authorize URL untouched
-    (mirrors ``tools/mcp/auth/coordinator.google_offline_access_params``)."""
-    if urllib.parse.urlparse(issuer).netloc != "accounts.google.com":
-        return {}
-    return {"access_type": "offline", "prompt": "consent"}
-
 def _origin(url: str) -> tuple:
     """``(scheme, hostname, port)`` for an origin compare, with default ports
     normalised so ``https://h`` and ``https://h:443`` are the same origin."""
@@ -85,6 +75,17 @@ def _origin(url: str) -> tuple:
     scheme = parts.scheme.lower()
     return (scheme, (parts.hostname or "").lower(),
             parts.port or {"https": 443, "http": 80}.get(scheme))
+
+
+def _google_offline_access_params(issuer: str) -> dict[str, str]:
+    """Authorize params that make Google issue a refresh token: Google replaces the OIDC
+    ``offline_access`` scope with ``access_type=offline``, and re-issues a refresh token on a
+    repeat sign-in only when ``prompt=consent`` forces fresh consent (the same pair as
+    ``tools/mcp/auth/coordinator``). Other issuers get no extra params; one that needs
+    ``offline_access`` has it added to ``scopes`` by the operator."""
+    if urllib.parse.urlparse(issuer).netloc != "accounts.google.com":
+        return {}
+    return {"access_type": "offline", "prompt": "consent"}
 
 
 class SelfHostedOIDCProvider(JwtOAuthProvider):

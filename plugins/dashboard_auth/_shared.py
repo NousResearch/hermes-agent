@@ -194,7 +194,7 @@ def validate_redirect_uri(redirect_uri: str) -> None:
 
 def pkce_login_start(
     authorize_url: str, *, client_id: str, scope: str, redirect_uri: str,
-    extra_params: Optional[Dict[str, str]] = None,
+    extra_params: Optional[dict[str, str]] = None,
 ) -> LoginStart:
     """Build the authorization-code + PKCE (S256) redirect and cookie payload. Callers
     validate ``redirect_uri`` first. The auth-route layer expects

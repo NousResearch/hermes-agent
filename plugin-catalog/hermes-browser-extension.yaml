@@ -1,18 +1,21 @@
 name: hermes-browser-extension
 title: Hermes Browser Extension
 repo: https://github.com/abundantbeing/hermes-browser-extension
-sha: 438460d460e67855d1183f6fc7a149292f3f722f
+sha: 880faa5a16021e934f74b5bd748ea66d80556136
 subdir: companion-plugin
-version: "0.4.1"
+version: "0.5.0"
 description: "Connects Hermes to the separately installed Hermes Browser Extension for user-shared page context, opt-in control of explicitly attached browser tabs, and opt-in background task tabs that a local gateway chat opens in its own Chrome tab group. Full browser control requires Chromium; Firefox supports chat, page context and restricted control. Serves authenticated routes on the Hermes API server and stores bounded redacted receipts and screenshots in profile-scoped plugin data. Disclosure — when Background task tabs is turned on in the extension, any chat of that Hermes profile, including messaging-platform chats, can open, read and act on pages in background tabs of your signed-in Chrome; leave it off unless you want that."
 maintainer: abundantbeing
 tier: community
 category: web
 requires_hermes: ">=0.22"
-docs_url: https://github.com/abundantbeing/hermes-browser-extension/blob/438460d460e67855d1183f6fc7a149292f3f722f/companion-plugin/install.md
+docs_url: https://github.com/abundantbeing/hermes-browser-extension/blob/880faa5a16021e934f74b5bd748ea66d80556136/companion-plugin/install.md
 image: https://raw.githubusercontent.com/abundantbeing/hermes-browser-extension/a97e191dc4670222a3689a0dc4092ea20d391c37/assets/readme/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/abundantbeing/hermes-browser-extension/438460d460e67855d1183f6fc7a149292f3f722f/assets/readme/hermes-browser-control.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-browser-extension/880faa5a16021e934f74b5bd748ea66d80556136/assets/readme/hermes-browser-v050-new-look-chat.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-browser-extension/880faa5a16021e934f74b5bd748ea66d80556136/assets/readme/hermes-browser-v050-agent-menu.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-browser-extension/880faa5a16021e934f74b5bd748ea66d80556136/assets/readme/hermes-browser-v050-chats-and-groups.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-browser-extension/880faa5a16021e934f74b5bd748ea66d80556136/assets/readme/hermes-browser-v050-classic-look.png
 readme: true
 platforms: []
 known_issues:
@@ -52,5 +55,8 @@ capabilities:
     - pre_llm_call
     - pre_tool_call
     - post_tool_call
+    - on_session_finalize
+    - on_session_reset
+    - on_session_delete
   provides_middleware: []
   requires_env: []

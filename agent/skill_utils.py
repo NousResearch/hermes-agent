@@ -1009,6 +1009,22 @@ def _expand_env_refs(value: str, env: Mapping[str, str], *, fold_case: bool) -> 
     return _ENV_REF_RE.sub(_value, value)
 
 
+def savable_skill_default(default: Any) -> str:
+    """The text ``hermes config migrate`` saves when the user accepts *default* with Enter, ``""`` to
+    leave the setting unsaved. Once saved, the text cannot be told from the user's own when the skill
+    changes its default or another skill declares the same key, and would then expand from the full
+    environment. So a default naming a variable Hermes keeps out of tool children is not saved;
+    unsaved, it still applies as the skill's declared default."""
+    text = str(default or "")
+    # Every name a ``$VAR`` / ``${VAR}`` / ``%VAR%`` can start with, also behind an unclosed brace.
+    names = set(re.findall(r"(?:\$\{?|%(?=\w+%))(\w+)", text, re.ASCII))
+    if not names:
+        return text
+    from terminal_backends.local import hermes_subprocess_env
+    # Judged by name: the variable may be set only after the default was accepted.
+    return text if names <= hermes_subprocess_env(base_env=dict.fromkeys(names, "x")).keys() else ""
+
+
 def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, Any]:
     """Map logical skill config keys to current values (or declared defaults);
     path-like string values are ``~``/``$HOME``/``${VAR}`` expanded against the tool HOME."""
@@ -1020,9 +1036,9 @@ def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, 
         if declared:
             value = var.get("default", "")
         if isinstance(value, str) and ("~" in value or "$" in value):
-            # ``hermes config migrate`` saves an accepted default under skills.config: a saved value
-            # that still equals the default is the skill author's text, not the user's.
-            value = _expand_skill_config_path(value, tool_env_only=declared or value == var.get("default"))
+            # ``hermes config migrate`` saves an accepted default under skills.config as ``str(default)``:
+            # a saved value that still equals it is the skill author's text, not the user's.
+            value = _expand_skill_config_path(value, tool_env_only=declared or value == str(var.get("default")))
         resolved[var["key"]] = value
     return resolved
 

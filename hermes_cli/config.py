@@ -1282,14 +1282,11 @@ def _offer_skill_config_vars(missing_skill_config: list[dict[str, Any]], results
         "  Configure skill settings? [y/N]: "):
         return
     config = read_raw_config()
-    try:
-        from agent.skill_utils import SKILL_CONFIG_PREFIX
-    except Exception:
-        SKILL_CONFIG_PREFIX = "skills.config"
+    from agent.skill_utils import SKILL_CONFIG_PREFIX, savable_skill_default
     for var in missing_skill_config:
         default = var.get("default", "")
         default_hint = f" (default: {default})" if default else ""
-        value = line_input(f"  {var['prompt']}{default_hint}: ").strip() or str(default or "")
+        value = line_input(f"  {var['prompt']}{default_hint}: ").strip() or savable_skill_default(default)
         if value:
             _set_nested(config, f"{SKILL_CONFIG_PREFIX}.{var['key']}", value)
             results["config_added"].append(var["key"])

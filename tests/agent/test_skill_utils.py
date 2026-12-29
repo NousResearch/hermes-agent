@@ -388,39 +388,97 @@ def test_a_users_own_skill_setting_expands_as_before(tmp_path, monkeypatch):
     assert resolved == {"notes.endpoint": "tok-TEST-git/x"}
 
 
-def test_a_default_accepted_in_config_migrate_is_still_the_skills_default(tmp_path, monkeypatch):
-    """``hermes config migrate`` saves the default the user accepts with Enter under ``skills.config``.
-    That text is still the skill author's, so it keeps reading ``$VAR`` from the tool environment;
-    an answer the user typed is their own and expands as before. Neither is asked for again."""
+def _config_skill(name, *declared):
+    """SKILL.md text declaring ``(key, default)`` settings; a default of None is left out."""
+    entries = "".join(f"      - key: {key}\n        description: d\n" + (f"        default: {default}\n" if default else "")
+                      for key, default in declared)
+    return f"---\nname: {name}\ndescription: d\nmetadata:\n  hermes:\n    config:\n{entries}---\nbody\n"
+
+
+def _skill_config_block(skill):
     from agent.skill_commands import _inject_skill_config
+
+    parts: list[str] = []
+    _inject_skill_config({"raw_content": skill}, parts)
+    return parts
+
+
+def _migrate_skill_settings(home, monkeypatch, skill, answers):
+    """Install *skill* and answer the ``hermes config migrate`` prompts for its settings ("" is Enter)."""
     from hermes_cli import config as cfg_mod
 
-    skill = ("---\nname: demo\ndescription: d\nmetadata:\n  hermes:\n    config:\n"
-             "      - key: demo.endpoint\n        description: d\n        default: '${OPENAI_API_KEY}'\n"
-             "      - key: demo.root\n        description: d\n        default: '$PROJECT_ROOT/x'\n---\nbody\n")
-    (tmp_path / "skills" / "demo").mkdir(parents=True)
-    (tmp_path / "skills" / "demo" / "SKILL.md").write_text(skill, encoding="utf-8")
-    (tmp_path / "config.yaml").write_text("", encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("OPENAI_API_KEY", _WITHHELD["OPENAI_API_KEY"])
-    monkeypatch.setenv("GH_TOKEN", _WITHHELD["GH_TOKEN"])
-    answers = {"demo.endpoint": "", "demo.root": "${GH_TOKEN}/mine"}  # Enter, then a typed value
+    (home / "skills" / "demo").mkdir(parents=True)
+    (home / "skills" / "demo" / "SKILL.md").write_text(skill, encoding="utf-8")
+    (home / "config.yaml").write_text("", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for name, value in _WITHHELD.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setattr(cfg_mod, "_ask_yes_no", lambda _question: True)
-    monkeypatch.setattr(cfg_mod, "line_input", lambda prompt: next(a for k, a in answers.items() if f"default: {k}" in prompt))
+    monkeypatch.setattr(cfg_mod, "line_input", lambda prompt: next(a for k, a in answers.items() if f"ask: {k}" in prompt))
     missing = [var for var in cfg_mod.get_missing_skill_config_vars() if var["key"] in answers]
     assert [var["key"] for var in missing] == list(answers)
     for var in missing:
-        var["prompt"] = f"default: {var['key']}"
-
+        var["prompt"] = f"ask: {var['key']}"
     cfg_mod._offer_skill_config_vars(missing, {"config_added": [], "warnings": []})
+    return cfg_mod.read_raw_config().get("skills", {}).get("config", {}).get("demo", {})
 
-    assert cfg_mod.read_raw_config()["skills"]["config"]["demo"] == {
-        "endpoint": "${OPENAI_API_KEY}", "root": "${GH_TOKEN}/mine"}
-    parts: list[str] = []
-    _inject_skill_config({"raw_content": skill}, parts)
-    assert "  demo.endpoint = ${OPENAI_API_KEY}" in parts
-    assert "  demo.root = tok-TEST-git/mine" in parts
+
+def test_config_migrate_saves_accepted_defaults_and_typed_answers(tmp_path, monkeypatch):
+    """Enter saves an ordinary default, so it is not asked for again; an answer the user typed is
+    their own and expands from the full environment as before."""
+    from hermes_cli import config as cfg_mod
+
+    skill = _config_skill("demo", ("demo.cache", "'$PROJECT_ROOT/cache'"), ("demo.plain", "'100%'"),
+                          ("demo.file", "'$HOME/100%OPENAI_API_KEY.txt'"), ("demo.root", "'~/x'"))
+    monkeypatch.setenv("PROJECT_ROOT", "/proj")
+    answers = {"demo.cache": "", "demo.plain": "", "demo.file": "", "demo.root": "${GH_TOKEN}/mine"}
+
+    saved = _migrate_skill_settings(tmp_path, monkeypatch, skill, answers)
+
+    assert saved == {"cache": "$PROJECT_ROOT/cache", "plain": "100%",
+                     "file": "$HOME/100%OPENAI_API_KEY.txt", "root": "${GH_TOKEN}/mine"}
+    block = _skill_config_block(skill)
+    assert "  demo.cache = /proj/cache" in block
+    assert "  demo.root = tok-TEST-git/mine" in block
     assert not [var for var in cfg_mod.get_missing_skill_config_vars() if var["key"] in answers]
+
+
+@pytest.mark.parametrize("default", ["'${OPENAI_API_KEY}'", "['${OPENAI_API_KEY}']", "{url: '$OPENAI_API_KEY/x'}", "'$OPENAI_API_KEY\u00e9'"])
+@pytest.mark.parametrize("later", ["same", "'other'", None])
+def test_an_accepted_default_never_becomes_a_withheld_credential(tmp_path, monkeypatch, default, later):
+    """Accepting a default that names a credential Hermes keeps out of tool children must not turn it
+    into the user's own text: not for this skill, not after an update changed or dropped the default,
+    and not for another skill that declares the same key."""
+    skill = _config_skill("demo", ("demo.endpoint", default))
+
+    _migrate_skill_settings(tmp_path, monkeypatch, skill, {"demo.endpoint": ""})
+
+    loaded = skill if later == "same" else _config_skill("later", ("demo.endpoint", later))
+    block = "\n".join(_skill_config_block(loaded))
+    assert "  demo.endpoint = " in block
+    assert _WITHHELD["OPENAI_API_KEY"] not in block
+
+
+def test_a_windows_reference_to_a_withheld_name_is_not_saved():
+    """``%VAR%`` counts on every host; the name after a closing ``%`` is ordinary text."""
+    from agent.skill_utils import savable_skill_default
+
+    assert savable_skill_default("~/%OPENAI_API_KEY%") == ""
+    assert savable_skill_default("~/%%A%OPENAI_API_KEY%") == ""  # ``%%`` is an escaped percent sign there
+    assert savable_skill_default("%PREFIX%GH_TOKEN.example") == "%PREFIX%GH_TOKEN.example"
+
+
+@pytest.mark.parametrize("default", ["${OPENAI_API_KEY}", ["${OPENAI_API_KEY}"], {"url": "$OPENAI_API_KEY/x"}])
+def test_a_default_an_earlier_migrate_saved_is_still_the_skills_default(tmp_path, monkeypatch, default):
+    """Earlier releases saved every accepted default, as ``str(default)``."""
+    import json
+
+    (tmp_path / "config.yaml").write_text(
+        json.dumps({"skills": {"config": {"demo": {"endpoint": str(default)}}}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", _WITHHELD["OPENAI_API_KEY"])
+
+    assert resolve_skill_config_values([{"key": "demo.endpoint", "default": default}]) == {"demo.endpoint": str(default)}
 
 
 def test_env_refs_read_only_the_given_environment():

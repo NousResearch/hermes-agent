@@ -16,15 +16,16 @@ from gateway.config import Platform
 logger = logging.getLogger(__name__)
 
 
-async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None):
+async def expand_references(text, *, cwd, context_length, own_home=None, **options):
     """``(text, refusal)``: the expanded text, or the refusal when the injection was refused. A failed
-    expansion leaves the text as typed. ``own_home`` refuses other profiles' files."""
+    expansion leaves the text as typed. ``own_home`` refuses other profiles' files; ``options`` are
+    ``preprocess_context_references_async``'s ``plugins`` / ``transcribe_audio``."""
     from agent.i18n import t
     try:
         from agent.context_references import preprocess_context_references_async
         expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd,
                          own_home=own_home)
-        result = await (expand(text) if plugins else expand(text, plugins=False))
+        result = await expand(text, **options)
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
@@ -95,8 +96,9 @@ async def authored_reference_context(runner, event, source, session_key, message
 async def managed_turn_text(authority, row, policy):
     """``(text, refusal)`` for a managed worker's admitted text, expanded against the session's
     workspace. Built-in kinds only for a bypass session, which loads no plugins; the context length
-    is the frozen policy's, never the profile file a bypass session must not read. ``None`` text means
-    the admitted text as committed."""
+    is the frozen policy's, never the profile file a bypass session must not read. Audio stays a path
+    note: the ``stt`` settings and keys bound this early are the launch profile's, not this session's.
+    ``None`` text means the admitted text as committed."""
     text = (row.get('payload') or {}).get('text')
     if not isinstance(text, str) or "@" not in text:
         return None, None
@@ -114,7 +116,7 @@ async def managed_turn_text(authority, row, policy):
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
-                                   plugins=not policy.ignore_user_config, own_home=own_home)
+                                   plugins=not policy.ignore_user_config, own_home=own_home, transcribe_audio=False)
 
 
 def _managed_own_home(authority, policy):

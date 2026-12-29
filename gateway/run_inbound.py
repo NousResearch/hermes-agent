@@ -413,13 +413,18 @@ class GatewayInboundMixin(
 
         if _clarify_has_audio and not _raw_clarify_reply:
             return _retain("voice transcription produced no usable text")
+        # A text answer would drop an opted-in recording and any file sent with it: the whole message
+        # takes over the turn instead, as unmatched prose does. A caption can still pick a listed choice.
+        _whole_message = (_pending_clarify.awaiting_text and not _raw_clarify_reply.startswith("/")
+                          and self._has_opted_in_audio_file(event))
         # Slash commands: the user wanted a command, not to answer the clarify. Leave it pending so
         # they can retry; on timeout the agent unblocks with an empty response.
-        if not _raw_clarify_reply or _raw_clarify_reply.startswith("/"):
+        if not _whole_message and (not _raw_clarify_reply or _raw_clarify_reply.startswith("/")):
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
-        _text_outcome = _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply)
+        _text_outcome = (_clarify_mod.TEXT_REJECTED_PROSE if _whole_message else
+                         _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply))
         if _text_outcome == _clarify_mod.TEXT_RESOLVED:
             logger.info(
                 "Gateway intercepted clarify text response (session=%s, id=%s)",
@@ -1842,6 +1847,7 @@ class GatewayInboundMixin(
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
         audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
+        message_text, audio_file_paths = await self._transcribe_audio_files(event, source, message_text, audio_file_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
@@ -1858,16 +1864,6 @@ class GatewayInboundMixin(
             async with _async_profile_runtime_scope(self._resolve_profile_home_for_source(source)):
                 return await self._prepare_inbound_message_text(**kwargs)
         return await self._prepare_inbound_message_text(**kwargs)
-
-    async def _prepare_clarify_reply_text(self, event) -> str:
-        """Raw text or successful voice transcripts. A typed reply to a voice note answers with the typed
-        text the adapter recorded: the replied-to speech and its attachment note are context only."""
-        if typed := getattr(event, "_telegram_replied_voice_typed_text", None):  # adapter-private
-            return typed
-        if not self._pending_event_audio_paths(event):
-            return (event.text or "").strip()
-        _, successful_transcripts = await self._transcribe_pending_audio_event_once(event, "")
-        return "\n\n".join(t.strip() for t in successful_transcripts if t.strip())
 
     def _consume_pending_native_image_paths(self, session_key: str) -> list[str]:
         state = self._peek_session_state(session_key)

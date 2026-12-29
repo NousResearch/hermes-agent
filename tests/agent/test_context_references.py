@@ -1332,3 +1332,62 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "private or internal network address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message
+
+
+def _command_stt_home(tmp_path: Path, monkeypatch, *, audio_files: bool, transcript: str = "see you at noon") -> Path:
+    """A HERMES_HOME whose STT is a real shell-command provider (no network, no mocks)."""
+    import sys
+    import wave
+    import hermes_yaml as yaml
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    script = tmp_path / "stt.py"
+    script.write_text(f"import sys\nopen(sys.argv[1], 'w').write({transcript!r})\n", encoding="utf-8")
+    stt = {"provider": "echo_stt", "transcribe_audio_files": audio_files,
+           "providers": {"echo_stt": {"type": "command",
+                                      "command": f'"{sys.executable}" "{script}" {{output_path}}'}}}
+    (home / "config.yaml").write_text(yaml.safe_dump({"stt": stt}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    clip = tmp_path / "note.wav"
+    with wave.open(str(clip), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 1600)
+    return clip
+
+
+@pytest.mark.parametrize("audio_files", [True, False])
+def test_audio_file_reference_inlines_transcript_only_when_opted_in(tmp_path: Path, monkeypatch, audio_files):
+    """``stt.transcribe_audio_files`` turns an attached audio ``@file:`` into its transcript (path
+    kept); off, it stays the binary stub."""
+    from agent.context_references import preprocess_context_references
+
+    clip = _command_stt_home(tmp_path, monkeypatch, audio_files=audio_files)
+    result = preprocess_context_references(f"summarize @file:{clip.name}", cwd=tmp_path, context_length=100_000)
+
+    assert result.expanded and str(clip) in result.message
+    assert ("see you at noon" in result.message) is audio_files
+    assert ("binary file, not inlined" in result.message) is not audio_files
+
+
+def test_oversized_audio_transcript_is_saved_not_inlined(tmp_path: Path, monkeypatch):
+    """A long recording must not refuse the turn: its transcript is saved and named, like oversized text."""
+    from agent.context_references import preprocess_context_references
+
+    clip = _command_stt_home(tmp_path, monkeypatch, audio_files=True, transcript="long meeting " * 1_000)
+    result = preprocess_context_references(f"summarize @file:{clip.name}", cwd=tmp_path, context_length=1_000)
+
+    assert not result.blocked and "too large to inline safely" in result.message
+    saved = Path(result.message.split("available on disk at `")[1].split("`")[0])
+    assert saved.read_text(encoding="utf-8").startswith("long meeting long meeting")
+    assert f"The recording itself: `{clip}`" in result.message
+
+
+def test_transcripts_that_only_fit_one_by_one_do_not_refuse_the_turn(tmp_path: Path, monkeypatch):
+    from agent.context_references import preprocess_context_references
+
+    clip = _command_stt_home(tmp_path, monkeypatch, audio_files=True, transcript="long meeting " * 750)  # ~2,400 tokens
+    (tmp_path / "two.wav").write_bytes(clip.read_bytes())
+    result = preprocess_context_references(f"@file:{clip.name} @file:two.wav", cwd=tmp_path, context_length=8_000)
+    assert not result.blocked and result.message.count("available on disk at `") == 2

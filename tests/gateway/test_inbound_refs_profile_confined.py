@@ -4,12 +4,16 @@ A multiplexed secondary profile's messaging, A2A or managed (kanban, one-shot) t
 its own store (the ``session_search`` rule); the same holds for ``@`` references expanded before
 the model runs. A local (CLI/TUI/Desktop) session is the operator's own and keeps cross-profile reads.
 """
+import json
 import subprocess
+import sys
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from agent.context_references import preprocess_context_references
 from agent.secret_scope import reset_multiplex_context, set_multiplex_context
 from gateway import session_policy
 from gateway.config import Platform
@@ -210,3 +214,24 @@ async def test_managed_turns_of_the_default_profile_or_an_interactive_session_ke
     ref = "~/.hermes/profiles/alice/memories/MEMORY.md"
     assert "ALICE-SECRET" in await _expand_managed(homes, "default", ref, source="kanban")
     assert "ALICE-SECRET" in await _expand_managed(homes, "bob", ref, source="gui", ignore_user_config=True)
+
+
+@pytest.mark.asyncio
+async def test_safe_mode_audio_reference_never_runs_the_profiles_stt(homes, tmp_path, monkeypatch):
+    """A bypass session ignores the profile's config, so its ``stt.transcribe_audio_files`` opt-in (a
+    command or a paid upload) must not run for it."""
+    ran = tmp_path / "stt-ran"
+    script = tmp_path / "stt.py"
+    script.write_text(f"import sys\nopen({str(ran)!r}, 'w').close()\nopen(sys.argv[1], 'w').write('SPOKEN')\n")
+    (homes / "config.yaml").write_text(json.dumps({"stt": {
+        "provider": "cmd", "transcribe_audio_files": True, "providers": {"cmd": {
+            "type": "command", "command": f'"{sys.executable}" "{script}" {{output_path}}'}}}}))
+    clip = homes.parent / "note.wav"
+    with wave.open(str(clip), "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", ""))
+        out.writeframes(b"\0\0" * 1600)
+    assert "SPOKEN" in preprocess_context_references(f"@file:{clip}", cwd=clip.parent, context_length=100_000).message
+    ran.unlink()
+
+    text = await _expand_managed(homes, "default", str(clip), source="oneshot", ignore_user_config=True)
+    assert "binary file, not inlined" in text and not ran.exists()

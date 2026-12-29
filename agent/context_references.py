@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -12,6 +13,7 @@ import subprocess
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Awaitable, Callable, Iterator, Sequence
 from urllib.parse import unquote, urlsplit
@@ -29,6 +31,8 @@ from hermes_cli._subprocess_compat import (
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.sizefmt import format_bytes
 from hermes_platform.resolver.git import inspect_git
+
+logger = logging.getLogger(__name__)
 
 # ── Plugin context-reference provider API ────────────────────────────────────
 
@@ -313,8 +317,10 @@ def render_reference_chips(message: str, refs: list[ContextReference]) -> str:
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
+    transcribe_audio: bool = True,
 ) -> ContextReferenceResult:
-    """``own_home``: the turn is confined to this profile home; another profile's files are refused."""
+    """``own_home``: the turn is confined to this profile home; another profile's files are refused.
+    ``transcribe_audio=False``: the bound config is not this turn's, so its ``stt`` opt-in is not read."""
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
@@ -332,7 +338,9 @@ async def preprocess_context_references_async(
     soft_limit = max(1, int(context_length * 0.25))
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
-                          max_inline_tokens=hard_limit, own_home=own_home)
+                          # Several transcripts share the limit: each could fit and the sum still refuse the turn.
+                          max_inline_tokens=hard_limit // len(refs) if _is_audio_reference(ref) else hard_limit,
+                          own_home=own_home, transcribe_audio=transcribe_audio)
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
@@ -377,12 +385,15 @@ _GIT_REFERENCE_ARGS: dict[str, Callable[[ContextReference], list[str]]] = {
 
 async def _expand_reference(
     ref: ContextReference, cwd: Path, *, url_fetcher: UrlFetcher = None, allowed_root: Path | None = None,
-    max_inline_tokens: int | None = None, own_home: str | Path | None = None,
+    max_inline_tokens: int | None = None, own_home: str | Path | None = None, transcribe_audio: bool = True,
 ) -> Expansion:
     try:
         if ref.kind in ("file", "folder"):
-            return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens,
-                                          own_home=own_home)
+            expand = partial(_expand_path_reference, ref, cwd, allowed_root=allowed_root,
+                             max_inline_tokens=max_inline_tokens, own_home=own_home, transcribe_audio=transcribe_audio)
+            # Transcribing can take minutes: off the event loop. The copied context keeps the served
+            # profile's home, so its own stt config and keys apply.
+            return await asyncio.to_thread(expand) if _is_audio_reference(ref) else expand()
         if ref.kind in _GIT_REFERENCE_ARGS:
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
@@ -407,7 +418,8 @@ async def _expand_reference(
 
 
 def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Path | None = None,
-                           max_inline_tokens: int | None = None, own_home: str | Path | None = None) -> Expansion:
+                           max_inline_tokens: int | None = None, own_home: str | Path | None = None,
+                           transcribe_audio: bool = True) -> Expansion:
     """``@file:`` / ``@folder:``: resolve, allow-check, then inline text / binary stub / listing."""
     is_folder = ref.kind == "folder"
     path = _resolve_path(cwd, ref.target, allowed_root=allowed_root)
@@ -421,6 +433,8 @@ def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Pa
     if is_folder:
         listing = _build_folder_listing(path, cwd, display_base=allowed_root)
         return None, f"📁 {ref.raw} ({estimate_tokens_rough(listing)} tokens)\n{listing}"
+    if transcribe_audio and _is_audio_reference(ref) and (transcript := _transcript_block(ref, path, max_inline_tokens)):
+        return None, transcript
     try:
         # Keep admission through every sniff, stat and text read (a connection can start
         # between a check and a later open otherwise), but release it before token
@@ -971,6 +985,52 @@ def _binary_reference_block(ref: ContextReference, path: Path) -> str:
         guidance="Use your tools to work with it (read or convert it, extract its text, "
                  "or view/render it as needed); do not tell the user the file type is unsupported.",
     )
+
+
+def _is_audio_reference(ref: ContextReference) -> bool:
+    """A whole-file ``@file:`` ref to an audio file. STT also reads ``.mp4`` / ``.webm``, but the opt-in is for audio."""
+    if ref.kind != "file" or ref.line_start is not None:
+        return False
+    from speech.transcription.settings import SUPPORTED_FORMATS
+    return (Path(ref.target).suffix.lower() in SUPPORTED_FORMATS
+            and not (mimetypes.guess_type(ref.target)[0] or "").startswith("video/"))
+
+
+def _transcript_block(ref: ContextReference, path: Path, max_inline_tokens: int | None) -> str | None:
+    """The transcript of the audio file *path* (already resolved and allow-checked by the caller), or
+    ``None`` for the ordinary binary stub: flag off, or transcription failed. A block over the inline
+    budget is saved as a text file and named instead, like an oversized text attachment; the recording
+    stays named either way. Blocks for the STT call."""
+    from speech.transcription.transcriber import _load_stt_config, is_stt_enabled, transcribe_audio
+    from utils import is_truthy_value
+    cfg = _load_stt_config()
+    if not is_stt_enabled(cfg) or not is_truthy_value(cfg.get("transcribe_audio_files"), default=False):
+        return None
+    try:
+        result = transcribe_audio(str(path), source="context_reference")
+    except Exception:  # the attachment still reaches the agent as its path note
+        logger.warning("Transcribing an attached audio file failed", exc_info=True)
+        return None
+    transcript = (result.get("transcript") or "").strip() if result.get("success") else ""
+    if not transcript:
+        return None
+    tokens = estimate_tokens_rough(transcript)
+    visible = _agent_visible_path(path)
+    where = f"`{visible}`" if visible else "(file unavailable in this sandbox)"
+    block = f"🎙️ {_chip_label(ref)} ({tokens} tokens)\nTranscript of audio file {where}:\n\"{transcript}\""
+    if max_inline_tokens is None or estimate_tokens_rough(block) <= max_inline_tokens:
+        return block
+    from gateway.platforms.base import cache_document_from_bytes
+    try:
+        saved = Path(cache_document_from_bytes(transcript.encode("utf-8"), f"{path.stem}-transcript.txt"))
+    except OSError:
+        logger.warning("Saving a long audio transcript failed", exc_info=True)
+        return None
+    return _on_disk_reference_block(
+        ref, saved, descriptor=f"audio transcript, approximately {tokens} tokens",
+        reason="too large to inline safely; the transcript was saved as a text file.",
+        guidance="Use read_file with a narrow line range, search_files, or terminal/code tools to inspect only "
+                 f"the relevant parts; do not load the entire file into context. The recording itself: {where}.")
 
 
 def _oversized_text_reference_block(ref: ContextReference, path: Path, text_tokens: int) -> str:

@@ -10,6 +10,7 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from gateway.platforms.event import MessageType
 from gateway.run_common import _UNSET
 from gateway.run_inbound_media import audio_marker, rehome_inbound_media, unavailable_attachment
 from terminal_backends.credential_files import to_agent_visible_cache_path
@@ -150,8 +151,43 @@ def transcript_note(transcript: str, path: str) -> str:
     return audio_marker(transcript, GatewayInboundTranscriptionMixin._agent_audio_path(path))
 
 
+def audio_sent_as_file(event) -> bool:
+    """Audio on *event* is an uploaded file, not a voice note: STT only with ``stt.transcribe_audio_files``."""
+    return event.message_type in {MessageType.AUDIO, MessageType.DOCUMENT}
+
+
 class GatewayInboundTranscriptionMixin:
     """STT enrichment and the once-only echo of pending voice transcripts."""
+
+    def _stt_transcribes_audio_files(self, source) -> bool:
+        """``stt.transcribe_audio_files`` of the profile that received *source*. The primary
+        ``stt.enabled`` still gates all gateway STT; a secondary profile not loaded fails closed."""
+        from gateway.session_identity import identity_of
+        identity = identity_of(source)
+        profile = identity.runtime_profile if identity is not None else source.profile
+        config = launch = self.config  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if profile and profile != self._primary_profile_name:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            config = (getattr(self, "_profile_configs", None) or {}).get(profile)
+        return bool(getattr(launch, "stt_enabled", True) and config is not None
+                    and getattr(config, "stt_enabled", True) and getattr(config, "stt_transcribe_audio_files", False))
+
+    def _has_opted_in_audio_file(self, event) -> bool:
+        from gateway.run import _event_media_is_audio
+        return (audio_sent_as_file(event) and self._stt_transcribes_audio_files(event.source)
+                and any(_event_media_is_audio(event, i) for i in range(len(event.media_urls or []))))
+
+    async def _transcribe_audio_files(self, event, source, message_text: str, paths: list[str]) -> tuple[str, list[str]]:
+        """``(text, paths still needing their file note)``: with the opt-in, each uploaded audio file whose
+        words came back is replaced by its transcript, which names the file. One that failed, held no
+        words or repeats another keeps the ordinary note, so no file is ever dropped."""
+        if not paths or not self._stt_transcribes_audio_files(event.source):
+            return message_text, paths
+        clips: dict = {}
+        await self._enrich_message_with_transcription("", paths, clips)
+        heard = {path: clip for path, clip in clips.items() if clip[0] is not None}
+        if heard:
+            message_text = await self._enrich_inbound_voice(event, source, message_text, list(heard), heard)
+        return message_text, [path for path in paths if path not in heard]
 
     async def _enrich_message_with_transcription(
         self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None
@@ -209,11 +245,13 @@ class GatewayInboundTranscriptionMixin:
         return user_text, successful_transcripts
 
     async def _enrich_inbound_voice(
-        self, event, source, message_text: str, audio_paths: list[str]
+        self, event, source, message_text: str, audio_paths: list[str], transcribed: Optional[dict] = None
     ) -> str:
+        """``transcribed``: clips already heard, in ``clip_memo`` shape."""
         handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)  # paid when it arrived busy
         shown = {path for path, (_transcript, was_shown) in handed.items() if was_shown}
         clips: dict = {path: (transcript, transcript_note(transcript, path)) for path, (transcript, _s) in handed.items()}
+        clips.update(transcribed or {})
         message_text, _ = await self._enrich_message_with_transcription(message_text, audio_paths, clips)
         # ``clips`` holds each clip once, in order (enrichment dedupes repeated paths and bytes).
         _successful_transcripts = [transcript for path, (transcript, _note) in clips.items()
@@ -250,6 +288,16 @@ class GatewayInboundTranscriptionMixin:
             path for i, path in enumerate(getattr(event, "media_urls", None) or [])
             if _event_media_is_stt_input(event, i)
         ]
+
+    async def _prepare_clarify_reply_text(self, event) -> str:
+        """Raw text or successful voice transcripts. A typed reply to a voice note answers with the typed
+        text the adapter recorded: the replied-to speech and its attachment note are context only."""
+        if typed := getattr(event, "_telegram_replied_voice_typed_text", None):  # adapter-private
+            return typed
+        if not self._pending_event_audio_paths(event):
+            return (event.text or "").strip()
+        _, successful_transcripts = await self._transcribe_pending_audio_event_once(event, "")
+        return "\n\n".join(t.strip() for t in successful_transcripts if t.strip())
 
     async def _transcribe_pending_audio_event_once(
         self, event, user_text: Optional[str] = None

@@ -241,6 +241,10 @@ def handle_api_interrupt(
             "display_metadata": {"interrupted": True},
         })
         final_response = _partial
+        # The endpoint answered and the transcript keeps the reply: the Codex Persistent updates it carried stay
+        # (a discarded reply, above or on a redirect, leaves them to be taken back on a refusal).
+        from agent.codex_persistent_turn import request_accepted
+        request_accepted(agent)
     else:
         final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{api_elapsed:.1f}s elapsed)."
     agent._persist_session(messages, conversation_history)

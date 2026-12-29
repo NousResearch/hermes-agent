@@ -597,6 +597,8 @@ export const esOverrides = {
       scheduleTitleNamed: session => `Hermes quiere programar una tarea — ${session}`,
       scheduleEditTitle: 'Hermes quiere cambiar una tarea programada',
       scheduleEditTitleNamed: session => `Hermes quiere cambiar una tarea programada — ${session}`,
+      spendTitle: 'Hermes quiere iniciar un vídeo de pago',
+      spendTitleNamed: session => `Hermes quiere iniciar un vídeo de pago — ${session}`,
       allowAction: 'Permitir',
       denyAction: 'Denegar',
       inputTitle: 'Se necesita información',

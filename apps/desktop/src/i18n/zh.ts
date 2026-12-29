@@ -385,6 +385,8 @@ export const zhOverrides = {
       scheduleTitleNamed: session => `Hermes 想要安排一个任务 — ${session}`,
       scheduleEditTitle: 'Hermes 想要修改一个计划任务',
       scheduleEditTitleNamed: session => `Hermes 想要修改一个计划任务 — ${session}`,
+      spendTitle: 'Hermes 想要开始生成一个付费视频',
+      spendTitleNamed: session => `Hermes 想要开始生成一个付费视频 — ${session}`,
       allowAction: '允许',
       denyAction: '拒绝',
       inputTitle: '需要输入',

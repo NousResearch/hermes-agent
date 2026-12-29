@@ -553,6 +553,25 @@ def test_cross_file_teardown_forgets_what_a_file_loaded_or_left_running(monkeypa
     assert ended == [key] and not code_kernel._KERNELS
 
 
+def test_teardown_takes_back_what_a_dotenv_load_wrote_to_the_environment(tmp_path, monkeypatch):
+    """A ``.env`` line is unset again, or its old value returns; a value written after the load stays."""
+    import os
+
+    from hermes_cli import env_loader
+
+    for name in ("HX_ADDED", "HX_REPLACED", "HX_CHANGED_SINCE"):
+        monkeypatch.setenv(name, "before")
+    del os.environ["HX_ADDED"]
+    (tmp_path / ".env").write_text("HX_ADDED=file\nHX_REPLACED=file\nHX_CHANGED_SINCE=file\n", encoding="utf-8")
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path)
+    assert [os.environ[name] for name in ("HX_ADDED", "HX_REPLACED", "HX_CHANGED_SINCE")] == ["file"] * 3
+    os.environ["HX_CHANGED_SINCE"] = "later"
+    item = types.SimpleNamespace(path=Path("tests/a/test_a.py"))
+    reset_test_state_after_teardown(item, item)
+    assert "HX_ADDED" not in os.environ
+    assert (os.environ["HX_REPLACED"], os.environ["HX_CHANGED_SINCE"]) == ("before", "later")
+
+
 def test_a_files_first_test_gives_botocore_the_installed_ssl_context(monkeypatch):
     """botocore imported before truststore is injected still builds the injected class, not the one it imported."""
     import ssl

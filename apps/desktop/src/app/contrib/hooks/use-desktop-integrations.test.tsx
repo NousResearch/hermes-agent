@@ -9,7 +9,14 @@ import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
-import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import {
+  adoptNewSessionDraft,
+  announceNewSessionDraftKey,
+  clearSessionDraft,
+  pendingNewSessionDraftKey,
+  stashSessionDraft,
+  takeSessionDraft
+} from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -276,6 +283,9 @@ describe('useDesktopIntegrations', () => {
 
       // The chat is not listed and looking it up fails.
       $launchRestore.set('pending')
+      // The earlier cold-start pass may have remembered `/` before this
+      // independent launch fixture. Exercise the no-saved-route fallback here.
+      window.localStorage.removeItem('hermes.desktop.lastRoute.profile.default')
       render({ profileReady: true, sessions: [session({ id: 'other', profile: 'default' })] })
       expect($launchRestore.get()).toBe('pending')
       await waitFor(() => expect($launchRestore.get()).toBe('settled'))
@@ -382,6 +392,29 @@ describe('useDesktopIntegrations', () => {
 
       // sessionRoute('remembered-session') = '/remembered-session'
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
+    })
+
+    it('keeps a draft on an explicitly remembered New chat route instead of adopting the prior session', () => {
+      const priorSession = 'remembered-session'
+      const freshDraft = 'unsent text belongs to New chat'
+      announceNewSessionDraftKey(null)
+      clearSessionDraft(null)
+      clearSessionDraft(priorSession)
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', priorSession)
+      stashSessionDraft(null, freshDraft, [])
+
+      try {
+        render({ profileReady: true, sessions: [session({ id: priorSession, profile: 'default' })] })
+
+        expect(navigate).not.toHaveBeenCalled()
+        expect(pendingNewSessionDraftKey()).toBeNull()
+        expect(takeSessionDraft(null).text).toBe(freshDraft)
+      } finally {
+        announceNewSessionDraftKey(null)
+        clearSessionDraft(null)
+        clearSessionDraft(priorSession)
+      }
     })
 
     it('skips cold-start remembered-session restore on main Webapp when the hash targets an explicit new-chat draft owner', () => {

@@ -1,3 +1,4 @@
+import { keepLiveMcpAppViews } from '@/app/chat/transcript-backfill'
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
@@ -216,8 +217,7 @@ export function preserveEquivalentTranscript(current: ChatMessage[], next: ChatM
   return chatMessageArraysEquivalent(current, next) ? current : next
 }
 
-/** Durable history against the local view: role-ordinal pairing, then the
- *  local pending turn and local assistant errors the DB cannot know about. */
+/** Reconcile stored rows by role and ordinal, then restore the pending turn and local assistant errors. */
 export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const reconciled = reconcileResumeMessages(messages, previous)
   const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
@@ -241,7 +241,7 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
 
   const nextRoleCounts = new Map<string, number>()
 
-  return nextMessages.map(message => {
+  return keepLiveMcpAppViews(nextMessages, previousMessages).map(message => {
     const ordinal = nextRoleCounts.get(message.role) ?? 0
     nextRoleCounts.set(message.role, ordinal + 1)
 

@@ -179,7 +179,8 @@ describe('a finished turn keeps the order it happened in', () => {
 
     await waitFor(() => expect(frame()).toBeTruthy())
     const original = frame()
-    rerender(reply(bubble('a', [...work, part('note', 2)])))
+    const stored = { ...app, args: { hermes_tool_labels: [{ app: 'Demo', text: 'Board' }] } }
+    rerender(reply(bubble('a', [work[0], stored, part('note', 2)])))
     await findByText('Note 2.')
     expect(frame()).toBe(original)
     expect(original?.closest('details:not([open])')).toBeNull()

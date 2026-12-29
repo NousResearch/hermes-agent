@@ -202,7 +202,7 @@ const ChainToolFallback: FC<TimelineToolCallProps> = props => {
     return <ThemeToolPart {...props} />
   }
 
-  if (toolLabels(props.args).length > 0) {
+  if (!hasMcpApp(props) && toolLabels(props.args).length > 0) {
     return <ConnectorExecution {...props} />
   }
 

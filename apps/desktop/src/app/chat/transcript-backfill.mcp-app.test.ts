@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { reconcileResumeMessages } from '@/app/session/hooks/use-session-actions/utils'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage } from '@/types/hermes'
 
@@ -59,4 +60,39 @@ describe('history refresh over a live MCP App view', () => {
     const other = viewsOf(graftRefreshedTailOntoBackfill(toChatMessages(storedTurn('call_2')), window))
     expect(other.filter(([id]) => id === 'call_2')).toEqual([['call_2', undefined]])
   })
+})
+
+it('keeps the view on its own turn through refresh and resume when a provider reuses a call id', () => {
+  const first = storedTurn('call_0')
+  const second = first.map(row => ({ ...row, id: Number(row.id) + 10 }))
+  const live = withLiveView(toChatMessages(first), 'call_0').map(row =>
+    row.role === 'assistant' ? { ...row, id: 'assistant-stream-board' } : row
+  )
+  const previous = [...live, ...toChatMessages(second)]
+  // The deferred bridge stores the wrapper, while tool.complete named the server tool.
+  const bridged = first.map(row =>
+    row.tool_calls
+      ? {
+          ...row,
+          tool_calls: [
+            {
+              id: 'call_0',
+              type: 'function',
+              function: { name: 'tool_call', arguments: JSON.stringify({ calls: [{ name: TOOL, arguments: {} }] }) }
+            }
+          ]
+        }
+      : row
+  )
+  const stored = toChatMessages([...bridged, ...second])
+  const expected = [
+    ['call_0', REF],
+    ['call_0', undefined]
+  ]
+
+  for (const reconcile of [graftRefreshedTailOntoBackfill, reconcileResumeMessages]) {
+    const next = reconcile(stored, previous)
+    expect(viewsOf(next)).toEqual(expected)
+    expect(next.find(row => row.role === 'assistant')?.id).toBe('assistant-stream-board')
+  }
 })

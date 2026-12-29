@@ -34,6 +34,7 @@ import {
   isLocalSystemNotice,
   toChatMessages
 } from '@/lib/chat-messages'
+import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import type { McpAppRef } from '@/lib/tool-result-metadata'
 import {
   recordTranscriptBackfillPage,
@@ -727,57 +728,81 @@ function refreshedBranch(
   }
 }
 
-/** Storage keeps only the latest answer. Its alternatives and the reader's selection live in this window. */
-/**
- * A tool call's MCP App view is a live-only capability (`tool.complete`'s `mcp_app`): stored history
- * never carries it, so a refreshed page rebuilds the call without its card. Keep the ref the window
- * already holds for the same call. `previous` is always this runtime session's own window, and the
- * ref travels only onto the same call id and tool name, so it never crosses sessions or calls.
- */
-function keepLiveMcpAppViews(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
-  const live = new Map<string, McpAppRef>()
+/** A provider can reuse a call id in another turn. Anchor the live-only view to
+ * the prompt on the refreshed page, even when hydration regroups its replies. */
+export function keepLiveMcpAppViews(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  const live = new Map<string, { messageId: string; ref: McpAppRef }>()
+  let user = -1
 
-  for (const message of previous) {
+  for (const [index, message] of previous.entries()) {
+    if (message.role === 'user') {
+      user = index
+    }
+
     for (const part of message.parts) {
-      if (part.type === 'tool-call' && part.toolResultMetadata?.mcp_app) {
-        live.set(`${part.toolCallId}\u0000${part.toolName}`, part.toolResultMetadata.mcp_app)
+      if (part.type !== 'tool-call' || !part.toolResultMetadata?.mcp_app || user < 0) {
+        continue
+      }
+
+      const prompt = refreshedPromptIndex(messages, previous, user)
+
+      if (prompt >= 0) {
+        live.set(`${prompt}\u0000${part.toolCallId}\u0000${effectiveToolCall(part).toolName}`, {
+          messageId: message.id,
+          ref: part.toolResultMetadata.mcp_app
+        })
       }
     }
   }
 
-  if (live.size === 0) {
+  if (!live.size) {
     return messages
   }
 
+  // The runtime keys the whole subtree by message id. Keep the mounting
+  // bubble's id once, even if the page split one streamed bubble into several.
+  const usedIds = new Set(messages.map(row => row.id))
   let changed = false
+  user = -1
 
-  const next = messages.map(message => {
-    let touched = false
+  const next = messages.map((message, index) => {
+    if (message.role === 'user') {
+      user = index
+    }
 
+    let mountedId: string | undefined
     const parts = message.parts.map(part => {
-      const ref = part.type === 'tool-call' ? live.get(`${part.toolCallId}\u0000${part.toolName}`) : undefined
-
-      if (!ref || part.type !== 'tool-call' || part.toolResultMetadata?.mcp_app) {
+      if (part.type !== 'tool-call' || part.toolResultMetadata?.mcp_app) {
         return part
       }
 
-      touched = true
+      const call = effectiveToolCall(part)
+      const view = live.get(`${user}\u0000${part.toolCallId}\u0000${call.toolName}`)
 
-      return { ...part, toolResultMetadata: { ...part.toolResultMetadata, mcp_app: ref } }
+      if (!view) {
+        return part
+      }
+
+      mountedId ??= view.messageId
+
+      return { ...part, toolResultMetadata: { ...part.toolResultMetadata, mcp_app: view.ref } }
     })
 
-    if (!touched) {
+    if (!mountedId) {
       return message
     }
 
     changed = true
+    const id = usedIds.has(mountedId) ? message.id : mountedId
+    usedIds.add(id)
 
-    return { ...message, parts }
+    return { ...message, id, parts }
   })
 
   return changed ? next : messages
 }
 
+/** Storage keeps only the latest answer. Its alternatives and the reader's selection live in this window. */
 export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   return keepLiveMcpAppViews(graftRefreshedTail(refreshedTail, previous), previous)
 }

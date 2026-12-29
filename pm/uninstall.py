@@ -14,7 +14,6 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-import json
 import os
 from pathlib import Path
 import re
@@ -44,12 +43,16 @@ _UV_CACHE = re.compile(
     r"|\.seed-(marker-)?[a-z0-9_]{8}|\.seed-link-[0-9a-f]{32}|" + _ASIDE)
 _PNPM_CACHE = re.compile(r"store|cache|state|" + _ASIDE)
 _PARTIALS = re.compile(r"\.locks|[0-9a-f]{64}\.(part|ranges)|" + _ASIDE)
-_VERSION = r"b?\d+(\.\d+)*(\+[0-9a-z]+)?"
+_VERSION = r"b?\d+(\.\d+)*"
+# Packages PM no longer registers; an upgraded store may still hold them.
+_RETIRED = (*RETIRED_DEFAULTS, "tirith")
 _STORE_SCRATCH = (r"facts\.(json|corrupt)|\.install\.lock|\.publish-[a-z0-9_]{8}|fetch-[0-9a-f]{64}"
                   r"|\.staging-([a-z0-9_]{8}|git-bootstrap-\d+)|\.displaced-[0-9a-f]{32}|" + _ASIDE)
 # What PM opens, prunes or unlinks inside an install state, shallowest first. rmtree never follows a link.
-_STATE_PATHS = ("*", "locks/*", "leases/*", "leases/*/*", "environments/*", "environments/*/.leases",
-                "pm-runtime/*", "pm-runtime/generations/*", "pm-runtime/generations/*/.leases")
+_STATE_PATHS = (
+    "*", "inputs/.project-root", "locks/*", "leases/*", "leases/*/*", "leases/*/*/*",
+    "environments/*", "environments/*/.leases", "environments/*/.leases/*", "pm-runtime/*",
+    "pm-runtime/generations/*", "pm-runtime/generations/*/.leases", "pm-runtime/generations/*/.leases/*")
 _STORE_LOCK_SECONDS = 5.0
 # A background installer the last launch started exits soon after its checkout is gone.
 _LEASE_WAIT_SECONDS = 15.0
@@ -67,7 +70,6 @@ class _OtherInstall(_Stays):
 class RuntimeRemoval:
     root: Path
     project_root: Path
-    stores: tuple[Path, ...] = ()
     states: tuple[Path, ...] = ()
     shared: tuple[Path, ...] = ()
     keep: tuple[str, ...] = ()
@@ -102,39 +104,34 @@ def _behind_link(path: Path, root: Path) -> Path | None:
     return next((step for step in reversed(steps[:steps.index(root)]) if _is_link(step)), None)
 
 
-def _recorded_entries(store: Path) -> set[str]:
-    """Entry names PM recorded in the store's facts; they cover packages Hermes no longer ships."""
-    try:
-        packages = json.loads((store / "facts.json").read_text(encoding="utf-8-sig"))["packages"].values()
-        rows = [row for fact in packages for row in (fact, *(fact.get("previous") or []))]
-        return {row["entry"] for row in rows if isinstance(row.get("entry"), str)}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return set()
+def _spelling(name: str, target: str) -> str:
+    """A package's entry names as a pattern, with the build suffix only where the package keeps it."""
+    spell = get_package(name).store_entry if name in all_packages() else f"{name}-{{}}-{{}}".format
+    build = r"(\+[0-9a-z]+)?" if "+" in spell("0+1", target) else ""
+    return re.escape(spell("@", target)).replace("@", _VERSION + build)
 
 
-def _store_entries(store: Path) -> re.Pattern[str]:
-    """Entry names as the packages themselves spell them, whatever the version."""
-    names = {get_package(name).store_entry("@", target) for name in all_packages() for target in ALL_TARGETS}
-    names |= {f"{name}-@-{target}" for name in RETIRED_DEFAULTS for target in ALL_TARGETS}
-    spelled = [re.escape(name).replace("@", _VERSION) for name in sorted(names)]
-    entry = "|".join([*spelled, *(re.escape(name) for name in sorted(_recorded_entries(store)))])
+def _store_entries() -> re.Pattern[str]:
+    entry = "|".join(sorted({_spelling(name, target) for name in (*all_packages(), *_RETIRED)
+                             for target in ALL_TARGETS}) + [r"chromium_headless_shell-\d+"])
     return re.compile(rf"{_STORE_SCRATCH}|(\.previous-(stage-)?)?({entry})")
 
 
-def _shared_folders(root: Path, stores: tuple[Path, ...]) -> Iterator[_Folder]:
-    for store in stores:
-        yield _Folder(store, _store_entries(store))
+def _shared_folders(root: Path) -> Iterator[_Folder]:
+    yield _Folder(root / "tools", _store_entries())
     yield _Folder(root / "cache" / "uv", _UV_CACHE)
     yield _Folder(root / "cache" / "pnpm", _PNPM_CACHE)
     yield _Folder(root / "cache" / "partials", _PARTIALS)
     yield _Folder(root / "installs" / "test-environments", _POOL)
     # ``ensure_environment`` builds under the active profile's home.
     for environments in (root / "environments", *sorted(root.glob("profiles/*/environments"))):
-        if not environments.is_dir() or _behind_link(environments, root):
+        if _behind_link(environments, root):
+            yield _Folder(environments, _SIDE_ENVIRONMENT)  # reported, never opened
             continue
-        for environment in sorted(environments.iterdir()):
+        for environment in sorted(environments.iterdir()) if environments.is_dir() else ():
             with contextlib.suppress(InstallError, OSError):
-                if _selection(environment):
+                if _is_link(environment) or (
+                        not _is_link(environment / "active.json") and _selection(environment)):
                     yield _Folder(environment, _SIDE_ENVIRONMENT)
 
 
@@ -147,17 +144,22 @@ def _judge(state: Path, root: Path, project_root: Path, *, checkout_removed: boo
     """
     if _is_link(state) or any(_is_link(path) for pattern in _STATE_PATHS for path in state.glob(pattern)):
         raise _Stays("it is or holds a link")
-    if state.name == install_key(project_root):
-        return
+    own = state.name == install_key(project_root)
     try:
         recorded = (state / "inputs" / ".project-root").read_text(encoding="utf-8-sig").strip()
     except (OSError, UnicodeDecodeError):
         recorded = ""
-    if not recorded:
+    if not recorded and not own:
         raise _Stays("it does not say which install it belongs to")
-    checkout = Path(recorded)
-    if install_key(checkout) != state.name:
+    checkout = Path(recorded) if recorded else project_root
+    try:
+        matches = install_key(checkout) == state.name
+    except (OSError, RuntimeError, ValueError):  # a NUL byte or a link loop
+        matches = False
+    if not matches:
         raise _Stays("its recorded install does not match its name")
+    if own:
+        return
     if checkout.is_relative_to(project_root) and not (checkout_removed and checkout.exists()):
         return
     if not _is_orphan(state, root, None):
@@ -192,26 +194,18 @@ def _why_shared(others: list[str], unclear: list[str]) -> str:
     return "an install that could not be checked may use it" if unclear else ""
 
 
-def _stores(root: Path, project_root: Path) -> tuple[tuple[Path, ...], str]:
-    """The tool stores inside the data root, and a note when this checkout's own is elsewhere."""
-    default, own = root / "tools", store_root(project_root)
-    if own == default or own.is_relative_to(project_root) or not own.is_dir():
-        return (default,), ""
-    if own != root and own.is_relative_to(root):
-        return (default, own), ""
-    return (default,), f"{own}: this tool folder is outside {root}"
-
-
 def plan_removal(project_root: Path, home: Path) -> RuntimeRemoval:
     """What uninstalling *project_root* takes from the data root of *home*. Changes nothing."""
     root = get_default_hermes_root(home=home).resolve()
     plan = RuntimeRemoval(root, Path(project_root).resolve())
     shared: list[Path] = []
     try:
-        stores, outside = _stores(root, plan.project_root)
         states, others, unclear = _states(root, plan.project_root, checkout_removed=False)
-        keep = [*unclear, *([outside] if outside else [])]
-        for folder in _shared_folders(root, stores):
+        keep = [*unclear]
+        store = store_root(plan.project_root)
+        if store != root / "tools" and store.is_dir() and not store.is_relative_to(plan.project_root):
+            keep.append(f"{store}: this tool folder is not the default one")
+        for folder in _shared_folders(root):
             if not folder.path.is_dir():
                 continue
             if link := _behind_link(folder.path, root):
@@ -226,7 +220,7 @@ def plan_removal(project_root: Path, home: Path) -> RuntimeRemoval:
                 keep += [f"{entry}: not recognised as created by Hermes" for entry in rest]
     except (OSError, RuntimeError) as exc:
         return replace(plan, keep=(f"{root}: could not check downloaded tools ({exc})",))
-    return replace(plan, stores=stores, states=tuple(states), shared=tuple(shared), keep=tuple(keep))
+    return replace(plan, states=tuple(states), shared=tuple(shared), keep=tuple(keep))
 
 
 def _in_use(state: Path) -> bool:
@@ -277,6 +271,8 @@ def _remove_entry(entry: Path) -> str | None:
     """
     try:
         if _GENERATION.fullmatch(entry.name):
+            if _is_link(entry.with_name(f"{entry.name}.lease")):
+                return "its lease file is a link"
             _reclaim(entry)  # leaves one a running process holds
             return "a running process still uses it" if entry.exists() else None
         if not entry.is_dir():
@@ -315,40 +311,35 @@ def _drop_store_lock(folder: _Folder) -> None:
     Windows cannot unlink an open file: there it runs after the release, and an install that already
     waits for the lock keeps it.
     """
+    lock = folder.path / ".install.lock"
     with contextlib.suppress(OSError):
-        if all(entry.name == ".install.lock" or entry.name.startswith(".reclaim-") for entry in folder.entries()[0]):
-            (folder.path / ".install.lock").unlink(missing_ok=True)
+        ours, _ = folder.entries()
+        if lock in ours and all(entry.name == ".install.lock" or entry.name.startswith(".reclaim-") for entry in ours):
+            lock.unlink()
         folder.path.rmdir()
 
 
 @contextlib.contextmanager
-def _store_locks(stores: tuple[Path, ...]) -> Iterator[bool]:
-    """Hold every store's install lock; False when another PM operation keeps one."""
-    held: list[int] = []
+def _store_lock(store: Path) -> Iterator[bool]:
+    """Hold the store's install lock; False when another PM operation keeps it."""
+    lock = store / ".install.lock"
+    fd = None if _is_link(store) or _is_link(lock) else lock_path(lock, timeout=_STORE_LOCK_SECONDS)
     try:
-        for store in stores:
-            if not store.is_dir() or _is_link(store):  # a linked store is neither written to nor removed
-                continue
-            fd = None if _is_link(store / ".install.lock") else lock_path(
-                store / ".install.lock", timeout=_STORE_LOCK_SECONDS)
-            if fd is None:
-                yield False
-                return
-            held.append(fd)
-        yield True
+        yield fd is not None
     finally:
-        for fd in held:
+        if fd is not None:
             os.close(fd)
 
 
 def _remove_shared(plan: RuntimeRemoval, cleared: set[Path], held: bool) -> tuple[list[Path], list[str]]:
     """Remove the planned shared folders, judged again under the store locks: an install may have
     started since the plan was made."""
-    folders = [folder for folder in _shared_folders(plan.root, plan.stores) if folder.path in plan.shared]
+    folders = [folder for folder in _shared_folders(plan.root) if folder.path in plan.shared]
     removed: list[Path] = []
     kept: list[str] = []
     done: list[_Folder] = []
-    with _store_locks(tuple(store for store in plan.stores if store in plan.shared)) as locked:
+    store = plan.root / "tools"
+    with _store_lock(store) if store in plan.shared else contextlib.nullcontext(True) as locked:
         going, others, unclear = _states(plan.root, plan.project_root, checkout_removed=True)
         kept += [note for note in unclear if note not in plan.keep]
         back = [state for state in going if state not in cleared or (state / "facts.json").exists()]

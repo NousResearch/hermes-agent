@@ -49,9 +49,7 @@ def install(tmp_path, monkeypatch):
                  f"fetch-{'0' * 64}/a.zip", ".staging-abcd1234/f", ".install.lock",
                  "whispercpp-cpu-b5130-win32-arm64/f", ".previous-uv-0.13.4-linux-x64/uv", "tirith-0.4.2-linux-arm64/f"):
         _write(home / "tools" / name)
-    # Hermes no longer ships tirith: only the store's own record says who made it.
-    _write(home / "tools" / "facts.json",
-           json.dumps({"schema": 1, "packages": {"tirith": {"entry": "tirith-0.4.2-linux-arm64"}}}))
+    _write(home / "tools" / "facts.json", '{"schema": 1, "packages": {}}')
     for name in ("archive-v0/a", "simple-v27/b", "CACHEDIR.TAG", ".lock", ".seeded"):
         _write(home / "cache" / "uv" / name)
     for name in ("pnpm/store/v11/index.db", "pnpm/state/s", f"partials/{'1' * 64}.part", "partials/.locks/a"):
@@ -106,7 +104,8 @@ def test_only_install_takes_its_runtime_and_the_dry_run_says_so(install, capsys)
 
 def test_files_the_user_put_there_stay(install, capsys):
     mine = [_write(install.home / name) for name in (
-        "tools/box-cli/bin/box", "tools/python-notes.txt", "tools/chromium-1254-notes.txt", "tools/.previous-mine/f",
+        "tools/box-cli/bin/box", "tools/python-notes.txt", "tools/chromium-1254-notes.txt", "tools/chromium-1254+backup/f",
+        "cache/uv/.install.lock", "tools/.previous-mine/f",
         "tools/node-26-mine/f", "cache/uv/notes.txt", "cache/uv/my-project-v1/f", "installs/notes.txt",
         "environments/mine/pyvenv.cfg")]
     _run()
@@ -137,7 +136,9 @@ def test_a_record_that_contradicts_its_folder_is_not_trusted(install, tmp_path, 
     other = tmp_path / "src" / "other"
     other.mkdir(parents=True)
     states = [_state(install.home, other), _state(install.home, tmp_path / "src" / "third")]
-    for state, recorded in zip(states, (install.checkout, install.home / "gone"), strict=True):
+    states += [_state(install.home, tmp_path / "src" / "fourth"), install.state]
+    records = (install.checkout, install.home / "gone", "not\0a path", other)
+    for state, recorded in zip(states, records, strict=True):
         _write(state / "inputs" / ".project-root", str(recorded))
     known = tmp_path / "src" / "known"
     known.mkdir()
@@ -246,6 +247,30 @@ def test_a_link_inside_the_state_is_not_followed(install, tmp_path, capsys, link
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("linked", ["inputs/.project-root", "leases/environments/gen/reader"])
+def test_a_linked_file_inside_the_state_is_not_opened(install, tmp_path, linked):
+    target, link = _write(tmp_path / "mine", str(install.checkout)), install.state / linked
+    link.unlink(missing_ok=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    _run()
+    assert link.is_symlink() and target.is_file() and _present(install.home) == list(SHARED)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("linked", ["active.json", f"{GENERATION}.lease"])
+def test_an_environment_with_a_linked_record_stays(install, tmp_path, linked):
+    environment = install.home / "environments" / "documents"
+    target = tmp_path / "elsewhere"
+    if linked == "active.json":
+        (environment / linked).rename(target)
+    (environment / linked).symlink_to(target)
+    _run()
+    assert (environment / GENERATION / "venv" / "pyvenv.cfg").is_file()
+    assert target.exists() == (linked == "active.json")
+
+
+@pytest.mark.platforms("posix")
 def test_a_linked_store_lock_is_not_opened(install, tmp_path):
     lock = install.home / "tools" / ".install.lock"
     lock.unlink()
@@ -262,20 +287,19 @@ def test_a_tools_folder_with_only_user_files_is_not_touched(install):
     assert os.listdir(install.home / "tools") == ["box-cli"]
 
 
-def test_a_relocated_store_and_a_profiles_environment_go_too(install, monkeypatch, capsys):
+def test_a_profiles_environment_goes_and_a_relocated_store_is_only_named(install, monkeypatch, capsys):
     store = install.home / "machine" / "tool-store"
     _write(store / "uv-0.13.5-linux-arm64" / "uv")
-    _write(store / ".install.lock")
     monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
     environment = install.home / "profiles" / "work" / "environments" / "documents"
     _write(environment / GENERATION / "venv" / "pyvenv.cfg")
     _write(environment / "active.json", json.dumps({"generation": GENERATION}))
     _run(dry_run=True)
     preview = capsys.readouterr().out
-    assert str(store) in preview and str(environment) in preview
+    assert f"{store}: this tool folder is not the default one" in preview and str(environment) in preview
     _run()
-    assert not store.exists() and not environment.parent.exists() and _present(install.home) == []
-    assert all(path.is_file() for path in install.data)
+    assert not environment.parent.exists() and _present(install.home) == []
+    assert (store / "uv-0.13.5-linux-arm64" / "uv").is_file() and all(path.is_file() for path in install.data)
 
 
 @pytest.mark.platforms("posix")

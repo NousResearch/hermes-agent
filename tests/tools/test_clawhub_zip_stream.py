@@ -2,8 +2,11 @@
 
 from contextlib import contextmanager
 import io
+import struct
+import tracemalloc
 import warnings
 import zipfile
+import zlib
 
 import httpx
 import pytest
@@ -101,6 +104,49 @@ def test_member_count_is_bounded_and_normal_bundles_extract_intact(monkeypatch):
     assert len(files) <= cap
     normal = {"SKILL.md": "# s", "references/a.md": "a"}
     assert _extract(monkeypatch, list(normal.items())) == normal
+
+
+def test_repeated_name_yields_the_entry_that_was_measured(monkeypatch):
+    members = [("SKILL.md", "# s"), ("references/a.md", "x"), ("references/a.md", "a" * 600_000)]
+    assert _extract(monkeypatch, members) == {"SKILL.md": "# s", "references/a.md": "x"}
+
+
+def _understated(real_size):
+    """Archive whose second member declares 1 byte over a deflate stream of ``real_size`` bytes."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("SKILL.md", "# s")
+        archive.writestr("references/big.md", "a" * real_size)
+    raw = bytearray(data.getvalue())
+    crc, one = struct.pack("<I", zlib.crc32(b"a")), struct.pack("<I", 1)
+    local = raw.index(b"PK\x03\x04", 4)  # second local header: crc at +14, declared size at +22
+    central = raw.index(b"PK\x01\x02", raw.index(b"PK\x01\x02") + 4)  # second central record: +16, +24
+    raw[local + 14:local + 18], raw[local + 22:local + 26] = crc, one
+    raw[central + 16:central + 20], raw[central + 24:central + 28] = crc, one
+    return bytes(raw)
+
+
+def test_member_is_not_inflated_past_its_declared_size(monkeypatch):
+    real_size = 64 * 1024 * 1024
+    _mock_download(monkeypatch, _understated(real_size), {})
+    tracemalloc.start()
+    try:
+        files = clawhub.ClawHubSource()._download_zip("example", "1")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert files == {"SKILL.md": "# s", "references/big.md": "a"}
+    assert peak < real_size // 4
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_member_packed_with_another_method_is_left_out(monkeypatch, method):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("SKILL.md", "# s")
+        archive.writestr("references/other.md", "a" * 4096, compress_type=method)
+    _mock_download(monkeypatch, data.getvalue(), {})
+    assert clawhub.ClawHubSource()._download_zip("example", "1") == {"SKILL.md": "# s"}
 
 
 def test_rate_limit_exhaustion_closes_responses_and_sleeps_only_between_attempts(monkeypatch):

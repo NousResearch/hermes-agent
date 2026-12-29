@@ -34,6 +34,7 @@ from agent.auxiliary_unavailable import no_provider_message_for_profile
 from hermes_cli._subprocess_compat import pid_exists_stdlib
 from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
+from agent.credential_pool_errors import redact_error_text
 from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
@@ -1716,8 +1717,7 @@ def _tls_state_from_verify(verify: Any) -> dict[str, Any]:
 def _last_auth_error_marker(
     provider: str, error: AuthError, *, reason: str, default_code: Optional[str] = None, dropped: Iterable[Any] = (),
 ) -> dict[str, Any]:
-    """The ``last_auth_error`` record persisted when dead OAuth material (*dropped*) is quarantined."""
-    from agent.credential_pool_errors import redact_error_text  # a provider may echo the token it rejected
+    """The ``last_auth_error`` record persisted when dead OAuth material (*dropped*, which *error* may echo) is quarantined."""
     return {
         "provider": provider, "message": redact_error_text(str(error), dropped), "reason": reason, "relogin_required": True,
         "code": error.code if default_code is None else (error.code or default_code),

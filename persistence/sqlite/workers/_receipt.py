@@ -12,8 +12,8 @@ from typing import Any
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.vocabulary import (
-    RECEIPT_ANNOTATION_PAGE_BYTES, RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES, WORKER_MESSAGE_FIELDS,
-    row_annotations)
+    RECEIPT_ANNOTATION_PAGE_BYTES, RECEIPT_PAYLOAD_MAX_BYTES, RECEIPT_RESULT_MAX_BYTES, TOOL_CALL_ID_MAX_CHARS,
+    WORKER_MESSAGE_FIELDS, row_annotations)
 
 # A long receipt's per-row annotations are served in pages (``receipt.annotations``) instead of inline
 # over the worker wire. The receipt itself always stores the whole result, so an exact replay by
@@ -204,7 +204,10 @@ def _worker_tool_dispatch(holder, conn, session_id, payload):
     import time
     if not isinstance(payload, dict) or set(payload) != {'tool_call_id', 'tool_name'}:
         raise AuthorityRefusal('invalid_params')
-    return {'tool_dispatch': {'session_id': session_id, 'tool_call_id': _text(payload['tool_call_id']),
+    tool_call_id = payload['tool_call_id']
+    if not isinstance(tool_call_id, str) or not tool_call_id or len(tool_call_id) > TOOL_CALL_ID_MAX_CHARS:
+        raise AuthorityRefusal('invalid_params')
+    return {'tool_dispatch': {'session_id': session_id, 'tool_call_id': tool_call_id,
                               'tool_name': _text(payload['tool_name']), 'dispatched_at': time.time()}}
 
 

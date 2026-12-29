@@ -22,6 +22,7 @@ __all__ = [
     "RECEIPT_RESULT_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
+    "TOOL_CALL_ID_MAX_CHARS",
     "USAGE_ANCHOR_MODEL_CONFIG_KEY",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
@@ -109,6 +110,11 @@ RECEIPT_RESULT_MAX_BYTES = 376 * 1024 * 1024
 #: reads the pages back with ``receipt.annotations`` (one page per receipt). The reply is then the
 #: same size however many rows the batch had.
 RECEIPT_ANNOTATION_PAGE_BYTES = 4 * 1024 * 1024
+
+#: The largest ``tool_call_id`` a ``tool.dispatch`` receipt accepts. OpenAI-compatible proxies such as
+#: LiteLLM embed opaque provider reasoning signatures (e.g. Gemini ``__thought__`` base64 payloads,
+#: often 1–22+ KiB) inside ``tool_call_id``, so it cannot share the generic 1024-character text cap.
+TOOL_CALL_ID_MAX_CHARS = 1_048_576
 
 
 def admission_worker_execution_id(admission_id: str) -> str:

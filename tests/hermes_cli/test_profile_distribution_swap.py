@@ -81,6 +81,19 @@ def test_update_restores_nested_file_and_mode_when_package_swap_fails(
     assert not (installed_skill.parent.parent / DIST_SWAP_DIR).exists()
 
 
+def test_update_works_beside_a_user_file_named_like_the_swap_directory(profile_env):
+    staged = _make_staging_dir(profile_env, "src")
+    plan = install_distribution(str(staged), name="target")
+    (plan.target_dir / DIST_SWAP_DIR).write_text("mine\n", encoding="utf-8")
+    (staged / "SOUL.md").write_text("new soul\n", encoding="utf-8")
+
+    update_distribution("target")
+
+    assert (plan.target_dir / "SOUL.md").read_text(encoding="utf-8") == "new soul\n"
+    assert [p.name for p in plan.target_dir.glob(f"{DIST_SWAP_DIR}*")] == [DIST_SWAP_DIR]
+    assert (plan.target_dir / DIST_SWAP_DIR).read_text(encoding="utf-8") == "mine\n"
+
+
 def test_force_install_preserves_existing_dir_when_new_copy_fails(
     profile_env, monkeypatch
 ):

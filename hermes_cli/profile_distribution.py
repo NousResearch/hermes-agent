@@ -425,6 +425,8 @@ def _replace_entry(src: Path, dest: Path) -> None:
     staged copy and the old entry sit in ``DIST_SWAP_DIR``, which skill scanners skip."""
     holder = dest.parent / DIST_SWAP_DIR
     token = uuid.uuid4().hex
+    if os.path.lexists(holder) and not holder.is_dir():  # the user's own file of that name
+        holder = holder.with_name(f"{DIST_SWAP_DIR}-{token}")
     label = dest.name[:32]
     staging = holder / f"{label}.staging-{token}"
     backup = holder / f"{label}.old-{token}"

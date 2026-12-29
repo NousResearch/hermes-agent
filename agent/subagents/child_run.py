@@ -19,6 +19,7 @@ from agent.session_activity import format_iteration_progress
 from agent.turn_failure_copy import is_max_iteration_handoff
 from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
+from agent.subagents.child_isolation import apply_child_outcome
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
@@ -139,7 +140,7 @@ def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: f
     route = _route_report(child)
     if route is not None:
         entry["route"] = route
-    return entry
+    return apply_child_outcome(entry)
 
 def _append_missed_steer(entry: dict[str, Any], late_steer: Optional[str]) -> None:
     """Record steer text that won the race with the child's failure/timeout."""
@@ -931,7 +932,7 @@ def _build_result_entry(
         entry["missed_steer"] = _missed_steer
         _miss_note = ("[steer did not land — the subagent finished before it could " f"be delivered: {_missed_steer}]")
         entry["summary"] = f"{summary}\n\n{_miss_note}" if summary else _miss_note
-    return entry
+    return apply_child_outcome(entry)
 
 
 def _is_image_url(ref: str) -> bool:
@@ -1028,6 +1029,7 @@ class _ChildRun:
         from agent.subagents.resumable import stamp_entry
         with _quiet("Could not classify subagent outcome: %s"):
             stamp_entry(self, entry)
+        apply_child_outcome(entry)
         self.final_entry = entry
         return entry
 

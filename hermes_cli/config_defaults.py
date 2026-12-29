@@ -1323,6 +1323,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "self_paced_floor_seconds": 60,  # Self-paced cadence bounds (seconds).
         "self_paced_ceiling_seconds": 900,
     },
+    "wake": {"max_fires": 100},  # Self-wakes (schedule_wake) that may fire per chat; 0 = unlimited.
     # Mixture of Agents — named presets used by /moa. A preset is an execution mode around the main
     # model, not a model itself: references + aggregator synthesize private guidance before each
     # main-model iteration.
@@ -1920,12 +1921,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
             # tool eager. The runtime fallback in tools/deferral.py derives from this value.
             "defer": [
-                "computer_use", "session_search", "image_generate",
-                "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech",
+                "computer_use", "session_search", "image_generate", "todo_list", "process_manage",
+                "cronjob_manage", "browser_vault", "text_to_speech", "schedule_wake",
                 # Desktop GUI surface (desktop_ui, project and catalog toolsets)
                 "drive_preview", "gui_tour", "desktop_preview", "annotate_preview", "manage_catalog",
-                "show_tip", "desktop_project", "close_terminal",
-                "set_theme", "read_terminal", "read_window_below", "focus_pane",
+                "show_tip", "desktop_project", "close_terminal", "set_theme", "read_terminal", "read_window_below", "focus_pane",
             ],
         },
         # Remote connector discovery/lifecycle through the Nous tool gateway.

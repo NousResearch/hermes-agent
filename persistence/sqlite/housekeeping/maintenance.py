@@ -344,11 +344,11 @@ def _inside_tree(worktree_path: str):
 
 
 # Whether the tree still serves a session: the gateway's own records that it will still act in a session after its
-# last viewer quits (an active /loop, /heartbeat or /goal row, status ``active`` when the field is absent) and a row
+# last viewer quits (an active /loop, /heartbeat, /goal or self-wake row, status ``active`` when the field is absent) and a row
 # no viewer close ended.
 _SERVED_TREE_SQL = (
     "SELECT 1 FROM sessions s WHERE hermes_inside_tree(s.cwd) AND (s.ended_at IS NULL OR EXISTS ("
-    "SELECT 1 FROM state_meta m WHERE m.key IN ('loop:'||s.id, 'heartbeat:'||s.id, 'goal:'||s.id) "
+    "SELECT 1 FROM state_meta m WHERE m.key IN ('loop:'||s.id, 'heartbeat:'||s.id, 'goal:'||s.id, 'wake:'||s.id) "
     "AND (json_valid(m.value)=0 OR COALESCE(json_extract(m.value,'$.status'),'active')='active'))) LIMIT 1")
 
 

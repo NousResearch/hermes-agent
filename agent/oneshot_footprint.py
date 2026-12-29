@@ -15,7 +15,8 @@ delegation dispatcher already read (``HERMES_SINGLE_QUERY_SESSION``), so interac
   work" rather than parallel work.
 
 Nobody answers or steers a one-shot either, so it also drops what only an interactive user can use:
-``clarify`` (its toolset is disabled for the session), the mid-turn steering briefing in the system prompt,
+``clarify`` (its toolset is disabled for the session), ``schedule_wake`` (the chat closes with the reply, so
+nobody would see the wake), the mid-turn steering briefing in the system prompt,
 and ``delegate_task``'s live-control surface (children are joined inside the call, so ``action``
 list/steer/stop never has a running child to reach). It also skips the session auto-title call: one-shot
 sessions are hidden from every picker, so the title is never shown, and the call is a second paid request
@@ -27,7 +28,7 @@ from typing import Any
 
 # Toolsets a one-shot session never gets (``tools.toolsets.session_disabled_toolsets(oneshot=True)``): the toolset is
 # the surface gate, so the tool list, the tool_search bridge and delegate children all lose them together.
-ONESHOT_DISABLED_TOOLSETS = ("clarify",)
+ONESHOT_DISABLED_TOOLSETS = ("clarify", "wake")
 
 
 def is_single_query_session() -> bool:

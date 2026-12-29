@@ -81,6 +81,17 @@ def profile_has_active_loop(profile_home: Path) -> bool:
     return _gate(profile_home, store_has_active_loop)
 
 
+def profile_has_armed_wake(profile_home: Path) -> bool:
+    from hermes_cli.wake import store_active_wakes
+
+    return _gate(profile_home, lambda store: bool(store_active_wakes(store)))
+
+
+def profile_has_wakeup(profile_home: Path) -> bool:
+    """Whether the ``/loop`` watcher, which also fires self-wakes, has anything to watch in this profile."""
+    return profile_has_active_loop(profile_home) or profile_has_armed_wake(profile_home)
+
+
 def profile_has_pending_handoff(profile_home: Path) -> bool:
     return _gate(profile_home, lambda store: store.coordination.has_pending_handoffs())
 

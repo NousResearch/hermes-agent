@@ -61,6 +61,7 @@ from hermes_cli import _subprocess_compat
 from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
 from hermes_cli.heartbeat import HEARTBEAT_PROMPT_TEMPLATE
 from hermes_cli.loops import WAKEUP_PROMPT_TEMPLATE, load_loop
+from hermes_cli.wake import WAKE_PROMPT_TEMPLATE
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
 logger = logging.getLogger(__name__)
@@ -577,7 +578,7 @@ def _from_the_user(text: str) -> bool:
         return True
     control_frame = r"\[(?:" + "|".join(opener.replace("]", r"\]") for opener in CONTROL_FRAME_OPENERS) + ")"
     recurring = tuple(t.split("{", 1)[0] for t in (HEARTBEAT_PROMPT_TEMPLATE, WAKEUP_PROMPT_TEMPLATE,
-                                                   CONTINUATION_PROMPT_TEMPLATE))
+                                                   CONTINUATION_PROMPT_TEMPLATE, WAKE_PROMPT_TEMPLATE))
     return bool(text) and not (is_user_role_scaffolding({"role": "user", "content": text})
                                or re.match(control_frame, text, re.IGNORECASE) or text.startswith(recurring))
 

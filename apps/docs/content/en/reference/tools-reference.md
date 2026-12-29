@@ -47,6 +47,12 @@ Per-surface behavior:
 
 If the prompt times out part-way, answers the user already locked are kept: the tool result carries them with `"outcome": "timed_out"` and marks the rest `"status": "unanswered"`, so the agent can distinguish a deliberate skip from an absent user. On messaging platforms the result also carries a `"notice"` saying why the wait ended (`[user did not respond within Nm]`, or `[clarify prompt could not be delivered]` when the platform rejected the card — Hermes first retries the question as a plain numbered-list message, and only reports this when that fails too; `[clarify prompt could not be delivered: no chat surface]` when the run has no chat to prompt in), so an undelivered prompt is never reported as user inactivity.
 
+## `wake` toolset
+
+| Tool | Description | Requires environment |
+|------|-------------|----------------------|
+| `schedule_wake` | Wake the agent in this chat once, at a later time (`delay_secs` or `at_iso`, at least 60 seconds away). The `prompt` arrives as a new turn with no user input. One wake per chat; a new one replaces it. Not offered in one-shot runs, cron jobs, subagents, Kanban workers, the API server or ACP. See [Self-Wake](../user-guide/features/self-wake.md). | — |
+
 ## `connections` toolset
 
 One tool for both kinds of external app. A target is a hosted connector account (`"gmail"` or

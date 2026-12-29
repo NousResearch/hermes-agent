@@ -12,6 +12,7 @@
     "../goals",
     "../heartbeat",
     "../loops",
+    "../self-wake",
     "../code-execution",
     "../hooks",
     "../batch-processing"

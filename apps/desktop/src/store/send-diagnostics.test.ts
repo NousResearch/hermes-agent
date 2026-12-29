@@ -31,7 +31,7 @@ vi.mock('@/store/gateway', () => ({
   }
 }))
 
-vi.mock('@/store/profile', () => ({ $activeGatewayProfile: { get: () => routing.activeProfile } }))
+vi.mock('@/api/client', () => ({ getApiRequestProfile: () => routing.activeProfile }))
 
 const { $sendDiagnostics, confirmSendDiagnostics, dismissSendDiagnostics, requestSendDiagnostics } =
   await import('@/store/send-diagnostics')

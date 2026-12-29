@@ -20,9 +20,9 @@
 // user agreed to share.
 import { atom } from 'nanostores'
 
+import { getApiRequestProfile } from '@/api/client'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
-import { $activeGatewayProfile } from '@/store/profile'
 
 export interface SendDiagnosticsResult {
   expiresAt?: string
@@ -82,8 +82,10 @@ export function requestSendDiagnostics(
     phase: 'consent',
     ...options,
     // The profile on screen, not the socket's: a shared backend's socket keeps
-    // its launch profile while the window shows another one.
-    owner: owner ?? { connectionId: activeGatewayConnectionId(), profile: $activeGatewayProfile.get() }
+    // its launch profile while the window shows another one. Read from the request
+    // scope that mirrors it: every error boundary loads this module, and the
+    // profile store would bring its own listeners and timers along.
+    owner: owner ?? { connectionId: activeGatewayConnectionId(), profile: getApiRequestProfile() ?? 'default' }
   })
 }
 

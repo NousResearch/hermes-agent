@@ -13,12 +13,11 @@ vi.mock('@/store/session', () => ({
   setGatewayState: vi.fn()
 }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
-vi.mock('@/store/profile', async () => ({ $activeGatewayProfile: (await import('nanostores')).atom('default') }))
 
 const { closeSecondaryGateways, configureGatewayRegistry, ensureGatewayForProfile, setPrimaryGateway } =
   await import('./gateway')
 
-const { $activeGatewayProfile } = await import('./profile')
+const { setApiRequestProfile } = await import('@/api/client')
 const { confirmSendDiagnostics, dismissSendDiagnostics, requestSendDiagnostics } = await import('./send-diagnostics')
 
 afterEach(() => {
@@ -36,7 +35,8 @@ it('uploads the logs of the profile on screen when it shares the primary socket'
   vi.stubGlobal('hermesDesktop', { getConnection: vi.fn(async (profile: string) => descriptor(profile)) })
   configureGatewayRegistry({
     onActiveConnectionChanged: vi.fn(),
-    onActiveRouteChanged: profile => $activeGatewayProfile.set(profile),
+    // store/profile's mirror of the profile on screen into the request scope.
+    onActiveRouteChanged: setApiRequestProfile,
     onEvent: vi.fn(),
     primaryConnection: () => descriptor('default')
   })

@@ -17,6 +17,21 @@ import {
 import { $activeGatewayProfile } from '@/store/profile'
 import { transcriptTailState } from '@/store/transcript-tail'
 
+function ownerKeyFromScope(
+  scope: null | string | undefined | { connectionId?: null | string; profile?: null | string },
+  fallbackConnectionId: null | string,
+  fallbackProfile?: null | string
+): string {
+  if (typeof scope === 'object' && scope) {
+    return mcpServerLogoOwnerKey(
+      scope.connectionId !== undefined ? scope.connectionId : fallbackConnectionId,
+      scope.profile ?? fallbackProfile
+    )
+  }
+
+  return mcpServerLogoOwnerKey(fallbackConnectionId, scope ?? fallbackProfile)
+}
+
 /** Select the MCP logo map belonging to this transcript's owning (connection, profile)
  *  rather than borrowing the ambient socket profile's map for routed chats or tiles. */
 export function useTranscriptMcpServerLogos(): McpServerLogoMap {
@@ -34,18 +49,15 @@ export function useTranscriptMcpServerLogos(): McpServerLogoMap {
       const owner = resolveActiveTranscriptSession(storedSessionId, runtimeId ?? '')
 
       if (owner) {
-        const scope = profileScopeForTranscriptSession(owner)
-        const connectionId = typeof scope === 'object' && scope ? scope.connectionId : owner.connection_id
-        const profile = typeof scope === 'string' ? scope : (scope?.profile ?? owner.profile)
-        const key = mcpServerLogoOwnerKey(connectionId ?? null, profile)
+        const key = ownerKeyFromScope(profileScopeForTranscriptSession(owner), apiScope.connectionId, owner.profile)
 
         return byOwner[key] ?? EMPTY_LOGO_MAP
       }
 
-      const tailProfile = transcriptTailState(storedSessionId)?.profile
+      const tailScope = transcriptTailState(storedSessionId)?.profile
 
-      if (tailProfile) {
-        const key = mcpServerLogoOwnerKey(apiScope.connectionId, tailProfile)
+      if (tailScope) {
+        const key = ownerKeyFromScope(tailScope, apiScope.connectionId)
 
         return byOwner[key] ?? EMPTY_LOGO_MAP
       }

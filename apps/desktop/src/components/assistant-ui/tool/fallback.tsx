@@ -194,7 +194,12 @@ function ToolPayloadDisclosure({ args, maxChars, result }: { args: unknown; maxC
 }
 
 interface ToolStatusCopy extends ToolOutputPreviewCopy {
+  copyInput: string
+  inputLabel: string
+  inputTruncated: (shown: number, total: number) => string
+  noOutput: string
   outputAlt: string
+  outputLabel: string
   statusDone: string
   statusError: string
   statusRecovered: string
@@ -1064,11 +1069,7 @@ interface ToolEntryBodyProps {
 }
 
 /** Format an input value for display without promising the output Copy button when clipped. */
-function clampInputDisplay(
-  value: string,
-  copy: ReturnType<typeof useI18n>['t']['assistant']['tool'],
-  max = MAX_TOOL_RENDER_CHARS
-): string {
+function clampInputDisplay(value: string, copy: ToolStatusCopy, max = MAX_TOOL_RENDER_CHARS): string {
   if (value.length <= max) {
     return value
   }
@@ -1082,7 +1083,7 @@ function ToolInputSection({
   entries,
   maxRenderChars
 }: {
-  copy: ReturnType<typeof useI18n>['t']['assistant']['tool']
+  copy: ToolStatusCopy
   entries: readonly ToolInputEntry[]
   maxRenderChars?: number
 }) {
@@ -1143,7 +1144,7 @@ function ToolOutputSection({
   showPayload,
   view
 }: {
-  copy: ReturnType<typeof useI18n>['t']['assistant']['tool']
+  copy: ToolStatusCopy
   detailSections: { body: string; summary: string }
   fullHeight: boolean
   hasInlineDiff: boolean

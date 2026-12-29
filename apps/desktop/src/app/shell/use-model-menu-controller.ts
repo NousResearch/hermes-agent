@@ -275,7 +275,10 @@ export function useModelMenuController({
       fast: currentFastMode,
       serviceTier: currentServiceTier,
       model: optionsModel,
-      provider: optionsProvider
+      provider: optionsProvider,
+      standIn: Boolean(
+        currentModel && currentProvider && (currentModel !== optionsModel || currentProvider !== optionsProvider)
+      )
     },
 
     presetFor: (provider, model) => modelPresets[modelPresetKey(provider, model)] ?? {},

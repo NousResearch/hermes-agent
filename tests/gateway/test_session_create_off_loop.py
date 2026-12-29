@@ -89,13 +89,13 @@ async def test_session_create_stages_off_the_loop_and_registers_the_new_session(
     runner._peek_session_state = lambda key: None
     loop_thread = threading.get_ident()
     staged = []
-    real_stage = session_local.stage_local_session
+    real_stage = session_local._begin_staging
 
     def stage(*args, **kwargs):
         staged.append(threading.get_ident())
         return real_stage(*args, **kwargs)
 
-    monkeypatch.setattr(session_local, 'stage_local_session', stage)
+    monkeypatch.setattr(session_local, '_begin_staging', stage)
     try:
         response = await owner.dispatch(
             {'id': 'create', 'method': 'session.create', 'params': _params(home, 'titled', title='Off loop')})
@@ -105,7 +105,7 @@ async def test_session_create_stages_off_the_loop_and_registers_the_new_session(
     assert 'result' in response, response
     sid = response['result']['session_id']
     assert staged, 'session.create never staged the new session'
-    assert loop_thread not in staged, 'stage_local_session ran on the event loop thread'
+    assert loop_thread not in staged, 'the staging read ran on the event loop thread'
     assert authority.persistence.sessions.get(sid) is not None
     assert authority.sessions.get(sid) is not None, 'the new session was not registered on the owner'
 

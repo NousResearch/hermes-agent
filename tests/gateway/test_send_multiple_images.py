@@ -301,7 +301,7 @@ def _ensure_slack_mock():
         return
     slack_mod = MagicMock()
     for name in (
-        "slack_bolt", "slack_bolt.app", "slack_bolt.app.async_app",
+        "slack_bolt", "slack_bolt.app", "slack_bolt.app.async_app", "slack_bolt.async_app",
         "slack_bolt.adapter", "slack_bolt.adapter.socket_mode",
         "slack_bolt.adapter.socket_mode.async_handler",
         "slack_sdk", "slack_sdk.web", "slack_sdk.web.async_client",

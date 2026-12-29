@@ -883,6 +883,72 @@ test('sensitiveFileBlockReason blocks obvious secret file patterns', () => {
   assert.match(String(sensitiveFileBlockReason('/tmp/server-cert.pem')), /\.pem/)
 })
 
+test('sensitiveFileBlockReason sees through the spellings Windows opens as the same file', () => {
+  const refused = [
+    'C:\\certs\\server.pem.',
+    'C:\\certs\\server.pem::$DATA',
+    'C:\\Users\\me\\keys\\id_ed25519::$DATA',
+    'C:\\proj\\.env::$DATA',
+    'C:\\proj\\.env ',
+    'C:\\Users\\me\\.ssh.\\config',
+    'C:\\Users\\me\\.ssh::$INDEX_ALLOCATION\\config',
+    'C:\\Users\\me\\.aws\\credentials::$DATA',
+    'C:\\Users\\me\\.npmrc.',
+    '/home/me/.netrc. .'
+  ]
+
+  const allowed = [
+    'C:\\proj\\.env.example',
+    'C:\\proj\\.gitignore',
+    'C:\\proj\\notes.md:Zone.Identifier',
+    'C:\\proj\\...\\notes.md',
+    '/home/me/proj/notes.',
+    '/home/me/.npmrc/.',
+    '/home/me/.npmrc/..'
+  ]
+
+  for (const filePath of refused) {
+    assert.ok(sensitiveFileBlockReason(filePath, 'win32'), filePath)
+  }
+
+  for (const filePath of allowed) {
+    assert.equal(sensitiveFileBlockReason(filePath, 'win32'), null, filePath)
+  }
+
+  // A drive root keeps its colon, so a store under a Hermes home on a drive is still found.
+  const hermesHome = path.resolve('C:\\Users\\me\\.hermes')
+  setSensitiveHermesHome(hermesHome)
+
+  try {
+    assert.ok(sensitiveFileBlockReason(`${hermesHome}\\auth.json::$DATA`, 'win32'))
+    assert.equal(sensitiveFileBlockReason(`${hermesHome}\\notes.md::$DATA`, 'win32'), null)
+  } finally {
+    setSensitiveHermesHome(null)
+  }
+})
+
+test('sensitiveFileBlockReason keeps such names apart where they are files of their own', () => {
+  const hermesHome = path.resolve('/home/me/.hermes')
+  setSensitiveHermesHome(hermesHome)
+
+  try {
+    for (const platform of ['linux', 'darwin'] as const) {
+      for (const filePath of [
+        `${hermesHome}:demo/vault/notes.md`,
+        '/project/server.pem: renewal notes.md',
+        '/home/me/.ssh./notes.md',
+        '/home/me/.npmrc.'
+      ]) {
+        assert.equal(sensitiveFileBlockReason(filePath, platform), null, filePath)
+      }
+
+      assert.ok(sensitiveFileBlockReason('/home/me/.npmrc', platform))
+    }
+  } finally {
+    setSensitiveHermesHome(null)
+  }
+})
+
 test('path helpers reject blank non-string NUL and Windows device syntax', async () => {
   await rejectsWithCode(resolveReadableFileForIpc('', { purpose: 'File preview' }), 'invalid-path')
   await rejectsWithCode(resolveReadableFileForIpc('   ', { purpose: 'File preview' }), 'invalid-path')
@@ -1490,6 +1556,25 @@ test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leadi
   } finally {
     stat.mockRestore()
   }
+})
+
+test('a path:line link opens the file, unless a file really has that name', () => {
+  withTempDir(dir => {
+    const file = path.join(dir, 'main.py')
+    fs.writeFileSync(file, 'x')
+    const open = (raw: string) => resolvePreviewFilePath(raw, raw, dir, dir, dir, true)
+
+    for (const ref of [`${file}:42`, `${file}:42:3`, `${file}#L42-L58`, 'main.py:42']) {
+      assert.equal(open(ref), file, ref)
+    }
+
+    assert.equal(open(path.join(dir, 'gone.py:42')), path.join(dir, 'gone.py:42'))
+
+    // ':' is not legal in Windows file names, so the literal-name half is '#' only.
+    const literal = path.join(dir, 'main.py#L1')
+    fs.writeFileSync(literal, 'y')
+    assert.equal(open(literal), literal)
+  })
 })
 
 test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {

@@ -18,7 +18,7 @@ def test_new_canary_orders_against_published_legacy_page(request, stamp, advance
     previous = rbt._page("Canary downloads", "v1.2.3+canary.20261020T064100Z", []).encode()
     server.store[key] = (previous, '"old"')
     tag = f"canary.{stamp}-v1.2.3"
-    result = rbt.write_channel_page(tag, {}, base)
+    result = rbt.write_channel_page(tag, [], base)
     assert (result is not None) is advances
     if advances:
         assert recorded_build(server.store[key][0].decode()) == tag

@@ -428,7 +428,7 @@ def _goal_followup_after_turn(
         return goal_followup
     try:
         if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
-            from hermes_cli.goals import count_active_delegations
+            from hermes_cli.goals import count_active_delegations, judge_on_agent_route
             # The internal queue projection also travels through the isolated compute host.
             if isinstance(user_message, tuple):
                 parts = [text for stamp, text in user_message
@@ -436,7 +436,7 @@ def _goal_followup_after_turn(
                 user_message = _ac_batch_text(parts)  # ty: ignore[unresolved-reference]  # server globals
             user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
-            with goal_mgr.unless_replaced():
+            with judge_on_agent_route(session.get("agent")), goal_mgr.unless_replaced():
                 decision = goal_mgr.evaluate_after_turn(
                     raw, user_initiated=bool(user_message), user_message=user_message,
                     active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
@@ -463,7 +463,9 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
             loop_mgr = LoopManager(session_id=loop_sid_key)
             loop_state = loop_mgr.state
             if loop_state is not None and loop_state.awaiting_response:
-                loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
+                from hermes_cli.goals import judge_on_agent_route
+                with judge_on_agent_route(session.get("agent")):
+                    loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
                 if loop_msg := loop_decision.get("message") or "":
                     _emit("status.update", sid, {"kind": "loop", "text": loop_msg})
     except Exception as _loop_exc:
@@ -800,13 +802,14 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     prompt = text
     if isinstance(prompt, str) and "@" in prompt:
         from agent.context_references import preprocess_context_references
+        from agent.compaction.host_views import compaction_config_of
         from agent.model_metadata import get_model_context_length
         ctx_len = get_model_context_length(
             getattr(agent, "model", "") or _resolve_model(),
             base_url=getattr(agent, "base_url", "") or "",
             api_key=getattr(agent, "api_key", "") or "",
             provider=getattr(agent, "provider", "") or "",
-            config_context_length=getattr(agent, "_config_context_length", None))
+            config_context_length=compaction_config_of(agent).config_context_length)
         ctx = preprocess_context_references(
             prompt, cwd=cwd, allowed_root=cwd, context_length=ctx_len)
         if ctx.blocked:
@@ -843,6 +846,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     agent._voice_reasoning_only_pending = isinstance(spoken, str)
     agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
     agent._voice_aside_pending = session.pop("voice_aside", None)
+    from agent.turn_surface_tools import mark_hud_turn
+    mark_hud_turn(agent, bool(session.pop("hud_turn", False)))
     hud_note = _hud_surface_note(session, spoken)
     return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)
@@ -856,7 +861,7 @@ def _invoke_agent(
     """Wire the streaming callbacks and run the conversation into ``st.result``.
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
-    st.compression_count = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
+    st.compression_count = _compression_count(agent)
     # Bot Chat mirrors gateway.stream_consumer: deltas are withheld while the reply could still
     # be a bare silence marker ("NO"->"NO_REPLY") or its last line a closing one
     # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
@@ -1083,11 +1088,18 @@ def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
     return persisted_turn_receipt(
         messages, getattr(st.agent, "_persist_user_message_idx", None), st.history,
         raw, status,
-        compression_unchanged=type(st.compression_count) is int and st.compression_count == getattr(
-            getattr(st.agent, "context_compressor", None), "compression_count", None),
+        compression_unchanged=(type(st.compression_count) is int
+                               and st.compression_count == _compression_count(st.agent)),
         prefix_row_matches=lambda before, after: (
             committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)),
         turn_uids=getattr(st.agent, "_current_turn_uids", ()))
+
+
+def _compression_count(agent) -> int | None:
+    """The agent engine's compaction count, or ``None`` when it has no ``ContextEngine`` to ask."""
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    return engine_outcome(agent_engine(agent)).compression_count
 
 
 def _retain_refused_turn(agent, result: dict) -> None:

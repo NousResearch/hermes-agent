@@ -304,6 +304,13 @@ def build_status_payload(params: Optional[dict[str, Any]] = None) -> dict[str, A
     return {**payload, **_build_portal_status_fields(runtime)} if portal else payload
 
 
+class PeerSubject(str):
+    """An authenticated peer's subject, with the OS user whose login session its process runs in as the
+    kernel reports it (``socket_peer_login_uid``), None when unknown."""
+
+    login_uid: Optional[int] = None
+
+
 class GatewayControlServer:
     """Gateway-owned control socket server (identify/status, v1): ``start()`` after the PID-file claim,
     ``stop()`` on shutdown. ``start()`` reports a bind failure as False and the gateway bootstrap
@@ -557,14 +564,19 @@ class GatewayControlServer:
         if os.name == "nt":
             return None
         try:
-            from hermes_cli.gateway_runtime_discovery import home_mode_unsafe, socket_peer_uid
+            from hermes_cli.gateway_runtime_discovery import home_mode_unsafe, socket_peer_login_uid, socket_peer_uid
             home = self._home
             info = home.lstat()
             if (home.absolute() != home.resolve() or not stat.S_ISDIR(info.st_mode)
                     or info.st_uid != os.getuid() or home_mode_unsafe(info, home)):  # windows-footgun: ok — POSIX-only helper
                 return None
-            uid = socket_peer_uid(writer.get_extra_info("socket"))
-            return f"uid:{uid}" if uid == os.getuid() else None  # windows-footgun: ok — POSIX-only helper
+            peer = writer.get_extra_info("socket")
+            uid = socket_peer_uid(peer)
+            if uid != os.getuid():  # windows-footgun: ok — POSIX-only helper
+                return None
+            subject = PeerSubject(f"uid:{uid}")
+            subject.login_uid = socket_peer_login_uid(peer)
+            return subject
         except OSError:
             return None
 
@@ -610,6 +622,43 @@ class _PipeControlProtocol(asyncio.Protocol):
                 self._transport.close()
 
 
+def query_gateway_control_response(
+    home: Path,
+    verb: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    timeout: float = _DEFAULT_CLIENT_TIMEOUT,
+    require_absent_pipe: bool = False,
+    server_matches: Callable[[int], bool] | None = None,
+) -> tuple[Optional[dict[str, Any]], bool, Optional[str]]:
+    """Like :func:`query_gateway_control_checked`, also returning the error string on ``ok: false``."""
+    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
+    if params is not None:
+        payload["params"] = params
+    request = json.dumps(payload).encode("utf-8") + b"\n"
+    try:
+        if _IS_WINDOWS:
+            raw, reached = _query_windows_pipe_with_status(
+                Path(home), request, timeout, require_absent_pipe=require_absent_pipe, server_matches=server_matches)
+        else:
+            raw, reached = _query_unix_socket_with_status(Path(home), request, timeout)
+    except (OSError, RuntimeError, ValueError):
+        return None, True, None
+    if not raw:
+        return None, reached, None
+    try:
+        response = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, True, "malformed gateway control response"
+    if not isinstance(response, dict):
+        return None, True, "malformed gateway control response"
+    if response.get("ok") is True:
+        result = response.get("result")
+        return (result if isinstance(result, dict) else None), True, None
+    error = response.get("error")
+    return None, True, (error.strip() if isinstance(error, str) and error.strip() else None)
+
+
 def query_gateway_control_checked(
     home: Path,
     verb: str,
@@ -628,26 +677,11 @@ def query_gateway_control_checked(
     ``(None, True)`` so callers do not send a second copy of a request the gateway may already run.
     With ``require_absent_pipe``, a Windows access refusal is inconclusive, not proof that a
     legacy gateway has no listener. Never raises."""
-    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
-    if params is not None:
-        payload["params"] = params
-    request = json.dumps(payload).encode("utf-8") + b"\n"
-    try:
-        if _IS_WINDOWS:
-            raw, reached = _query_windows_pipe_with_status(
-                Path(home), request, timeout, require_absent_pipe=require_absent_pipe, server_matches=server_matches)
-        else:
-            raw, reached = _query_unix_socket_with_status(Path(home), request, timeout)
-    except (OSError, RuntimeError, ValueError):
-        return None, True
-    if not raw:
-        return None, reached
-    try:
-        response = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return None, True
-    result = response.get("result") if isinstance(response, dict) and response.get("ok") is True else None
-    return (result if isinstance(result, dict) else None), True
+    result, reached, _error = query_gateway_control_response(
+        home, verb, params=params, timeout=timeout,
+        require_absent_pipe=require_absent_pipe, server_matches=server_matches,
+    )
+    return result, reached
 
 
 def query_gateway_control(home: Path, verb: str, *, params: Optional[dict[str, Any]] = None,

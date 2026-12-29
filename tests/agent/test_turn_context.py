@@ -14,6 +14,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.agent_init import _USAGE_STATE, _set_defaults
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -39,8 +41,11 @@ class _FakeGuardrails:
         self.reset_called = True
 
 
-class _FakeAgent:
+class _FakeAgent(CompactionHostDefaults):
     """Minimal stand-in covering only what the prologue touches."""
+
+    # Installed from agent_init._USAGE_STATE in __init__; declared for the type checker.
+    _user_turn_count: int
 
     def __init__(self):
         self.session_id = "sess-1"
@@ -76,9 +81,13 @@ class _FakeAgent:
         self._cached_system_prompt: str | None = "SYSTEM"
         self._memory_store = None
         self._memory_manager = None
+        self.prefill_messages = []
+        self.ephemeral_system_prompt = None
+        self._session_db = None
         self._memory_nudge_interval = 0
         self._turns_since_memory = 0
-        self._user_turn_count = 0
+        # The per-session usage state normal init installs (usage anchors, turn counter, session totals).
+        _set_defaults(self, _USAGE_STATE)
         self._todo_store = _FakeTodoStore()
         self._tool_guardrails = _FakeGuardrails()
         self._compression_warning = None
@@ -206,7 +215,7 @@ def test_warm_agent_returns_to_terminal_after_a_long_desktop_turn():
 
 def test_cold_restore_rechecks_the_surface_when_compaction_drops_the_notice(monkeypatch):
     from agent.surface_switch import stage_surface_switch_note
-    from agent.turn_context_compaction import CompactionOutcome
+    from agent.compaction.turn.preflight_flow import CompactionOutcome
     from gateway.session_surface import arm_surface_turn, surface_turn_scope
 
     agent = _FakeAgent()
@@ -227,7 +236,7 @@ def test_cold_restore_rechecks_the_surface_when_compaction_drops_the_notice(monk
                                  current_turn_user_idx=0, compressed=True)
 
     agent._cached_system_prompt = None
-    monkeypatch.setattr("agent.turn_context_compaction.run_turn_start_compaction", compress)
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow.run_turn_start_compaction", compress)
     ctx = _build(agent, user_message="Send it", conversation_history=history, restore_or_build_system_prompt=restore)
     assert "MEDIA:/absolute/path/to/file" in ctx.messages[-1]["api_content"]
 
@@ -351,14 +360,14 @@ _PRIOR_TURN = [{"role": "user", "content": _PREVIOUS}, {"role": "assistant", "co
 
 def _carrier(ask: str = "Round-trip the ShapeIndex.") -> str:
     """A compaction summary flipped into the user role, with the live ask merged after its end marker."""
-    from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
 
     return f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n{_SUMMARY_END_MARKER}" + (f"\n\n{ask}" if ask else "")
 
 
 def _compaction_returning_history(history_for):
     """A turn-start compaction that hands back what ``conversation_history_after_compression`` does."""
-    from agent.turn_context_compaction import CompactionOutcome
+    from agent.compaction.turn.preflight_flow import CompactionOutcome
 
     def run(agent, *, messages, active_system_prompt, current_turn_user_idx, **_):
         return CompactionOutcome(
@@ -419,7 +428,7 @@ def test_providers_get_what_the_person_last_asked(history, compaction, expected,
     end-of-turn recall on it, and a provider may save no transcript of its own. Turn-start compaction
     rebinds the history after this turn's message is appended, so the value has to be read before it."""
     if compaction is not None:
-        monkeypatch.setattr("agent.turn_context_compaction.run_turn_start_compaction", compaction)
+        monkeypatch.setattr("agent.compaction.turn.preflight_flow.run_turn_start_compaction", compaction)
     agent, mm = _agent_with_memory_manager()
 
     _build(agent, user_message="Now decode it back.", conversation_history=history)
@@ -431,7 +440,7 @@ def test_providers_get_what_the_person_last_asked(history, compaction, expected,
 def test_compaction_around_a_multimodal_turn_keeps_the_typed_ask(force_user_leading):
     """Compaction can wrap the turn before its context is appended (turn-start) or after (a later
     pass); either way the stamp names the person's ask, never the summary or the injected notes."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.turn_context import (
         _previous_user_message_text, _stamp_typed_ask_once, append_notes_to_multimodal_content,
     )

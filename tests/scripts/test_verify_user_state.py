@@ -521,6 +521,29 @@ def test_a_sidecar_vanishing_mid_walk_is_not_a_scan_crash(tmp_path, monkeypatch)
         vus.snapshot_home(str(home))
 
 
+@pytest.mark.parametrize(("name", "tolerated"), [("executions.db-journal", True), ("jobs.json", False)])
+def test_a_file_vanishing_before_the_walk_stats_it(tmp_path, monkeypatch, name, tolerated):
+    """The gateway closes its connection between the walk's listdir and its first lstat."""
+    home = _home(tmp_path)
+    gone = home / "cron" / name
+    gone.parent.mkdir(exist_ok=True)
+    gone.write_text("x")
+    real = os.listdir
+
+    def listdir(path):
+        names = real(path)
+        if Path(path) == gone.parent:
+            gone.unlink(missing_ok=True)
+        return names
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    if tolerated:
+        assert f"cron/{name}" not in _snapshot(home)["entries"]
+    else:
+        with pytest.raises(FileNotFoundError):
+            _snapshot(home)
+
+
 def test_a_held_lock_file_is_recorded_without_reading_it(tmp_path, monkeypatch):
     """Windows: a gateway's msvcrt-held gateway.lock raises Errno 13 on read (live on the leg)."""
     home = tmp_path / "home"
@@ -664,6 +687,27 @@ def _write_good_backup(base_dir, stamp, body="model: a\n"):
     path = os.path.join(base_dir, "backups", "config", f"config.yaml.good.{stamp}")
     _write(path, body)
     return path
+
+
+@pytest.mark.parametrize(("name", "tolerated"), [("config.yaml.good.20260101-000000", True), ("notes.txt", False)])
+def test_only_a_rotated_backup_may_vanish_before_its_digest(tmp_path, monkeypatch, name, tolerated):
+    """The gateway's rotation drops the oldest backup between the walk's stat and its read."""
+    home = _home(tmp_path)
+    gone = home / "profiles" / "work" / "backups" / "config" / name
+    _write(str(gone), "model: a\n")
+    real = vus._sha256_file
+
+    def racing(path):
+        if Path(path) == gone:
+            gone.unlink()
+        return real(path)
+
+    monkeypatch.setattr(vus, "_sha256_file", racing)
+    if tolerated:
+        assert f"profiles/work/backups/config/{name}" not in _snapshot(home)["entries"]
+    else:
+        with pytest.raises(vus.ScanError):
+            _snapshot(home)
 
 
 @pytest.mark.parametrize("name", ["work", "profiles"])

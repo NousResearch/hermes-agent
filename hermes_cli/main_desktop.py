@@ -21,7 +21,9 @@ import time as _time_mod
 
 from pathlib import Path
 from typing import Callable, Optional
-from hermes_cli.desktop_console import desktop_console_output, desktop_launch_notice
+from hermes_cli.desktop_console import (
+    desktop_console_output, desktop_launch_notice, run_attached, tell_after_ctrl_c,
+)
 from hermes_platform.host import facts
 
 # Log-record parity with the origin module.
@@ -1556,8 +1558,8 @@ def _desktop_launch_env(args: argparse.Namespace) -> tuple[dict, list[str]]:
     """Electron child env + config-supplied extra flags. ``desktop.*`` config is bridged to env vars
     Electron already reads; an explicit env var wins over config (and over keychain detection)."""
     from hermes_constants import socket_safe_tmpdir, with_hermes_node_path
-    # with_hermes_node_path() copies os.environ when called with no arg.
-    env = with_hermes_node_path()
+    from hermes_cli.bundled_app import desktop_app_env
+    env = desktop_app_env(with_hermes_node_path())
     tmpdir = env.get("TMPDIR", "")
     if sys.platform == "linux" and len(os.fsencode(tmpdir)) > _ELECTRON_TMPDIR_MAX_BYTES:
         # A longer TMPDIR hangs requestSingleInstanceLock(). Only Chromium's socket dir moves:
@@ -1884,19 +1886,16 @@ def cmd_gui(args: argparse.Namespace):
         sys.exit(0)
     with desktop_console_output(source_mode=source_mode) as streams:
         try:
-            launch_result = subprocess.run(
-                launch_command, cwd=desktop_dir, env=env, check=False, pass_fds=pass_fds, **streams
-            )
+            returncode = run_attached(launch_command, cwd=desktop_dir, env=env, pass_fds=pass_fds, **streams)
         except KeyboardInterrupt:
             # Ctrl-C in the terminal the launcher is attached to is the user
             # closing the Desktop, not a launcher crash. Exit cleanly instead
-            # of dumping a KeyboardInterrupt traceback from subprocess.run
-            # (#59848).
-            print("\n✓ Hermes Desktop closed.")
+            # of dumping a KeyboardInterrupt traceback (#59848).
+            tell_after_ctrl_c("\n✓ Hermes Desktop closed.")
             sys.exit(0)
     if deferred_entry is not None:
         deferred_entry.finish()
-    sys.exit(launch_result.returncode)
+    sys.exit(returncode)
 
 
 def _explicit_profile_args() -> list[str]:

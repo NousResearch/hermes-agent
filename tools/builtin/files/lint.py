@@ -78,6 +78,13 @@ _LINTER_UNUSABLE_PATTERNS = {
 _NPM_OFFLINE = re.compile(r'^npm (?:error|err!) code (?:enotcached|enotfound|eai_again)\s*$', re.MULTILINE)
 
 
+def _file_operand(path: str) -> str:
+    """``path`` as a command argument that is read as a file: a relative name starting with ``-`` or
+    ``@`` gets a ``./`` prefix.  The linters and ``cat`` otherwise take it for an option or (``tsc``)
+    a response file, and ``tsc`` has no ``--`` separator to say otherwise."""
+    return f"./{path}" if path.startswith(("-", "@")) else path
+
+
 def _looks_like_linter_unusable(base_cmd: str, output: str) -> bool:
     """True iff ``output`` from ``base_cmd`` (first word of the linter cmd) says the tool itself couldn't run."""
     patterns = _LINTER_UNUSABLE_PATTERNS.get(base_cmd)
@@ -170,7 +177,7 @@ class Linter:
         inproc = LINTERS_INPROC.get(ext)
         if inproc is not None:
             if content is None:
-                read_result = self.shell.run(f"cat {self.shell.quote(path)} 2>/dev/null")
+                read_result = self.shell.run(f"cat {self.shell.quote(_file_operand(path))} 2>/dev/null")
                 if read_result.exit_code != 0:
                     return LintResult(skipped=True, message=f"Failed to read {path} for lint")
                 content = read_result.stdout or ""
@@ -205,7 +212,7 @@ class Linter:
             if not self.shell.has_command(base_cmd):
                 return LintResult(skipped=True, message=f"{base_cmd} not available")
             # Native Windows binaries need C:/... not MSYS /c/... (→ phantom ENOENT).
-            result = self.shell.run(linter_cmd.replace("{file}", self.shell.quote_native(path)), timeout=30)
+            result = self.shell.run(linter_cmd.replace("{file}", self.shell.quote_native(_file_operand(path))), timeout=30)
         if result.exit_code != 0 and _looks_like_linter_unusable(base_cmd, result.stdout):
             cleaned = strip_ansi(result.stdout).strip()
             # Collapse to one line — the npx banner is multi-line ASCII art.
@@ -225,7 +232,7 @@ class Linter:
             path, cwd = _msys_to_windows_path(path), cwd and _msys_to_windows_path(cwd)
         try:
             proc = subprocess.run(
-                [executable, *args, path], cwd=cwd or None, env=hermes_constants.with_hermes_node_path(hermes_subprocess_env()),
+                [executable, *args, _file_operand(path)], cwd=cwd or None, env=hermes_constants.with_hermes_node_path(hermes_subprocess_env()),
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=windows_hide_flags(), check=False)
         except subprocess.TimeoutExpired:

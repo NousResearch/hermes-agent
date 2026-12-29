@@ -21,7 +21,7 @@ import os
 import re
 import time
 import uuid
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -80,6 +80,22 @@ def _pending_files(subsystem: str) -> list:
     return list(d.glob("*.json")) if d.exists() else []
 
 
+def _return_to_home_owner(pending: Path, subsystem: str) -> None:
+    """Under sudo, give root-owned pending folders to the home's owner, whom an owner-only root folder would lock
+    out of the review. Never through a link, and a folder another account set up keeps its owner."""
+    if getattr(os, "geteuid", lambda: 1)() != 0:
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with suppress(OSError), ExitStack() as stack:  # best effort: a failed hand-over must not lose the write
+        owner = pending.parent.stat()
+        parent = None
+        for name in (pending, subsystem):
+            parent = os.open(name, flags, dir_fd=parent)
+            stack.callback(os.close, parent)
+            if os.fstat(parent).st_uid == 0:
+                os.fchown(parent, owner.st_uid, owner.st_gid)
+
+
 def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
     """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
@@ -95,7 +111,10 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
         path = _pending_path(subsystem, pid)
         # Records hold memory and skill text. Closing the folder also covers records older versions wrote 0644.
         mkdir_under_hermes_home(path.parent)  # first: a deleted profile's home must not come back
-        ensure_private_store(path.parent.parent)
+        pending = path.parent.parent
+        # A linked folder may be shared on purpose, and chmod would follow the link: its target keeps its mode.
+        if not pending.is_symlink() and ensure_private_store(pending) != -1:
+            _return_to_home_owner(pending, subsystem)
         atomic_json_write(path, record)
     except Exception as e:  # pragma: no cover - disk failure path
         logger.error("Failed to stage pending %s write: %s", subsystem, e, exc_info=True)

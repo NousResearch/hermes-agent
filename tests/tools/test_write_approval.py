@@ -190,6 +190,71 @@ def test_pending_records_are_closed_to_other_accounts(hermes_home, monkeypatch, 
     assert stat.S_IMODE(pending.stat().st_mode) == (0o755 if shared_mounts else 0o700)
 
 
+@pytest.mark.platforms("posix")
+def test_staging_through_a_linked_folder_keeps_the_targets_mode(hermes_home, tmp_path, monkeypatch):
+    """A ``pending`` the user linked elsewhere may be shared on purpose: staging works and leaves its mode alone."""
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: False)
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    (Path(hermes_home) / "pending").symlink_to(shared)
+    record = wa.stage_write(wa.MEMORY, {"action": "add", "content": "x"}, summary="x", origin="foreground")
+    assert wa.get_pending(wa.MEMORY, record["id"]) == record
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o775
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("euid, folder_uid, shared_mounts, handed_over", [
+    (0, 0, False, True),
+    (0, 0, True, False),  # container: modes and owners stay as they are
+    (0, 4242, False, False),  # set up by another account
+    (1000, 0, False, False),
+])
+def test_root_hands_the_closed_folders_to_the_homes_owner(
+        hermes_home, monkeypatch, euid, folder_uid, shared_mounts, handed_over):
+    """Under sudo the owner-only folder must shut out other accounts, not the user who reviews the records."""
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: shared_mounts)
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    given = {}
+    real_fstat = os.fstat
+
+    def fstat(fd):
+        fields = list(real_fstat(fd))
+        fields[stat.ST_UID] = folder_uid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "geteuid", lambda: euid)
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: given.update({real_fstat(fd).st_ino: (uid, gid)}))
+    record = wa.stage_write(wa.SKILLS, {"action": "create", "content": "x"}, summary="x", origin="foreground")
+    assert wa.get_pending(wa.SKILLS, record["id"]) == record
+    home = Path(hermes_home)
+    owner = (home.stat().st_uid, home.stat().st_gid)
+    folders = (home / "pending", home / "pending" / wa.SKILLS)
+    assert given == ({f.stat().st_ino: owner for f in folders} if handed_over else {})
+
+
+@pytest.mark.platforms("posix")
+def test_a_failed_hand_over_keeps_the_staged_write(hermes_home, monkeypatch):
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: False)
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    attempts = []
+
+    def no_folder_fd(path, flags, *args, **kwargs):
+        if flags & os.O_NOFOLLOW and flags & os.O_DIRECTORY:
+            attempts.append(path)
+            raise PermissionError(path)
+        return real_open(path, flags, *args, **kwargs)
+
+    real_open = os.open
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "open", no_folder_fd)
+    record = wa.stage_write(wa.MEMORY, {"action": "add", "content": "x"}, summary="x", origin="foreground")
+    assert attempts
+    assert wa.get_pending(wa.MEMORY, record["id"]) == record
+
+
 def test_staging_does_not_recreate_a_deleted_profile(hermes_home, monkeypatch):
     home = Path(hermes_home) / "profiles" / "gone"
     home.parent.mkdir()

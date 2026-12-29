@@ -8,7 +8,7 @@ so every surface renders one structured signal instead of re-parsing error text.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Optional
+from typing import Any, Optional
 
 from utils import base_url_host_matches
 
@@ -56,6 +56,12 @@ _PROVIDERS: tuple[_Provider, ...] = (
     _Provider("Google AI", "https://aistudio.google.com/app/billing", ("google", "gemini"), ("generativelanguage.googleapis.com",)),
     _Provider("Cohere", "https://dashboard.cohere.com/billing", ("cohere",)),
     _Provider("Moonshot AI", "https://platform.moonshot.ai/console/pay", ("moonshot",)),
+    _Provider("Alibaba Cloud", "https://usercenter2-intl.console.alibabacloud.com/billing/#/account/overview",
+              ("alibaba", "alibaba-coding-plan", "alibaba-token-plan"),
+              ("dashscope-intl.aliyuncs.com", "coding-intl.dashscope.aliyuncs.com", "token-plan.ap-southeast-1.maas.aliyuncs.com")),
+    _Provider("Alibaba Cloud", "https://usercenter2.aliyun.com/home",  # after the row above: its host covers coding-intl
+              ("alibaba-cn", "alibaba-coding-plan-cn", "alibaba-token-plan-cn"),
+              ("dashscope.aliyuncs.com", "token-plan.cn-beijing.maas.aliyuncs.com")),
     _Provider("NVIDIA", "https://build.nvidia.com/settings/billing", ("nvidia",)),
 )
 
@@ -77,11 +83,13 @@ def _nous_billing_url() -> Optional[str]:
 
 
 def _resolve_provider_link(slug: str, base_url: str) -> tuple[str, Optional[str]]:
-    """Resolve ``(label, url)``: exact slug → base_url host → readable-label fallback."""
+    """Resolve ``(label, url)``: exact slug → base_url host → readable-label fallback. Of two pages of one
+    vendor (Alibaba's China and international portals) the endpoint decides."""
     base = str(base_url or "")
-    hit = _BY_SLUG.get(slug) or next(
-        (p for p in _PROVIDERS if any(base_url_host_matches(base, host) for host in p.hosts)), None
-    )
+    by_host = next((p for p in _PROVIDERS if any(base_url_host_matches(base, host) for host in p.hosts)), None)
+    hit = _BY_SLUG.get(slug) or by_host
+    if hit and by_host and hit.label == by_host.label:
+        hit = by_host
     if hit:
         return hit.label, hit.url
     return slug.replace("_", " ").replace("-", " ").strip().title() or "your provider", None
@@ -97,8 +105,9 @@ def build_billing_block(*, provider: str, base_url: str, model: str, message: st
     return BillingBlock(slug, label, model, url, False, message or "")
 
 
-def format_provider_billing_guidance(*, provider: str, base_url: str, model: str) -> str:
-    """Actionable text guidance for a third-party billing/entitlement failure."""
+def format_provider_billing_guidance(*, provider: str, base_url: str, model: str, reported: str = "") -> str:
+    """Actionable text guidance for a third-party billing/entitlement failure. ``reported`` is a provider
+    profile's own sentence for this refusal, used in place of the generic cause and next step."""
     slug = (provider or "").strip().lower()
     model_label = (model or "").strip() or "the selected model"
     if slug in ("google-ai-ultra", "google-account"):
@@ -109,9 +118,18 @@ def format_provider_billing_guidance(*, provider: str, base_url: str, model: str
         ])
     link = build_billing_block(provider=provider, base_url=base_url, model=model)
     provider_label = link.provider_label or (provider or "").strip() or "the selected provider"
-    return "\n".join([
+    cause = [reported] if reported else [
         f"{provider_label} reported that billing, credits, or account entitlement is exhausted for {model_label}.",
         "Add credits or update billing with that provider, then retry.",
+    ]
+    return "\n".join([
+        *cause,
         *([f"{provider_label} billing: {link.billing_url}"] if link.billing_url else []),
         "You can switch providers temporarily with /model <model> --provider <provider>.",
     ])
+
+
+def profile_billing_copy(classified: Any) -> str:
+    """A provider profile's own sentence for a billing refusal; a usage-window 402 words its own result."""
+    context = getattr(classified, "error_context", None) or {}
+    return "" if context.get("usage_window") else str(context.get("display_message") or "")

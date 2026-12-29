@@ -504,6 +504,10 @@ Set `HERMES_QWEN_BASE_URL` only if the portal endpoint relocates (default: `http
 `qwen-oauth` used the consumer Qwen Portal through the old Qwen CLI login, which is discontinued. The `alibaba` provider uses Qwen Cloud (Alibaba DashScope) with a `DASHSCOPE_API_KEY`, and `alibaba-token-plan` / `alibaba-coding-plan` use Alibaba Cloud's subscription keys. Both route to Qwen-family models but live at different endpoints.
 :::
 
+### Alibaba Cloud account errors
+
+An overdue payment (`Arrearage`, `PrepaidBillOverdue`, `PostpaidBillOverdue`), a used-up free quota (`AllocationQuota.FreeTierOnly`) or a spent Model Studio budget (`BudgetLimitExceeded`) is an account problem, not a bad API key. Hermes says which one it is, links the billing page and moves to your [fallback provider](../user-guide/features/fallback-providers.md) if you have one. For the free quota, turn off **Free Quota Only** in the Model Studio console to keep using the model on a paid basis.
+
 ### Alibaba Cloud (Coding Plan)
 
 If you're subscribed to Alibaba's **Coding Plan** (a pricing SKU separate from standard DashScope API access), Hermes exposes it as its own first-class provider: `alibaba-coding-plan`. Endpoint: `https://coding-intl.dashscope.aliyuncs.com/v1`. It's OpenAI-compatible like the regular `alibaba` provider but with a different base URL and billing surface.

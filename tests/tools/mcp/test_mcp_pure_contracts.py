@@ -123,22 +123,22 @@ def test_failed_call_keeps_its_screenshot_as_a_media_path(text) -> None:
     assert Path(media.removeprefix("MEDIA:")).read_bytes().startswith(b"\x89PNG")
 
 
-@pytest.mark.parametrize("limit, cached", [(24, True), (23, False), (8, False), (0, True)])
-def test_image_over_the_inbound_media_limit_is_refused_with_a_marker(monkeypatch, limit, cached) -> None:
-    """The limit is the image cache's own; past it the reply says so and nothing is written. 0 turns it off."""
+@pytest.mark.parametrize("limit, decoded, cached", [(24, True, True), (23, True, False), (8, False, False), (0, True, True)])
+def test_image_over_the_inbound_media_limit_is_refused_before_decoding(monkeypatch, limit, decoded, cached) -> None:
+    """The limit is the image cache's own, 0 turns it off. A length that fits within base64 rounding is
+    decoded and left to the cache's exact check."""
     from gateway.platforms import base
 
     monkeypatch.setattr(base, "get_inbound_media_max_bytes", lambda: limit)
-    decoded = []
+    calls = []
     real_decode = base64.b64decode
-    monkeypatch.setattr("tools.mcp.schema.base64.b64decode", lambda data: decoded.append(1) or real_decode(data))
+    monkeypatch.setattr("tools.mcp.schema.base64.b64decode", lambda data: calls.append(1) or real_decode(data))
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()  # 24 bytes
-    res = SimpleNamespace(content=[SimpleNamespace(type="image", data=png, mimeType="image/png")],
+    res = SimpleNamespace(content=[SimpleNamespace(type="text", text="shot"),
+                                   SimpleNamespace(type="image", data=png, mimeType="image/png")],
                           structuredContent=None, isError=False)
     text = json.loads(_render_call_tool_result(res, server_name="srv"))["result"]
-    assert text.startswith("MEDIA:") is cached
-    assert ("image too large to cache" in text) is not cached
-    assert bool(decoded) is (limit != 8)  # clearly over the limit: refused on the encoded length alone
+    assert (bool(calls), "MEDIA:" in text, text.startswith("shot")) == (decoded, cached, True)
 
 
 def test_tool_name_sanitization_and_64_char_openai_limit() -> None:

@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setSessionArchived } from '@/hermes'
 import { en } from '@/i18n/en'
 import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
+import { $profiles } from '@/store/profile'
 import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from '@/store/session'
+import { $settingsScopeOverride } from '@/store/settings-scope'
+import { stubMenuDomApis } from '@/test/jsdom'
 import type { SessionInfo } from '@/types/hermes'
 
 import { SessionsSettings } from './sessions-settings'
@@ -19,7 +22,6 @@ vi.mock('@/i18n', () => ({
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getHermesConfigRecord: vi.fn().mockResolvedValue({ config: {} }),
   setSessionArchived: vi.fn().mockResolvedValue(undefined)
 }))
 
@@ -65,6 +67,80 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   resetArchiveUndoHistory()
+})
+
+describe('SessionsSettings auto-archive', () => {
+  const copy = settingsPagesCopy('en').archiveChats
+  const profiles = [{ name: 'default', is_default: true }, { name: 'worker' }]
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    $settingsScopeOverride.set(null)
+    $profiles.set([])
+  })
+
+  it('reads and saves the selected profile’s period across Settings visits', async () => {
+    stubMenuDomApis()
+    let worker = { sessions: { auto_archive: true, auto_archive_days: 30 } }
+    const api = vi.fn(async ({ path, profile, method, body }) => {
+      if (path === '/api/profiles') {
+        return { profiles }
+      }
+      if (method === 'PUT') {
+        worker = body.config
+
+        return { ok: true }
+      }
+
+      return profile === 'worker' ? worker : {}
+    })
+    vi.stubGlobal('hermesDesktop', { api })
+    $settingsScopeOverride.set('worker')
+    const page = render(<SessionsSettings />)
+
+    const period = await screen.findByRole('combobox', { name: copy.period })
+    expect(period.textContent).toBe(copy.afterDays(30))
+    expect(screen.getByRole('status').textContent).toContain(en.settings.sessions.autoArchiveTitle)
+    fireEvent.keyDown(period, { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: copy.afterDays(14) }))
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: '/api/config',
+        profile: 'worker',
+        method: 'PUT',
+        body: { config: { sessions: { auto_archive: true, auto_archive_days: 14 } } }
+      })
+    )
+    page.unmount()
+    render(<SessionsSettings />)
+    expect((await screen.findByRole('combobox', { name: copy.period })).textContent).toBe(copy.afterDays(14))
+    fireEvent.click(screen.getByRole('button', { name: 'Hermes' }))
+    expect((await screen.findByRole('combobox', { name: copy.period })).textContent).toBe(copy.off)
+  })
+
+  it('ignores a late read from the previous profile without closing the shared archive', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    const api = vi.fn(async ({ path, profile }) => {
+      if (path === '/api/profiles') {
+        return { profiles }
+      }
+
+      return profile === 'worker' ? pending.promise : { sessions: { auto_archive: true, auto_archive_days: 30 } }
+    })
+    vi.stubGlobal('hermesDesktop', { api })
+    $settingsScopeOverride.set('worker')
+    render(<SessionsSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }))
+    await screen.findByText('archived room')
+    fireEvent.click(await screen.findByRole('button', { name: 'Hermes' }))
+    await screen.findByRole('combobox', { name: copy.period })
+    await act(async () => pending.resolve({}))
+
+    expect(screen.getByRole('combobox', { name: copy.period }).textContent).toBe(copy.afterDays(30))
+    expect(screen.getByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('SessionsSettings unarchive', () => {

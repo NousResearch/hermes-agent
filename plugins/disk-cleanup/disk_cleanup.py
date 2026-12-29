@@ -139,7 +139,7 @@ def _is_protected_dir(p: Path) -> bool:
     if not p.is_dir():
         return False
     with contextlib.suppress(ValueError, OSError):
-        rel = p.resolve().relative_to(get_hermes_home())
+        rel = p.resolve().relative_to(get_hermes_home().resolve())
         return not rel.parts or rel.parts[0] in _EMPTY_DIR_PROTECTED_TOP_LEVEL
     return False
 
@@ -156,7 +156,7 @@ def _protected_cron_paths(home: Path) -> frozenset:
 # Paths under $HERMES_HOME that must NEVER be deleted by quick(), regardless of what the stored category
 # says. This is a defense-in-depth guard against stale tracked.json entries from before #34840.
 def _is_protected_cron_path(p: Path) -> bool:
-    return str(p.resolve()) in _protected_cron_paths(get_hermes_home())
+    return str(p.resolve()) in _protected_cron_paths(get_hermes_home().resolve())
 
 
 def fmt_size(n: float) -> str:
@@ -210,17 +210,36 @@ def forget(path_str: str) -> int:
     return removed
 
 
+def _still_in_place(p: Path) -> bool:
+    """True when no link added below HERMES_HOME or ``/tmp/hermes-*`` sends tracked *p* elsewhere.
+
+    The root itself may be a link: a home moved to another disk, or macOS ``/tmp``.
+    """
+    home, tmp = get_hermes_home(), Path("/tmp")  # no-tmp: ok — safe root, not a scratch path
+    try:
+        resolved = p.resolve()
+        for root in (home, home.resolve()):
+            if p.is_relative_to(root):
+                return resolved == root.resolve() / p.relative_to(root)
+        for root in (tmp, tmp.resolve()):
+            if p.is_relative_to(root):
+                return is_safe_path(p) and resolved == root.resolve() / p.relative_to(root)
+    except (OSError, RuntimeError):
+        pass
+    return False
+
+
 def _live_items(tracked: list[dict], now: datetime, *, log_stale: bool = False) -> Iterator[tuple[dict, Path, int]]:
-    """Yield ``(item, path, age_days)`` for entries whose path still exists inside the safe roots.
+    """Yield ``(item, path, age_days)`` for entries whose path still exists where it was tracked.
 
     ``track()`` checked the path once; a parent directory replaced by a link since then would make
     a cleanup delete files somewhere else.
     """
     for item in tracked:
         p = Path(item["path"])
-        if not is_safe_path(p):
+        if not _still_in_place(p):
             if log_stale:
-                _log(f"REJECT: {p} (outside HERMES_HOME; removed from tracking)")
+                _log(f"REJECT: {p} (no longer where it was tracked; removed from tracking)")
         elif p.exists():
             yield item, p, (now - datetime.fromisoformat(item["timestamp"])).days
         elif log_stale:

@@ -11,6 +11,7 @@ import asyncio
 import json
 from typing import Any, Dict, List, Optional
 
+import httpx
 import pytest
 
 from agent import video_gen_registry
@@ -96,6 +97,18 @@ class TestXAIEndpoint:
         assert result["success"] is True
         assert _last_post(captured)["url"].endswith("/videos/generations")
         assert result["modality"] == "text"
+
+    def test_timeout_names_the_paid_job(self, xai_provider, monkeypatch):
+        async def pending(self, url, **kwargs):
+            return _FakeResponse(200, {"status": "pending"})
+        monkeypatch.setattr(_FakeAsyncClient, "get", pending)
+        result = xai_provider[0].generate("a dog on a skateboard")
+        assert result["error_type"] == "timeout" and "req-123" in result["error"]
+
+        async def dropped(self, url, **kwargs):
+            raise httpx.ReadTimeout("")
+        monkeypatch.setattr(_FakeAsyncClient, "get", dropped)
+        assert "req-123" in xai_provider[0].generate("a dog on a skateboard")["error"]
 
     def test_image_to_video_hits_generations(self, xai_provider):
         provider, captured = xai_provider

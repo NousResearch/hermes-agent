@@ -527,21 +527,6 @@ def _get_managed_fal_video_client(managed_gateway):
         return _managed_fal_video_client
 
 
-def _gateway_refusal_detail(exc: BaseException) -> Optional[str]:
-    """``CODE: message (code: …, field: …)`` from a managed-gateway JSON error body (e.g. a media op's
-    ``FAL_VIDEO_SOURCE_NOT_OWNED``), else None, so a refusal is reported as itself, not as a disabled model."""
-    response = getattr(exc, "response", None)
-    try:
-        error = response.json().get("error") if response is not None else None
-    except (ValueError, AttributeError):  # non-JSON body, or JSON that is not an object
-        return None
-    if not isinstance(error, dict) or not (error.get("code") or error.get("message")):
-        return None
-    details = error.get("details") if isinstance(error.get("details"), dict) else {}
-    tags = ", ".join(f"{k}: {details[k]}" for k in ("code", "field") if details.get(k))
-    return f"{error.get('code') or 'error'}: {error.get('message') or ''}".rstrip(": ") + (f" ({tags})" if tags else "")
-
-
 def _wait_for_result(handle: Any) -> Any:
     """Block on a submitted queue job (text/image path and media ops share this one call site)."""
     from tools.fal_common import wait_fal_queue_result
@@ -553,10 +538,7 @@ def _submit_fal_video_request(endpoint: str, arguments: dict[str, Any]):
     client = _load_fal_client()
     headers = {"x-idempotency-key": str(uuid.uuid4())}
     managed_gateway = _resolve_managed_fal_video_gateway()
-    from tools.fal_common import (
-        _extract_http_status, _managed_fal_billing_error, direct_fal_client,
-        submit_managed_fal_with_rate_limit_retry,
-    )
+    from tools.fal_common import direct_fal_client, managed_fal_rejection, submit_managed_fal_with_rate_limit_retry
     if managed_gateway is None:
         return direct_fal_client(client).submit(endpoint, arguments=arguments, headers=headers)
     try:
@@ -565,19 +547,12 @@ def _submit_fal_video_request(endpoint: str, arguments: dict[str, Any]):
                 endpoint, arguments=arguments, headers=request_headers),
             what="video endpoint", name=endpoint)
     except Exception as exc:
-        status = _extract_http_status(exc)
-        if status is not None and 400 <= status < 500:
-            billing = _managed_fal_billing_error(exc, "endpoint")
-            if billing is not None:
-                raise ValueError(
-                    f"Nous Subscription gateway rejected endpoint '{endpoint}' (HTTP {status}): {billing}") from exc
-            detail = _gateway_refusal_detail(exc)
-            if detail and any(k in arguments for k in ("audio_url", "video_url")):  # ownership/validation refusals of a media op
-                raise ValueError(f"Nous Subscription gateway rejected the request to '{endpoint}' (HTTP {status}): {detail}") from exc
-            raise ValueError(f"Nous Subscription gateway rejected endpoint '{endpoint}' (HTTP {status}). This model may not yet be enabled "
-                             f"on the Nous Portal's FAL proxy. Either:\n  • Set FAL_KEY in your environment to use FAL.ai directly, or\n"
-                             f"  • Pick a different model via `hermes tools` → Video Generation.") from exc
-        raise
+        # A media op's refusal is about its clip (ownership, format), never about the model.
+        rejection = managed_fal_rejection(exc, what="endpoint", name=endpoint, tool="Video Generation",
+                                          request_only=any(k in arguments for k in ("audio_url", "video_url")))
+        if rejection is None:
+            raise
+        raise ValueError(rejection) from exc
 
 
 # ByteDance SeedVR2 on FAL: $0.001/megapixel of output; a 5s 720p→1440p 2x pass is roughly $0.44.

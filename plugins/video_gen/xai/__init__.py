@@ -296,16 +296,21 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
             raise RuntimeError("xAI video response did not include request_id")
         elapsed, status, body = 0.0, "queued", {}
         while elapsed < DEFAULT_TIMEOUT_SECONDS:
-            response = await client.get(f"{base_url}/videos/{request_id}", headers=headers, timeout=30)
-            response.raise_for_status()
-            body = response.json()
+            try:
+                response = await client.get(f"{base_url}/videos/{request_id}", headers=headers, timeout=30)
+                response.raise_for_status()
+                body = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                raise RuntimeError(f"no status for request {request_id} ({str(exc) or type(exc).__name__}); "
+                                   "it may still finish and be billed") from exc
             status = (body.get("status") or "").lower()
             if status in _TERMINAL_POLL_STATUSES:
                 break
             await asyncio.sleep(DEFAULT_POLL_INTERVAL_SECONDS)
             elapsed += DEFAULT_POLL_INTERVAL_SECONDS
         else:
-            return _xai_error(f"Timed out waiting for xAI video request after {DEFAULT_TIMEOUT_SECONDS}s", "timeout", prompt,
+            return _xai_error(f"Timed out waiting for xAI video request {request_id} after {DEFAULT_TIMEOUT_SECONDS}s; "
+                              "it may still finish and be billed", "timeout", prompt,
                               model=resolved_model)
     if status != "done":
         message = (body.get("error", {}) or {}).get("message") or body.get("message")

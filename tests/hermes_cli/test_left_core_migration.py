@@ -564,6 +564,8 @@ def test_unattended_update_fetches_no_left_core_plugin_where_lazy_installs_are_o
     monkeypatch.setattr("sys.stdout", _NonTty())
     installs: list[str] = []
     monkeypatch.setattr(lcm_migrate, "_install_into", lambda home, **_kw: lambda n: installs.append(n) or {"ok": True})
+    # Nor does the update wait for another installer (up to 15 minutes) on behalf of a home it must refuse.
+    monkeypatch.setattr("hermes_cli.default_plugins.installer_lock", lambda _wait: pytest.fail("waited for the lock"))
     said: list[str] = []
     assert lcm.migrate_all_homes(say=said.append) == []
     assert installs == [] and not (work / "plugins").exists()

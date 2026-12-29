@@ -44,7 +44,7 @@ import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
 import { CliLoginAccounts } from './cli-login-accounts'
 import { isKeyVar, type KeyRowProps, ProviderKeyRows } from './credential-key-ui'
 import { CustomEndpointsSettings } from './custom-endpoints-settings'
-import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
+import { CredentialLoadError, SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
 import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
@@ -935,7 +935,10 @@ export function ProvidersSettings({
   // Saving an env key can flip an account card's `logged_in` (env-backed
   // providers report through the same list), so let the credential writes
   // re-read it instead of leaving Accounts stale until the page remounts.
-  const { rowProps, vars } = useEnvCredentials(scopeProfile, { enabled, onCredentialsChanged: oauth.refresh })
+  const { retryLoad, rowProps, vars } = useEnvCredentials(scopeProfile, {
+    enabled,
+    onCredentialsChanged: oauth.refresh
+  })
   const [openProvider, setOpenProvider] = useState<null | string>(null)
   const [disconnecting, setDisconnecting] = useState<null | string>(null)
   // Free-text filter for the API-keys view (provider name / env-var key / desc).
@@ -1130,6 +1133,16 @@ export function ProvidersSettings({
     // even when local models are configured — a stale ?pview=local deep link
     // (or an old shortcut) lands on the accounts view instead.
     return $localModelsEnabled.get() ? <LocalModelsSettings header={viewTabs} /> : null
+  }
+
+  if (retryLoad) {
+    return (
+      <SettingsContent>
+        {viewTabs}
+        <SettingsProfileScope className="mb-5" />
+        <CredentialLoadError retry={retryLoad} />
+      </SettingsContent>
+    )
   }
 
   if (!vars || awaitingAccounts(view, redesign, oauth.settled)) {

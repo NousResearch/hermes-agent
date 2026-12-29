@@ -102,7 +102,7 @@ beforeEach(() => {
   // The classic page; the redesign's key list is covered in its own test.
   $shellChoice.set(false)
   onboarding.set({ manual: false })
-  getEnvVars.mockResolvedValue({})
+  getEnvVars.mockReset().mockResolvedValue({})
   deleteEnvVar.mockResolvedValue({ ok: true })
   disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'nous' })
   revealEnvVar.mockResolvedValue({ value: 'old-secret' })
@@ -137,6 +137,48 @@ async function renderProvidersSettings() {
 }
 
 describe('ProvidersSettings', () => {
+  it.each([false, true])('recovers a failed credentials read without restarting OAuth (Portal %s)', async redesign => {
+    $shellChoice.set(redesign)
+    const owner = { connectionId: 'west', profile: 'first' }
+    const key = keyVar({ is_set: true, provider: 'widget', provider_label: 'Widget', redacted_value: '•••' })
+    getEnvVars.mockRejectedValueOnce(new Error('private-detail')).mockResolvedValueOnce({ WIDGET_API_KEY: key })
+    const onViewChange = vi.fn()
+    const { container } = render(
+      <SettingsOwnerContext.Provider value={owner}>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={onViewChange} showViewSwitcher view="keys" />
+      </SettingsOwnerContext.Provider>
+    )
+
+    expect((await screen.findByRole('alert')).textContent).toContain('API keys failed to load')
+    expect(container.textContent).not.toContain('private-detail')
+    expect(container.querySelector('input[type="password"]')).toBeNull()
+    if (redesign) {
+      expect(screen.getAllByRole('tab').length).toBeGreaterThan(1)
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Widget')).toBeTruthy()
+    expect(getEnvVars.mock.calls).toEqual([[owner], [owner]])
+    expect(listOAuthProviders).toHaveBeenCalledTimes(1)
+    expect(setEnvVar).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('lets the reader leave Accounts on env failure while OAuth is pending', async () => {
+    $shellChoice.set(true)
+    getEnvVars.mockRejectedValueOnce(new Error('private-detail'))
+    listOAuthProviders.mockImplementation(() => new Promise(() => {}))
+    const props = { onClose: vi.fn(), onViewChange: vi.fn(), showViewSwitcher: true }
+    const { rerender } = render(<ProvidersSettings {...props} view="accounts" />)
+
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.getAllByRole('tab').length).toBeGreaterThan(1)
+    rerender(<ProvidersSettings {...props} view="custom-endpoints" />)
+    expect(screen.getByTestId('endpoints-pane')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(getEnvVars).toHaveBeenCalledTimes(1)
+  })
+
   it('shows a failed status check as unknown with a retry, never as signed out', async () => {
     const codex = provider('openai-codex', false, { name: 'OpenAI Codex' })
     listOAuthProviders.mockResolvedValueOnce({

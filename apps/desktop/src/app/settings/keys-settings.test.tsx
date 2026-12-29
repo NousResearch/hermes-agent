@@ -30,7 +30,7 @@ const { KeysSettings } = await import('./keys-settings')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
 
 beforeEach(() => {
-  getEnvVars.mockResolvedValue({})
+  getEnvVars.mockReset().mockResolvedValue({})
   Object.defineProperty(Element.prototype, 'scrollIntoView', {
     configurable: true,
     value: vi.fn()
@@ -63,6 +63,53 @@ function DeepLinkButton({ target }: { target: string }) {
 }
 
 describe('KeysSettings', () => {
+  it('recovers only the selected credentials read and hides custom-key actions until it succeeds', async () => {
+    $settingsScopeOverride.set('second')
+    getEnvVars.mockRejectedValueOnce(new Error('private-detail')).mockRejectedValueOnce(new Error('still down'))
+    getEnvVars.mockResolvedValueOnce({ SAMPLE_TOKEN: envVar('custom', { is_set: true }) })
+    try {
+      await renderKeysSettings('custom')
+      expect(screen.getByRole('alert').textContent).toContain('API keys failed to load')
+      expect(screen.getByRole('alert').ownerDocument.body.textContent).not.toContain('private-detail')
+      expect(screen.queryByRole('textbox')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+      expect(await screen.findByText('SAMPLE_TOKEN')).toBeTruthy()
+      expect(getEnvVars.mock.calls).toEqual([['second'], ['second'], ['second']])
+      expect(deleteEnvVar).not.toHaveBeenCalled()
+      expect(setEnvVar).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('does not paint an old credentials retry into the newly selected profile', async () => {
+    let answer!: (rows: Record<string, unknown>) => void
+    $settingsScopeOverride.set('first')
+    getEnvVars
+      .mockRejectedValueOnce(new Error('error'))
+      .mockImplementationOnce(() => new Promise(resolve => (answer = resolve)))
+    getEnvVars.mockResolvedValueOnce({ CURRENT_TOKEN: envVar('custom', { is_set: true }) })
+    try {
+      await renderKeysSettings('custom')
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+      await act(async () => {
+        $settingsScopeOverride.set('second')
+      })
+      expect(await screen.findByText('CURRENT_TOKEN')).toBeTruthy()
+      await act(async () => answer({ STALE_TOKEN: envVar('custom', { is_set: true }) }))
+      expect(screen.queryByText('STALE_TOKEN')).toBeNull()
+      expect(screen.getByText('CURRENT_TOKEN')).toBeTruthy()
+      expect(getEnvVars.mock.calls).toEqual([['first'], ['first'], ['second']])
+      expect(setEnvVar).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      $settingsScopeOverride.set(null)
+    }
+  })
+
   it('fetches env vars for the displayed profile (the concrete key, never null) when unscoped', async () => {
     // #90549 class: getEnvVars(null) targets the primary profile's env store,
     // so a non-default profile's Keys page would read (and edit) the wrong

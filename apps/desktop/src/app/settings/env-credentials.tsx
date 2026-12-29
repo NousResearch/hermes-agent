@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { deleteEnvVar, getEnvVars, revealEnvVar, setEnvVar } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { type IconComponent } from '@/lib/icons'
@@ -41,6 +42,19 @@ export function SettingsCategoryHeading({ count, icon: Icon, title }: CategoryHe
   )
 }
 
+export function CredentialLoadError({ retry }: { retry: () => void }) {
+  const { t } = useI18n()
+
+  return (
+    <div className="flex items-center justify-between gap-3" role="alert">
+      <span className="text-sm text-ds-warning">{t.settings.keys.failedLoad}</span>
+      <Button onClick={retry} size="sm" type="button" variant="outline">
+        {t.common.retry}
+      </Button>
+    </div>
+  )
+}
+
 // Owns the env-var fetch + the edit/reveal/save/delete lifecycle so multiple
 // credential pages (Providers, Keys) share one source of truth and one set of
 // mutation handlers instead of duplicating the plumbing. An optional `profile`
@@ -66,7 +80,9 @@ export function useEnvCredentials(
   // session. Tracked by name, not `is_set` — a stored `NAME=` with an empty value is unset yet
   // still exists and must stay listed.
   const [drafts, setDrafts] = useState<ReadonlySet<string>>(() => new Set())
-  const [scopeToken, setScopeToken] = useState({ closed: false })
+  const [scopeToken, setScopeToken] = useState({ closed: false, profile })
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   // Per-key write counter: a reveal that resolves after a later save, removal or hide of the same
   // key would otherwise repaint the old (or deleted) value.
   const writes = useRef<Record<string, number>>({})
@@ -85,7 +101,7 @@ export function useEnvCredentials(
 
   useEffect(() => {
     let cancelled = false
-    const token = { closed: false }
+    const token = { closed: false, profile }
 
     // Everything keyed by var name is dropped together with the reload: the
     // cached `vars`, plus any in-flight edit or revealed value. Those maps are
@@ -93,6 +109,7 @@ export function useEnvCredentials(
     // changed left its Save button live — writing the value into the profile
     // now being targeted instead of the one it was typed for.
     setScopeToken(token)
+    setLoadFailed(false)
     setVars(null)
     setEdits({})
     setRevealed({})
@@ -109,9 +126,10 @@ export function useEnvCredentials(
         if (!cancelled) {
           setVars(next)
         }
-      } catch (err) {
+      } catch {
         if (!cancelled) {
-          notifyError(err, t.settings.keys.failedLoad)
+          // No transport details on a credentials surface or in a global toast.
+          setLoadFailed(true)
         }
       }
     })()
@@ -120,8 +138,7 @@ export function useEnvCredentials(
       cancelled = true
       token.closed = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
-  }, [enabled, profile])
+  }, [attempt, enabled, profile])
 
   function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>) {
     setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
@@ -334,12 +351,22 @@ export function useEnvCredentials(
     [drafts, vars]
   )
 
+  // Hide the previous owner's rows and Retry even during the render before effect cleanup.
+  const current = enabled && scopeToken.profile === profile
+  const retryLoad = () => {
+    if (!scopeToken.closed) {
+      setLoadFailed(false)
+      setAttempt(n => n + 1)
+    }
+  }
+
   return {
     addKey,
     isListed,
     isStored,
+    retryLoad: current && loadFailed ? retryLoad : null,
     saveValue,
-    vars,
+    vars: current ? vars : null,
     rowProps: {
       edits,
       revealed,
@@ -369,6 +396,7 @@ interface UseEnvCredentials {
   addKey: (key: string) => void
   isListed: (key: string) => boolean
   isStored: (key: string) => boolean
+  retryLoad: (() => void) | null
   rowProps: Omit<EnvRowProps, 'varKey' | 'info'>
   saveValue: (key: string, value: string) => Promise<{ message?: string; ok: boolean }>
   vars: Record<string, EnvVarInfo> | null

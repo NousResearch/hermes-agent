@@ -323,9 +323,10 @@ def finish_profile_layout(profile_dir: Path, *, no_skills: bool, clone_all: bool
     # Memory files and their snapshots carry it too. Never through a link --clone-all kept: its target is shared.
     from hermes_cli.config import _secure_file
     memories = profile_dir / "memories"
-    for note in () if memories.is_symlink() else (*memories.glob("MEMORY.md*"), *memories.glob("USER.md*")):
-        if note.is_file() and not note.is_symlink():
-            _secure_file(note)
+    for pattern in () if memories.is_symlink() else ("MEMORY.md", "USER.md", "MEMORY.md.bak.*", "USER.md.bak.*"):
+        for note in memories.glob(pattern):
+            if note.is_file() and not note.is_symlink():
+                _secure_file(note)
 
     # Default SOUL.md to customize immediately (skipped when a clone already provided one).
     with contextlib.suppress(Exception):  # best-effort — don't fail profile creation over this

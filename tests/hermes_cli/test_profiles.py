@@ -218,7 +218,8 @@ class TestCreateProfile:
         for name in names:
             (memories / name).write_text("a private note", encoding="utf-8")
             (memories / name).chmod(0o644)
-        (memories / "MEMORY.md.d").mkdir(mode=0o755)  # the user's own folder stays usable
+        (memories / "MEMORY.md.bak.d").mkdir(mode=0o755)  # the user's own folder and script stay usable
+        (memories / "MEMORY.md.sh").touch(mode=0o755)
 
         cloned = create_profile("coder", no_alias=True, **{clone: True}) / "memories"
 
@@ -226,7 +227,7 @@ class TestCreateProfile:
         assert {stat.S_IMODE((cloned / name).stat().st_mode) for name in names} == {0o644 if shared else 0o600}
         assert {stat.S_IMODE((memories / name).stat().st_mode) for name in names} == {0o644}  # the source is left alone
         if clone == "clone_all":
-            assert stat.S_IMODE((cloned / "MEMORY.md.d").stat().st_mode) & 0o700 == 0o700
+            assert all((cloned / name).stat().st_mode & stat.S_IXUSR for name in ("MEMORY.md.bak.d", "MEMORY.md.sh"))
 
     @pytest.mark.platforms("posix")
     @pytest.mark.parametrize("linked", ["file", "folder"])

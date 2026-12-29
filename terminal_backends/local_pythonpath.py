@@ -12,7 +12,10 @@ import platform
 import sys
 from pathlib import Path
 
+from hermes_cli._startup_fast import project_root_str
 from hermes_constants import profile_layout_root
+from pm.environments import site_packages
+from pm.environments_adopt import running_environment
 from terminal_backends.local_env_policy import _ACTIVE_VENV_MARKER_VARS
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -79,7 +82,6 @@ def _validated_runtime_venv(env: dict) -> Path | None:
     layout AND a real ``pyvenv.cfg``."""
     from pm.environments import payload_venv, runtime_facts_path, selected_venv
 
-    from hermes_cli._startup_fast import project_root_str
     root = Path(project_root_str())
     if runtime_facts_path(root).is_file():
         return selected_venv(root)
@@ -99,6 +101,25 @@ def _validated_runtime_venv(env: dict) -> Path | None:
         return candidate if (candidate / "pyvenv.cfg").is_file() else None
     except OSError:
         return None
+
+
+def _running_generation() -> Path | None:
+    """The dependency environment of this install that this process imports from. A dependency install
+    selects a newer one without switching running processes, whose PYTHONPATH keeps naming this one.
+    Not the interpreter's own venv: that Python finds those packages without PYTHONPATH."""
+    try:
+        running = running_environment(Path(project_root_str()))
+        if running is None or running.resolve() == Path(sys.prefix).resolve():
+            return None
+        return running.resolve()  # activation writes the resolved spelling
+    except (RuntimeError, OSError, ValueError):  # a manifest that escapes its root, a pyvenv.cfg that is not UTF-8
+        return None
+
+
+def _runtime_site_packages(env: dict) -> list[Path]:
+    """What a launcher puts on PYTHONPATH: the selected environment's packages, and those of the one this
+    process still runs on after PM selected a newer one."""
+    return [site_packages(venv) for venv in (_validated_runtime_venv(env), _running_generation()) if venv is not None]
 
 
 def _get_hermes_site_packages(env: dict) -> list[Path]:
@@ -121,10 +142,7 @@ def _get_hermes_site_packages(env: dict) -> list[Path]:
         local._hermes_site_packages = list(result)
     result = list(local._hermes_site_packages)
 
-    runtime_venv = _validated_runtime_venv(env)
-    if runtime_venv is not None:
-        from pm.environments import site_packages
-        runtime_site_packages = site_packages(runtime_venv)
+    for runtime_site_packages in _runtime_site_packages(env):
         if not any(_same_path(runtime_site_packages, existing) for existing in result):
             result.append(runtime_site_packages)
     return result

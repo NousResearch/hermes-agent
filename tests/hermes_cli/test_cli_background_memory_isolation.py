@@ -7,8 +7,9 @@ import cli as cli_module
 from tests.hermes_cli.test_cli_approval_ui import _make_background_cli_stub
 
 
+@pytest.mark.parametrize("toolsets", [["memory"], ["hermes-cli"], None])  # None: `-t all`
 @pytest.mark.parametrize("isolated", [False, True])
-def test_background_run_keeps_the_chats_memory_choice(monkeypatch, tmp_path, isolated):
+def test_background_run_keeps_the_chats_memory_choice(monkeypatch, tmp_path, isolated, toolsets):
     from agent.system_prompt import _memory_parts
     from run_agent import AIAgent
     from tests.agent.test_skip_memory_store import _FakeOpenAI
@@ -25,7 +26,7 @@ def test_background_run_keeps_the_chats_memory_choice(monkeypatch, tmp_path, iso
 
     monkeypatch.setattr(AIAgent, "run_conversation", record)
     cli = _make_background_cli_stub()
-    cli.enabled_toolsets = ["memory"]
+    cli.enabled_toolsets = toolsets
     cli.ignore_rules = isolated
     with patch.object(cli_module, "_cprint"), patch.object(cli_module, "ChatConsole"):
         cli._handle_background_command("/bg do work")

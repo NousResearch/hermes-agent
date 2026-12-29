@@ -94,3 +94,32 @@ def test_memory_prompt_gate_leaves_provider_tools_available(monkeypatch, tmp_pat
     assert inject_memory_provider_tools(agent) == 1
     assert "provider_recall" in agent.valid_tool_names
     assert ("EXTERNAL_MEMORY_SENTINEL" in " ".join(_memory_parts(agent))) is not isolated
+
+
+@pytest.mark.parametrize("hidden,enabled,disabled,has_store", [
+    (True, ["hermes-cli"], None, True),
+    (True, None, None, True),
+    (True, ["hermes-cli"], ["memory"], False),
+    (True, ["file"], None, False),
+    (False, ["hermes-cli"], None, False),  # skip_memory alone: as before, only a toolset named `memory` counts
+])
+def test_hidden_prompt_keeps_the_store_of_an_offered_memory_tool(monkeypatch, tmp_path, hidden, enabled, disabled, has_store):
+    """A bundle offers the memory tool without naming its toolset: the tool must be able to save."""
+    (tmp_path / "memories").mkdir()
+    (tmp_path / "memories" / "MEMORY.md").write_text("bundle-sentinel\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.process_bootstrap.OpenAI", _FakeOpenAI)
+    agent = AIAgent(api_key="test-key", base_url="http://test", provider="openrouter", api_mode="chat_completions",
+                    max_iterations=1, quiet_mode=True, skip_context_files=True, skip_memory=True,
+                    skip_memory_prompt=hidden, enabled_toolsets=enabled, disabled_toolsets=disabled)
+    try:
+        assert ("memory" in agent.valid_tool_names) is (enabled != ["file"] and not disabled)
+        assert (agent._memory_store is not None) is has_store
+        assert agent._memory_manager is None
+        assert "bundle-sentinel" not in _prepare_prompt(agent, "probe")
+        if has_store:
+            assert json.loads(memory_tool(action="add", target="memory", content="saved-from-bundle",
+                                          store=agent._memory_store))["success"] is True
+            assert "saved-from-bundle" in (tmp_path / "memories" / "MEMORY.md").read_text(encoding="utf-8")
+    finally:
+        agent.close()

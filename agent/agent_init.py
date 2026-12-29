@@ -1113,9 +1113,9 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     # request: a caller that denylists memory while its default toolset still names it must not get
     # MEMORY.md loaded by an enabled-only check. (Cron agents now run with skip_memory=False and take the
     # normal path here.)
-    _memory_toolset_requested = (
-        "memory" in (agent.enabled_toolsets or [])
-        and "memory" not in (agent.disabled_toolsets or [])
+    _memory_toolset_requested = "memory" not in (agent.disabled_toolsets or []) and (
+        "memory" in (agent.enabled_toolsets or [])  # a hidden prompt keeps a tool that `all` or a bundle offers
+        or (getattr(agent, "skip_memory_prompt", False) and "memory" in agent.valid_tool_names)
     )
     if not skip_memory or _memory_toolset_requested:
         # Memory is optional — don't break agent init

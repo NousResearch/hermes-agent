@@ -758,9 +758,10 @@ def activate_dependencies(project_root: Path, *, borrowed: bool = False) -> None
         raise RuntimeError(f"dependency environment has no site-packages: {selected}")
     import site
 
+    outgoing = [entry for entry in sys.path if Path(entry).name in ("site-packages", "dist-packages")]
+    archives = {archive for entry in outgoing for archive in Path(entry).glob("*.hpkg")}
     sys.path[:] = [entry for entry in sys.path
-                   if Path(entry).name not in ("site-packages", "dist-packages")
-                   and not entry.endswith(".hpkg")  # archives the outgoing site's .pth added
+                   if entry not in outgoing and Path(entry) not in archives  # its .pth added the archives
                    and Path(entry).resolve() != project_root.resolve()]
     # uv editable members are activated by .pth files, not by sys.path alone.
     site.addsitedir(str(selected))

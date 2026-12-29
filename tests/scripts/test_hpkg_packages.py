@@ -64,6 +64,7 @@ _RECORD = "lark_oapi-1.7.5.dist-info/RECORD"
     pytest.param(_RECORD, None, id="missing-record"),
     pytest.param("lark_oapi/unclaimed.md", "outside the wheel", id="unowned"),
     pytest.param("lark_oapi-1.7.5.dist-info/notes.txt", "outside the wheel", id="unowned-metadata"),
+    pytest.param("lark_oapi-1.7.5.dist-info/unclaimed.pyc", "outside the wheel", id="unowned-metadata-pyc"),
     pytest.param("lark_oapi/__pycache__/notes.md", "outside the wheel", id="unowned-cache"),
 ])
 def test_packing_requires_exclusive_ownership_before_removing_a_tree(tmp_path, path, text):

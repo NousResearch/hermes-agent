@@ -2453,11 +2453,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # where Session 0 has no interactive desktop (see the computer-use guide).
         "autostart": False,
         "native_wayland": False,
-        # Cap driver screenshot longest edge (pixels) via set_config at session start; shrinks SOM
-        # multimodal payloads. 0 disables.
-        "max_image_dimension": 1456,
-        # capture_after mode: som = screenshot + overlays; ax = elements only, no PNG (faster);
-        # vision = pixels only.
+        # Cap driver screenshot longest edge (pixels) via set_config; shrinks SOM payloads (0 disables).
+        "max_image_dimension": 1456, "screenshot_format": "jpeg", "screenshot_quality": 75, "post_action_wait": "none",
+        # capture_after mode: som = screenshot + overlays; ax = elements only, no PNG; vision = pixels only.
         "capture_after_mode": "som",
         # Bound cua-driver's accessibility-tree WALK on every capture (get_window_state max_elements).
         # _DEFAULT_MAX_ELEMENTS in tools/computer_use/tool.py caps the SURFACED element list at 100 and

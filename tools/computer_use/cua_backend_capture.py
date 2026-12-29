@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
@@ -132,8 +132,16 @@ def _gws_is_empty(out: dict[str, Any]) -> bool:
     """True when a get_window_state result carries neither a screenshot nor a parseable tree. Modern
     drivers put the payload in structuredContent with no markdown tree — that is NOT empty."""
     sc_ = out.get("structuredContent") or {}
-    return not (out.get("images") or sc_.get("elements") or sc_.get("screenshot_png_b64")
-                or _parse_elements_from_tree(_tree_and_title(out)[0]))
+    return not (
+        out.get("images")
+        or sc_.get("elements")
+        or sc_.get("snapshot_id")
+        or sc_.get("element_count") is not None
+        or sc_.get("screenshot_jpeg_b64")
+        or sc_.get("screenshot_png_b64")
+        or sc_.get("screenshot_b64")
+        or _parse_elements_from_tree(_tree_and_title(out)[0])
+    )
 
 def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
     """``(png_bytes_len, width, height)``; the sniffed size wins when the bytes carry a readable PNG/JPEG header."""
@@ -274,30 +282,36 @@ class _CaptureMixin:
         direct_exact = [w for w in windows if app_lower and app_lower == _name(w).strip()]
         if not app_lower or direct_exact:
             return direct_exact
+
+        def _match_against(apps_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            exact_pids, partial_pids = set(), set()
+            for raw_app in apps_list:
+                pid = _positive_int(raw_app.get("pid")) if isinstance(raw_app, dict) else None
+                if pid is not None and raw_app.get("running") is not False:
+                    aliases = {value.strip().lower() for key in ("bundle_id", "bundleId", "name", "app_name", "display_name")
+                               if isinstance((value := raw_app.get(key)), str) and value.strip()}
+                    if app_lower in aliases:
+                        exact_pids.add(pid)
+                    elif any(app_lower in alias for alias in aliases):
+                        partial_pids.add(pid)
+            tiers = ([w for w in windows if w.get("pid") in exact_pids],
+                     [w for w in windows if app_lower in _name(w)],
+                     [w for w in windows if w.get("pid") in partial_pids],
+                     [w for w in windows if not _name(w).strip() and app_lower in str(w.get("title", "")).lower()])
+            return next((matched for matched in tiers if matched), [])
+
+        had_cache = getattr(self, "_apps_cache", None) is not None
         try:
             running_apps = self.list_apps()
-        except Exception as exc:
-            # A title can still be the only usable identity on X11 when app enumeration is unavailable,
-            # so keep the title fallback below.
+        except Exception as exc:  # health: allow BLE001 -- X11 title fallback still works when app enumeration fails
             logger.debug("computer_use list_apps fallback failed for %r: %s", app, exc)
             running_apps = []
-        exact_pids, partial_pids = set(), set()
-        for raw_app in running_apps:
-            pid = _positive_int(raw_app.get("pid")) if isinstance(raw_app, dict) else None
-            if pid is not None and raw_app.get("running") is not False:
-                aliases = {value.strip().lower() for key in ("bundle_id", "bundleId", "name", "app_name", "display_name")
-                           if isinstance((value := raw_app.get(key)), str) and value.strip()}
-                if app_lower in aliases:
-                    exact_pids.add(pid)
-                elif any(app_lower in alias for alias in aliases):
-                    partial_pids.add(pid)
-        # Some X11 backends expose a title but no app name. Restrict the final fallback to nameless rows so
-        # a localized app name is not overridden merely because its title happens to be in the caller's language.
-        tiers = ([w for w in windows if w.get("pid") in exact_pids],
-                 [w for w in windows if app_lower in _name(w)],
-                 [w for w in windows if w.get("pid") in partial_pids],
-                 [w for w in windows if not _name(w).strip() and app_lower in str(w.get("title", "")).lower()])
-        return next((matched for matched in tiers if matched), [])
+        matched = _match_against(running_apps)
+        if not matched and had_cache:
+            self._apps_cache = None
+            with suppress(Exception):
+                matched = _match_against(self.list_apps())
+        return matched
 
     def _resolve_capture_windows(self, mode: str, app: Optional[str], pid: Optional[int],
                                  window_id: Optional[int]) -> list[dict[str, Any]] | CaptureResult:
@@ -330,7 +344,7 @@ class _CaptureMixin:
         # macOS list_windows returns the localized app name (e.g. "計算機"), so `app="Calculator"` legitimately misses.
         return self._match_windows_for_app(windows, app) or self._failed_capture(mode, _NO_APP_MATCH_MSG.format(app=app))
 
-    def _gws_args(self) -> dict[str, Any]:
+    def _gws_args(self, *, mode: str = "som") -> dict[str, Any]:
         """``get_window_state`` args.
 
         ``max_elements`` bounds the DRIVER's accessibility walk, not just its response: tool.py caps the
@@ -351,6 +365,18 @@ class _CaptureMixin:
             # Windows UI Automation can time out before the first node, even on a small window.
             if sys.platform == "win32" and self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
                 args["timeout_ms"] = 4000
+        if mode == "ax":
+            if self._session.supports_input_property("get_window_state", "include_screenshot") is True:
+                args["include_screenshot"] = False
+        else:
+            fmt = _cb._computer_use_screenshot_format()
+            if fmt == "jpeg" and self._session.supports_input_value("get_window_state", "screenshot_format", "jpeg") is True:
+                args["screenshot_format"] = "jpeg"
+                if self._session.supports_input_property("get_window_state", "screenshot_quality") is True:
+                    args["screenshot_quality"] = _cb._computer_use_screenshot_quality()
+            max_dim = _cb._computer_use_max_image_dimension()
+            if max_dim and self._session.supports_input_property("get_window_state", "max_image_dimension") is True:
+                args["max_image_dimension"] = max_dim
         return args
 
     def _wait_args(self, pid: int, window_id: int, label: str) -> dict[str, Any]:
@@ -361,7 +387,12 @@ class _CaptureMixin:
         }
 
     def _ax_args(self, pid: int, window_id: int, include_screenshot: bool) -> dict[str, Any]:
-        args = {**self._gws_args(), "pid": pid, "window_id": window_id, "include_screenshot": include_screenshot}
+        args = {
+            **self._gws_args(mode="som" if include_screenshot else "ax"),
+            "pid": pid,
+            "window_id": window_id,
+            "include_screenshot": include_screenshot,
+        }
         # Native query walks beyond the standard node prefix. A busy Chromium
         # tree can exhaust the driver's one-second default before reaching the page.
         if self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
@@ -480,11 +511,11 @@ class _CaptureMixin:
                 png_b64, image_mime_type = cli_out["images"][0], "image/png"
         return png_b64, image_mime_type, [], window_title
 
-    def _capture_window_state(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
-        """AX tree + screenshot. Returns ``(png_b64, mime, elements, window_title)``."""
+    def _capture_window_state(self, mode: str = "som") -> tuple[Optional[str], Optional[str], list[UIElement], str]:
+        """AX tree + (when mode != 'ax') screenshot. Returns ``(png_b64, mime, elements, window_title)``."""
         # A flaky bridge can return a degenerate result (no screenshot AND no parseable tree) WITHOUT raising
         # — a silent 0x0 to the model. Distinct from the EAGAIN path handled in call_tool: here MCP "succeeded".
-        gws_args = self._gws_args()
+        gws_args = self._gws_args(mode=mode)
         gws_out = self._fetch_or_refetch(
             "get_window_state", gws_args, 30.0, "get_window_state", _gws_is_empty,
             "cua-driver get_window_state returned an empty result over MCP (pid=%s window_id=%s); re-fetching via CLI "
@@ -529,7 +560,7 @@ class _CaptureMixin:
         # to the frontmost window.
         if app or not self._last_app:
             self._last_app = app_name or app or ""
-        take = self._capture_vision if mode == "vision" else self._capture_window_state
+        take = self._capture_vision if mode == "vision" else (lambda: self._capture_window_state(mode=mode))
         page, frame = self.page_shown(target), take()
         if not self._same_page(target, page):  # it loaded meanwhile, or the first read of its tree made it known
             page, frame = self.page_shown(target), take()
@@ -579,7 +610,13 @@ class _CaptureMixin:
                              window_title="Full screen (composited)", png_bytes_len=png_bytes_len,
                              image_mime_type=image_mime_type, note=_FULL_SCREEN_NOTE)
 
+    _APPS_CACHE_TTL_S: float = 10.0
+
     def list_apps(self) -> list[dict[str, Any]]:
+        cached = getattr(self, "_apps_cache", None)
+        now = time.monotonic()
+        if cached is not None and (now - cached[0]) < self._APPS_CACHE_TTL_S:
+            return list(cached[1])
         out = self._session.call_tool("list_apps", {"session": self._session_id})
         structured, data = out.get("structuredContent"), out.get("data")
         # structuredContent is canonical; empty lists fall through so a populated compatibility envelope
@@ -589,10 +626,14 @@ class _CaptureMixin:
                       lambda: out.get("apps"), lambda: _apps_from_windows(_windows_from_tool_result(out)))
         for candidate in candidates:
             if isinstance((apps := candidate()), list) and apps:
-                return apps
+                self._apps_cache = (now, apps)
+                return list(apps)
         # Old text-only drivers retain a small, name/PID-only fallback.
-        return [{"name": m.group(1).strip(), "pid": int(m.group(2))}
-                for m in map(re.compile(r'(.+?)\s+\(pid\s+(\d+)\)').search, data.splitlines()) if m] if isinstance(data, str) else []
+        parsed = [{"name": m.group(1).strip(), "pid": int(m.group(2))}
+                  for m in map(re.compile(r'(.+?)\s+\(pid\s+(\d+)\)').search, data.splitlines()) if m] if isinstance(data, str) else []
+        if parsed:
+            self._apps_cache = (now, parsed)
+        return parsed
 
     def focus_app(self, app: str, raise_window: bool = False) -> ActionResult:
         """Pure window-selector (store pid/window_id so later input hits the right process) — background

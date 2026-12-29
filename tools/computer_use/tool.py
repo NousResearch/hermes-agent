@@ -1599,9 +1599,10 @@ def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int
 def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     """One capture's derived facts, computed once for every response branch: ``visible`` is the capped element list,
     ``dims_omitted`` an image below the provider minimum."""
-    visible, dims = cap.elements[:max_elements], None
+    visible, dims, raw_img_bytes = cap.elements[:max_elements], None, None
     with contextlib.suppress(Exception):  # (width, height) of the inline PNG/JPEG screenshot, else the backend's
-        dims = image_dimensions_from_bytes(base64.b64decode(cap.png_b64, validate=False)) if cap.png_b64 else None
+        raw_img_bytes = base64.b64decode(cap.png_b64, validate=False) if cap.png_b64 else None
+        dims = image_dimensions_from_bytes(raw_img_bytes) if raw_img_bytes else None
     width, height = dims or (cap.width, cap.height)
     scale, note = _bounds_hints(visible, width, height)
     # Capped labels / capped element array: spill the complete tree for on-demand reads.
@@ -1615,7 +1616,7 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
                            truncated=len(cap.elements) - len(visible), bounds_scale=scale, bounds_note=note,
                            ax_capped=cap.ax_max_elements if ax_capped else 0,
                            elements_file=_spill_elements_to_file(cap) if lost_detail else None,
-                           screenshot_path=_persist_capture_image(cap) if has_image else None,
+                           screenshot_path=_persist_capture_image(cap, raw_bytes=raw_img_bytes) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
 
 def _capture_summary_lines(v: SimpleNamespace, *, has_elements_field: bool = False) -> list[str]:
@@ -1858,16 +1859,14 @@ def _write_cache_file(what: str, subdir: str, legacy: str, name: str, pattern: s
         logger.debug("computer_use: %s failed: %s", what, exc)
         return None
 
-def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
+def _persist_capture_image(cap: CaptureResult, *, raw_bytes: Optional[bytes] = None) -> Optional[str]:
     """Copy of the capture in Hermes' media cache so attachment surfaces can deliver it (None without an image)."""
-    png_b64 = cap.png_b64
-    if not png_b64:
+    if not (png_b64 := cap.png_b64):
         return None
-    return _write_cache_file(
-        "screenshot persistence", "cache/images", "image_cache", f"computer_use_{uuid.uuid4().hex}{_capture_image_format(cap)[1]}",
-        "computer_use_*.*", _MAX_CAPTURE_FILES,
-        lambda p: _write_private_bytes(p, base64.b64decode(png_b64, validate=False)),
-    )
+    return _write_cache_file("screenshot persistence", "cache/images", "image_cache",
+                             f"computer_use_{uuid.uuid4().hex}{_capture_image_format(cap)[1]}", "computer_use_*.*",
+                             _MAX_CAPTURE_FILES, lambda p: _write_private_bytes(
+                                 p, raw_bytes if raw_bytes is not None else base64.b64decode(png_b64, validate=False)))
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""

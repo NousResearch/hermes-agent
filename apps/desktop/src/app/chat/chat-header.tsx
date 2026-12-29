@@ -1,13 +1,20 @@
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, useContext } from 'react'
+import { type CSSProperties, useCallback, useContext, useSyncExternalStore } from 'react'
 
 import { ChatHeaderIdentitySlot } from '@/components/chat-header-identity-slot'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { cn } from '@/lib/utils'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $profiles } from '@/store/profile'
-import { $sessions, sessionMatchesStoredId, sessionPinId } from '@/store/session'
-import { $botChatScopes, type SessionTileWorkspaceScope } from '@/store/session-states'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  sessionPinId
+} from '@/store/session'
+import { sessionRowForOwner } from '@/store/session-row-owner'
+import { $botChatScopes, knownOwnerForSession, type SessionTileWorkspaceScope } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -25,7 +32,9 @@ export interface ChatHeaderProps {
   activeSessionId: null | string
   isRoutedSessionView: boolean
   onDeleteSelectedSession: () => void
-  onToggleSelectedPin: () => void
+  /** Receives the open chat's exact row, so a same-id copy on another connection or profile
+   *  never takes this chat's pin edit. */
+  onToggleSelectedPin: (session?: SessionInfo) => void
   selectedSessionId: null | string
 }
 
@@ -45,6 +54,37 @@ function chatHeaderTitle(
   return scoped || NEW_SESSION_TITLE
 }
 
+/** The row the header names and pins: the open chat's OWN row, resolved under its recorded owner.
+ *  Session ids are only unique per connection and profile, so a copied or imported install lists
+ *  the same id twice (#92454) — an earlier copy's `pinned: true` must never make the menu offer
+ *  Unpin, nor take the `pinned: false` this chat's toggle sends (#148392). */
+function openChatRow(sessionId: string): null | SessionInfo {
+  if (!sessionId) {
+    return null
+  }
+
+  const owner = knownOwnerForSession(sessionId)
+
+  return sessionRowForOwner(sessionId, typeof owner === 'string' ? { profile: owner } : owner) ?? null
+}
+
+/** Every slice `sessionRowForOwner` can resolve the open chat from: a cron, messaging or unlisted
+ *  chat is listed in none of the others, and its row flipping its pin state must repaint the menu. */
+const CHAT_ROW_STORES = [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows]
+
+/** The open chat's own row as a store value. Subscribing to each slice and re-resolving in the
+ *  snapshot keeps the header's menu honest when a successful unpin repaints a remote messaging or
+ *  cron row, while an unrelated list refresh that leaves this row alone costs no render. */
+function useOpenChatRow(sessionId: string): null | SessionInfo {
+  const subscribe = useCallback((notify: () => void) => {
+    const unsubscribe = CHAT_ROW_STORES.map(store => store.listen(notify))
+
+    return () => unsubscribe.forEach(off => off())
+  }, [])
+
+  return useSyncExternalStore(subscribe, () => openChatRow(sessionId))
+}
+
 /** Pins live on the durable lineage-root id, but selectedSessionId is the live
  *  (tip) id — resolve through the loaded row so the menu reflects the pin
  *  state after auto-compression rotates the id. */
@@ -54,7 +94,9 @@ function selectedSessionIsPinned(
   selectedSessionId: null | string
 ): boolean {
   if (session) {
-    return pinnedSessionIds.includes(sessionPinId(session))
+    // A pin adopted from the server (`pinned: true`) never enters `$pinnedSessionIds`; the menu
+    // must still offer Unpin for it, or a server-only pin has no way to be released.
+    return session.pinned === true || pinnedSessionIds.includes(sessionPinId(session))
   }
 
   return Boolean(selectedSessionId && pinnedSessionIds.includes(selectedSessionId))
@@ -67,16 +109,25 @@ export function ChatHeader({
   onToggleSelectedPin,
   selectedSessionId
 }: ChatHeaderProps) {
-  const sessions = useStore($sessions)
   const botChatScopes = useStore($botChatScopes)
   const pinnedSessionIds = useStore($pinnedSessionIds)
   const profiles = useStore($profiles)
   const titlebarToolsWidth = useContext(TitlebarToolsWidthContext)
 
-  const activeStoredSession =
-    ((selectedSessionId || activeSessionId) &&
-      sessions.find(session => sessionMatchesStoredId(session, selectedSessionId || activeSessionId || ''))) ||
-    null
+  const activeStoredSession = useOpenChatRow(selectedSessionId || activeSessionId || '')
+
+  // Recheck the row on click. The main toggle retries a missing row by id alone, which is the
+  // local pin path for a chat that has not loaded yet — but never when that lookup would select a
+  // different owner's same-id copy and unpin it instead (#148392). Once the row arrives, the click
+  // lands on it.
+  const toggleSelectedPin = () => {
+    const id = selectedSessionId || ''
+    const row = openChatRow(id)
+
+    if (row || !sessionRowForOwner(id)) {
+      onToggleSelectedPin(row ?? undefined)
+    }
+  }
 
   const title = chatHeaderTitle(activeStoredSession, botChatScopes, selectedSessionId)
 
@@ -118,7 +169,7 @@ export function ChatHeader({
         <SessionActionsMenu
           align="start"
           onDelete={selectedSessionId ? onDeleteSelectedSession : undefined}
-          onPin={selectedSessionId ? onToggleSelectedPin : undefined}
+          onPin={selectedSessionId ? toggleSelectedPin : undefined}
           pinned={selectedIsPinned}
           profile={activeStoredSession?.profile}
           sessionId={selectedSessionId || activeSessionId || ''}

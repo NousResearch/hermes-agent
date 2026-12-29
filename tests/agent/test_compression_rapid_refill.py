@@ -7,7 +7,7 @@ warning; provider-proven overflow recovery still runs, and a refill driven by on
 new input (an attachment) never trips the guard.
 """
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.status_output import StatusOutputMixin
 
 THRESHOLD = 10_000
@@ -164,7 +164,7 @@ def test_prepared_compaction_blocked_while_rapid_refill_tripped():
     """Prepare-ahead must not launch background summaries while rapid_refill pause is active, and
     resumes once genuine headroom clears the watch."""
     from types import SimpleNamespace
-    from agent.compaction.prepared_compaction import PreparedCompaction
+    from agent.compaction.modes.prepared import PreparedCompaction
 
     cc = _compressor()
     for _ in range(3):

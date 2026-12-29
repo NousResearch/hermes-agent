@@ -34,7 +34,7 @@ import time
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -145,7 +145,7 @@ class TestFutilityGuard:
         as incompressible overhead and disables compaction on a healthy session.
         The check must compare the caller's own measure on both sides.
         """
-        from agent.context_compressor import estimate_messages_tokens_rough
+        from agent.compaction.context_compressor import estimate_messages_tokens_rough
 
         skew, floor = 1.6, 30_000
         cc = _compressor(threshold_tokens=150_000)

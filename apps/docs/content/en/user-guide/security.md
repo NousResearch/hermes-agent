@@ -96,7 +96,7 @@ The `/yolo` command is a **toggle** — each use flips the mode on or off:
 
 YOLO mode is available in both CLI and gateway sessions. `/yolo` applies only to the session it was typed in. It is saved with the session, so it survives a restart: a messaging chat keeps it across gateway restarts, and the TUI and the Desktop app keep it when you reopen or resume the session. On a messaging platform, `/new` and `/resume` start the next conversation with approvals back on.
 
-On a messaging platform, turning YOLO **on** takes a gateway admin (`allow_admin_from` / `group_allow_admin_from`, the same check `/approvals` uses; with no admins configured, every allowed user counts as one) and a chat only you are in: a DM or a per-user group session. It is refused in a chat or thread several people share (a shared thread, a group with `group_sessions_per_user: false`, a Slack group DM, an ntfy topic, a webhook route), because every member would inherit the bypass. Turning it **off** has no admin or shared-chat check, but the sender still needs access to `/yolo` itself (an admin, or a user whose `user_allowed_commands` / `group_user_allowed_commands` lists it).
+On a messaging platform, turning YOLO **on** takes a gateway admin (`allow_admin_from` / `group_allow_admin_from`, the same check `/approvals` uses; with no admin list set, every allowed user counts as one) and a chat only you are in: a DM or a per-user group session. It is refused in a chat or thread several people share (a shared thread, a group with `group_sessions_per_user: false`, a Slack group DM, an ntfy topic, a webhook route), because every member would inherit the bypass. Turning it **off** has no admin or shared-chat check, but the sender still needs access to `/yolo` itself (an admin, or a user whose `user_allowed_commands` / `group_user_allowed_commands` lists it).
 
 When YOLO is active, Hermes shows two persistent visual reminders so it's hard to forget that approval prompts are bypassed:
 
@@ -110,7 +110,7 @@ YOLO mode disables **all** dangerous command safety checks for the session — *
 YOLO and `approvals.mode: off` also skip the [`trust: untrusted`](../reference/mcp-config-reference.md) MCP prompt: a write-capable tool on an untrusted server runs without asking, with each source's usual reach. `/yolo` covers only the chat it was typed in (another chat is still asked); `--yolo` and `HERMES_YOLO_MODE` cover the sessions of the Hermes process they were given to; `approvals.mode: off` covers every chat and cron job of that agent. They do **not** skip:
 
 - **An MCP server's spend limit.** A call that would take the chat past a declared [`spend_limit`](./features/mcp.md#tool-costs-and-spend-limits) still asks, and where nobody can answer (a cron job, `hermes chat -q`) it is refused. The limit is a budget you set, not a safety prompt.
-- **Questions from an MCP server** ([elicitation](./features/mcp.md#mcp-elicitation-support)), which ask you for input rather than for permission.
+- **Questions from an MCP server** ([elicitation](./features/mcp.md#mcp-elicitation-support)), permission forms included: the server is asking you, not Hermes.
 - **Payment-card fill prompts** from the [credential vault](./features/credential-vault.md#paying-and-filling-addresses), which hand a card to a page, and MCP event subscriptions, which install a standing trigger.
 
 For destructive session slash commands (`/clear`, `/new` / `/reset`, `/undo`, `/quit --delete` — `/exit --delete` is an alias), the CLI also prompts for confirmation before running them. See [Slash Commands — Confirmation prompts for destructive commands](../reference/slash-commands.md#confirmation-prompts-for-destructive-commands).
@@ -318,6 +318,11 @@ reads only its own environment, never the processes above it, so a `-q` you type
 is always yours. Under a pseudo-terminal such a Hermes-launched `-q` still runs single-query instead
 of opening an interactive session. A command that deliberately strips the stamp is not caught.
 
+`hermes -z` is the scripted one-shot: with nobody to answer a prompt, a run that you or your script starts
+approves flagged commands and `execute_code` scripts without asking (the hardline blocklist and `approvals.deny`
+still apply). A `hermes -z` that a Hermes turn ran follows `single_query_mode` like a `-q`, so by default it
+blocks them. Set `approvals.single_query_mode: approve` if your agent's own one-shot runs need them.
+
 A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
@@ -399,6 +404,16 @@ Local sessions (classic CLI, TUI, Desktop, ACP editor) follow the interactive CL
 - `delegate_task` children and `/bg` / `/btw` side tasks
 - a viewer's turn that runs while no viewer who can approve is attached
 
+### Text sent to a background process [#process-stdin]
+
+A shell or interpreter started as a background `terminal` command reads further commands from its stdin. Text sent there with `process_manage` (`write`, `submit`, `close`) is checked as the text of a `terminal` command is: the deny rules, the hardline blocklist and the patterns above apply, and a flagged line gets the same prompt, or the same `cron_mode`, `single_query_mode` or `unattended_mode` decision. A refused call writes nothing. A process that has exited or has no stdin answers with that error and nobody is asked.
+
+The check reads finished lines. Text sent without a line end is written at once and remembered; when a later call ends the line (a line end, an end-of-input character, or `close`), the line is checked as a whole, the new part is also checked on its own, and the call is written only if both pass. Several lines finished by one call are checked together. Remembered text is dropped only where the program's line is over: at a newline, or at the Enter a PTY gets, unless a backslash continues the line. Text before an end-of-input character, before a `close` on a PTY, or before a carriage return on a pipe stays remembered. Text from a refused line that was already written stays typed into the process and is checked again with whatever ends that line.
+
+Length alone never refuses input. An unfinished line is remembered whole up to 4,096 characters, the longest text without a command separator that the check reads, so a line up to that length is checked as one line however many calls it took. Past that it is checked as it stands, where a part can be refused that the whole line would not be, and only its last 2,048 characters are carried on. Text too large for the check to read as one command (for example more than 4,096 characters with no command separator or line end in it, or more than 128,000 characters in all), which `terminal` refuses unread, is checked here in overlapping windows of 4,096 characters, each starting 2,048 after the one before, and all of them before any of it is written. In such text a flagged command spread wider than the overlap can go unrecognised, and a window can be refused where the whole text would pass. Each window is one more check: very large input takes noticeably longer to send.
+
+This is the same text check, with the same limits, and it reads the text sent, not what the program makes of it. It does not follow state a program keeps from one line to the next (a shell variable set on one line and used on a later one), editing keys and control characters, or input a program acts on before a line ends.
+
 ### Approval Flow (CLI)
 
 In the interactive CLI, dangerous commands show an inline approval prompt:
@@ -418,6 +433,8 @@ The four options:
 - **session** — allow this pattern for the rest of the session
 - **always** — add to permanent allowlist (saved to `config.yaml`)
 - **deny** (default) — block the command
+
+For the first half second after the prompt appears in the CLI or TUI, Enter and number keys that would allow the command are ignored, so a keystroke meant for the input line (sending a message just as the prompt pops up) cannot approve it. Deny works right away. In the TUI, Esc denies too. In the classic CLI Esc does nothing here: choose deny, or press Ctrl+C, which denies and also stops the current turn.
 
 #### Why you are being asked
 
@@ -440,6 +457,8 @@ On messaging platforms, the agent sends the dangerous command details to the cha
 - Reply **yes**, **y**, **approve**, **ok**, or **go** to approve
 - Reply **no**, **n**, **deny**, or **cancel** to deny
 
+When several commands wait in one chat (parallel subagents, for example), a **yes** or a plain `/approve` approves none of them, because Hermes cannot tell which prompt you read. It replies with a numbered list: use the buttons on the command's own card, `/approve 2` for one command (`/approve 2 session` works too; `/approve command 2` while a job card is waiting as well), or `/approve all`. A number stays with its command, so an old number never approves a newer command or a job (while a job card waits, `/approve jobs 1` picks a job). `/deny` still denies the oldest one.
+
 A messaging approval never asks you to approve a command you cannot read in full. When the command is too long for the approval card, Hermes first sends the whole command as its own message (split across several messages if needed), and the card says the preview was shortened. If the full command cannot be shown (the send fails, or the command itself contains a triple-backtick fence), the card offers **Deny** only. Review such a command in the CLI or the desktop app. On platforms that cut long messages instead of splitting them (ntfy, DingTalk, Photon, LINE), the plain-text prompt puts the answer instructions before the command. When the command would still be cut, the prompt offers only `/deny` and shows the same "preview shortened" notice.
 
 The `HERMES_EXEC_ASK=1` environment variable is automatically set when running the gateway.
@@ -457,8 +476,8 @@ approvals:
 With `approvers` narrowed from `["*"]`, only these people can approve or deny a command:
 
 - the user whose message started the turn that raised it;
-- the user ids listed in `approvers`, using each platform's own id form (Slack `U…`, Telegram numeric id, Matrix `@user:server`);
-- the platform's admins of the chat the approval came from: `allow_admin_from` in a DM, `group_allow_admin_from` in a group (the same scopes slash commands use; a DM admin is not a group admin), from the agent whose bot received the chat.
+- the user ids listed in `approvers`, using each platform's own id form (Slack `U…`, Telegram numeric id, Matrix `@user:server`, or the IRC nick, which identifies a person only on a network that [enforces nick registration](./messaging/irc.md#access-control));
+- the platform's admins of the chat the approval came from: `allow_admin_from` in a DM, `group_allow_admin_from` in a group (the same scopes slash commands use; a DM admin is not a group admin), from the agent whose bot received the chat. On IRC these lists match the nick only, with the [same limit](./messaging/irc.md#access-control).
 
 In a group, channel or shared thread (not a DM), a narrowed `approvers` (or `approvers_only: true`) also changes the card itself:
 
@@ -476,7 +495,7 @@ approvals:
 
 Identical commands raised at the same time by two different requesters get one prompt each, so one requester's answer never decides the other's. A turn that carries messages from two members (follow-ups merged while the agent was busy) has no single requester: its approvals go to the listed approvers and admins only.
 
-When anyone else clicks a button, adds a reaction, or sends `/approve`, `/deny` or a bare "yes", they get *Only &lt;name&gt; can answer this approval.* The command stays pending, so the requester can still answer it. Where the platform supports a private reply, only the clicker sees that note: a Slack ephemeral message, a Discord ephemeral reply, a Telegram callback alert, a Feishu toast or a Teams card response. Matrix, WhatsApp and the relay post it in the chat instead.
+When anyone else clicks a button, adds a reaction, or sends `/approve`, `/deny` or a bare "yes", they get *Only &lt;name&gt; can answer this approval.* The command stays pending, so the requester can still answer it. Where the platform supports a private reply, only the clicker sees that note: a Slack ephemeral message, a Discord ephemeral reply, a Telegram callback alert, a Feishu toast or a Teams card response. Matrix, WhatsApp and the relay post it in the chat instead. A bare "yes" or "no" from an account the platform marks as a bot never answers an approval, even when that bot may answer it: it is read as conversation, and the bot has to send `/approve` or `/deny`, which runs only if the chat's admin list or allowed-commands list [permits that bot to](./messaging/index.md#other-bots-in-a-chat) (being listed in `approvers` is not enough). The relay marks no sender as a bot, so list peer bots in its [`bot_users`](./messaging/index.md#other-bots-in-a-chat) there.
 
 The same rule covers the other prompts a member can answer for someone else: a slash-command confirmation (`/reload mcp`'s Approve Once / Always / Cancel) and the agent's clarify question (a choice button, "Other", or a typed answer). Another member's tap gets the same note and the prompt stays pending; another member's typed message is handled as their own message, never as the answer.
 
@@ -486,7 +505,7 @@ When both are set, a narrowed `approvers` takes precedence: it is the explicit a
 
 | Config for the chat's scope | Who can answer |
 |---|---|
-| neither | any admitted member |
+| neither | any admitted member; a bot only with `approve` / `deny` or the confirmed command in `user_allowed_commands` |
 | `allow_admin_from` only | admins, plus members with `approve` (approve or deny) / `deny` (deny only) or the confirmed command in `user_allowed_commands` |
 | `approvers` narrowed (with or without `allow_admin_from`) | the requester, the listed ids, the scope's admins |
 
@@ -506,7 +525,7 @@ approvals:
   approvers_only: true
 ```
 
-This opt-in applies to **dangerous-command approvals**, not slash confirmations, clarify questions or host UI approvals. For those exec requests, only explicitly listed chat user ids and scoped admins can **approve** (once, session, or always); the requester is not trusted solely for asking. A listed requester can still approve, so omit bot ids from the list. Any admitted chat member can **deny** via a reaction or reply. With `approvers_only: true`, the default wildcard `approvers: ["*"]` grants **no** approval authority by itself (explicit admins still qualify). Matrix allows a separately listed approver to react even with `MATRIX_APPROVAL_REQUIRE_SENDER` enabled, and silently ignores unauthorized exec-approval reactions to avoid bot loops. Typed slash commands still honor the chat's command access policy.
+This opt-in applies to **dangerous-command approvals** and to an MCP server's [permission forms](./features/mcp.md#mcp-elicitation-support) in a chat, not slash confirmations, clarify questions or host UI approvals. For those requests, only explicitly listed chat user ids and scoped admins can **approve** (once, session, or always; an MCP form offers once only); the requester is not trusted solely for asking. A listed requester can still approve, so omit bot ids from the list. Any admitted chat member can **deny** via a reaction or reply. With `approvers_only: true`, the default wildcard `approvers: ["*"]` grants **no** approval authority by itself (explicit admins still qualify). Matrix allows a separately listed approver to react even with `MATRIX_APPROVAL_REQUIRE_SENDER` enabled, and silently ignores unauthorized exec-approval reactions to avoid bot loops. Typed slash commands still honor the chat's command access policy.
 
 ### Permanent Allowlist
 
@@ -969,7 +988,7 @@ A provider plugin that drives Claude Code itself (for example the Claude Code su
 
 | Sandbox | Default Filter | Passthrough Override |
 |---------|---------------|---------------------|
-| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name; only allows safe-prefix vars through | ✅ Passthrough vars bypass both checks |
+| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name and the secrets installed plugins declare (`type: secret` settings; for plugins other than platform plugins also `requires_env` entries marked `secret`/`password`); only allows safe-prefix vars through | ✅ Passthrough vars bypass these checks |
 | **terminal** (local) | Blocks explicit Hermes infrastructure vars (provider keys, gateway tokens, tool API keys) and the secrets installed plugins declare (`type: secret` settings, `requires_env` entries marked `secret`/`password`) | ✅ Passthrough vars bypass the blocklist |
 | **terminal** (Docker) | No host env vars by default | ✅ Passthrough vars + `docker_forward_env` forwarded via `-e` |
 | **terminal** (SSH) | No host env vars by default | ✅ Passthrough vars forwarded via `SendEnv`; the remote `sshd_config` needs a matching `AcceptEnv` (see [SSH backend](configuration.mdx#ssh-backend)) |
@@ -982,7 +1001,7 @@ A provider plugin that drives Claude Code itself (for example the Claude Code su
 - Credential files are mounted **read-only** into Docker containers
 - Skills Guard scans skill content for suspicious env access patterns before installation
 - Missing/unset vars are never registered (you can't leak what doesn't exist)
-- Hermes infrastructure secrets (provider API keys, gateway tokens) should never be added to `env_passthrough` — they have dedicated mechanisms. Such a name is refused when declared, and a declared name that a platform adapter claims later (a plugin adapter registering after the skill loaded) stops being forwarded from then on. Hermes' own credentials (bot tokens, the Slack signing secret, dashboard sign-in credentials such as `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH`, 1Password service-account, Connect and `op signin` session settings) are not inherited by commands the model runs (terminal, `execute_code`, MCP servers) or by credentialed CLIs, and are refused here too; Hermes' own 1Password lookups and a restart of a profile's own gateway keep the ones they use
+- Hermes infrastructure secrets (provider API keys, gateway tokens) should never be added to `env_passthrough` — they have dedicated mechanisms. Such a name is refused when declared, and a declared name that a platform adapter claims later (a plugin adapter registering after the skill loaded) stops being forwarded from then on. Hermes' own credentials (bot tokens, the Slack signing secret, dashboard sign-in credentials such as `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH`, 1Password service-account, Connect and `op signin` session settings) are not inherited by commands the model runs (terminal, `execute_code`, MCP servers) or by credentialed CLIs, and are refused here too; Hermes' own 1Password lookups and a restart of a profile's own gateway keep the ones they use. A credential name carrying the active agent's suffix (`OPENAI_API_KEY_<PROFILE>`, `TELEGRAM_BOT_TOKEN_<PROFILE>`: the form [agent aliasing](secrets/index.md) also applies under the shorter name) is withheld from commands the model runs and refused here like the name it stands for, whether or not aliasing is on; a credentialed CLI or gateway restart that Hermes starts for the agent it was launched as keeps it, and a child of [another served agent](multi-profile-gateways.md) gets it only from that agent's own `.env` or secret source.
 
 ## MCP Credential Handling
 
@@ -1055,7 +1074,7 @@ SSRF protection is always active for internet-facing use and DNS failures are tr
 
 When a proxy is configured in the environment (`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`), a hostname this machine cannot resolve is allowed through and the proxy resolves it, because networks that only reach the internet through a proxy often block direct DNS. Hermes cannot see which address the proxy picks, so the proxy's own rules must keep internal destinations out of reach. Cloud metadata hostnames, private IP addresses written directly in the URL, and names that do resolve locally to a blocked address are still refused.
 
-The same guard covers fetches whose URL comes from a remote party rather than from you: image/video URLs returned by a generation provider, reference-image URLs a model supplies for edits, pet spritesheets and the petdex manifest, and skills-hub index entries. A provider or index that points one of those at a private or metadata address is refused before any connection opens; the operator's own provider `base_url` is not affected — a download fetched directly from your configured `base_url` (the OpenRouter video content endpoint) skips only the private-address class check on that first hop, while the cloud-metadata floor still applies and any redirect it issues is re-validated in full — and an image-generation provider hosted on your LAN needs `security.allow_private_urls: true` (below) for the *result* URLs it returns to be cached locally.
+The same guard covers fetches whose URL comes from a remote party rather than from you: image/video URLs returned by a generation provider, reference-image URLs a model supplies for edits, pet spritesheets and the petdex manifest, skills-hub index entries, and chat attachments that reach the relay gateway as a public URL. A provider or index that points one of those at a private or metadata address is refused before any connection opens; the operator's own provider `base_url` is not affected — a download fetched directly from your configured `base_url` (the OpenRouter video content endpoint) skips only the private-address class check on that first hop, while the cloud-metadata floor still applies and any redirect it issues is re-validated in full — and an image-generation provider hosted on your LAN needs `security.allow_private_urls: true` (below) for the *result* URLs it returns to be cached locally.
 
 #### Intentionally allowing private URLs
 

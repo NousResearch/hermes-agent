@@ -41,8 +41,8 @@ class StateMetaRepository(Protocol):
         """Read a fixed key set in one committed statement, returning values in request order. Unknown keys are ``None``; duplicate keys repeat their value. Empty input and empty keys raise ``ValueError``. This is a pure multi-get, not a general transaction API."""
         ...
 
-    def set(self, key: str, value: str) -> None:
-        """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing."""
+    def set(self, key: str, value: str, *, patience_s: Optional[float] = None) -> None:
+        """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. ``patience_s`` bounds the wait for a busy store (exhausted: ``StoreContention``, nothing written); ``None`` is the store's default. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing."""
         ...
 
     def replace(self, key: str, expected: str, value: str) -> bool:

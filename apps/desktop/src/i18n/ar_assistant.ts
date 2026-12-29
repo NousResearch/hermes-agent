@@ -49,7 +49,6 @@ export const arAssistant = {
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,
       waitingForResponse: 'بانتظار الرد',
-      waitingFirstToken: model => `بانتظار ${model} · الرمز الأول`,
       waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
       waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
       stillThinking: 'ما زال يفكّر',
@@ -296,6 +295,11 @@ export const arAssistant = {
         title: 'لا يمكن للنماذج المجانية قراءة هذه المحادثة',
         body: 'تحتوي هذه المحادثة على نتيجة من تطبيق متصل، وقد تتدرّب النماذج المجانية على بياناتك. قم بترقية الخطة لاستخدام نموذج لا يفعل ذلك، أو ابدأ محادثة جديدة دون تلك النتيجة.'
       },
+      errorProviderMissing: {
+        title: 'لم يُربط أي مزوّد ذكاء اصطناعي بعد',
+        body: 'اربط مزوّدًا، ثم أرسل رسالتك مجددًا.',
+        action: 'ربط مزوّد'
+      },
       errorConnectProvider: 'استخدام مزوّد آخر',
       errorSignInAgain: provider => `تسجيل الدخول إلى ${provider} مجدداً`,
       errorOauthExpired: provider =>
@@ -339,6 +343,8 @@ export const arAssistant = {
     approval: {
       gatewayDisconnected: 'البوابة غير متصلة',
       sendFailed: 'فشل الإرسال',
+      alreadyAnswered: 'سبق الرد على هذا الطلب. لم يتم تأكيد اختيارك.',
+      permanentUnconfirmed: 'سبق الرد على هذا الطلب. لم يتم تأكيد منح الوصول الدائم.',
       run: 'تشغيل',
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',
@@ -435,6 +441,7 @@ export const arAssistant = {
       notReady: 'غير جاهز',
       gatewayDisconnected: 'البوابة غير متصلة',
       sendFailed: 'فشل الإرسال',
+      alreadyClosed: 'كان هذا السؤال قد أُغلق بالفعل، وربما لم يستخدم Hermes إجابتك. أرسلها كرسالة إذا كانت لا تزال مهمة.',
       loadingQuestion: 'جار تحميل السؤال...',
       other: 'غير ذلك',
       placeholder: 'اكتب إجابتك...',
@@ -509,7 +516,8 @@ export const arAssistant = {
         ran: 'تم التشغيل',
         running: 'جار التشغيل',
         ranCode: 'تم تشغيل الكود',
-        runningCode: 'جار البرمجة'
+        runningCode: 'جار البرمجة',
+        blocked: 'تم الحظر'
       },
       prefixes: {
         browser: 'المتصفح',

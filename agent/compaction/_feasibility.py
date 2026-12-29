@@ -1,6 +1,6 @@
 """When the compression feasibility probe runs: after a main-runtime change, once a request first reaches
 the smallest summariser window, and again when a warm agent meets a compression route other than the one
-it probed. The probe itself is ``check_compression_model_feasibility`` in ``agent.conversation_compression``.
+it probed. The probe itself is ``check_compression_model_feasibility`` in ``agent.compaction.conversation_compression``.
 
 Kept in its own module, re-exported by ``agent.compaction.attempt``: a process updated in place may
 already hold its pre-update ``attempt`` in ``sys.modules``, without these names, so every caller imports
@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-logger = logging.getLogger("agent.conversation_compression")
+if TYPE_CHECKING:
+    from agent.compaction.route_plan import RouteCompactionPlan
+
+logger = logging.getLogger("agent.compaction.conversation_compression")
 
 
 def _probe(agent: Any) -> None:
-    from agent.conversation_compression import check_compression_model_feasibility
+    from agent.compaction.conversation_compression import check_compression_model_feasibility
     check_compression_model_feasibility(agent)
 
 
@@ -139,7 +142,7 @@ def _direct_messages_for_pre_compress_memory(messages: Any) -> list[dict[str, An
     Summaries, tool rows and system messages are omitted; assistant prose is kept with ``tool_calls``
     stripped, and pure tool-call wrappers are dropped."""
     # Deferred import: context_compressor → turn_context → this module would form an import cycle.
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+    from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
     direct_messages: list[dict[str, Any]] = []
     for message in messages or []:
         if not isinstance(message, dict):
@@ -198,7 +201,7 @@ def _lower_threshold_to_aux_context(
     # degenerate-window guard. Recommending a value those would override is silently ignored and this
     # warning would reappear every session — so mirror the compressor's own math and only offer the option
     # when the recomputed trigger actually fits the auxiliary model's context.
-    from agent.context_compressor import ContextCompressor as _CC
+    from agent.compaction.context_compressor import ContextCompressor as _CC
     recomputed_threshold = None
     if main_ctx and isinstance(compressor, _CC):
         recomputed_threshold = _CC._compute_threshold_tokens(
@@ -284,11 +287,31 @@ def _configured_custom_providers(agent: Any) -> Optional[list]:
         return getattr(agent, "_custom_providers", None)
 
 
+def aux_window_below_trigger(agent: Any, aux_context: int, *, plan: Optional[RouteCompactionPlan] = None) -> bool:
+    """Whether a summariser window of *aux_context* tokens is below the route plan's trigger (the one
+    preflight compacts at; *plan* when the caller already resolved it). Disabled compaction has none."""
+    from agent.compaction.route_plan import route_plan_for_agent
+
+    plan = plan if plan is not None else route_plan_for_agent(agent)
+    return plan.strategy != "disabled" and aux_context < plan.threshold_tokens
+
+
 def check_compression_model_feasibility(agent: Any) -> None:
     """Warn at session start if the aux compression context is below the threshold.
     Called from ``AIAgent.__init__`` (CLI sees it via ``_vprint``); the gateway wires ``status_callback``
     later, so ``replay_compression_warning`` resends it."""
+    from agent.compaction.route_plan import route_plan_for_agent
+
     if not agent.compression_enabled:
+        return
+    try:
+        # Resolving reads the engine (and has a plugin engine adopt a capped trigger first, so the
+        # summariser below is compared with the trigger compaction really fires at).
+        plan = route_plan_for_agent(agent)
+    except Exception as exc:  # a broken engine read is not a reason to refuse the session
+        logger.debug("Compression feasibility check failed (non-fatal): %s", exc, exc_info=True)
+        return
+    if plan.strategy == "disabled":
         return
     try:
         from agent.auxiliary_client import (
@@ -341,7 +364,7 @@ def check_compression_model_feasibility(agent: Any) -> None:
             # Same model on the same route: reuse the main model's already-resolved window (which honours
             # model.context_length / provider pins). Re-resolving from scratch lost the pin and auto-lowered
             # the session threshold to a catch-all catalog value (#89500, #45519).
-            aux_context = int(agent.context_compressor.context_length)
+            aux_context = plan.context_window
         else:
             aux_context = get_model_context_length(
                 aux_model, base_url=aux_base_url, api_key=aux_api_key, config_context_length=_aux_cfg_ctx,
@@ -359,7 +382,7 @@ def check_compression_model_feasibility(agent: Any) -> None:
                 f"auxiliary.compression.context_length to override the "
                 f"detected value if it is wrong."
             )
-        if aux_context < agent.context_compressor.threshold_tokens:
+        if aux_window_below_trigger(agent, aux_context, plan=plan):
             _lower_threshold_to_aux_context(
                 agent, aux_model=aux_model, aux_context=aux_context, aux_provider=_aux_cfg_provider,
                 aux_base_url=aux_base_url,

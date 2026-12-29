@@ -250,6 +250,9 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
 export const DEFAULT_HEARTBEAT_DEADLINE_MS = 45_000
 const MAX_OUTSTANDING_PINGS = 8
+/** How long after connecting `waitForCapabilities` still waits for the ready frame; a backend that never sends one has
+ *  nothing to report. */
+const READY_FRAME_WAIT_MS = 5_000
 // A tick that lands this many intervals late ran behind a local stall (frozen
 // renderer, intensive throttling, OS suspend): the gap says nothing about the
 // peer, so the deadline is not judged on it alone.
@@ -332,6 +335,9 @@ export class JsonRpcRequestChannel {
   private deviceDeclarations: Promise<void> = Promise.resolve()
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
+  /** `waitForCapabilities` callers still waiting for a ready frame; a replacement connection's counts too. */
+  private readonly readyWaiters = new Set<() => void>()
+  private attachedAt = 0
   private backendReplayPaging = false
   private readonly answeredRequests = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
@@ -413,7 +419,33 @@ export class JsonRpcRequestChannel {
 
   /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
   waitForCapabilities(): Promise<void> {
-    return this.capabilitiesReady ?? Promise.resolve()
+    const readyWaitLeft = this.attachedAt + READY_FRAME_WAIT_MS - Date.now()
+
+    if (this.capabilitiesReady || !this.transport || readyWaitLeft <= 0) {
+      return this.capabilitiesReady ?? Promise.resolve()
+    }
+
+    // The question goes out with the ready frame, so a caller this early has to wait for that first.
+    return new Promise(resolve => {
+      const settle = () => {
+        clearTimeout(timer)
+        this.readyWaiters.delete(settle)
+        resolve(this.capabilitiesReady ?? undefined)
+      }
+
+      const timer = setTimeout(() => {
+        this.readyWaiters.delete(settle)
+        // A replacement connection has its own time left.
+        resolve(this.waitForCapabilities())
+      }, readyWaitLeft)
+      this.readyWaiters.add(settle)
+    })
+  }
+
+  private settleReadyWaiters(): void {
+    for (const settle of [...this.readyWaiters]) {
+      settle()
+    }
   }
 
   get connected(): boolean {
@@ -433,7 +465,8 @@ export class JsonRpcRequestChannel {
   attach(transport: JsonRpcTransport): void {
     this.stopHeartbeat()
     this.transport = transport
-    this.lastLivenessAt = Date.now()
+    this.attachedAt = Date.now()
+    this.lastLivenessAt = this.attachedAt
     this.backendCountsDeclines = false
     this.backendReplySurface = false
     this.backendHudOrigin = false
@@ -473,6 +506,7 @@ export class JsonRpcRequestChannel {
     this.backendReplayPaging = false
     this.answeredRequests.clear()
     this.capabilitiesReady = null
+    this.settleReadyWaiters()
     this.rejectAllPending(error)
   }
 
@@ -811,6 +845,7 @@ export class JsonRpcRequestChannel {
     if (frame.method === 'event' && frame.params && typeof (frame.params as GatewayEvent).type === 'string') {
       if ((frame.params as GatewayEvent).type === 'gateway.ready') {
         this.handshake(frame.params as GatewayEvent<'gateway.ready'>)
+        this.settleReadyWaiters()
       }
 
       this.options.onEvent?.(frame.params as GatewayEvent)

@@ -1,5 +1,6 @@
 import type { MutableRefObject } from 'react'
 
+import { type NewSessionOwner, newSessionOwnerRoute } from '@/app/chat/sidebar/projects/gateway-project-rows'
 import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -9,6 +10,7 @@ import {
   type AgentProfileRoute,
   currentNewChatIntent,
   ensureGatewayAgent,
+  ensureGatewayProfile,
   normalizeProfileKey,
   pinNewChatProfile,
   pinNewChatRoute
@@ -30,8 +32,9 @@ interface WorkspaceSessionOptions {
   activeSessionIdRef: MutableRefObject<string | null>
   followActiveSessionCwd?: (cwd: string) => void | Promise<void>
   onExplicitWorkspace?: (cwd: string) => void
-  /** A project another gateway owns: the draft is created there and its folder resolved there. */
-  owner?: AgentProfileRoute
+  /** The project's own agent: the draft is created there and its folder resolved there. Without a
+   *  connection it is a profile the window's own gateway serves (All profiles, #168349). */
+  owner?: NewSessionOwner
   path: null | string
   requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   startFreshSessionDraft: (options?: { workspaceTarget: NewChatWorkspaceTarget }) => void
@@ -46,8 +49,10 @@ export function startWorkspaceSession({
   requestGateway,
   startFreshSessionDraft
 }: WorkspaceSessionOptions): void {
-  if (owner) {
-    startOwnedWorkspaceSession(owner, path, activeSessionIdRef, startFreshSessionDraft)
+  const ownerRoute = owner && newSessionOwnerRoute(owner)
+
+  if (ownerRoute) {
+    startOwnedWorkspaceSession(ownerRoute, path, activeSessionIdRef, startFreshSessionDraft)
 
     return
   }
@@ -55,11 +60,19 @@ export function startWorkspaceSession({
   // The project tree is rendered under one profile; the "+" belongs to it.
   // Pin that intent now — otherwise desktopSessionCreateParams falls back to
   // $activeGatewayProfile, which a still-settling profile swap can move
-  // between this click and Send (#79005). All-profiles view has no owner.
-  const profile = projectProfile()
+  // between this click and Send (#79005). In the All-profiles view only the
+  // clicked project can name it.
+  const profile = owner?.profile ?? projectProfile()
 
   if (profile) {
     pinNewChatProfile(profile)
+  }
+
+  if (owner) {
+    // The composer reads its defaults from the foreground gateway.
+    void ensureGatewayProfile(owner.profile).catch(error =>
+      notifyError(error, `Failed to open profile "${owner.profile}"`)
+    )
   }
 
   // Home's "+" passes path=null on purpose ("no folder"). That must stay

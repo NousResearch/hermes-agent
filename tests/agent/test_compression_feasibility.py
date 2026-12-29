@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from run_agent import AIAgent
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture(autouse=True)
@@ -351,7 +351,7 @@ def test_the_probe_reads_provider_entries_as_configured_now(monkeypatch, tmp_pat
     """A provider entry's per-model ``context_length`` is read from config.yaml when the compression model
     is measured, not from the entry list captured at agent start: an edit that shrinks the summariser's
     pin is what the probe uses."""
-    from agent.conversation_compression import check_compression_model_feasibility
+    from agent.compaction.conversation_compression import check_compression_model_feasibility
     import json
     home = tmp_path / "home"
     home.mkdir()
@@ -376,7 +376,7 @@ def test_a_bypass_session_measures_with_the_entries_from_agent_start(monkeypatch
     """Inside a bypass session (its side tasks carry their own saved section) the probe never reads the
     profile's provider entries; it keeps the list captured at agent start."""
     from agent.auxiliary_task_config import session_auxiliary_scope
-    from agent.conversation_compression import check_compression_model_feasibility
+    from agent.compaction.conversation_compression import check_compression_model_feasibility
     import json
     home = tmp_path / "home"
     home.mkdir()
@@ -516,7 +516,7 @@ def test_unavailable_provider_notice_is_a_warning_and_never_compaction_progress(
     """A summariser without credentials is a warning, and neither it nor its first-turn replay is
     compaction progress: a client shown one as such draws a "Compacting context" line for a
     compaction that never ran."""
-    from agent.conversation_compression import compaction_status_kind
+    from agent.compaction.conversation_compression import compaction_status_kind
 
     agent = _make_agent()
     events = []

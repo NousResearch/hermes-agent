@@ -227,7 +227,6 @@ function SubagentTree({ tree }: { tree: SubagentNode[] }) {
   const tools = flat.reduce((sum, n) => sum + (n.toolCount ?? 0), 0)
   const files = flat.reduce((sum, n) => sum + n.filesRead.length + n.filesWritten.length, 0)
   const tokens = flat.reduce((sum, n) => sum + (n.inputTokens ?? 0) + (n.outputTokens ?? 0), 0)
-  const cost = flat.reduce((sum, n) => sum + (n.costUsd ?? 0), 0)
 
   const visible = usePaneVisible()
 
@@ -259,8 +258,7 @@ function SubagentTree({ tree }: { tree: SubagentNode[] }) {
     failedLabel,
     tools > 0 ? t.agents.toolsCount(tools) : '',
     files > 0 ? t.agents.filesCount(files) : '',
-    tokens > 0 ? fmtTokens(tokens, t.agents) : '',
-    cost > 0 ? `$${cost.toFixed(2)}` : ''
+    tokens > 0 ? fmtTokens(tokens, t.agents) : ''
   ].filter(Boolean)
 
   return (

@@ -145,6 +145,7 @@ def stored_sender_tag(adapter: Any, source: Any) -> str:
     """``[name|id]`` for a group message kept in the shared transcript, which every later turn resends to
     the model. With ``privacy.redact_pii`` in the profile that runs the chat, the ID (also where it stands
     in for a missing name) is the same ``user_<hash>`` the session prompt uses."""
+    from agent.runtime_scope import bind_profile_scope
     from gateway.profile_routing import ProfileRouteRejected
     from gateway.run import _load_gateway_config
     from gateway.session import _hash_sender_id, _model_sender_name, _redact_pii_enabled, _should_redact_pii
@@ -153,7 +154,13 @@ def stored_sender_tag(adapter: Any, source: Any) -> str:
     scope_key = getattr(getattr(adapter, "gateway_runner", None), "_profile_scope_key_for_source", None)
     try:
         home = scope_key(source) if scope_key is not None else None
-        enabled = _redact_pii_enabled(_load_gateway_config(home / "config.yaml" if home is not None else None))
+        if home is None:
+            enabled = _redact_pii_enabled(_load_gateway_config())
+        else:
+            # Bound, so a ``${VAR}`` in that config reads its own profile's value. Not hydrated: this runs on the
+            # event loop, and a reference still waiting for its secret source stays text, which counts as on.
+            with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
+                enabled = _redact_pii_enabled(_load_gateway_config(home / "config.yaml"))
     except ProfileRouteRejected:  # no profile runs this chat; dispatch refuses the message itself
         enabled = True
     redact = _should_redact_pii(source.platform, enabled)

@@ -62,6 +62,22 @@ def test_observed_tag_follows_the_profile_that_runs_the_chat(launch, routed, tmp
     assert "11111111" not in adapter._telegram_group_observe_attributed_text(_group_event("Alice", profile="gone"))
 
 
+@pytest.mark.parametrize("launch, routed", [("", "true"), ("true", "")])
+def test_observed_tag_resolves_an_env_reference_in_the_profile_that_runs_the_chat(launch, routed, tmp_path, monkeypatch):
+    from hermes_constants import get_hermes_home
+    work = get_hermes_home() / "profiles" / "work"
+    for home, value in ((tmp_path / "home", launch), (work, routed)):
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text("privacy:\n  redact_pii: ${REDACT_PII}\n", encoding="utf-8")
+        (home / ".env").write_text(f"REDACT_PII={value}\n", encoding="utf-8")
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path / "home")
+    monkeypatch.setenv("REDACT_PII", launch)
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = GatewayConfig(multiplex_profiles=True)
+    text = _telegram(runner=runner)._telegram_group_observe_attributed_text(_group_event("Alice", profile="work"))
+    assert ("11111111" in text) is not bool(routed)
+
+
 @pytest.mark.parametrize("launch, routed", [(False, True), (True, False)])
 def test_steered_label_follows_the_profile_that_runs_the_chat(launch, routed, tmp_path, monkeypatch):
     from hermes_constants import get_hermes_home

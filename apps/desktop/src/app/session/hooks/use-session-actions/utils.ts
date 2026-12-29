@@ -102,7 +102,7 @@ import {
 } from './pending-turn-identity'
 import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
-import { publishSessionUsage } from './session-usage'
+import { publishSessionUsage, runtimeInfoUsage } from './session-usage'
 import { foldCarriesText, withoutStoredLiveSteps } from './stored-live-steps'
 export {
   chatMessageArraysEquivalent,
@@ -2155,17 +2155,8 @@ export function applyRuntimeInfo(
   }
 
   if (info.usage) {
-    // Runtime info is an authoritative snapshot. Keep a complete per-runtime
-    // usage object so a secondary tile can render immediately after create/resume;
-    // an omitted compression count intentionally clears a stale tile value.
-    sessionState.usage = {
-      ...info.usage,
-      calls: info.usage.calls ?? 0,
-      compressions: info.usage.compressions,
-      input: info.usage.input ?? 0,
-      output: info.usage.output ?? 0,
-      total: info.usage.total ?? 0
-    }
+    // Runtime info is an authoritative snapshot (`runtimeInfoUsage`); a lazy session's row usage overlays its own.
+    sessionState.usage = runtimeInfoUsage(info, sessionId ? $sessionStates.get()[sessionId]?.usage : undefined)
   }
 
   if (foreground) {

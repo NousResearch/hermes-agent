@@ -1,5 +1,5 @@
-"""Kanban attachment/board paths for the media-delivery allow and deny lists (split from
-:mod:`gateway.platforms.base`)."""
+"""Folders behind the media-delivery allow and deny lists: Kanban's attachments and boards, the folders
+that hold denied stores, and Hermes' own caches (split from :mod:`gateway.platforms.base`)."""
 import contextlib
 import os
 import re
@@ -33,7 +33,35 @@ def _kanban_attachment_roots() -> list[Path]:
 
 
 def _kanban_board_db_paths() -> list[Path]:
-    """Named-board ``kanban.db`` stores (+ sidecars): they sit beside the ATTACHMENTS dir
-    ``_kanban_attachment_roots`` allowlists and hold every task, comment and run transcript."""
+    """The default board's and every named board's ``kanban.db`` (+ sidecars): they sit beside the ATTACHMENTS
+    dir ``_kanban_attachment_roots`` allowlists and hold every task, comment and run transcript."""
     from gateway.platforms import base
-    return [board / name for board in _kanban_board_dirs() for name in base._sqlite_files("kanban.db")]
+    return [board / name for board in (_kanban_root(), *_kanban_board_dirs()) for name in base._sqlite_files("kanban.db")]
+
+
+def _automatic_media_roots() -> list[Path]:
+    """The allowed roots nobody configured: Hermes' caches, as spelled on this home."""
+    from gateway.platforms import base
+    return [*map(Path, base.MEDIA_DELIVERY_SAFE_ROOTS), *base._profile_cache_roots()]
+
+
+def _in_own_cache(resolved: Path) -> bool:
+    """True for a file in a cache folder that is where Hermes put it. No store lies there, so the read guard and
+    the denylist need not be resolved for it. A cache folder linked to another place gets the full check."""
+    from gateway.platforms import base
+    return any(
+        base._path_is_within(resolved, at)
+        and (above := base._resolve_path(root.parent.parent, expand=True)) and at == above / root.parent.name / root.name
+        for root in _automatic_media_roots() if (at := base._resolve_path(root, expand=True)))
+
+
+def _store_homes_in(root: Path, resolved_root: Path) -> list[Path]:
+    """Folders with denied entries of their own that the allowed *root* contains, as configured and as resolved:
+    every Hermes home, the Kanban root and the Docker sandboxes, which settings can move out of the home. For a root
+    that no operator listed it is all of them: when such a folder links into a store, nobody chose to send that store."""
+    from gateway.platforms import base
+    automatic = root in (*_automatic_media_roots(), *_kanban_attachment_roots())
+    sandboxes = base._or_default(lambda: [base.get_sandbox_dir() / "docker"], [], exc=(OSError,))
+    return [path for home in (*base._credential_home_roots(), _kanban_root(), *sandboxes)
+            if (at := base._resolve_path(home, expand=True)) and (automatic or base.deny_path_under(at, resolved_root))
+            for path in (home, at)]

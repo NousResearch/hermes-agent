@@ -23,7 +23,7 @@ from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, media_link_spans, pad_inline_flags
-from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.platforms.base_kanban_media import _in_own_cache, _kanban_attachment_roots, _kanban_board_db_paths, _store_homes_in
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
@@ -1039,13 +1039,13 @@ def validate_media_delivery_path(
 def _delivery_verdict(resolved: Path) -> Optional[bool]:
     """False: never deliverable (env file / denylisted). True: under a cache / operator allowlist root. None: neither."""
     # Read-blocked anywhere by agent/file_safety, so denied even under an allowlist root (resolved, case-folded).
-    if is_project_env_basename(resolved.name) or get_read_block_error(str(resolved)):
+    own = _in_own_cache(resolved)
+    if is_project_env_basename(resolved.name) or (not own and get_read_block_error(str(resolved))):
         return False
     for root in _media_delivery_allowed_roots():
-        if (resolved_root := _resolve_path(root, expand=True)) and _path_is_within(resolved, resolved_root):
-            homes = [p for h in _credential_home_roots() if (at := _resolve_path(h)) and deny_path_under(at, resolved_root) for p in (h, at)]
-            if not homes or not _path_under_denied_prefix(resolved, homes):
-                return True
+        if (at := _resolve_path(root, expand=True)) and _path_is_within(resolved, at) and (
+                own or not ((homes := _store_homes_in(root, at)) and _path_under_denied_prefix(resolved, homes))):
+            return True
     return False if _path_under_denied_prefix(resolved) else None
 
 

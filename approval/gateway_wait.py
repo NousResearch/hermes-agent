@@ -4,8 +4,9 @@ Mirrors the CLI's synchronous ``input()`` flow: the agent thread enqueues a
 pending approval, the gateway notifies the user, and the thread blocks until
 ``/approve`` / ``/deny`` resolves it or the approval timeout elapses. Multiple
 threads (parallel subagents, execute_code RPC handlers) can block concurrently
-— each gets its own ``threading.Event``; ``/approve`` resolves the oldest,
-``/approve all`` every pending entry. Queue state (``_gateway_queues``,
+— each gets its own ``threading.Event``; ``/approve`` resolves
+the one waiting (several: the ones it names, ``typed_answer_targets``), ``/approve all``
+every pending entry. Queue state (``_gateway_queues``,
 ``_lock``) is owned by ``approval.gate`` and reached through that module at
 call time.
 """
@@ -25,11 +26,16 @@ logger = logging.getLogger("approval.gate")
 
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "observers",
-                 "owner", "reason", "result", "settle", "text_deny_only")
+    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "include",
+                 "name_required", "observers", "owner", "reason", "result", "settle", "text_deny_only", "typed_number")
 
     def __init__(self, data: dict):
         self.owner = None
+        # A stop withdrew a required approval beside this suggestion: an unnamed approve must not answer it.
+        self.name_required = False
+        # What ``/approve <number>`` calls this entry, once a reply listed it
+        # (``approval.schedule_card.number_required_approvals``).
+        self.typed_number: int | None = None
         # Coalescing key: a digest of what will EXECUTE (set by the waiter), not just the possibly
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))
@@ -52,6 +58,8 @@ class _ApprovalEntry:
         self.result: str | None = None  # "once"|"session"|"always"|"deny"
         # Free-text reason from ``/deny <reason>`` so the agent can adapt, not just hear "denied".
         self.reason: str | None = None
+        # The jobs a batched schedule card's answer kept (1-based); None = all of them.
+        self.include: list | None = None
         # Why the prompt was withdrawn with nobody answering (interrupt cause, session teardown);
         # followers and teardown read it so a withdrawn prompt never renders as a user deny.
         self.cancelled: str | None = None
@@ -319,4 +327,5 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         logger.info(
             "Approval wait ended (state=%s, resolved=%s, choice=%s, request_id=%s, session=%s)",
             state, resolved, choice, entry.data.get("request_id"), session_key)
-        return _finish(payload, resolved, choice, entry.reason, **extra)
+        decision = _finish(payload, resolved, choice, entry.reason, **extra)
+        return {**decision, "include": entry.include} if entry.include is not None else decision

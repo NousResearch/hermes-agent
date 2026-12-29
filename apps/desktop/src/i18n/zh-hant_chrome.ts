@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantPromptCache } from './zh-hant_prompt_cache'
 
 export const zhHantChrome = {
   fileMenu: {
@@ -60,7 +61,6 @@ export const zhHantChrome = {
       updated: '已更新',
       created: '已建立',
       tokens: '詞元數',
-      cost: '費用',
       manual: '手動',
       preview: '預覽',
       pr: 'PR',
@@ -224,6 +224,8 @@ export const zhHantChrome = {
     row: {
       pin: '釘選',
       unpin: '取消釘選',
+      pinFailed: '無法釘選工作階段',
+      unpinFailed: '無法取消釘選工作階段',
       markUnread: '標記為未讀',
       markRead: '標記為已讀',
       unreadFailed: '無法更新未讀狀態',
@@ -441,12 +443,7 @@ export const zhHantChrome = {
       closeCommandCenter: '關閉命令中心',
       openCommandCenter: '開啟命令中心',
       showTerminal: '顯示終端機',
-      promptCacheLive: '快取有效',
-      promptCacheCold: '快取失效',
-      promptCacheLiveTitle: until =>
-        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
-      promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
-      togglePromptCache: '提示快取',
+      promptCache: zhHantPromptCache,
       hideTerminal: '隱藏終端機',
       gateway: '閘道',
       backend: '後端',

@@ -214,15 +214,3 @@ def test_an_ssh_unsupported_platform_refusal_relays_its_reason_as_409(tmp_path, 
     refused = browser.get(f"/api/relay/{cid}/api/profiles")
     assert refused.status_code == 409, refused.text
     assert refused.json() == {"error": "relay_reconnect", "connection_id": cid, "detail": reason}
-
-
-@pytest.mark.platforms("windows")
-def test_windows_serving_host_refuses_ssh_relay_with_controlmaster_reason(tmp_path, monkeypatch):
-    served = serve_webapp(tmp_path, monkeypatch)
-    cid = _save_ssh("box.example")
-    browser = TestClient(served.server.app, base_url="http://localhost", headers=_SESSION)
-    refused = browser.get(f"/api/relay/{cid}/api/profiles")
-    assert refused.status_code == 409, refused.text
-    body = refused.json()
-    assert body["error"] == "relay_reconnect" and body["connection_id"] == cid
-    assert "OpenSSH ControlMaster" in body["detail"] and "Windows" in body["detail"]

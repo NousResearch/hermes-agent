@@ -598,7 +598,7 @@ def _stdio_connection(child_pid, fake_supervisor):
     """Drive the real MCPServerTask._run_stdio with a known spawned child.
 
     Only the MCP transport itself is mocked. Everything the supervisor wiring
-    depends on -- child discovery, _filter_mcp_children, the real os.getpgid
+    depends on -- child discovery, spawn ID matching, the real os.getpgid
     lookup -- runs for real against ``child_pid``, so the pgid asserted on is
     the pgid of an actual process rather than a fixture value.
     """
@@ -614,8 +614,12 @@ def _stdio_connection(child_pid, fake_supervisor):
     session_cm.__aexit__ = AsyncMock(return_value=False)
 
     with (
+        # A previous real MCP session may still have an idle supervisor during its grace period.
+        patch.object(process_identity, "_supervisor", None),
+        patch.object(process_identity, "_supervised_pgids", set()),
         patch("tools.mcp.connection.stdio_client", return_value=stdio_cm),
         patch("tools.mcp.connection.ClientSession", return_value=session_cm),
+        patch("tools.mcp.connection.uuid4", return_value=SimpleNamespace(hex="test-transport")),
         # First call is the pids_before baseline; the second reports our child
         # as the newly spawned server.
         patch(
@@ -634,7 +638,7 @@ def _stdio_connection(child_pid, fake_supervisor):
 @pytest.mark.skipif(not mcp_tool._MCP_AVAILABLE, reason="MCP SDK not installed")
 def test_connecting_a_stdio_server_registers_its_real_process_group():
     fake = _FakeSupervisor()
-    child = subprocess.Popen(_VICTIM, start_new_session=True)
+    child = subprocess.Popen(_VICTIM, start_new_session=True, env={**os.environ, "HERMES_MCP_SPAWN_ID": "test-transport"})
     try:
         with _stdio_connection(child.pid, fake) as server:
             asyncio.run(server.start({"command": "echo", "args": ["hi"]}))
@@ -651,7 +655,7 @@ def test_connecting_a_stdio_server_registers_its_real_process_group():
 @pytest.mark.skipif(not mcp_tool._MCP_AVAILABLE, reason="MCP SDK not installed")
 def test_a_server_that_exited_is_released_on_teardown():
     fake = _FakeSupervisor()
-    child = subprocess.Popen(_VICTIM, start_new_session=True)
+    child = subprocess.Popen(_VICTIM, start_new_session=True, env={**os.environ, "HERMES_MCP_SPAWN_ID": "test-transport"})
     pgid = None
     try:
         with _stdio_connection(child.pid, fake) as server:
@@ -682,7 +686,7 @@ def test_a_server_that_survived_teardown_stays_registered():
     # The case the supervisor exists for: teardown did not manage to kill it.
     # Releasing it here would hand the orphan back to nobody.
     fake = _FakeSupervisor()
-    child = subprocess.Popen(_VICTIM, start_new_session=True)
+    child = subprocess.Popen(_VICTIM, start_new_session=True, env={**os.environ, "HERMES_MCP_SPAWN_ID": "test-transport"})
     try:
         with _stdio_connection(child.pid, fake) as server:
 

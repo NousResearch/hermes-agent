@@ -8,10 +8,12 @@ from persistence.sqlite.conversation._store.compaction_display import legacy_cop
 from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_ACTIVE_CLAUSE
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite.conversation._store.uid_projection import is_occurrence, resolve_uid_rows, uid_admit_sql
-from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
+from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select, is_plain_tool_output
 
 
-def _latest_slots(holder, conn, sql: str, session_id: str, limit: int) -> Optional[list[tuple[int, int]]]:
+def _latest_slots(
+    holder, conn, sql: str, session_id: str, limit: int, *, omit_tool_outputs: bool,
+) -> Optional[list[tuple[int, int]]]:
     """Read one extra visible slot for has_more, stopping before older payloads.
 
     After UID admission an occurrence (or a row with no UID) is keyed by its
@@ -24,7 +26,7 @@ def _latest_slots(holder, conn, sql: str, session_id: str, limit: int) -> Option
     rows = conn.execute(sql + " ORDER BY id DESC", (session_id,))
     try:
         for row in rows:
-            if _is_model_only_row(holder, row):
+            if _is_model_only_row(holder, row) or (omit_tool_outputs and is_plain_tool_output(row)):
                 continue
             if row["message_uid"] and not is_occurrence(row):
                 return None
@@ -37,7 +39,9 @@ def _latest_slots(holder, conn, sql: str, session_id: str, limit: int) -> Option
     return slots
 
 
-def _all_slots(holder, conn, sql: str, session_id: str, uid_slots: bool) -> list[tuple[int, int]]:
+def _all_slots(
+    holder, conn, sql: str, session_id: str, uid_slots: bool, *, omit_tool_outputs: bool,
+) -> list[tuple[int, int]]:
     from persistence.sqlite.conversation._store.messages import (
         _display_dedupe_key, _display_identity, _is_model_only_row,
     )
@@ -46,7 +50,7 @@ def _all_slots(holder, conn, sql: str, session_id: str, uid_slots: bool) -> list
     first_seen: dict[bytes, int] = {}
     rows = conn.execute(sql + " ORDER BY id ASC", (session_id,))
     for row in rows:
-        if _is_model_only_row(holder, row):
+        if _is_model_only_row(holder, row) or (omit_tool_outputs and is_plain_tool_output(row)):
             continue
         identity = _display_identity(("slot", row["id"]) if uid_slots and (not row["message_uid"] or is_occurrence(row))
                                      else _display_dedupe_key(holder, row))
@@ -71,6 +75,7 @@ def legacy_display_page_with_cursor(
     before_cursor: Optional[tuple[int, int]] = None,
     tool_preview_chars: Optional[int] = None,
     extra_whole_tool_names: frozenset[str] = frozenset(),
+    omit_tool_outputs: bool = False,
 ) -> tuple[list[Any], bool, Optional[tuple[int, int]]]:
     """Project a legacy read-only display page plus ``(has_more, (position, durable_id))``."""
     if limit == 0:
@@ -98,9 +103,9 @@ def legacy_display_page_with_cursor(
             )
             ordered = None
             if extra and latest and not offset and before_cursor is None and limit is not None and limit > 0:
-                ordered = _latest_slots(holder, conn, sql, session_id, limit)
+                ordered = _latest_slots(holder, conn, sql, session_id, limit, omit_tool_outputs=omit_tool_outputs)
             if ordered is None:
-                ordered = _all_slots(holder, conn, sql, session_id, bool(extra))
+                ordered = _all_slots(holder, conn, sql, session_id, bool(extra), omit_tool_outputs=omit_tool_outputs)
             if before_cursor is not None:
                 pos, durable = before_cursor
                 exact = next((i for i, (fid, rep) in enumerate(ordered) if fid == durable or rep == durable), None)

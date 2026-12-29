@@ -390,6 +390,37 @@ class TestEditSkill:
         assert found is not None
         assert found["path"] == claimed
 
+    def test_find_skill_parses_only_headers_that_can_hold_the_name(self, tmp_path):
+        """A directory match reads no frontmatter; a miss or display name parses plausible headers only."""
+        from agent import skill_utils
+
+        for i in range(6):
+            skill = tmp_path / f"skill-{i}"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text(f"---\nname: shown-{i}\ndescription: d\n---\n\nbody\n")
+
+        def parses(name):
+            with _skill_dir(tmp_path), \
+                 patch.object(skill_utils, "yaml_load", wraps=skill_utils.yaml_load) as load:
+                return _find_skill(name), load.call_count
+
+        assert parses("skill-5") == ({"path": tmp_path / "skill-5"}, 0)
+        assert parses("absent") == (None, 0)
+        assert parses("shown-3") == ({"path": tmp_path / "skill-3"}, 1)
+
+    @pytest.mark.parametrize("header, name", [
+        ('name: "caf\\u00e9"', "café"), ("name: 'it''s'", "it's"), ("name: two\n  words", "two words"),
+        ("base: &n anchored\nname: *n", "anchored"), ("name: >-\n  folded\n  name", "folded name"),
+        ("name: bad: yaml: here", "bad: yaml: here"), ('"na\\x6de": escaped-key', "escaped-key"),
+    ])
+    def test_find_skill_resolves_every_yaml_spelling_of_a_display_name(self, tmp_path, header, name):
+        """Skipping the YAML parse must not hide a name the parser would have produced."""
+        skill = tmp_path / "dir-name"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text(f"---\n{header}\ndescription: d\n---\n\nbody\n", encoding="utf-8")
+        with _skill_dir(tmp_path):
+            assert _find_skill(name) == {"path": skill}
+
     def test_find_skill_ambiguous_display_name_refuses_to_guess(self, tmp_path):
         """Two distinct skills sharing a frontmatter display name (#61172).
 
@@ -565,6 +596,43 @@ class TestDeleteSkill:
             _delete_skill("my-skill")
         assert not (tmp_path / "devops").exists()
 
+
+    @pytest.mark.parametrize("whole", [True, False])
+    def test_completed_removal_survives_denied_parent_cleanup(self, tmp_path, whole):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT, category="devops")
+            skill = tmp_path / "devops" / "my-skill"
+            if not whole:
+                _write_file("my-skill", "references/api.md", "test")
+            target = skill if whole else skill / "references" / "api.md"
+            with patch.object(Path, "rmdir", side_effect=PermissionError("parent cleanup denied")) as tidy:
+                result = _delete_skill("my-skill") if whole else _remove_file("my-skill", "references/api.md")
+            tidy.assert_called_once()
+            assert result["success"] and not target.exists() and target.parent.is_dir()
+
+    def test_cleanup_never_attempts_to_remove_a_nonempty_category(self, tmp_path):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT, category="devops")
+            sibling = tmp_path / "devops" / "other"
+            sibling.mkdir()
+            with patch.object(Path, "rmdir") as remove:
+                assert _delete_skill("my-skill")["success"]
+            remove.assert_not_called()  # Windows can remove a junction even when its target has children
+            assert sibling.is_dir()
+
+    def test_interrupted_deletion_reports_partial_result(self, tmp_path):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT)
+
+            def partial(path):
+                (path / "SKILL.md").unlink()
+                raise PermissionError("supporting file denied")
+
+            with patch("tools.skill_manager_tool.shutil.rmtree", side_effect=partial):
+                result = _delete_skill("my-skill")
+            assert not result["success"] and "before retrying" in result["error"]
+            assert (tmp_path / "my-skill").is_dir()
+            assert not (tmp_path / "my-skill" / "SKILL.md").exists()
 
     def test_delete_with_absorbed_into_equals_self_rejected(self, tmp_path):
         with _skill_dir(tmp_path):

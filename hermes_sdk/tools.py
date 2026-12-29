@@ -535,15 +535,17 @@ def _is_services_annotation(annotation: object) -> bool:
     return False
 
 
-def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], bool]:
-    """Normalize a declared predicate once, without running it during inspection."""
+def availability_check(
+    predicate: Callable[..., bool], signature: Signature | None = None
+) -> Callable[[Services], bool]:
+    """Normalize a declared predicate once, without running it. `signature` is its `declaration`, if already read."""
     if (
         iscoroutinefunction(predicate)
         or isgeneratorfunction(predicate)
         or isasyncgenfunction(predicate)
     ):
         raise TypeError("available must be a synchronous predicate")
-    params = list(declaration(predicate).parameters.values())
+    params = list((signature or declaration(predicate)).parameters.values())
     required = [
         p
         for p in params

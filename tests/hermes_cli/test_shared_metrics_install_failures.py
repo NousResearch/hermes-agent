@@ -223,9 +223,9 @@ def test_a_declined_dependency_consent_carries_its_class_not_its_copy(monkeypatc
     ("https://h/a/SKILL.md", "url"), ("acme-corp/skills/x", "unresolved"),
 ])
 def test_an_unserved_identifier_names_the_registry_its_adapter_accepts(identifier, registry):
-    from hermes_cli.skills_hub import _registry_from_identifier
+    from tools.skills_hub_search import registry_from_identifier
 
-    assert _registry_from_identifier(identifier) == registry
+    assert registry_from_identifier(identifier) == registry
 
 
 @pytest.mark.parametrize(("url", "expected"), [

@@ -2,7 +2,7 @@
 import asyncio
 import contextvars
 from contextvars import ContextVar
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 import hmac
 import json
@@ -62,8 +62,9 @@ def check_api_turn(authority, ref, payload):
         # 'browser_control' is accepted and ignored: admissions persisted while the removed
         # browser-extension control existed may carry it and must still recover.
         if (set(data) - {'history', 'settings', 'turn_author', 'media', 'run_owner_scope', 'browser_control',
-                         'relay_metadata', 'resume_unanswered', 'durable_approvals'}
+                         'relay_metadata', 'resume_unanswered', 'durable_approvals', 'wake'}
                 or data.get('resume_unanswered', True) is not True
+                or data.get('wake', True) is not True
                 or data.get('durable_approvals', True) is not True
                 or not {'history', 'settings'} <= set(data)
                 or not isinstance(data.get('relay_metadata', {}), dict)
@@ -96,6 +97,8 @@ def check_api_settings(adapter, settings):
     # blob (e.g. queued by an older build) would otherwise widen the operator's API config.
     if dispatch is None and settings.get('room_execution_policy') is not None:
         raise AuthorityRefusal('permission_denied')
+    if dispatch is None and getattr(adapter, 'room_turns_only', False):
+        raise AuthorityRefusal('runtime_draining')  # no api_server platform is running here
     if dispatch is not None:
         from gateway.hosted_room_peer import HostedMemberDispatch, GatewayRoomCatalog
         from gateway.platforms.api_server_room_grants import _local_room_catalog
@@ -199,6 +202,9 @@ def admit_api_steps(adapter, **kwargs):
     if kwargs.get('durable_approvals'):
         # /v1/runs admissions stay answerable through GET/POST /v1/runs/{id}/approval even across restart recovery.
         payload['api_turn_v1']['durable_approvals'] = True
+    if kwargs.get('wake'):
+        # gateway.wake's own turn (a finished process, a Kanban event): its row is stored as a notice.
+        payload['api_turn_v1']['wake'] = True
     if kwargs.get('relay_metadata'):
         # The request's Relay metadata rides the admission to the turn it describes (main passed it
         # to ``run_conversation``); it is client JSON, so it is part of the exact-retry identity.
@@ -572,6 +578,20 @@ def _notify_observers(authority, session_id, key, *args, **kwargs):
     return accepted
 
 
+def observed_status_callback(owner, status):
+    """*status* (may be None) with this admission's API observers ahead of it, fenced like the rest."""
+    authority, session_id, generation = owner
+
+    def status_callback(kind, message=None):
+        with suppress(AuthorityRefusal):
+            authority.with_running_generation(
+                session_id, generation,
+                lambda: _notify_observers(authority, session_id, 'status_callback', kind, message))
+        if status is not None:
+            status(kind, message)
+    return status_callback
+
+
 def wire_api_observers(agent, owner, want_interim):
     """Hand this admission's API observers (Chat/Responses SSE, runs) the agent's reasoning,
     status, commentary and tool progress callbacks, the ones the direct API path gave the agent
@@ -586,12 +606,7 @@ def wire_api_observers(agent, owner, want_interim):
         except AuthorityRefusal:
             return False
 
-    status, interim = agent.status_callback, agent.interim_assistant_callback
-
-    def status_callback(kind, message=None):
-        publish('status_callback', kind, message)
-        if status is not None:
-            status(kind, message)
+    interim = agent.interim_assistant_callback
 
     def interim_assistant_callback(text, *, already_streamed=False):
         publish('interim_assistant_callback', text, already_streamed=already_streamed)
@@ -605,7 +620,7 @@ def wire_api_observers(agent, owner, want_interim):
         if progress is not None:
             return progress(event_type, *args, **kwargs)
     agent.reasoning_callback = lambda text: publish('reasoning_callback', text)
-    agent.status_callback = status_callback
+    agent.status_callback = observed_status_callback(owner, agent.status_callback)
     agent.tool_progress_callback = tool_progress_callback
     if want_interim:
         agent.interim_assistant_callback = interim_assistant_callback

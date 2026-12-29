@@ -150,7 +150,7 @@ def test_idle_tick_without_an_admitted_turn_queues_nothing():
         conn.close()
 
 
-def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_stays_empty():
+def test_stamp_claim_publishes_the_card_and_ordinary_human_prompt_without_card():
     from gateway.session_authority import SessionAuthority
     from gateway.session_contract import SessionRef
     from gateway.session_events import SessionEvents
@@ -166,14 +166,16 @@ def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_stays_empty():
     SessionAuthority._stamp_claim(authority, ref, live, {"generation": 9, "admission_id": "adm-9", "payload": automation})
     SessionAuthority._stamp_claim(authority, ref, live, {"generation": 10, "admission_id": "adm-10",
                                                          "payload": {"text": "typed"}})
-    assert [event for event, _ in published] == ["message.start", "message.start"]
-    (_, card), (_, ordinary) = published
+    SessionAuthority._stamp_claim(authority, ref, live, {"generation": 11, "admission_id": "adm-11",
+                                                         "payload": {"text": "internal", "display_v1": {"kind": "hidden"}}})
+    assert [event for event, _ in published] == ["message.start", "message.start", "message.start"]
+    (_, card), (_, ordinary), (_, hidden) = published
     # Each claim's message.start also carries its turn's wire identity (tui_gateway/stream_segments.py).
-    turn_ids = [card.pop("turn_id"), ordinary.pop("turn_id")]
-    assert all(isinstance(t, str) and t for t in turn_ids) and turn_ids[0] != turn_ids[1]
+    turn_ids = [card.pop("turn_id"), ordinary.pop("turn_id"), hidden.pop("turn_id")]
+    assert all(isinstance(t, str) and t for t in turn_ids) and len(set(turn_ids)) == 3
     assert card == {"display_kind": "process_complete", "display_text": DISPLAY, "text": MODEL_TEXT}
-    assert ordinary == {}
-
+    assert ordinary == {"user_text": "typed"}
+    assert hidden == {}
 
 def test_claim_stamp_carries_the_automation_card_on_message_start():
     from gateway.session_automation import admission_display
@@ -334,3 +336,47 @@ def test_idle_cli_paints_a_turn_another_surface_sent_and_never_its_own(capsys):
         assert cli._pending_input.empty()  # painted, never run again from this terminal
     finally:
         conn.close()
+
+
+def test_the_cli_names_itself_and_marks_the_turns_nobody_typed():
+    """A typed prompt reads ``turn_client()`` = ``hermes-cli``; a /goal or /loop round the CLI sends on the
+    same socket must not. An owner that cannot be told the difference is not given the name at all."""
+    from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt, preserve_slash_origin, queued_text
+    from hermes_cli.cli_voice_realtime_mixin import _CLIVoiceTurnRunner
+    for capable in (True, False):
+        conn, client = _connected()
+        client.automatic_turns_supported = capable
+        client.script = [frame("message.complete", {"text": "ok", "outcome": "completed"})]
+        try:
+            cli = _idle_cli(conn)
+            agent = GatewayAgent(connection=conn, session_id=SID)
+
+            def chat(message, **_kw):
+                agent._typed_turn_pending = cli._typed_turn
+                agent.run_conversation(str(message))
+
+            for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
+                                "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
+                                "_tui_after_turn": lambda **kw: None, "chat": chat,
+                                "_app": SimpleNamespace(invalidate=lambda: None)}.items():
+                setattr(cli, attr, value)
+            for entry in (SubmittedPrompt("typed"), AutomaticPrompt("goal round"),
+                          AutomaticPrompt("goal round\nand mine", human_text="and mine")):
+                cli._tui_process_one_input(entry)
+            # A slash command that queues a skill: the turn belongs to whoever sent the command.
+            load_skill = preserve_slash_origin(lambda self, command: self._queue_skill_message("skill text"))
+            for command in (AutomaticPrompt("/greet"), SubmittedPrompt("/greet")):
+                load_skill(cli, command)
+                cli._tui_process_one_input(cli._pending_input.get_nowait())
+            _CLIVoiceTurnRunner(cli).submit("a request spoken after the wake word")
+            cli._tui_process_one_input(cli._pending_input.get_nowait())
+        finally:
+            conn.close()
+        sent = [(method, params) for method, params in client.calls if method in ("client.capabilities", "prompt.submit")]
+        named = [("client.capabilities", {"client": {"name": "hermes-cli", "kind": "cli"}})] if capable else []
+        assert sent[:len(named)] == named and all(method == "prompt.submit" for method, _ in sent[len(named):])
+        marks = [params.get("automatic", False) for method, params in sent if method == "prompt.submit"]
+        assert marks == [False, capable, False, capable, False, False]
+    # /retry of a literal slash prompt is wrapped again on its way through dispatch.
+    retried = AutomaticPrompt("/plan migrate", human_text="/plan migrate")
+    assert queued_text(retried, retried).typed and not queued_text("/greet", AutomaticPrompt("/greet")).typed

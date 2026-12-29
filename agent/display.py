@@ -19,7 +19,7 @@ from utils import safe_json_loads
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from tools.results import (
-    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
+    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_user_decline)
 
 logger = logging.getLogger(__name__)
 
@@ -799,19 +799,46 @@ def _emit_inline_diff(diff_text: str, print_fn) -> bool:
         return False
 
 
-# Unified-diff line prefix -> diff color key (checked in order; "--- "/"+++ " handled first).
+# Unified-diff line prefix -> diff color key (checked in order; file headers handled first).
 _DIFF_LINE_COLORS = (("@@", "hunk"), ("-", "minus"), ("+", "plus"), (" ", "dim"))
+
+
+_HUNK_RANGES = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def diff_file_header_rows(lines: list[str]) -> set[int]:
+    """Indexes of the real ``--- a/x`` / ``+++ b/x`` rows. Inside a hunk the same prefixes are content (a removed
+    SQL/Lua ``-- note`` reads ``--- note``), so rows still owed to the ``@@`` line counts are skipped. difflib
+    fuses the last rows of a file without a final newline, leaving a count unpaid: a header pair right before
+    ``@@`` that would not settle the counts is the next file."""
+    rows: set[int] = set()
+    old = new = 0  # lines the current hunk still owes to each side
+    for i, line in enumerate(lines):
+        if ((old, new) != (1, 1) and line.startswith("--- ") and "".join(lines[i + 1:i + 2]).startswith("+++ ")
+                and "".join(lines[i + 2:i + 3]).startswith("@@ -")):
+            old = new = 0
+        if old > 0 or new > 0:
+            if not line.startswith("\\"):  # "\\ No newline at end of file" counts for neither side
+                old -= not line.startswith("+")
+                new -= not line.startswith("-")
+        elif match := _HUNK_RANGES.match(line):
+            old, new = (int(count) if count else 1 for count in match.groups())
+        elif line.startswith(("--- ", "+++ ")):
+            rows.add(i)
+    return rows
 
 
 def _render_inline_unified_diff(diff: str) -> list[str]:
     """Render unified diff lines in Hermes' inline transcript style."""
     rendered: list[str] = []
     from_file = to_file = None
-    for raw_line in diff.splitlines():
-        if raw_line.startswith("--- "):
+    lines = diff.splitlines()
+    headers = diff_file_header_rows(lines)
+    for i, raw_line in enumerate(lines):
+        if i in headers and raw_line.startswith("--- "):
             from_file = raw_line[4:].strip()
             continue
-        if raw_line.startswith("+++ "):
+        if i in headers:
             to_file = raw_line[4:].strip()
             if from_file or to_file:
                 rendered.append(f"{_diff_ansi()['file']}{from_file or 'a/?'} → {to_file or 'b/?'}{_ANSI_RESET}")
@@ -827,8 +854,10 @@ def _render_inline_unified_diff(diff: str) -> list[str]:
 def _split_unified_diff_sections(diff: str) -> list[str]:
     """Split a unified diff into per-file sections."""
     sections: list[list[str]] = [[]]
-    for line in diff.splitlines():
-        if line.startswith("--- ") and sections[-1]:
+    lines = diff.splitlines()
+    headers = diff_file_header_rows(lines)
+    for i, line in enumerate(lines):
+        if i in headers and line.startswith("--- ") and sections[-1]:
             sections.append([])
         sections[-1].append(line)
     return ["\n".join(section) for section in sections if section]
@@ -1082,7 +1111,8 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     # A harness REFUSAL of a redundant call (repeated identical read/search) is not a
     # failed call. This is the ``failed`` the executor hands the loop guardrail, so
     # counting it would escalate refusals into ``repeated_exact_failure_steer``.
-    if is_guardrail_refusal(data):
+    # A user's Deny on an approval card is an answer, not a failed call (``is_user_decline``).
+    if is_guardrail_refusal(data) or is_user_decline(data):
         return False, ""
 
     # A denied/timed-out approval carries one human sentence; show it instead of the model-facing

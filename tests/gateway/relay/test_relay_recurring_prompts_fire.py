@@ -186,12 +186,16 @@ async def test_saved_prompts_stop_firing_once_their_sender_leaves_the_allowlist(
         save_heartbeat(entry.session_id, HeartbeatState(prompt='HEARTBEAT_AFTER_REMOVAL', interval_seconds=60))
         entry.origin.delivered_via_upstream_relay = False
 
-        async def tick():
+        # The reply is sent before the command's own turn lets go of the chat, and a busy chat is skipped.
+        adapter = runner._delivery_adapter_for(entry.origin)
+        await async_wait_until(lambda: entry.session_key not in adapter._active_sessions, timeout=20,
+                               what='the /loop command settled')
+
+        async def poll_heartbeat():
             state = HeartbeatManager(entry.session_id).state
             state.created_at = time.time() - 120 * (state.fire_count + 1)  # an interval has elapsed
             save_heartbeat(entry.session_id, state)
             await runner._heartbeat_poll_once({entry.session_key: (runner._restored_source(entry), entry.session_id)})
-            await fire_loop()
 
         async def fire_loop():
             for sid, loop in list_active_loops():
@@ -200,12 +204,14 @@ async def test_saved_prompts_stop_firing_once_their_sender_leaves_the_allowlist(
                 await runner._loop_wakeup_fire_one(sid, loop, time.time(), set())
 
         monkeypatch.setenv('GATEWAY_ALLOWED_USERS', 'someone-else')  # the operator removes the sender
-        await tick()  # a refused tick returns before any turn is spawned
+        await poll_heartbeat()  # a refused tick returns before any turn is spawned
+        await fire_loop()
         assert turns == []
         assert HeartbeatManager(entry.session_id).state.fire_count == 0
 
         monkeypatch.setenv('GATEWAY_ALLOWED_USERS', 'relay-user')
-        await tick()  # the heartbeat runs; the loop waits behind it
+        # One at a time: a loop fired beside a heartbeat still starting can run first and leave it unfired.
+        await poll_heartbeat()
         await async_wait_until(lambda: any('HEARTBEAT_AFTER_REMOVAL' in t for t in turns), timeout=20,
                                what="the allowed sender's heartbeat ran")
         await async_wait_until(lambda: not runner._is_session_running(entry.session_key), timeout=20,

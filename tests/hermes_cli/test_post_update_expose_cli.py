@@ -290,6 +290,11 @@ def test_installed_checkout_takes_its_commands_back(path_registrations, tmp_path
     assert _launchers._launcher_checkout(_command(home)) == installed
 
 
+def _owned_by(uid, info):
+    fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+    return SimpleNamespace(**{**fields, "st_uid": uid})
+
+
 class TestExposeCli:
     @posix_only
     @pytest.mark.parametrize("create", [True, False])
@@ -314,6 +319,31 @@ class TestExposeCli:
 
     @posix_only
     @pytest.mark.parametrize("create", [True, False])
+    def test_repairs_the_users_own_launcher_beside_another_users(self, fake_install, monkeypatch, create):
+        home, root = fake_install
+        directory = home / "bin"
+        directory.mkdir()
+        theirs, ours = directory / "hermes", directory / "hermes-acp"
+        body = f'#!/bin/sh\nexec "{root}/venv/bin/hermes" "$@"\n'
+        default = home / ".local/bin/hermes"
+        default.parent.mkdir(parents=True)
+        for wrapper in (theirs, ours, default):
+            wrapper.write_text(body, encoding="utf-8")
+        user = theirs.lstat().st_uid + 1
+        lstat = Path.lstat
+        monkeypatch.setattr(os, "geteuid", lambda: user)
+        monkeypatch.setattr(Path, "lstat", lambda path: _owned_by(user, lstat(path)) if path == ours else lstat(path))
+
+        result = _launchers.expose_cli(create=create)
+
+        added = ["hermes-acp", "hermes-agent"] if create else []  # only ~/.local/bin gains missing commands
+        assert result["ok"] and sorted(result["written"]) == sorted([*added, "hermes-acp"]), result
+        assert theirs.read_text(encoding="utf-8") == default.read_text(encoding="utf-8") == body
+        assert str(root / ".hermes/bin/hermes-acp") in ours.read_text(encoding="utf-8")
+        assert not (directory / "hermes-agent").exists()
+
+    @posix_only
+    @pytest.mark.parametrize("create", [True, False])
     def test_repairs_a_launcher_sudo_left_in_the_users_own_directory(self, fake_install, monkeypatch, create):
         home, root = fake_install
         wrapper = home / ".local/bin/hermes"
@@ -323,14 +353,10 @@ class TestExposeCli:
         user = os.geteuid() + 1
         lstat, stat = Path.lstat, Path.stat
 
-        def owned_by(uid, info):
-            fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
-            return SimpleNamespace(**{**fields, "st_uid": uid})
-
         monkeypatch.setattr(os, "geteuid", lambda: user)
-        monkeypatch.setattr(Path, "lstat", lambda path: owned_by(user + 1, lstat(path)) if path == wrapper else lstat(path))
+        monkeypatch.setattr(Path, "lstat", lambda path: _owned_by(user + 1, lstat(path)) if path == wrapper else lstat(path))
         monkeypatch.setattr(Path, "stat", lambda path, **kwargs: (
-            owned_by(user, stat(path, **kwargs)) if path == wrapper.parent else stat(path, **kwargs)))
+            _owned_by(user, stat(path, **kwargs)) if path == wrapper.parent else stat(path, **kwargs)))
 
         result = _launchers.expose_cli(create=create)
 

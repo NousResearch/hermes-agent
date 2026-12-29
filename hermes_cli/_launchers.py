@@ -16,7 +16,6 @@ import json
 import ntpath
 import os
 import shlex
-import stat
 import sys
 from pathlib import Path
 
@@ -795,14 +794,9 @@ def _mint_shell_launcher(name: str, out_dir: Path, python_exe: Path, script: str
 
 def _owns_launcher(target: Path, root: Path) -> bool:
     """Recognize our old source/venv launchers, never a mere mention in a comment."""
+    if target.is_symlink():
+        return target.resolve().is_relative_to(root)
     try:
-        # A system wrapper can dispatch to this install without being ours to replace.
-        # In a directory we own (~/.local/bin after one `sudo` run) every entry is.
-        info = target.lstat()
-        if hasattr(os, "geteuid") and os.geteuid() not in (0, info.st_uid, target.parent.stat().st_uid):
-            return False
-        if stat.S_ISLNK(info.st_mode):
-            return target.resolve().is_relative_to(root)
         tokens = shlex.split(target.read_text(encoding="utf-8-sig"), comments=True)
     except (OSError, UnicodeError, ValueError):
         return False
@@ -824,8 +818,21 @@ def _owns_launcher(target: Path, root: Path) -> bool:
     return False
 
 
+def _may_replace_launcher(target: Path) -> bool:
+    """A system wrapper can dispatch to this install without being this user's to replace.
+
+    In a directory the user owns (~/.local/bin after one `sudo` run) every entry is.
+    """
+    return not hasattr(os, "geteuid") or os.geteuid() in (
+        0, target.lstat().st_uid, target.parent.stat().st_uid)
+
+
 def _publish_conveniences(root: Path, out_dir: Path, names, *, create: bool = True) -> dict[Path, bool]:
-    """User-bin commands forward to durable local launchers, not a Python pin."""
+    """User-bin commands forward to durable local launchers, not a Python pin.
+
+    Maps each command that starts this install to whether it was rewritten. One that
+    belongs to another account stays as it is and still counts: it is not a failure.
+    """
     if create:
         out_dir.mkdir(parents=True, exist_ok=True)
     elif not out_dir.is_dir():
@@ -833,8 +840,15 @@ def _publish_conveniences(root: Path, out_dir: Path, names, *, create: bool = Tr
     published = {}
     for name in names:
         target = out_dir / name
-        if (not create or target.exists() or target.is_symlink()) and not _owns_launcher(target, root):
-            continue
+        if not create or target.exists() or target.is_symlink():
+            if not _owns_launcher(target, root):
+                continue
+            if not _may_replace_launcher(target):
+                import logging
+
+                logging.getLogger(__name__).warning("%s belongs to another account; left as it is", target)
+                published[target] = False
+                continue
         before = target.lstat().st_mtime_ns if target.exists() or target.is_symlink() else None
         command = ([str(root / ".hermes/bin/hermes"), "--run-module", "run_agent"]
                    if name == "hermes-agent" else [str(root / ".hermes/bin" / name)])
@@ -1193,16 +1207,18 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
         local = root / ".hermes" / "bin"
         if len(ensure_install_launchers(root, local)) != len(WINDOWS_BIN_LAUNCHERS):
             return {"ok": False, "error": "source launcher publication failed"}
-        dirs = [Path.home() / ".local" / "bin"]
+        dirs = {Path.home() / ".local" / "bin": create}
         # Repair existing FHS/custom-home exposure, but never create new global
         # entries or reclaim a convenience that was repointed to another root.
         from hermes_constants import get_default_hermes_root
         for directory in (get_default_hermes_root() / "bin", Path("/usr/local/bin")):
-            if directory not in dirs and (not create or _owns_launcher(directory / "hermes", root)):
-                dirs.append(directory)
+            hermes = directory / "hermes"
+            if directory not in dirs and (not create or _owns_launcher(hermes, root)):
+                # Beside another account's hermes, repair the commands that are ours but add none.
+                dirs[directory] = create and _may_replace_launcher(hermes)
         written = []
-        for directory in dirs:
-            published = _publish_conveniences(root, directory, (*WINDOWS_BIN_LAUNCHERS, "hermes-agent"), create=create)
+        for directory, add in dirs.items():
+            published = _publish_conveniences(root, directory, (*WINDOWS_BIN_LAUNCHERS, "hermes-agent"), create=add)
             written.extend(path.name for path, changed in published.items() if changed)
         return {"ok": True, "written": written}
     except OSError as exc:

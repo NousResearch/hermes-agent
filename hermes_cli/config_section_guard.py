@@ -49,6 +49,9 @@ def _guard_section_overwrite(key: str, value: Any, user_config: dict[str, Any], 
             "    hermes config set model.default <model-id>\n"
             "  Or replace the whole section deliberately:\n"
             "    hermes config set --force model '{provider: <provider>, default: <model-id>}'")
+    # A bare model id is read as ``model.default``, whether or not a section exists to redirect into.
+    if key == "model" and not isinstance(value, (dict, list)):
+        _exit_if_key_managed("model.default", "set")
     if "." in key or not isinstance(existing, dict):
         return key
     if key == "model":
@@ -58,7 +61,6 @@ def _guard_section_overwrite(key: str, value: Any, user_config: dict[str, Any], 
                 f"⚠ Replacing entire 'model' section with {what} "
                 f"(discarding {len(existing)} existing sub-key(s))")
             return key
-        _exit_if_key_managed("model.default", "set")
         print(
             f"✓ Redirecting bare 'model' to 'model.default' "
             f"(preserving {len(existing)} existing model sub-key(s))")

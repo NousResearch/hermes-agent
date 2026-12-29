@@ -91,3 +91,60 @@ def test_set_refuses_model_api_base_alias_to_managed_base_url(homes, capsys):
     assert exc.value.code != 0
     assert "managed by your administrator" in capsys.readouterr().err
     assert config_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("user_config", ["", "model: user/current\n"])
+def test_set_refuses_bare_model_without_a_section(homes, capsys, user_config):
+    """``model: <id>`` is read as ``model.default``, so it is the pinned key with no redirect too."""
+    from hermes_cli.config import set_config_value
+
+    config_path = homes / "config.yaml"
+    config_path.write_text(user_config, encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        set_config_value("model", "user/override")
+    assert exc.value.code != 0
+    assert "Cannot set 'model.default'" in capsys.readouterr().err
+    assert config_path.read_text(encoding="utf-8") == user_config
+
+
+def test_force_does_not_replace_a_managed_model(homes, capsys):
+    from hermes_cli.config import set_config_value
+
+    before = (homes / "config.yaml").read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        set_config_value("model", "user/override", force=True)
+    assert exc.value.code != 0
+    assert "managed by your administrator" in capsys.readouterr().err
+    assert (homes / "config.yaml").read_bytes() == before
+
+
+def test_bare_model_still_writes_when_only_other_model_keys_are_managed(homes):
+    from hermes_cli import managed_scope
+    from hermes_cli.config import set_config_value
+
+    managed = homes.parent / "managed" / "config.yaml"
+    managed.write_text("model:\n  base_url: https://admin.example/v1\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+    set_config_value("model", "user/choice")
+    assert _user_config(homes)["model"] == {"provider": "openrouter", "default": "user/choice"}
+
+
+@pytest.mark.parametrize("typed_key, value, written_key", [
+    ("platforms.telegram.streaming", "false", "display.platforms.telegram.streaming"),
+    ("model", "user/override", "model.default"),
+    ("model.api_base", "https://user.example/v1", "model.base_url"),
+])
+def test_remote_config_lock_covers_the_written_key(homes, capsys, monkeypatch, typed_key, value, written_key):
+    from hermes_cli import config_backend, managed_scope
+    from hermes_cli.config import set_config_value
+
+    (homes.parent / "managed" / "config.yaml").unlink()
+    managed_scope.invalidate_managed_cache()
+    backend = config_backend.get_config_backend()
+    monkeypatch.setattr(type(backend), "locked", lambda self, home, key: "org" if key == written_key else None)
+    before = (homes / "config.yaml").read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        set_config_value(typed_key, value)
+    assert exc.value.code != 0
+    assert f"Cannot set '{written_key}': it is locked by the org level" in capsys.readouterr().err
+    assert (homes / "config.yaml").read_bytes() == before

@@ -5,6 +5,7 @@ Keys match exactly except ``details_mode.<section>`` (prefix) and ``_DISPLAY_TOG
 """
 
 import os
+import uuid
 
 from hermes_cli.config_backend import ConfigWriteError
 from hermes_constants import INDICATOR_STYLES
@@ -131,6 +132,11 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
         pending_warning = _pending_switch_selection_warning(pending_model, guard_provider, agent)
         if pending_warning is not None:
             return _cfgset_model_ok(rid, key, pending_model, pending_warning, pending_warning, deferred=False)
+    # A later explicit reasoning selection supersedes an older Auto reset now, when the
+    # deferred intent is accepted. Applying this older pick later must not clear a newer reset.
+    from hermes_constants import parse_reasoning_effort
+    if not getattr(parsed, "is_once", False) and parse_reasoning_effort(getattr(parsed, "reasoning_effort", "")):
+        session.pop("reasoning_reset", None)
     # display_*: _session_info shows the user's pick while pending, not the live old model.
     session["pending_model_switch"] = {
         "raw": value, "confirm_expensive_model": confirmed,
@@ -401,6 +407,24 @@ def _set_reasoning(rid, params, key, value, session):
             if show is not None and session:
                 session["show_reasoning"] = show
             return _kv(rid, key, reported)
+    if arg == "auto":
+        if session is None or scope == "global":
+            return _err(rid, 4002, "auto requires a session-scoped reasoning change")  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        agent = session.get("agent")
+        inherited = _load_reasoning_config(agent.model) if agent is not None else None  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        session.pop("create_reasoning_override", None)
+        session["reasoning_inherit"] = True
+        if session.get("_compute_host_active"):
+            session["reasoning_reset"] = uuid.uuid4().hex
+        if isinstance(resume_overrides := session.get("resume_runtime_overrides"), dict):
+            session["resume_runtime_overrides"] = {
+                k: v for k, v in resume_overrides.items() if k != "reasoning_config_override"
+            }
+        if agent is not None:
+            agent.reasoning_config = inherited
+            _persist_live_session_runtime(session)  # ty: ignore[unresolved-reference]  # bound by method_ctx
+            _emit_session_info(params.get("session_id", ""), session)  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        return _kv(rid, key, arg)
     parsed = parse_reasoning_effort(arg)
     from hermes_cli.reasoning_persistent import persistent_rejection
     refusal = persistent_rejection(arg, *_reasoning_route(session)) if arg == "persistent" else None
@@ -415,8 +439,12 @@ def _set_reasoning(rid, params, key, value, session):
             # can't resurrect them. (Global process state is still never touched — see the
             # cross-session-contamination note in _apply_model_switch.)
             session.pop("create_reasoning_override", None)
+            session["reasoning_inherit"] = False
+            session.pop("reasoning_reset", None)
     else:  # session-scoped like the gateway's `/reasoning <level>`; a menu pick must not rewrite the global
         session["create_reasoning_override"] = parsed
+        session["reasoning_inherit"] = False
+        session.pop("reasoning_reset", None)
     if session and session.get("agent") is not None:
         session["agent"].reasoning_config = parsed
         _persist_live_session_runtime(session)

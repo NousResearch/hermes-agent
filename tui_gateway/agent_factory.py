@@ -178,7 +178,7 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
             "model": model, "provider": provider or None, "base_url": base_url or None, "api_mode": api_mode or None}
     if provider:
         overrides["provider_override"] = provider
-    if isinstance(reasoning_config, dict):
+    if isinstance(reasoning_config, dict) and not model_config.get("reasoning_inherit"):
         overrides["reasoning_config_override"] = reasoning_config
     if service_tier:  # None = "inherit the profile" at _make_agent; "" = real override "no priority tier"
         overrides["service_tier_override"] = "" if service_tier.lower() == "normal" else service_tier
@@ -234,6 +234,10 @@ def _persist_live_session_runtime(session: dict | None) -> None:
         with _persistence_for(db) as persistence:
             row = persistence.sessions.get(session_key)
             model_config = _runtime_model_config(agent, row.model_config if row is not None else None)
+            if session.get("reasoning_inherit") is True:
+                model_config["reasoning_inherit"] = True
+            elif session.get("reasoning_inherit") is False or session.get("create_reasoning_override") is not None:
+                model_config.pop("reasoning_inherit", None)
             if isinstance(composer_profile := session.get("composer_override_profile"), dict):
                 model_config["composer_override_profile"] = composer_profile
             elif "composer_override_profile" in session:

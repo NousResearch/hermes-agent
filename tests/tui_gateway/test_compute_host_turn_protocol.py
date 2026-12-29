@@ -267,3 +267,43 @@ def test_host_builds_the_session_agent_with_the_frame_login(monkeypatch):
     assert captured["auth_user_id"] == "basic:alice"
     assert session["auth_user_id"] == "basic:alice"
     assert server._session_auth_user_id(session) == "basic:alice"
+
+
+def test_turn_applies_reasoning_reset_after_pending_model_switch(turn_env, monkeypatch):
+    out = io.StringIO()
+    host = ComputeHost(stdout=out, heartbeat_secs=0)
+    sid = "s-reasoning-reset"
+    agent = _agent(["ok"])
+    agent.model = "old-model"
+    agent.reasoning_config = {"enabled": False}
+    observed = []
+    run = agent.run_conversation
+
+    def capture(*args, **kwargs):
+        observed.append(agent.reasoning_config)
+        return run(*args, **kwargs)
+
+    def switch(_sid, session):
+        session.pop("pending_model_switch", None)
+        agent.model = "new-model"
+        agent.reasoning_config = {"enabled": True, "effort": "high"}
+
+    agent.run_conversation = capture
+    monkeypatch.setattr(server, "_apply_pending_model_switch", switch)
+    monkeypatch.setattr(server, "_load_reasoning_config",
+                        lambda model: {"enabled": True, "effort": "low" if model == "new-model" else "medium"})
+    session = _session(agent)
+    session["create_reasoning_override"] = {"enabled": False}
+    server._sessions[sid] = session
+    try:
+        host.handle_frame({"type": "turn.start", "sid": sid, "request_id": "turn",
+                           "prompt": "hello", "reasoning_reset": "reset-1",
+                           "pending_model_switch": {"raw": "new-model"}})
+        _wait(out, lambda f: f["type"] == "turn.end")
+        assert observed == [{"enabled": True, "effort": "low"}]
+        assert next(f for f in _frames(out) if f["type"] == "turn.end")["reasoning_reset_applied"] == "reset-1"
+        assert "create_reasoning_override" not in session
+        assert session.get("reasoning_inherit") is True
+    finally:
+        server._sessions.pop(sid, None)
+        host.close()

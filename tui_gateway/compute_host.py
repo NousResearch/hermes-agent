@@ -251,6 +251,11 @@ class ComputeHost:
                 if session.get("running"):
                     self._reply("turn.error", sid, request_id, message="session busy")
                     return
+                session.pop("reasoning_reset_applied", None)
+                session.pop("reasoning_reset", None)
+                if frame.get("reasoning_reset"):
+                    session["reasoning_reset"] = frame["reasoning_reset"]
+                    session.pop("create_reasoning_override", None)
                 session.update(running=True, _turn_cancel_requested=False, last_active=time.time())
                 session.pop("_notif_turn_claim", None)
                 server._start_inflight_turn(session, inflight)
@@ -294,7 +299,8 @@ class ComputeHost:
                 self._progress_counter += 1
             self._reply(
                 "turn.end", sid, request_id, **meta, interrupted=interrupted, ended_ns=now_ns(),
-                session_info=session_info, session_info_emitted=True)
+                session_info=session_info, session_info_emitted=True,
+                reasoning_reset_applied=session.pop("reasoning_reset_applied", None))
         except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- the turn's one reply (the outage is a SystemExit)
             with contextlib.suppress(Exception):
                 from tui_gateway import server

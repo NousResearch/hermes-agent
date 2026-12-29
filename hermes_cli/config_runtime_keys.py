@@ -33,6 +33,8 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
     # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
     "agent.personalities": "hermes_cli/personality.py available_personalities()",
+    "tool_budget.mcp_result_size_chars": "tools/results.py _configured_mcp_result_size()",
+    "tool_budget.tool_overrides": "tools/results.py _configured_tool_overrides()",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
     "agent.reasoning_effort": "hermes_constants.py resolve_reasoning_config() and every surface's session build",
     "display.busy_ack_enabled": "gateway/run.py _DISPLAY_ENV_BRIDGE",

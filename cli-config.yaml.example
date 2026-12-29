@@ -879,6 +879,8 @@ compression:
 #
 # tool_budget:
 #   mcp_result_size_chars: 50000   # per-result spillover threshold for mcp_* tools
+#   tool_overrides:                # spill named tools earlier; can only lower the generic 100K
+#     web_search: 20000
 
 # =============================================================================
 # Anthropic prompt caching TTL

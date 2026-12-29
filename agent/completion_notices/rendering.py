@@ -15,7 +15,7 @@ from agent.compaction._scaffolding import HOOK_WAKE_PREFIX
 from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import receipt_lines
-from agent.subagents.steer_notice import MISSED_STEER_BESIDE, missed_steer_note
+from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
@@ -269,14 +269,10 @@ def _schema_lines(entry: dict, status: str) -> list[str]:
 
 
 def _missed_steer_lines(entry: dict) -> list[str]:
-    """A steer accepted after the child's last delivery boundary that the child runner kept out of an exact
-    schema-valid summary. The runner's placement decides, not the current verdict or status: redaction can revoke
-    ``schema_valid`` and a fence can mark the child blocked, yet the summary still lacks the note. Any other
-    missed steer already sits in the summary or error text."""
-    steer = entry.get("missed_steer")
-    if entry.get(MISSED_STEER_BESIDE) is not True or not isinstance(steer, str) or not steer.strip():
-        return []
-    return [missed_steer_note(steer)]
+    """A steer accepted after the child's last delivery boundary, from the typed ``missed_steer`` field: the child
+    runner never puts it in the summary or error text, whatever the schema verdict or status."""
+    steer = missed_steer_of(entry)
+    return [missed_steer_note(steer)] if steer else []
 
 
 def _notice_lines(results) -> list[str]:

@@ -11,7 +11,7 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
-from agent.subagents.steer_notice import MISSED_STEER_BESIDE, missed_steer_note
+from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compaction.stubs import elide
@@ -143,10 +143,9 @@ def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: f
     return entry
 
 def _append_missed_steer(entry: dict[str, Any], late_steer: Optional[str]) -> None:
-    """Record steer text that won the race with the child's failure/timeout."""
+    """Record steer text that won the race with the child's failure/timeout as the typed fact; consumers render it."""
     if late_steer:
         entry["missed_steer"] = late_steer
-        entry["error"] += (" [steer did not land before the subagent stopped: " f"{late_steer}]")
 
 def _close_child(child: Any, log_message: str) -> None:
     """Best-effort ``child.close()`` (tool sandboxes, browser daemons, httpx clients)."""
@@ -954,19 +953,12 @@ def _build_result_entry(
                 "yourself (see schema_errors) rather than re-running the task."
             )
 
-    # A steer queued after the final assistant turn had no tool batch to land
-    # in; name it so the parent sees it was MISSED rather than silently absorbed.
+    # A steer queued after the final assistant turn had no tool batch to land in; name it so the parent sees it was
+    # MISSED rather than silently absorbed. Only the typed field: the summary stays the child's text (exact when
+    # schema-valid), and every consumer renders the note from this field (``steer_notice``).
     _missed_steer = result.get("pending_steer")
     if isinstance(_missed_steer, str) and _missed_steer.strip():
         entry["missed_steer"] = _missed_steer
-        # Composed onto the current summary so a stop note above survives. A schema-valid summary is the validated
-        # deliverable and stays exact; the entry records that, so notices render the note beside it even after
-        # redaction revokes the verdict or the status changes.
-        if schema.valid:
-            entry[MISSED_STEER_BESIDE] = True
-        else:
-            _miss_note = missed_steer_note(_missed_steer)
-            entry["summary"] = f"{entry['summary']}\n\n{_miss_note}" if entry["summary"] else _miss_note
     return entry
 
 
@@ -1142,10 +1134,11 @@ class _ChildRun:
     ) -> dict[str, Any]:
         """Shared tail of every failure path: emit ``subagent.complete`` (``status`` defaults to the entry's), note
         the steer text that won the race with the failure, report the worktree."""
+        steer = redact_child_text(late_steer, force=False) if late_steer else None
         _safe_progress(
-            self.child_progress_cb, "subagent.complete", preview=redact_child_text(preview, force=False), status=status or entry["status"],
-            duration_seconds=entry["duration_seconds"],
-            summary=redact_child_text(summary, force=False) if summary is not None else None,
+            self.child_progress_cb, "subagent.complete", preview=with_missed_steer_note(redact_child_text(preview, force=False), steer),
+            status=status or entry["status"], duration_seconds=entry["duration_seconds"],
+            summary=with_missed_steer_note(redact_child_text(summary, force=False), steer) if summary is not None else None,
         )
         _append_missed_steer(entry, late_steer)
         return self.attach_worktree(entry)
@@ -1398,7 +1391,7 @@ class _ChildRun:
         child = self.child
         # Parent copy + live progress: honour security.redact_secrets=false (persistence boundaries force).
         entry.update(redact_child_result(entry, getattr(child, "_delegate_output_schema", None), force=False))
-        summary = entry["summary"]
+        summary, steer = entry["summary"], missed_steer_of(entry)  # both redacted above
         _files_read: list = []
         with _quiet(None):
             _files_read = list(file_state.known_reads(self.child_task_id))[:40]
@@ -1406,10 +1399,12 @@ class _ChildRun:
         with _quiet(None):
             _files_written_map = file_state.writes_since("", self.wall_start, [])  # all writes since wall_start
         complete_kwargs: dict[str, Any] = {
-            "preview": summary[:160] if summary else entry.get("error", ""),
+            # The missed-steer note rides after the clipped text (never inside ``entry['summary']``), so the clip
+            # cannot cut it off.
+            "preview": with_missed_steer_note(summary[:160] if summary else entry.get("error", ""), steer),
             "status": entry["status"],
             "duration_seconds": duration,
-            "summary": summary[:500] if summary else entry.get("error", ""),
+            "summary": with_missed_steer_note(summary[:500] if summary else entry.get("error", ""), steer),
             "input_tokens": _num(getattr(child, "session_prompt_tokens", 0)),
             "output_tokens": _num(getattr(child, "session_completion_tokens", 0)),
             "reasoning_tokens": _num(getattr(child, "session_reasoning_tokens", 0)),

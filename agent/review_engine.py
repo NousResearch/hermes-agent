@@ -16,6 +16,8 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
+
 logger = logging.getLogger(__name__)
 
 # How many recent chat messages (user + assistant turns) the reviewer gets.
@@ -238,6 +240,8 @@ def _extract_review_text(result: dict[str, Any], cap: int = _REVIEW_TEXT_CAP) ->
                 texts.append(summary.strip())
             if note := _stop_note(entry, has_text):
                 notes.append(note)
+            if steer := missed_steer_of(entry):
+                notes.append(missed_steer_note(steer))
         tail = "\n\n".join(notes)[: cap // 2]
         body = "\n\n".join(texts)
         budget = cap - (len(tail) + 2 if tail else 0)

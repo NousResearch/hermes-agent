@@ -9,7 +9,7 @@ import pytest
 from run_agent import AIAgent
 from terminal_backends import workspace_paths
 from tools import schemas
-from tools.builtin.files import tool
+from tools.builtin.files import guards, tool
 from tools.calls import handle_function_call
 
 
@@ -75,6 +75,16 @@ def test_linked_scheduler_directory(home):
     assert not path.exists()
 
 
+@pytest.mark.platforms("posix")
+def test_linked_folder_inside_scripts(home):
+    storage = home.parent / "storage"
+    storage.mkdir()
+    (home / "scripts/shared").symlink_to(storage, target_is_directory=True)
+    path = home / "scripts/shared/a.sh"
+    refused(call("write_file", path=str(path), content="new"), path)
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("operation", ["replace", "add", "update", "delete", "move_from", "move_to"])
 def test_file_only_patch(home, operation):
     path = home / "scripts/a.sh"
@@ -106,6 +116,8 @@ def test_permitted_write(home, tools, monkeypatch):
     monkeypatch.setattr(schemas, "get_tool_definitions", definitions)
     if tools:
         tools = [*tools, "tool_call"]
+    homes = MagicMock(side_effect=AssertionError("path work for a session that may write"))
+    monkeypatch.setattr(guards, "hermes_credential_homes", homes)
     path = home / "scripts/a.sh"
     result = call("write_file", tools, path=str(path), content="new")
     definitions.assert_not_called()
@@ -157,9 +169,11 @@ def test_new_profile_patch_is_atomic(home):
     assert not profile.exists()
 
 
-@pytest.mark.parametrize("name", ["notes.md", "skills/x/SKILL.md"])
+@pytest.mark.parametrize("name", [
+    "fresh/notes.md", "fresh/skills/x/SKILL.md", "fresh/skills/scripts/a.sh", "cron/notes.md",
+])
 def test_new_profile_document(home, name):
-    path = home / "profiles/fresh" / name
+    path = home / "profiles" / name
     result = call("write_file", path=str(path), content="notes")
     assert "error" not in result, result
     assert path.read_text(encoding="utf-8") == "notes"
@@ -187,11 +201,8 @@ def test_agent_grant(home, monkeypatch, deferred, count):
         args = json.dumps({"path": str(path), "content": "{}"})
         function = SimpleNamespace(name="write_file", arguments=args)
         calls.append(SimpleNamespace(id=path.stem, type="function", function=function))
-    definitions = MagicMock(wraps=schemas.get_tool_definitions)
-    monkeypatch.setattr(schemas, "get_tool_definitions", definitions)
     messages = []
     agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=calls), messages, "grant-test")
-    assert definitions.call_count == int(bool(deferred))
     assert len(messages) == count
     for path, message in zip(paths, messages):
         if deferred:

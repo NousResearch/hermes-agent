@@ -641,6 +641,8 @@ def _check_scheduler_write(filepath: str, task_id: str) -> str | None:
     """File tools alone must not change what the scheduler runs."""
     # Importing calls during file-tool discovery re-enters the registry before registration.
     from tools.calls import session_has_execution_tool  # health: allow PLC0415 -- discovery cycle
+    if session_has_execution_tool(deferred=False) is not False:
+        return None  # The common case: no path work for a session that may write here.
     candidates = [_resolved_or_raw(filepath, task_id)]
     names = ("cron", "scripts")
     roots = [home / name for home in hermes_credential_homes() for name in names]
@@ -661,7 +663,7 @@ def _check_scheduler_write(filepath: str, task_id: str) -> str | None:
         and deny_key(parts[len(base.parts) + 1]) in names
         for path in candidates for base in profiles
     )
-    if guarded and session_has_execution_tool() is False:
+    if guarded and not session_has_execution_tool():
         return (
             f"Refusing to write to {filepath}: this session has no terminal or code tool, "
             "so its file tools cannot change files the Hermes scheduler runs. "

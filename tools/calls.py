@@ -402,13 +402,16 @@ def _bound_grant(grant: _ToolGrant) -> Generator[None, None, None]:
         _grant.reset(token)
 
 
-def session_has_execution_tool() -> bool | None:
-    """Use only the current dispatch's grant, never another session's last schema."""
+def session_has_execution_tool(*, deferred: bool = True) -> bool | None:
+    """Use only the current dispatch's grant, never another session's last schema.
+    ``deferred=False`` skips looking up the tools behind the tool_call bridge."""
     grant = _grant.get()
     if grant is None or grant.enabled is None:
         return None
     if "terminal" in grant.enabled or "execute_code" in grant.enabled:
         return True
+    if not deferred:
+        return False
     reachable = _execute_code_tool_names(grant.enabled, grant.toolsets, grant.disabled)
     return "terminal" in reachable or "execute_code" in reachable
 

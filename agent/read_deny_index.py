@@ -45,6 +45,7 @@ class ReadDenyIndex:
     credential_files: frozenset[str]
     denied_dirs: tuple[tuple[str, str, str], ...]
     under: tuple[str, ...]  # every directory above with a trailing separator, for one ``startswith``
+    homes: tuple[str, ...]  # every Hermes home the lists were built from: the active one, the root, each profile
 
 
 def read_deny_index() -> ReadDenyIndex:
@@ -60,6 +61,7 @@ def read_deny_index() -> ReadDenyIndex:
                                    for name in file_safety._CREDENTIAL_FILE_NAMES for home in homes),
         denied_dirs=denied_dirs,
         under=tuple(folder.rstrip(os.sep) + os.sep for folder in (*hub_dirs, *(entry[0] for entry in denied_dirs))),
+        homes=tuple(homes),
     )
 
 

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from agent.read_deny_index import ReadDenyIndex, read_block_error, read_deny_index, resolve_below
 from terminal_backends.hosted_scope import hosted_scope
+from tools.builtin.files.profile_scope import ProfileScope
 from terminal_backends.workspace_paths import _resolve_path_for_task
 
 
@@ -27,6 +28,10 @@ class ResultPaths:
     @cached_property
     def _index(self) -> ReadDenyIndex:
         return read_deny_index()
+
+    @cached_property
+    def _profiles(self) -> ProfileScope:
+        return ProfileScope(self._index.homes)
 
     def _folder(self, folder: str) -> str | None:
         """*folder* resolved for the task, or None when its files are not this host's to follow links in."""
@@ -56,8 +61,10 @@ class ResultPaths:
         return self._resolve(path)[0]
 
     def blocked(self, path: str) -> bool:
-        """Whether ``get_read_block_error`` refuses *path*."""
+        """Whether ``get_read_block_error`` refuses *path*, or it is another profile's file that
+        ``file_tools.allow_cross_profile`` keeps out of reach."""
         if path not in self._blocked:
             resolved, followed = self._resolve(path)
-            self._blocked[path] = bool(read_block_error(resolved, self._index, resolved=resolved if followed else None))
+            self._blocked[path] = bool(read_block_error(resolved, self._index, resolved=resolved if followed else None)
+                                       or self._profiles.refusal(resolved))
         return self._blocked[path]

@@ -298,6 +298,7 @@ _CATEGORY_MERGE: dict[str, str] = {
     "runtime": "agent",
     "session": "general",
     "session_search": "general",
+    "file_tools": "security",
     "nous": "agent",
     "connections": "agent",
     "auth": "security",

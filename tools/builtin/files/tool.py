@@ -23,11 +23,13 @@ from typing import Any, Optional
 
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
+from agent.read_deny_index import read_block_error, read_deny_index
 from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_archive_fields, policy_stop_fields
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.builtin.files.profile_scope import ProfileScope
 from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
@@ -47,7 +49,7 @@ from terminal_backends.workspace_paths import (
     _resolve_path_for_task)
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _approval_required_write_refusal, _check_binary_document_write,
-    _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
+    _check_cross_profile_path, _check_other_profile_path, _check_protected_instruction_write, _check_sensitive_path,
     _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
     _bump_consecutive, _cap_read_tracker_data,
@@ -700,7 +702,8 @@ def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | N
 def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     """The denylist refusal for a read, else a host directory's listing (``ls -la``), else None.
     The denylist runs first so a protected directory is never listed."""
-    block_error = get_read_block_error(str(resolved))
+    index = read_deny_index()  # one listing of the homes for both checks
+    block_error = read_block_error(str(resolved), index) or ProfileScope(index.homes).refusal(str(resolved))
     if block_error:
         return tool_error(block_error)
     if _file_ops_uses_host_paths(_get_file_ops(task_id)) and os.path.isdir(resolved):
@@ -926,7 +929,7 @@ def _write_precheck_refusal(paths: list[str], content_paths: list[str], task_id:
     prompt covers every path of a multi-file patch.
     """
     for p in paths:
-        err = _check_sensitive_path(p, task_id) or (
+        err = _check_sensitive_path(p, task_id) or _check_other_profile_path(p, task_id) or (
             None if cross_profile else _check_cross_profile_path(p, task_id))
         if err:
             return {"message": err}
@@ -1149,6 +1152,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     # write_file checks the binary-document guard before the mirror guard.
     preview = _write_file_preview(path, content, task_id)
     err = (_check_sensitive_path(path, task_id)
+           or _check_other_profile_path(path, task_id)
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id, preview))
     if not err and (refusal := _approval_required_write_refusal([path], task_id, preview)):
@@ -1395,7 +1399,9 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             # path is itself denylisted (that error wins).
             if isinstance(exc, RuntimeError) and not get_read_block_error(path):
                 raise
-        block_error = get_read_block_error(resolved_search_path)
+        index = read_deny_index()
+        block_error = (read_block_error(resolved_search_path, index)
+                       or ProfileScope(index.homes).refusal(resolved_search_path))
         if block_error:
             return tool_error(block_error)
 
@@ -1429,8 +1435,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if omitted:
             result_dict["_omitted"] = (
-                f"{omitted} result(s) omitted because they target credential, "
-                "token, cache, or secret-bearing environment files.")
+                f"{omitted} result(s) omitted because they target credential, token, cache, or "
+                "secret-bearing environment files, or files in a profile home closed to this profile.")
 
         # No early return on a cached miss — same rationale as the read path.
         _search_err = result_dict.get("error") or ""

@@ -162,6 +162,21 @@ terminal:
 - `SOUL.md` 的更改在新会话中会生效。现有会话可能仍在使用旧的 prompt（提示词）状态。
 - 询问模型"你在哪个目录？"并不是可靠的隔离测试。如果你需要工具有可预测的起始目录，请显式设置 `terminal.cwd`。
 
+### 让文件工具不进入其他智能体的目录 [#file-tools-allow-cross-profile]
+
+默认情况下，文件工具（`read_file`、`search_files`、`write_file`、`patch`）可以打开任何智能体的主目录：记忆、`SOUL.md`、`config.yaml`、会话数据库。只有凭据文件会被拒绝。如需对某个智能体（profile）关闭这一点，请在该智能体的 `config.yaml` 中设置：
+
+```yaml
+file_tools:
+  allow_cross_profile: false   # 默认：true
+```
+
+该设置双向生效：该智能体的文件工具会拒绝其他智能体主目录内的所有路径；其他任何智能体的文件工具（包括 default 智能体，以及你自己的 Desktop、TUI、CLI 和 ACP 会话）也会拒绝该智能体主目录内的路径。链接和 `..` 写法会先被解析；在更大范围内搜索时，`search_files` 会略去另一个主目录中的结果。智能体自己的主目录以及所有 Hermes 主目录之外的文件夹不受影响。如果在 default 智能体上设置，所有命名智能体将无法访问 `~/.hermes`，default 智能体也无法访问它们的主目录。如果任一智能体的 `config.yaml` 无法读取，或该值为空或不是布尔值，访问会被拒绝。管理员托管配置中设置的值优先于两个智能体的设置。
+
+命名智能体位于 default 智能体的主目录内（`~/.hermes/profiles/<name>`），因此 `~/.hermes` 下的其他所有内容都算作 default 智能体的。关闭该设置之前，请把多个智能体共用的文件（cron 任务写入的笔记文件夹、位于 `~/.hermes` 下的工作区）移到该目录之外。在 Docker 镜像中，默认工作区位于该主目录内。
+
+`file_tools.allow_cross_profile` 仅限制这四个工具，并不隔离智能体：拥有终端或代码执行工具的 agent 仍可读取和修改其他智能体的文件，`@file:` 引用遵循其自身的规则。如需真正隔离，请使用单独的操作系统用户或容器（见 `SECURITY.md` §2.2）。
+
 ## 运行 gateway
 
 每台机器只运行一个 gateway，由它服务所有智能体。请从默认智能体运行它；它会连接每个智能体各自的 bot token，并保持各智能体的会话、记忆和配置相互独立：

@@ -908,8 +908,8 @@ def _cross_profile_reads_confined(*policy) -> bool:
     return hermes_home_key(get_hermes_home()) != hermes_home_key(get_profile_dir("default"))
 
 
-def _allows_cross_profile(home: Path) -> bool:
-    """*home*'s ``session_search.allow_cross_profile`` (default true). A config that cannot be read, or
+def _allows_cross_profile(home: Path, section: str = "session_search") -> bool:
+    """*home*'s ``<section>.allow_cross_profile`` (default true). A config that cannot be read, or
     a value that is neither a boolean nor text for one, says no.
 
     Reads the profile's own file, never the active config: a managed worker's frozen snapshot and
@@ -925,17 +925,17 @@ def _allows_cross_profile(home: Path) -> bool:
         if not isinstance(raw, (dict, type(None))):
             raise TypeError("config.yaml root is not a mapping")
         raw = raw or {}
-        if "${" in str(raw.get("session_search")):
+        if "${" in str(raw.get(section)):
             with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
-                raw = {**raw, "session_search": _expand_env_vars(raw["session_search"])}
+                raw = {**raw, section: _expand_env_vars(raw[section])}
         # No scope bound: the calling turn's profile scope would answer a managed ``${VAR}`` from that profile's .env.
-        section = contextvars.Context().run(managed_scope.apply_managed_overlay, raw, strict=True).get("session_search")
+        values = contextvars.Context().run(managed_scope.apply_managed_overlay, raw, strict=True).get(section)
     except (Exception, ConfigBackendUnavailable):
-        logging.warning("session_search: cannot read the config of %s; refusing the cross-profile read", home, exc_info=True)
+        logging.warning("%s: cannot read the config of %s; refusing the cross-profile access", section, home, exc_info=True)
         return False
-    if section is None:
+    if values is None:
         return True
-    value = section.get("allow_cross_profile", True) if isinstance(section, dict) else None
+    value = values.get("allow_cross_profile", True) if isinstance(values, dict) else None
     return isinstance(value, (bool, str)) and is_truthy_value(value)
 
 

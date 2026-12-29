@@ -126,7 +126,7 @@ def manifest_config_keys(data: Mapping, key: str) -> list[str]:
 # Top-level sections Hermes reads that ``_known_top_level_keys`` lacks. Kept out of that set because it also
 # decides which ``hermes config set`` keys count as typos.
 _UNLISTED_CONFIG_SECTIONS = frozenset({
-    "a2a", "a2a_agents", "a2a_served_agents", "bot_peers", "file_tools", "provider_routing", "worktree_sync",
+    "a2a", "a2a_agents", "a2a_served_agents", "bot_peers", "provider_routing", "worktree_sync",
 })
 
 

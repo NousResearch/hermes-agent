@@ -3,7 +3,7 @@
 Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
 Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
-deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
+deny), ``_check_other_profile_path`` (``file_tools.allow_cross_profile``), ``_check_binary_document_write``, ``_check_protected_instruction_write``
 (ALWAYS ask), ``_approval_required_write_refusal`` (normal gate; returns the refusal's tool-result
 fields so the policy breaker's marker reaches the result), ``_check_approval_required_write`` (its message),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.
@@ -28,6 +28,7 @@ from agent.file_safety import (
 from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
+from tools.builtin.files.profile_scope import ProfileScope
 from tools.builtin.files.binary import (
     has_binary_extension,
     has_opaque_document_extension,
@@ -631,6 +632,12 @@ def _get_container_mirror_prefix_for_task(task_id: str = "default") -> str | Non
     if config.get("env_type") == "docker" and config.get("container_persistent", True):
         return "/root/.hermes"
     return None
+
+
+def _check_other_profile_path(filepath: str, task_id: str = "default") -> str | None:
+    """The refusal for a write into another profile's home that ``file_tools.allow_cross_profile`` turned off.
+    The unadvertised ``cross_profile`` argument does not lift it: that one only skips the mirror warning below."""
+    return ProfileScope().refusal(_resolved_or_raw(filepath, task_id))
 
 
 def _check_cross_profile_path(filepath: str, task_id: str = "default") -> str | None:

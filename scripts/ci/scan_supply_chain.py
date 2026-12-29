@@ -41,20 +41,31 @@ class Indicator:
     patterns: tuple[re.Pattern[str], ...]  # every pattern must match the added line
 
 
+# Calls that turn encoded or compressed data back into code. Names only decoders: a plain
+# ``.decode()`` or ``encoding=`` is on ordinary subprocess lines.
+DECODERS = (r"base64\.(?:b64decode|decodebytes|urlsafe_b64decode|b85decode|a85decode|b32decode|b16decode)"
+            r"|bytes\.fromhex|binascii\.(?:unhexlify|a2b_\w+)|codecs\.decode"
+            r"|(?:zlib|gzip|bz2|lzma)\.decompress")
+
 INDICATORS = (
     Indicator(
-        "### 🚨 CRITICAL: base64 decode + exec/eval combo",
-        "Base64-decoded strings passed directly to exec/eval — the signature of hidden "
+        "### 🚨 CRITICAL: encoded or compressed data + exec/eval combo",
+        "Decoded or decompressed data passed directly to exec/eval — the signature of hidden "
         "credential-stealing payloads.",
-        (re.compile(r"base64\.(b64decode|decodebytes|urlsafe_b64decode)", re.IGNORECASE),
+        (re.compile(DECODERS, re.IGNORECASE),
          re.compile(r"exec\(|eval\(", re.IGNORECASE)),
     ),
     Indicator(
+        "### 🚨 CRITICAL: exec/eval looked up by name on builtins",
+        "Fetching exec or eval from builtins with a string hides the call from a search for it.",
+        (re.compile(r"getattr\(\s*(?:__builtins__|builtins)\s*,\s*[\"'](?:exec|eval)[\"']"),),
+    ),
+    Indicator(
         "### 🚨 CRITICAL: subprocess with encoded/obfuscated command",
-        "Subprocess calls whose command strings are base64- or hex-encoded are a strong "
+        "Subprocess calls whose command strings are encoded or compressed are a strong "
         "indicator of payload execution.",
         (re.compile(r"subprocess\.(Popen|call|run)\s*\("),
-         re.compile(r"base64|\\x[0-9a-f]{2}|chr\(", re.IGNORECASE)),
+         re.compile(DECODERS + r"|base64|\\x[0-9a-f]{2}|chr\(", re.IGNORECASE)),
     ),
 )
 

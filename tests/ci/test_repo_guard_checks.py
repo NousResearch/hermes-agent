@@ -202,7 +202,7 @@ def test_supply_chain_scan_flags_payload_lines_but_not_lockfiles(repo, step):
                     _HERMES_PR_HEAD_SHA=head).returncode == 0
     assert step.outputs()["found"] == "true"
     report = (step.runner_temp / "supply-chain-findings.md").read_text(encoding="utf-8")
-    assert "base64 decode + exec/eval combo" in report
+    assert "encoded or compressed data + exec/eval combo" in report
     assert "subprocess with encoded/obfuscated command" in report
 
 
@@ -275,6 +275,27 @@ def _scan_pr(repo: Path, step: Step, base: str, files: dict[str, str]) -> str:
     assert step.run(repo, "scan_supply_chain.py", "patterns", _HERMES_PR_BASE_SHA=base,
                     _HERMES_PR_HEAD_SHA=head).returncode == 0
     return step.outputs()["found"]
+
+
+# Built from pieces, like every payload line here: "~" is dropped before the line is committed.
+@pytest.mark.parametrize("line, found", [
+    ("ex~ec(base64.b85decode(blob))", "true"),
+    ("ex~ec(zlib.decompress(blob))", "true"),
+    ("ev~al(bytes.fromhex(blob).decode())", "true"),
+    ("ex~ec(binascii.unhexlify(blob))", "true"),
+    ("ex~ec(codecs.decode(blob, 'rot13'))", "true"),
+    ("get~attr(builtins, 'exec')(blob)", "true"),
+    ('get~attr(__builtins__, "eval")(blob)', "true"),
+    ("subprocess.r~un(bytes.fromhex(blob).decode(), shell=True)", "true"),
+    # Ordinary code that a wider pattern would report.
+    ("get~attr(builtins, 'len')(items)", "false"),
+    ("data = zlib.decompress(blob)", "false"),
+    ("subprocess.r~un(cmd, encoding='utf-8').stdout.decode()", "false"),
+    ("curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", "false"),
+])
+def test_supply_chain_scan_flags_other_encodings_but_not_ordinary_code(repo, step, line, found):
+    base = git(repo, "rev-parse", "HEAD").strip()
+    assert _scan_pr(repo, step, base, {"mod.py": line.replace("~", "") + "\n"}) == found
 
 
 def _module_with_payload() -> tuple[str, str]:

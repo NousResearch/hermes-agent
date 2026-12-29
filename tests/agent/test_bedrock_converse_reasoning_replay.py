@@ -11,10 +11,14 @@ in assistant history outright, so they get back only the reasoning they stamped 
 from __future__ import annotations
 
 import copy
+from functools import cache
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from agent.transports.bedrock import BedrockTransport
+from session_rules.turns import SUMMARY_PREFIX
 
 CLAUDE = "us.anthropic.claude-opus-4-8-v1:0"
 
@@ -207,6 +211,130 @@ def test_reasoning_gpt_own_reasoning_replays_exactly_across_user_turns(reloaded)
     later = transport.build_kwargs(model=GPT, messages=[*history, {"role": "user", "content": "next"}])
     assert later["messages"][1]["content"] == in_loop
     assert [b for b in in_loop if "reasoningContent" in b] == reasoning
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+@pytest.mark.parametrize("marker", ["metadata", "text"])
+def test_compacted_gpt_history_drops_prior_reasoning_but_preserves_live_loop(reloaded, marker):
+    """After a compaction handoff the issuing GPT rejects its own sealed blocks from completed turns
+    (ValidationException on the first follow-up), so they go out without reasoning; the in-flight tool loop
+    still gets its reasoning back, and the stored history is not changed."""
+    history = _session(GPT, reloaded=reloaded)
+    if marker == "metadata":
+        history[0]["_compressed_summary"] = True
+    else:  # a restored or sanitized summary keeps only the handoff prefix
+        history[0]["content"] = SUMMARY_PREFIX + "earlier work"
+    before = copy.deepcopy(history)
+    wire = BedrockTransport().build_kwargs(model=GPT, messages=history)
+    assert _replayed_reasoning(wire) == [[], ["reasoningText", "redactedContent"]]
+    assert wire["messages"][0]["content"][0]["text"] == history[0]["content"]
+    assert wire["messages"][1]["content"][0]["toolUse"]["toolUseId"] == "call_1"
+    assert wire["messages"][2]["content"][0]["toolResult"]["toolUseId"] == "call_1"
+    assert history == before
+
+
+def test_compacted_gpt_history_with_no_open_loop_replays_no_reasoning():
+    """A fresh user message after compaction closes every earlier turn: none of them replays reasoning."""
+    history = [*_session(GPT, reloaded=False), {"role": "assistant", "content": "A2"},
+               {"role": "user", "content": "Q3"}]
+    history[0]["content"] = SUMMARY_PREFIX + "earlier work"
+    assert _replayed_reasoning(BedrockTransport().build_kwargs(model=GPT, messages=history)) == [[], []]
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+@pytest.mark.parametrize("model", [OPUS, "deepseek.r1-v1:0", "qwen.qwen3-235b-a22b-2507-v1:0"])
+def test_compaction_leaves_other_replay_policies_unchanged(model, reloaded):
+    """Control: only the issuer policy reacts to a handoff; signed, strip and unsigned replay is unchanged."""
+    history = _session(model, reloaded=reloaded)
+    original = BedrockTransport().build_kwargs(model=model, messages=history)
+    history[0]["_compressed_summary"] = True
+    assert BedrockTransport().build_kwargs(model=model, messages=history) == original
+
+
+_UNSIGNED = "qwen.qwen3-235b-a22b-2507-v1:0"
+_MODELS = (GPT, OPUS, "deepseek.r1-v1:0", _UNSIGNED)
+_KINDS = ["reasoningText", "redactedContent"]
+
+
+@cache
+def _stamped_turn(model, tool_id, reloaded):
+    return _bedrock_turn(model, tool_id, tool_id, reloaded=reloaded)
+
+
+@st.composite
+def _histories(draw):
+    """Turns of 0-2 tool calls each, minted by one model. Every turn but the last closes with an answer; the
+    last may stay open (in-flight tool loop), close, or be followed by a fresh user message."""
+    issuer = draw(st.sampled_from(_MODELS))
+    reloaded = draw(st.booleans())
+    calls = draw(st.lists(st.integers(0, 2), min_size=1, max_size=4))
+    ending = draw(st.sampled_from(["open", "closed", "fresh_user"]))
+    rows, n = [], 0
+    for t, count in enumerate(calls):
+        rows.append({"role": "user", "content": f"Q{t}"})
+        for _ in range(count):
+            n += 1
+            rows.append(copy.deepcopy(_stamped_turn(issuer, f"call_{n}", reloaded)))
+            rows.append({"role": "tool", "tool_call_id": f"call_{n}", "content": "ok"})
+        last = t == len(calls) - 1
+        if not last or ending != "open" or count == 0:
+            rows.append({"role": "assistant", "content": f"A{t}"})
+    if ending == "fresh_user":
+        rows.append({"role": "user", "content": "next"})
+    users = [i for i, r in enumerate(rows) if r["role"] == "user"]
+    return issuer, rows, draw(st.sampled_from(users))
+
+
+def _tool_turn_reasoning(wire):
+    """toolUseId -> reasoning kinds of the wire assistant message that carries it."""
+    return {b["toolUse"]["toolUseId"]: [next(iter(r["reasoningContent"])) for r in m["content"] if "reasoningContent" in r]
+            for m in wire["messages"] if m["role"] == "assistant" for b in m["content"] if "toolUse" in b}
+
+
+def _without_reasoning_blocks(wire):
+    return [{**m, "content": [b for b in m["content"] if "reasoningContent" not in b]} for m in wire["messages"]]
+
+
+@settings(max_examples=80, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(case=_histories(), target=st.sampled_from(_MODELS), marker=st.sampled_from(["metadata", "text"]))
+def test_compaction_handoff_property(case, target, marker):
+    """Property over histories, issuers, answering models and marker forms:
+    - GPT answering its own compacted history: completed turns replay no reasoning, every turn in the
+      in-flight loop (after the last user message) replays both its blocks, as without compaction;
+    - a handoff changes nothing but reasoning, and nothing at all for signed, strip and unsigned models;
+    - stored history is never changed, and every tool call reaches the wire in order."""
+    issuer, plain, at = case
+    compacted = copy.deepcopy(plain)
+    if marker == "metadata":
+        compacted[at]["_compressed_summary"] = True
+    else:
+        compacted[at]["content"] = SUMMARY_PREFIX + compacted[at]["content"]
+    before = copy.deepcopy(compacted)
+    transport = BedrockTransport()
+    base = transport.build_kwargs(model=target, messages=copy.deepcopy(plain))
+    wire = transport.build_kwargs(model=target, messages=compacted)
+    assert compacted == before
+
+    ids = [r["tool_calls"][0]["id"] for r in plain if r.get("tool_calls")]
+    reasoning = _tool_turn_reasoning(wire)
+    assert list(reasoning) == ids
+    loop_start = max(i for i, r in enumerate(plain) if r["role"] == "user")
+    in_loop = {r["tool_calls"][0]["id"] for r in plain[loop_start:] if r.get("tool_calls")}
+    if target == GPT:
+        own = issuer == GPT
+        assert reasoning == {i: _KINDS if own and i in in_loop else [] for i in ids}
+        assert {i: k for i, k in _tool_turn_reasoning(base).items() if i in in_loop} == \
+               {i: k for i, k in reasoning.items() if i in in_loop}
+        if own:  # without a handoff the issuer gets back its own completed turns too
+            assert _tool_turn_reasoning(base) == {i: _KINDS for i in ids}
+    if marker == "metadata":
+        assert _without_reasoning_blocks(wire) == _without_reasoning_blocks(base)
+        if target != GPT:
+            assert wire == base
+    else:
+        assistant = [m for m in wire["messages"] if m["role"] == "assistant"]
+        if target != GPT:
+            assert assistant == [m for m in base["messages"] if m["role"] == "assistant"]
 
 
 def test_claude_minted_reasoning_still_replays_to_claude():

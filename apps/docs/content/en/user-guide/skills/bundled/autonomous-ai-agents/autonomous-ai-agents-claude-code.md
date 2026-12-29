@@ -445,10 +445,14 @@ Run the deploy pipeline:
 Usage: `/deploy production` — `$ARGUMENTS` is replaced with the user's input.
 
 ### Skills (Natural Language Invocation)
-Unlike slash commands (manually invoked), skills in `.claude/skills/` are markdown guides that Claude invokes automatically via natural language when the task matches:
+Unlike slash commands (manually invoked), skills are markdown guides that Claude invokes automatically via natural language when the task matches. Each skill is its own folder, `.claude/skills/<name>/SKILL.md`, and the file starts with `name` / `description` front matter:
 
 ```markdown
-# .claude/skills/database-migration.md
+# .claude/skills/database-migration/SKILL.md
+---
+name: database-migration
+description: Create or modify database migrations with Alembic.
+---
 When asked to create or modify database migrations:
 1. Use Alembic for migration generation
 2. Always create a rollback function
@@ -513,8 +517,10 @@ terminal(command="sleep 30 && tmux capture-pane -t review -p -S -60")
 
 ### PR Review from Number
 ```
-terminal(command="claude -p 'Review this PR thoroughly' --from-pr 42 --max-turns 10", workdir="/path/to/repo", timeout=120)
+terminal(command="gh pr diff 42 | claude -p 'Review this PR diff thoroughly' --max-turns 10", workdir="/path/to/repo", timeout=120)
 ```
+
+`--from-pr 42` does not fetch the PR: it resumes an earlier Claude Code session that is linked to it.
 
 ### Claude Worktree with tmux
 ```
@@ -635,13 +641,13 @@ Configure in `.claude/settings.json` (project) or `~/.claude/settings.json` (glo
 ```
 
 ### How hooks receive input
-- Command hooks get the event as **JSON on stdin** (e.g. `{"tool_name": "Bash", "tool_input": {"command": "..."}, ...}`); parse it with `jq` or a script. There are no `CLAUDE_TOOL_INPUT` / `CLAUDE_FILE_PATHS` environment variables.
+- Command hooks get the event as **JSON on stdin** (e.g. `{"tool_name": "Bash", "tool_input": {"command": "..."}, ...}`); parse it with `jq` (the examples here need it installed) or a script. There are no `CLAUDE_TOOL_INPUT` / `CLAUDE_FILE_PATHS` environment variables.
 - `matcher` matches the **tool name** (exact name, `|`-list, or regex such as `Write|Edit`), not permission-rule patterns. To filter on arguments, add the per-handler `if` field, which uses permission-rule syntax (`"if": "Bash(git *)"`, `"if": "Edit(*.ts)"`).
 - Exit code `2` from a `PreToolUse` hook blocks the call; stderr is shown to Claude.
 - Environment: `CLAUDE_PROJECT_DIR` (project root), plus `CLAUDE_PLUGIN_ROOT` / `CLAUDE_PLUGIN_DATA` for plugin hooks.
 
 ### Common Hook Events
-Claude Code has many more events than listed here (e.g. `PermissionDenied`, `StopFailure`, `SubagentStart`, `Setup`); see the [hooks reference](https://code.claude.com/docs/en/hooks) for the full list and input schemas.
+Claude Code has many more events than listed here (e.g. `PermissionDenied`, `StopFailure`, `SubagentStart`); see the [hooks reference](https://code.claude.com/docs/en/hooks) for the full list and input schemas.
 
 | Hook | When it fires | Common use |
 |------|--------------|------------|
@@ -656,6 +662,8 @@ Claude Code has many more events than listed here (e.g. `PermissionDenied`, `Sto
 | `PreCompact` | Before context compaction | Backup session transcripts |
 
 ### Security Hook Examples
+These match substrings of the command, so they catch slips, not a determined bypass; enforce with permission rules or a sandbox runtime.
+
 ```json
 {
   "PreToolUse": [{

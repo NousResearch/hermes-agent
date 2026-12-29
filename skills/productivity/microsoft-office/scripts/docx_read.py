@@ -26,14 +26,16 @@ from docx import Document
 
 # Tracked-change elements (ECMA-376 Part 1, 17.13.5) by the key --revisions
 # reports them under. Paragraph-mark and table-row revisions are w:ins/w:del
-# inside w:rPr/w:trPr, so they count as insertions/deletions.
+# inside w:rPr/w:trPr, so they count as insertions/deletions. A content control
+# tracked as a whole is marked by a w:customXml*RangeStart before it.
 REVISION_TAGS = {
-    "insertions": ("ins", "cellIns"),
-    "deletions": ("del", "cellDel"),
-    "moves": ("moveFrom", "moveTo"),
+    "insertions": ("ins", "cellIns", "customXmlInsRangeStart"),
+    "deletions": ("del", "cellDel", "customXmlDelRangeStart"),
+    "moves": ("moveFrom", "moveTo", "customXmlMoveFromRangeStart",
+              "customXmlMoveToRangeStart"),
     "format_changes": ("rPrChange", "pPrChange", "sectPrChange", "tblPrChange",
                        "tblPrExChange", "trPrChange", "tcPrChange",
-                       "tblGridChange"),
+                       "tblGridChange", "numberingChange", "cellMerge"),
 }
 _REVISION_KIND = {tag.encode(): kind
                   for kind, tags in REVISION_TAGS.items() for tag in tags}

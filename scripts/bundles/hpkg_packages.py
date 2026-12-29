@@ -127,9 +127,9 @@ def _check_ownership(
     differ = {path for path in installed ^ recorded if path not in {f"{dist.name}/{extra}" for extra in _INSTALLER_FILES}}
     if not any(path.startswith(name + "/") for path in installed) or differ:
         raise ValueError(f"{dist.name}/RECORD disagrees with the installed files: {sorted(differ)[:5]}")
+    baked = {source for _, source in members}
     for cached in (dist.parent / name).rglob("__pycache__/*"):
-        source = cached.parent.parent / (cached.name.partition(".")[0] + ".py")
-        if cached.suffix != ".pyc" or source.relative_to(dist.parent).as_posix() not in recorded:
+        if cached not in baked and cached.relative_to(dist.parent).as_posix() not in files:
             raise ValueError(f"{dist.name}/RECORD does not own {cached.relative_to(dist.parent)}")
 
 

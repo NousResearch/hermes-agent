@@ -1,0 +1,32 @@
+name: onto-memory
+title: Onto Memory
+repo: https://github.com/hope4b/hermes-onto-memory
+subdir: onto-memory
+sha: 1237237208521f1ec8719a0c2caa64e5f84384f6
+maintainer: hope4b
+category: memory
+tier: community
+platforms:
+- linux
+version: "0.5.0-rc.7"
+requires_hermes: '>=1.0.8'
+description: Share personal Onto memory across Hermes installations. With
+  consent, connect a verified private journal or create one for the account.
+capabilities:
+  provides_tools:
+  - onto_remember
+  - onto_recall
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+- Concurrent first setup may create duplicate spaces. Finish
+  setup on one device first.
+- Setup runs the Hermes auth CLI. Remote device sign-in requires a compatible
+  VPS Preview host.
+- After consent, Hermes stores a one-year personal key for background access
+  with your Onto permissions.
+- The plugin contacts Onto over HTTPS for sign-in, spaces and memory. Snapshots
+  and recalled records can enter your model context.
+- In a VPS test Codex App Server did not dispatch the memory write.
+  Use codex_responses for the tested workflow.

@@ -424,14 +424,16 @@ def test_probe_sends_nothing_to_a_cloud_metadata_service(route, host, metadata_h
         assert (data["ok"], data["models"], model_server.seen[0]) == (True, ["local-model"], "/v1/models")
 
 
-def test_probe_does_not_ask_a_proxy_for_a_metadata_name(model_server, monkeypatch):
-    """Behind a proxy the connection leads to the proxy, so the name itself has to be refused."""
+@pytest.mark.parametrize("host", [
+    "metadata.google.internal", "169.254.43518", "169.254.169%2e254", "%31%36%39.254.169.254"])
+def test_probe_does_not_ask_a_proxy_for_a_metadata_host(host, model_server, monkeypatch):
+    """Behind a proxy the connection leads to the proxy, so the host as typed has to be refused."""
     import hermes_cli.web_routers.config_env as mod
 
     for name in ("NO_PROXY", "no_proxy", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{model_server.server_address[1]}")
-    _, resp = asyncio.run(mod._probe_openai_compatible_models("http://metadata.google.internal/v1", None))
+    _, resp = asyncio.run(mod._probe_openai_compatible_models(f"http://{host}/v1", None))
     assert resp is None and model_server.seen == []
     _, resp = asyncio.run(mod._probe_openai_compatible_models("http://models.example.com/v1", None))
     assert resp.status_code == 200 and model_server.seen == ["http://models.example.com/v1/models"]

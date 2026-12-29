@@ -311,6 +311,49 @@ async def test_a_loop_replaced_from_another_chat_runs_in_that_chat(skills, monke
 
 
 @pytest.mark.usefixtures("authority_cwd_in_tmp")
+@pytest.mark.parametrize(("opener", "setter", "loads"), [
+    ("42", "42", True), (MEMBER, None, True), ("42", MEMBER, False),
+], ids=["admins-loop", "loop-set-in-the-cli", "refused-loop"])
+@pytest.mark.asyncio
+async def test_a_message_behind_a_waiting_loop_tick_runs_on_its_own(skills, monkeypatch, opener, setter, loads):
+    """The last reply is still being sent, so the tick waits in the adapter's slot when a member writes."""
+    rig = await _thread(monkeypatch)
+    adapter = rig.adapter
+    adapter._busy_text_mode = rig.runner._busy_text_mode = "queue"
+    sid = await rig.say(opener, "hi")
+    if setter is None:
+        rig.loop(sid).set("/admin-skill do it", interval_seconds=60)
+    else:
+        await rig.say(setter, "/loop 1m /admin-skill do it")
+    source = adapter.build_source(chat_id="t1", chat_type="thread", thread_id="t1", user_id=MEMBER)
+    key, sending, deliver = rig.runner._session_key_for_source(source), asyncio.Event(), asyncio.Event()
+
+    async def send(chat_id, content, **_kwargs):
+        sending.set()
+        await deliver.wait()
+        rig.sent.append(content)
+        return SendResult(success=True, message_id="s")
+
+    monkeypatch.setattr(adapter, "send", send)
+    rig.turns.clear()
+    rig.sent.clear()
+    await adapter.handle_message(MessageEvent(text="/whoami", source=source, message_id="w"))
+    await asyncio.wait_for(sending.wait(), 10)
+    await rig.runner._loop_wakeup_fire_one(sid, rig.loop(sid).state, time.time() + 120, set())
+    assert adapter._pending_messages[key].internal
+    for name in ("notacommand", "another"):
+        await adapter.handle_message(MessageEvent(text=f"/{name} extra words", source=source, message_id=name))
+    await adapter._flush_text_debounce_now(key)  # the hold window ends while the tick still waits
+    deliver.set()
+
+    await async_wait_until(lambda: any("/another" in text for text in rig.sent), timeout=15, what="the last reply")
+    assert len([text for text in rig.sent if "/notacommand" in text or "/another" in text]) == 2
+    assert not any("extra words" in turn for turn in rig.turns)
+    assert any("BODY-OF-admin-skill" in turn for turn in rig.turns) is loads
+    assert any("/admin-skill is admin-only" in text for text in rig.sent) is not loads
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
 @pytest.mark.parametrize(("setter", "prompt", "caller", "resumes"), [
     ("42", "/admin-skill do it", MEMBER, False),
     (None, "/admin-skill do it", MEMBER, False),

@@ -895,6 +895,7 @@ def _edit_locations(tool_name: str, result: Optional[str], inline_diff: Any = No
         diff = "+++ file\n" + strip_ansi(inline_diff)  # the render folds the header pair into one ``a → b`` row
     changed = _first_changed_lines(diff) if isinstance(diff, str) else []
     resolved = data.get("resolved_path")
-    if isinstance(resolved, str) and resolved and len(changed) <= 1:
+    # A patch without a changed line in a surviving file deleted it: there is nothing to open.
+    if isinstance(resolved, str) and resolved and (len(changed) == 1 or (tool_name == "write_file" and not changed)):
         return [ToolCallLocation(path=resolved, line=changed[0][1] if changed else None)]
     return [ToolCallLocation(path=p, line=n) for p, n in changed] or None

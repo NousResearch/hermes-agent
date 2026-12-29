@@ -288,6 +288,7 @@ export interface Translations {
 
   // ── Models page ──
   models: {
+    lastUsedModels: string;
     modelsUsed: string;
     tokens: string;
     sessions: string;

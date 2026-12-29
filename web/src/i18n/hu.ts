@@ -216,6 +216,7 @@ export const hu: Translations = {
   },
 
   models: {
+    lastUsedModels: "Last 5 Models",
     modelsUsed: "Használt modellek",
     tokens: "tokenek",
     sessions: "munkamenetek",

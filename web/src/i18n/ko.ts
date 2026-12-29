@@ -216,6 +216,7 @@ export const ko: Translations = {
   },
 
   models: {
+    lastUsedModels: "Last 5 Models",
     modelsUsed: "사용된 모델",
     tokens: "토큰",
     sessions: "세션",

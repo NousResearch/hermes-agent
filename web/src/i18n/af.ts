@@ -216,6 +216,7 @@ export const af: Translations = {
   },
 
   models: {
+    lastUsedModels: "Last 5 Models",
     modelsUsed: "Modelle Gebruik",
     tokens: "tokens",
     sessions: "sessies",

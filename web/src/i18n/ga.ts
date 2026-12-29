@@ -216,6 +216,7 @@ export const ga: Translations = {
   },
 
   models: {
+    lastUsedModels: "Last 5 Models",
     modelsUsed: "Samhlacha úsáidte",
     tokens: "tokens",
     sessions: "seisiúin",

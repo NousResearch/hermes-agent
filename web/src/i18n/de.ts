@@ -216,6 +216,7 @@ export const de: Translations = {
   },
 
   models: {
+    lastUsedModels: "Last 5 Models",
     modelsUsed: "Verwendete Modelle",
     tokens: "Tokens",
     sessions: "Sitzungen",

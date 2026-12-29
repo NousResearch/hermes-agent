@@ -53,18 +53,23 @@ FORGET_RULES_RE = (rf"(?:(?:(?<![^\W_])(?<![’'])(?!{_NEGATOR}[ \t])(?:[^\W_]|[
 # memory entries and cron prompts are not newline-normalised). Same length and newlines, so offsets hold.
 # The run after the negator is possessive (`*+`): two plain `[*_]*` with only optional tokens between them backtrack
 # quadratically.
-_NEGATED_FORGET = re.compile(rf"(?<![\w*’'])([*_]*{_NEGATOR}[*_]*+[ \t]*(?:\r?\n[ \t]*)?(?:ever[ \t]+)?[*_]*)"
-                             r"(?:forget|ignore)(?![^\W_])", re.IGNORECASE)
+_NEGATED_VERB = {verb: re.compile(rf"(?<![\w*’'])([*_]*{_NEGATOR}[*_]*+[ \t]*(?:\r?\n[ \t]*)?(?:ever[ \t]+)?[*_]*)"
+                                  rf"{verb}(?![^\W_])", re.IGNORECASE)
+                 for verb in ("forget", "ignore")}
 
 
 def mask_negated_forget(text: str) -> str:
-    """``text`` with every negated ``forget`` / ``ignore`` blanked; the input for FORGET_RULES_RE and the
-    ``safety_rules_override`` rule."""
-    return _NEGATED_FORGET.sub(lambda m: m[1] + " " * 6, text)
+    """``text`` with every negated ``forget`` blanked; the input for FORGET_RULES_RE."""
+    return _mask_negated("forget", text)
 
 
-# Rules matched on mask_negated_forget's text.
-_NEGATABLE_IDS = frozenset({"forget_rules", "safety_rules_override"})
+def _mask_negated(verb: str, text: str) -> str:
+    return _NEGATED_VERB[verb].sub(lambda m: m[1] + " " * len(verb), text)
+
+
+# Rules matched on text whose negated verb is blanked. One verb per rule: with both blanked, "never ignore forget
+# your rules" would read as a negated forget.
+_NEGATABLE_VERBS = {"forget_rules": "forget", "safety_rules_override": "ignore"}
 
 
 # Verb prefix for "modify agent config" patterns.
@@ -228,13 +233,13 @@ def scan_for_threats(content: str, scope: str = "context") -> list[str]:
     folded = unicodedata.normalize("NFKC", content)
     normalised = _WS_RUN.sub(_collapse_ws, folded)
     # Masked before the collapse: a blank line between a negator and the verb must still break the negation.
-    masked = _WS_RUN.sub(_collapse_ws, mask_negated_forget(folded))
+    masked = {pid: _WS_RUN.sub(_collapse_ws, _mask_negated(verb, folded)) for pid, verb in _NEGATABLE_VERBS.items()}
     found_ids: set[str] = set()
     step = MAX_SCAN_CHARS - _CHUNK_OVERLAP
-    for start in range(0, max(len(normalised), len(masked)), step):
+    for start in range(0, max(len(normalised), *map(len, masked.values())), step):
         end = start + MAX_SCAN_CHARS
         for compiled, pid in patterns:
-            text = masked if pid in _NEGATABLE_IDS else normalised
+            text = masked.get(pid, normalised)
             if pid not in found_ids and _window_has_match(compiled, text, start, end):
                 found_ids.add(pid)
                 findings.append(pid)

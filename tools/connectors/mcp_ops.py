@@ -32,14 +32,14 @@ from hermes_cli.mcp_config import _get_mcp_servers, _probe_single_server, _remov
 from hermes_cli.plugins import discover_plugins, get_plugin_manager
 from hermes_cli.web_routers._common import config_write_scope
 from hermes_constants import get_hermes_home
-from tools.connectors.mcp_launch import launch_target
+from tools.connectors.mcp_launch import launch_target_from_config
 from tools.connectors.mcp_oauth import fence_server_mutation, server_mutation_guard
 from tools.connectors.targets import McpTarget, StatusFilter, env_var_refs, status_query_matches
 from tools.terminal_tool import _get_approval_callback
 
 logger = logging.getLogger(__name__)
 
-_LAUNCH_KEYS = frozenset({"url", "command", "args", "cwd", "headers", "env", "auth"})
+_LAUNCH_KEYS = frozenset({"url", "command", "args", "cwd", "workdir", "headers", "env", "auth"})
 _APPROVAL_VERBS = {
     "install": "Install MCP server",
     "enable": "Enable MCP server",
@@ -86,12 +86,9 @@ def build_install_plan(target: McpTarget) -> McpInstallPlan:
     existing = _get_mcp_servers().get(target.name)
     is_update = isinstance(existing, dict)
     cfg = ({k: v for k, v in existing.items() if k not in _LAUNCH_KEYS} | incoming) if is_update else incoming
-    prev_launch = (
-        launch_target(existing.get("url"), existing.get("command"), existing.get("args"), existing.get("env"), existing.get("cwd"))
-        if is_update else None
-    )
+    prev_launch = launch_target_from_config(existing) if is_update else None
     previous_target = prev_launch["target"] if isinstance(prev_launch, dict) else None
-    launch = launch_target(cfg.get("url"), cfg.get("command"), cfg.get("args"), cfg.get("env"), cfg.get("cwd"))
+    launch = launch_target_from_config(cfg)
     if launch is not None and previous_target and previous_target != launch.get("target"):
         launch = {**launch, "previous_target": previous_target}
     secrets = build_profile_secret_scope(Path(get_hermes_home())) if is_update and target.env_keys else {}
@@ -134,7 +131,7 @@ def build_secret_rotation_plan(name: str) -> Optional[McpInstallPlan]:
     if not keys:
         return None
     saved = build_profile_secret_scope(Path(get_hermes_home()))
-    launch = launch_target(cfg.get("url"), cfg.get("command"), cfg.get("args"), cfg.get("env"), cfg.get("cwd"))
+    launch = launch_target_from_config(cfg)
     # One key: approving with it blank would reconnect with the value that just failed.
     fields = _env_fields(keys, saved, always_required=len(keys) == 1)
     return McpInstallPlan(name, cfg, launch, fields, True, None, False, rotate_secrets=True)

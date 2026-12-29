@@ -22,6 +22,7 @@ _EXPORTS: dict[str, str] = {
     "ToolFilterPolicy": "tools.mcp.models",
     "TransportIdentity": "tools.mcp.models",
     "ViewPolicy": "tools.mcp.models",
+    "configured_stdio_cwd": "tools.mcp.models",
     "current_registry_scope": "tools.mcp.models",
     "drop_legacy_disabled_for_key": "tools.mcp.models",
     "exact_mcp_identifier": "tools.mcp.models",

@@ -303,6 +303,17 @@ def mcp_server_enabled(cfg: dict) -> bool:
     )
 
 
+def configured_stdio_cwd(cfg: Mapping[str, Any]) -> Optional[str]:
+    """Effective configured stdio working directory: canonical ``cwd``, falling back to ``workdir``."""
+    for key in ("cwd", "workdir"):
+        raw = cfg.get(key)
+        if isinstance(raw, os.PathLike):
+            raw = os.fspath(raw)
+        if isinstance(raw, str) and raw.strip():
+            return raw
+    return None
+
+
 def write_mcp_server_enabled(cfg: dict, on: bool) -> None:
     cfg["enabled"] = bool(on)
     cfg.pop("disabled", None)
@@ -629,14 +640,15 @@ class ServerSpec:
         )
         raw_args = cfg.get("args")
         args_tuple = tuple(str(a) for a in raw_args) if isinstance(raw_args, (list, tuple)) else ()
-        non_view = {k: v for k, v in cfg.items() if k not in _VIEW_POLICY_KEYS}
+        effective_cwd = configured_stdio_cwd(cfg)
+        non_view = {k: v for k, v in cfg.items() if k not in _VIEW_POLICY_KEYS and k not in ("cwd", "workdir")}
 
         identity = TransportIdentity(
             transport=transport,
             command=str(cfg["command"]) if is_stdio else None,
             args=args_tuple,
             url=str(cfg["url"]) if is_http else None,
-            cwd=str(cfg["cwd"]) if cfg.get("cwd") else None,
+            cwd=effective_cwd,
             auth_mode=auth_mode,
             protocol=str(cfg.get("protocol") or "auto").lower().strip(),
             extra_digest=_canonical_digest(non_view),

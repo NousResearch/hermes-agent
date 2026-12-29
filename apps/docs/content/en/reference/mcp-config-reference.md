@@ -48,6 +48,7 @@ mcp_servers:
 | `command` | string | stdio | Executable to launch |
 | `args` | list | stdio | Arguments for the subprocess |
 | `env` | mapping | stdio | Environment passed to the subprocess |
+| `cwd` | string | stdio | Working directory for the subprocess (compat alias: `workdir`; `cwd` wins if both are set); a leading `~` is expanded. Default: the session working directory when pinned, else the Hermes process directory |
 | `url` | string | HTTP | Remote MCP endpoint |
 | `headers` | mapping | HTTP | Headers for remote server requests |
 | `ssl_verify` | bool or string | HTTP | TLS verification. `true` (default) uses system CAs, `false` disables verification (insecure), or a string path to a custom CA bundle (PEM) |

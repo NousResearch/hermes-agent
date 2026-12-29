@@ -508,8 +508,20 @@ def disconnect_remote(ssh: SshConnection, ownership_id: str) -> bool:
 
 def with_remote_update_mutex(command: str, marker_word: str, hermes_word: str) -> str:
     """Run ``command`` holding the updaters' marker lock (REMOTE_MARKER_GATE_PY). ``marker_word``
-    and ``hermes_word`` are expand_remote_path() output, embedded raw so $HOME expands remotely."""
-    return f"python3 -c {shq(REMOTE_MARKER_GATE_PY)} {marker_word} {shq(command)} {hermes_word}"
+    and ``hermes_word`` are expand_remote_path() output, embedded raw so $HOME expands remotely.
+
+    The gate program travels on stdin, never in argv: ``SshConnection.exec`` rides the POSIX
+    ControlMaster mux socket, where ssh writes the session request and only then hands our
+    stdio descriptors over with sendmsg(SCM_RIGHTS). macOS sizes a unix-stream buffer at 8 KB
+    and the gate program is ~7.5 KB, so an inlined ``python3 -c`` fills the buffer and the fd
+    handoff fails with EMSGSIZE ("mm_send_fd: sendmsg(0): Message too long", exit 255). The
+    fail-closed gate then reads it as "Could not prove that the remote Hermes install is clear
+    for SSH startup" on every attempt, so no remote host connects while nothing is wrong on the
+    remote. Python compiles the whole program before running it and the gate never reads stdin,
+    so argv keeps the same ``<marker> [payload] [hermes...]`` positions while the command stays
+    a few dozen bytes however the judge grows.
+    """
+    return f"python3 - {marker_word} {shq(command)} {hermes_word}"
 
 
 @dataclass(frozen=True)
@@ -652,7 +664,10 @@ def spawn_remote_serve(ssh: SshConnection, *, hermes_path: str, profile: str, to
         ssh.exec(f"python3 -c {shq(_TOKEN_UPLOAD_PY.format(path=repr(plan.token_file_path)))}", stdin_data=token)
         # Close the marker race after the token write and immediately before process creation.
         assert_install_clear()
-        out = ssh.exec(build_spawn_command(plan))
+        # The spawn command runs the marker gate from stdin (see
+        # with_remote_update_mutex): inlined in argv it exceeds the macOS 8 KB mux socket
+        # buffer and the fd handoff fails with EMSGSIZE.
+        out = ssh.exec(build_spawn_command(plan), stdin_data=REMOTE_MARKER_GATE_PY)
     except SshReachError:
         _remove_remote(ssh, plan.token_file_path)
         raise

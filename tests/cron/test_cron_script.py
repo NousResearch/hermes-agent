@@ -434,6 +434,19 @@ class TestBuildJobPromptWithScript:
         assert not {"quoted log", "after the log", "last line"} & set(outside)
         assert "Report any notable changes." in outside
 
+    def test_backticks_joined_by_the_scan_cannot_close_the_fence(self, cron_env):
+        """The prompt scan drops zero-width characters, so the fence is sized for the text without them."""
+        from cron.scheduler import _build_job_prompt
+        from gateway.platforms.helpers import fence_opener_after
+
+        (cron_env / "scripts" / "split.py").write_text(
+            "print('first\\n``\\u200b`\\nafter the split run')\n", encoding="utf-8")
+        prompt = _build_job_prompt({"prompt": "Report any notable changes.", "script": "split.py"})
+        before, found, _ = prompt.partition("\n```\nafter the split run")
+        assert found, "the scan is expected to join the backticks"
+        assert fence_opener_after(before + found) == "````"
+        assert fence_opener_after(prompt) is None
+
     def test_script_error_injected(self, cron_env):
         from cron.scheduler import _build_job_prompt
 

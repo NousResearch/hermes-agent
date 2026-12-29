@@ -243,6 +243,23 @@ def test_monitor_output_cannot_close_its_own_fence(hermes_env):
     assert "\n``````diff\n" in _change_block(build_monitor_diff("`````\n", "plain\n"), "plain\n")
 
 
+def test_monitor_backticks_joined_by_the_scan_cannot_close_the_fence(hermes_env):
+    """The prompt scan drops zero-width characters, so both fences are sized for the text without them."""
+    from cron.monitor import _change_block, build_monitor_diff
+    from cron.scheduler import _build_job_prompt
+    from gateway.platforms.helpers import fence_opener_after
+
+    def fences_at(diff, new, marker):
+        prompt = _build_job_prompt({"prompt": "Report."}, runtime_data_prompt=_change_block(diff, new))
+        assert "\u200b" not in prompt and fence_opener_after(prompt) is None
+        return [fence_opener_after(prompt[:i]) for i in range(len(prompt)) if prompt.startswith(marker, i)]
+
+    split = "``\u200b`\nafter the split run\n"
+    assert fences_at(None, split, "after the split run") == ["````"]
+    # Only the diff holds the split run here (as a removed line).
+    assert fences_at(build_monitor_diff(split, "plain\n"), "plain\n", "-after the split run") == ["````diff"]
+
+
 def test_flagged_monitor_output_is_never_offered_as_a_file(hermes_env):
     from cron.monitor import _change_block
     from session_rules.media import spillover_names_in_text

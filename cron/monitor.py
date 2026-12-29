@@ -64,10 +64,8 @@ def build_monitor_diff(old: str, new: str) -> str:
 def _change_block(diff: Optional[str], output: str) -> str:
     """The prompt block for one change: *diff* against the last output (None on the first run) and the new
     *output*. Whole while the block fits in one tool result, else both cut, plus the file with all of it."""
-    from gateway.platforms.base_exec_approval import code_fence
-
     def block(diff: Optional[str], output: str) -> str:
-        fence = code_fence(output)  # the source's own fences cannot close it
+        fence = prompt_scan.data_fence(output)  # the source's own fences cannot close it
         current = f"### Current output\n\n{fence}\n{output}\n{fence}"
         if diff is None:
             return (
@@ -75,7 +73,7 @@ def _change_block(diff: Optional[str], output: str) -> str:
                 "This is the first observation of the monitored source — there is "
                 "no previous output to diff against.\n\n" + current
             )
-        fence = code_fence(diff)
+        fence = prompt_scan.data_fence(diff)
         return (
             "## MONITOR CHANGE DETECTED\n\n"
             "The monitored source's output changed since the last run.\n\n"

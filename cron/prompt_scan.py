@@ -99,6 +99,13 @@ def _strip_invisible_unicode(prompt: str) -> tuple[str, list[str]]:
     return ''.join(cleaned), sorted(removed)
 
 
+def data_fence(text: str) -> str:
+    """A code fence *text* cannot close, sized for *text* as the scan of the finished prompt leaves it:
+    dropping an invisible character can join two short backtick runs into a longer one."""
+    from gateway.platforms.base_exec_approval import code_fence
+    return code_fence(_strip_invisible_unicode(text)[0])
+
+
 # Remedy appended to a refusal, by rule id: the refusal is all a user or the creating model sees
 # (create/update, API server, dashboard, blueprint import, and the BLOCKED delivery of a stored job).
 _CRON_PATTERN_REMEDIES = {

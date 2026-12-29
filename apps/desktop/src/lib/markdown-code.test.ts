@@ -20,6 +20,7 @@ describe('shikiLanguageForFilename', () => {
       ['.environment', ''],
       ['.envoy', ''],
       ['notes.local', ''],
+      ['bin/csh', ''],
       ['src/app.ts', 'typescript']
     ]
 

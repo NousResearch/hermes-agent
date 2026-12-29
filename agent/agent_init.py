@@ -2075,6 +2075,15 @@ def init_agent(
         )
         _agent_cfg = {}
 
+    # Toolset RBAC (stage 1): the profile policy rides on the agent; the ingress seam pins the
+    # AccessSubject (None until then, which fails closed while a policy is active).
+    agent._rbac_subject = None
+    try:
+        from gateway.toolset_access import load_policy_from_config
+        agent._toolset_policy = load_policy_from_config(_agent_cfg)
+    except Exception:
+        agent._toolset_policy = None
+
     _apply_display_config(agent, _agent_cfg, platform)
     _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=memory_manager)
     _apply_agent_section(agent, _agent_cfg)

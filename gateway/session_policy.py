@@ -868,7 +868,29 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         # Plugin toolsets are user customizations; the safe worker never imports them.
         from tools.toolsets import _get_plugin_toolset_keys
         enabled -= _get_plugin_toolset_keys()
+    from gateway.toolset_access import apply_role, load_policy_from_config
+    rbac_policy = load_policy_from_config(config)
+    if rbac_policy is not None:
+        subject = _rbac_subject(source)
+        enabled = set(apply_role(rbac_policy, subject, subject.surface, sorted(enabled)))
     return enabled
+
+
+def _rbac_subject(source):
+    """``AccessSubject`` of a local session policy source (design §2).
+
+    ACP and CLI-shaped local sessions carry the OS process subject (granted only through an
+    explicit ``subjects.local``/``subjects.acp`` entry). TUI/Desktop need the transport login,
+    which this seam cannot prove, so the subject stays unverified (deny while gating is active).
+    """
+    from gateway.toolset_access import AccessSubject, current_os_subject_id
+    if source == 'acp':
+        return AccessSubject('acp', current_os_subject_id(), True, 'os-process')
+    if source in {'cli', 'tool', 'oneshot', 'kanban', 'batch'}:
+        return AccessSubject('local', current_os_subject_id(), True, 'os-process')
+    if source in {'tui', 'gui'}:
+        return AccessSubject('tui', '', False, 'no-login')
+    return AccessSubject(str(source or ''), '', False, 'unsupported')
 
 
 def _unnamed_extension_toolsets(explicit, requested, config):
@@ -1389,7 +1411,12 @@ def policy_turn_toolsets(authority, policy, config, session_id):
     (``agent.onboarding_session.onboarding_chat_toolsets``)."""
     from agent.onboarding_session import onboarding_chat_toolsets
     from gateway.session_persistence import authority_persistence
+    from gateway.toolset_access import apply_role, load_policy_from_config
     toolsets = list(policy.current_toolsets(config))
+    rbac_policy = load_policy_from_config(config)
+    if rbac_policy is not None:
+        subject = _rbac_subject(policy.source)
+        toolsets = sorted(apply_role(rbac_policy, subject, subject.surface, toolsets))
     if authority is None:  # a managed worker: the Desktop's window bridges live in the gateway process
         return onboarding_chat_toolsets(toolsets, None, session_id, persistence=None)
     store = authority_persistence(authority)

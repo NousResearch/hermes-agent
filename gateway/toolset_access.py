@@ -32,8 +32,9 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "NON_OWNER_ALLOWED_TOOLSETS", "NON_OWNER_POSITIVE_TOOLSETS", "OS_EQUAL_TOOLSETS",
     "PROFILE_WRITE_TOOLSETS", "AccessSubject", "OwnerRequired", "ToolsetPolicy", "apply_role",
-    "is_owner", "load_toolset_policy", "permits", "permits_profile_write", "require_owner",
-    "requires_owner_write", "subject_format", "validate_subject_id",
+    "is_owner", "load_policy_from_config", "load_toolset_policy", "permits",
+    "permits_profile_write", "require_owner", "current_os_subject_id",
+    "requires_owner_write", "role_key", "subject_format", "validate_subject_id",
 ]
 
 # --- subject surfaces (design §2, requirement 22) ---------------------------------
@@ -187,6 +188,47 @@ def _log_id(value: Optional[str]) -> str:
 
 def _warn_deny(reason: str, surface: str, subject_id: Optional[str] = None) -> None:
     logger.warning("toolset_rbac deny: %s (surface=%s subject=%s)", reason, surface or "-", _log_id(subject_id))
+
+
+def current_os_subject_id() -> str:
+    """``local:<os-subject>`` of the running process user (design §2); never a role by itself."""
+    import getpass
+    import os
+    candidates = [os.environ.get(var, "") for var in ("USERNAME", "USER", "LOGNAME")]
+    try:
+        candidates.append(getpass.getuser())
+    except Exception:
+        pass
+    try:
+        candidates.append(os.getlogin())
+    except Exception:
+        pass
+    user = ""
+    for candidate in candidates:
+        cleaned = "".join(ch for ch in str(candidate or "") if ch.isprintable() and not ch.isspace() and ch != ":")
+        if cleaned:
+            user = cleaned
+            break
+    return f"local:{user}" if user else "local:"
+
+
+def load_policy_from_config(config: Any) -> Optional[ToolsetPolicy]:
+    """``load_toolset_policy`` with the live toolset registry and platform list as known names.
+
+    Plugin toolsets come from ``tools.toolsets.get_toolset_names()`` and plugin platforms
+    from the ``Platform`` enum, so a valid plugin name is not rejected as unknown.
+    """
+    try:
+        from tools.toolsets import get_toolset_names
+        known = get_toolset_names()
+    except Exception:
+        known = ()
+    try:
+        from gateway.config import Platform
+        surfaces = [p.value for p in Platform]
+    except Exception:
+        surfaces = ()
+    return load_toolset_policy(config, known_toolsets=known, extra_surfaces=surfaces)
 
 
 def _warn_rejected(reasons: list) -> None:
@@ -430,6 +472,23 @@ def permits(policy: Optional[ToolsetPolicy], subject: Any, toolset: str,
     if _role_is_owner(role, toolsets):
         return WILDCARD in toolsets or toolset in toolsets
     return toolset in NON_OWNER_ALLOWED_TOOLSETS and toolset in toolsets
+
+
+def role_key(policy: Optional[ToolsetPolicy], subject: Any, surface: Optional[str] = None) -> str:
+    """Agent-cache pin key (design §4): '' without gating, else the resolved role name.
+
+    A role change must rebuild the cached agent, the same role must hit the cache; a
+    missing/unverified subject pins its own key so it never collides with a role.
+    """
+    if policy is None:
+        return ""
+    lookup_surface = str(surface or getattr(subject, "surface", "") or "")
+    if not _verified(subject):
+        return f"unverified:{lookup_surface}"
+    resolved = _role_of(policy, subject, lookup_surface)
+    if resolved is None:
+        return "deny"
+    return f"role:{resolved[0]}"
 
 
 def require_owner(policy: Optional[ToolsetPolicy], subject: Any) -> None:

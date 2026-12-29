@@ -1962,6 +1962,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             tool_policy_checked=True,  # _dispatch_authorized_once enforced approvals.tools on these args
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+            rbac_subject=getattr(agent, "_rbac_subject", None),
+            rbac_policy=getattr(agent, "_toolset_policy", None),
             tool_request_middleware_trace=middleware_trace,
         )
     tool_start_time = time.monotonic()

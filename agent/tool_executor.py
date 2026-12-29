@@ -1760,6 +1760,8 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
                 tool_request_middleware_trace=list(middleware_trace),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+                rbac_subject=getattr(agent, "_rbac_subject", None),
+                rbac_policy=getattr(agent, "_toolset_policy", None),
             )
 
     return _SequentialDispatch(

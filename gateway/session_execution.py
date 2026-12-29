@@ -290,6 +290,7 @@ class GatewaySessionAgentMixin:
             user_id=getattr(ctx.source, "user_id", None),
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
             skip_context_files=skip_context_files,
+            rbac_role_key=runner._rbac_role_key_for_source(ctx.user_config, ctx.source),
         )
         cache_lock = getattr(runner, "_agent_cache_lock", None)
         cache = getattr(runner, "_agent_cache", None)
@@ -328,6 +329,7 @@ class GatewaySessionAgentMixin:
                     turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
                     skip_context_files,
                 )
+            runner._bind_rbac_agent(agent, ctx.user_config, ctx.source)
             with cache_lock or nullcontext():
                 abandoned = turn_abandoned(ctx)
                 if not abandoned and cache_lock and cache is not None:

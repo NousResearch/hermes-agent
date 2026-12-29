@@ -174,6 +174,49 @@ class TestResolveProviderCorruptConfig:
         assert resolve_provider("auto") == "openrouter"
         assert str(cfg) not in _CONFIG_PARSE_FAILURES  # a later access error must not bring it back
 
+    def test_a_corrupt_config_that_vanishes_and_returns_blocks_again(self, tmp_path, monkeypatch):
+        """A mount that drops at the check and comes back: the unchanged file is still corrupt."""
+        home, _cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-...7890")
+        _load_config_fresh()
+        from hermes_cli import auth
+        from hermes_cli.auth import AuthError, resolve_provider
+
+        away = tmp_path / "away"
+        detected = auth._openrouter_auto_detected
+
+        def _detect_then_unmount(reader):  # after the config load, before the check
+            home.rename(away)
+            return detected(reader)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(auth, "_openrouter_auto_detected", _detect_then_unmount)
+            assert resolve_provider("auto") == "openrouter"  # no file, nothing to protect
+        assert not home.exists()
+        away.rename(home)
+
+        for _ in range(2):
+            with pytest.raises(AuthError) as excinfo:
+                resolve_provider("auto")
+            assert excinfo.value.code == "corrupt_config"
+
+    def test_a_failure_recorded_during_the_check_is_kept(self, tmp_path, monkeypatch):
+        """Another thread may record the returned file's failure while this one still sees no file."""
+        _home, cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
+        _load_config_fresh()
+        import hermes_cli.config_read_errors as cre
+
+        newer = (*cre._CONFIG_PARSE_FAILURES[str(cfg)][:-1], "newer failure")
+
+        def _missing_then_recorded(path):
+            cre._CONFIG_PARSE_FAILURES[str(path)] = newer
+            raise FileNotFoundError(path)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(cre, "_failure_version", _missing_then_recorded)
+            cre.get_active_config_parse_failure()
+        assert cre.get_active_config_parse_failure() == "newer failure"
+
     def test_probe_exception_fails_closed_on_auto_openrouter_adoption(self, tmp_path, monkeypatch):
         """#163375: a failing config-parse probe must refuse adoption, not fall open."""
         _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)

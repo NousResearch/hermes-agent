@@ -141,6 +141,18 @@ def test_image_over_the_inbound_media_limit_is_refused_before_decoding(monkeypat
     assert (bool(calls), "MEDIA:" in text, text.startswith("shot")) == (decoded, cached, True)
 
 
+@pytest.mark.parametrize("wrap", [lambda s: s + "====", lambda s: s[:16] + "\r\n" + s[16:] + "\r\n"])
+def test_padding_and_line_breaks_do_not_count_towards_the_image_limit(monkeypatch, wrap) -> None:
+    """An image that fits the limit exactly is cached whatever padding or line wrapping its base64 carries."""
+    from gateway.platforms import base
+
+    monkeypatch.setattr(base, "get_inbound_media_max_bytes", lambda: 24)
+    png = wrap(base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode())  # 24 bytes in 36 characters
+    res = SimpleNamespace(content=[SimpleNamespace(type="image", data=png, mimeType="image/png")],
+                          structuredContent=None, isError=False)
+    assert "MEDIA:" in json.loads(_render_call_tool_result(res, server_name="srv"))["result"]
+
+
 def test_unusable_inbound_media_limit_costs_the_image_not_the_reply(hermes_home) -> None:
     hermes_home.write_config({"gateway": {"max_inbound_media_bytes": float("inf")}})
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()

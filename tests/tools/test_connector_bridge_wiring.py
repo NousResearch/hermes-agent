@@ -131,6 +131,30 @@ def test_wrong_deferred_name_suggests_only_tools_this_session_can_call(wrong):
         assert "Did you mean" not in hint and "Use tool_search" in hint
 
 
+@pytest.mark.parametrize(("wrong", "suggested"), [
+    ("mcp__mail_work1__delete_mail", []),  # a correct name: its server is configured (as mail-work1) but down
+    ("mcp__mail_work1__delete_mial", []),
+    ("mcp__mail_work2__delete_mial", ["mcp__mail_work2__delete_mail"]),
+    ("mcp__mail_wrok2__delete_mail", ["mcp__mail_work2__delete_mail"]),  # the server part mistyped
+    ("mcp__mail_work2__ehco", ["mcp__mail_work2__echo"]),  # not ``pid``: the shared server part is no likeness
+])
+def test_suggestions_stay_on_the_server_the_name_belongs_to(hermes_home, wrong, suggested):
+    from tools.registry import registry
+
+    hermes_home.write_config({"mcp_servers": {"mail-work1": {"command": "/nonexistent/mail"}}})
+    live = [f"mcp__mail_work2__{tool}" for tool in ("delete_mail", "echo", "pid")]
+    for name in live:
+        registry.register(name=name, toolset="mcp-mail-work2", handler=lambda a, **kw: "{}",
+                          schema={"name": name, "description": "x", "parameters": {"type": "object", "properties": {}}})
+    try:
+        _, _, err = resolve_underlying_call({"name": wrong, "arguments": {}}, live)
+    finally:
+        for name in live:
+            registry.deregister(name)
+    hint = f"Did you mean {', '.join(map(repr, suggested))}?" if suggested else "Use tool_search to find the exact name."
+    assert err.endswith(hint)
+
+
 def test_resolve_legacy_connector_single_shape_routes_to_sentinel():
     name, args, err = resolve_underlying_call(
         {"name": "connectors__gmail__CREATE_EMAIL_DRAFT", "arguments": {}}

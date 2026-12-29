@@ -428,6 +428,7 @@ Both roles retain `execute_code` (programmatic tool calling) so children can bat
 - When an integration narrows a child's toolsets, `delegation.inherit_mcp_toolsets` defaults to `true`: the parent's MCP toolsets stay available. Set it to `false` to respect the narrower list without adding MCP back.
 - `delegation.subagent_auto_approve` defaults to `false`. The noninteractive worker approval callback normally denies commands needing approval. Enabling it grants those requests without asking. It is not a way to forward requests to chat; leave it off for untrusted tasks.
 - `delegation.max_summary_chars` caps the summary returned to the parent at 24,000 characters by default. A smaller context budget can shorten it further. Zero removes only the static cap. Save large results to a file and return its path.
+- `delegation.include_tool_trace` defaults to `true`. Set it to `false` to omit only the per-child `tool_trace` field from finalized `delegate_task` result entries while keeping all other observability and recovery fields (`status`, `summary`, `model`, `tokens`, `api_calls`, `exit_reason`, errors, `summary_truncated`/`summary_full_path`) and the redacted `subagent_stop` lifecycle hook `tool_call_history` intact. In synchronous delegations (inline runs, forced-sync fallbacks, and orchestrator subagents), the aggregate JSON enters the parent model's tool result directly, so omitting `tool_trace` saves parent-context tokens. In background delegations (`background=true`), the setting also omits `tool_trace` from the aggregate completion event payload, while the rendered completion notice injected into the parent model's context already renders selected summary and diagnostic fields rather than the full trace.
 
 ## Max Iterations
 
@@ -857,6 +858,7 @@ delegation:
   # worktree_isolation: false               # Give each child its own git worktree (see Worktree Isolation above)
   # max_spawn_depth: 1                      # Tree depth (floor 1, no ceiling, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3+ for deeper trees.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.
+  # include_tool_trace: true                # false omits only per-child tool_trace from finalized delegate_task result entries (saves synchronous parent-context tokens and trims background aggregate event payloads; background notices already render summaries/diagnostics, and subagent_stop.tool_call_history stays intact)
   # resumable_ttl_hours: 48                 # How long a stopped child stays continuable after a restart, worktree kept
   # max_resumable: 32                       # Resumable children per profile whose worktree is kept (oldest unpinned first)
   # auto_resume: false                      # Opt-in: the gateway resumes limit/restart-stopped children itself (spends tokens unattended)

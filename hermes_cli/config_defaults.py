@@ -1270,11 +1270,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "inherit_mcp_toolsets": True,
         # Per-child iteration cap, parsed like agent.max_turns: None = unlimited (250 truncated work), int caps.
         "max_iterations": None,
-        # Hard per-summary char ceiling on subagent results, layered on the dynamic budget (each
-        # summary is sized to the parent's remaining context headroom; trimmed text spills to
-        # ~/.hermes/cache/delegation/ with a head+tail window + read_file offset footer, nothing
-        # lost). 0 disables the ceiling; the dynamic budget still applies.
+        # Hard per-summary char ceiling layered on the dynamic headroom budget (trimmed text spills to
+        # ~/.hermes/cache/delegation/ with a head+tail window + read_file footer; 0 disables only the static cap).
         "max_summary_chars": 24000,
+        # false omits parent-facing tool_trace after subagent_stop hooks (saves sync JSON tokens; hooks keep history)
+        "include_tool_trace": True,
         # Inactivity cap per child (seconds, floor 30) — time with NO progress, not total runtime. 0 = no cap:
         # children fail only from real errors (API, tools, iteration budget). A progressing child (including one
         # waiting on a multi-minute completion) restarts the window; a frozen one is caught.

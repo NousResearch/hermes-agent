@@ -129,6 +129,7 @@ def test_signing_jobs_build_and_pin_only_what_admit_resolved():
         assert "if" not in job, f"{name} could run after admit failed"
     admit = jobs["admit"]
     assert "environment" not in admit and admit["permissions"] == {"contents": "read"}
+    assert not admit.get("continue-on-error"), "the signing jobs would run after a refusal"
     assert ["ref" in step.get("with", {}) for step in admit["steps"] if "uses" in step] == [False]
     step = next(step for step in admit["steps"] if step.get("id") == "revisions")
     assert not step.get("continue-on-error") and "if" not in step

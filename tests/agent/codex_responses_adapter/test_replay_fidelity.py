@@ -128,7 +128,7 @@ def test_exact_message_parts_replay_independently_of_display_text(roundtrip, par
     display, wire = roundtrip(Item(status="completed", output=[_message(*parts)]))
     assert (display or "") == "".join(parts).strip()
     assert wire == [{"type": "message", "role": "assistant", "status": "completed", "phase": "final_answer",
-                     "id": "msg_fixture", "content": [{"type": "output_text", "text": text} for text in parts]}]
+                     "id": "msg_fixture", "content": [{"type": "output_text", "text": text, "annotations": []} for text in parts]}]
 
 
 @pytest.mark.parametrize("parts", [[""], ["", ""]])
@@ -141,7 +141,7 @@ def test_all_empty_message_item_without_call_uses_nonempty_reasoning_follower(ro
     _, wire = roundtrip(Item(status="completed", output=[_reasoning("one"), _message("")]))
     assert wire == [
         {"type": "reasoning", "encrypted_content": "one", "summary": []},
-        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " "}]},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " ", "annotations": []}]},
     ]
 
 

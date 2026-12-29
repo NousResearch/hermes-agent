@@ -79,9 +79,9 @@ def test_chat_content_drops_images_from_assistant_role():
     ]
 
     assert _chat_content_to_responses_parts(content, role="assistant") == [
-        {"type": "output_text", "text": "generated image"},
-        {"type": "output_text", "text": "[Assistant image omitted during replay]"},
-        {"type": "output_text", "text": "[Assistant image omitted during replay]"},
+        {"type": "output_text", "text": "generated image", "annotations": []},
+        {"type": "output_text", "text": "[Assistant image omitted during replay]", "annotations": []},
+        {"type": "output_text", "text": "[Assistant image omitted during replay]", "annotations": []},
     ]
 
 
@@ -274,7 +274,7 @@ def test_tool_result_audio_is_an_omission_off_the_codex_backend_and_keeps_its_pl
     ("user", {"type": "input_audio", "audio_url": "https://example.invalid/clip.wav"},
      {"type": "input_text", "text": "[audio omitted: remote audio URLs are not supported; send the clip inline]"}),
     ("assistant", {"type": "input_audio", "audio_url": _WAV_DATA_URL},
-     {"type": "output_text", "text": "[audio omitted: only user messages can carry audio]"}),
+     {"type": "output_text", "text": "[audio omitted: only user messages can carry audio]", "annotations": []}),
     ("developer", {"type": "input_audio", "audio_url": _WAV_DATA_URL},
      {"type": "input_text", "text": "[audio omitted: only user messages can carry audio]"}),
 ], ids=["user_inline", "user_file", "user_remote_url", "assistant", "developer"])
@@ -310,6 +310,7 @@ def test_preflight_rewrites_raw_assistant_images_to_text_markers():
         "content": [{
             "type": "output_text",
             "text": "[Assistant image omitted during replay]",
+            "annotations": [],
         }],
     }]
 
@@ -800,7 +801,7 @@ def test_preflight_codex_input_items_drops_short_id_for_github_responses():
     assert "id" not in items[0]
     assert items[0]["status"] == "in_progress"
     assert items[0]["phase"] == "final_answer"
-    assert items[0]["content"] == [{"type": "output_text", "text": "pong"}]
+    assert items[0]["content"] == [{"type": "output_text", "text": "pong", "annotations": []}]
 
 
 def test_chat_messages_to_responses_input_drops_foreign_id_for_codex_backend():
@@ -868,7 +869,8 @@ def test_responses_replays_merged_assistant_summary(persisted_flag):
     wire = ResponsesApiTransport().convert_messages(history, base_url="http://127.0.0.1:8787/v1")
     replies = [item for item in wire if item.get("role") == "assistant"]
     assert len(replies) == 2
-    assert replies[0] == ordinary["codex_message_items"][0]
+    expected = dict(ordinary["codex_message_items"][0], content=[{"type": "output_text", "text": "first answer", "annotations": []}])
+    assert replies[0] == expected
     assert replies[1]["content"] == merged
     assert "id" not in replies[1]
 
@@ -893,7 +895,7 @@ def test_message_id_is_dropped_when_its_turn_replays_reasoning_without_id():
 
     reasoning, linked, alone = (i for i in items if i.get("type") in {"reasoning", "message"})
     assert "id" not in reasoning and "id" not in linked
-    assert linked["phase"] == "final_answer" and linked["content"] == [{"type": "output_text", "text": "linked"}]
+    assert linked["phase"] == "final_answer" and linked["content"] == [{"type": "output_text", "text": "linked", "annotations": []}]
     assert alone["id"] == "msg_alone"
 
 
@@ -1265,3 +1267,128 @@ def test_codex_commentary_reaches_the_display_as_it_is_stored(streamed):
     live: list[str] = []
     _consume_codex_event_stream(iter(events), model="m", on_commentary_message=live.append)
     assert live == [strip_citation_markers(text)] == ["Found it."]
+
+
+@pytest.mark.parametrize("issuer", [None, "codex_backend"])
+def test_output_text_annotations_survive_capture_and_replay(issuer):
+    from openai.types.responses.response_output_text import ResponseOutputText
+
+    text = "A 😀 source " + _CITE + " café"
+    start = text.index("café")
+    annotation = {
+        "type": "url_citation", "url": "https://example.invalid/source",
+        "title": "Synthetic source", "start_index": start, "end_index": start + 4,
+    }
+    part = ResponseOutputText(type="output_text", text=text, annotations=[annotation])
+    plain = ResponseOutputText(type="output_text", text=" second", annotations=[])
+    item = SimpleNamespace(type="message", role="assistant", status="completed",
+                           phase="final_answer", id="msg_1", content=[part, plain])
+    msg, _ = _normalize_codex_response(
+        SimpleNamespace(status="completed", output=[item], output_text=text + plain.text,
+                        incomplete_details=None, error=None), issuer_kind=issuer,
+    )
+    clean = strip_citation_markers(text)
+    expected = dict(annotation, start_index=clean.index("café"), end_index=clean.index("café") + 4)
+    parts = msg.codex_message_items[0]["content"]
+    assert parts == [
+        {"type": "output_text", "text": clean, "annotations": [expected]},
+        {"type": "output_text", "text": plain.text, "annotations": []},
+    ]
+    history = [{"role": "user", "content": "first"},
+               {"role": "assistant", "content": msg.content, "codex_message_items": msg.codex_message_items},
+               {"role": "user", "content": "second"}]
+    history = json.loads(json.dumps(history, ensure_ascii=False))
+    wire = _chat_messages_to_responses_input(history, current_issuer_kind=issuer)
+    normalized = _preflight_codex_input_items(wire)
+    assert normalized[1]["content"] == parts
+    assert ResponseOutputText.model_validate(normalized[1]["content"][0]).annotations[0].start_index == clean.index("café")
+    assert annotation["start_index"] == start
+
+
+def test_output_text_annotations_preserve_legacy_and_harmony_replay():
+    text = "prefix <|messa\u200bge|> 😀 café"
+    start = text.index("café")
+    annotation = {"type": "url_citation", "url": "https://example.invalid/a", "title": "Synthetic",
+                  "start_index": start, "end_index": start + 4}
+    raw = [{"type": "message", "role": "assistant", "status": "completed", "content": [
+        {"type": "output_text", "text": text, "annotations": [annotation]},
+        {"type": "output_text", "text": "legacy"},
+    ]}]
+    wire = _preflight_codex_input_items(raw, sanitize_harmony_tokens=True)
+    parts = wire[0]["content"]
+    clean = _neutralize_harmony_tokens(text)
+    assert parts[0]["text"] == clean
+    assert parts[0]["annotations"] == [dict(annotation, start_index=clean.index("café"), end_index=clean.index("café") + 4)]
+    assert parts[1] == {"type": "output_text", "text": "legacy", "annotations": []}
+    assert raw[0]["content"][0]["annotations"] == [annotation]
+
+
+def _synthetic_output_annotations(text):
+    start = text.index("café")
+    return [
+        {"type": "url_citation", "url": "https://example.invalid/source", "title": "Synthetic",
+         "start_index": start, "end_index": start + 4},
+        {"type": "container_file_citation", "container_id": "cntr_synthetic",
+         "file_id": "file-c", "filename": "source.txt", "start_index": start, "end_index": start + 3},
+        {"type": "file_citation", "file_id": "file-a", "filename": "a.txt", "index": start},
+        {"type": "file_path", "file_id": "file-b", "index": 1},
+    ]
+
+
+@pytest.mark.parametrize("cleanup", ["markers", "harmony"])
+def test_output_text_remaps_only_text_indices(cleanup):
+    from agent.codex_responses_adapter import _output_text_part
+    from openai.types.responses.response_output_text import ResponseOutputText
+
+    if cleanup == "markers":
+        text = _CITE + " 😀 café"
+        kwargs = {"strip_markers": True}
+    else:
+        text = "prefix <|messa\u200bge|> 😀 café"
+        kwargs = {"sanitize_text": _neutralize_harmony_tokens}
+    annotations = _synthetic_output_annotations(text)
+    original = json.loads(json.dumps(annotations))
+    part = ResponseOutputText(type="output_text", text=text, annotations=annotations)
+    result = _output_text_part(part, **kwargs)
+    assert result["text"].index("café") < text.index("café")
+    assert result["annotations"] == _synthetic_output_annotations(result["text"])
+    assert result["annotations"][-1]["index"] == 1
+    assert annotations == original
+
+
+def test_compaction_prefix_shifts_only_original_part_text_offsets():
+    from session_rules.replay_blocks import carry_into_codex_items
+
+    text = "😀 café"
+    prefix = "[SUMMARY] earlier work 😀\n\n"
+    suffix = "\n[SUMMARY] later work"
+    annotations = _synthetic_output_annotations(text)
+    first = {"type": "message", "role": "assistant", "id": "msg_first", "phase": "commentary",
+             "content": [{"type": "output_text", "text": text, "annotations": annotations},
+                         {"type": "output_text", "text": text, "annotations": annotations}]}
+    second = {"type": "message", "role": "assistant", "id": "msg_second", "phase": "final_answer",
+              "content": [{"type": "output_text", "text": text, "annotations": annotations}]}
+    reasoning = {"type": "reasoning", "encrypted_content": "synthetic", "id": "rs_1"}
+    items = [first, reasoning, second]
+    original = json.loads(json.dumps(items))
+    carried = carry_into_codex_items(items, prefix, suffix)
+    assert carried[0]["content"][0]["annotations"] == _synthetic_output_annotations(prefix + text)
+    assert carried[0]["content"][0]["text"] == prefix + text
+    assert carried[0]["content"][1] == first["content"][1]
+    assert carried[1] == reasoning
+    assert carried[2]["content"][0]["annotations"] == annotations
+    assert carried[2]["content"][0]["text"] == text + suffix
+    assert all("id" not in carried[i] for i in (0, 2))
+    assert carried[0]["phase"] == "commentary" and carried[2]["phase"] == "final_answer"
+    assert items == original
+
+
+def test_websocket_replay_equivalence_keeps_nonempty_annotations():
+    from agent.codex_responses_adapter import _output_text_part
+    from agent.transports.codex_websocket import _replays
+
+    text = "😀 café"
+    part = {"type": "output_text", "text": text, "annotations": _synthetic_output_annotations(text)}
+    assert not _replays(part, {"type": "output_text", "text": text})
+    assert _replays(part, _output_text_part(part))
+    assert not _replays(part, _output_text_part({"type": "output_text", "text": "changed", "annotations": part["annotations"]}))

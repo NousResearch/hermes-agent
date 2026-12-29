@@ -53,7 +53,7 @@ def test_codex_adapter_omits_non_user_tool_or_invalid_audio_explicitly():
     asst = _chat_content_to_responses_parts([
         {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_VALID_B64}"},
     ], role="assistant")
-    assert asst == [{"type": "output_text", "text": "[audio omitted: only user messages can carry audio]"}]
+    assert asst == [{"type": "output_text", "text": "[audio omitted: only user messages can carry audio]", "annotations": []}]
 
     # Tool outputs must omit input_audio while still preserving input_image
     tool_items = _tool_output_items({

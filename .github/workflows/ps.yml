@@ -1,0 +1,13 @@
+name: proof-ps
+on:
+  push:
+    branches: ['proof/scout-ao-20261229']
+permissions: {contents: read}
+jobs:
+  ps:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 1}
+      - run: python proof_ps.py
+        env: {PYTHONUTF8: '1', PYTHONPATH: '.'}

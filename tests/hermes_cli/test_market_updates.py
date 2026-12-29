@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -28,6 +30,7 @@ PULSE = "x-pulse"
 STUDIO = "game-development-studio"
 COPY = "my-copy"
 ROUTINE = "5a03f8a7b2a4"
+LIVE_FETCH = agent_catalog.fetch_live_catalog  # the fixture doubles it; feed tests use the real one
 
 
 def snapshot(home):
@@ -550,6 +553,100 @@ def test_delisting_after_review_stops_before_reacquisition(catalog, monkeypatch)
     with pytest.raises(agent_catalog.RemovedAgentError):
         updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
     assert snapshot(home) == before and len(catalog.stages) == 1
+
+
+RECALLED = {"name": PULSE, "reason": "Security problem", "date": "2026-12-01"}
+
+
+def _feed(*removed):
+    return json.dumps({"entries": [], "removed": list(removed)}).encode()
+
+
+def _save_feed(home, *removed):
+    cache = home / "cache" / "agent-catalog.json"
+    cache.parent.mkdir(exist_ok=True)
+    cache.write_bytes(_feed(*removed))
+    return cache
+
+
+@pytest.fixture
+def published(monkeypatch):
+    """The real feed reader with a doubled download. None is offline."""
+    server = {"body": None, "hits": 0}
+
+    def download(_httpx):
+        server["hits"] += 1
+        if server["body"] is None:
+            raise OSError("offline")
+        return server["body"]
+
+    monkeypatch.setattr(agent_catalog, "fetch_live_catalog", LIVE_FETCH)
+    monkeypatch.setattr(agent_catalog, "_download_live_catalog", download)
+    monkeypatch.setattr(agent_catalog, "_live_fetch_failed_until", 0.0)
+    return server
+
+
+def test_a_recall_only_the_default_profile_saved_stops_an_update(catalog, published):
+    home = catalog.install()
+    catalog.release()
+    own = _save_feed(home)
+    review = updates.preview_market_update(PULSE, COPY)  # offline: the saved feed serves
+    assert review and review["can_apply"]
+    root = _save_feed(get_hermes_home(), RECALLED)
+    before = (own.read_bytes(), root.read_bytes())
+    with pytest.raises(agent_catalog.RemovedAgentError, match="Security problem"):
+        updates.preview_market_update(PULSE, COPY)
+    with pytest.raises(agent_catalog.RemovedAgentError, match="Security problem"):
+        updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert ownership.read_baseline(home).version == "1.0.0"
+    assert (own.read_bytes(), root.read_bytes()) == before
+
+
+def test_an_update_looks_for_a_recall_newer_than_the_saved_feed(catalog, published):
+    home = catalog.install()
+    _save_feed(home)
+    published.update(body=_feed(), hits=0)
+    assert updates.preview_market_update(PULSE, COPY) is None
+    assert published["hits"] == 0  # nothing on offer, so nothing to download for
+    catalog.release()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and published["hits"] == 1
+    published["body"] = _feed(RECALLED)
+    with pytest.raises(agent_catalog.RemovedAgentError, match="Security problem"):
+        updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert ownership.read_baseline(home).version == "1.0.0"
+
+
+def test_the_agent_list_sees_a_recall_only_the_copy_saved(catalog, published):
+    home = catalog.install()
+    sibling = catalog.install(name="other-copy")
+    _routines(home)
+    _save_feed(get_hermes_home())
+    _save_feed(home, RECALLED)
+    published["hits"] = 0
+    rows = {row["name"]: row for row in install.installed_agents(live=False)}
+    assert rows[COPY]["recalled"] == "Security problem"
+    assert rows[COPY]["recalled_paused"] is True and "starters" not in rows[COPY]
+    assert not _running(home) and _held_by_recall(home) == {ROUTINE}
+    assert "recalled" not in rows[sibling.name] and rows[sibling.name]["starters"]
+    assert published["hits"] == 0
+
+
+def test_a_new_profile_does_not_renew_an_expired_feed(catalog, published):
+    entry = {"name": "old", "sha": "a" * 40}
+    cache = _save_feed(get_hermes_home(), RECALLED)
+    cache.write_text(json.dumps({"entries": [entry], "removed": [RECALLED]}))
+    cache.chmod(0o600)
+    saved = time.time() - 72 * 3600
+    os.utime(cache, (saved, saved))
+    home = profiles.create_profile("fresh", no_skills=True, seed_model=False)
+    copied = home / "cache" / "agent-catalog.json"
+    assert copied.read_bytes() == cache.read_bytes() and not copied.is_symlink()
+    assert copied.stat().st_mtime == pytest.approx(saved, abs=2)
+    with bind_profile_scope(home, hydrate_secrets=False):
+        data = agent_catalog.fetch_live_catalog()
+    assert published["hits"] == 1  # it tried to refresh, and offline serves no expired pin
+    assert data["entries"] == [] and data["removed"] == [RECALLED]
 
 
 def _recall(catalog, date):

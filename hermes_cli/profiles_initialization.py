@@ -400,7 +400,8 @@ _SEED_CACHE_FILES = (
 
 def _seed_catalog_caches(profile_dir: Path) -> None:
     """Copy the default profile's revocation and catalog caches when present so new profiles start
-    protected offline. Skips symlinks and never overwrites an existing file."""
+    protected offline. Skips symlinks and never overwrites an existing file. A copy is as old as its
+    source: the readers judge freshness by modification time."""
     from hermes_cli.profiles import _get_default_hermes_home
     try:
         source_root = _get_default_hermes_home()
@@ -416,8 +417,10 @@ def _seed_catalog_caches(profile_dir: Path) -> None:
         with contextlib.suppress(OSError):
             if src.is_symlink() or not src.is_file():
                 continue
+            saved = src.stat()  # before the copy, so a refresh meanwhile can only make it look older
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
+            os.utime(dst, ns=(saved.st_atime_ns, saved.st_mtime_ns))
 
 
 def finish_profile_layout(profile_dir: Path, *, no_skills: bool, clone_all: bool,

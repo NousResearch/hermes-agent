@@ -40,7 +40,11 @@ from hermes_cli.plugin_catalog import (
     is_allowed_image_url,
     is_https_url,
 )
-from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+from hermes_constants import (
+    get_default_hermes_root,
+    get_hermes_home,
+    mkdir_under_hermes_home,
+)
 from tools.toolsets import CONFIGURABLE_TOOLSETS, UNLISTED_TOOLSETS
 from utils import atomic_write_text
 
@@ -448,6 +452,8 @@ def load_catalog(
             if entry := _listed_entry(raw, f"live entry {index}", hosted=True):
                 entries[entry.name] = entry
         removed.extend(_removed(data))
+    if live:
+        removed.extend(_cached_removals(_root_home()))
     return entries, removed
 
 
@@ -466,21 +472,35 @@ def _match_removed(
     )
 
 
-def _cached_live_removals() -> list[RemovedAgentEntry]:
-    """Read previously cached live removals without touching the network or expiring them."""
-    try:
-        return _removed(_snapshot(_live_cache_path().read_bytes()))
-    except (OSError, ValueError, RecursionError):
-        return []
+def _root_home() -> Path | None:
+    """The root whose cache a named profile also reads; None when the bound home is no named profile
+    of the active root, so an isolated ``HERMES_HOME`` never reaches the user's own."""
+    root = get_default_hermes_root()
+    parent = os.path.normcase(os.fspath(get_hermes_home().parent))
+    return root if parent == os.path.normcase(os.fspath(root / "profiles")) else None
+
+
+def _cached_removals(*homes: Path | None) -> list[RemovedAgentEntry]:
+    """The removals these homes have saved. Never downloads, expires or writes any of them."""
+    rows = []
+    for home in dict.fromkeys(homes):
+        if home is not None:
+            try:
+                saved = (home / "cache" / "agent-catalog.json").read_bytes()
+                rows.extend(_removed(_snapshot(saved)))
+            except (OSError, ValueError, RecursionError):
+                continue
+    return rows
 
 
 def is_removed(
-    name: str, repo: str = "", *, live: bool = True
+    name: str, repo: str = "", *, live: bool = True, home: Path | None = None
 ) -> RemovedAgentEntry | None:
-    live_rows = _removed(fetch_live_catalog()) if live else _cached_live_removals()
-    return _match_removed(_tree_removals(), name, repo) or _match_removed(
-        live_rows, name, repo
-    )
+    """Each profile saves its own copy of the feed, so one can know of a removal another missed. Ask
+    the bound profile, its root and *home*, the installed copy being judged."""
+    fresh = _removed(fetch_live_catalog()) if live else []
+    saved = _cached_removals(get_hermes_home(), _root_home(), home)
+    return _match_removed([*_tree_removals(), *fresh, *saved], name, repo)
 
 
 def lookup_entry(name: str, *, live: bool = True) -> AgentCatalogEntry | None:

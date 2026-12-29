@@ -34,15 +34,14 @@ def _package_routines(home: Path) -> set[str] | None:
 def find_recall(
     home: Path, *, live: bool = True
 ) -> agent_catalog.RemovedAgentEntry | None:
-    """The catalog's removal of the agent installed in *home*, by name or by the repository it came from."""
+    """The catalog's removal of the agent installed in *home*, by name or by the repository it came from.
+    The copy's own saved list counts too, whichever profile asks."""
     meta = profiles._load_yaml_dict(home / "profile.yaml") or {}
     key = meta.get("catalog_id")
     if not isinstance(key, str) or not key:
         return None
     repo = str(meta.get("catalog_repo") or "")
-    if not live:
-        return agent_catalog.is_removed(key, repo, live=False)
-    return agent_catalog.is_removed(key, repo)
+    return agent_catalog.is_removed(key, repo, live=live, home=home)
 
 
 def recall_reason(removed: agent_catalog.RemovedAgentEntry) -> str:

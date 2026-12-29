@@ -714,6 +714,13 @@ class GatewayConfigLoadersMixin:
         except Exception:
             return None
 
+    def _init_fallback_model(self) -> None:
+        """Startup read of the launch home's chain, recorded as that home's last known-good only."""
+        from gateway.run import _gateway_config_home
+        from hermes_constants import hermes_home_key
+        self._fallback_model = self._load_fallback_model()
+        self._fallback_model_by_home = {hermes_home_key(_gateway_config_home()): self._fallback_model}
+
     def _refresh_fallback_model(self) -> list | None:
         """Re-read fallback_providers from disk for the next agent create/reuse.
 
@@ -730,7 +737,6 @@ class GatewayConfigLoadersMixin:
         and keeps one last-known-good chain per home: a single runner-wide slot filled from the launch
         home handed every secondary profile the default profile's fallback chain.
         """
-        from hermes_cli.config_backend import config_exists
         from gateway.run import _gateway_config_home
         from hermes_constants import hermes_home_key
         home = _gateway_config_home()
@@ -740,18 +746,17 @@ class GatewayConfigLoadersMixin:
         home_key = hermes_home_key(home)
         try:
             from hermes_cli.config_effective import load_user_config_effective
-            cfg_path = home / "config.yaml"
-            if not config_exists(cfg_path):
-                by_home[home_key] = self._fallback_model = None
-                return self._fallback_model
+            # An absent file is an empty user layer: the managed overlay's chain still applies.
             # fail_closed: a torn mid-edit write must raise so the per-home last known-good chain
             # below survives, instead of being WIPED by an empty fail-open result.
-            cfg = load_user_config_effective(cfg_path, fail_closed=True)
+            cfg = load_user_config_effective(home / "config.yaml", fail_closed=True)
         except Exception:
             logger.debug("fallback_providers refresh: config.yaml read failed; keeping last known-good chain", exc_info=True)
-            self._fallback_model = by_home.get(home_key, self._fallback_model)
-            return self._fallback_model
-        by_home[home_key] = self._fallback_model = get_fallback_chain(cfg) or None
-        return self._fallback_model
+            # No chain of its own yet: no fallback, never the runner-wide slot another profile may have filled.
+            chain = self._fallback_model = by_home.get(home_key)
+            return chain
+        # Return the local: another profile's concurrent refresh can overwrite the runner attribute first.
+        chain = by_home[home_key] = self._fallback_model = get_fallback_chain(cfg) or None
+        return chain
 
     _apply_fallback_chain_to_agent = staticmethod(apply_fallback_chain_to_agent)

@@ -6,6 +6,7 @@ worker must never reload the profile), so the owner resolves them per turn, mode
 and they ride the hydrated request beside ``turn_v1``. The child validates the closed shape.
 """
 import json
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 KEYS = frozenset({'fallback_model', 'ephemeral_system_prompt', 'prefill_messages'})
@@ -33,6 +34,27 @@ def _fallback_chain(authority, policy):
         return get_fallback_chain(policy.config(authority)) or None
     refresh = getattr(authority.runner, '_refresh_fallback_model', None)
     return refresh() if refresh is not None else None
+
+
+def live_fallback_chain(authority, policy):
+    """The profile's current chain for an ordinary session (``[]`` once it has none), read in its owner's
+    scope since not every caller has bound it. ``None`` keeps the chain ``policy.effective`` carries: a
+    config-only session's snapshot, or a following session's own profile read."""
+    refresh = getattr(getattr(authority, 'runner', None), '_refresh_fallback_model', None)
+    if refresh is None or policy.safe_mode or policy.ignore_user_config or policy.followed_sections:
+        return None
+    from gateway.session_authorities import owner_scope
+    with owner_scope(authority):
+        return refresh() or []
+
+
+@contextmanager
+def live_entry_scope(authority):
+    """Where a ``live_fallback_chain`` entry resolves: its owner's current config, not the receipt's."""
+    from gateway.session_authorities import owner_scope
+    from hermes_cli.runtime_provider import live_runtime_config
+    with owner_scope(authority), live_runtime_config():
+        yield
 
 
 def _ephemeral_prompt(authority, policy, chat_id, source=None):
@@ -153,11 +175,15 @@ def _dict_list(value):
     return value is None or (isinstance(value, list) and all(isinstance(e, dict) for e in value))
 
 
-def route_runtime(policy, frozen, model, key, *, fallback=True):
+def route_runtime(policy, frozen, model, key, *, fallback=True, chain=None, chain_scope=None):
     """``(runtime, fallback_entry)`` for a launch-policy route: the session's FROZEN config and launch
     credential, walking its own fallback chain on an AuthError unless ``fallback=False`` (a session
     control asking which route the session itself runs). The one resolver an in-process turn
-    (``_resolve_policy_agent_runtime``) and a managed worker (``worker_route``) share."""
+    (``_resolve_policy_agent_runtime``) and a managed worker (``worker_route``) share.
+
+    ``chain`` (``live_fallback_chain``) replaces the chain the frozen config carries, and its entries
+    resolve inside ``chain_scope``: a live entry beside the receipt's ``providers`` would send a new key
+    to a moved provider's old host, or skip a provider added since."""
     from hermes_cli.runtime_provider import (
         frozen_runtime_config, resolve_runtime_provider, resolve_runtime_with_fallback,
     )
@@ -191,8 +217,10 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
             # Takes no config argument: it reads `frozen` only through the frozen_runtime_config scope above, so it must stay inside that `with`.
             return resolve_runtime_provider(requested=provider, target_model=model,
                 explicit_base_url=launch_url, explicit_api_key=key), None
-        return resolve_runtime_with_fallback(frozen, requested=provider,
-            explicit_api_key=key, explicit_base_url=launch_url, target_model=model)
+        walked = frozen if chain is None else {'fallback_providers': chain}
+        return resolve_runtime_with_fallback(walked, requested=provider,
+            explicit_api_key=key, explicit_base_url=launch_url, target_model=model,
+            entry_scope=chain_scope if chain is not None and chain_scope else nullcontext)
 
 
 def worker_route(policy, construct):

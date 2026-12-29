@@ -240,7 +240,7 @@ export const deRedesign: RedesignOverlay = {
       urlTitle: 'Rechner-URL',
       headersTitle: 'Zusätzliche Verbindungsheader',
       headersDesc:
-        'Wird mit jeder HTTP- und WebSocket-Anfrage an diesen Rechner gesendet – für Zugriffs-Proxys wie Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Werte werden verschlüsselt gespeichert. Header, die Hermes verwaltet (Authorization, Cookie, Host…), werden ignoriert.',
+        'Wird mit jeder HTTP- und WebSocket-Anfrage an diesen Rechner gesendet – für Zugriffs-Proxys wie Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Werte werden als Klartext in einer Datei gespeichert, die nur Ihr Benutzerkonto lesen kann. Header, die Hermes verwaltet (Authorization, Cookie, Host…), werden ignoriert.',
       duplicateUrl: (label: string) => `Eine Verbindung zu dieser Rechner-URL existiert bereits („${label}“).`
     },
     managedUpdates: {

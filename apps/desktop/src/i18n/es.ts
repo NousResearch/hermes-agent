@@ -1897,7 +1897,7 @@ export const esOverrides = {
       sshHostTitle: 'Host SSH',
       headersTitle: 'Encabezados adicionales del gateway',
       headersDesc:
-        'Se envían con cada solicitud HTTP y WebSocket a este gateway, para proxies de acceso como Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Los valores se guardan cifrados. Se ignoran los encabezados que gestiona Hermes (Authorization, Cookie, Host…).',
+        'Se envían con cada solicitud HTTP y WebSocket a este gateway, para proxies de acceso como Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Los valores se guardan sin cifrar en un archivo que solo tu cuenta de usuario puede leer. Se ignoran los encabezados que gestiona Hermes (Authorization, Cookie, Host…).',
       headerValuePlaceholder: 'Valor',
       headerValueSaved: 'Guardado: déjalo en blanco para conservarlo',
       headerAdd: 'Añadir encabezado',

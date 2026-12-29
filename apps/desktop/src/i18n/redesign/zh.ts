@@ -234,7 +234,7 @@ export const zhRedesign: RedesignOverlay = {
       urlTitle: '机器 URL',
       headersTitle: '额外机器请求头',
       headersDesc:
-        '随发往此机器的每个 HTTP 和 WebSocket 请求一起发送——用于 Cloudflare Access 等访问代理（CF-Access-Client-Id / CF-Access-Client-Secret）。值加密存储。由 Hermes 管理的请求头（Authorization、Cookie、Host 等）会被忽略。',
+        '随发往此机器的每个 HTTP 和 WebSocket 请求一起发送——用于 Cloudflare Access 等访问代理（CF-Access-Client-Id / CF-Access-Client-Secret）。值以明文存储在仅当前用户可读的文件中。由 Hermes 管理的请求头（Authorization、Cookie、Host 等）会被忽略。',
       duplicateUrl: (label: string) => `已存在指向此机器 URL 的连接（“${label}”）。`
     },
     managedUpdates: {

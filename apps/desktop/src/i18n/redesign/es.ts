@@ -233,7 +233,7 @@ export const esRedesign: RedesignOverlay = {
       urlTitle: 'URL de la máquina',
       headersTitle: 'Encabezados de conexión adicionales',
       headersDesc:
-        'Se envían con cada solicitud HTTP y WebSocket a esta máquina, para proxies de acceso como Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Los valores se guardan cifrados. Se ignoran los encabezados que gestiona Hermes (Authorization, Cookie, Host…).',
+        'Se envían con cada solicitud HTTP y WebSocket a esta máquina, para proxies de acceso como Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Los valores se guardan sin cifrar en un archivo que solo tu cuenta de usuario puede leer. Se ignoran los encabezados que gestiona Hermes (Authorization, Cookie, Host…).',
       duplicateUrl: (label: string) => `Ya existe una conexión a la URL de esta máquina (“${label}”).`
     },
     managedUpdates: {

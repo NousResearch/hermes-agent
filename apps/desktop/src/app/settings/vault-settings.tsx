@@ -12,6 +12,7 @@ import {
 } from 'react'
 import { useSearchParams } from 'react-router'
 
+import { VAULT_UNLOCK_REQUEST_TIMEOUT_MS } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
@@ -229,8 +230,8 @@ function useVaultOwnerRequest() {
   const owner = vaultOwnerKey(connectionId, scopeProfile)
 
   const requestGateway = useCallback(
-    <T,>(method: string, params: Record<string, unknown> = {}) =>
-      requestGatewayForAgent<T>(connectionId, scopeProfile, method, params, undefined, undefined, {
+    <T,>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number) =>
+      requestGatewayForAgent<T>(connectionId, scopeProfile, method, params, timeoutMs, undefined, {
         spawnPriority: 'foreground'
       }),
     [connectionId, scopeProfile]
@@ -353,7 +354,11 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   // dialog only when the manager actually needs one (the backend then answers with an error).
   const probeUnlock = useMutation({
     mutationFn: (source: VaultSource) =>
-      requestGateway<{ error?: string; unlocked: boolean }>('vault.unlock', { name: source.name }),
+      requestGateway<{ error?: string; unlocked: boolean }>(
+        'vault.unlock',
+        { name: source.name },
+        VAULT_UNLOCK_REQUEST_TIMEOUT_MS
+      ),
     onSuccess: (result, source) => {
       if (result.unlocked) {
         triggerHaptic('submit')
@@ -375,7 +380,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       const password = pendingMasterPassword.current
       pendingMasterPassword.current = ''
 
-      return requestGateway<{ unlocked: boolean }>('vault.unlock', { name, password })
+      return requestGateway<{ unlocked: boolean }>('vault.unlock', { name, password }, VAULT_UNLOCK_REQUEST_TIMEOUT_MS)
     },
     onSuccess: (_result, { name }) => {
       triggerHaptic('submit')

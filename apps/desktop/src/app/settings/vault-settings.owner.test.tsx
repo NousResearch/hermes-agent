@@ -8,7 +8,7 @@ import { stubResizeObserver } from '@/test/jsdom'
 // Every vault RPC is routed to the OWNER profile's socket; the mock records which profile each
 // call targeted so the tests can prove a draft never crosses owners.
 const { calls } = vi.hoisted(() => ({
-  calls: [] as { method: string; params: Record<string, unknown>; profile: string }[]
+  calls: [] as { method: string; params: Record<string, unknown>; profile: string; timeoutMs?: number }[]
 }))
 
 let respond: (profile: string, method: string, params?: Record<string, unknown>) => Promise<unknown> = async () => ({})
@@ -19,9 +19,10 @@ vi.mock('@/store/gateway', async importActual => ({
     _connectionId: null | string,
     profile: string,
     method: string,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    timeoutMs?: number
   ) => {
-    calls.push({ method, params: params ?? {}, profile })
+    calls.push({ method, params: params ?? {}, profile, timeoutMs })
 
     return respond(profile, method, params)
   }
@@ -183,6 +184,8 @@ it('a manager that authenticates through its own app unlocks without the master-
 
   await waitFor(() => expect(calls.filter(c => c.method === 'vault.unlock')).toHaveLength(1))
   expect(calls.find(c => c.method === 'vault.unlock')!.params).not.toHaveProperty('password')
+  // The gateway gives the user 90 s to approve in the app.
+  expect(calls.find(c => c.method === 'vault.unlock')!.timeoutMs).toBeGreaterThan(90_000)
   expect(screen.queryByPlaceholderText('Master password')).toBeNull()
 })
 

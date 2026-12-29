@@ -29,6 +29,7 @@ const calls: Array<{
   params: Record<string, unknown>
   reject: (reason: unknown) => void
   resolve: (value: unknown) => void
+  timeoutMs?: number
 }> = []
 let resolvers: Array<(value: unknown) => void> = []
 
@@ -37,9 +38,15 @@ vi.mock('@/store/session-request-router', async () => {
 
   return {
     ...actual,
-    requestForSessionProfile: (owner: unknown, _ambient: unknown, method: string, params: Record<string, unknown> = {}) =>
+    requestForSessionProfile: (
+      owner: unknown,
+      _ambient: unknown,
+      method: string,
+      params: Record<string, unknown> = {},
+      timeoutMs?: number
+    ) =>
       new Promise((resolve, reject) => {
-        calls.push({ method, owner, params, reject, resolve })
+        calls.push({ method, owner, params, reject, resolve, timeoutMs })
         resolvers.push(resolve)
       })
   }
@@ -229,6 +236,8 @@ describe('PreviewVaultButton unlock owner fence (#150283 P1-2 SECURITY)', () => 
 
     expect(vaultOwnerKey(probe.owner as never)).toBe('conn-a::alpha')
     expect(probe.params).toEqual({ name: 'bitwarden' })
+    // The gateway gives the user 90 s to approve in the app.
+    expect(probe.timeoutMs).toBeGreaterThan(90_000)
     await act(async () => {
       probe.resolve({ name: 'bitwarden', unlocked: true })
       await Promise.resolve()
@@ -251,6 +260,26 @@ describe('PreviewVaultButton unlock owner fence (#150283 P1-2 SECURITY)', () => 
     expect(rendered.queryByPlaceholderText('Master password')).toBeNull()
     expect(notify).toHaveBeenCalledWith({ kind: 'error', message: 'Approve Hermes in the 1Password app' })
     expect(calls.filter(c => c.method === 'vault.unlock')).toHaveLength(1)
+  })
+
+  it('asks for no master password when the refusal arrives after the user moved to another server', async () => {
+    // A browser tab without a chat belongs to the view it is shown in.
+    setSessions([])
+    const rendered = render(<PreviewVaultButton tabId="tab-a" url="https://x.example" />)
+    const probe = await clickUnlockUnderA(rendered)
+
+    await act(async () => {
+      setSessions([{ id: 'sess-a', profile: 'beta', connection_id: 'conn-b' }] as never)
+      $activeGatewayProfile.set('beta')
+      await Promise.resolve()
+    })
+    await act(async () => {
+      probe.reject(new Error('master password is required'))
+      await Promise.resolve()
+    })
+
+    expect(rendered.queryByPlaceholderText('Master password')).toBeNull()
+    expect(calls.some(c => 'password' in c.params)).toBe(false)
   })
 
   it('refuses to submit the master password after the owner switches A→B', async () => {

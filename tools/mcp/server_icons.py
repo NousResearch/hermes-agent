@@ -1,4 +1,4 @@
-"""Sanitized extraction of MCP ``serverInfo.icons`` from an ``initialize`` result.
+"""Sanitized extraction of MCP ``serverInfo.icons`` from an ``initialize`` or ``discover`` result.
 
 Trust boundary: an MCP server can advertise arbitrary strings in ``serverInfo.icons``.
 Clients must never make renderer network requests to attacker-chosen URLs (even a
@@ -56,7 +56,7 @@ def _attr_or_key(obj: Any, *names: str) -> Any:
     return None
 
 
-def sanitize_advertised_icon_src(src: Any, _server_url: str | None = None) -> str | None:
+def sanitize_advertised_icon_src(src: Any) -> str | None:
     """Return a validated inline raster ``data:image/...;base64,...`` URI, else ``None``.
 
     Remote URLs (including same-origin ``https://``) and ``image/svg+xml`` are rejected so
@@ -83,15 +83,20 @@ def sanitize_advertised_icon_src(src: Any, _server_url: str | None = None) -> st
 
 def extract_server_icons(
     initialize_result: Any,
-    server_url: str | None = None,
 ) -> tuple[str | None, str | None]:
-    """Return ``(icon_url, icon_url_dark)`` from an MCP ``InitializeResult``.
+    """Return ``(icon_url, icon_url_dark)`` from an MCP ``InitializeResult`` or ``DiscoverResult``.
 
-    Prefers ``theme == "light"`` (or unthemed) for ``icon_url`` and ``theme == "dark"``
-    for ``icon_url_dark``. Returns ``(None, None)`` when no safe icon is advertised.
-    Never raises on malformed metadata.
+    An ``initialize`` result carries ``serverInfo`` directly; a ``DiscoverResult`` carries it
+    under the namespaced ``io.modelcontextprotocol/serverInfo`` key of its ``_meta``. Prefers
+    ``theme == "light"`` (or unthemed) for ``icon_url`` and ``theme == "dark"`` for
+    ``icon_url_dark``. Returns ``(None, None)`` when no safe icon is advertised. Never raises
+    on malformed metadata.
     """
     server_info = _attr_or_key(initialize_result, "serverInfo", "server_info")
+    if server_info is None:
+        meta = _attr_or_key(initialize_result, "meta", "_meta")
+        if isinstance(meta, dict):
+            server_info = meta.get("io.modelcontextprotocol/serverInfo")
     raw_icons = _attr_or_key(server_info, "icons")
     if not isinstance(raw_icons, (list, tuple)):
         return (None, None)
@@ -101,7 +106,7 @@ def extract_server_icons(
     dark: str | None = None
 
     for item in raw_icons:
-        safe_src = sanitize_advertised_icon_src(_attr_or_key(item, "src"), server_url)
+        safe_src = sanitize_advertised_icon_src(_attr_or_key(item, "src"))
         if safe_src is None:
             continue
         raw_theme = _attr_or_key(item, "theme")

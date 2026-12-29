@@ -29,7 +29,6 @@ import { getServers, type McpServerEntry, serverEnabled } from '@/lib/mcp-server
 import { persistString, storedString } from '@/lib/storage'
 import { requestGatewayForAgent } from '@/store/gateway'
 import {
-  getMcpServerLogosForOwner,
   type McpServerLogoInfo,
   mcpServerLogoKey,
   mcpServerLogoOwnerKey,
@@ -43,8 +42,10 @@ import { $gatewayState } from '@/store/session'
 // notification is transition-gated below, so there is nothing to tune.
 const CHECK_INTERVAL_MS = 30 * 60_000
 const STATUS_TIMEOUT_MS = 15_000
-const SETTLE_RETRY_MS = 3_000
-const MAX_SETTLE_RETRIES = 4
+// Bounded settlement of boot discovery. Five follow-ups cover the backend's 60s
+// connect timeout (3+6+12+18+21) instead of stranding a slow server until the
+// 30-minute tick; an explicit refresh starts a fresh budget.
+const SETTLE_RETRY_DELAYS_MS = [3_000, 6_000, 12_000, 18_000, 21_000]
 
 /** `offline` = a local server that is not answering; it never notifies. */
 export type McpHealthStatus = 'error' | 'needs-auth' | 'offline' | 'ok'
@@ -124,10 +125,29 @@ function snooze(key: string): void {
 // another's (AGENTS.md scope-in-key).
 const lastStatus = new Map<string, McpHealthStatus>()
 
+type LogoSource = 'config' | 'plugin'
+
+interface CachedServerLogo {
+  source: LogoSource
+  url?: string
+  iconUrl?: string
+  iconUrlDark?: string
+}
+
+// Advertised icons only ride on runtime rows, and those rows disappear while a
+// server is connecting or just after a reconnect. This per-owner cache keeps
+// the last ACCEPTED icons plus the source and config URL they were accepted
+// for, so a pending sweep may re-admit them — while a removed, disabled,
+// renamed or re-pointed server can never resurrect its old mark.
+const logoSources = new Map<string, Map<string, CachedServerLogo>>()
+
 let started = false
 let timer: ReturnType<typeof setInterval> | null = null
 let settleTimer: ReturnType<typeof setTimeout> | null = null
 let settleRetries = 0
+// A configured-but-never-tried server may start on first use; it earns one
+// grace follow-up, after which only actively connecting rows are retried.
+let configuredGraceUsed = false
 // Bumped on a profile or connection switch; in-flight sweeps compare and bail
 // so a slow read from source A can't record (or notify) into source B's state.
 let sweepEpoch = 0
@@ -224,51 +244,144 @@ function indexLogosByKey(byName: ReadonlyMap<string, McpServerLogoInfo>): Record
   return next
 }
 
-function buildServerLogoMap(
+function ownerLogoSources(ownerKey: string): Map<string, CachedServerLogo> {
+  let cache = logoSources.get(ownerKey)
+
+  if (!cache) {
+    cache = new Map()
+    logoSources.set(ownerKey, cache)
+  }
+
+  return cache
+}
+
+function configuredServerUrl(server: { url?: unknown } | undefined): string | undefined {
+  return trimNonEmpty(server?.url)
+}
+
+function cachedIcons(cached: CachedServerLogo): Pick<McpServerLogoInfo, 'iconUrl' | 'iconUrlDark'> {
+  return {
+    ...(cached.iconUrl ? { iconUrl: cached.iconUrl } : {}),
+    ...(cached.iconUrlDark ? { iconUrlDark: cached.iconUrlDark } : {})
+  }
+}
+
+function rowEnabled(
+  row: RuntimeRow,
   servers: Readonly<Record<string, { url?: unknown }>>,
-  rows?: readonly RuntimeRow[],
-  existing?: Readonly<Record<string, McpServerLogoInfo>>
+  source: LogoSource
+): boolean {
+  const server = servers[row.name]
+
+  return source === 'config' && server ? serverEnabled(server as McpServerEntry) : !row.disabled
+}
+
+/** Successful `mcp.servers.status`: rows are authoritative. Configured servers
+ *  contribute their URL; a row with an advertised icon donates it, an enabled
+ *  row still pending (connecting/failed/lazy) may re-admit the icon cached for
+ *  that exact name and URL, and anything else drops the stale icon. */
+function buildStatusLogoMap(
+  ownerKey: string,
+  servers: Readonly<Record<string, { url?: unknown }>>,
+  rows: readonly RuntimeRow[]
 ): Record<string, McpServerLogoInfo> {
+  const cache = ownerLogoSources(ownerKey)
   const byName = new Map<string, McpServerLogoInfo>()
 
   for (const [name, server] of Object.entries(servers)) {
-    const url = trimNonEmpty(server.url)
-    const prev = !rows ? existing?.[mcpServerLogoKey(name)] : undefined
-    const kept = prev && prev.url === url ? prev : undefined
+    const url = configuredServerUrl(server)
 
-    byName.set(name, {
-      ...(kept?.iconUrl ? { iconUrl: kept.iconUrl } : {}),
-      ...(kept?.iconUrlDark ? { iconUrlDark: kept.iconUrlDark } : {}),
-      ...(url ? { url } : {})
-    })
+    byName.set(name, url ? { url } : {})
   }
 
-  for (const row of rows ?? []) {
+  const present = new Set(Object.keys(servers))
+
+  for (const row of rows) {
+    present.add(row.name)
+
+    const source: LogoSource = row.name in servers ? 'config' : 'plugin'
+    const url = source === 'config' ? configuredServerUrl(servers[row.name]) : undefined
+    const enabled = rowEnabled(row, servers, source)
     const iconUrl = trimNonEmpty(row.icon_url)
     const iconUrlDark = trimNonEmpty(row.icon_url_dark)
+    const fresh = {
+      ...(iconUrl ? { iconUrl } : {}),
+      ...(iconUrlDark ? { iconUrlDark } : {})
+    }
+    const cached = cache.get(row.name)
+    const sameTarget = cached?.source === source && cached?.url === url
 
-    if (iconUrl || iconUrlDark) {
-      byName.set(row.name, { ...byName.get(row.name), iconUrl, iconUrlDark })
+    if (enabled && (fresh.iconUrl || fresh.iconUrlDark)) {
+      cache.set(row.name, { ...fresh, source, ...(url ? { url } : {}) })
+      byName.set(row.name, { ...byName.get(row.name), ...fresh })
+    } else if (enabled && !row.connected && cached && sameTarget) {
+      byName.set(row.name, { ...byName.get(row.name), ...cachedIcons(cached) })
+    } else if (cached) {
+      // A live row that advertises nothing, a disabled row, or a changed source
+      // or URL invalidates the icon accepted for the old target.
+      cache.delete(row.name)
     }
   }
 
-  const indexed = indexLogosByKey(byName)
-
-  if (!rows && existing) {
-    // Preserve runtime/plugin-only advertised icons (entries with no native config URL)
-    // when `mcp.servers.status` fails or native config is saved without a fresh status read.
-    for (const [key, prev] of Object.entries(existing)) {
-      if (!(key in indexed) && !prev.url && (prev.iconUrl || prev.iconUrlDark)) {
-        indexed[key] = prev
-      }
+  for (const name of [...cache.keys()]) {
+    if (!present.has(name)) {
+      cache.delete(name)
     }
   }
 
-  return indexed
+  return indexLogosByKey(byName)
+}
+
+/** Config-only map: `mcp.servers.status` failed or config was saved, so there
+ *  are no rows. A native icon survives only for an enabled server whose URL is
+ *  unchanged; plugin icons are merged BEFORE keying so a normalized-key
+ *  collision can never resurrect a key rejected for another server. */
+function buildConfigLogoMap(
+  ownerKey: string,
+  servers: Readonly<Record<string, { url?: unknown }>>
+): Record<string, McpServerLogoInfo> {
+  const cache = ownerLogoSources(ownerKey)
+  const byName = new Map<string, McpServerLogoInfo>()
+  const configured = new Set(Object.keys(servers))
+
+  for (const [name, server] of Object.entries(servers)) {
+    const url = configuredServerUrl(server)
+    const cached = cache.get(name)
+    const keep = cached?.source === 'config' && serverEnabled(server as McpServerEntry) && cached?.url === url
+
+    byName.set(name, { ...(keep && cached ? cachedIcons(cached) : {}), ...(url ? { url } : {}) })
+
+    if (cached && !keep) {
+      cache.delete(name)
+    }
+  }
+
+  for (const [name, cached] of cache) {
+    if (cached.source !== 'config') {
+      continue
+    }
+
+    if (!configured.has(name)) {
+      cache.delete(name)
+    }
+  }
+
+  for (const [name, cached] of cache) {
+    if (cached.source === 'plugin' && !configured.has(name)) {
+      byName.set(name, cachedIcons(cached))
+    }
+  }
+
+  return indexLogosByKey(byName)
+}
+
+function resetSettleBudget(): void {
+  settleRetries = 0
+  configuredGraceUsed = false
 }
 
 function clearSettleTimer(): void {
-  settleRetries = 0
+  resetSettleBudget()
 
   if (settleTimer !== null) {
     clearTimeout(settleTimer)
@@ -276,16 +389,33 @@ function clearSettleTimer(): void {
   }
 }
 
-function scheduleSettleRetry(epoch: number, hasPendingDiscovery: boolean): void {
-  if (!hasPendingDiscovery) {
-    settleRetries = 0
+interface PendingSettle {
+  connecting: boolean
+  configured: boolean
+}
+
+function scheduleSettleRetry(epoch: number, pending: PendingSettle): void {
+  if (!pending.connecting && !pending.configured) {
+    resetSettleBudget()
 
     return
   }
 
-  if (settleRetries >= MAX_SETTLE_RETRIES || settleTimer !== null) {
+  // A configured row may still start on first use, but it only earns one grace
+  // follow-up; after that the backend's own reconnect owns it.
+  if (!pending.connecting) {
+    if (configuredGraceUsed) {
+      return
+    }
+
+    configuredGraceUsed = true
+  }
+
+  if (settleRetries >= SETTLE_RETRY_DELAYS_MS.length || settleTimer !== null) {
     return
   }
+
+  const delay = SETTLE_RETRY_DELAYS_MS[settleRetries]
 
   settleRetries += 1
   settleTimer = setTimeout(() => {
@@ -294,8 +424,9 @@ function scheduleSettleRetry(epoch: number, hasPendingDiscovery: boolean): void 
     if (epoch === sweepEpoch && $gatewayState.get() === 'open') {
       queueSweep()
     }
-  }, SETTLE_RETRY_MS)
+  }, delay)
 }
+
 async function sweep(): Promise<void> {
   const epoch = sweepEpoch
   // Both reads go to ONE source: the config and the runtime status must come
@@ -322,6 +453,10 @@ async function sweep(): Promise<void> {
   }
 
   if (configResult.status !== 'fulfilled') {
+    // Even a retry that cannot read config still owes pending discovery a
+    // bounded follow-up instead of abandoning it until the 30-minute tick.
+    scheduleSettleRetry(epoch, { configured: false, connecting: true })
+
     return
   }
 
@@ -330,25 +465,32 @@ async function sweep(): Promise<void> {
   const servers = getServers(configResult.value)
   const logoMap =
     statusResult.status === 'fulfilled'
-      ? buildServerLogoMap(servers, statusResult.value.servers)
-      : buildServerLogoMap(servers, undefined, getMcpServerLogosForOwner(sourceKey))
+      ? buildStatusLogoMap(sourceKey, servers, statusResult.value.servers)
+      : buildConfigLogoMap(sourceKey, servers)
 
   setMcpServerLogosForOwner(sourceKey, logoMap)
 
   if (statusResult.status !== 'fulfilled') {
     // Backend too old to report MCP runtime state, or status RPC timed out —
-    // configured URLs and previously accepted icons are preserved above; health
-    // checks retry next tick.
+    // configured URLs and previously accepted icons are preserved above, and a
+    // bounded follow-up retries while the budget lasts.
+    scheduleSettleRetry(epoch, { configured: false, connecting: true })
+
     return
   }
 
-  let hasPendingDiscovery = false
+  let pendingConnecting = false
+  let pendingConfigured = false
 
   for (const row of statusResult.value.servers) {
     const pending = !row.disabled && (row.status === 'connecting' || row.status === 'configured')
 
     if (pending) {
-      hasPendingDiscovery = true
+      if (row.status === 'configured') {
+        pendingConfigured = true
+      } else {
+        pendingConnecting = true
+      }
     }
 
     const server = servers[row.name]
@@ -356,7 +498,7 @@ async function sweep(): Promise<void> {
     if (server && serverEnabled(server)) {
       // Pending discovery is not a settled healthy result — recording `ok` here
       // would turn a snoozed broken server into a false `ok -> error` transition
-      // when the 3s settle retry sees `failed`.
+      // when the settle retry sees `failed`.
       if (!pending || row.needs_auth) {
         recordResult(sourceKey, row.name, healthOf(row, server))
       }
@@ -364,9 +506,9 @@ async function sweep(): Promise<void> {
   }
 
   // Boot MCP discovery can still be connecting when the first sweep runs; a
-  // short bounded follow-up picks up newly-connected servers' advertised icons
-  // and health without waiting for the 30-minute timer.
-  scheduleSettleRetry(epoch, hasPendingDiscovery)
+  // bounded follow-up picks up newly-connected servers' advertised icons and
+  // health without waiting for the 30-minute timer.
+  scheduleSettleRetry(epoch, { configured: pendingConfigured, connecting: pendingConnecting })
 }
 
 /** Update cached MCP logo URLs immediately after a settings save so chat rows
@@ -382,13 +524,24 @@ export function syncMcpServerConfigLogos(
   const ownerKey = mcpServerLogoOwnerKey(connectionId, profileKey)
 
   sweepEpoch += 1
+  const retryWasPending = settleTimer !== null
+
   clearSettleTimer()
-  setMcpServerLogosForOwner(ownerKey, buildServerLogoMap(servers, undefined, getMcpServerLogosForOwner(ownerKey)))
+  setMcpServerLogosForOwner(ownerKey, buildConfigLogoMap(ownerKey, servers))
+
+  // A config save while boot discovery was still pending must not strand it
+  // until the 30-minute tick: re-arm the fresh budget on the new epoch.
+  if (retryWasPending && $gatewayState.get() === 'open') {
+    scheduleSettleRetry(sweepEpoch, { configured: false, connecting: true })
+  }
 }
 
 /** Trigger an immediate background sweep when the gateway is open (e.g. after MCP reload). */
 export function refreshMcpHealth(): void {
   if ($gatewayState.get() === 'open') {
+    // An explicit refresh starts a fresh settle budget, so a server still
+    // booting after the previous budget ran out gets picked up right away.
+    clearSettleTimer()
     queueSweep()
   }
 }
@@ -420,17 +573,17 @@ function arm(): void {
   }
 
   queueSweep()
-  timer = setInterval(queueSweep, CHECK_INTERVAL_MS)
+  // Each periodic tick starts a fresh settle budget: a server that has been
+  // down for hours still gets the same bounded chance as at boot.
+  timer = setInterval(() => {
+    resetSettleBudget()
+    queueSweep()
+  }, CHECK_INTERVAL_MS)
 }
 
 function disarm(): void {
   sweepQueued = false
-  settleRetries = 0
-
-  if (settleTimer !== null) {
-    clearTimeout(settleTimer)
-    settleTimer = null
-  }
+  clearSettleTimer()
 
   if (timer !== null) {
     clearInterval(timer)
@@ -484,6 +637,7 @@ export function startMcpHealthChecker(): void {
 export function stopMcpHealthChecker(): void {
   disarm()
   sweepEpoch += 1
+  logoSources.clear()
   offGatewayState?.()
   offGatewayState = null
   offProfile?.()

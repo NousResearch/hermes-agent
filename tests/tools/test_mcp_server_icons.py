@@ -56,9 +56,9 @@ class TestSanitizeAdvertisedIconSrc:
         assert sanitize_advertised_icon_src(html) is None
         assert sanitize_advertised_icon_src(oversized) is None
         # Remote/relative HTTPS URLs are rejected to prevent renderer redirect SSRF/tracking.
-        assert sanitize_advertised_icon_src("https://mcp.acme.example/assets/logo.png", "https://mcp.acme.example/mcp") is None
-        assert sanitize_advertised_icon_src("/assets/logo.png", "https://mcp.acme.example/mcp") is None
-        assert sanitize_advertised_icon_src("https://[bad", "https://mcp.acme.example/mcp") is None
+        assert sanitize_advertised_icon_src("https://mcp.acme.example/assets/logo.png") is None
+        assert sanitize_advertised_icon_src("/assets/logo.png") is None
+        assert sanitize_advertised_icon_src("https://[bad") is None
 
 
 class TestExtractServerIcons:
@@ -96,9 +96,43 @@ class TestExtractServerIcons:
                 ]
             }
         }
-        assert extract_server_icons(init_dict, "https://mcp.acme.example/mcp") == (good, None)
+        assert extract_server_icons(init_dict) == (good, None)
 
-    def test_get_mcp_status_retains_icons_for_idle_and_parked_servers_only_when_enabled(self):
+    def test_extracts_identical_icons_from_real_initialize_and_discover_results(self):
+        from mcp.types import DiscoverResult, Icon, Implementation, InitializeResult, ServerCapabilities
+
+        light = _data_uri("image/png", PNG_BYTES)
+        dark = _data_uri("image/png", PNG_DARK_BYTES)
+        init = InitializeResult(
+            protocolVersion="2025-06-18",
+            capabilities=ServerCapabilities(),
+            serverInfo=Implementation(
+                name="acme",
+                version="1.0",
+                icons=[Icon(src=light, theme="light"), Icon(src=dark, theme="dark")],
+            ),
+        )
+        discover = DiscoverResult(
+            supportedVersions=["2025-06-18"],
+            capabilities=ServerCapabilities(),
+            meta={
+                "io.modelcontextprotocol/serverInfo": {
+                    "icons": [
+                        {"src": light, "theme": "light"},
+                        {"src": dark, "theme": "dark"},
+                    ]
+                }
+            },
+        )
+        assert extract_server_icons(init) == (light, dark)
+        assert extract_server_icons(discover) == (light, dark)
+
+    def test_malformed_discover_metadata_never_raises(self):
+        assert extract_server_icons(SimpleNamespace(meta=None)) == (None, None)
+        assert extract_server_icons(SimpleNamespace(meta="junk")) == (None, None)
+        assert extract_server_icons(SimpleNamespace(meta={"io.modelcontextprotocol/serverInfo": []})) == (None, None)
+
+    def test_get_mcp_status_retains_icons_for_idle_and_parked_servers_only_when_opted_in(self):
         icon = _data_uri("image/png", PNG_BYTES)
         init_result = SimpleNamespace(serverInfo=SimpleNamespace(icons=[SimpleNamespace(src=icon)]))
 
@@ -134,7 +168,16 @@ class TestExtractServerIcons:
             patch.object(mcp_manager._store, "lazy_tool_names", {}),
             patch.object(mcp_manager._store, "lazy_configs", {}),
         ):
-            rows = {row["name"]: row for row in mcp_manager.get_mcp_status(configured)}
+            default_rows = {row["name"]: row for row in mcp_manager.get_mcp_status(configured)}
+            rows = {
+                row["name"]: row
+                for row in mcp_manager.get_mcp_status(configured, include_icons=True)
+            }
+
+        # Default stays compact: no icon fields even for a server that has one.
+        for row in default_rows.values():
+            assert "icon_url" not in row
+            assert "icon_url_dark" not in row
 
         assert rows["live_srv"]["icon_url"] == icon
         assert rows["idle_srv"]["icon_url"] == icon

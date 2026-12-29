@@ -878,10 +878,19 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
         return bool(server_name and _caller_policy_key(server_name) in _store.parallel_safe)
 
 
-def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:
+def get_mcp_status(
+    configured: Optional[dict[str, dict]] = None,
+    *,
+    include_runtime: bool = True,
+    include_icons: bool = False,
+) -> list[dict]:
     """Per-server status dicts for banner/TUI: name, transport, tools, connected, disabled,
     status (connected / disabled / connecting / failed / lazy / configured) and error for failed.
     Reads cached runtime state only; never connects.
+
+    ``include_icons`` is opt-in: advertised ``icon_url`` / ``icon_url_dark`` rows inflate a
+    status payload, so only the desktop MCP page asks for them. Session info and the local
+    inventory keep the compact shape.
 
     ``lazy`` is a registered-but-not-spawned server (``lazy: true``, tools from the schema
     cache): its tools are callable and the process starts on first use. Reporting it as
@@ -930,9 +939,9 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
             entry["error"] = connect_errors[name]
         elif status == "lazy":
             entry["tools"] = lazy_tools[name]
-        if enabled and server is not None:
-            # Retain advertised icons across idle recycle / parking: `initialize_result`
-            # stays attached after `session` closes so historical chat rows keep their mark.
+        if include_icons and enabled and server is not None:
+            # Retain advertised icons across idle retention and reconnects: `initialize_result`
+            # outlives the live session so chat rows keep their icon.
             init_result = getattr(server, "initialize_result", None)
             if init_result is not None:
                 icon_url, icon_url_dark = extract_server_icons(init_result)

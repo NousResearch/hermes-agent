@@ -1,62 +1,70 @@
-"""Tests for MCP serverInfo.icons extraction and SSRF/XSS sanitization."""
+"""Tests for MCP serverInfo.icons extraction and raster data-URI validation."""
 
 from __future__ import annotations
 
 import base64
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from tools.mcp import manager as mcp_manager
 from tools.mcp.server_icons import (
     MAX_DATA_URI_CHARS,
     extract_server_icons,
     sanitize_advertised_icon_src,
 )
 
+PNG_BYTES = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+    b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+PNG_DARK_BYTES = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+GIF_BYTES = b"GIF89a\x01\x00\x01\x00"
+WEBP_BYTES = b"RIFF\x10\x00\x00\x00WEBPVP8 "
+ICO_BYTES = b"\x00\x00\x01\x00\x01\x00"
 
-def _b64(text: str) -> str:
-    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+def _data_uri(mime: str, raw: bytes) -> str:
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
 class TestSanitizeAdvertisedIconSrc:
-    def test_accepts_inline_png_and_safe_svg(self):
-        png = "data:image/png;base64," + _b64("fake-png-bytes")
-        svg = "data:image/svg+xml;base64," + _b64('<svg viewBox="0 0 16 16"><circle r="6"/></svg>')
-        assert sanitize_advertised_icon_src(png) == png
-        assert sanitize_advertised_icon_src(svg) == svg
+    def test_accepts_valid_inline_raster_images(self):
+        for mime, raw in [
+            ("image/png", PNG_BYTES),
+            ("image/jpeg", JPEG_BYTES),
+            ("image/gif", GIF_BYTES),
+            ("image/webp", WEBP_BYTES),
+            ("image/x-icon", ICO_BYTES),
+        ]:
+            uri = _data_uri(mime, raw)
+            assert sanitize_advertised_icon_src(uri) == uri
 
-    def test_rejects_scripted_svg_and_non_image_data_uris(self):
-        xss_svg = "data:image/svg+xml;base64," + _b64("<svg><script>alert(1)</script></svg>")
-        handler_svg = "data:image/svg+xml;base64," + _b64('<svg onload="alert(1)"/>')
-        html = "data:text/html;base64," + _b64("<script>alert(1)</script>")
+    def test_rejects_svg_fake_bytes_oversized_and_remote_urls(self):
+        fake_png = _data_uri("image/png", b"fake-png-bytes")
+        svg = _data_uri("image/svg+xml", b'<svg viewBox="0 0 16 16"><circle r="6"/></svg>')
+        html = _data_uri("text/html", b"<script>alert(1)</script>")
         oversized = "data:image/png;base64," + ("A" * (MAX_DATA_URI_CHARS + 4))
-        assert sanitize_advertised_icon_src(xss_svg) is None
-        assert sanitize_advertised_icon_src(handler_svg) is None
+
+        assert sanitize_advertised_icon_src(fake_png) is None
+        assert sanitize_advertised_icon_src(svg) is None
         assert sanitize_advertised_icon_src(html) is None
         assert sanitize_advertised_icon_src(oversized) is None
-
-    def test_accepts_same_origin_https_and_relative_paths(self):
-        server = "https://mcp.acme.example/v1/mcp"
-        assert (
-            sanitize_advertised_icon_src("https://mcp.acme.example/assets/logo.png", server)
-            == "https://mcp.acme.example/assets/logo.png"
-        )
-        assert (
-            sanitize_advertised_icon_src("/assets/logo.png", server)
-            == "https://mcp.acme.example/assets/logo.png"
-        )
-
-    def test_rejects_cross_origin_http_private_and_stdio_remote_urls(self):
-        server = "https://mcp.acme.example/v1/mcp"
-        assert sanitize_advertised_icon_src("https://evil.example/logo.png", server) is None
-        assert sanitize_advertised_icon_src("https://169.254.169.254/latest", server) is None
-        assert sanitize_advertised_icon_src("http://mcp.acme.example/logo.png", server) is None
-        assert sanitize_advertised_icon_src("https://user:pass@mcp.acme.example/logo.png", server) is None
-        assert sanitize_advertised_icon_src("https://mcp.acme.example/logo.png", None) is None
+        # Remote/relative HTTPS URLs are rejected to prevent renderer redirect SSRF/tracking.
+        assert sanitize_advertised_icon_src("https://mcp.acme.example/assets/logo.png", "https://mcp.acme.example/mcp") is None
+        assert sanitize_advertised_icon_src("/assets/logo.png", "https://mcp.acme.example/mcp") is None
+        assert sanitize_advertised_icon_src("https://[bad", "https://mcp.acme.example/mcp") is None
 
 
 class TestExtractServerIcons:
     def test_extracts_light_and_dark_from_object_or_dict(self):
-        light = f"data:image/png;base64,{_b64('light')}"
-        dark = f"data:image/png;base64,{_b64('dark')}"
+        light = _data_uri("image/png", PNG_BYTES)
+        dark = _data_uri("image/png", PNG_DARK_BYTES)
         init_obj = SimpleNamespace(
             serverInfo=SimpleNamespace(
                 icons=[
@@ -67,20 +75,68 @@ class TestExtractServerIcons:
         )
         assert extract_server_icons(init_obj) == (light, dark)
 
-        init_dict = {"serverInfo": {"icons": [{"src": "/icon.png"}]}}
-        assert extract_server_icons(init_dict, "https://mcp.acme.example/mcp") == (
-            "https://mcp.acme.example/icon.png",
-            None,
-        )
+        init_dict = {"serverInfo": {"icons": [{"src": light}]}}
+        assert extract_server_icons(init_dict) == (light, None)
 
-    def test_skips_unsafe_icons_and_uses_next_valid_one(self):
-        good = f"data:image/png;base64,{_b64('good')}"
+    def test_skips_malformed_and_unsafe_candidates_without_raising(self):
+        good = _data_uri("image/png", PNG_BYTES)
+
+        class BadItem:
+            @property
+            def src(self):
+                raise RuntimeError("boom")
+
         init_dict = {
             "serverInfo": {
                 "icons": [
-                    {"src": "https://other.example/leak.png", "theme": "light"},
+                    BadItem(),
+                    {"src": "https://[bad", "theme": "light"},
+                    {"src": "https://mcp.acme.example/redirect.png", "theme": "light"},
                     {"src": good},
                 ]
             }
         }
         assert extract_server_icons(init_dict, "https://mcp.acme.example/mcp") == (good, None)
+
+    def test_get_mcp_status_retains_icons_for_idle_and_parked_servers_only_when_enabled(self):
+        icon = _data_uri("image/png", PNG_BYTES)
+        init_result = SimpleNamespace(serverInfo=SimpleNamespace(icons=[SimpleNamespace(src=icon)]))
+
+        def _fake_server(session, park_reason=None):
+            return SimpleNamespace(
+                session=session,
+                _park_reason=park_reason,
+                _auth_park=None,
+                _header_auth_park=None,
+                _tools=[],
+                _sampling=None,
+                initialize_result=init_result,
+            )
+
+        configured = {
+            "live_srv": {"url": "https://live.example/mcp"},
+            "idle_srv": {"command": "uvx", "args": ["idle"]},
+            "parked_srv": {"url": "https://parked.example/mcp"},
+            "disabled_srv": {"url": "https://disabled.example/mcp", "enabled": False},
+        }
+        fake_servers = {
+            ("default", "live_srv"): _fake_server(object()),
+            ("default", "idle_srv"): _fake_server(None),
+            ("default", "parked_srv"): _fake_server(None, park_reason="auth"),
+            ("default", "disabled_srv"): _fake_server(None),
+        }
+        with (
+            patch.object(mcp_manager._models, "_mcp_registry_scope", return_value="default"),
+            patch.object(mcp_manager._models, "_server_visible_in_scope", return_value=True),
+            patch.object(mcp_manager._store, "servers", fake_servers),
+            patch.object(mcp_manager._store, "connecting", set()),
+            patch.object(mcp_manager._store, "connect_errors", {}),
+            patch.object(mcp_manager._store, "lazy_tool_names", {}),
+            patch.object(mcp_manager._store, "lazy_configs", {}),
+        ):
+            rows = {row["name"]: row for row in mcp_manager.get_mcp_status(configured)}
+
+        assert rows["live_srv"]["icon_url"] == icon
+        assert rows["idle_srv"]["icon_url"] == icon
+        assert rows["parked_srv"]["icon_url"] == icon
+        assert "icon_url" not in rows["disabled_srv"]

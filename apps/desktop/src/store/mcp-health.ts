@@ -189,31 +189,50 @@ function recordResult(sourceKey: string, name: string, status: McpHealthStatus):
   })
 }
 
-function buildServerLogoMap(
-  servers: Record<string, McpServerEntry>,
+function mergeStatusIcons(
+  logoMap: Record<string, McpServerLogoInfo>,
   rows: readonly RuntimeRow[]
-): Record<string, McpServerLogoInfo> {
-  const logoMap: Record<string, McpServerLogoInfo> = {}
-
-  for (const [name, server] of Object.entries(servers)) {
-    const url = typeof server.url === 'string' ? server.url.trim() : ''
-
-    if (url) {
-      logoMap[name.toLowerCase()] = { url }
-    }
-  }
+): void {
+  const seenKeys = new Map<string, string>()
+  const collidingKeys = new Set<string>()
 
   for (const row of rows) {
-    const iconUrl = typeof row.icon_url === 'string' ? row.icon_url.trim() : ''
-    const iconUrlDark = typeof row.icon_url_dark === 'string' ? row.icon_url_dark.trim() : ''
+    const key = mcpServerLogoKey(row.name)
+
+    if (!key) {
+      continue
+    }
+
+    const prevName = seenKeys.get(key)
+
+    if (prevName && prevName !== row.name) {
+      collidingKeys.add(key)
+      if (logoMap[key]) {
+        const { iconUrl: _a, iconUrlDark: _b, ...rest } = logoMap[key]
+        if (rest.url) {
+          logoMap[key] = rest
+        } else {
+          delete logoMap[key]
+        }
+      }
+
+      continue
+    }
+
+    seenKeys.set(key, row.name)
+
+    if (collidingKeys.has(key)) {
+      continue
+    }
+
+    const iconUrl = typeof row.icon_url === 'string' && row.icon_url.trim() ? row.icon_url.trim() : undefined
+    const iconUrlDark =
+      typeof row.icon_url_dark === 'string' && row.icon_url_dark.trim() ? row.icon_url_dark.trim() : undefined
 
     if (iconUrl || iconUrlDark) {
-      const key = row.name.toLowerCase()
-      logoMap[key] = { ...logoMap[key], iconUrl: iconUrl || undefined, iconUrlDark: iconUrlDark || undefined }
+      logoMap[key] = { ...logoMap[key], iconUrl, iconUrlDark }
     }
   }
-
-  return logoMap
 }
 
 function scheduleSettleRetry(epoch: number, hasPendingDiscovery: boolean): void {
@@ -272,19 +291,11 @@ async function sweep(): Promise<void> {
   const logoMap = buildConfigLogoMap(servers)
 
   if (statusResult.status === 'fulfilled') {
-    for (const row of statusResult.value.servers) {
-      const key = mcpServerLogoKey(row.name)
-      const iconUrl = typeof row.icon_url === 'string' && row.icon_url.trim() ? row.icon_url.trim() : undefined
-      const iconUrlDark =
-        typeof row.icon_url_dark === 'string' && row.icon_url_dark.trim() ? row.icon_url_dark.trim() : undefined
-
-      if (key && (iconUrl || iconUrlDark)) {
-        logoMap[key] = { ...logoMap[key], iconUrl, iconUrlDark }
-      }
-    }
+    mergeStatusIcons(logoMap, statusResult.value.servers)
   }
 
   setMcpServerLogosForOwner(sourceKey, logoMap)
+
   if (statusResult.status !== 'fulfilled') {
     // Backend too old to report MCP runtime state, or status RPC timed out —
     // configured URLs are still published above; health checks retry next tick.
@@ -294,13 +305,20 @@ async function sweep(): Promise<void> {
   let hasPendingDiscovery = false
 
   for (const row of statusResult.value.servers) {
+    const pending = !row.disabled && (row.status === 'connecting' || row.status === 'configured')
+
+    if (pending) {
+      hasPendingDiscovery = true
+    }
+
     const server = servers[row.name]
 
     if (server && serverEnabled(server)) {
-      recordResult(sourceKey, row.name, healthOf(row, server))
-
-      if (row.status === 'connecting' || row.status === 'configured') {
-        hasPendingDiscovery = true
+      // Pending discovery is not a settled healthy result — recording `ok` here
+      // would turn a snoozed broken server into a false `ok -> error` transition
+      // when the 3s settle retry sees `failed`.
+      if (!pending || row.needs_auth) {
+        recordResult(sourceKey, row.name, healthOf(row, server))
       }
     }
   }

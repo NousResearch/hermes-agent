@@ -11,7 +11,11 @@ Two behaviors that only show up with more than one profile on disk:
   coexist in one list.
 """
 
+from pathlib import Path
+
 import pytest
+
+from tui_gateway.project_tree import NO_PROJECT_ID
 
 
 @pytest.fixture(autouse=True)
@@ -59,12 +63,13 @@ def client(monkeypatch, profiles_on_disk):
     return c
 
 
-def _seed_session(home, session_id, *, source, cwd=None, tokens=None, cost=None, pinned=False):
+def _seed_session(home, session_id, *, source, cwd=None, tokens=None, cost=None, pinned=False, detached=False):
     """One session with a message, so it clears the sidebar's min_messages=1.
 
     ``cwd`` is what attaches it to a project — without one it lands in Home.
     ``tokens`` is an (input, output) pair; both it and ``cost`` are written
-    straight to the row, the shape a finished turn leaves behind.
+    straight to the row, the shape a finished turn leaves behind. ``detached``
+    is the explicit "in no project" membership, which leaves ``cwd`` alone.
     """
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_holder import raw_holder
@@ -75,6 +80,9 @@ def _seed_session(home, session_id, *, source, cwd=None, tokens=None, cost=None,
         seed_messages(db, session_id, {"role": "user", "content": "hi"})
         if pinned:
             assert db.sessions.set_pinned(session_id, True)
+        if detached:
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET project_id = '' WHERE id = ?", (session_id,)))
 
         if tokens is None and cost is None:
             return
@@ -90,6 +98,11 @@ def _seed_project(home, name, folder):
 
     with projects_db.connect_closing(db_path=home / "projects.db") as conn:
         return projects_db.create_project(conn, name=name, folders=[str(folder)])
+
+
+def _owners(payload):
+    """session id -> the project the tree files it under, as Desktop reads it."""
+    return {sid: project["id"] for project in payload["projects"] for sid in project["sessionIds"]}
 
 
 def _slice_ids(payload, slice_name):
@@ -251,6 +264,41 @@ class TestCrossProfileProjectTree:
         assert all(project["mergeKey"] for project in payload["projects"])
         sessions = [s for project in payload["projects"] for s in project.get("previewSessions") or []]
         assert {s["profile"] for s in sessions} == {"worker"}
+
+    def test_a_pin_past_the_window_is_filed_where_the_builder_puts_it(self, client, profiles_on_disk, tmp_path):
+        """#159024: the sidebar lists a pin of any age, so the tree has to say who owns it.
+
+        Three pins only the builder can tell apart, in both profiles: the bare home dir is Home,
+        an existing non-git folder is its own project, and an explicit detach is Home whatever
+        its cwd says. Each profile's window holds one chat, newer than all of them.
+        """
+        workspace = tmp_path / "notes"
+        workspace.mkdir()
+        for name, home in profiles_on_disk.items():
+            _seed_session(home, f"{name}-home", source="cli", cwd=Path.home(), pinned=True)
+            _seed_session(home, f"{name}-notes", source="cli", cwd=workspace, pinned=True)
+            _seed_session(home, f"{name}-detached", source="cli", cwd=workspace, pinned=True, detached=True)
+            _seed_session(home, f"{name}-unpinned", source="cli", cwd=workspace)
+        for name, home in profiles_on_disk.items():
+            _seed_session(home, f"{name}-new", source="cli")
+
+        payload = client.get("/api/profiles/projects/tree", params={"session_limit": 1}).json()
+
+        assert payload["errors"] == []
+        # An old chat nobody pinned stays past the window.
+        assert _owners(payload) == {
+            f"{name}-{chat}": owner
+            for name in profiles_on_disk
+            for chat, owner in {
+                "home": NO_PROJECT_ID, "notes": str(workspace), "detached": NO_PROJECT_ID, "new": NO_PROJECT_ID,
+            }.items()
+        }
+        assert set(payload["scoped_session_ids"]) == set(_owners(payload))
+        # A count covers the rows the group names, and a preview is still its newest few.
+        assert {p["id"]: p["sessionCount"] for p in payload["projects"]} == {NO_PROJECT_ID: 6, str(workspace): 2}
+        home_node = next(p for p in payload["projects"] if p["isNoProject"])
+        assert [s["id"] for s in home_node["previewSessions"][:2]] == ["worker-new", "default-new"]
+        assert len(home_node["previewSessions"]) == 3
 
     def test_a_profile_that_cannot_be_read_does_not_sink_the_rest(
         self, client, profiles_on_disk, tmp_path, monkeypatch

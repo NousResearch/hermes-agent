@@ -304,6 +304,24 @@ def test_freshness_new_chat(env):
     assert _tree_session_counts(env["client"].get("/api/profiles/projects/tree").json())["PNew"] == 2
 
 
+def test_freshness_pinning_an_aged_chat(env):
+    """A pin is a store write like any other: the cached tree must not outlive it."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    repo = env["tmp"] / "repo-pin"
+    repo.mkdir()
+    _seed_project(env["default"], "PPin", repo)
+    _seed(env["default"], "aged", cwd=repo)
+    _seed(env["default"], "newest", cwd=repo)
+    url = "/api/profiles/projects/tree?session_limit=1"
+    assert _tree_session_counts(env["client"].get(url).json())["PPin"] == 1
+
+    for pinned, count in ((True, 2), (False, 1)):
+        with open_persistence(profile_scope(home=env["default"])) as store:
+            store.sessions.set_pinned("aged", pinned)
+        assert _tree_session_counts(env["client"].get(url).json())["PPin"] == count
+
+
 def test_freshness_deleted_chat(env):
     from persistence_assembly import open_persistence, profile_scope
 

@@ -24,6 +24,17 @@ WITHHELD = {
     "USER_DB_CLICKHOUSE": "clickhouse://u:hunter2TEST@db/app", "USER_DB_ORACLE": "oracle://u:hunter2TEST@db/app", "USER_DB_JDBC": "jdbc:mysql://u:hunter2TEST@db/app",
     "HOME_DB_SLASH_FIRST": "postgresql://app:/hunter2TEST@db/app", "USER_DB_RAILS": "mysql2://u:hunter2TEST@db/app",
     "USER_DB_GIS": "postgis://u:hunter2TEST@db/app", "USER_DB_STORE": "mongodb://db/app?tls=true&tlsCertificateFilePassword=hunter2TEST",
+    "USER_DB_PORTLIKE": "postgres://u:123;mode=x@db/app",
+    "HOME_DB_SPACED": "jdbc:sqlserver://db:1433;databaseName=Sales DB;user=sa; password=hunter2TEST",
+    "HOME_DB_SPACED_LOGIN": "postgres://u:my hunter2TEST@db/app",
+    "HOME_DB_REPLICATION": "jdbc:mysql:replication://u:hunter2TEST@h1,h2/db",
+    "HOME_DB_BALANCED": "jdbc:mariadb:loadbalance://h/db?password=hunter2TEST",
+    "HOME_DB_SRV": "jdbc:mysql+srv:loadbalance://u:hunter2TEST@h/db",
+    "HOME_DB_R2DBC": "r2dbc:postgresql://u:hunter2TEST@db/app",
+    "HOME_DB_POOL": "r2dbc:pool:postgresql://u:hunter2TEST@db/app",
+    "USER_DB_SQLSERVER_LOGIN": "sqlserver://u:hunter2TEST@db/app",
+    "HOME_DB_SPACED_EQUALS": "jdbc:sqlserver://db:1433;user = sa;password = hunter2TEST",
+    "HOME_DB_VERSIONED": "jdbc:tc:postgresql:9.6.8:///app?user=t&password=hunter2TEST",
 }
 KEPT = {
     "USER": "alice", "HOME_COMPASS_DIR": "/srv/compass", "TERMINAL_PASSTHROUGH": "on", "USER_PASSENGER_HOST": "h",
@@ -33,6 +44,11 @@ KEPT = {
     "HOME_DB_IPV6": "postgres://app@[::1]:5432/app?application_name=a@b", "HOME_DB_HOSTS": "postgres://h1:5432,[::1]:5433/app?application_name=a@b",
     "HOME_DB_NO_PORT": "postgres://db/app?options=a:b@c&password=", "USER_DB_JDBC_URL": "jdbc:postgresql://db:5432/app?user=app",
     "HOME_DB_AZURE_LOGIN": "jdbc:sqlserver://db:1433;user=me@srv;authentication=ActiveDirectoryIntegrated",
+    "HOME_DB_AZURE_SPACED": "jdbc:sqlserver://db:1433;Application Name=My App;user=me@srv",
+    "HOME_DB_AZURE_NO_PORT": "jdbc:sqlserver://db;trustStore=C:/My Certs/x;user=me@srv",
+    "USER_CACHE_LIST": "redis://cache:6379 redis://app@cache2:6379",
+    "HOME_DB_REPLICATION_RO": "jdbc:mysql:replication://h1:3306,h2:3306/db?user=app@b",
+    "USER_CACHE_QUOTED": "'redis://cache:6379' 'redis://app@cache2:6379'", "USER_CACHE_SEMICOLON": "redis://cache:6379; redis://app@cache2:6379",
 }
 
 

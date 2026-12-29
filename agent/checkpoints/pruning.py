@@ -104,30 +104,44 @@ class Pruner:
         else:
             self._mark_gc_pending()
 
+    def _history(self, ref: str) -> tuple[list[str], int]:
+        """Read IDs and writer policy in one walk. Mixed or legacy history has no proven slack."""
+        raw = self._git(["log", "--reverse", "-z", "--format=%H%x00%B", ref])
+        fields = raw.removesuffix("\x00").split("\x00")
+        if len(fields) % 2:
+            raise PruneError(f"invalid checkpoint history: {ref}")
+        commits = fields[::2]
+        prefix = f"\n{LIMIT_TRAILER}: "
+        _, sep, value = fields[-1].rstrip().rpartition(prefix)
+        try:
+            limit = int(value) if sep else 0
+        except ValueError:
+            return commits, 0
+        if limit <= 0:
+            return commits, 0
+        if not all(body.rstrip().endswith(f"{prefix}{limit}") for body in fields[1::2]):
+            return commits, 0
+        return commits, limit
+
     def trim(self, ref: str, keep_count: int) -> None:
-        """Snapshot-count budget on the checkpoint-take path: rewrites the ref, defers the gc. A trim
-        re-creates every kept commit, so the ref may run up to 20% past the budget between trims;
-        user-facing reads stop at the budget themselves."""
-        commits = self._commits(ref)
+        """The writer owns count retention, as before batching. A frozen reader with a
+        larger window does not pin extra commits. Until the whole retained history agrees
+        on one policy, apply the old eager trim rather than create ambiguous headroom."""
+        commits, limit = self._history(ref)
         keep_count = max(1, keep_count)
-        if len(commits) > keep_count + keep_count // 5:
+        slack = keep_count // 5 if limit == keep_count else 0
+        if len(commits) > keep_count + slack:
             self._rewrite(ref, commits, commits[-keep_count:], gc=False)
 
     def _drop_headroom(self, refs: list[str], keep_count: int) -> bool:
-        """Only claim headroom when the caller and the latest writer agree on the limit.
-
-        Six snapshots could be five plus one hidden, or six visible under a limit of ten.
-        Legacy or mismatched refs still participate in ordinary size pruning.
-        """
+        """A known caller policy enables the optimization, but never sets another ref's limit."""
+        if keep_count <= 0:
+            return False
         dropped = False
         for ref in refs:
-            commits = self._commits(ref)
-            if not keep_count < len(commits) <= keep_count + keep_count // 5:
-                continue
-            # Read only candidates under size pressure, never on an ordinary take.
-            body = self._git(["log", "-1", "--format=%B", commits[-1]])
-            if body.rstrip().endswith(f"\n{LIMIT_TRAILER}: {keep_count}"):
-                self._rewrite(ref, commits, commits[-keep_count:], gc=False)
+            commits, limit = self._history(ref)
+            if limit < len(commits) <= limit + limit // 5:
+                self._rewrite(ref, commits, commits[-limit:], gc=False)
                 dropped = True
         return dropped
 
@@ -155,7 +169,7 @@ class Pruner:
     def enforce_size(self, cap_bytes: int, keep_count: int = 0) -> bool:
         """Periodic prune: gc per round (the measurement only moves after a repack) until the
         store fits. Returns whether it did; a failed Git step raises immediately. ``keep_count`` is
-        the count budget whose headroom goes first; 0 when the caller does not know it."""
+        the caller's count budget; 0 disables preferential headroom removal."""
         if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
             return True
         self.reclaim()

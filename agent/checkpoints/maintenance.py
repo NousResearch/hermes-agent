@@ -163,9 +163,9 @@ def prune_checkpoints(
 
     Additionally, if ``max_total_size_mb > 0`` and the store exceeds that
     after orphan/stale pruning, the oldest commit per remaining project is
-    dropped until the store is under the cap. Snapshots past ``max_snapshots``
-    (count trims are batched, so a ref can hold some that no listing shows)
-    go first; 0 means the limit is unknown and they count like any other.
+    dropped until the store is under the cap. When ``max_snapshots`` is positive,
+    reclaim each project's proven batching headroom first. Zero means the
+    caller's policy is unknown, so only ordinary size pruning applies.
 
     Legacy-archive dirs (``legacy-*``) older than ``retention_days`` are
     also deleted.
@@ -428,6 +428,23 @@ def maybe_auto_prune_checkpoints(
     return out
 
 
+def maintenance_snapshot_limit(cfg: object) -> int:
+    """Unknown count disables only headroom priority, not age or size maintenance.
+
+    The config loader supplies the writer default for an omitted setting.
+    """
+    value = cfg.get("max_snapshots") if isinstance(cfg, dict) else None
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            pass
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    logger.warning("Invalid checkpoints.max_snapshots; pruning without count headroom priority")
+    return 0
+
+
 def auto_prune_from_config() -> dict[str, object]:
     """``maybe_auto_prune_checkpoints`` driven by the ``checkpoints:`` config section — the one
     startup/housekeeping entry point for the CLI and the gateway. ``delete_orphans`` is never
@@ -443,7 +460,7 @@ def auto_prune_from_config() -> dict[str, object]:
             min_interval_hours=int(cfg.get("min_interval_hours", 24)),
             delete_orphans=False,
             max_total_size_mb=int(cfg.get("max_total_size_mb", 500)),
-            max_snapshots=int(cfg.get("max_snapshots", 20)))
+            max_snapshots=maintenance_snapshot_limit(cfg))
     except Exception as exc:
         logger.debug("checkpoint auto-maintenance skipped: %s", exc)
         return {"skipped": True, "error": str(exc)}

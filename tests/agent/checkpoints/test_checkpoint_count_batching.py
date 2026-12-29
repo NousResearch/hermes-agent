@@ -215,6 +215,91 @@ def test_size_cap_spares_what_a_larger_limit_lists(tmp_path, base, crowded, coun
     assert [_kept(project) for project in (busy, also_busy, roomy, quiet)] == [5, 5, count_large, 4 if on_take else 3]
 
 
+@pytest.mark.parametrize("hot_limit,caller_limit", [(10, 5), (5, 10), (10, 10)])
+@pytest.mark.parametrize("on_take", [False, True])
+def test_shared_cap_preserves_quiet_blob(tmp_path, base, hot_limit, caller_limit, on_take):
+    quiet, hot = sorted((tmp_path / name for name in ("a", "b")), key=lambda p: checkpoints._project_hash(str(p)))
+    quiet.mkdir()
+    hot.mkdir()
+    writer = checkpoints.CheckpointManager(enabled=True, max_snapshots=hot_limit, max_total_size_mb=0)
+    caller = checkpoints.CheckpointManager(enabled=True, max_snapshots=caller_limit, max_total_size_mb=0)
+    (hot / "large.bin").write_bytes(os.urandom(1_300_000))
+    _take(writer, hot, "hidden")
+    (hot / "large.bin").unlink()
+    for i in range(hot_limit):
+        _take(writer, hot, f"hot-{i}", small=f"hot {i}")
+    for i in range(3):
+        _take(caller, quiet, f"quiet-{i}", small=f"quiet {i}")
+    oldest = caller.list_checkpoints(str(quiet))[-1]["hash"]
+    store = checkpoints._store_path()
+    ok, blob, error = checkpoints._run_git(["rev-parse", f"{oldest}:small.txt"], store, str(quiet))
+    assert ok, error
+    assert _kept(hot) == hot_limit + 1
+    assert checkpoints._dir_size_bytes(store) > 1024 * 1024
+    listed = _reasons(writer, hot)
+    expected = _reasons(caller, quiet)
+    (base.parent / "config.yaml").write_text(
+        f"checkpoints: {{auto_prune: true, max_snapshots: {caller_limit}, max_total_size_mb: 1, "
+        "retention_days: 0, min_interval_hours: 0}\n", encoding="utf-8")
+    if on_take:
+        caller.max_total_size_mb = 1
+        _take(caller, quiet, "quiet-3", small="quiet 3")
+        expected.insert(0, "quiet-3")
+        assert (store / GC_PENDING_NAME).exists()
+        assert _kept(hot) == hot_limit and _reasons(caller, quiet) == expected
+    assert not maintenance.auto_prune_from_config()["skipped"]
+    assert checkpoints._dir_size_bytes(store) <= 1024 * 1024
+    assert _kept(hot) == hot_limit and _reasons(writer, hot) == listed
+    exists, _, _ = checkpoints._run_git(["cat-file", "-e", blob], store, str(quiet))
+    assert (_reasons(caller, quiet), exists) == (expected, True)
+
+
+def test_writer_change_trims_eagerly(tmp_path, base):
+    project = tmp_path / "project"
+    project.mkdir()
+    larger = checkpoints.CheckpointManager(enabled=True, max_snapshots=10, max_total_size_mb=0)
+    smaller = checkpoints.CheckpointManager(enabled=True, max_snapshots=5, max_total_size_mb=0)
+    for i in range(5):
+        _take(larger, project, str(i), small=str(i))
+    _take(smaller, project, "5", small="5")
+    assert _reasons(larger, project) == _reasons(smaller, project) == ["5", "4", "3", "2", "1"]
+
+
+@pytest.mark.parametrize("prune", [maintenance.auto_prune_from_config, _prune_command])
+@pytest.mark.parametrize("value,budget", [(None, 20), ("null", 0), ("bad", 0), ("5", 5), ("0", 0), ("-1", 0)])
+def test_optional_count_does_not_block_cleanup(tmp_path, base, monkeypatch, caplog, prune, value, budget):
+    from agent.checkpoints.pruning import Pruner
+
+    project = tmp_path / "existing"
+    project.mkdir()
+    manager = checkpoints.CheckpointManager(enabled=True, max_total_size_mb=0)
+    (project / "large.bin").write_bytes(os.urandom(1_300_000))
+    _take(manager, project, "old")
+    (project / "large.bin").unlink()
+    _take(manager, project, "new", small="keep")
+    assert checkpoints._dir_size_bytes(base / "store") > 1024 * 1024
+    count = "" if value is None else f"  max_snapshots: {value}\n"
+    (base.parent / "config.yaml").write_text(
+        "checkpoints:\n  enabled: false\n  auto_prune: true\n  max_total_size_mb: 1\n"
+        f"  retention_days: 0\n  min_interval_hours: 0\n{count}", encoding="utf-8")
+    budgets = []
+    enforce = Pruner.enforce_size
+
+    def record(self, cap_bytes, keep_count=0):
+        budgets.append(keep_count)
+        return enforce(self, cap_bytes, keep_count)
+
+    monkeypatch.setattr(Pruner, "enforce_size", record)
+    result = prune()
+    if result is not None:
+        assert not result["skipped"], result
+    assert _reasons(manager, project) == ["new"]
+    assert checkpoints._dir_size_bytes(base / "store") <= 1024 * 1024
+    assert budgets == [budget]
+    if not budget:
+        assert "max_snapshots" in caplog.text
+
+
 @pytest.mark.parametrize("cap_mb", [0, 1, 500])
 def test_takes_past_the_limit_stay_batched_whatever_the_size_cap_says(tmp_path, base, git_log, cap_mb):
     """No cap, a cap the store is over, and a cap with room. Over it, the one size round a reclaimed

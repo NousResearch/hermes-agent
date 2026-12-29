@@ -166,6 +166,10 @@ def test_directory_and_plugin_names_are_checked_too(monkeypatch, tmp_path):
     _skill(skills, f"{bad}/one", "First.")
     _skill(skills, f"{bad}/two", "Second.")
     _skill(skills, f"tools/{bad}", "Neither its name nor its path can be shown.")
+    for folder in ("notes,one", "one: two"):  # skills_index_delta would read these paths back as other names
+        (skills / "tools" / folder).mkdir()
+        (skills / "tools" / folder / "SKILL.md").write_text(
+            f"---\nname: {bad} for {len(folder)}\ndescription: {folder.replace(':', '')}.\n---\n\nBody.\n", encoding="utf-8")
     monkeypatch.setattr("agent.prompt_builder._plugin_skill_prompt_rows",
                         lambda *a: [("acme:deploy", "Deploy."), (f"acme:{bad}", "Never listed.")])
 

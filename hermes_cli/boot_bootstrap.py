@@ -46,8 +46,10 @@ def read_git_head(root: Path) -> str | None:
 
     Cost: one ~10ms subprocess. Only checkouts pay it — a sealed tree
     reads its stamp and never gets here — and it happens once per boot.
+    Off Windows the pm lookup is skipped: pm ships no git there (``pm.packages.Git.gaps``),
+    and any usable git reads a SHA the same.
     """
-    git = _git_binary()
+    git = _git_binary() if sys.platform == "win32" else _system_git()
     if git is None:
         return None
     try:
@@ -83,6 +85,11 @@ def _git_binary() -> str | None:
             return str(installed.binary)
     except Exception as exc:
         logger.debug("pm git lookup failed: %s", exc)
+    return _system_git()
+
+
+def _system_git() -> str | None:
+    """The usable git on this machine outside pm, or None."""
     try:
         from hermes_platform.resolver.git import resolve_usable_git
     except ModuleNotFoundError as exc:
@@ -328,6 +335,20 @@ def _owed_steps(known: dict) -> list[str]:
     results = known.get("results") or {}
     owed = [name for name, result in results.items() if isinstance(result, dict) and result.get("owed")]
     return owed + (["migrate_config"] if owed_config_migration(known) is not None else [])
+
+
+def maintenance_settled(project_root: Path, home: Path, identity: str) -> bool:
+    """Whether a start of *identity* on *home* has no home maintenance to run or retry, and no default
+    plugin the live catalog added since (:func:`_recheck_default_plugins`). Only reads; a home that is
+    neither the default nor a named profile is answered False."""
+    from hermes_cli.default_plugins import recheck_settled
+    from hermes_constants import get_default_hermes_root, named_profile_home
+
+    named = named_profile_home(home)
+    if home != (named or get_default_hermes_root()):
+        return False
+    known = read_last_known(install_state_dir(project_root) / "bootstrap" / f"{named.name if named else 'default'}.json")
+    return known.get("identity") == identity and not _owed_steps(known) and recheck_settled()
 
 
 def _retry_owed_migration(record: Path, identity: str, known: dict):

@@ -31,6 +31,7 @@ from hermes_cli.plugin_validate_locales import check_language_packs
 from hermes_cli.plugin_identity import _same_dir, bundled_plugins_dir, tree_key
 from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key
 from hermes_cli._startup_fast import project_root_str
+from utils.files import read_regular_text
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import PluginCatalogEntry
@@ -724,9 +725,7 @@ def validate_plugin_dir(
     import hermes_yaml as yaml
 
     try:
-        manifest = yaml.safe_load(
-            manifest_file.read_text(encoding="utf-8-sig")
-        )
+        manifest = yaml.safe_load(read_regular_text(manifest_file))
     except Exception as exc:
         report.add("manifest", False, f"plugin.yaml failed to parse: {exc}")
         return report
@@ -803,7 +802,10 @@ def _check_trusted_inbound(report: ValidationReport, recorded: Optional[dict]) -
             report.add("trusted inbound", True, f"platform '{name}' is trusted_inbound: its events skip user allowlists and pairing")
 
 
-_LOADABLE_ENTRYPOINTS = ("__init__.py", "desktop/plugin.js", "plugin.json")
+# Every layout Hermes actually loads: register() module, Desktop bundle, portable Agent Plugins v1
+# manifest, and a web-dashboard-only plugin (``web_server_dashboard`` scans ``dashboard/manifest.json``;
+# bundled ``plugins/hermes-achievements`` ships that shape with no Python at all).
+_LOADABLE_ENTRYPOINTS = ("__init__.py", "desktop/plugin.js", "plugin.json", "dashboard/manifest.json")
 
 
 def _check_loadable(report: ValidationReport, plugin_dir: Path, manifest: Optional[dict] = None) -> None:
@@ -816,8 +818,9 @@ def _check_loadable(report: ValidationReport, plugin_dir: Path, manifest: Option
     report.add(
         "loadable", bool(present),
         f"entry: {', '.join(present)}" if present else
-        "nothing to load: no __init__.py, desktop/plugin.js, plugin.json or provides_locales + locales/ beside "
-        "plugin.yaml (pip-layout packages need a directory-plugin wrapper with a pyproject.toml declaring the deps)",
+        "nothing to load: no __init__.py, desktop/plugin.js, plugin.json, dashboard/manifest.json or provides_locales + "
+        "locales/ beside plugin.yaml (pip-layout packages need a directory-plugin wrapper with a pyproject.toml "
+        "declaring the deps)",
     )
 
 

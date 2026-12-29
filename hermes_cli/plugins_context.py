@@ -15,7 +15,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
 
-from agent.compression_marker import elide
+from agent.compaction.stubs import elide
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugin_sdk.delivery import SdkCallback
 from hermes_cli.plugins_idle_tasks import PluginIdleTaskCtxMixin
@@ -775,6 +775,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         ``{value, label?, description?}``); the value, or None if unanswerable: ``plugin_choices.py``."""
         from hermes_cli.plugin_choices import ask_choice
         return ask_choice(question, choices)
+
+    def request_approval(self, action: str, reason: str, *, rule_key: str = "") -> bool:
+        """While a tool call runs: ask the user to allow *action* (once, session, always or deny) on Hermes' own
+        approval prompt. True only when a person allowed it; see ``plugin_choices.request_approval``."""
+        from hermes_cli.plugin_choices import request_approval
+        return request_approval(self.plugin_id, action, reason, rule_key)
 
     def _gateway_injection_allowed(self) -> bool:
         """Return whether this plugin may trigger gateway session turns (read from the plugin's

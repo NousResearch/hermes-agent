@@ -42,6 +42,7 @@ async def _start_crypto_pool(monkeypatch):
         return _sqlite_pool(url.removeprefix("sqlite:///"), db_args)
 
     modules["mautrix.util.async_db"].Database.create = create
+    modules["mautrix.crypto"].OlmMachine = MagicMock(return_value=MagicMock(load=AsyncMock()))
     with patch.dict("sys.modules", modules):
         assert await adapter._connect_setup_e2ee(MagicMock(), MagicMock(), MagicMock())
     return adapter

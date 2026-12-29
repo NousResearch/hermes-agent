@@ -578,3 +578,44 @@ async def test_served_home_backfill_is_owner_work_that_retirement_waits_for(tmp_
         for _, home in homes:
             close_stores_under(home)
             process_ownership.release(home)
+
+
+def test_text_only_read_pages_the_same_transcript_without_plain_tool_outputs(cursor_client):
+    """``omit_tool_outputs`` pages are the full display read minus plain tool rows (cards stay), in one segment and
+    across a compression, and one page holds more rows than the 500 of a full read."""
+    db, client, _ = cursor_client
+
+    def read(sid, **params):
+        rows, offset = [], 0
+        while True:
+            page = client.get(f"/api/sessions/{sid}/messages", params={
+                "order": "oldest", "include_compacted": True, "offset": offset, **params}).json()
+            assert "session-history-reads-v1" in page["capabilities"]  # what Desktop checks before relying on this read
+            rows += page["messages"]
+            if len(page["messages"]) < page["pagination"]["limit"]:
+                return [(m["id"], m["role"], m["content"]) for m in rows], page["pagination"]["limit"]
+            offset += len(page["messages"])
+
+    def turns(count, start):
+        rows = []
+        for i in range(start, start + count):
+            name = "image_generate" if i % 7 == 0 else "terminal"
+            call = {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+            rows += [{"role": "user", "content": f"ask {i}"}, {"role": "assistant", "content": "", "tool_calls": [call]},
+                     {"role": "tool", "tool_call_id": f"c{i}", "tool_name": name, "content": f"out {i}"},
+                     {"role": "assistant", "content": f"answer {i}"}]
+        return [NewMessage.from_live({**row, "timestamp": _ts(4 * start + n)}) for n, row in enumerate(rows)]
+
+    db.messages.append_batch("cursor-sess", turns(150, 0))
+    for sid in ("cursor-sess", "cursor-child"):
+        if sid == "cursor-child":
+            db.lineage.publish_compression_child(
+                "cursor-sess", CompressionChild(session_id=sid, source="desktop", model="mock-model"),
+                [NewMessage.from_live({"role": "assistant", "content": "summary", "timestamp": _ts(700)})],
+                require_compression_lease=False)
+            db.messages.append_batch(sid, turns(10, 200))
+        full, _limit = read(sid, limit=500)
+        expected = [row for row in full if not (row[1] == "tool" and int(row[2].split()[1]) % 7)]
+        assert len(expected) < len(full)
+        assert read(sid, limit=5000, omit_tool_outputs=True) == (expected, 5000)
+        assert read(sid, limit=9, omit_tool_outputs=True) == (expected, 9)

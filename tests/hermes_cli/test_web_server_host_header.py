@@ -450,9 +450,7 @@ def test_every_mounted_plugin_websocket_gets_the_gate(tmp_path, monkeypatch, pat
     "/",                    # index.html / the headless page: carries the session token
     "/api/files/download",  # the ?token= route: serves files under $HOME
     "/api/status",          # hermes_home / config_path / env_path
-    "/openapi.json",        # the full route map
-    "/docs",
-    "/redoc",
+    "/api/openapi.json",    # the full route map
 ])
 def test_token_page_and_route_map_are_not_cors_readable_from_another_local_port(monkeypatch, path):
     """Every unauthenticated or query-token surface a page on another local port could use to take

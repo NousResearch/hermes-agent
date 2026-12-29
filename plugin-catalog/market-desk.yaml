@@ -9,7 +9,7 @@ tier: community
 category: tools
 requires_hermes: ">=1.0.3"
 version: "1.1.0"
-image: https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/84248ade4c1ea2cfff8d5e30de467005020d91c8/desk-card.png
+image: https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/98f47b25c72eaf62e18d0560c9ef56929f9df6b9/desk-card-charts.png
 screenshots:
   - https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/45c6ec49112581d065c3d81c5ec63a2b49e2b617/board-map.png
   - https://gist.githubusercontent.com/teknium1/16799346877bdb3245589f2e86e132d2/raw/45c6ec49112581d065c3d81c5ec63a2b49e2b617/board-today.png

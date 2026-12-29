@@ -56,6 +56,39 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
+def _flush_stream_box(agent: Any) -> None:
+    """Flush open streaming boxes before tools so early content doesn't wrap tool feed
+    lines. Display callback only — TTS (_stream_callback) must NOT receive None (EOS)."""
+    if agent.stream_delta_callback:
+        with suppress(Exception):
+            agent.stream_delta_callback(None)
+
+
+def _skip_batch_of_ended_kanban_run(
+    agent: Any, assistant_message: Any, messages: Any, effective_task_id: Any,
+) -> Optional[str]:
+    """The turn's final text when this batch must not run, else ``None``.
+
+    A dispatcher-spawned kanban worker whose run an orchestrator or operator ended (blocked,
+    completed, archived or reclaimed the card) no longer owns the card: run none of this batch
+    and end the turn. Only the board's word stops it; any other caller, or an unreadable board,
+    gets None and runs as before."""
+    from agent.kanban_stop import kanban_run_end_notice
+    run_end = kanban_run_end_notice()
+    if not run_end:
+        return None
+    from agent.tool_executor import _append_skipped_tool_results
+    _append_skipped_tool_results(
+        agent, messages, assistant_message.tool_calls, effective_task_id,
+        content=f"[Not run: {{name}} was skipped. {run_end}]",
+    )
+    logger.info("kanban worker run ended; skipped %d tool call(s): %s",
+                len(assistant_message.tool_calls), run_end)
+    append_message(messages, {"role": "assistant", "content": run_end})
+    agent._emit_diagnostic_status("⚠️ Kanban run ended — worker stopped before running more tools")
+    return run_end
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -180,30 +213,12 @@ def run_tool_round(
     from agent.title_generator import note_title_progress
     note_title_progress(agent, messages, assistant_msg)
 
-    # Flush open streaming boxes before tools so early content doesn't wrap tool feed
-    # lines. Display callback only — TTS (_stream_callback) must NOT receive None (EOS).
-    if agent.stream_delta_callback:
-        with suppress(Exception):
-            agent.stream_delta_callback(None)
+    _flush_stream_box(agent)
 
-    # A dispatcher-spawned kanban worker whose own run has ended (it blocked or completed the
-    # card itself, or an orchestrator/operator blocked, completed, archived or reclaimed it) no
-    # longer owns the card: run none of this batch and end the turn. Only the board's word
-    # stops it; any other caller, or an unreadable board, gets None and runs as before.
-    from agent.kanban_stop import kanban_run_end_notice
-    _run_end = kanban_run_end_notice()
+    _run_end = _skip_batch_of_ended_kanban_run(agent, assistant_message, messages, effective_task_id)
     if _run_end:
-        from agent.tool_executor import _append_skipped_tool_results
-        _append_skipped_tool_results(
-            agent, messages, assistant_message.tool_calls, effective_task_id,
-            content=f"[Not run: {{name}} was skipped. {_run_end}]",
-        )
-        logger.info("kanban worker run ended; skipped %d tool call(s): %s",
-                    len(assistant_message.tool_calls), _run_end)
         _turn_exit_reason = "kanban_run_ended"
         final_response = _run_end
-        append_message(messages, {"role": "assistant", "content": final_response})
-        agent._emit_diagnostic_status("⚠️ Kanban run ended — worker stopped before running more tools")
         return _verdict("break")
 
     # compression.prepare_ahead (default on): when this response put the session near the trigger,
@@ -216,6 +231,8 @@ def run_tool_round(
     _first_result = len(messages)
     with record_tool_attempts(agent, assistant_msg):
         agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    from agent.kanban_stop import note_own_handoff
+    note_own_handoff(messages[_first_result:])
     # The in-turn compaction guard's progress test reads what this round returned (#163542).
     turn_compaction_guard.observe_tool_rows(messages[_first_result:])
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round

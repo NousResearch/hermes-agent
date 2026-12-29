@@ -5,9 +5,9 @@ and stop with no tool calls; Hermes treats that as a clean exit → ``rc=0`` →
 ``protocol_violation``. Policy-only: return a bounded synthetic nudge so the loop continues
 instead of exiting.
 
-Also the opposite guard: once the board has ended the worker's own run (it blocked or
-completed the card, or someone else did), :func:`kanban_run_end_notice` tells the tool
-round to run nothing more and end the turn.
+Also the opposite guard: once someone else has ended the worker's run on the board (an
+orchestrator or operator blocked, completed or archived the card), :func:`kanban_run_end_notice`
+tells the tool round to run nothing more and end the turn.
 """
 
 from __future__ import annotations
@@ -71,14 +71,35 @@ def session_called_kanban_terminal(messages: Iterable[dict] | None) -> bool:
     return False
 
 
+# (board path, run id) of the runs this process handed off itself. Not read from the transcript:
+# context compression may drop the handoff's result while the worker finishes its turn.
+_own_handoffs: set[tuple[str, str]] = set()
+
+
+def _pinned_run() -> tuple[str, str]:
+    return (os.environ.get("HERMES_KANBAN_DB") or "").strip(), (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+
+
+def note_own_handoff(tool_rows: Iterable[dict]) -> None:
+    """Remember that one of this round's terminal board calls succeeded (``kanban_tools._ok``)."""
+    if owned_kanban_task() and any(
+        isinstance(row, dict) and row.get("role") == "tool"
+        and row.get("name") in _TERMINAL_KANBAN_TOOLS
+        and str(row.get("content") or "").lstrip().startswith('{"ok": true')
+        for row in tool_rows
+    ):
+        _own_handoffs.add(_pinned_run())
+
+
 def kanban_run_end_notice() -> Optional[str]:
-    """Why the dispatcher-owned worker must stop: its own run has ended on the board.
+    """Why the dispatcher-owned worker must stop: someone else ended its run on the board.
 
     Every lifecycle write that takes a card away from its worker ends the worker's run
     (``kanban_block`` of any kind, ``kanban_complete``, review/schedule handoffs, archive,
-    reclaim), whether the worker made it or an orchestrator or operator did. The worker
-    process itself is only signalled later by the dispatcher's terminal-worker reaper, so
-    until then the agent loop would keep running tools on a card it no longer owns.
+    reclaim). The worker process itself is only signalled later by the dispatcher's
+    terminal-worker reaper, so until then the agent loop would keep running tools on a card
+    it no longer owns. A worker that handed the card off itself (:func:`note_own_handoff`)
+    keeps that grace period to finish its final turn.
 
     Returns ``None`` (keep going, today's behaviour) unless the board positively says the
     run pinned in ``HERMES_KANBAN_RUN_ID`` has ended: not the dispatcher-owned worker (an
@@ -86,11 +107,8 @@ def kanban_run_end_notice() -> Optional[str]:
     board. Board writes are still fenced by the run-id compare-and-swap in ``kanban_db``.
     """
     task_id = owned_kanban_task()
-    if not task_id:
-        return None
-    db_path = (os.environ.get("HERMES_KANBAN_DB") or "").strip()
-    run_id = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
-    if not db_path or not run_id.isdigit():
+    db_path, run_id = _pinned_run()
+    if not task_id or not db_path or not run_id.isdigit() or (db_path, run_id) in _own_handoffs:
         return None
     try:
         uri = f"{Path(db_path).absolute().as_uri()}?mode=ro"
@@ -153,6 +171,6 @@ def build_kanban_stop_nudge(
 
 
 __all__ = [
-    "build_kanban_stop_nudge", "kanban_run_end_notice", "kanban_stop_nudge_enabled",
+    "build_kanban_stop_nudge", "kanban_run_end_notice", "kanban_stop_nudge_enabled", "note_own_handoff",
     "session_called_kanban_terminal",
 ]

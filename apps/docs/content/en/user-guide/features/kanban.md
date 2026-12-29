@@ -652,6 +652,11 @@ set and the run owns that task) — `delegate_task` children and cron jobs run i
 the worker inherit the variable but are never nudged, since they have no board tools —
 and can be disabled with `HERMES_KANBAN_STOP_NUDGE=0`.
 
+The reverse also holds: once an operator or another agent ends the worker's run (blocks,
+completes, archives or reclaims the card), the worker's next round of tool calls is not run and
+its turn ends. This does not interrupt a round that has already started. A worker that made the
+handoff itself still finishes its turn.
+
 **Dispatcher-side recovery:** If the nudges are exhausted or the worker crashes
 before reaching the nudge, the dispatcher gives the violation a **bounded retry**
 (up to `_PROTOCOL_VIOLATION_FAILURE_LIMIT` consecutive violations, default 3)

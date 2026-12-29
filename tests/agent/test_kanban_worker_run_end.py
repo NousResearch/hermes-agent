@@ -82,19 +82,33 @@ def test_block_by_someone_else_ends_the_workers_run(board, monkeypatch, kind):
     assert "outcome: blocked" in notice
 
 
-def test_workers_own_block_ends_its_run(board, monkeypatch):
+def test_a_worker_that_handed_off_itself_may_finish_its_turn(board, monkeypatch):
+    """The reaper's grace period is for exactly this: only a handoff the worker made keeps it."""
     _become_worker(monkeypatch, board)
+    from agent.kanban_stop import note_own_handoff
     from tools import kanban_tools as kt
 
-    out = json.loads(kt._handle_block({"reason": "needs the requester's OK", "kind": "needs_input"}))
-    assert out.get("ok") is True, out
+    def tool_row(content):
+        return {"role": "tool", "name": "kanban_block", "tool_call_id": "c1", "content": content}
+
+    refused = tool_row(kt._handle_block({"reason": ""}))
+    accepted = tool_row(kt._handle_block({"reason": "needs the requester's OK", "kind": "needs_input"}))
+    assert json.loads(accepted["content"])["ok"] is True
+    # A refused call handed nothing off: the run ended some other way.
+    note_own_handoff([refused])
     notice = _notice()
     assert notice is not None and "task status is now 'blocked'" in notice
+    note_own_handoff([accepted])
+    assert _notice() is None
+    # Another run of this process's card is not covered by it.
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(board.run_id + 1))
+    from agent import kanban_stop
+    assert kanban_stop._pinned_run() not in kanban_stop._own_handoffs
 
 
-def test_completion_ends_the_run(board, monkeypatch):
+def test_completion_by_someone_else_ends_the_run(board, monkeypatch):
     _become_worker(monkeypatch, board)
-    assert board.kb.complete_task(board.conn, board.tid, summary="done", expected_run_id=board.run_id)
+    assert board.kb.complete_task(board.conn, board.tid, summary="done", force=True)
     notice = _notice()
     assert notice is not None and "outcome: completed" in notice
 
@@ -171,17 +185,17 @@ def _make_agent(*tool_names: str):
     return agent
 
 
-def _run(agent, board, dispatched: list):
-    """Turn: terminal (during which an orchestrator blocks the card) -> write_file -> text."""
+def _run(agent, board, dispatched: list, first: str = "terminal"):
+    """Turn: *first* (during which the card is blocked) -> write_file -> text."""
     agent.client.chat.completions.create.side_effect = [
-        _response(tool_calls=[_tool_call("terminal", f"c1_{uuid.uuid4().hex[:6]}")]),
+        _response(tool_calls=[_tool_call(first, f"c1_{uuid.uuid4().hex[:6]}")]),
         _response(tool_calls=[_tool_call("write_file", "c2_edit")]),
         _response(content="All done.", finish_reason="stop"),
     ]
 
     def dispatch(name, *_a, **_k):
         dispatched.append(name)
-        if name == "terminal":
+        if name == first:
             # Tools run on executor threads: the orchestrator's write uses its own connection.
             from hermes_cli import kanban_db_connect as kbc
             conn = kbc.connect()
@@ -216,6 +230,17 @@ def test_worker_runs_no_more_tools_after_its_card_is_blocked(board, monkeypatch)
     assert len(skipped) == 1 and "Not run" in str(skipped[0]["content"])
     # The turn ended at the refused batch: no third model call.
     assert agent.client.chat.completions.create.call_count == 2
+
+
+def test_worker_keeps_working_after_its_own_handoff(board, monkeypatch):
+    agent = _make_agent("kanban_block", "write_file")
+    _become_worker(monkeypatch, board)
+    dispatched: list = []
+
+    result = _run(agent, board, dispatched, first="kanban_block")
+
+    assert dispatched == ["kanban_block", "write_file"]
+    assert result["final_response"] == "All done."
 
 
 def test_orchestrator_blocking_another_card_keeps_working(board, monkeypatch):

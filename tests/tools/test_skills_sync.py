@@ -193,6 +193,28 @@ class TestRmtreeWritableScopeGuard:
         assert skills.exists()
         assert not sub.exists()
 
+    @pytest.mark.platforms("posix")
+    def test_symlink_target_mode_is_not_changed(self, tmp_path):
+        """chmod follows links, so a symlink entry must never be chmodded itself:
+        unlinking it only needs its parent writable (#177824 review)."""
+        from tools.skills_sync import _rmtree_writable
+
+        skills = tmp_path / "skills"
+        sub = skills / "category" / "old-skill"
+        sub.mkdir(parents=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep mode", encoding="utf-8")
+        outside.chmod(0o640)
+        (sub / "link").symlink_to(outside)
+        sub.chmod(0o555)  # read-only dir: unlinking the symlink needs a writable parent
+
+        with patch("tools.skills_sync.SKILLS_DIR", skills):
+            _rmtree_writable(sub)
+
+        assert not sub.exists()
+        assert outside.exists()
+        assert outside.stat().st_mode & 0o777 == 0o640
+
 
 class TestExternalDirsIndexing:
     """Tests for external_dirs awareness in sync_skills (#28126)."""

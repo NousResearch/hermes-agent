@@ -6,6 +6,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
+from tools.skills_sync import _rmtree_writable
 
 import json
 import logging
@@ -226,8 +227,6 @@ def _discard_tree(path: Path) -> None:
     helper chmods entries writable on permission errors and retries; scope it to
     the tree's parent, which the caller created via mkdtemp. See #177824.
     """
-    from tools.skills_sync import _rmtree_writable
-
     with suppress(OSError):
         _rmtree_writable(path, allowed_root=path.parent)
 

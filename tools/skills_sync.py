@@ -596,7 +596,9 @@ def _rmtree_writable(path: Path, *, allowed_root: Path | None = None) -> None:
         raise ValueError(f"refusing to rmtree {target!r}: not strictly under {allowed!r} (scope guard — see #48200)")
 
     def _on_error(func, fpath, _exc):
-        for p in (os.path.dirname(fpath), fpath):
+        # chmod follows links; unlinking a link only needs its parent writable.
+        parent = os.path.dirname(fpath)
+        for p in (parent,) if os.path.islink(fpath) else (parent, fpath):
             with suppress(OSError):
                 os.chmod(p, stat.S_IRWXU)
         func(fpath)

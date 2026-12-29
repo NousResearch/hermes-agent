@@ -211,10 +211,17 @@ def forget(path_str: str) -> int:
 
 
 def _live_items(tracked: list[dict], now: datetime, *, log_stale: bool = False) -> Iterator[tuple[dict, Path, int]]:
-    """Yield ``(item, path, age_days)`` for entries whose path still exists."""
+    """Yield ``(item, path, age_days)`` for entries whose path still exists inside the safe roots.
+
+    ``track()`` checked the path once; a parent directory replaced by a link since then would make
+    a cleanup delete files somewhere else.
+    """
     for item in tracked:
         p = Path(item["path"])
-        if p.exists():
+        if not is_safe_path(p):
+            if log_stale:
+                _log(f"REJECT: {p} (outside HERMES_HOME; removed from tracking)")
+        elif p.exists():
             yield item, p, (now - datetime.fromisoformat(item["timestamp"])).days
         elif log_stale:
             _log(f"STALE: {p} (removed from tracking)")

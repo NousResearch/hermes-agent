@@ -488,6 +488,29 @@ class TestStaleCronEntryMigration:
 
 
 class TestTrackForgetQuick:
+    @pytest.mark.platforms("posix")
+    def test_cleanup_rechecks_a_tracked_path_whose_parent_became_a_link(self, _isolate_env, tmp_path):
+        dg = _load_lib()
+        folder = _isolate_env / "cache" / "job"
+        folder.mkdir(parents=True)
+        for name, category in (("old.bin", "temp"), ("notes.md", "research")):
+            (folder / name).write_text("scratch", encoding="utf-8")
+            assert dg.track(str(folder / name), category, silent=True)
+        tracked = [{**item, "timestamp": "2020-01-01T00:00:00+00:00"} for item in dg.load_tracked()]
+        dg.save_tracked(tracked)
+        assert [len(group) for group in dg.dry_run()] == [1, 1]
+
+        moved = tmp_path / "project"
+        folder.rename(moved)
+        folder.symlink_to(moved, target_is_directory=True)
+
+        assert dg.dry_run() == ([], [])
+        summary = dg.quick()
+
+        assert (summary["deleted"], summary["errors"]) == (0, [])
+        assert sorted(p.name for p in moved.iterdir()) == ["notes.md", "old.bin"]
+        assert dg.load_tracked() == []
+
     def test_forget_removes_entry(self, _isolate_env):
         dg = _load_lib()
         p = _isolate_env / "keep.tmp"

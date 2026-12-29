@@ -33,6 +33,7 @@ import { rebuildAroundCaret, triggerKeyUpHandler, triggerMouseUpHandler } from '
 import { useComposerUndo } from '@/app/chat/composer/hooks/use-composer-undo'
 import { useEmojiCompletions } from '@/app/chat/composer/hooks/use-emoji-completions'
 import { useSlashCompletions } from '@/app/chat/composer/hooks/use-slash-completions'
+import { useTouchLineBreak } from '@/app/chat/composer/hooks/use-touch-line-break'
 import {
   dragHasAttachments,
   droppedFileInlineRefs,
@@ -82,7 +83,7 @@ import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
 import { Loader2Icon } from '@/lib/icons'
-import { $touchPointer } from '@/lib/touch-interaction'
+import { $touchPointer, returnSends } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import type { ComposerAttachment } from '@/store/composer'
 import { notify, notifyError, readableError } from '@/store/notifications'
@@ -655,6 +656,8 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     [refreshTrigger, rememberInitialDraft, scheduleTimeout, syncDraftFromEditor]
   )
 
+  useTouchLineBreak({ editorRef, flush: flushEditorToDraft, recordUndoPoint, touch: touchPointer })
+
   const handleInput = (event: FormEvent<HTMLDivElement>) => {
     if (composingRef.current) {
       return
@@ -710,7 +713,8 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   }
 
   const submitEdit = (editor: HTMLDivElement) => {
-    if (composingRef.current) {
+    // On touch the last word is often still open in the keyboard; the editor has its text.
+    if (composingRef.current && !touchPointer) {
       return
     }
 
@@ -887,7 +891,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (returnSends(event)) {
       event.preventDefault()
       submitEdit(event.currentTarget)
     }

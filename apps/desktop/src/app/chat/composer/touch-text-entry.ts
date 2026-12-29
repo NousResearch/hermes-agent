@@ -12,10 +12,11 @@ const TAP_MAX_MS = 500
  *  composer takes paths, code and commands, and Chromium's macOS
  *  text-replacement path shares the autocorrect gate (spellcheck stays off, so
  *  smart quotes and dashes stay out). A touch host types prose on a soft
- *  keyboard and gets the platform's casing, correction and spelling. */
+ *  keyboard and gets the platform's casing, correction and spelling, and a
+ *  Return key that says so: it opens a line there. */
 export function composerTextEntryProps(touch: boolean) {
   return touch
-    ? ({ autoCapitalize: 'sentences', autoCorrect: 'on', spellCheck: true } as const)
+    ? ({ autoCapitalize: 'sentences', autoCorrect: 'on', enterKeyHint: 'enter', spellCheck: true } as const)
     : ({ autoCapitalize: 'off', autoCorrect: isMacPlatform() ? 'on' : 'off', spellCheck: false } as const)
 }
 

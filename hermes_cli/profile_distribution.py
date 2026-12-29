@@ -415,23 +415,40 @@ def _chown(path: Path, uid: int, gid: int) -> bool:
     return True
 
 
-def _keep_installed_access(new: Path, old: Path) -> bool:
+def _may_read(uid: int, gid: int, mode: int) -> bool:
+    """Whether account *uid* can read an entry of group *gid* that it does not own. *mode*'s group bits decide
+    for a member of the group, the others' bits for anyone else."""
+    needed = 0o5 if stat.S_ISDIR(mode) else 0o4
+    by_group, by_others = (mode >> 3) & needed == needed, mode & needed == needed
+    if uid == 0 or by_group == by_others:
+        return uid == 0 or by_others
+    import pwd  # POSIX only
+    try:
+        account = pwd.getpwuid(uid)
+        return by_group if gid in os.getgrouplist(account.pw_name, account.pw_gid) else by_others
+    except (KeyError, OSError):
+        return False  # an account this host does not know may be on either side
+
+
+def _keep_installed_access(new: Path, old: Path, *, drop: int = 0) -> bool:
     """Give the staged *new* the group, owner and access bits of the installed *old*; ``False`` when *old*
     is missing, a link or another kind of entry. The owner keeps full access to directories, which the swap
-    and the next update need."""
+    and the next update need. *drop* names mode bits the entry loses in any case."""
     was, now = _installed_stat(old), new.lstat()
     if was is None or stat.S_IFMT(was.st_mode) != stat.S_IFMT(now.st_mode):
         return False
-    mode = stat.S_IMODE(was.st_mode)
+    mode = stat.S_IMODE(was.st_mode) & ~drop
     if now.st_gid != was.st_gid and not _chown(new, -1, was.st_gid):
-        mode &= ~(stat.S_ISGID | stat.S_IRWXG)  # these bits were for the old group, not for the updater's
+        # The group bits were for the old group. The updater's group had, and keeps, the access of everyone else.
+        mode = mode & ~(stat.S_ISGID | stat.S_IRWXG) | (mode & stat.S_IRWXO) << 3
     # Between the chowns: the first can clear setgid, and after the second *new* may not be ours to change.
     new.chmod(mode | stat.S_IRWXU if stat.S_ISDIR(now.st_mode)
               else _updated_regular_file_mode(mode, stat.S_IMODE(now.st_mode)))
-    if now.st_uid != was.st_uid and not _chown(new, was.st_uid, -1) and not mode & 0o044:
+    if (now.st_uid != was.st_uid and not _chown(new, was.st_uid, -1)
+            and not _may_read(was.st_uid, was.st_gid, stat.S_IFMT(now.st_mode) | mode)):
         raise DistributionError(
-            f"{old} belongs to another account and is closed to others; replacing it would lock that account "
-            "out. Run the update as that account."
+            f"{old} belongs to another account; replacing it could lock that account out. "
+            "Run the update as that account."
         )
     return True
 
@@ -651,7 +668,9 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     A top-level owned directory, and an owned container (``_is_container``), is merged per
     authored root. ``cron/jobs.json`` is special: it is one multi-record runtime store, so
     shipped definitions merge by job id instead of replacing the file."""
-    from hermes_cli.config_backend import drop_other_access, path_write_lock, require_file_tooling
+    from hermes_cli.config_backend import (
+        drop_other_access, keeps_other_access, path_write_lock, require_file_tooling,
+    )
     require_file_tooling("Profile distribution install")
     entries = list(_owned_entries(staged, manifest))
     for _, rel in entries:
@@ -688,7 +707,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
         if replace:
             shutil.copymode(shipped, prepared)
             drop_other_access(prepared)
-            _keep_installed_access(prepared, config)
+            _keep_installed_access(prepared, config, drop=0 if keeps_other_access(config) else stat.S_IRWXO)
         _preflight_distribution(target, entries, manifest, installing, Path(tmp))
         fresh = not target.exists()
         if installing and fresh:

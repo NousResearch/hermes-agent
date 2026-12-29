@@ -310,7 +310,7 @@ def test_update_never_gives_the_teams_access_to_another_group(profile_env, team_
 
     update_distribution("target")
 
-    assert [_mode(path) for path in (soul, package, package / "SKILL.md")] == [0o604, 0o700, 0o700]
+    assert [_mode(path) for path in (soul, package, package / "SKILL.md")] == [0o644, 0o700, 0o700]
 
 
 @pytest.fixture
@@ -343,31 +343,142 @@ def test_update_returns_replaced_entries_to_their_owner(profile_env, owned_by_an
     assert _mode(package / "SKILL.md") == 0o600
 
 
+def _owner_groups(monkeypatch, entry: Path, member: bool | None) -> None:
+    """The other account is in the group *entry* seems to have, is not, or is unknown to this host (``None``)."""
+    import pwd
+
+    def lookup(uid):
+        if member is None:
+            raise KeyError(uid)
+        return pwd.struct_passwd(("other", "x", uid, 1 << 30, "", "/", "/bin/sh"))
+
+    groups = [entry.stat().st_gid + 1] if member else []
+    monkeypatch.setattr(pwd, "getpwuid", lookup)
+    monkeypatch.setattr(os, "getgrouplist", lambda name, gid: [gid, *groups])
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize(
-    ("mode", "group_kept", "replaced"),
-    [(0o600, True, False), (0o640, False, False), (0o640, True, True), (0o604, False, True)],
+    ("mode", "group_kept", "member", "updated_mode"),
+    [
+        (0o600, True, True, None),
+        (0o640, False, True, None),
+        (0o640, True, True, 0o640),
+        (0o640, True, False, None),
+        (0o640, True, None, None),
+        (0o604, True, False, 0o604),
+        (0o604, True, True, None),
+        (0o604, False, True, 0o644),
+        (0o644, False, True, 0o644),
+        (0o644, True, None, 0o644),
+    ],
 )
 def test_update_does_not_lock_the_owner_out(
-    profile_env, owned_by_another, monkeypatch, mode, group_kept, replaced
+    profile_env, owned_by_another, monkeypatch, mode, group_kept, member, updated_mode
 ):
     # The manifest is listed first: a refused update must not leave the shipped one, which has no source.
     manifest = DistributionManifest(name="src", distribution_owned=[MANIFEST_FILENAME, "SOUL.md"])
     staged = _make_staging_dir(profile_env, "src", manifest=manifest)
     target = install_distribution(str(staged), name="target").target_dir
+    (target / MANIFEST_FILENAME).chmod(0o644)
     (target / "SOUL.md").chmod(mode)
     (staged / "SOUL.md").write_text("new\n", encoding="utf-8")
     monkeypatch.setattr(pd, "_chown", lambda path, uid, gid: uid == -1 and group_kept)
+    _owner_groups(monkeypatch, target / "SOUL.md", member)
 
-    if replaced:
+    if updated_mode is not None:
         update_distribution("target")
     else:
         with pytest.raises(DistributionError, match="belongs to another account"):
             update_distribution("target")
 
-    assert ((target / "SOUL.md").read_text(encoding="utf-8") == "new\n") is replaced
-    assert _mode(target / "SOUL.md") == mode
+    assert ((target / "SOUL.md").read_text(encoding="utf-8") == "new\n") is (updated_mode is not None)
+    assert _mode(target / "SOUL.md") == (updated_mode or mode)
     assert not list(target.glob(".hermes-dist*"))
+    assert read_manifest(target).source == str(staged)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("mode", "replaced"), [(0o744, False), (0o755, True)])
+def test_update_does_not_lock_the_owner_out_of_a_directory(
+    profile_env, owned_by_another, monkeypatch, mode, replaced
+):
+    source, package = _installed_package(profile_env)
+    package.chmod(mode)  # 0744 lets others list the names only
+    (source / "SKILL.md").write_text("new\n", encoding="utf-8")
+    monkeypatch.setattr(pd, "_chown", lambda *a: False)
+
+    with contextlib.nullcontext() if replaced else pytest.raises(DistributionError, match="another account"):
+        update_distribution("target")
+
+    assert (package / "SKILL.md").read_text(encoding="utf-8") == ("new\n" if replaced else "old\n")
+    assert _mode(package) == mode
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("mode", [0o600, 0o640])
+def test_update_replaces_closed_files_left_by_root(profile_env, monkeypatch, mode):
+    source, package = _installed_package(profile_env)
+    (package / "SKILL.md").chmod(mode)
+    (source / "SKILL.md").write_text("new\n", encoding="utf-8")
+    real = pd._installed_stat
+    monkeypatch.setattr(pd, "_installed_stat", lambda path: (
+        st := real(path)) and os.stat_result((*st[:4], 0, *st[5:])))
+    monkeypatch.setattr(pd, "_chown", lambda *a: False)
+
+    update_distribution("target")
+
+    assert (package / "SKILL.md").read_text(encoding="utf-8") == "new\n"
+    assert _mode(package / "SKILL.md") == mode
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("forced", ["update", "install"])
+@pytest.mark.parametrize(
+    ("mode", "group_kept", "keeps_modes", "updated_mode"),
+    [
+        (0o644, False, None, None),
+        (0o604, False, None, None),
+        (0o604, True, None, None),
+        (0o644, True, None, 0o640),
+        (0o644, False, "container", 0o644),
+        (0o644, False, "managed", 0o644),
+    ],
+)
+def test_forced_config_does_not_lock_the_owner_out(
+    profile_env, owned_by_another, monkeypatch, forced, mode, group_kept, keeps_modes, updated_mode
+):
+    staged = _make_staging_dir(profile_env, "src")
+    target = install_distribution(str(staged), name="target").target_dir
+    config = target / "config.yaml"
+    before = config.read_text(encoding="utf-8")
+    (staged / "config.yaml").write_text("model:\n  model: other\n", encoding="utf-8")
+    (staged / "SOUL.md").write_text("new\n", encoding="utf-8")
+    for path in (target / "SOUL.md", target / MANIFEST_FILENAME):
+        path.chmod(0o644)
+    monkeypatch.setattr(pd, "_chown", lambda path, uid, gid: uid == -1 and group_kept)
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: keeps_modes == "container")
+    if keeps_modes == "managed":
+        (target / ".managed").write_text("nixos\n", encoding="utf-8")
+    _owner_groups(monkeypatch, config, True)
+    config.chmod(mode)
+
+    def run():
+        if forced == "update":
+            update_distribution("target", force_config=True)
+        else:
+            install_distribution(str(staged), name="target", force=True)
+
+    if updated_mode is not None:
+        run()
+    else:
+        with pytest.raises(DistributionError, match="belongs to another account"):
+            run()
+        assert (target / "SOUL.md").read_text(encoding="utf-8") != "new\n"
+        assert config.read_text(encoding="utf-8") == before
+
+    assert ("other" in config.read_text(encoding="utf-8")) is (updated_mode is not None)
+    assert _mode(config) == (updated_mode or mode)
     assert read_manifest(target).source == str(staged)
 
 

@@ -1798,13 +1798,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         # Off-loop: same blocking sweep as the post-interrupt kill (#116327).
         await GatewayRunner._stop_kill_tool_subprocesses_off_loop("final-cleanup")
         logger.info("Shutdown phase: final-cleanup tool kill done at +%.2fs", ctx.elapsed())
-        # Reap the auxiliary-client cache: clients bound to dead worker-thread loops leak httpx transports.
+        # Unload plugins (fires ctx.on_unload) and stop plugin hosts before os._exit skips atexit.
+        from hermes_cli.plugins import ashutdown_all_plugins
+        unloaded_plugins = await ashutdown_all_plugins()
+        if unloaded_plugins:
+            logger.info("Shutdown phase: unloaded plugins for %d profile(s) at +%.2fs", unloaded_plugins, ctx.elapsed())
+        # Reap the process-global auxiliary-client cache (cron/worker httpx transports; #14210).
         def _reap_aux_clients() -> None:
-            # Reap the process-global auxiliary-client cache once at the very end of teardown. Per-turn
-            # cleanup runs in _cleanup_agent_resources for each active agent, but clients bound to
-            # worker-thread loops that died with their ThreadPoolExecutor (notably cron ticks) only get
-            # swept here. Without this, long-running gateways accumulate async httpx transports until they
-            # hit EMFILE on macOS's default RLIMIT_NOFILE=256. See #14210.
             from agent.auxiliary_client import shutdown_cached_clients
             shutdown_cached_clients()
 

@@ -27,5 +27,10 @@ AUTHZ = {
     "allowed_users_env": "WHATSAPP_ALLOWED_USERS",
     "allow_all_env": "WHATSAPP_ALLOW_ALL_USERS",
     "own_policy_env": ("WHATSAPP_DM_POLICY", "WHATSAPP_GROUP_POLICY"),
+    # The group policy allowlist already names WHICH groups the bot serves
+    # (``WHATSAPP_GROUP_ALLOWED_USERS``, matched by group JID). Without this mapping core's
+    # chat-scoped grant never fires, so a group member who is not also on the DM allowlist is
+    # refused as "Unauthorized user" after the bridge had already admitted the group.
+    "group_allowed_chats_env": "WHATSAPP_GROUP_ALLOWED_USERS",
     "allowlist_suppresses_pairing": True,
 }

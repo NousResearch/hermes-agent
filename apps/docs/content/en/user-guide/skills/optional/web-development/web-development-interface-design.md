@@ -42,8 +42,8 @@ touches.
 > - Upstream ships these as 8 separate skills that reference each other by
 >   name ("the `better-typography` skill"). Here each is a reference dir:
 >   when a doc says "the `better-X` skill", read
->   `references/better-X/better-X.md` via
->   `skill_view(name="interface-design", file_path="references/better-X/better-X.md")`.
+>   that skill's own file under `references/` with `skill_view`, for example
+>   `skill_view(name="interface-design", file_path="references/better-ui/better-ui.md")`.
 > - Relative links inside a domain doc (e.g. `choosing-fonts.md`) resolve to
 >   siblings in the same `references/<domain>/` directory.
 > - Upstream's `interface-review` is user-invoked change review (diff/branch/PR

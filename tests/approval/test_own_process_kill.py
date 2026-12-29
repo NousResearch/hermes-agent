@@ -87,6 +87,7 @@ def test_malformed_or_oversized_text_gives_no_error():
     ("pidof hermes | sudo xargs kill", True),
     ("pgrep -f hermes 2>&1 | grep -v $$ | sudo -n xargs kill", True),
     ("pgrep -f hermes", False),
+    ("pgrep -f hermes >/dev/null || pgrep -f chrome | xargs kill", False),
     ("pgrep -f hermes | xargs kill -s 0", False),
     ("pgrep -f hermes | xargs echo would kill", False),
     ("pgrep -f api-gateway | xargs -r kill", False),

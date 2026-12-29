@@ -646,7 +646,7 @@ def launch_supplied(name: str) -> bool:
 def started_with(name: str) -> str | None:
     """*name* as this process was started with it, before its first dotenv load. Unlike
     :func:`environ_before_dotenv` a value a save, a reload or the config bridge published later is not
-    one. While no dotenv load has run nothing was published, so ``os.environ`` answers."""
+    one. While no dotenv load has run ``os.environ`` answers: every entry point that serves profiles loads first."""
     with _DOTENV_LOCK:
         return (_START_ENVIRON or os.environ).get(name)
 

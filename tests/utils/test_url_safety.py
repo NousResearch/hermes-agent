@@ -380,7 +380,8 @@ import json, logging, os, sys
 from pathlib import Path
 root = Path(os.environ["HERMES_HOME"]); served = root / "profiles" / "served"
 from hermes_cli.env_loader import load_hermes_dotenv
-load_hermes_dotenv(hermes_home=root)  # what every entry point runs first
+if sys.argv[1] != "no-load":
+    load_hermes_dotenv(hermes_home=root)  # what every entry point runs first
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import build_profile_secret_scope, set_multiplex_active, set_secret_scope
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -475,6 +476,7 @@ def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=No
     ({"managed": "false", "config": "true", "mode": "home-only"}, False, False),
     ({"managed": "true", "mode": "home-only"}, True, True),
     ({"managed": "false", "config": "true"}, False, False),
+    ({"started": "true", "mode": "no-load"}, True, True),    # no dotenv load ran: the process value is a start value
 ])
 def test_launch_env_file_value_counts_for_the_launch_profile_only(tmp_path, given, launch_allowed, served_allowed):
     answers, _ = _gateway_answers(tmp_path, **given)

@@ -11,7 +11,8 @@ from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from terminal_backends.docker import DockerEnvironment
 from terminal_backends.path_utils import sanitize_task_id_for_path
-from terminal_backends.terminal_scope import TerminalPolicyRefusal, reset_terminal_scope, set_terminal_scope
+from terminal_backends.terminal_scope import (
+    TerminalPolicyRefusal, bind_terminal_task, reset_terminal_scope, set_terminal_scope)
 from tools.terminal_tool import _active_environments
 
 _HOME_STORES = (".claude/settings.json", ".claude/.credentials.json", ".claude.json", ".codex/auth.json",
@@ -270,6 +271,33 @@ def test_credentials_in_a_home_on_the_working_folder_are_refused(home, inferred,
     monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES")
     monkeypatch.setenv("TERMINAL_ENV", "local")
     assert validate_media_delivery_path(str(project / ".netrc")) == str((project / ".netrc").resolve())
+
+
+@pytest.mark.parametrize("persistent, source, mounted", [
+    ("true", {"cwd_source": "session"}, True), ("false", {"cwd_source": "session"}, True), ("false", {}, True),
+    ("true", {}, False), ("true", {"cwd_source": "process"}, False), ("false", {"cwd_source": "process"}, False),
+])
+@pytest.mark.parametrize("bound", [True, False])
+def test_credentials_in_a_sessions_own_folder_are_refused_without_its_container(
+        home, inferred, monkeypatch, persistent, source, mounted, bound):
+    """A session's folder can differ from ``TERMINAL_CWD``, and idle cleanup or a teardown removes its container."""
+    default, own = home.parent / "default-project", home.parent / "own-project"
+    default.mkdir()
+    inferred(own, "/workspace")
+    monkeypatch.setenv("TERMINAL_CWD", str(default))
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", persistent)
+    monkeypatch.setattr("tools.terminal_tool._active_environments", {})
+    monkeypatch.setattr("tools.terminal_tool._task_env_overrides", {
+        "s1": {"cwd": str(own), **source}, "s2": {"docker_image": "x"}, "s3": {"cwd": ["x"], "cwd_source": "session"}})
+    report = str((own / "report.pdf").resolve())
+    with bind_terminal_task("s1" if bound else None):
+        assert validate_media_delivery_path(str(own / ".netrc")) == str((own / ".netrc").resolve())  # not mounted
+        monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+        for rel in _MOVED_HOME_STORES:
+            assert (validate_media_delivery_path(str(own / rel)) is None) is mounted, rel
+        assert validate_media_delivery_path(str(own / "report.pdf")) == report
+        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{default}:/workspace"]))
+        assert validate_media_delivery_path(str(own / ".netrc")) == str((own / ".netrc").resolve())
 
 
 def test_ordinary_files_in_docker_volumes_still_deliver(home, monkeypatch):

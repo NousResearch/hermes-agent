@@ -321,6 +321,21 @@ def _container_homes() -> list[Path]:
     return [_container_path(home) for home in homes if home]
 
 
+def _session_workspaces() -> list[Path]:
+    """Folders that sessions brought as their own ``/workspace``. The registration outlives the container, which
+    idle cleanup or a teardown removes while the folder and its files stay."""
+    from tools.terminal_tool import _task_env_overrides
+
+    if not _cwd_mount_enabled() or _workspace_volume_taken():
+        return []
+    _tenv, persistent = _scope()
+    # As the terminal mounts them: a persistent container takes only a folder its session picked, never an untagged one.
+    unmounted = ("process", None) if persistent() else ("process",)
+    cwds = {cwd for o in list(_task_env_overrides.values()) if o.get("cwd_source") not in unmounted
+            and isinstance(cwd := o.get("cwd"), str) and cwd.strip()}
+    return [root for cwd in cwds for root in _mounted_workspace_cwd(cwd)]
+
+
 def _inferred_docker_mounts(target: Path | None) -> list[tuple[Path, Path]]:
     """The ``/workspace`` and ``/root`` mounts that come from no ``docker_volumes`` entry. Any session's sandbox
     counts, since a host path does not say whose container it belongs to; with ``target``, the one that holds it
@@ -333,7 +348,7 @@ def _inferred_docker_mounts(target: Path | None) -> list[tuple[Path, Path]]:
     roots = _default_docker_workspace_host_roots()
     if not roots and _cwd_mount_enabled() and not _workspace_volume_taken():
         roots = _mounted_workspace_cwd()  # a container that is not persistent mounts it too
-    mounts = [(root, Path("/workspace")) for root in roots]
+    mounts = [(root, Path("/workspace")) for root in (*roots, *_session_workspaces())]
     with contextlib.suppress(OSError):
         sandboxes = get_sandbox_dir() / "docker"
         mounts += [(root, Path(container)) for leaf, container in (("workspace", "/workspace"), ("home", "/root"))

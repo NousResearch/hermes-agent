@@ -528,6 +528,70 @@ def test_routed_childs_session_grant_stays_in_its_profile_and_ends_with_the_sess
         assert not approval.is_approved(session_key, pattern_key)
 
 
+@pytest.mark.parametrize("coder_mode, child_runs", [("manual", False), ("off", True)])
+def test_chat_yolo_does_not_cover_a_profile_routed_child(two_profiles, monkeypatch, coder_mode, child_runs):
+    """``/yolo`` in the parent chat stops approval prompts for that chat only: a child that runs as another
+    profile is gated by that profile's own ``approvals.mode`` (computer use included), and the chat keeps its bypass."""
+    from approval import gate as approval, context as approval_context
+    from approval.context import reset_current_session_key, set_current_session_key
+    from agent.subagents.child_run import _ChildRun
+    from tools.computer_use.tool import _cua_permission_mode
+
+    launch, coder = two_profiles
+    _set_config(launch, approvals={"mode": "manual"})
+    _set_config(coder, approvals={"mode": coder_mode})
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+    monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(approval, "_session_approved", {})
+    monkeypatch.setattr(approval, "_session_yolo", set())
+    monkeypatch.setattr(approval, "_permanent_approved", set())
+    monkeypatch.setattr(approval, "_permanent_approved_by_home", {})
+    monkeypatch.setattr(approval, "_permanent_baseline_by_home", {})
+
+    command, session_key = "chmod 777 scratch-output", "parent-chat-yolo-test"
+    prompts, seen = [], {}
+
+    def deny_on_prompt(*args, **kwargs):
+        prompts.append(kwargs["command"])
+        return {"approved": False, "message": "routed profile approval required"}
+
+    monkeypatch.setattr(approval, "_human_decision", deny_on_prompt)
+
+    class _Child:
+        provider, model, _delegate_profile_home = "custom", "coder-model", coder
+
+        def run_conversation(self, user_message, **kw):
+            seen["home_mode"] = approval_context._get_approval_mode()
+            seen["verdict"] = approval.check_dangerous_command(command, "local", approval_callback=lambda *args: None)
+            seen["bypass"] = approval.is_approval_bypass_active()
+            seen["computer_use"] = _cua_permission_mode(session_key)
+            return {"final_response": "ok", "completed": True}
+
+    class _Parent:
+        _current_task_id = None
+
+    session_token = set_current_session_key(session_key)
+    try:
+        approval.enable_session_yolo(session_key)
+        assert approval.check_dangerous_command(command, "local")["approved"]
+        run = _ChildRun(_Child(), _Parent(), 0, command, None, None)
+        with patch("agent.subagents.child_run._create_isolated_worktree", return_value=None):
+            run.seed_workspace()
+            result, failure, _ = run.await_child()
+        assert failure is None and result["final_response"] == "ok"
+        assert seen["home_mode"] == coder_mode
+        assert seen["verdict"]["approved"] is child_runs and seen["bypass"] is child_runs
+        assert prompts == ([] if child_runs else [command])
+        assert (seen["computer_use"] == "unrestricted") is child_runs
+        # The chat itself is still bypassed afterwards.
+        assert approval.is_session_yolo_enabled(session_key)
+        assert approval.check_dangerous_command(command, "local")["approved"] and _cua_permission_mode(session_key) == "unrestricted"
+    finally:
+        approval.clear_session(session_key)
+        reset_current_session_key(session_token)
+
+
 def test_child_routed_back_to_the_launch_profile_uses_the_launch_profiles_container(two_profiles):
     """A ``coder`` chat on a default-launched gateway (its turn bound to coder, HERMES_SESSION_PROFILE=coder) routing
     a child to ``default`` runs that child in default's persistent container, not the parent chat's."""

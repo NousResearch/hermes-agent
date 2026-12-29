@@ -441,11 +441,12 @@ def clear_session(session_key: str) -> None:
 
 
 def is_session_yolo_enabled(session_key: str) -> bool:
-    """Return True when YOLO bypass is enabled for a specific session."""
+    """Return True when YOLO bypass is enabled for a specific session. Never inside a child routed to another
+    profile: like the parent's session grants, the chat's ``/yolo`` does not cover that profile's terminal."""
     if not session_key:
         return False
     with _lock:
-        return session_key in _session_yolo
+        return _session_grant_key(session_key) in _session_yolo
 
 
 def is_current_session_yolo_enabled() -> bool:

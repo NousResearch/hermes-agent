@@ -78,13 +78,16 @@ def test_tree_less_fetch_rejects_a_linked_directory_but_keeps_json_files(monkeyp
         "skills/demo/references/clues": listing, "skills/demo/references/data.json": data_json}))
     assert source.fetch("owner/repo/skills/demo") is None
 
-    # The same source (update checks reuse one) must not carry that verdict to another repo, nor keep
-    # it for this one once the path answers as a file.
+    # The same source (update checks reuse one) must not carry that verdict to a later fetch of the
+    # same paths, whether the path is then gone or a file.
+    monkeypatch.setattr(GitHubSource, "_github_get", serve({
+        "skills/demo/references/clues": (404, b"{}", {"content-type": "application/json; charset=utf-8"}),
+        "skills/demo/references/data.json": data_json}))
+    assert set(source.fetch("owner/repo/skills/demo").files) == {"SKILL.md", "references/data.json"}
     monkeypatch.setattr(GitHubSource, "_github_get", serve({
         "skills/demo/references/clues": (200, b"# a file here", raw_ct),
         "skills/demo/references/data.json": data_json}))
-    assert source.fetch("other/repo/skills/demo") is not None
-    assert source.fetch("owner/repo/skills/demo") is not None
+    assert source.fetch("owner/repo/skills/demo").files["references/clues"] == b"# a file here"
 
     md_json_only = md.replace("`references/clues/` and ", "")
     source = GitHubSource(auth=MagicMock(spec=GitHubAuth))

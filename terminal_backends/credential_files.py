@@ -198,11 +198,18 @@ def _load_config_files() -> list[dict[str, str]]:
         return cached[1]
 
     result: list[dict[str, str]] = []
+    transient = False
     try:
         # Effective user config: an administrator may pin the mount list in the managed
         # scope (/etc/hermes/config.yaml), which read_raw_config() does not see.
         hermes_home = get_hermes_home()
-        cred_files = cfg_get(load_user_config_effective(), "terminal", "credential_files")
+        try:
+            config = load_user_config_effective(fail_closed=True)
+        except Exception as e:  # health: allow BLE001 -- whatever the strict read raises, the loader's last good config answers
+            # The last good config; after an I/O error not kept under the file's signature.
+            transient = isinstance(e, OSError)
+            config = load_user_config_effective()
+        cred_files = cfg_get(config, "terminal", "credential_files")
         for item in cred_files if isinstance(cred_files, list) else []:
             rel = item.strip() if isinstance(item, str) else ""
             if not rel:
@@ -219,7 +226,8 @@ def _load_config_files() -> list[dict[str, str]]:
     except Exception as e:
         logger.warning("Could not read terminal.credential_files from config: %s", e)
 
-    _config_files[home_key] = (sig, result)
+    if not transient:
+        _config_files[home_key] = (sig, result)
     return result
 
 

@@ -188,6 +188,38 @@ class TestConfigPassthrough:
         assert not is_env_passthrough("OLD_TOOL_TOKEN")
         assert is_env_passthrough("NEW_TOOL_TOKEN")
 
+    def test_revocation_survives_a_failed_read(self, tmp_path, monkeypatch):
+        """One I/O error on the first read after an edit serves the last good list for that check
+        only: it is not remembered as the edited file's content."""
+        from hermes_cli import config_effective
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text("terminal: {env_passthrough: [REVOKED_KEY]}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert is_env_passthrough("REVOKED_KEY")
+
+        config_path.write_text("terminal: {env_passthrough: [KEPT_KEY]}\n", encoding="utf-8")
+
+        def unreadable(*_args, **_kwargs):
+            raise OSError(5, "Input/output error")
+        with monkeypatch.context() as failing:
+            failing.setattr(config_effective, "read_config_doc", unreadable)
+            assert is_env_passthrough("REVOKED_KEY")
+
+        assert not is_env_passthrough("REVOKED_KEY")
+        assert is_env_passthrough("KEPT_KEY")
+
+    def test_reset_during_a_check_in_another_session(self, tmp_path, monkeypatch):
+        """``/new`` in one session clears the memo while another session's check is filling it."""
+        class ClearedAtOnce(dict):
+            def __setitem__(self, key, value):
+                super().__setitem__(key, value)
+                self.clear()
+
+        (tmp_path / "config.yaml").write_text("terminal: {env_passthrough: [KEPT_KEY]}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr(_ep_mod, "_config_passthrough", ClearedAtOnce())
+        assert is_env_passthrough("KEPT_KEY")
+
 
 class TestProfileScopedResolution:
     def test_active_scope_overrides_process_fallback(self):

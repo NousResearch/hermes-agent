@@ -372,6 +372,26 @@ class TestConfigPathTraversal:
         assert [m["container_path"] for m in get_credential_file_mounts()] == [
             "/root/.hermes/other.json"]
 
+    def test_removed_mount_survives_a_failed_read(self, tmp_path, monkeypatch):
+        """One I/O error on the first read after an edit does not pin the previous mount list."""
+        from hermes_cli import config_effective
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        (hermes_home / "oauth.json").write_text("{}")
+        self._write_config(hermes_home, ["oauth.json"])
+        assert len(get_credential_file_mounts()) == 1
+
+        self._write_config(hermes_home, [])
+
+        def unreadable(*_args, **_kwargs):
+            raise OSError(5, "Input/output error")
+        with monkeypatch.context() as failing:
+            failing.setattr(config_effective, "read_config_doc", unreadable)
+            assert len(get_credential_file_mounts()) == 1
+
+        assert get_credential_file_mounts() == []
+
 
 # ---------------------------------------------------------------------------
 # Cache directory mounts

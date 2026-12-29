@@ -123,10 +123,18 @@ def _load_config_passthrough() -> frozenset[str]:
     if cached is not None and cached[0] == sig:
         return cached[1]
     result: set[str] = set()
+    transient = False
     try:
         # Effective user config: operator policy may come from the managed scope
         # (/etc/hermes/config.yaml), which read_raw_config() does not see.
-        passthrough = cfg_get(load_user_config_effective(), "terminal", "env_passthrough")
+        try:
+            config = load_user_config_effective(fail_closed=True)
+        except Exception as e:  # health: allow BLE001 -- whatever the strict read raises, the loader's last good config answers
+            # The last good config. An I/O error says nothing about the file, so that is not
+            # kept under its signature; broken YAML stays broken until the file changes.
+            transient = isinstance(e, OSError)
+            config = load_user_config_effective()
+        passthrough = cfg_get(config, "terminal", "env_passthrough")
         items = passthrough if isinstance(passthrough, list) else ()
         result.update(_accepted((i.strip() for i in items if isinstance(i, str)), (
             "env passthrough: refusing to register Hermes "
@@ -138,8 +146,10 @@ def _load_config_passthrough() -> frozenset[str]:
         )))
     except Exception as e:
         logger.debug("Could not read tools.env_passthrough from config: %s", e)
-    _config_passthrough[home_key] = (sig, frozenset(result))
-    return _config_passthrough[home_key][1]
+    names = frozenset(result)
+    if not transient:
+        _config_passthrough[home_key] = (sig, names)
+    return names
 
 
 def is_env_passthrough(var_name: str) -> bool:

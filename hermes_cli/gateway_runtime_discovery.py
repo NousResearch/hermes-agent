@@ -244,7 +244,10 @@ def query_identify(home: Path, *, timeout: float) -> dict:
 
 
 def _identify_response(data: bytes) -> dict:
-    response = json.loads(data.split(b"\n", 1)[0])
+    try:
+        response = json.loads(data.split(b"\n", 1)[0])
+    except (ValueError, RecursionError) as exc:  # RecursionError: nesting too deep for the decoder
+        raise DiscoveryError("invalid_control_response") from exc
     if (not isinstance(response, dict) or response.get("ok") is not True
             or response.get("protocol") != 1 or response.get("id") != 1
             or not isinstance(response.get("result"), dict)):

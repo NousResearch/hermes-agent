@@ -133,6 +133,39 @@ def test_fallback_pointer_uses_owner_location_and_keeps_identity_checks(tmp_path
 
 
 @pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("reply", [b"{bad\n", b"\n", b"\xff\n", b"[" * 200_000 + b"\n"],
+                         ids=["not-json", "empty-line", "not-utf8", "too-deep"])
+def test_a_garbled_identify_reply_is_an_invalid_control_response(request, reply):
+    """The same verdict as a well-formed reply of the wrong shape, never the decoder's own error (#178254)."""
+    import shutil
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+    # A short root: the socket path must fit AF_UNIX's limit.
+    home = Path(tempfile.mkdtemp(prefix="h-")).resolve()
+    request.addfinalizer(lambda: shutil.rmtree(home, ignore_errors=True))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(home / "gateway.sock"))
+        (home / "gateway.sock").chmod(0o600)
+        server.listen(2)
+        server.settimeout(5)
+
+        def respond():
+            for _ in range(2):
+                peer, _ = server.accept()
+                with peer:
+                    peer.recv(4096)
+                    peer.sendall(reply)
+
+        thread = threading.Thread(target=respond, daemon=True)
+        thread.start()
+        with pytest.raises(DiscoveryError) as refused:
+            query_identify(home, timeout=3)
+        verdict = discover_gateway_endpoint(home, timeout=3)
+        thread.join(timeout=6)
+    assert refused.value.reason == "invalid_control_response"
+    assert (verdict.state, verdict.reason_code) == ("inaccessible", "invalid_control_response")
+
+
+@pytest.mark.platforms("linux", "macos")
 def test_the_client_verdict_names_the_unsafe_node_and_its_fix(monkeypatch, request):
     """``Gateway inaccessible: <code> (<detail>)`` is what a client prints (``connect_gateway``): the
     detail must survive discovery and ensure, with the code unchanged for callers that match it."""

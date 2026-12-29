@@ -66,6 +66,9 @@ class MCPRuntimeStore:
     parallel_safe: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # Held by a schema-cache registration from its retirement check to its last write, and by a shutdown while
+    # it retires attempts: those writes take ``lock`` one by one. Taken before ``lock``.
+    publish_lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
     loop_borrowers: int = 0  # one-off connections (tests, single reads) running on the loop unregistered
@@ -145,12 +148,16 @@ _connect_attempt: contextvars.ContextVar[Optional[set[ServerKey]]] = contextvars
 
 @contextlib.contextmanager
 def connect_attempt():
-    """Give the connects started in this block an identity of their own."""
-    token = _connect_attempt.set(set())
+    """Give the connects started in this block an identity of their own; a key it still owns at the end is released."""
+    attempt: set[ServerKey] = set()
+    token = _connect_attempt.set(attempt)
     try:
         yield
     finally:
         _connect_attempt.reset(token)
+        with _store.lock:
+            for key in [k for k, owner in _store.connect_attempts.items() if owner is attempt]:
+                _store.end_connect(key)
 
 
 def _attempt_retired(key: ServerKey) -> bool:

@@ -561,7 +561,17 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
     passing a concrete ``scope`` restricts shutdown to that profile scope.
     """
     wildcard = scope is None and names is None
-    with _store.lock:
+
+    def clear_status(keys):
+        _store.connecting.difference_update(keys)
+        for key in keys:
+            _store.clear_connect_error(key)
+            _store.scope_keys.pop(key, None)
+            _store.tool_scopes.pop(key, None)
+            _store.adopted_identities.pop(key, None)
+        _clear_connect_cooldowns(keys)
+
+    with _store.publish_lock, _store.lock:
         selected = [key for key in _store.servers if wildcard or _store.scope_keys.get(key) == scope]
         if names is not None:
             selected = [key for key in selected if _key_name(key) in names]
@@ -587,14 +597,8 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 for adopter in _store.tool_scopes.get(key, ()):
                     if adopter is not None and adopter != scope:
                         _store.orphaned_adopters.setdefault(adopter, set()).add(_key_name(key))
-
-    def clear_selected_status():
-        _store.connecting.difference_update(selected_status)
-        for key in selected_status:
-            _store.clear_connect_error(key)
-            _store.scope_keys.pop(key, None)
-            _store.tool_scopes.pop(key, None)
-            _store.adopted_identities.pop(key, None)
+        # Nothing to close under these keys: by the time the servers below are closed they may be in use again.
+        clear_status(selected_status.difference(selected))
 
     if servers_snapshot:
         async def _shutdown():
@@ -606,8 +610,9 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 for key in selected:
                     _store.servers.pop(key, None)
                     _store.scope_keys.pop(key, None)
-                clear_selected_status()
-                _clear_connect_cooldowns(None if wildcard else selected_status)
+                clear_status(selected)
+                if wildcard:
+                    _clear_connect_cooldowns()
 
         with _store.lock:
             loop = _store.loop
@@ -622,9 +627,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                     logger.debug("Error during MCP shutdown: %s", exc)
 
     with _store.lock:
-        if not servers_snapshot:
-            clear_selected_status()
-        _clear_connect_cooldowns(None if wildcard else selected_status)
+        _clear_connect_cooldowns(None if wildcard else selected)
     _stop_mcp_loop(only_if_idle=not wildcard)
     if names is None:
         from tools.mcp.transport import _close_mcp_stderr_logs

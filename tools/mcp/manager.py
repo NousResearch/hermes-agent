@@ -351,9 +351,11 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
         return False
     _note_connect_success(server_name)
     with _store.lock:
-        _store.lazy_configs.pop(key, None)
-        stale_fingerprint = _store.lazy_fingerprints.pop(key, None)
-        cached_names = _store.lazy_tool_names.pop(key, None) or []
+        stale_fingerprint, cached_names = None, []
+        if _store.lazy_configs.get(key) is config:  # else dropped meanwhile, and maybe registered again
+            del _store.lazy_configs[key]
+            stale_fingerprint = _store.lazy_fingerprints.pop(key, None)
+            cached_names = _store.lazy_tool_names.pop(key, None) or []
         server = _store.servers.get(key)
         live_names = set(getattr(server, "_registered_tool_names", []) or [])
     phantom_names = [n for n in cached_names if n not in live_names]
@@ -488,17 +490,20 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
         entry = get_cached_entry(name, config_fingerprint(cfg))
         if not entry:
             continue
-        with _store.lock:
-            _store.connecting.discard(_server_key(name))
-        try:
-            names = _registration._register_from_cache_sync(name, cfg, entry)
-        except Exception as exc:
-            logger.warning("Failed lazy MCP registration for '%s': %s", name, exc)
+        with _store.publish_lock:
             with _store.lock:
-                if not _models._attempt_retired(_server_key(name)):
-                    _store.connecting.add(_server_key(name))
-            continue
+                retired = _models._attempt_retired(_server_key(name))
+            if not retired:
+                try:
+                    names = _registration._register_from_cache_sync(name, cfg, entry)
+                except Exception as exc:
+                    logger.warning("Failed lazy MCP registration for '%s': %s", name, exc)
+                    continue
+                with _store.lock:
+                    _store.end_connect(_server_key(name))
         eager_servers.pop(name, None)
+        if retired:
+            continue
         lazy_registered += len(names)
         lazy_server_count += 1
     return eager_servers, lazy_registered, lazy_server_count

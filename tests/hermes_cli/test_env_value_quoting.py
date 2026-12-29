@@ -25,7 +25,11 @@ from hermes_cli.config import load_env, save_env_value
         "sp ace $(id)",  # whitespace alone took the double-quote form, where `$(...)` still runs
         "abc;id",  # the rest of the value is a second command
         "https://hooks.example/x?a=1&b=2",  # `&` backgrounds the assignment, so the name stays unset
-        "a|b<c>d(e)f",
+        "a|b",
+        "a<b",
+        "a>b",
+        "a(b",
+        "a)b",
         "a\\$b",  # a lone backslash is literal in both readers
     ],
 )
@@ -66,6 +70,9 @@ def test_save_env_value_quotes_shell_special_characters(tmp_path, token):
         # Hermes and a sourcing shell both expand a template; quoting would hide it from the shell.
         ("${SOME_BASE}/v1", "SOME_SECRET=${SOME_BASE}/v1"),
         ("${SOME_BASE:-http://localhost:1}/v1", "SOME_SECRET=${SOME_BASE:-http://localhost:1}/v1"),
+        ("${SOME_URL:-https://h/x?a=1&b=(2)}", "SOME_SECRET=${SOME_URL:-https://h/x?a=1&b=(2)}"),
+        # Except where bash would run a process substitution in the default.
+        ("${SOME_BASE:-<(id)}", "SOME_SECRET='${SOME_BASE:-<(id)}'"),
         # python-dotenv unescapes these inside single quotes, so they would not read back.
         ("a\\\\b$c", "SOME_SECRET=a\\\\b$c"),
         ("a$b\\", "SOME_SECRET=a$b\\"),

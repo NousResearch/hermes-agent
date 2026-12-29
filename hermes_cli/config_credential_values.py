@@ -25,8 +25,9 @@ _BARE_MASKS = frozenset({"[redacted]", "<redacted>", "(redacted)", "redacted"})
 # that merely contains the word (``MyRedactedPassword123!``) is not a mask.
 _FENCED_REDACTED_RE = re.compile(r"(?i)([*#=_-])\1+\s*redacted\s*\1+")
 _ENV_REF_RE = re.compile(r"\$\{[^}]+\}")
-# The ``${NAME}`` / ``${NAME:-default}`` templates a shell and Hermes' own loader expand alike.
-_ENV_TEMPLATE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[A-Za-z0-9_./:@+-]*)?\}")
+# The ``${NAME}`` / ``${NAME:-default}`` templates a shell and Hermes' own loader expand alike. In a
+# default the shell takes ``;``, ``&``, ``|`` and parentheses as text, but bash still runs ``<(...)``.
+_ENV_TEMPLATE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}$`'\"\\~<>]*)?\}")
 _SHELL_ACTIVE_CHARS = frozenset("$`;&|<>()")
 # The redactor keeps context around the masked part: ``Bearer ***`` (auth header), ``123456789:***``
 # (Telegram bot id in file_read mode), ``xoxb-***`` (vendor prefix). Strip it before matching.

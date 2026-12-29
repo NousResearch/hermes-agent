@@ -78,13 +78,13 @@ def get_managed_dir() -> Optional[Path]:
 def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
     which must not read as "no managed scope". Nor must a link whose target is missing, or
-    something there that is not a directory."""
+    something there, or higher up the path, that is not a directory."""
     path = configured_managed_dir()
     if path is None:
         return
     try:
         mode = path.stat().st_mode
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
         if path.is_symlink():
             raise
         return

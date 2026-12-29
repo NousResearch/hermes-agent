@@ -170,7 +170,7 @@ sudo chmod 0644 /etc/hermes/config.yaml /etc/hermes/.env
 Changes take effect on the next Hermes start (a malformed managed file is logged
 loudly and ignored — it never blocks startup, but the admin should check
 `hermes doctor` to confirm the policy is being applied). One exception: while the
-managed file cannot be read (or is a link whose target is missing, or the managed directory's path holds something that is not a directory), the [kanban](./features/kanban.md) dispatcher claims no
+managed file cannot be read (or is a link whose target is missing, or the managed directory or, except on Windows, a parent of it is something other than a directory), the [kanban](./features/kanban.md) dispatcher claims no
 cards, since the file may pin `kanban.dispatch_profiles`.
 
 ## Security model and limitations (v1)

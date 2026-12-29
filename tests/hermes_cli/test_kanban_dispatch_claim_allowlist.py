@@ -305,19 +305,24 @@ def test_managed_link_without_its_target_is_not_an_absent_policy(
         assert spawned == [tid]
 
 
-@pytest.mark.parametrize("shape", ["file", pytest.param("link_to_file", marks=pytest.mark.platforms("posix"))])
+@pytest.mark.parametrize("shape", [
+    "file",
+    pytest.param("link_to_file", marks=pytest.mark.platforms("posix")),
+    pytest.param("file_as_parent", marks=pytest.mark.platforms("posix")),  # Windows reports a plain missing path
+])
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "cached"])
 def test_managed_dir_that_is_not_a_directory_is_not_an_absent_policy(
     kanban_home, all_assignees_spawnable, monkeypatch, shape, warm,
 ):
-    """Something other than a directory sits where the managed directory is configured: the
+    """Something other than a directory sits where the managed directory, or its parent, is configured: the
     administrator's list is unknown and no card is claimed. Nothing at the path is no managed policy."""
     (kanban_home / "config.yaml").write_text("kanban: {dispatch_profiles: [default]}\n", encoding="utf-8")
     good, plain, managed = (kanban_home / name for name in ("good", "plain", "managed"))
-    good.mkdir()
-    (good / "config.yaml").write_text("kanban: {dispatch_profiles: [sage]}\n", encoding="utf-8")
+    scope = "nested" if shape == "file_as_parent" else "."
+    (good / scope).mkdir(parents=True)
+    (good / scope / "config.yaml").write_text("kanban: {dispatch_profiles: [sage]}\n", encoding="utf-8")
     plain.write_text("not a directory\n", encoding="utf-8")
-    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed / scope))
     spawned = []
 
     def spawn(task, _workspace, board=None):
@@ -339,10 +344,10 @@ def test_managed_dir_that_is_not_a_directory_is_not_an_absent_policy(
             good.rename(managed)
             assert_refused("sage")
             managed.rename(good)
-        if shape == "file":
-            managed.write_text("not a directory\n", encoding="utf-8")
-        else:
+        if shape == "link_to_file":
             managed.symlink_to(plain)
+        else:
+            managed.write_text("not a directory\n", encoding="utf-8")
         assert_refused("none (fail-closed")
         managed.unlink()
         good.rename(managed)

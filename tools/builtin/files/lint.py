@@ -30,11 +30,14 @@ if TYPE_CHECKING:
 
 # Shell linters by extension (external toolchain). ``.tsx`` is deliberately absent:
 # it hits the "No linter" skip and LSP covers it when enabled.
+# ``{edition}`` in the .rs command is filled per-file by ``_rust_edition_flag``
+# (see it for WHY): bare ``rustfmt`` defaults to edition 2015 and phantom-rejects
+# 2018+ syntax (``async fn`` &c.) that the crate's real edition accepts.
 LINTERS = {
     '.js': 'node --check {file} 2>&1',
     '.ts': 'npx --no-install tsc --noEmit {file} 2>&1',
     '.go': 'go vet {file} 2>&1',
-    '.rs': 'rustfmt --check {file} 2>&1',
+    '.rs': 'rustfmt --check{edition} {file} 2>&1',
 }
 
 # Node linters Hermes runs on the host (local backend) under its PM-managed Node,
@@ -83,6 +86,66 @@ def _file_operand(path: str) -> str:
     ``@`` gets a ``./`` prefix.  The linters and ``cat`` otherwise take it for an option or (``tsc``)
     a response file, and ``tsc`` has no ``--`` separator to say otherwise."""
     return f"./{path}" if path.startswith(("-", "@")) else path
+
+
+def _read_toml(path: str) -> dict:
+    """Parse ``path`` as TOML; ``{}`` on any read/parse failure (edition stays unknown)."""
+    try:
+        with open(path, 'rb') as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _cargo_edition(cargo_toml: str) -> str | None:
+    """``package.edition`` from ``cargo_toml``, resolving ``workspace = true`` to
+    the workspace-root manifest's ``workspace.package.edition``. None if unset or
+    unreadable (callers add no ``--edition``)."""
+    edition = _read_toml(cargo_toml).get('package', {}).get('edition')
+    if isinstance(edition, str):
+        return edition
+    if not (isinstance(edition, dict) and edition.get('workspace') is True):
+        return None
+    # edition.workspace = true: the value lives in the workspace-root manifest,
+    # the nearest up-tree Cargo.toml carrying a [workspace] table.
+    d = os.path.dirname(os.path.dirname(os.path.abspath(cargo_toml)))
+    while True:
+        data = _read_toml(os.path.join(d, 'Cargo.toml'))
+        if 'workspace' in data:
+            ws = data['workspace'].get('package', {}).get('edition')
+            return ws if isinstance(ws, str) else None
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def _rust_edition_flag(path: str) -> str:
+    """The `` --edition <X>`` rustfmt needs to parse ``path``, or ``''`` to add none.
+
+    rustfmt resolves edition as: ``--edition`` > an ``edition`` in an up-tree
+    ``rustfmt.toml`` > its own default of 2015 — it never reads ``Cargo.toml``.
+    So a crate whose code is 2018+ (``async fn`` &c.) is parse-rejected under the
+    2015 default unless we pass the edition. We read the crate's real edition from
+    the nearest ``Cargo.toml`` and pass it, except when an ``rustfmt.toml`` already
+    sets one (rustfmt honors that; overriding it would be wrong). No edition found
+    anywhere: add nothing, keeping rustfmt's prior behavior.
+    """
+    d = os.path.dirname(os.path.abspath(path))
+    cargo_toml: str | None = None
+    while True:
+        for cfg in ('rustfmt.toml', '.rustfmt.toml'):
+            p = os.path.join(d, cfg)
+            if os.path.isfile(p) and 'edition' in _read_toml(p):
+                return ''  # rustfmt reads this itself; don't override
+        if cargo_toml is None and os.path.isfile(os.path.join(d, 'Cargo.toml')):
+            cargo_toml = os.path.join(d, 'Cargo.toml')
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    edition = _cargo_edition(cargo_toml) if cargo_toml else None
+    return f' --edition {edition}' if edition else ''
 
 
 def _looks_like_linter_unusable(base_cmd: str, output: str) -> bool:
@@ -212,7 +275,12 @@ class Linter:
             if not self.shell.has_command(base_cmd):
                 return LintResult(skipped=True, message=f"{base_cmd} not available")
             # Native Windows binaries need C:/... not MSYS /c/... (→ phantom ENOENT).
-            result = self.shell.run(linter_cmd.replace("{file}", self.shell.quote_native(_file_operand(path))), timeout=30)
+            # {edition} (only the .rs command has it) carries the crate's edition
+            # so rustfmt doesn't parse under its 2015 default; see _rust_edition_flag.
+            cmd = linter_cmd.replace("{file}", self.shell.quote_native(_file_operand(path)))
+            if "{edition}" in cmd:
+                cmd = cmd.replace("{edition}", _rust_edition_flag(path))
+            result = self.shell.run(cmd, timeout=30)
         if result.exit_code != 0 and _looks_like_linter_unusable(base_cmd, result.stdout):
             cleaned = strip_ansi(result.stdout).strip()
             # Collapse to one line — the npx banner is multi-line ASCII art.

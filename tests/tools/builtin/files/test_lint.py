@@ -22,6 +22,7 @@ from tools.builtin.files.lint import (
     _lint_toml_inproc as _lint_toml,
     _lint_yaml_inproc as _lint_yaml,
     _looks_like_linter_unusable,
+    _rust_edition_flag,
 )
 from agent.lsp.check import _format_lsp_block, _post_deferred, _queue_late_verdict
 from agent.lsp.manager import ResolveResult
@@ -278,6 +279,46 @@ def test_linter_tsconfig_and_untrusted_workspace_skip(tmp_path):
     with patch.object(ops.linter, "_lsp_will_handle", return_value=True):
         r_lsp = ops.linter.check(str(rs))
         assert r_lsp.skipped is True and "LSP" in r_lsp.message
+
+
+def test_rust_edition_flag_resolution(tmp_path):
+    # rustfmt never reads Cargo.toml and defaults to edition 2015, so _rust_edition_flag
+    # feeds it the crate's real edition. Cover each resolution path.
+
+    # Explicit package.edition -> that edition.
+    plain = tmp_path / "plain"
+    (plain / "src").mkdir(parents=True)
+    (plain / "Cargo.toml").write_text('[package]\nname = "p"\nedition = "2021"\n', encoding="utf-8")
+    plain_rs = plain / "src" / "lib.rs"
+    plain_rs.write_text("fn main() {}\n", encoding="utf-8")
+    assert _rust_edition_flag(str(plain_rs)) == " --edition 2021"
+
+    # edition.workspace = true -> resolved from the workspace-root manifest.
+    ws = tmp_path / "ws"
+    (ws / "m" / "src").mkdir(parents=True)
+    (ws / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["m"]\n[workspace.package]\nedition = "2024"\n', encoding="utf-8"
+    )
+    (ws / "m" / "Cargo.toml").write_text('[package]\nname = "m"\nedition.workspace = true\n', encoding="utf-8")
+    ws_rs = ws / "m" / "src" / "lib.rs"
+    ws_rs.write_text("fn main() {}\n", encoding="utf-8")
+    assert _rust_edition_flag(str(ws_rs)) == " --edition 2024"
+
+    # An rustfmt.toml with an edition wins: rustfmt honors it, so we add nothing.
+    override = tmp_path / "override"
+    (override / "src").mkdir(parents=True)
+    (override / "Cargo.toml").write_text('[package]\nname = "o"\nedition = "2018"\n', encoding="utf-8")
+    (override / "rustfmt.toml").write_text('edition = "2021"\n', encoding="utf-8")
+    override_rs = override / "src" / "lib.rs"
+    override_rs.write_text("fn main() {}\n", encoding="utf-8")
+    assert _rust_edition_flag(str(override_rs)) == ""
+
+    # No Cargo.toml anywhere -> no edition, keep rustfmt's prior behavior.
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    bare_rs = bare / "lib.rs"
+    bare_rs.write_text("fn main() {}\n", encoding="utf-8")
+    assert _rust_edition_flag(str(bare_rs)) == ""
 
 
 def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):

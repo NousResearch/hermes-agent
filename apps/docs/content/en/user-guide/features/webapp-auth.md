@@ -311,6 +311,7 @@ dashboard:
       scopes: "openid profile email"                             # optional (default)
       # client_secret: ""                                        # optional; prefer HERMES_DASHBOARD_OIDC_CLIENT_SECRET in .env
       id_token_leeway: 60                                        # optional; seconds of clock-skew tolerance
+      # allowed_emails: ["you@example.com"]                      # optional; only these accounts may sign in
 ```
 
 **Environment overrides** (non-empty env wins over `config.yaml`):

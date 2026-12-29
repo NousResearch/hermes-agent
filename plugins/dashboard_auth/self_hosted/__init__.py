@@ -5,9 +5,10 @@ endpoints from ``{issuer}/.well-known/openid-configuration``, builds the PKCE (S
 URL, exchanges the code, and verifies the **ID token** (the access token is opaque per spec)
 against the discovered ``jwks_uri`` with ``iss``/``aud`` pinned. Public and confidential
 (``client_secret`` layered on top of PKCE, never replacing it) clients both work. Config:
-``dashboard.oauth.self_hosted.{issuer,client_id,scopes,client_secret,id_token_leeway}`` or
-``HERMES_DASHBOARD_OIDC_*`` (leeway is config.yaml-only; default 60s of clock-skew tolerance
-for the ID token's time claims, ``0`` restores strict verification).
+``dashboard.oauth.self_hosted.{issuer,client_id,scopes,client_secret,id_token_leeway,allowed_emails}``
+or ``HERMES_DASHBOARD_OIDC_*`` (leeway and allowed_emails are config.yaml-only; leeway: default
+60s of clock-skew tolerance for the ID token's time claims, ``0`` restores strict verification;
+``allowed_emails``: when set, only those addresses may sign in).
 """
 
 from __future__ import annotations
@@ -17,11 +18,11 @@ import logging
 import threading
 import time
 import urllib.parse
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 import httpx
 
-from hermes_cli.dashboard_auth import LoginStart, ProviderError, Session
+from hermes_cli.dashboard_auth import InvalidCodeError, LoginStart, ProviderError, Session
 from plugins.dashboard_auth._shared import (
     DEFAULT_TOKEN_LEEWAY_SECONDS,
     JSON_HEADERS,
@@ -68,6 +69,20 @@ def _require_https_or_loopback(url: str, *, field: str) -> str:
     raise ProviderError(f"OIDC {field} must be https:// (or http on localhost), got {url!r}")
 
 
+def _normalize_email(email: str) -> str:
+    """Canonical form for allowlist compares: case-insensitive, and for ``@gmail.com`` without
+    dots in the local part (Google treats ``a.lice@gmail.com`` and ``alice@gmail.com`` as one
+    account)."""
+    local, _, domain = email.strip().lower().rpartition("@")
+    return f"{local.replace('.', '') if domain == 'gmail.com' else local}@{domain}"
+
+
+def _parse_allowed_emails(raw: Any) -> frozenset[str]:
+    """Normalized allowlist from a YAML list or a comma-separated string; empty = no list."""
+    items = raw.split(",") if isinstance(raw, str) else raw or ()
+    return frozenset(_normalize_email(str(item)) for item in items if str(item).strip())
+
+
 def _origin(url: str) -> tuple:
     """``(scheme, hostname, port)`` for an origin compare, with default ports
     normalised so ``https://h`` and ``https://h:443`` are the same origin."""
@@ -86,10 +101,13 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
     # Class-level default so partially-constructed instances (object.__new__ in
     # tests) still verify with the standard clock-skew leeway.
     _id_token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS
+    # ...and admit every account when no allowlist was configured.
+    _allowed_emails: frozenset[str] = frozenset()
 
     def __init__(
         self, *, issuer: str, client_id: str, scopes: str = _DEFAULT_SCOPES, client_secret: str = "",
         id_token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS,
+        allowed_emails: str | Sequence[str] | None = None,
     ) -> None:
         if not issuer:
             raise ValueError("issuer is required")
@@ -107,6 +125,7 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         # Empty/whitespace secret ⇒ public client, so a provisioned-but-blank secret
         # can't flip us into a broken confidential mode.
         self._client_secret = (client_secret or "").strip()
+        self._allowed_emails = _parse_allowed_emails(allowed_emails)
         # Discovery + JWKS resolve lazily so registration never hits the network
         # (the IDP may be down at boot; fail per-request instead).
         self._discovery: dict[str, Any] | None = None
@@ -278,6 +297,7 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         ``Session.access_token`` so the per-request ``verify_session`` re-verifies a real
         JWT; the opaque OAuth access token is not kept — the dashboard only needs identity."""
         email = str(claims.get("email", "") or "")
+        self._require_allowed_email(email)
         # Org/tenant is non-standard: accept common spellings, else join ``groups`` so
         # multi-tenant IDPs surface *something* (free-form string).
         org_id = claims.get("org_id") or claims.get("organization") or ""
@@ -288,6 +308,14 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
             self.name, claims, access_token=id_token, refresh_token=refresh_token, label="ID token", email=email,
             display_name=str(claims.get("name") or claims.get("preferred_username") or claims.get("nickname") or email or ""),
             org_id=str(org_id or ""))
+
+    def _require_allowed_email(self, email: str) -> None:
+        """Refuse an account that is not on a configured allowlist. Runs on verified claims at every
+        mint point (login, refresh, per-request verify). ``InvalidCodeError`` is the refusal each
+        of them already answers: a 400 with a LOGIN_FAILURE audit in the callback,
+        ``RefreshExpiredError`` on refresh, ``None`` from ``verify_session``."""
+        if self._allowed_emails and _normalize_email(email) not in self._allowed_emails:
+            raise InvalidCodeError("sign-in rejected: this account may not use this dashboard")
 
 
 # ---- Plugin entry point ----
@@ -318,7 +346,8 @@ def _settings() -> dict:
         # Credential: canonical home is the env var / ~/.hermes/.env. Empty ⇒ public client.
         "client_secret": setting("HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "client_secret"),
         # Clock-skew tolerance for ID-token exp/nbf/iat (config.yaml only; default 60s, 0 = strict).
-        "id_token_leeway": parse_leeway(oidc_cfg.get("id_token_leeway"))}
+        "id_token_leeway": parse_leeway(oidc_cfg.get("id_token_leeway")),
+        "allowed_emails": oidc_cfg.get("allowed_emails")}
 
 
 def register(ctx) -> None:
@@ -329,5 +358,6 @@ def register(ctx) -> None:
     if kw is not None:
         logger.info(
             "dashboard-auth-self-hosted: registered provider "
-            "(issuer=%s, client_id=%s, scopes=%r, confidential=%s, id_token_leeway=%ss)",
-            kw["issuer"], kw["client_id"], kw["scopes"], bool(kw["client_secret"]), kw["id_token_leeway"])  # never log the secret itself
+            "(issuer=%s, client_id=%s, scopes=%r, confidential=%s, id_token_leeway=%ss, email_allowlist=%s)",
+            kw["issuer"], kw["client_id"], kw["scopes"], bool(kw["client_secret"]), kw["id_token_leeway"],
+            kw["allowed_emails"] is not None)  # never log the secret or the addresses

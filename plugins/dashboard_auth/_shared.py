@@ -409,9 +409,9 @@ class JwtOAuthProvider(DashboardAuthProvider):
 
     def verify_session(self, *, access_token: str) -> Optional[Session]:
         # None on expiry/invalidity (middleware then tries refresh); a ProviderError
-        # (JWKS unreachable) bubbles up so middleware emits 503.
+        # (JWKS unreachable) bubbles up so middleware emits 503. ``_session`` may refuse
+        # verified claims too (the self-hosted sign-in allowlist): same None, not a 500.
         try:
-            claims = self._claims_for(access_token)
+            return self._session(access_token, "", self._claims_for(access_token))
         except InvalidCodeError:
             return None
-        return self._session(access_token, "", claims)

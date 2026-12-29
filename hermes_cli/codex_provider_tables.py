@@ -14,7 +14,7 @@ import logging
 import os
 import tomllib
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -62,34 +62,6 @@ def codex_provider_config(config_path: Optional[Path] = None) -> Optional[set[st
     if not isinstance(tables, dict):
         return None
     return {str(name) for name in tables}
-
-
-def model_provider_ids(config_path: Optional[Path] = None) -> Optional[set[str]]:
-    """Table names under ``[model_providers.*]``; ``None`` when the config is unknown."""
-    return codex_provider_config(config_path)
-
-
-def missing_model_provider_tables(
-    provider_ids: Iterable[str], config_path: Optional[Path] = None,
-) -> list[str]:
-    """``provider_ids`` with no matching ``[model_providers.*]`` table, in input order, de-duplicated.
-
-    An unknown config (``model_provider_ids`` returning ``None``) yields ``[]``: do not warn
-    when we cannot tell whether the table is missing.
-    """
-    known = model_provider_ids(config_path)
-    if known is None:
-        return []
-    missing: list[str] = []
-    seen: set[str] = set()
-    for raw in provider_ids:
-        provider_id = str(raw)
-        if provider_id in seen:
-            continue
-        seen.add(provider_id)
-        if provider_id not in known:
-            missing.append(provider_id)
-    return missing
 
 
 def model_provider_table_snippet(provider_id: str, *, base_url: str = "", env_key: str = "") -> str:

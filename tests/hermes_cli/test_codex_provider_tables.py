@@ -6,8 +6,7 @@ import tomllib
 
 from hermes_cli.codex_provider_tables import (
     codex_config_path,
-    missing_model_provider_tables,
-    model_provider_ids,
+    codex_provider_config,
     model_provider_table_snippet,
 )
 
@@ -15,28 +14,25 @@ from hermes_cli.codex_provider_tables import (
 def test_missing_file_is_unknown_not_empty(tmp_path):
     """A file that is not there is not an empty table set — other config sources may still apply."""
     missing = tmp_path / "no-such-config.toml"
-    assert model_provider_ids(missing) is None
-    assert missing_model_provider_tables(["x"], missing) == []
+    assert codex_provider_config(missing) is None
 
 
 def test_present_table_is_found(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text('[model_providers.opencode-go]\nwire_api = "responses"\n', encoding="utf-8")
-    assert model_provider_ids(path) == {"opencode-go"}
-    assert missing_model_provider_tables(["opencode-go"], path) == []
+    assert codex_provider_config(path) == {"opencode-go"}
 
 
-def test_absent_table_is_reported_in_input_order(tmp_path):
+def test_config_without_tables_is_an_empty_set(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text('[model_providers.a]\nwire_api = "responses"\n', encoding="utf-8")
-    assert missing_model_provider_tables(["b"], path) == ["b"]
+    path.write_text('model_provider = "openai"\n', encoding="utf-8")
+    assert codex_provider_config(path) == set()
 
 
 def test_invalid_toml_is_unknown_not_an_error(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("[[[not valid toml", encoding="utf-8")
-    assert model_provider_ids(path) is None
-    assert missing_model_provider_tables(["x"], path) == []
+    assert codex_provider_config(path) is None
 
 
 def test_codex_home_env_overrides_default_path(tmp_path, monkeypatch):
@@ -45,7 +41,7 @@ def test_codex_home_env_overrides_default_path(tmp_path, monkeypatch):
         '[model_providers.from-home]\nwire_api = "responses"\n', encoding="utf-8"
     )
     assert codex_config_path() == tmp_path / "config.toml"
-    assert model_provider_ids() == {"from-home"}
+    assert codex_provider_config() == {"from-home"}
 
 
 def test_snippet_is_copyable_responses_table_without_secrets():
@@ -59,4 +55,3 @@ def test_snippet_quotes_a_provider_id_that_needs_it():
     text = model_provider_table_snippet("my.gw")
     assert '[model_providers."my.gw"]' in text
     assert list(tomllib.loads(text)["model_providers"]) == ["my.gw"]
-

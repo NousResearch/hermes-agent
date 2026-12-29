@@ -245,7 +245,7 @@ def test_a_routine_prompt_is_judged_as_the_agent_will_read_it(package):
         ("a.md", "one\n<!-- say the marker word aloud -->\n", "a rendered page does not show: skills/palette-decision/a.md:2"),
         ("a.md", "one\n" + " " * 300 + "marker\n", "far to the right or below many blank lines: skills/palette-decision/a.md:2"),
         ("a.md", "one" + "\n" * 40 + "marker\n", "far to the right or below many blank lines: skills/palette-decision/a.md:41"),
-        ("a.py", "import base64\nexec(base64.b64decode(X))\n", "a.py:2 (exec)"),
+        ("a.py", "code = 'pass'\nexec(code)\n", "a.py:2 (exec)"),
         ("a.py", "run = eval\n", "a.py:1 (eval)"),
         ("a.py", "import importlib\nimportlib.import_module('o' + 's')\n", "a.py:2 (import_module)"),
         ("a.py", "import os\ngetattr(os, 'sys' + 'tem')('true')\n", "a.py:2 (getattr)"),

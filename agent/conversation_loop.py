@@ -16,8 +16,10 @@ from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
+from agent.billing_links import (
+    bills_claude_subscription, is_claude_route,
+)
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
-from agent.error_surface import auth_kind
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
@@ -536,7 +538,7 @@ def _billing_or_entitlement_message(
     # Anthropic Pro/Max OAuth surfaces "extra usage" exhaustion as a hard 400 — "add credits"
     # does not apply. ``unverified`` (#82154): the same 400 is returned for a server-side
     # content-filter rejection, so hedge and name the other cause. An API key (not ``oauth``) has no subscription.
-    if oauth and (provider or "").strip().lower() == "anthropic":
+    if oauth and is_claude_route(provider, base_url):
         switch = (
             "You can also switch to an Anthropic API key or another provider with "
             "/model <model> --provider <provider>."
@@ -577,7 +579,7 @@ def _billing_block_dict(
         from agent.billing_links import build_billing_block
         block = build_billing_block(
             provider=provider, base_url=str(base_url), model=model, message=message,
-            oauth=oauth and (provider or "").strip().lower() == "anthropic",
+            oauth=oauth and is_claude_route(provider, base_url),
         ).to_dict()
     except Exception:
         return None
@@ -688,7 +690,7 @@ def _print_billing_or_entitlement_guidance(
 ) -> bool:
     return _print_guidance(agent, _billing_or_entitlement_message(
         capability=capability, provider=provider, base_url=base_url, model=model,
-        unverified=unverified, oauth=auth_kind(provider, agent) == "oauth",
+        unverified=unverified, oauth=bills_claude_subscription(agent, base_url),
     ))
 
 

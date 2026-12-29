@@ -109,6 +109,64 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
     expect(timerText('9s').length).toBeGreaterThan(0)
   })
 
+  it('says what the wait is half a second after a tool finishes', () => {
+    render(<Harness messages={[userMessage('u1', 'read it'), assistant('a1', [toolCall('read_file', true)], true)]} />)
+
+    void act(() => vi.advanceTimersByTime(450))
+    expect(screen.queryByText('Reviewing tool output')).toBeNull()
+
+    void act(() => vi.advanceTimersByTime(100))
+    expect(screen.getByText('Reviewing tool output')).toBeTruthy()
+  })
+
+  it('never flashes a row through a run of quick tool calls', async () => {
+    // Finish-to-start gaps measured on a real gateway whose model answers in 80-400 ms.
+    const gaps = [187, 255, 343, 443, 162, 303, 395]
+    const call = (index: number, settled: boolean) => ({ ...toolCall('terminal', settled), toolCallId: `call-${index}` })
+
+    const run = (calls: number, settled: boolean) => (
+      <Harness
+        messages={[
+          userMessage('u1', 'look around'),
+          assistant('a1', Array.from({ length: calls }, (_, index) => call(index, index < calls - 1 || settled)), true)
+        ]}
+      />
+    )
+
+    const { container, rerender } = render(run(1, false))
+    const row = () => container.querySelector('[data-slot="aui_turn-activity"][data-state="active"]')
+    const flashed: number[] = []
+
+    for (const [index, gap] of gaps.entries()) {
+      rerender(run(index + 1, false))
+      await act(() => vi.advanceTimersByTimeAsync(40))
+      rerender(run(index + 1, true))
+      await act(() => vi.advanceTimersByTimeAsync(gap))
+
+      if (row()) {
+        flashed.push(gap)
+      }
+    }
+
+    expect(flashed).toEqual([])
+
+    // The run then really waits, and the row speaks.
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    expect(row()?.textContent).toContain('Reviewing tool output')
+  })
+
+  it('keeps the longer pause after text, where an ending turn would flash a row', () => {
+    const { container } = render(
+      <Harness messages={[userMessage('u1', 'hi'), assistant('a1', [{ type: 'text', text: 'Done.' }], true)]} />
+    )
+
+    void act(() => vi.advanceTimersByTime(1_900))
+    expect(container.querySelector('[data-slot="aui_turn-activity"]')).toBeNull()
+
+    void act(() => vi.advanceTimersByTime(200))
+    expect(container.querySelector('[data-slot="aui_turn-activity"]')).not.toBeNull()
+  })
+
   it('seats the live row as the tool card’s direct next sibling', async () => {
     // The portal inset keys off `[data-tool-group]/[data-tool-row] +` at the
     // message-content level. Parts renders its ranges as bare children (no

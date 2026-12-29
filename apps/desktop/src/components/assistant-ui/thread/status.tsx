@@ -8,6 +8,7 @@ import {
   lastPartIsSettledTool,
   resolveWaitStatus,
   tailContent,
+  TOOL_QUIET_S,
   toolNarratesWait,
   toolsAbove,
   TURN_QUIET_S,
@@ -529,10 +530,10 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   useEffect(() => {
     setQuietSince(undefined)
     const seenAt = Date.now()
-    const id = window.setTimeout(() => setQuietSince(seenAt), TURN_QUIET_S * 1000)
+    const id = window.setTimeout(() => setQuietSince(seenAt), (afterTool ? TOOL_QUIET_S : TURN_QUIET_S) * 1000)
 
     return () => window.clearTimeout(id)
-  }, [activity])
+  }, [activity, afterTool])
 
   // The user handing the turn back is progress too: a hidden setup prompt
   // starts a fresh turn under the card it answers, and an answered question
@@ -542,9 +543,9 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   useHandBackQuiet(awaitingInput, turnStartedAt, setQuietSince)
 
   // Every second the app claims to be working belongs to something. A named
-  // wait says what it is straight away; an unnamed gap has to go quiet for
-  // TURN_QUIET_S first, or a run of quick calls would strobe a row between
-  // each one. The two exemptions are waits already accounted for elsewhere: a
+  // wait says what it is straight away; an unnamed gap has to go quiet first
+  // (TOOL_QUIET_S after a tool, else TURN_QUIET_S), or a run of quick calls
+  // would strobe a row between each one. The two exemptions are waits already accounted for elsewhere: a
   // question the user is answering, and a tool call carrying its own timer.
   // A live local-model load is a named wait too — it must not wait out the
   // quiet window (the load IS the story from second one).

@@ -10,6 +10,8 @@ session's own profile would build with; the launch profile's session still sees 
 
 from __future__ import annotations
 
+import types
+
 import hermes_yaml as yaml
 import pytest
 
@@ -79,3 +81,15 @@ def test_tools_show_sections_follow_the_sessions_pin(two_homes):
     work, launch = _sections("work"), _sections("launch")
     assert "file" in work and "terminal" not in work, sorted(work)
     assert "terminal" in launch and "file" not in launch, sorted(launch)
+
+
+@pytest.mark.parametrize("built", [False, True])
+def test_a_session_without_toolsets_lists_none_as_enabled(two_homes, built):
+    """``[]`` is no toolsets; only ``None`` (nothing configured) means all of them."""
+    (server._hermes_home / "config.yaml").write_text("platform_toolsets:\n  cli: []\n", encoding="utf-8")
+    server._cfg_cache = server._cfg_mtime = server._cfg_path = None
+    if built:
+        two_homes["launch"]["agent"] = types.SimpleNamespace(enabled_toolsets=[], disabled_toolsets=None)
+    assert _enabled("launch") == set()
+    two_homes["launch"]["agent"] = types.SimpleNamespace(enabled_toolsets=None, disabled_toolsets=None)
+    assert {"terminal", "file"} <= _enabled("launch")

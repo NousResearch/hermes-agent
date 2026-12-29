@@ -234,13 +234,13 @@ def _session_toolsets(session) -> tuple:
 def _toolset_rows(params: dict, *, with_tools: bool) -> list[dict]:
     toolsets = _tools_mod("tools.toolsets")
     session = _sessions.get(params.get("session_id", ""))
-    enabled = set(_session_toolsets(session)[0] or [])
+    enabled = _session_toolsets(session)[0]  # None = all toolsets, [] = none
     items = []
     for name in sorted(toolsets.get_all_toolsets().keys()):
         if info := toolsets.get_toolset_info(name):
             row = {
                 "name": name, "description": info["description"], "tool_count": info["tool_count"],
-                "enabled": name in enabled if enabled else True}
+                "enabled": enabled is None or name in enabled}
             if with_tools:
                 row["tools"] = info["resolved_tools"]
             items.append(row)

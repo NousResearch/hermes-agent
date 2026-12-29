@@ -92,7 +92,7 @@ def _make_agent(
         _clear_preflight_cache=lambda: None,
         _notify_context_engine_compression=lambda *_a, **_kw: None,
         _is_using_custom_context_engine=False,
-        _ephemeral_system_prompt=None,
+        ephemeral_system_prompt=None,
         _prompt_builder_snapshot=None,
         flush_memory_session=lambda *_a, **_kw: None,
         _db_message_count=0,
@@ -241,9 +241,11 @@ def test_local_compress_followed_by_native_compress_commits_through_compress_con
     assert any(i.get("type") == "compaction" and i.get("encrypted_content") == "enc_blob_after_local_456" for i in items)
 
 
-def test_overflow_recovery_shortens_the_rows_instead_of_adding_a_checkpoint():
-    """The provider refused the request: recovery scores the rows, so a checkpoint that keeps them all
-    would read as no progress and end the turn."""
+@pytest.mark.parametrize("must_shorten", [
+    {"bypass_cooldown": True, "trigger": "overflow"}, {"trigger": "gateway_hygiene"}], ids=["overflow", "row_limit"])
+def test_callers_that_count_rows_get_a_summary_not_a_checkpoint(must_shorten):
+    """Overflow recovery and the gateway's message limit judge the stored rows. A checkpoint keeps them all:
+    the first would end the turn as "no progress", the second would compact again before every reply."""
     asked = []
 
     def fake_create(**kwargs):
@@ -256,9 +258,29 @@ def test_overflow_recovery_shortens_the_rows_instead_of_adding_a_checkpoint():
     automatic, _ = compress_context(agent, _sample_messages(), "System prompt", trigger="post_tool")
     assert len(asked) == 1 and len(automatic) == len(_sample_messages())
 
-    after_refusal, _ = compress_context(
-        agent, _sample_messages(), "System prompt", bypass_cooldown=True, trigger="overflow")
-    assert len(asked) == 1 and len(after_refusal) < len(_sample_messages())
+    shortened, _ = compress_context(agent, _sample_messages(), "System prompt", **must_shorten)
+    assert len(asked) == 1 and len(shortened) < len(_sample_messages())
+
+
+def test_checkpoint_request_sends_the_instructions_of_a_normal_turn():
+    """Other instructions mean another cache key (the whole chat is read again uncached) and, for a
+    subagent, a checkpoint written without its task."""
+    from agent.turn_context import effective_system_prompt
+
+    asked = []
+
+    def fake_create(**kwargs):
+        asked.append(kwargs)
+        return SimpleNamespace(status="completed", output=[
+            SimpleNamespace(type="compaction", id="cmp_1", encrypted_content="enc_blob")])
+
+    agent = _make_agent(responses_create=fake_create)
+    agent.ephemeral_system_prompt = "You are in a Telegram chat."
+    assert try_native_manual_compaction(
+        agent, _sample_messages(), system_message="Caller fragment", force=False, focus_topic=None) is not None
+    sent = {**asked[0], **(asked[0].get("extra_body") or {})}
+    assert sent["input"][0]["role"] == "developer"
+    assert sent["input"][0]["content"][0]["text"] == effective_system_prompt(agent, agent._cached_system_prompt)
 
 
 @pytest.mark.parametrize(

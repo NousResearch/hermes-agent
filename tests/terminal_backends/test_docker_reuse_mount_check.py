@@ -13,6 +13,8 @@ import pytest
 
 from terminal_backends import docker as docker_env
 
+_real_run = subprocess.run
+
 
 class FakeDocker:
     """``subprocess.run`` stand-in for pre-existing labeled containers.
@@ -330,3 +332,33 @@ def test_container_mounts_keep_the_spelling_of_the_setting(docker, make_env, lay
     docker.same_fingerprint = True
     env = make_env(volumes=["/mnt/c/share:/data"], shared_key="")
     assert env._container_id == "own" and ("/mnt/c/share", "/data") in env.container_mounts()
+
+
+@pytest.mark.platforms("posix")
+def test_real_paths_are_the_containers_own_answers(docker, make_env, tmp_path, monkeypatch):
+    """The command is run by ``sh`` here in place of ``docker exec``: same script, same ``readlink``."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "ne trc").write_text("x", encoding="utf-8")
+    (tmp_path / ".netrc").symlink_to(tmp_path / "data" / "ne trc")
+    (tmp_path / ".ssh").symlink_to(tmp_path / "missing" / "keys")
+    (tmp_path / "loop").symlink_to("loop")
+    env = make_env()
+    asked = [str(tmp_path / name) for name in (".netrc", "report.pdf", ".ssh", "loop", "data")]
+    seen = []
+
+    def exec_here(cmd, **kwargs):
+        seen.append(cmd[:3])
+        return _real_run(cmd[3:], **kwargs)
+
+    monkeypatch.setattr(docker_env.subprocess, "run", exec_here)
+    real = str(tmp_path.resolve())
+    assert env.real_paths(asked) == {
+        asked[0]: f"{real}/data/ne trc", asked[1]: f"{real}/report.pdf", asked[4]: f"{real}/data"}
+    assert seen == [["/usr/bin/docker", "exec", env._container_id]]
+    monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, "", "gone"))
+    assert env.real_paths(asked) == {}
+    monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, "/x\0", ""))
+    assert env.real_paths(asked) == {}  # not one answer per path
+    monkeypatch.setattr(docker_env.subprocess, "run", docker)
+    env._container_id = None
+    assert env.real_paths(asked) == {} and not docker.ran("exec")

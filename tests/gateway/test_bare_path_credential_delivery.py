@@ -1,6 +1,8 @@
 """A reply that names a home credential store in prose must neither upload it nor lose the name (#154893)."""
 
 import json
+import os
+import posixpath
 from pathlib import Path
 
 import pytest
@@ -410,9 +412,25 @@ class _MountedSandbox:
     container_mounts = DockerEnvironment.container_mounts
     _container_id, _inspected_mounts = "own", ("", None)
 
-    def __init__(self, files, mounts, link=""):
-        self.files, self.link = {*files, link}, link
+    def __init__(self, files, mounts, link="", answers=True):
+        self.files, self.link, self.answers, self.asked = {*files, link}, link, answers, 0
         self._all_run_args = [arg for spec in mounts for arg in ("-v", spec)]
+
+    def real_paths(self, paths):
+        """``readlink -f`` in the container: the target of a link is looked up in its mounts again."""
+        self.asked += 1
+        mounts = sorted(((Path(c), Path(h)) for h, c in self.container_mounts() if h), key=lambda m: -len(m[0].parts))
+
+        def real(path, hops=0):
+            for depth in range(2, len(path.parts) + 1):
+                at = Path(*path.parts[:depth])
+                on_host = next((h / at.relative_to(c) for c, h in mounts if at == c or c in at.parents), None)
+                if on_host is not None and on_host.is_symlink():
+                    to = posixpath.normpath(posixpath.join(at.parent, os.readlink(on_host), *path.parts[depth:]))
+                    return real(Path(to), hops + 1) if hops < 40 else ""
+            return path.as_posix()
+
+        return {path: to for path in paths if (to := real(Path(path)))} if self.answers else {}
 
     def fetch_realpath(self, path):
         return self.link if path == "/tmp/link.txt" else path
@@ -434,11 +452,12 @@ def sandbox(home, monkeypatch):
     monkeypatch.setattr("gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (cache,))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(volume / "claude-work"))
 
-    def attached(paths, *mounts, backend="docker", own_mounts=(), started_with=None, link=""):
+    def attached(paths, *mounts, backend="docker", own_mounts=(), started_with=None, link="", **container):
         volumes = [f"{volume / 'aws'}:/root/.aws", *mounts]
         monkeypatch.setenv("TERMINAL_ENV", backend)
         monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(volumes))
-        running = _MountedSandbox(paths, [*(volumes if started_with is None else started_with), *own_mounts], link)
+        running = _MountedSandbox(
+            paths, [*(volumes if started_with is None else started_with), *own_mounts], link, **container)
         monkeypatch.setattr("gateway.media_fetch._active_remote_env", lambda: running)
         monkeypatch.setitem(_active_environments, "sandbox-of-the-turn", running)
         media = [p for p, _ in BasePlatformAdapter.filter_media_delivery_paths([(p, False) for p in paths])]
@@ -465,6 +484,105 @@ def test_live_sandbox_does_not_hand_over_a_refused_store(sandbox, closed):
             folder.chmod(0o700)
     assert [Path(p).name for p in kept] == ["report.pdf"]
     assert attached(["/tmp/link.txt"], f"{volume}:/data", link="/data/aws/credentials") == []
+
+
+@pytest.fixture
+def linked(home, inferred, sandbox, monkeypatch):
+    """A running container of sandbox ``name`` with ``dotfiles`` at ``/data``; ``links`` are made in its folders."""
+    _volume, attached = sandbox
+    dotfiles, sandboxes = home.parent / "dotfiles", home.parent / "sandboxes" / "docker"
+
+    def run(links, named, *, name="default", container_home="/root", more=(), **container):
+        for folder in (dotfiles, *(sandboxes / n / leaf for n in (name, "other") for leaf in ("home", "workspace"))):
+            folder.mkdir(parents=True, exist_ok=True)
+            for rel in ("report.pdf", "notes.txt", "netrc", "keys/id_rsa", "b/.netrc", "b/notes.txt"):
+                (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+                (folder / rel).write_text("x", encoding="utf-8")
+        for link, target in links.items():
+            (sandboxes / name / link).parent.mkdir(parents=True, exist_ok=True)
+            (sandboxes / name / link).symlink_to(target)
+        monkeypatch.setenv("TERMINAL_DOCKER_ENV", json.dumps({"HOME": container_home}))
+        own = [f"{sandboxes / name / 'home'}:/root", f"{sandboxes / name / 'workspace'}:/workspace"]
+        kept = attached(named, f"{dotfiles}:/data", *more, own_mounts=own, **container)
+        return [(Path(p).parent.name, Path(p).name.split("_")[-1]) for p in kept]
+
+    return run, dotfiles, sandboxes
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("name, container_home, links, secret", [
+    ("default", "/root", {"home/.netrc": "/data/netrc"}, "netrc"),
+    ("default", "/root", {"home/.netrc": "../data/netrc"}, "netrc"),
+    ("default", "/root", {"home/.ssh": "/data/keys"}, "keys/id_rsa"),
+    ("default", "/root", {"home/.hermes/auth.json": "/data/netrc"}, "netrc"),
+    ("default", "/root", {"home/.netrc": "hop", "home/hop": "/root/../data/netrc"}, "netrc"),
+    ("default", "/root", {"home/.netrc": "/workspace/hop", "workspace/hop": "/data/netrc"}, "netrc"),
+    ("session_old", "/workspace", {"workspace/.netrc": "/data/netrc"}, "netrc"),
+    ("session_old", "/workspace/a/b", {"workspace/a": "/data"}, "b/.netrc"),  # a folder on the way to the home
+    ("default", "/root", {"home/.npmrc": ".npmrc", "home/.netrc": "/data/netrc"}, "netrc"),  # beside a loop
+])
+def test_sandbox_credentials_linked_to_a_container_path_are_refused(linked, name, container_home, links, secret):
+    """A link made inside the container names a container path, which is another place on this machine."""
+    run, dotfiles, _sandboxes = linked
+    kept = run(links, [f"/data/{secret}", "/data/notes.txt"], name=name, container_home=container_home)
+    assert kept == [("dotfiles", "notes.txt")]
+    assert validate_media_delivery_path(str(dotfiles / secret)) is None
+    assert validate_media_delivery_path(str(dotfiles / "report.pdf")) == str(dotfiles / "report.pdf")
+
+
+@pytest.mark.platforms("posix")
+def test_a_container_link_leads_to_the_folders_of_its_own_container(linked):
+    """Every sandbox has a ``/workspace``; the container that has the link says which one it means."""
+    run, dotfiles, sandboxes = linked
+    assert run({"home/.git-credentials": "/workspace/notes.txt"}, ["/workspace/notes.txt", "/workspace/report.pdf"]) == [
+        ("workspace", "report.pdf")]
+    assert validate_media_delivery_path(str(sandboxes / "default" / "workspace" / "notes.txt")) is None
+    for folder in (sandboxes / "other" / "workspace", sandboxes / "default" / "home", dotfiles):
+        assert validate_media_delivery_path(str(folder / "notes.txt")) == str(folder / "notes.txt")
+
+
+@pytest.mark.platforms("posix")
+def test_a_container_link_under_a_mounted_volume_leads_nowhere(linked):
+    """A volume mounted on the link's name hides the link from the container."""
+    run, dotfiles, _sandboxes = linked
+    (dotfiles / "ssh").mkdir(parents=True)
+    named, key = ["/data/keys/id_rsa"], str(dotfiles / "keys" / "id_rsa")
+    assert run({"home/.ssh": "/data/keys"}, named, more=[f"{dotfiles / 'ssh'}:/root/.ssh"]) == [("keys", "rsa")]
+    assert validate_media_delivery_path(key) == key
+    assert run({}, named) == []
+    assert validate_media_delivery_path(key) is None
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("over, refused", [("{other}:/data/b", "{other}/notes.txt"), ("named:/data/b", "")])
+def test_a_container_link_leads_into_the_deepest_mount(linked, over, refused):
+    """A volume mounted inside another hides the folder below it, and a named one is nowhere on this machine."""
+    run, dotfiles, sandboxes = linked
+    other = sandboxes / "other" / "home"
+    run({"home/.netrc": "/data/b/notes.txt"}, [], more=[over.format(other=other)])
+    assert validate_media_delivery_path(str(dotfiles / "b" / "notes.txt")) == str(dotfiles / "b" / "notes.txt")
+    assert validate_media_delivery_path(str(other / "report.pdf")) == str(other / "report.pdf")
+    if refused:
+        assert validate_media_delivery_path(refused.format(other=other)) is None
+
+
+@pytest.mark.platforms("posix")
+def test_a_container_is_asked_only_about_a_link_and_may_not_answer(linked, monkeypatch):
+    """Without a link on a credential path nothing runs in the container; one that is gone leaves the check as it was."""
+    run, dotfiles, sandboxes = linked
+    report, secret = str(dotfiles / "report.pdf"), str(dotfiles / "netrc")
+    (sandboxes / "default" / "home" / "report-link.pdf").parent.mkdir(parents=True)
+    (sandboxes / "default" / "home" / "report-link.pdf").symlink_to("/data/report.pdf")
+    assert run({}, ["/data/report.pdf"]) == [("dotfiles", "report.pdf")]
+    assert validate_media_delivery_path(report) == report
+    assert _active_environments["sandbox-of-the-turn"].asked == 0
+    assert run({"home/.netrc": "/data/netrc"}, ["/data/report.pdf"], answers=False) == [("dotfiles", "report.pdf")]
+    assert _active_environments["sandbox-of-the-turn"].asked == 2  # once for each of the two filters
+    assert validate_media_delivery_path(secret) == secret
+    monkeypatch.delattr(_MountedSandbox, "real_paths")  # a container of another kind
+    assert validate_media_delivery_path(report) == report and validate_media_delivery_path(secret) == secret
+    monkeypatch.setattr("tools.terminal_tool._active_environments", {})
+    assert validate_media_delivery_path(report) == report and validate_media_delivery_path(secret) == secret
 
 
 def test_live_sandbox_working_folder_bind_is_a_mount_too(sandbox):

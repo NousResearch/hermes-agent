@@ -256,16 +256,20 @@ def live_container_mounts(env) -> list[tuple[Path | None, Path]]:
     return [(Path(host) if host else None, Path(container)) for host, container in (recorded() if recorded else ())]
 
 
-def _running_container_mounts() -> list[tuple[Path, Path]]:
-    """Host folders mounted into the containers this process runs now. All of them: a reply is checked after its turn has
-    let go of the session, so there is no telling which container was the turn's own."""
+def _running_containers() -> list:
+    """The containers this process runs now. All of them: a reply is checked after its turn has let go of the
+    session, so there is no telling which container was the turn's own."""
     from gateway.platforms.base import _docker_env_active
     from tools.terminal_tool import _active_environments, _env_lock
 
     if not _docker_env_active():
         return []
     with _env_lock:
-        envs = list(_active_environments.values())
+        return list(_active_environments.values())
+
+
+def _running_container_mounts(envs: list) -> list[tuple[Path, Path]]:
+    """Host folders mounted into the running containers ``envs``."""
     return [(host, container) for env in envs for host, container in live_container_mounts(env) if host is not None]
 
 
@@ -369,20 +373,25 @@ def _holds_link(folder: str, tree: dict) -> bool:
     return False
 
 
+def _store_tree(stores: list[Path], container: Path) -> dict:
+    """The parts of ``stores`` below ``container``, as nested names for ``_holds_link``."""
+    from gateway.platforms.base import _path_is_within
+
+    tree: dict = {}
+    for store in stores:
+        node = tree
+        for name in store.relative_to(container).parts if _path_is_within(store, container) else ():
+            node = node.setdefault(name, {})
+    return tree
+
+
 def _mounts_for_target(
     target: Path, mounts: list[tuple[Path, Path]], homes: list[Path],
 ) -> list[tuple[Path, Path]]:
     """The ``mounts`` whose stores can be ``target``: it lies in the folder, or a store there is a link and so can
     lead anywhere. An old install has hundreds of sandboxes, and resolving every store in each is slow."""
-    from gateway.platforms.base import _path_is_within
-
-    stores, trees = _credential_stores(homes, []), {}
-    for container in {container for _, container in mounts}:
-        trees[container] = tree = {}
-        for store in stores:
-            node = tree
-            for name in store.relative_to(container).parts if _path_is_within(store, container) else ():
-                node = node.setdefault(name, {})
+    stores = _credential_stores(homes, [])
+    trees = {container: _store_tree(stores, container) for container in {container for _, container in mounts}}
     return [(host, container) for host, container in mounts
             if deny_path_under(target, host.resolve()) or _holds_link(str(host), trees[container])
             or any(_mounted_profile_homes(home, [(host, container)]) for home in homes)]
@@ -411,12 +420,33 @@ def _credential_stores(homes: list[Path], mounts: list[tuple[Path, Path]]) -> li
     return stores + [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
 
 
+def _container_link_targets(env, homes: list[Path]) -> list[Path]:
+    """Host places the credential stores of running container ``env`` lead to through links, as the container follows
+    them: a link made in there has a container path as its target, which is another place on this machine. The
+    container is asked, and only when this machine sees a link on such a path in one of its folders. A container
+    that is gone cannot be asked and no host path says what it mounted: its links lead where this machine follows them."""
+    seen = [(host, _container_path(str(container))) for host, container in live_container_mounts(env)]
+    mounts = [(host, container) for host, container in seen if host is not None]
+    stores = _credential_stores(homes, mounts)
+    ask = getattr(env, "real_paths", None)  # only the Docker backend has links this machine reads another way
+    if ask is None or not any(_holds_link(str(host), _store_tree(stores, container)) for host, container in mounts):
+        return []
+    led = []
+    for to in map(Path, ask([store.as_posix() for store in stores]).values()):
+        holding = [(host, container) for host, container in seen if container == to or container in to.parents]
+        deepest = max((len(container.parts) for _, container in holding), default=0)  # a named volume hides what is below
+        led += [host.joinpath(*to.parts[len(container.parts):]) for host, container in holding
+                if host is not None and len(container.parts) == deepest]
+    return led
+
+
 def docker_volume_credential_paths(target: Path | None = None) -> list[Path]:
     """Host side of the container home's credential stores in every mount a container path is looked up in, and in what
     a running container was started with, which stays readable there after the setting is edited; or only those that
     matter for the resolved host path ``target``."""
     try:
-        known = (*_configured_volume_mounts(), *_running_container_mounts())
+        running = _running_containers()
+        known = (*_configured_volume_mounts(), *_running_container_mounts(running))
         inferred = _inferred_docker_mounts()
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
@@ -428,7 +458,8 @@ def docker_volume_credential_paths(target: Path | None = None) -> list[Path]:
     # One path holds the other when the shorter one's parts lead the longer one's.
     return [host.joinpath(*store.parts[len(container.parts):])
             for store in _credential_stores(homes, mounts) for host, container in mounts
-            if all(a == b for a, b in zip(container.parts, store.parts))]
+            if all(a == b for a, b in zip(container.parts, store.parts))
+            ] + [led for env in running for led in _container_link_targets(env, homes)]
 
 
 async def stage_docker_media(

@@ -30,6 +30,7 @@ from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
+from approval.detection.self_kill import OWN_PROCESS_KILL_DESCRIPTION
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -782,6 +783,10 @@ DANGEROUS_PATTERNS = [
     # pattern above, so catch the structural form.
     (r'\bkill\b.*\$\(\s*(pgrep|pidof)\b', "kill process via pgrep/pidof expansion (self-termination)"),
     (r'\bkill\b.*`\s*(pgrep|pidof)\b', "kill process via backtick pgrep/pidof expansion (self-termination)"),
+    # The same through xargs, for `hermes` only: `pgrep chrome | xargs kill` is ordinary cleanup, and `-u hermes` is a user.
+    (r'\b(?:pgrep|pidof)\b(?:[^\n;&|]|\d>&\d){0,200}(?<!-[uU]\s)\bhermes\b(?:[^\n;&|]|\d>&\d){0,200}(?:\|(?!\|)[^\n;&|]{0,200}){0,2}'
+     r'\|(?!\|)\s*(?:sudo\s+(?:-\S+\s+)*)?xargs\b(?!\s+echo\b)[^\n;&|]{0,200}\bkill\b(?!\s+-(?:0|s\s*0)\b)',
+     "kill hermes/gateway process (self-termination)"),
     # launchctl-driven gateway stop/restart on macOS (label `ai.hermes.gateway`). Two independent lookaheads, NOT a
     # sequential match: a for-loop building the label from a list defined EARLIER (`for item in 'ai.hermes...'; do
     # launchctl bootout "$label"`) never has "hermes" after the verb, and that slipped past and restarted 4 gateways
@@ -958,7 +963,8 @@ _CONTENT_RULE_DESCRIPTIONS = frozenset({
 # owns, so an auxiliary-LLM APPROVE is not consent for them: smart mode asks the human instead of
 # consulting the guardian, and the answer covers that one command (no session/always grant).
 # Keep this list to actions that destroy state the agent did not create and cannot recreate.
-SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRIPT_OPAQUE_DESCRIPTION})
+SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRIPT_OPAQUE_DESCRIPTION,
+                                            OWN_PROCESS_KILL_DESCRIPTION})
 
 # Preserve approvals stored under the removed interpreter regex rules.
 _REMOVED_PATTERN_KEY_ALIASES = {

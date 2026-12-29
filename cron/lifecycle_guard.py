@@ -16,7 +16,7 @@ import shlex
 import signal
 import stat
 import sys
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -104,11 +104,14 @@ _KILL_VERB_RE = re.compile(r"(?i)\b(?:kill|taskkill|stop-process)\b")
 # an unrelated script that merely contains "hermes" (`hermes-polis/run.sh`, `my_hermes_bot.py`)
 # cannot match it. Same hermes+gateway pairing as Branch D, plus the module path.
 _GATEWAY_CMDLINE_TOKEN_RE = re.compile(r"(?i)hermes_cli|\bhermes\b[^\n]*\bgateway\b|\bgateway\b[^\n]*\bhermes\b")
+# The gateway's process is named `hermes` (hermes_cli/main.py sets it) and its command line holds that word, so a
+# killer whose whole pattern is `hermes` gets it too. A longer pattern (`hermes-polis`) names another process.
+_OWN_NAME_RE = re.compile(r"(?i)\s*\^?hermes[\s.*+?$]*")
 # Rejection text for Branch E, shared by every tool surface that runs the guard so the agent is
 # pointed at the ownership-scoped route (proc_* id / explicit PID) rather than the shell.
 HOST_INTERPRETER_KILL_REJECTION = (
     "Blocked: this command kills every process whose image/name matches the Python "
-    "interpreter, which is the process hosting this gateway (and this command). "
+    "interpreter or `hermes`, which is the process hosting this gateway (and this command). "
     "Stop only the process you own instead: process(action=\"kill\", session_id=\"proc_…\") "
     "for a background job Hermes started, or kill/taskkill by its explicit PID."
 )
@@ -146,6 +149,25 @@ def _pattern_reaches_host_interpreter(pattern: str, *, full_cmdline: bool, exact
     if not _is_interpreter_image(head, substring=not exact):
         return full_cmdline and bool(_GATEWAY_CMDLINE_TOKEN_RE.search(core))
     return not rest.strip() or bool(_ERE_WILDCARD_ONLY.match(rest)) or "hermes" in rest.lower()
+
+
+def _kills_own_name(segment: list[str]) -> bool:
+    """`pkill`/`killall` as the segment's command with `hermes` as its only pattern. Unlike the interpreter rows, a
+    mention does not count (a job prompt may say "never run pkill or killall on hermes"), nor does `pgrep hermes`:
+    scripts look for a running Hermes next to unrelated kills. A probe (`-0`) and the stack dump (`-USR2`) pass."""
+    start = next((i for i, token in enumerate(segment) if token not in _PID_SCAN_SYNTAX_PREFIXES), len(segment))
+    index = _executed_command_index(segment[start:])
+    if index is None or _executable_name(segment[start + index]) not in ("pkill", "killall"):
+        return False
+    args = segment[start + index + 1:]
+    if any(map(_is_nonlethal_signal_option, args)) or any(
+            option in ("-s", "--signal") and _is_nonlethal_signal(value) for option, value in pairwise(args)):
+        return False
+    value_options = _KILLER_VALUE_OPTIONS[_executable_name(segment[start + index])]
+    operands = [arg for previous, arg in pairwise(["", *args]) if arg[:1] != "-" and previous not in value_options]
+    # Text after a redirection is not a pattern (`pkill hermes 2>/dev/null`).
+    patterns = list(takewhile(lambda arg: not _REDIRECT_OPERATOR_RE.match(arg), operands))
+    return len(patterns) == 1 and _OWN_NAME_RE.fullmatch(patterns[0]) is not None
 
 
 def _killer_targets_host_interpreter(name: str, args: list[str]) -> bool:
@@ -213,6 +235,8 @@ def contains_host_interpreter_kill(text: str) -> bool:
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
     kill_verb_present = bool(_KILL_VERB_RE.search(normalized))
     for segment in _iter_command_segments(normalized):
+        if _kills_own_name(segment):
+            return True
         joined = " ".join(segment)
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
         # Python argv lists (`subprocess.run(["taskkill", "/IM", "python.exe"])`) re-split only when
@@ -333,6 +357,7 @@ _HERMES_GATEWAY_LABEL_RE = re.compile(r"(?i)\bhermes[.\-]?gateway\b")
 _SHELL_EXECUTABLES = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 _SHELL_OPTIONS_WITH_VALUES = frozenset({"-O", "+O", "-o", "+o"})
 _SHELL_COMMAND_FLAGS = {"-c", "--command"}
+_CLUSTERED_COMMAND_FLAG_RE = re.compile(r"-[abefhiklmnprstuvxBCEHPT]*c[abefhiklmnprstuvxBCEHPT]*")  # `bash -lc`
 _MAX_REFERENCED_SCRIPT_BYTES = 1024 * 1024
 _MAX_REFERENCED_SCRIPT_DEPTH = 8
 _CONTROL_CHARS = frozenset(";&|()")
@@ -1288,7 +1313,7 @@ def _iter_shell_command_payloads(command: str) -> Iterator[str]:
             continue
         arguments = segment[index + 1 :]
         for arg_index, argument in enumerate(arguments[:-1]):
-            if argument in _SHELL_COMMAND_FLAGS:
+            if argument in _SHELL_COMMAND_FLAGS or _CLUSTERED_COMMAND_FLAG_RE.fullmatch(argument):
                 yield arguments[arg_index + 1]
                 break
 

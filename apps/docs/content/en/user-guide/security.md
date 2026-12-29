@@ -58,7 +58,7 @@ The full set of keys:
 
 | Mode | Behavior |
 |------|----------|
-| **smart** (default) | Use an auxiliary LLM to assess risk. Low-risk commands (e.g., `python -c "print('hello')"`) are auto-approved for that command only. Genuinely dangerous commands are auto-denied. Commands with a specific serious risk (a force push to `main`, stopping a service, discarding uncommitted work) escalate to a manual prompt. One class never reaches the auxiliary LLM: `osascript` that can destroy work the agent did not create (closing a document with `saving no`, quitting an app, deleting files, sending keystrokes, `do shell script`), or whose script is not visible on the command line. Only the operator can consent to that, so it always prompts, and the answer covers that one command. |
+| **smart** (default) | Use an auxiliary LLM to assess risk. Low-risk commands (e.g., `python -c "print('hello')"`) are auto-approved for that command only. Genuinely dangerous commands are auto-denied. Commands with a specific serious risk (a force push to `main`, stopping a service, discarding uncommitted work) escalate to a manual prompt. Two classes never reach the auxiliary LLM: a `kill` of the Hermes process running the session, and `osascript` that can destroy work the agent did not create (closing a document with `saving no`, quitting an app, deleting files, sending keystrokes, `do shell script`), or whose script is not visible on the command line. Only the operator can consent to those, so they always prompt, and the answer covers that one command. |
 | **manual** | Always prompt the user for approval on dangerous commands. |
 | **off** | Disable all approval checks — equivalent to running with `--yolo`. All commands execute without prompts, and write calls on `trust: untrusted` MCP servers run without the trust prompt. An MCP server's declared spend limit still asks (see [YOLO mode](#yolo-mode)). |
 
@@ -124,9 +124,9 @@ User approval, YOLO mode, and `force=True` do not bypass this guard.
 
 The guard also refuses process killers aimed at the interpreter image the gateway
 runs as — `taskkill /F /IM python.exe`, `taskkill /FI "IMAGENAME eq python.exe"`,
-`Stop-Process -Name python`, `pkill -9 python3`, `killall python`, `pkill -f python`,
+`Stop-Process -Name python`, `pkill -9 python3`, `killall python`, `pkill -f python`, `pkill -f hermes`,
 and name-derived kills such as `pgrep python | xargs kill` — because a supervised
-gateway is literally a `python` process and such a command takes it (and the agent's
+gateway is literally a `python` process named `hermes` and such a command takes it (and the agent's
 own turn) down. Kills scoped to a process the agent owns pass: the `proc_*` id of a
 background job (`process(action="kill", …)`) or an explicit PID
 (`taskkill /F /PID <pid>`, `kill <pid>`). Other image names (`taskkill /F /IM notepad.exe`)
@@ -284,7 +284,8 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `find -exec rm` / `find -delete` | Find with destructive actions |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |
 | `sed -i` / `sed --in-place` on `/etc/` | In-place edit of system config |
-| `pkill`/`killall` hermes/gateway | Self-termination prevention |
+| `pkill`/`killall` hermes/gateway, `pgrep hermes \| xargs kill` | Self-termination prevention |
+| `kill <pid>` of the Hermes process running the session (local backend) | Self-termination prevention. Always a manual, one-time prompt, even in `smart` mode |
 | `gateway run` with `&`/`disown`/`nohup`/`setsid` | Prevents starting gateway outside service manager |
 | `docker stop/kill/restart`, `docker compose down/stop/kill/restart` | Container lifecycle (also catches global flags and `docker-compose`) |
 | `docker`/`podman` `rm`, `container rm/remove`, `volume rm/remove/prune`, `container/system prune`; `podman system reset`; `docker compose rm` / `docker-compose rm` | Container and volume destruction (`image rm`/`rmi`/`network rm` stay ungated: a pull or recreate restores them) |

@@ -4,14 +4,13 @@ PowerShell's comma binds tighter than `+`, so the list holds the parent folder i
 as cache folders, approved it, and a user lost their profile's application data.
 """
 
-import re
 import time
 
 import pytest
 
 from approval import context as approval_context
 from approval import gate
-from approval.detection.patterns import _PS_SPLIT_LIST_DELETE, _PS_SPLIT_LIST_DELETE_DESCRIPTION
+from approval.detection.powershell_lists import PS_SPLIT_LIST_DELETE_DESCRIPTION, deletes_over_split_list
 from approval.gate import check_all_command_guards, detect_dangerous_command
 
 DELETE_EACH = "{ if (Test-Path $p) { Get-ChildItem $p -Recurse -Force | Remove-Item -Recurse -Force } }"
@@ -49,7 +48,16 @@ def smart_cli(monkeypatch):
     REPORTED.replace("$env:LOCALAPPDATA", "$base"),
     REPORTED.replace("$env:LOCALAPPDATA", "${env:ProgramFiles(x86)}"),
     REPORTED.replace("$env:LOCALAPPDATA", "$root.FullName"),
-    REPORTED.replace("$env:LOCALAPPDATA", "$dirs[0]"),
+    REPORTED.replace("$env:LOCALAPPDATA", "$dirs[$i].FullName"),
+    REPORTED.replace("$env:LOCALAPPDATA", "[Environment]::GetFolderPath('LocalApplicationData')"),
+    REPORTED.replace("$env:TEMP, ", "(Join-Path $env:TEMP 'x'), ${env:ProgramFiles(x86)}, 'C:\\Program Files (x86)\\a', "),
+    REPORTED.replace("in @('C:\\Windows\\Temp', $env:TEMP, ", "in 'C:\\a', ").replace("foreach (", "foreach("),
+    REPORTED.replace("$env:TEMP, ", "$env:TEMP, # caches\n"),
+    REPORTED.replace("-NoProfile", "-NoProfile -ExecutionPolicy Bypass"),
+    REPORTED.replace("foreach", 'Write-Host \\"cleaning\\"; foreach').replace("$", "\\$"),
+    REPORTED.replace("powershell.exe", '"C:\\Program Files\\PowerShell\\7\\pwsh.exe"'),
+    REPORTED.replace("powershell.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+    REPORTED.replace("powershell.exe", "cmd /c powershell"),
     r"""pwsh -c "$p = 'C:\a', $env:APPDATA + '\npm-cache'; Remove-Item $p -Recurse" """,
     r"""powershell -Command "rm -Recurse -Force @('C:\a', $env:APPDATA + '\npm-cache')" """,
     r"""powershell -c "$p = 'C:\a', $env:APPDATA + '\npm-cache'; Get-ChildItem $p -Recurse -File | ri -Force" """,
@@ -75,15 +83,15 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
 
 @pytest.mark.parametrize("command", [
     r"""powershell -c "$p = 'C:\a', $env:APPDATA + '\b'; Get-ChildItem $p" """,
-    """git commit -m "Remove-Item: the list 'a', $x + 'b' splits" """,
+    """git commit -m "powershell Remove-Item: $p = @('a', $x + 'b') splits" """,
     """grep -n Remove-Item a.ps1; awk '{x = ($1, $2 + $3)}' f""",
 ])
 def test_a_list_without_a_delete_keeps_its_rule(command):
-    assert detect_dangerous_command(command)[1] != _PS_SPLIT_LIST_DELETE_DESCRIPTION
+    assert detect_dangerous_command(command)[1] != PS_SPLIT_LIST_DELETE_DESCRIPTION
 
 
 def test_long_lists_are_read_quickly():
-    command = 'powershell -c "Remove-Item $p; ' + "$x = ('a', $b, " * 200 + "; rm = (=" * 4_000 + '"'
+    script = "Remove-Item $p; " + "x(, (, $b, " * 20_000 + "$x[" * 20_000
     started = time.monotonic()
-    assert re.search(_PS_SPLIT_LIST_DELETE, command) is None
+    assert not deletes_over_split_list(script)
     assert time.monotonic() - started < 5

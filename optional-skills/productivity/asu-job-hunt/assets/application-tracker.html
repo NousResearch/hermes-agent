@@ -84,11 +84,11 @@
       display: inline-flex; align-items: center; min-height: 27px; padding: 2px 10px; border-radius: 99px;
       font-size: 12px; font-weight: 700; white-space: nowrap;
     }
-    .status-待投递 { color: #536174; background: #eef1f5; }
-    .status-已投递, .status-简历已投递, .status-投递成功, .status-新投递, .status-简历筛选中 { color: #285c9f; background: #eaf2ff; }
-    .status-待笔试, .status-笔试, .status-测评中, .status-评估中, .status-一面, .status-二面, .status-HR面 { color: #885b08; background: #fff5d6; }
+    .status-待投递, .status-待确认 { color: #536174; background: #eef1f5; }
+    .status-已投递, .status-简历已投递, .status-投递成功, .status-新投递, .status-简历筛选中, .status-筛选中 { color: #285c9f; background: #eaf2ff; }
+    .status-待笔试, .status-笔试, .status-测评中, .status-评估中, .status-面试, .status-一面, .status-二面, .status-HR面 { color: #885b08; background: #fff5d6; }
     .status-Offer { color: #16734d; background: #ddf8eb; }
-    .status-拒绝, .status-放弃, .status-已结束 { color: #ad3a2f; background: #ffebe8; }
+    .status-拒绝, .status-放弃, .status-已结束, .status-拒绝\/已结束 { color: #ad3a2f; background: #ffebe8; }
     .status-暂缓 { color: #6c49a8; background: #f1eaff; }
     .row-actions { display: flex; gap: 6px; white-space: nowrap; }
     .icon-button { padding: 6px 8px; border: 1px solid #d8e0eb; border-radius: 7px; color: var(--blue); background: #fff; font-size: 12px; }
@@ -206,7 +206,7 @@
   <script>
     (() => {
       const STORAGE_KEY = 'offer-skills-application-tracker-v1';
-      const statuses = ['待投递', '简历已投递', '已投递', '投递成功', '新投递', '简历筛选中', '待笔试', '笔试', '测评中', '评估中', '一面', '二面', 'HR面', 'Offer', '拒绝', '已结束', '暂缓', '放弃'];
+      const statuses = ['待投递', '简历已投递', '已投递', '投递成功', '新投递', '简历筛选中', '筛选中', '待确认', '待笔试', '笔试', '测评中', '评估中', '面试', '一面', '二面', 'HR面', 'Offer', '拒绝', '已结束', '拒绝/已结束', '暂缓', '放弃'];
       const $ = (selector) => document.querySelector(selector);
       const body = $('#recordBody');
       const emptyState = $('#emptyState');
@@ -260,12 +260,19 @@
       function recency(item) { return item.updatedAt || `${item.date || ''}T${item.time || ''}`; }
       function mergeRecords(current, incoming) {
         const byKey = new Map(current.map((item) => [recordKey(item), item]));
+        const usedIds = new Set(current.map((item) => item.id));
         let added = 0;
         let updated = 0;
         for (const item of incoming) {
           const key = recordKey(item);
           const previous = byKey.get(key);
-          if (!previous) { byKey.set(key, item); added += 1; continue; }
+          if (!previous) {
+            const id = usedIds.has(item.id) ? makeId() : item.id;
+            usedIds.add(id);
+            byKey.set(key, { ...item, id });
+            added += 1;
+            continue;
+          }
           if (recency(item) >= recency(previous)) { byKey.set(key, { ...previous, ...item, id: previous.id }); updated += 1; }
         }
         return { records: [...byKey.values()], added, updated };
@@ -309,7 +316,7 @@
           <td><span class="status status-${escapeHtml(item.status)}">${escapeHtml(item.status)}</span></td>
           <td>${escapeHtml(item.next || '-')}</td>
           <td class="note">${escapeHtml(item.note || '-')}</td>
-          <td><div class="row-actions"><button class="icon-button" data-edit="${item.id}" type="button">编辑</button><button class="icon-button delete" data-delete="${item.id}" type="button">删除</button></div></td>
+          <td><div class="row-actions"><button class="icon-button" data-edit="${escapeHtml(item.id)}" type="button">编辑</button><button class="icon-button delete" data-delete="${escapeHtml(item.id)}" type="button">删除</button></div></td>
         </tr>`).join('');
         emptyState.style.display = visible.length ? 'none' : 'block';
         $('#resultHint').textContent = `显示 ${visible.length} 条`;

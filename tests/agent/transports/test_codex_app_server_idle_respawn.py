@@ -18,7 +18,7 @@ class _Client:
         return self.alive
 
     def stderr_tail(self, n=20):
-        return ["idle exit"]
+        return ["MCP server: unauthenticated", "refresh token updated"]  # noise, not a broken codex login
 
     def close(self):
         self.closed = True

@@ -838,11 +838,17 @@ def _visible_control(match: re.Match) -> str:
     return chr(0x2400 + code) if code < 0x20 else "\u2421" if code == 0x7F else f"\\x{code:02x}"
 
 
+def _diff_rows(diff: str) -> list[str]:
+    """The diff's rows without their line ends. ``splitlines`` also breaks at VT, FF, FS-RS, NEL and a lone CR,
+    which are bytes of the file: those stay on the row they end, so the preview can show them."""
+    return [re.sub(r"(?:\r?\n|[\u2028\u2029])\Z", "", row) for row in diff.splitlines(keepends=True)]
+
+
 def _render_inline_unified_diff(diff: str) -> list[str]:
     """Render unified diff lines in Hermes' inline transcript style."""
     rendered: list[str] = []
     from_file = to_file = None
-    lines = diff.splitlines()
+    lines = _diff_rows(diff)
     headers = diff_file_header_rows(lines)
     for i, raw_line in enumerate(lines):
         raw_line = _DIFF_CONTROL_RE.sub(_visible_control, raw_line)
@@ -865,13 +871,13 @@ def _render_inline_unified_diff(diff: str) -> list[str]:
 def _split_unified_diff_sections(diff: str) -> list[str]:
     """Split a unified diff into per-file sections."""
     sections: list[list[str]] = [[]]
-    lines = diff.splitlines()
+    lines = diff.splitlines(keepends=True)
     headers = diff_file_header_rows(lines)
     for i, line in enumerate(lines):
         if i in headers and line.startswith("--- ") and sections[-1]:
             sections.append([])
         sections[-1].append(line)
-    return ["\n".join(section) for section in sections if section]
+    return ["".join(section) for section in sections if section]
 
 
 def _summarize_rendered_diff_sections(

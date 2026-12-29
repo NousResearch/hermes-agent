@@ -340,6 +340,10 @@ class TestEditDiffPreview:
         body = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in rendered]
         assert all(ch == "\t" or ch.isprintable() for line in body for ch in line), body
         assert "-t ␛]0;PWNED␇" in body and "+t\there ␛[2J␈\\x9b31m␡" in body
+        # Controls that ``splitlines`` treats as line ends are shown too; a CRLF line end is not one of them.
+        diff = "--- a/x\n+++ b/x\n@@ -1 +1,5 @@\n-old\r\n+a\x0b+b\x0c+c\x1c+d\x85+e\rf\n"
+        body = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in _summarize_rendered_diff_sections(diff)]
+        assert body[2:] == ["-old", "+a␋", "+b␌", "+c␜", "+d\\x85", "+e␍", "f"]
 
 
 class TestBuildToolLabel:

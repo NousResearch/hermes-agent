@@ -7,14 +7,18 @@ the order. ``events.csv`` has 1,200 records: without sorting, the leg scrolls th
 itself (keyboard End, then Page Up) and records that rows 501 and 1,200 are reachable,
 the status line's range and how many rows are mounted at each stop. ``big.csv`` has 100,000
 records: open time, the last row, and find reaching an unmounted row. ``changes.csv`` has an
-uncommitted edit, so it opens on Diff and is switched through Preview, Source and back:
+uncommitted edit, so it opens on Diff and is switched through Preview, Source and back.
+``parts.tsv`` has cells that start with a literal quote and ``spaced.csv`` has blank lines
+before the header and between records:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/csv_table_sort.py \\
         --expect "main.table=False" --expect "head.table=True" \\
         --expect "head.amount_sorted=2,10,25.5,missing" --expect "head.ids_sorted=010,007,100,001" \\
         --expect "head.row501_reachable=True" --expect "head.row1200_reachable=True" \\
         --expect "head.dom_bounded=True" --expect "head.big_last_row=True" --expect "head.copy_all_exact=True" \\
-        --expect "head.big_find=1/1 row 77777" --expect "head.modes=diff,rendered,source,rendered,diff"
+        --expect "head.big_find=1/1 row 77777" --expect "head.modes=diff,rendered,source,rendered,diff" \\
+        --expect 'head.parts_rows=1:"5 inch|2 / 2:"Ada" Lovelace|10 / 3:x\\ty|7' \\
+        --expect "head.spaced_rows=1:10|Ada / 2:2|Grace" --expect "head.spaced_header=amount:number,customer:text"
 
 ``CSV_TABLE_VIDEO=<dir>`` also records the page into ``<dir>/<leg>/``.
 """
@@ -27,6 +31,8 @@ import time
 from pathlib import Path
 
 ORDERS = 'id,customer,amount,note\n007,Ada,10,""\n010,Grace,2,rush\n001,Linus,,\n100,Barbara,25.5,gift\n'
+PARTS = 'part\tqty\n"5 inch\t2\n"Ada" Lovelace\t10\n"x\ty"\t7\n'
+SPACED = "\namount,customer\n10,Ada\n\n2,Grace\n\n"
 
 
 def _events() -> str:
@@ -97,6 +103,8 @@ def run(leg):
         _drive(leg, orders, events)
         _drive_big(leg, folder)
         _drive_modes(leg, _changed(folder))
+        _drive_records(leg, folder, "parts", ".tsv", PARTS, "Lovelace")
+        _drive_records(leg, folder, "spaced", ".csv", SPACED, "Grace")
     finally:
         if video:
             leg.record("video_frames", str(leg.stop_video()))
@@ -273,3 +281,19 @@ def _drive_modes(leg, path: Path) -> None:
         if label == "SOURCE":
             leg.shot("mode-source")
     leg.record("modes", ",".join(seen))
+
+
+def _drive_records(leg, folder: Path, name: str, suffix: str, text: str, marker: str) -> None:
+    """Open a small file and record what its table shows: numbered rows and typed headers."""
+    path = folder / f"{name}{suffix}"
+    path.write_text(text, encoding="utf-8")
+    open_in_preview(leg, path)
+    # A parse failure shows an alert instead of the rows, so either one ends the wait.
+    leg.wait_for(f"[...document.querySelectorAll('[data-find-scope=\"preview\"]')].some(e => {VISIBLE}"
+                 f" && (e.innerText.includes({json.dumps(marker)}) || e.querySelector('[role=\"alert\"]')))", 60, path.name)
+    leg.hold(1.0)
+    leg.shot(name)
+    leg.record(f"{name}_rows", active(leg, """t ? [...t.querySelectorAll('tbody tr[data-row-id]')].map(r => r.dataset.rowId + ':'
+        + [...r.querySelectorAll('td')].map(c => c.textContent).join('|')).join(' / ') : 'no table'""").replace("\t", "\\t"))
+    leg.record(f"{name}_header", active(leg, """t ? [...t.querySelectorAll('th[data-column-kind]')]
+        .map(h => h.innerText.trim() + ':' + h.dataset.columnKind).join(',') : 'no table'"""))

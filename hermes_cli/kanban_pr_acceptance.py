@@ -193,6 +193,9 @@ def collect_acceptance(contract: str, published_pr: str | None,
             if len(matching) > 1 and workflows is None:
                 workflows = _suite_workflows(repo, sha, profile_home)
             selected = _newest_per_workflow(matching, workflows or {}) + ([latest] if latest and app_id in (None, -1) else [])
+            bot_attribution = not selected and _eligible_bot_status(latest, context, app_id, runs, profile_home)
+            if bot_attribution and latest is not None:
+                selected = [latest]
             if not selected:
                 if latest and app_id is not None and app_id != -1:
                     outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
@@ -206,10 +209,14 @@ def collect_acceptance(contract: str, published_pr: str | None,
                 if classification == "failure" and is_run and _suite_cancelled(check, repo, profile_home):
                     classification = "pending"
                 outcomes.append(classification)
-                receipt["checks"].append({"name": context, "id": check["id"],
+                record = {"name": context, "id": check["id"],
                     "url": check.get("html_url") or check.get("target_url"),
                     "head_sha": check.get("head_sha", check.get("sha")),
-                    "classification": classification, "conclusion": outcome})
+                    "classification": classification, "conclusion": outcome}
+                if bot_attribution:
+                    record["attribution"] = {"method": "github_app_bot", "app_id": app_id,
+                                             "creator_id": check["creator"]["id"]}
+                receipt["checks"].append(record)
         # Re-read after all pages: old-head successes are never transferable.
         current = _api(f"repos/{repo}/pulls/{number}", profile_home=profile_home)
         if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
@@ -254,6 +261,47 @@ def _record_unverifiable_status(receipt: dict, status: dict, sha: str, app_id: i
 
 # A failed optional read (one that only refines evidence already in hand).
 _READ_ERRORS = (_GateAuthError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
+
+
+def _eligible_bot_status(status: dict | None, context: str, app_id: int | None,
+                         runs: list, profile_home: str | None) -> bool:
+    return bool(status and app_id not in (None, -1) and status.get("state") == "success"
+                and not any(r["name"] == context and r["app"]["id"] != app_id for r in runs)
+                and _status_from_app_bot(status, app_id, profile_home))
+
+
+def _status_from_app_bot(status: dict, app_id: int, profile_home: str | None) -> bool:
+    """Bind the status creator to GitHub's canonical App bot and pinned App."""
+    try:
+        if type(app_id) is not int or app_id <= 0:
+            return False
+        for field in ("app", "performed_via_github_app"):
+            if field in status and (not isinstance(status[field], dict) or status[field].get("id") != app_id
+                                    or type(status[field].get("id")) is not int):
+                return False
+        creator = status["creator"]
+        login = creator["login"]
+        match = re.fullmatch(r"([a-z0-9]+(?:-[a-z0-9]+)*)\[bot\]", login)
+        if not match or creator["type"] != "Bot":
+            return False
+        # GitHub documents the App bot login as the App slug followed by [bot]:
+        # https://github.com/actions/create-github-app-token#configure-git-cli-for-an-apps-bot-user
+        slug = match[1]
+        if type(creator["id"]) is not int or creator["id"] <= 0:
+            return False
+        if not isinstance(creator["node_id"], str) or not creator["node_id"]:
+            return False
+        app = _api(f"apps/{slug}", profile_home=profile_home)
+        if (type(app["id"]) is not int or app["id"] != app_id or app["slug"] != slug
+                or app["html_url"] != f"https://github.com/apps/{slug}"
+                or creator["html_url"] != app["html_url"]):
+            return False
+        bot = _api(f"users/{slug}%5Bbot%5D", profile_home=profile_home)
+        return (bot["html_url"] == app["html_url"] and bot["type"] == "Bot" and bot["login"] == login
+                and type(bot["id"]) is int and bot["id"] == creator["id"]
+                and bot["node_id"] == creator["node_id"])
+    except _READ_ERRORS:
+        return False
 
 
 def _suite_workflows(repo: str, sha: str, profile_home: str | None) -> dict:

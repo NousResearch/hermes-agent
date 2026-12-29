@@ -8,9 +8,11 @@ another). Here each attribute is one single-capability ``Protocol`` judged on th
 partial host keeps every attribute it does carry, ty checks the read that follows, and the defaults
 are ``CompactionConfig``'s, stated once.
 
-``compaction_config_of`` prefers an agent that already carries a ``CompactionConfig``
-(``agent.compaction_config``); until agent init installs one it assembles the value from the legacy
-attributes, refusing an invalid value field by field rather than the whole config.
+``compaction_config_of`` reads the ``CompactionConfig`` an agent carries (``AIAgent.compaction_config``, which
+``CompactionHostDefaults`` derives from the live flag attributes on every read, so a config reload, ``/model``
+or a TUI live reload that rewrites one flag is seen at once). A host without one (a gateway or TUI owner, a
+test double) gets the same assembly here (``assemble_compaction_config``): an invalid value is refused field by
+field rather than taking the whole config with it.
 
 Importing this module loads only the standard library and the stdlib-only ``agent.compaction.config``.
 """
@@ -23,10 +25,11 @@ from agent.compaction.config import CompactionConfig
 
 __all__ = [
     "abort_on_summary_failure", "agent_api_mode", "agent_base_url", "agent_engine", "agent_model", "agent_platform",
-    "agent_provider", "agent_session_db", "agent_session_id", "agent_tools", "compaction_attempt_id",
+    "agent_provider", "agent_session_db", "agent_session_id", "agent_tools", "assemble_compaction_config",
+    "compaction_attempt_id",
     "compaction_config_of", "context_default", "current_response_anchor", "effective_threshold_cap",
     "engine_threshold_percent", "inflight_turn_session_id", "last_real_prompt_tokens", "last_savings_pct",
-    "memory_store", "policy_snapshot", "summary_model", "summary_target_ratio", "turn_base_usage_anchor",
+    "memory_store", "policy_snapshot", "prompt_cache_event", "summary_model", "summary_target_ratio", "turn_base_usage_anchor",
     "usage_anchor",
 ]
 
@@ -131,6 +134,16 @@ def memory_store(agent: Any) -> Any:
     return agent._memory_store if isinstance(agent, MemoryStoreBound) else None
 
 
+@runtime_checkable
+class PromptCacheClockBound(Protocol):
+    _prompt_cache_clock: Any
+
+
+def prompt_cache_event(agent: Any) -> Any:
+    """The live route's last prompt-cache event (``agent.prompt_cache_clock`` owns it), or ``None`` before one."""
+    return agent._prompt_cache_clock if isinstance(agent, PromptCacheClockBound) else None
+
+
 # --- compaction flags -> CompactionConfig ----------------------------------------------------------------
 
 @runtime_checkable
@@ -144,8 +157,23 @@ class CompressionEnabledFlag(Protocol):
 
 
 @runtime_checkable
+class InPlaceFlag(Protocol):
+    compression_in_place: bool
+
+
+@runtime_checkable
 class CheckpointRequiredFlag(Protocol):
     compression_checkpoint_required: bool
+
+
+@runtime_checkable
+class MaxAttemptsFlag(Protocol):
+    max_compression_attempts: int
+
+
+@runtime_checkable
+class IdleCompactFlag(Protocol):
+    compression_idle_compact_after_seconds: int
 
 
 @runtime_checkable
@@ -154,8 +182,28 @@ class NativeCompactionFlag(Protocol):
 
 
 @runtime_checkable
+class NativeThresholdFlag(Protocol):
+    codex_responses_compact_threshold: Optional[int]
+
+
+@runtime_checkable
 class AppServerAutoFlag(Protocol):
     codex_app_server_auto_compaction: str
+
+
+@runtime_checkable
+class LockRefreshFlag(Protocol):
+    _compression_lock_refresh_interval: Optional[float]
+
+
+@runtime_checkable
+class HeartbeatFlag(Protocol):
+    _compression_activity_heartbeat_interval: float
+
+
+@runtime_checkable
+class AuxContextFlag(Protocol):
+    _aux_compression_context_length_config: Optional[int]
 
 
 @runtime_checkable
@@ -178,16 +226,37 @@ class ContextPinBound(Protocol):
     _config_context_length: Optional[int]
 
 
+@runtime_checkable
+class DelegateDepthBound(Protocol):
+    _delegate_depth: int
+
+
 def _legacy_flags(agent: Any) -> dict[str, Any]:
+    """Every ``CompactionConfig`` field the agent carries, keyed by field name (``agent_init`` installs each on
+    the attribute its protocol names)."""
     flags: dict[str, Any] = {}
     if isinstance(agent, CompressionEnabledFlag):
         flags["compression_enabled"] = agent.compression_enabled
+    if isinstance(agent, InPlaceFlag):
+        flags["compression_in_place"] = agent.compression_in_place
     if isinstance(agent, CheckpointRequiredFlag):
         flags["compression_checkpoint_required"] = agent.compression_checkpoint_required
+    if isinstance(agent, MaxAttemptsFlag):
+        flags["max_compression_attempts"] = agent.max_compression_attempts
+    if isinstance(agent, IdleCompactFlag):
+        flags["compression_idle_compact_after_seconds"] = agent.compression_idle_compact_after_seconds
     if isinstance(agent, NativeCompactionFlag):
         flags["codex_responses_native_compaction"] = agent.codex_responses_native_compaction
+    if isinstance(agent, NativeThresholdFlag):
+        flags["codex_responses_compact_threshold"] = agent.codex_responses_compact_threshold
     if isinstance(agent, AppServerAutoFlag):
         flags["codex_app_server_auto_compaction"] = agent.codex_app_server_auto_compaction
+    if isinstance(agent, LockRefreshFlag):
+        flags["compression_lock_refresh_interval"] = agent._compression_lock_refresh_interval
+    if isinstance(agent, HeartbeatFlag):
+        flags["compression_activity_heartbeat_interval"] = agent._compression_activity_heartbeat_interval
+    if isinstance(agent, AuxContextFlag):
+        flags["aux_compression_context_length_config"] = agent._aux_compression_context_length_config
     if isinstance(agent, PersistDisabledFlag):
         flags["persist_disabled"] = agent._persist_disabled
     if isinstance(agent, MemoryEnabledFlag):
@@ -196,21 +265,36 @@ def _legacy_flags(agent: Any) -> dict[str, Any]:
         flags["user_profile_enabled"] = agent._user_profile_enabled
     if isinstance(agent, ContextPinBound):
         flags["config_context_length"] = agent._config_context_length
+    if isinstance(agent, DelegateDepthBound):
+        flags["delegate_depth"] = agent._delegate_depth
     return flags
 
 
-def compaction_config_of(agent: Any) -> CompactionConfig:
-    """The agent's ``CompactionConfig``: the one it carries, else one assembled from its legacy flag
-    attributes. A flag the agent lacks, or holds an invalid value for, keeps the config's default."""
-    if isinstance(agent, ConfigHolder) and isinstance(agent.compaction_config, CompactionConfig):
-        return agent.compaction_config
+def assemble_compaction_config(agent: Any) -> CompactionConfig:
+    """A ``CompactionConfig`` built from the flag attributes ``agent`` carries right now. A flag the agent lacks,
+    or holds a value the config refuses, keeps the config's default; the other flags still apply."""
+    flags = _legacy_flags(agent)
+    try:
+        return CompactionConfig(**flags)
+    except (TypeError, ValueError):
+        pass
     config = CompactionConfig()
-    for name, value in _legacy_flags(agent).items():
+    for name, value in flags.items():
         try:
             config = config.replace(**{name: value})
         except (TypeError, ValueError):
             continue
     return config
+
+
+def compaction_config_of(agent: Any) -> CompactionConfig:
+    """The agent's ``CompactionConfig``: the one it carries (``AIAgent.compaction_config``), else one assembled
+    from whatever flag attributes the host has."""
+    if isinstance(agent, ConfigHolder):
+        held = agent.compaction_config
+        if isinstance(held, CompactionConfig):
+            return held
+    return assemble_compaction_config(agent)
 
 
 # --- turn state -------------------------------------------------------------------------------------------

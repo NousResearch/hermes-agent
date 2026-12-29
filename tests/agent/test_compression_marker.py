@@ -50,6 +50,8 @@ def test_real_renderers_emit_a_guard_visible_marker_never_the_imitable_idiom():
     for name, out in outputs.items():
         assert out and _COMPRESSION_MARKER_RE.search(out), (name, out[-300:] if out else out)
         assert not IMITABLE_MARKER_RE.search(out), (name, out[-300:])
-    # A budget too small for marker + content skips the straddler instead of a marker-only quote.
+    # A budget too small for marker + content skips the straddler instead of a marker-only quote. The oldest
+    # message (the opening brief) has its room reserved first, so it is one character here.
     fills_budget = [{"role": "user", "content": "u" * 3_998}] * 6  # 23,988 of the 24,000 budget
-    assert "chars omitted" not in _build_verbatim_user_section([{"role": "user", "content": "v" * 500}, *fills_budget])
+    opening = {"role": "user", "content": "o"}
+    assert "chars omitted" not in _build_verbatim_user_section([opening, {"role": "user", "content": "v" * 500}, *fills_budget])

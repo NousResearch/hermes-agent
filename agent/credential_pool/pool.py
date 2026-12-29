@@ -314,6 +314,28 @@ _SINGLE_USE_REFRESH_PROVIDERS = ("openai-codex", "xai-oauth", "anthropic")
 # holds instead of starving behind the whole chain of single-use refreshes (#124533).
 _REFRESH_SWEEP_SPACING_SECONDS = 0.5
 
+
+def oauth_entry_needs_refresh(provider: str, entry: PooledCredential) -> bool:
+    """Whether a pick refreshes *entry* before handing it out (read-only: decodes or compares expiry, no I/O)."""
+    if entry.auth_type != AUTH_TYPE_OAUTH:
+        return False
+    if provider == "anthropic" or plugin_refresh_hook(provider) is not None:
+        return plugin_row_is_expiring(entry)  # expiry-stamped rows: rotate 2 min ahead of expires_at_ms
+    if provider == "openai-codex":
+        return _codex_access_token_is_expiring(entry.access_token, CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS)
+    if provider == "xai-oauth":
+        return auth_mod._xai_access_token_is_expiring(
+            entry.access_token, auth_mod._xai_proactive_refresh_skew_seconds(entry.access_token),
+        )
+    # Nous refresh can require network access and happens when runtime
+    # credentials are actually resolved, not on enumeration/selection.
+    return False
+
+
+def pick_skips_unrefreshable(provider: str, entry: PooledCredential) -> bool:
+    """A due login a pick passes over without a network call: ``_refresh_entry`` returns None with no refresh token."""
+    return not entry.refresh_token and oauth_entry_needs_refresh(provider, entry)
+
 _REFRESH_TIMEOUT_ENV_VARS = {
     "openai-codex": "HERMES_CODEX_REFRESH_TIMEOUT_SECONDS",
     "xai-oauth": "HERMES_XAI_REFRESH_TIMEOUT_SECONDS",
@@ -1323,19 +1345,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             logger.debug("Failed to clear terminal Nous OAuth state: %s", clear_exc)
 
     def _entry_needs_refresh(self, entry: PooledCredential) -> bool:
-        if entry.auth_type != AUTH_TYPE_OAUTH:
-            return False
-        if self.provider == "anthropic" or plugin_refresh_hook(self.provider) is not None:
-            return plugin_row_is_expiring(entry)  # expiry-stamped rows: rotate 2 min ahead of expires_at_ms
-        if self.provider == "openai-codex":
-            return _codex_access_token_is_expiring(entry.access_token, CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS)
-        if self.provider == "xai-oauth":
-            return auth_mod._xai_access_token_is_expiring(
-                entry.access_token, auth_mod._xai_proactive_refresh_skew_seconds(entry.access_token),
-            )
-        # Nous refresh can require network access and happens when runtime
-        # credentials are actually resolved, not on enumeration/selection.
-        return False
+        return oauth_entry_needs_refresh(self.provider, entry)
 
     # ---- selection ---------------------------------------------------------
 
@@ -1577,6 +1587,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             entry = self._current_unlocked() or self._select_unlocked(refresh=False)[0]
         if entry is None:
             return None
+        if (error_context or {}).get("credit_hold"):
+            status_code = 429  # OpenRouter's in-flight 402: a throttle until its Retry-After, not an empty account
         _label = entry.label or entry.id[:8]
         if self._is_model_scoped_failure(status_code, model, failure_reason, error_context):
             # A generic Anthropic 429 (per-model rate limit) or a Codex account model

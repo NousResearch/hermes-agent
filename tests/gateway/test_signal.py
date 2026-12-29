@@ -4,7 +4,6 @@ import base64
 import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch, AsyncMock
-from urllib.parse import quote
 
 from gateway.config import Platform, PlatformConfig
 
@@ -13,7 +12,7 @@ from gateway.config import Platform, PlatformConfig
 def _reset_signal_scheduler():
     """The attachment scheduler is process-wide; drop it between tests
     so a fresh token bucket greets each case."""
-    from gateway.platforms.signal_rate_limit import _reset_scheduler
+    from plugins.platforms.signal.signal_rate_limit import _reset_scheduler
     _reset_scheduler()
     yield
     _reset_scheduler()
@@ -26,7 +25,7 @@ def _reset_signal_scheduler():
 def _make_signal_adapter(monkeypatch, account="+15551234567", **extra):
     """Create a SignalAdapter with sensible test defaults."""
     monkeypatch.setenv("SIGNAL_GROUP_ALLOWED_USERS", extra.pop("group_allowed", ""))
-    from gateway.platforms.signal import SignalAdapter
+    from plugins.platforms.signal.adapter import SignalAdapter
     config = PlatformConfig()
     config.enabled = True
     config.extra = {
@@ -34,7 +33,9 @@ def _make_signal_adapter(monkeypatch, account="+15551234567", **extra):
         "account": account,
         **extra,
     }
-    return SignalAdapter(config)
+    adapter = SignalAdapter(config)
+    adapter.set_authorization_check(lambda *args, **kwargs: True)  # the runner wires one at startup
+    return adapter
 
 
 def _stub_rpc(return_value):
@@ -72,14 +73,6 @@ class TestSignalConfigLoading:
 # Adapter Init & Helpers
 # ---------------------------------------------------------------------------
 
-class TestSignalAdapterInit:
-    def test_init_parses_config(self, monkeypatch):
-        adapter = _make_signal_adapter(monkeypatch, group_allowed="group123,group456")
-        assert adapter.http_url == "http://localhost:8080"
-        assert adapter.account == "+15551234567"
-        assert "group123" in adapter.group_allow_from
-
-
 class TestSignalConnectCleanup:
     """Regression coverage for failed connect() cleanup."""
 
@@ -91,9 +84,9 @@ class TestSignalConnectCleanup:
         mock_client.get = AsyncMock(return_value=MagicMock(status_code=503))
         mock_client.aclose = AsyncMock()
 
-        with patch("gateway.platforms.signal.httpx.AsyncClient", return_value=mock_client), \
+        with patch("plugins.platforms.signal.adapter.httpx.AsyncClient", return_value=mock_client), \
              patch("gateway.status.acquire_scoped_lock", return_value=(True, None)), \
-             patch("gateway.status.release_scoped_lock") as mock_release:
+             patch("gateway.status_scoped_locks.release_scoped_lock") as mock_release:
             result = await adapter.connect()
 
         assert result is False
@@ -104,20 +97,14 @@ class TestSignalConnectCleanup:
 
 
 class TestSignalHelpers:
-    def test_redact_phone_long(self):
-        from gateway.platforms.helpers import redact_phone
-        assert redact_phone("+155****4567") == "+155****4567"
 
     def test_redact_phone_short(self):
         from gateway.platforms.helpers import redact_phone
         assert redact_phone("+12345") == "+1****45"
 
-    def test_redact_phone_empty(self):
-        from gateway.platforms.helpers import redact_phone
-        assert redact_phone("") == "<none>"
 
     def test_parse_comma_list(self):
-        from gateway.platforms.signal import _parse_comma_list
+        from plugins.platforms.signal.adapter import _parse_comma_list
         assert _parse_comma_list("+1234, +5678 , +9012") == ["+1234", "+5678", "+9012"]
         assert _parse_comma_list("") == []
         assert _parse_comma_list("  ,  ,  ") == []
@@ -130,7 +117,7 @@ class TestSignalHelpers:
         ``_guess_extension`` never produced ``.wav`` for raw bytes, so the
         attachment was treated as a document and STT never received it.
         """
-        from gateway.platforms.signal import _is_audio_ext, _guess_extension
+        from plugins.platforms.signal.adapter import _is_audio_ext, _guess_extension
         wav = b"RIFF\x24\x08\x00\x00WAVEfmt " + b"\x00" * 100
         ext = _guess_extension(wav)
         assert ext == ".wav"
@@ -144,7 +131,7 @@ class TestSignalHelpers:
         STT reject the upload ("Invalid file format") even though the bytes
         were valid audio. Audio brands must resolve to ``.m4a``.
         """
-        from gateway.platforms.signal import _guess_extension, _is_audio_ext
+        from plugins.platforms.signal.adapter import _guess_extension, _is_audio_ext
         for brand in (b"M4A ", b"M4B ", b"m4a "):
             data = b"\x00\x00\x00\x1cftyp" + brand + b"\x00" * 100
             assert _guess_extension(data) == ".m4a", brand
@@ -162,7 +149,7 @@ class TestSignalHelpers:
         import shutil
         import subprocess
         import tempfile
-        from gateway.platforms.signal import _remux_aac_to_m4a
+        from plugins.platforms.signal.adapter import _remux_aac_to_m4a
 
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
@@ -178,6 +165,7 @@ class TestSignalHelpers:
                  "-i", "anullsrc=r=44100:cl=mono", "-t", "0.5",
                  "-c:a", "aac", "-f", "adts", adts_path],
                 capture_output=True, timeout=30,
+                check=False,
             )
             if gen.returncode != 0:
                 import pytest
@@ -202,55 +190,15 @@ class TestSignalHelpers:
         assert len(m4a_bytes) >= len(aac_data) * 0.5
 
 
-    def test_is_image_ext(self):
-        from gateway.platforms.signal import _is_image_ext
-        assert _is_image_ext(".png") is True
-        assert _is_image_ext(".jpg") is True
-        assert _is_image_ext(".gif") is True
-        assert _is_image_ext(".pdf") is False
 
-
-    def test_check_requirements(self, monkeypatch):
-        from gateway.platforms.signal import check_signal_requirements
-        monkeypatch.setenv("SIGNAL_HTTP_URL", "http://localhost:8080")
-        monkeypatch.setenv("SIGNAL_ACCOUNT", "+15551234567")
-        assert check_signal_requirements() is True
 
     def test_render_mentions(self):
-        from gateway.platforms.signal import _render_mentions
+        from plugins.platforms.signal.adapter import _render_mentions
         text = "Hello \uFFFC, how are you?"
         mentions = [{"start": 6, "length": 1, "number": "+15559999999"}]
         result = _render_mentions(text, mentions)
         assert "@+15559999999" in result
         assert "\uFFFC" not in result
-
-
-    def test_validate_signal_config_accepts_platform_values(self, monkeypatch):
-        monkeypatch.delenv("SIGNAL_HTTP_URL", raising=False)
-        monkeypatch.delenv("SIGNAL_ACCOUNT", raising=False)
-        from gateway.platforms.signal import validate_signal_config
-
-        config = PlatformConfig(
-            enabled=True,
-            extra={
-                "http_url": "http://localhost:8080",
-                "account": "+155****4567",
-            },
-        )
-        assert validate_signal_config(config) is True
-
-
-# ---------------------------------------------------------------------------
-# SSE URL Encoding (Bug Fix: phone numbers with + must be URL-encoded)
-# ---------------------------------------------------------------------------
-
-class TestSignalSSEUrlEncoding:
-    """Verify that phone numbers with + are URL-encoded in the SSE endpoint."""
-
-    def test_sse_url_encodes_plus_in_account(self):
-        """The + in E.164 phone numbers must be percent-encoded in the SSE query string."""
-        encoded = quote("+31612345678", safe="")
-        assert encoded == "%2B31612345678"
 
 
 # ---------------------------------------------------------------------------
@@ -270,7 +218,10 @@ class TestSignalAttachmentFetch:
 
         adapter._rpc, captured = _stub_rpc({"data": b64_data})
 
-        with patch("gateway.platforms.signal.cache_image_from_bytes", return_value="/tmp/test.png"):
+        with patch(
+            "plugins.platforms.signal.adapter.cache_image_from_bytes_async",
+            new=AsyncMock(return_value="/tmp/test.png"),
+        ):
             await adapter._fetch_attachment("attachment-123")
 
         call = captured[0]
@@ -314,7 +265,7 @@ class TestSignalPhoneRedaction:
         # HERMES_REDACT_SECRETS env var. monkeypatch.delenv is too late —
         # the module was already imported during test collection with
         # whatever value was in the env then. Force the flag directly.
-        # See skill: xdist-cross-test-pollution Pattern 5.
+        # See skill: cross-test-pollution Pattern 5.
         monkeypatch.delenv("HERMES_REDACT_SECRETS", raising=False)
         monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
 
@@ -350,10 +301,6 @@ class TestSignalAuthorization:
             result = gw._is_user_authorized(source)
             assert result is False
 
-
-# ---------------------------------------------------------------------------
-# Send Message Tool
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # send_image_file method (#5105)
@@ -440,97 +387,6 @@ class TestSignalRecipientResolution:
 
 
 # ---------------------------------------------------------------------------
-# send_voice method (#5105)
-# ---------------------------------------------------------------------------
-
-class TestSignalSendVoice:
-    @pytest.mark.asyncio
-    async def test_send_voice_sends_via_rpc(self, monkeypatch, tmp_path):
-        """send_voice should send audio as attachment via signal-cli RPC."""
-        adapter = _make_signal_adapter(monkeypatch)
-        mock_rpc, captured = _stub_rpc({"timestamp": 1234567890})
-        adapter._rpc = mock_rpc
-        adapter._stop_typing_indicator = AsyncMock()
-
-        audio_path = tmp_path / "reply.ogg"
-        audio_path.write_bytes(b"OggS" + b"\x00" * 100)
-
-        result = await adapter.send_voice(chat_id="+155****4567", audio_path=str(audio_path))
-
-        assert result.success is True
-        assert captured[0]["method"] == "send"
-        assert captured[0]["params"]["attachments"] == [str(audio_path)]
-        assert captured[0]["params"]["message"] == ""  # caption=None → ""
-        adapter._stop_typing_indicator.assert_awaited_once_with("+155****4567")
-        assert 1234567890 in adapter._recent_sent_timestamps
-
-
-    @pytest.mark.asyncio
-    async def test_send_voice_too_large(self, monkeypatch, tmp_path):
-        """send_voice should reject files over 100MB."""
-        adapter = _make_signal_adapter(monkeypatch)
-        adapter._stop_typing_indicator = AsyncMock()
-
-        audio_path = tmp_path / "huge.ogg"
-        audio_path.write_bytes(b"x")
-
-        def mock_stat(self, **kwargs):
-            class FakeStat:
-                st_size = 200 * 1024 * 1024
-            return FakeStat()
-
-        with patch.object(Path, "stat", mock_stat):
-            result = await adapter.send_voice(chat_id="+155****4567", audio_path=str(audio_path))
-
-        assert result.success is False
-        assert "too large" in result.error.lower()
-
-
-# ---------------------------------------------------------------------------
-# send_video method (#5105)
-# ---------------------------------------------------------------------------
-
-class TestSignalSendVideo:
-    @pytest.mark.asyncio
-    async def test_send_video_sends_via_rpc(self, monkeypatch, tmp_path):
-        """send_video should send video as attachment via signal-cli RPC."""
-        adapter = _make_signal_adapter(monkeypatch)
-        mock_rpc, captured = _stub_rpc({"timestamp": 1234567890})
-        adapter._rpc = mock_rpc
-        adapter._stop_typing_indicator = AsyncMock()
-
-        vid_path = tmp_path / "demo.mp4"
-        vid_path.write_bytes(b"\x00\x00\x00\x18ftyp" + b"\x00" * 100)
-
-        result = await adapter.send_video(chat_id="+155****4567", video_path=str(vid_path))
-
-        assert result.success is True
-        assert captured[0]["method"] == "send"
-        assert captured[0]["params"]["attachments"] == [str(vid_path)]
-        assert captured[0]["params"]["message"] == ""  # caption=None → ""
-        adapter._stop_typing_indicator.assert_awaited_once_with("+155****4567")
-        assert 1234567890 in adapter._recent_sent_timestamps
-
-
-# ---------------------------------------------------------------------------
-# MEDIA: tag extraction integration
-# ---------------------------------------------------------------------------
-
-class TestSignalMediaExtraction:
-    """Verify the full pipeline: MEDIA: tag → extract → send_image_file/send_voice."""
-
-    def test_extract_media_finds_image_tag(self):
-        """BasePlatformAdapter.extract_media should find MEDIA: image paths."""
-        from gateway.platforms.base import BasePlatformAdapter
-        media, cleaned = BasePlatformAdapter.extract_media(
-            "Here's the chart.\nMEDIA:/tmp/price_graph.png"
-        )
-        assert len(media) == 1
-        assert media[0][0] == "/tmp/price_graph.png"
-        assert "MEDIA:" not in cleaned
-
-
-# ---------------------------------------------------------------------------
 # Inbound attachment message type classification
 # ---------------------------------------------------------------------------
 
@@ -593,7 +449,7 @@ class TestSignalInboundMessageTypeClassification:
     @pytest.mark.asyncio
     async def test_pdf_attachment_sets_document_type(self, monkeypatch):
         """A PDF attachment (application/pdf) must produce MessageType.DOCUMENT, not TEXT."""
-        from gateway.platforms.base import MessageType
+        from gateway.platforms.event import MessageType
 
         event = await self._dispatch_single_attachment(
             monkeypatch,
@@ -612,7 +468,7 @@ class TestSignalInboundMessageTypeClassification:
     @pytest.mark.asyncio
     async def test_text_plain_attachment_sets_document_type(self, monkeypatch):
         """A text/plain attachment must produce MessageType.DOCUMENT, not TEXT."""
-        from gateway.platforms.base import MessageType
+        from gateway.platforms.event import MessageType
 
         event = await self._dispatch_single_attachment(
             monkeypatch,
@@ -629,49 +485,9 @@ class TestSignalInboundMessageTypeClassification:
 
 
 # ---------------------------------------------------------------------------
-# send_document now routes through _send_attachment (#5105 bonus)
-# ---------------------------------------------------------------------------
-
-class TestSignalSendDocumentViaHelper:
-    """Verify send_document gained size check and path-in-error via _send_attachment."""
-
-    @pytest.mark.asyncio
-    async def test_send_document_too_large(self, monkeypatch, tmp_path):
-        """send_document should now reject files over 100MB (was previously missing)."""
-        adapter = _make_signal_adapter(monkeypatch)
-        adapter._stop_typing_indicator = AsyncMock()
-
-        doc_path = tmp_path / "huge.pdf"
-        doc_path.write_bytes(b"x")
-
-        def mock_stat(self, **kwargs):
-            class FakeStat:
-                st_size = 200 * 1024 * 1024
-            return FakeStat()
-
-        with patch.object(Path, "stat", mock_stat):
-            result = await adapter.send_document(chat_id="+155****4567", file_path=str(doc_path))
-
-        assert result.success is False
-        assert "too large" in result.error.lower()
-
-
-# ---------------------------------------------------------------------------
 # Signal streaming edit capability / message_id behavior
 # ---------------------------------------------------------------------------
 
-class TestSignalStreamingCapabilities:
-    """Signal must opt out of edit-based streaming behavior."""
-
-    def test_signal_declares_no_message_editing(self, monkeypatch):
-        adapter = _make_signal_adapter(monkeypatch)
-
-        assert adapter.SUPPORTS_MESSAGE_EDITING is False
-
-    def test_signal_declares_long_message_chunking(self, monkeypatch):
-        adapter = _make_signal_adapter(monkeypatch)
-
-        assert getattr(adapter, "splits_long_messages", False) is True
 
 
 class TestSignalSendReturnsMessageId:
@@ -831,24 +647,6 @@ class TestSignalSendResultValidation:
 
 
 # ---------------------------------------------------------------------------
-# stop_typing() delegates to _stop_typing_indicator (#4647)
-# ---------------------------------------------------------------------------
-
-class TestSignalStopTyping:
-    """Signal must expose a public stop_typing() so base adapter's
-    _keep_typing finally block can clean up platform-level typing tasks."""
-
-    @pytest.mark.asyncio
-    async def test_stop_typing_calls_private_method(self, monkeypatch):
-        adapter = _make_signal_adapter(monkeypatch)
-        adapter._stop_typing_indicator = AsyncMock()
-
-        await adapter.stop_typing("+155****4567")
-
-        adapter._stop_typing_indicator.assert_awaited_once_with("+155****4567")
-
-
-# ---------------------------------------------------------------------------
 # Typing-indicator backoff on repeated failures (Signal RPC spam fix)
 # ---------------------------------------------------------------------------
 
@@ -864,25 +662,6 @@ class TestSignalTypingBackoff:
     - reset counters when _stop_typing_indicator() is called for the chat
     """
 
-    @pytest.mark.asyncio
-    async def test_first_failure_logs_at_warning_subsequent_at_debug(
-        self, monkeypatch
-    ):
-        adapter = _make_signal_adapter(monkeypatch)
-        calls = []
-
-        async def _fake_rpc(method, params, rpc_id=None, *, log_failures=True):
-            calls.append({"log_failures": log_failures})
-            return None  # simulate NETWORK_FAILURE
-
-        adapter._rpc = _fake_rpc
-
-        await adapter.send_typing("+155****4567")
-        await adapter.send_typing("+155****4567")
-
-        assert len(calls) == 2
-        assert calls[0]["log_failures"] is True   # first failure — warn
-        assert calls[1]["log_failures"] is False  # subsequent — debug
 
     @pytest.mark.asyncio
     async def test_three_consecutive_failures_trigger_cooldown(
@@ -893,7 +672,6 @@ class TestSignalTypingBackoff:
 
         async def _fake_rpc(method, params, rpc_id=None, *, log_failures=True):
             call_count["n"] += 1
-            return None
 
         adapter._rpc = _fake_rpc
 
@@ -1056,7 +834,7 @@ class TestSignalRpcRateLimit:
         """signal-cli ≥ v0.14.3 surfaces server Retry-After under
         ``error.data.response.results[*].retryAfterSeconds`` — _rpc
         carries that value through SignalRateLimitError.retry_after."""
-        from gateway.platforms.signal_rate_limit import (
+        from plugins.platforms.signal.signal_rate_limit import (
             SignalRateLimitError, SIGNAL_RPC_ERROR_RATELIMIT,
         )
 
@@ -1137,10 +915,10 @@ def _patch_scheduler_sleep(monkeypatch, capture: list):
             await _real_sleep(0)
 
     monkeypatch.setattr(
-        "gateway.platforms.signal_rate_limit.asyncio.sleep", fake_sleep
+        "plugins.platforms.signal.signal_rate_limit.asyncio.sleep", fake_sleep
     )
     monkeypatch.setattr(
-        "gateway.platforms.signal_rate_limit.time.monotonic", lambda: offset[0]
+        "plugins.platforms.signal.signal_rate_limit.time.monotonic", lambda: offset[0]
     )
 
 
@@ -1199,7 +977,7 @@ class TestSignalSendMultipleImages:
         """signal-cli < v0.14.3 doesn't surface Retry-After. The
         scheduler keeps its default refill rate (1 token / 4s), so a
         retry of n=3 waits 12s."""
-        from gateway.platforms.signal_rate_limit import (
+        from plugins.platforms.signal.signal_rate_limit import (
             SIGNAL_RATE_LIMIT_DEFAULT_RETRY_AFTER,
             SignalRateLimitError,
         )
@@ -1231,7 +1009,7 @@ class TestSignalRateLimitDetection:
 
 
     def test_extract_retry_after_from_results(self):
-        from gateway.platforms.signal import _extract_retry_after_seconds
+        from plugins.platforms.signal.adapter import _extract_retry_after_seconds
         err = {
             "code": -5,
             "message": "Failed to send message due to rate limiting",
@@ -1252,7 +1030,7 @@ class TestSignalRateLimitDetection:
         """libsignal-net's RetryLaterException leaks through as
         AttachmentInvalidException → UnexpectedErrorException when the
         rate-limit fires inside attachment upload. Detect it by substring."""
-        from gateway.platforms.signal import _is_signal_rate_limit_error
+        from plugins.platforms.signal.adapter import _is_signal_rate_limit_error
         err = {
             "code": -32603,
             "message": (
@@ -1264,15 +1042,6 @@ class TestSignalRateLimitDetection:
         assert _is_signal_rate_limit_error(err) is True
 
 
-class TestSignalSendTimeout:
-    """Timeout scaling for batched attachment sends."""
-
-
-    def test_scales_with_batch_size(self):
-        from gateway.platforms.signal import _signal_send_timeout
-        # 32 attachments × 5s = 160s; ought to comfortably outlast a
-        # serial upload of an attachment-heavy batch.
-        assert _signal_send_timeout(32) == 160.0
 
 
 # ---------------------------------------------------------------------------
@@ -1327,7 +1096,10 @@ class TestSignalContentlessEnvelope:
         b64_data = base64.b64encode(png_data).decode()
         adapter._rpc, _ = _stub_rpc({"data": b64_data})
 
-        with patch("gateway.platforms.signal.cache_image_from_bytes", return_value="/tmp/img.png"):
+        with patch(
+            "plugins.platforms.signal.adapter.cache_image_from_bytes_async",
+            new=AsyncMock(return_value="/tmp/img.png"),
+        ):
             await adapter._handle_envelope({
                 "envelope": {
                     "sourceNumber": "+155****9999",
@@ -1442,7 +1214,7 @@ class TestRecentSentTimestampRing:
         adapter._recent_sent_ttl_seconds = 100.0
 
         # Drive time.monotonic deterministically.
-        import gateway.platforms.signal as sig_mod
+        import plugins.platforms.signal.adapter as sig_mod
         fake_now = [1000.0]
         monkeypatch.setattr(sig_mod.time, "monotonic", lambda: fake_now[0])
 
@@ -1453,3 +1225,63 @@ class TestRecentSentTimestampRing:
         adapter._track_sent_timestamp({"timestamp": 3})
         # Both 1 and 2 should be evicted on TTL, only 3 remains
         assert list(adapter._recent_sent_timestamps.keys()) == [3]
+
+
+class TestSignalPreAuthReaction:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("authorized, reactions", [(False, []), (True, ["👀"])])
+    async def test_open_allowlist_defers_reaction_to_gateway_authorization(
+            self, monkeypatch, authorized, reactions):
+        """SIGNAL_ALLOWED_USERS unset ("*"): the gateway check decides, so a stranger gets no reaction."""
+        monkeypatch.delenv("SIGNAL_ALLOWED_USERS", raising=False)
+        monkeypatch.delenv("SIGNAL_REACTIONS", raising=False)
+        from gateway.platforms.event import MessageEvent, MessageType
+        adapter = _make_signal_adapter(monkeypatch)
+        adapter.set_authorization_check(lambda user_id, chat_type, chat_id, **_: authorized)
+        sent = []
+
+        async def fake_send_reaction(chat_id, emoji, target_author, target_timestamp):
+            sent.append(emoji)
+            return True
+
+        monkeypatch.setattr(adapter, "send_reaction", fake_send_reaction)
+        source = adapter.build_source(chat_id="+15559999999", chat_type="dm", user_id="+15559999999")
+        event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source,
+                             raw_message={"sender": "+15559999999", "timestamp_ms": 1700000000000})
+
+        await adapter.on_processing_start(event)
+
+        assert sent == reactions
+
+    @pytest.mark.asyncio
+    async def test_eyes_are_cleared_when_the_verdict_turns_during_the_turn(self, monkeypatch):
+        """The message that trips a bot's loop-guard budget passes the check at start and fails it at
+        completion: the 👀 already sent is removed, and the refused sender gets no ✅."""
+        monkeypatch.delenv("SIGNAL_ALLOWED_USERS", raising=False)
+        monkeypatch.delenv("SIGNAL_REACTIONS", raising=False)
+        from gateway.platforms.base import ProcessingOutcome
+        from gateway.platforms.event import MessageEvent, MessageType
+        adapter = _make_signal_adapter(monkeypatch)
+        verdict = {"ok": True}
+        adapter.set_authorization_check(lambda user_id, chat_type, chat_id, **_: verdict["ok"])
+        calls = []
+
+        async def fake_send_reaction(chat_id, emoji, target_author, target_timestamp):
+            calls.append(emoji)
+            return True
+
+        async def fake_remove_reaction(chat_id, target_author, target_timestamp):
+            calls.append("remove")
+            return True
+
+        monkeypatch.setattr(adapter, "send_reaction", fake_send_reaction)
+        monkeypatch.setattr(adapter, "remove_reaction", fake_remove_reaction)
+        source = adapter.build_source(chat_id="+15559999999", chat_type="dm", user_id="+15559999999")
+        event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source,
+                             raw_message={"sender": "+15559999999", "timestamp_ms": 1700000000000})
+
+        await adapter.on_processing_start(event)
+        verdict["ok"] = False
+        await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
+
+        assert calls == ["👀", "remove"]

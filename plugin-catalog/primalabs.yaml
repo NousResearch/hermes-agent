@@ -1,0 +1,30 @@
+name: primalabs
+title: PrimaLabs
+repo: https://github.com/PrimaLabs-AI/hermes-provider-primalabs
+sha: 6fd3e7be1c17be9344ae6bf19ca7dcfe46a86521
+version: "1.0.0"
+description: >-
+  PrimaLabs as a Hermes model provider (`--provider primalabs` or PrimaLabs in `hermes model`):
+  serverless open-model inference on an OpenAI-compatible Chat Completions API at
+  https://api.primalabs.ai/v1, including Kimi K3.1 Pro. The /model picker reads the live
+  GET /v1/models catalog for your key. Disclosure: registers one model provider profile at import
+  and nothing else (no tools, hooks, middleware, commands, shell execution, local file access, or
+  background daemons). Prompts, conversation history, tool definitions, tool results, and attached
+  images are sent by Hermes directly to https://api.primalabs.ai/v1 (or PRIMALABS_BASE_URL) using
+  PRIMALABS_API_KEY. PrimaLabs does not store prompt or completion content; it keeps request
+  metadata (model ID, timestamp, latency, token counts, key and account identifiers, HTTP status)
+  per https://docs.primalabs.ai/platform/data-retention. Usage is billed per token from your
+  PrimaLabs account. The plugin makes no network calls of its own, collects no telemetry, performs
+  no self-updates, and uses only Hermes's own modules.
+maintainer: PrimaLabs
+tier: community
+category: models
+requires_hermes: ">=1.0.6"
+docs_url: https://docs.primalabs.ai/inference/quickstart
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - PRIMALABS_API_KEY

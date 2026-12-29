@@ -27,6 +27,20 @@ export interface ComposerScope {
    *  keep streaming out of the composer's renders; subscribe only off-render
    *  (auto-speak) where the reply edge is the whole point. */
   $messages: ReadableAtom<ChatMessage[]>
+  /** Owner connection of this scope's session — a profile belongs to ONE
+   *  gateway, so voice playback mints against it (cross-connection Bots).
+   *  undefined → the active connection. */
+  connectionId?: null | string
+  /** Owner profile of this scope's session (a Bot tile runs on the Bot's own
+   *  profile). Voice playback synthesizes with it; undefined → active profile. */
+  profile?: null | string
+  /** The owner is known by `profile` alone and `connectionId` is only the primary shown for it: send its
+   *  requests by profile, so that profile's own remote override still applies. */
+  profileOnly?: boolean
+  /** The durable chat key this composer is filed under (`queueSessionKey ??
+   *  runtime id`). Per-session presentation such as a pending reply keys on
+   *  it, so switching chats cannot leak one chat's quote into another. */
+  sessionKey?: null | string
   /** Focus-bus routing key (`'main'` | `'tile:<id>'`). */
   target: ComposerTarget
 }
@@ -55,3 +69,20 @@ const ComposerSurfaceContext = createContext<string | null>(null)
 export const ComposerSurfaceProvider = ComposerSurfaceContext.Provider
 
 export const useComposerSurfaceId = (): string | null => useContext(ComposerSurfaceContext)
+
+/** The session a composer belongs to, as its `composer.top` contributions see it. */
+export interface ComposerSessionInfo {
+  /** The session id the composer was mounted for (`null` on a fresh draft). */
+  sessionId: null | string
+  /** The durable id it is filed under — the runtime id mapped through the session store. */
+  storedSessionId: null | string
+}
+
+const ComposerSessionContext = createContext<ComposerSessionInfo>({ sessionId: null, storedSessionId: null })
+
+export const ComposerSessionProvider = ComposerSessionContext.Provider
+
+/** Which session this composer is for, read from inside a `composer.top` contribution. A tile's
+ *  composer and the main one answer for their OWN session, so a plugin banner never shows one
+ *  chat's state above another chat's input. */
+export const useComposerSession = (): ComposerSessionInfo => useContext(ComposerSessionContext)

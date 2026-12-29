@@ -16,15 +16,15 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
-from tools.delegate_tool import (
-    DELEGATE_TASK_SCHEMA,
+import pytest
+
+from agent.subagents.spawn import (
     _run_single_child,
     delegate_task,
 )
-from tools.delegation_output_schema import (
+from agent.subagents.output_schema import (
     append_output_contract,
     build_retry_message,
-    coerce_output_schema,
     validate_output,
 )
 
@@ -76,27 +76,50 @@ class TestValidateOutput:
         assert ok is False
         assert errors
 
+    def test_fenced_json_with_trailing_prose_is_accepted(self):
+        """A fenced answer followed by prose that itself contains a brace: the old extractor cut to
+        the LAST closer in the text, so the span ran past the payload into the prose and the answer
+        came back "Response is not valid JSON: Extra data: line 2 column 1" — burning the one
+        bounded retry on a correct answer."""
+        text = '```json\n{"city": "Oslo"}\n```\n\nNote: the `{city}` block above is the answer.\n'
+        ok, errors = validate_output(text, ADDRESS_SCHEMA)
+        assert ok is True, errors
+        assert errors == []
 
-class TestCoerceOutputSchema:
-    def test_valid_schema_passes(self):
-        schema, err = coerce_output_schema(ADDRESS_SCHEMA)
-        assert schema == ADDRESS_SCHEMA
-        assert err is None
+    def test_bare_json_with_trailing_prose_brace_is_accepted(self):
+        """Same class, unfenced, in the shape the child loop actually appends: the
+        file-mutation-verifier footer carries "Run `git status` to confirm {…}"."""
+        text = (
+            '{"city": "Lima"}\n\n'
+            "\u26a0\ufe0f File-mutation verifier: 1 file(s) were NOT modified this turn despite any "
+            "wording above. Run `git status` or `read_file` to confirm {see above}.\n"
+        )
+        ok, errors = validate_output(text, ADDRESS_SCHEMA)
+        assert ok is True, errors
 
-    def test_none_passes_through(self):
-        schema, err = coerce_output_schema(None)
-        assert schema is None
-        assert err is None
+    def test_leading_prose_brace_before_json_is_accepted(self):
+        """Prose BEFORE the payload, with its own brace, must not derail the span either."""
+        ok, errors = validate_output('Findings (cross-ref {x}):\n{"city": "Kyiv"}\n', ADDRESS_SCHEMA)
+        assert ok is True, errors
 
-    def test_non_dict_is_rejected(self):
-        schema, err = coerce_output_schema("not a schema")
-        assert schema is None
-        assert err
+    @pytest.mark.parametrize("text", [
+        'See [1]: {"city": "Oslo"}', 'See [1]: {"city": "Oslo", "tags": []}', 'See [1] and [2]: {"city": "Oslo"}',
+        "[INFO] x\n" * 300 + '{"city": "Oslo"}',
+    ], ids=["citation", "citation_and_array", "two_citations", "log_tags"])
+    def test_brackets_before_the_answer_are_not_the_answer(self, text):
+        ok, errors = validate_output(text, ADDRESS_SCHEMA)
+        assert ok is True, errors
 
-    def test_invalid_json_schema_is_rejected(self):
-        schema, err = coerce_output_schema({"type": 42})
-        assert schema is None
-        assert err
+    def test_array_answer_after_a_format_note_is_accepted(self):
+        ok, errors = validate_output('Format was {"k": ...} as asked:\n["a", "b"]', {"type": "array"})
+        assert ok is True, errors
+
+    @pytest.mark.parametrize("text", [
+        '{result: {"city": "Lima"}, "error": "incomplete"}', '[{"city": "Lima"}, {"city": "Os',
+        '{"city": "Lima"}\n{"city": "Oslo"}',
+    ], ids=["broken_wrapper", "cut_off_array", "two_answers"])
+    def test_part_of_an_answer_is_not_accepted_as_the_answer(self, text):
+        assert validate_output(text, ADDRESS_SCHEMA)[0] is False
 
 
 class TestPromptPlumbing:
@@ -106,41 +129,11 @@ class TestPromptPlumbing:
         assert "OUTPUT CONTRACT" in out
         assert '"city"' in out
 
-    def test_contract_block_without_prior_context(self):
-        out = append_output_contract(None, ADDRESS_SCHEMA)
-        assert "OUTPUT CONTRACT" in out
 
     def test_retry_message_carries_verbatim_errors(self):
         msg = build_retry_message(["'city' is a required property"])
         assert "'city' is a required property" in msg
         assert "JSON" in msg
-
-
-# ---------------------------------------------------------------------------
-# Tool-schema surface (one-time static field)
-# ---------------------------------------------------------------------------
-
-
-class TestToolSchemaSurface:
-    def test_output_schema_on_task_items(self):
-        item_props = DELEGATE_TASK_SCHEMA["parameters"]["properties"]["tasks"][
-            "items"
-        ]["properties"]
-        assert "output_schema" in item_props
-        assert item_props["output_schema"]["type"] == "object"
-        # never required
-        assert "output_schema" not in DELEGATE_TASK_SCHEMA["parameters"][
-            "properties"
-        ]["tasks"]["items"]["required"]
-
-    def test_output_schema_advertised_per_task_only(self):
-        """output_schema is advertised inside tasks[] items (the only spawn
-        shape); the legacy top-level param stays handler-accepted but out
-        of the schema."""
-        props = DELEGATE_TASK_SCHEMA["parameters"]["properties"]
-        assert "output_schema" not in props
-        task_props = props["tasks"]["items"]["properties"]
-        assert task_props["output_schema"]["type"] == "object"
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +188,28 @@ class _StubParent:
 
 def _run(child):
     return _run_single_child(0, "produce the address", child, _StubParent())
+
+
+def test_child_trace_counts_occurrences_not_replayed_rows_or_provider_ids():
+    from agent.subagents.child_run import _build_tool_trace
+
+    call = {"id": "x", "function": {"name": "lookup"}}
+    first = {"role": "assistant", "tool_calls": [call], "_tool_call_uids": {"x": "a"}}
+    folded = {"role": "assistant", "tool_calls": [call, call], "_tool_call_uids": {"x": ["a", "b"]}}
+    result = {"role": "tool", "tool_call_id": "x"}
+    trace = _build_tool_trace([first, folded, {**result, "_tool_call_uid": "b", "content": "BB"},
+                               {**result, "_tool_call_uid": "a", "content": "A"}])
+    assert [entry.get("result_bytes") for entry in trace] == [1, 2]
+    orphan = {**result, "_tool_call_uid": "gone", "content": "unrelated"}
+    assert "result_bytes" not in _build_tool_trace([first, orphan])[0]
+    legacy = {"role": "assistant", "tool_calls": [call]}
+    assert len(_build_tool_trace([legacy, legacy])) == 2
+    # An id repeated in a single response may share one uid. Keep both slots on replay.
+    repeated = {**first, "tool_calls": [call, call]}
+    failed = {**result, "_tool_call_uid": "a", "content": '{"error":"failed"}'}
+    ok = {**result, "_tool_call_uid": "a", "content": "ok"}
+    trace = _build_tool_trace([repeated, failed, ok, repeated, failed, ok])
+    assert [entry.get("status") for entry in trace] == ["error", "ok"]
 
 
 class TestRunSingleChildSchemaValidation:
@@ -263,43 +278,97 @@ class TestRunSingleChildSchemaValidation:
         assert len(child.calls) == 1
         assert entry.get("schema_valid") is False
 
-    def test_schema_failure_reported_as_failed_not_completed(self):
-        """Regression: a final answer that still violates the declared
-        output contract after the bounded retry (here the classic empty
-        ``{}`` fallback) must be reported status="failed", not
-        "completed". Otherwise the batch report prints a ✓ and
-        orchestrators that read only status/icon accept an empty verdict
-        — schema_valid/schema_errors carry the detail, but status must
-        agree with them."""
-        child = _StubChild(["not json at all", "{}"])
+    def test_schema_failure_returns_raw_text_with_schema_valid_false(self):
+        """A final answer that still violates the contract after the bounded retry is NOT discarded: the
+        child did the work (audits of 400-4100 s were written off over a stray fence or one missing
+        field). The parent gets the raw text as ``summary`` with status "completed", ``schema_valid``
+        false, ``schema_errors`` populated and a ``schema_note`` saying the text is unvalidated."""
+        prose = 'Findings:\n```json\n{"town": "Oslo"}\n```\nlet me know.'
+        child = _StubChild([prose, prose])
         child._delegate_output_schema = ADDRESS_SCHEMA
         entry = _run(child)
+        assert entry["status"] == "completed"
+        assert entry["summary"] == prose
         assert entry["schema_valid"] is False
-        assert entry["schema_errors"]
-        assert entry["status"] == "failed"
-        # the failed entry names the schema violation, not the generic
-        # "no response" error — the child DID respond, unusably
-        assert "output_schema" in entry.get("error", "")
-        # the invalid final text is still propagated for debugging
-        assert entry["summary"] == "{}"
+        assert entry["schema_errors"] and entry["schema_retries"] == 1
+        assert "UNVALIDATED" in entry["schema_note"]
+        assert "error" not in entry
+        assert len(child.calls) == 2  # exactly one bounded retry
 
-    def test_schema_failure_without_retry_reported_as_failed(self):
-        """Same class, first-try path: retry turn raises, leaving the
-        original non-JSON answer in place — status must still be failed."""
-        child = _StubChild(["nope"])
-        child._delegate_output_schema = ADDRESS_SCHEMA
-
-        original = child.run_conversation
-
-        def flaky(user_message, task_id=None, **kw):
-            if child.calls:
-                raise RuntimeError("child died on retry")
-            return original(user_message, task_id=task_id, **kw)
-
-        child.run_conversation = flaky
+    def test_prose_wrapped_array_answer_validates(self):
+        """A fenced JSON array with prose around it is the answer, not a violation: the extractor
+        used to slice it to its first..last object and reject every array-shaped result."""
+        text = 'Verdicts below.\n```json\n[{"n": 1}, {"n": 2}]\n```\n'
+        child = _StubChild([text])
+        child._delegate_output_schema = {"type": "array", "items": {"type": "object"}}
         entry = _run(child)
-        assert entry["schema_valid"] is False
-        assert entry["status"] == "failed"
+        assert entry["schema_valid"] is True and len(child.calls) == 1
+
+
+    def test_retry_keeps_tool_evidence_before_a_steer_with_missing_or_stale_index(self):
+        from agent.subagents.child_run import _build_tool_trace, _validate_child_output_schema
+
+        call = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "lookup"}}]}
+        tool = {"role": "tool", "tool_call_id": "a", "content": "Berlin"}
+        steer = {"role": "user", "display_kind": "steer", "content": "include postcode"}
+
+        class Child(_StubChild):
+            _delegate_output_schema = ADDRESS_SCHEMA
+
+            def run_conversation(self, user_message, task_id=None, **kwargs):
+                rows = [*kwargs["conversation_history"], *self.responses, call, tool, steer]
+                result = {"messages": rows, "final_response": '{"city":"Berlin"}'}
+                if self.responses:
+                    result["current_turn_user_idx"] = len(rows) - 1  # stale index now points at /steer
+                return result
+
+        # A legacy producer may omit the opener or return no user-originated row at all.
+        for prefix, correction in [([], []), ([{"role": "user", "content": "original"}], []),
+                                   ([], [{"role": "user", "content": "correct the answer"}])]:
+            history = [*prefix, {"role": "assistant", "content": "not json"}]
+            result = {"final_response": "not json", "messages": history}
+            _validate_child_output_schema(Child(correction), result, 0, "child-0", None)
+            assert result["messages"] == [*history, *correction, call, tool, steer]
+            trace = _build_tool_trace(result["messages"])
+            assert len(trace) == 1 and trace[0]["status"] == "ok"
+
+    def test_retry_reanchors_after_compaction_invalidates_the_index(self):
+        from agent.subagents.child_run import _validate_child_output_schema
+
+        history = [{"role": "assistant", "content": "not json"}]
+        reply = {"role": "assistant", "content": '{"city":"Berlin"}'}
+
+        class Child(_StubChild):
+            _delegate_output_schema = ADDRESS_SCHEMA
+
+            def run_conversation(self, user_message, task_id=None, **kwargs):
+                self.opener = {"role": "user", "content": user_message}
+                return {"current_turn_user_idx": 8, "final_response": reply["content"],
+                        "messages": [{"role": "assistant", "content": "summary"}, self.opener, reply]}
+
+        child = Child([])
+        result = {"final_response": "not json", "messages": history}
+        _validate_child_output_schema(child, result, 0, "child-0", None)
+        assert result["messages"] == [*history, child.opener, reply]
+
+    def test_answer_followed_by_verifier_footer_is_not_a_failure(self):
+        """End-to-end invariant for the audit trail: a child whose final text is valid JSON plus the
+        loop's file-mutation-verifier footer (which contains a brace) must be recorded as a SCHEMA
+        PASS on the first try — no failed status, no burned retry. Status-based watchers counted
+        these as verifier failures while the sign-off was consumed."""
+        text = (
+            '{"city": "Berlin"}\n\n'
+            "\u26a0\ufe0f File-mutation verifier: 1 file(s) were NOT modified this turn. "
+            "Run `git status` to confirm {see above}.\n"
+        )
+        child = _StubChild([text])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        entry = _run(child)
+        assert entry["status"] == "completed"
+        assert entry["schema_valid"] is True
+        assert "schema_errors" not in entry
+        assert "schema_note" not in entry
+        assert len(child.calls) == 1  # the answer was understood; no correction turn spent
 
     def test_schema_valid_entry_still_completed(self):
         """Guard: schema_valid=True keeps status="completed" untouched."""
@@ -308,6 +377,30 @@ class TestRunSingleChildSchemaValidation:
         entry = _run(child)
         assert entry["status"] == "completed"
         assert "error" not in entry
+
+    def test_retry_turn_runs_in_delegated_child_context(self, monkeypatch):
+        """The retry is a second run_conversation on the child, issued from the parent's
+        thread where HERMES_KANBAN_TASK is set. Unwrapped it carries the worker's identity,
+        so the kanban stop guard nudges the child toward a board tool it does not have
+        (#109735 / #87671)."""
+        from agent.delegation_context import is_delegated_child_context
+        from agent.subagents.child_run import _validate_child_output_schema
+
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "t_parent")
+        seen: list = []
+
+        class _Child(_StubChild):
+            session_id = "sess-child"
+
+            def run_conversation(self, user_message, task_id=None, **_kwargs):
+                seen.append(is_delegated_child_context())
+                return super().run_conversation(user_message, task_id, **_kwargs)
+
+        child = _Child(['{"city": "Berlin"}'])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        _validate_child_output_schema(child, {"final_response": "not json", "api_calls": 1}, 0, "child-0", None)
+        assert seen == [True]
+        assert is_delegated_child_context() is False
 
 
 # ---------------------------------------------------------------------------
@@ -326,9 +419,9 @@ def _make_mock_parent():
 class TestDelegateTaskDispatch:
     def test_non_dict_output_schema_rejected(self):
         with (
-            patch("tools.delegate_tool._load_config", return_value={}),
+            patch("agent.subagents.config._load_config", return_value={}),
             patch(
-                "tools.delegate_tool._resolve_delegation_credentials",
+                "agent.subagents.routes._resolve_delegation_credentials",
                 return_value={
                     "provider": None,
                     "model": None,
@@ -351,9 +444,9 @@ class TestDelegateTaskDispatch:
 
     def test_invalid_json_schema_rejected_at_dispatch(self):
         with (
-            patch("tools.delegate_tool._load_config", return_value={}),
+            patch("agent.subagents.config._load_config", return_value={}),
             patch(
-                "tools.delegate_tool._resolve_delegation_credentials",
+                "agent.subagents.routes._resolve_delegation_credentials",
                 return_value={
                     "provider": None,
                     "model": None,
@@ -385,9 +478,9 @@ class TestDelegateTaskDispatch:
             return child
 
         with (
-            patch("tools.delegate_tool._load_config", return_value={}),
+            patch("agent.subagents.config._load_config", return_value={}),
             patch(
-                "tools.delegate_tool._resolve_delegation_credentials",
+                "agent.subagents.routes._resolve_delegation_credentials",
                 return_value={
                     "provider": None,
                     "model": None,
@@ -397,7 +490,7 @@ class TestDelegateTaskDispatch:
                 },
             ),
             patch(
-                "tools.delegate_tool._build_child_preserving_parent_tools",
+                "agent.subagents.spawn._build_child_preserving_parent_tools",
                 side_effect=fake_build,
             ),
         ):

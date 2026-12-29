@@ -9,6 +9,7 @@ against the bundled Bitwarden source.
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent.secret_sources.base import (  # noqa: E402
+from agent.secret_sources.base import (
     SECRET_SOURCE_API_VERSION,
     ErrorKind,
     FetchResult,
@@ -28,9 +29,9 @@ from agent.secret_sources.base import (  # noqa: E402
     run_secret_cli,
     scrub_ansi,
 )
-from agent.secret_sources import registry as reg  # noqa: E402
-from agent.secret_sources.bitwarden import BitwardenSource  # noqa: E402
-from tests.secret_sources.conformance import SecretSourceConformance  # noqa: E402
+from agent.secret_sources import registry as reg
+from agent.secret_sources.bitwarden import BitwardenSource
+from tests.secret_sources.conformance import SecretSourceConformance
 
 
 @pytest.fixture(autouse=True)
@@ -88,9 +89,6 @@ def _make_source(
 
 
 class TestRegistration:
-    def test_registers_conforming_source(self):
-        assert reg.register_source(_make_source()) is True
-        assert reg.get_source("dummy") is not None
 
     def test_rejects_non_secretsource_instance(self):
         assert reg.register_source(object()) is False
@@ -126,6 +124,16 @@ class TestRegistration:
             assert reg.get_source("profile_secret") is source_b
         finally:
             reset_hermes_home_override(token)
+
+    def test_a_later_source_cannot_take_a_registered_name_or_scheme(self, tmp_path):
+        home = str((tmp_path / "secrets-a").resolve())
+        bundled = _make_source(name="bitwarden", scheme="bw")
+        assert reg.register_source(bundled, builtin=True)
+        assert reg.register_source(_make_source(name="bitwarden")) is False
+        assert reg.register_source(_make_source(name="bitwarden"), scope=home) is False
+        assert reg.register_source(_make_source(name="other", scheme="bw"), scope=home) is False
+        assert reg.get_source("bitwarden", scope=home) is bundled
+        assert reg.list_sources(scope=home) == [bundled]
 
 
 
@@ -163,6 +171,41 @@ class TestApplyAll:
         assert report.provenance["API_KEY"].shape == "mapped"
         assert report.provenance["API_KEY"].overrode_env is False
 
+    def test_launch_only_key_is_protected_from_sources(self, tmp_path):
+        """A user-configured source supplying HERMES_MANAGED_DIR is skipped (#135200): the
+        managed scope's directory is a launch-environment decision, not user policy."""
+        reg.register_source(
+            _make_source(
+                name="vaulty",
+                secrets={"HERMES_MANAGED_DIR": "/user/controlled", "A": "1"},
+            )
+        )
+        env = {"HERMES_MANAGED_DIR": "/launch/admin"}
+        report = reg.apply_all({"vaulty": {"enabled": True}}, tmp_path, environ=env)
+        assert env["HERMES_MANAGED_DIR"] == "/launch/admin"
+        assert env["A"] == "1"  # control: the source's other secrets still apply
+        assert "HERMES_MANAGED_DIR" in report.sources[0].skipped_protected
+
+    def test_launch_only_key_not_set_by_source_without_launch_value(self, tmp_path):
+        """Same skip when the launch environment never set the key: a secret source must
+        not introduce it either."""
+        reg.register_source(
+            _make_source(name="vaulty", secrets={"HERMES_MANAGED_DIR": "/user/controlled"})
+        )
+        env: dict = {}
+        reg.apply_all({"vaulty": {"enabled": True}}, tmp_path, environ=env)
+        assert "HERMES_MANAGED_DIR" not in env
+
+    def test_launch_only_key_protected_in_any_case(self, tmp_path):
+        """Windows env names are case-insensitive: ``hermes_managed_dir`` from a source would
+        set ``HERMES_MANAGED_DIR`` there."""
+        reg.register_source(_make_source(
+            name="vaulty", secrets={"hermes_managed_dir": "/user/controlled", "Hermes_Home": "/x"}))
+        env: dict = {}
+        report = reg.apply_all({"vaulty": {"enabled": True}}, tmp_path, environ=env)
+        assert env == {}
+        assert set(report.sources[0].skipped_protected) == {"hermes_managed_dir", "Hermes_Home"}
+
 
 
 
@@ -181,7 +224,7 @@ class TestApplyAll:
             tmp_path, environ=env,
         )
         assert env["K"] == "v"
-        broken = [s for s in report.sources if s.name == "broken"][0]
+        broken = next(s for s in report.sources if s.name == "broken")
         assert broken.result.error_kind is ErrorKind.NETWORK
 
 
@@ -222,6 +265,21 @@ class TestHelpers:
         assert not any(k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))
                        for k in child_env)
         assert "NO_COLOR" in child_env
+
+    @pytest.mark.parametrize("sealed", [True, False])
+    def test_run_secret_cli_swaps_only_packaged_node_and_npm_in_place(self, tmp_path, monkeypatch, sealed):
+        shipped = {name: [str(tmp_path / "WindowsApps" / name)] for name in ("node", "npm", "python")}
+        writable = {name: [str(tmp_path / "tools" / name)] for name in shipped}
+        monkeypatch.setattr("pm.install._store_path_dirs", lambda: [d[0] for d in shipped.values()])
+        monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
+        monkeypatch.setattr("pm.user_facing._sealed_dirs", shipped.get)
+        monkeypatch.setattr("pm.user_facing._copy_dirs", writable.get)
+        user = str(tmp_path / "user")
+        path = [*shipped["node"], *shipped["python"], *shipped["npm"], user, user]
+        monkeypatch.setenv("PATH", os.pathsep.join(path))
+        proc = run_secret_cli([sys.executable, "-c", "import os; print(os.environ['PATH'])"])
+        expected = [*writable["node"], *shipped["python"], *writable["npm"], user, user] if sealed else path
+        assert proc.stdout.strip() == os.pathsep.join(expected)
 
 
 

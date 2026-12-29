@@ -46,6 +46,76 @@ export type WorkspaceNewSessionTarget =
 /** Sessions uses its established ambient behavior (`null`). */
 export const $workspaceNewSessionTarget = atom<WorkspaceNewSessionTarget | null>(null)
 
+/** Display name per exact owner key, published by the workspace that owns the
+ *  key (Bot Mode: the roster's display name). Presentation only — never a
+ *  session title, which for a canonical Bot Chat is an identity the backend
+ *  resolves by name and must stay exactly as stored. */
+export const $workspaceOwnerLabels = atom<Readonly<Record<string, string>>>({})
+
+export function setWorkspaceOwnerLabel(ownerKey: string, label: string): void {
+  if ($workspaceOwnerLabels.get()[ownerKey] !== label) {
+    $workspaceOwnerLabels.set({ ...$workspaceOwnerLabels.get(), [ownerKey]: label })
+  }
+}
+
+/** Every stored id of each owner's own chat, published beside its label. */
+export const $workspaceOwnerChats = atom<Readonly<Record<string, readonly string[]>>>({})
+
+export function setWorkspaceOwnerChats(ownerKey: string, storedSessionIds: readonly string[]): void {
+  const current = $workspaceOwnerChats.get()[ownerKey] ?? []
+
+  if (current.length !== storedSessionIds.length || current.some((id, index) => id !== storedSessionIds[index])) {
+    $workspaceOwnerChats.set({ ...$workspaceOwnerChats.get(), [ownerKey]: storedSessionIds })
+  }
+}
+
+/** The owner whose own chat this stored id is. Two machines can hold the same id, so a tab that knows
+ *  its owner answers for that owner only, and one that does not (restored at boot) needs a sole claim. */
+function ownerOfChat(storedSessionId: string, ownerKey: string | undefined): string | null {
+  const chats = $workspaceOwnerChats.get()
+
+  const owners = (ownerKey ? [ownerKey] : Object.keys(chats)).filter(key => chats[key]?.includes(storedSessionId))
+
+  return owners.length === 1 ? owners[0] : null
+}
+
+/** The caption a workspace-owned tab shows: its owner's label when the chat is
+ *  the owner's own one, whatever title its row carries (a reset or an older
+ *  compaction leaves the canonical name on another row), or while the stored
+ *  row still carries only the placeholder its opener registered — every bot's
+ *  canonical chat is stored under the same name, so the tab reads the bot's
+ *  (#99152). Any other title (a `+` side thread, a Sessions tab) is untouched. */
+export function workspaceOwnerTitle(
+  title: string,
+  scope: { workspaceMode?: WorkspaceMode; workspaceOwnerKey?: string; workspaceTabTitle?: string } | undefined,
+  storedSessionId?: null | string
+): string {
+  const scopeOwner = scope?.workspaceMode === 'bots' ? scope.workspaceOwnerKey : undefined
+  const chatOwner = storedSessionId ? ownerOfChat(storedSessionId, scopeOwner) : null
+
+  if (chatOwner) {
+    return $workspaceOwnerLabels.get()[chatOwner] ?? title
+  }
+
+  if (scope?.workspaceMode !== 'bots' || !scope.workspaceOwnerKey || title !== scope.workspaceTabTitle) {
+    return title
+  }
+
+  return $workspaceOwnerLabels.get()[scope.workspaceOwnerKey] ?? title
+}
+
+/** May the user rename this session? A canonical Bot Chat's exact title is its
+ *  identity — Bot Mode re-resolves it by name on every open and the backend's
+ *  #95397 guard refuses a user rename — so surfaces that show one must not
+ *  offer the verb (the write can never reach the caption it names). Only a bot
+ *  workspace's OWN canonical tab is non-renameable; a plain session that merely
+ *  happens to be open in Bot Mode keeps the verb. */
+export function workspaceSessionRenameable(
+  scope: { workspaceMode?: WorkspaceMode; workspaceTabTitle?: string } | undefined
+): boolean {
+  return !(scope?.workspaceMode === 'bots' && scope.workspaceTabTitle)
+}
+
 /** One key for window-local active-pane memory. Owner keys stay opaque. */
 export function workspaceScopeKey(mode: WorkspaceMode, ownerKey: string | null): string {
   return mode === 'sessions' ? 'sessions' : `bots:${ownerKey ?? ''}`

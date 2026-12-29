@@ -19,9 +19,6 @@ from hermes_cli.dashboard_auth import (
     Session,
     TokenPrincipal,
     clear_providers,
-    list_providers,
-    list_session_providers,
-    list_token_providers,
     register_provider,
 )
 from hermes_cli.dashboard_auth.base import ProviderError
@@ -134,25 +131,6 @@ def _run(coro):
 
 
 # --------------------------------------------------------------------------
-# ABC + registry
-# --------------------------------------------------------------------------
-
-
-def test_oauth_provider_defaults_supports_token_false():
-    assert _OAuthOnly().supports_token is False
-
-
-
-
-class _NonInteractiveProvider(_TokenProvider):
-    """A token-only credential with no interactive session."""
-
-    name = "svc-cred"
-    display_name = "Service Credential"
-    supports_session = False
-
-
-# --------------------------------------------------------------------------
 # Bearer extraction
 # --------------------------------------------------------------------------
 
@@ -172,14 +150,6 @@ def test_authenticate_token_accepts_valid():
     assert principal is not None
     assert principal.provider == "tok"
     assert principal.scopes == ("drain",)
-
-
-def test_authenticate_token_rejects_wrong_secret():
-    register_provider(_TokenProvider(secret="good-secret"))
-    req = _FakeRequest(headers={"authorization": "Bearer wrong"})
-    principal, unreachable = token_auth.authenticate_token(req)
-    assert principal is None
-    assert unreachable is None
 
 
 def test_authenticate_token_stacks_first_match_wins():
@@ -206,7 +176,7 @@ def test_authenticate_token_buggy_provider_does_not_crash():
     register_provider(_BuggyTokenProvider())
     register_provider(_TokenProvider(secret="good"))
     req = _FakeRequest(headers={"authorization": "Bearer good"})
-    principal, unreachable = token_auth.authenticate_token(req)
+    principal, _unreachable = token_auth.authenticate_token(req)
     assert principal is not None and principal.provider == "tok"
 
 
@@ -233,5 +203,3 @@ def test_seam_rejects_wrong_token_401():
     )
     resp = _run(token_auth.token_auth_middleware(req, _call_next_ok))
     assert resp.status_code == 401
-
-

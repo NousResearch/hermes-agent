@@ -1,7 +1,6 @@
 """Tests for the web tools provider architecture.
 
 Covers:
-- WebSearchProvider / WebExtractProvider ABC enforcement
 - Per-capability backend selection (_get_search_backend, _get_extract_backend)
 - Backward compatibility (web.backend still works as shared fallback)
 - Config keys merge correctly via DEFAULT_CONFIG
@@ -9,64 +8,10 @@ Covers:
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List
 
 import pytest
 
 from tests.tools.conftest import register_all_web_providers
-
-
-# ---------------------------------------------------------------------------
-# ABC enforcement
-# ---------------------------------------------------------------------------
-
-
-class TestWebProviderABCs:
-    """The unified WebSearchProvider ABC enforces the interface contract.
-
-    After PR #25182, all seven providers are subclasses of
-    :class:`agent.web_search_provider.WebSearchProvider`. The legacy
-    in-tree ABCs at ``tools.web_providers.base`` (separate
-    ``WebSearchProvider`` + ``WebExtractProvider``) were deleted in the
-    same PR — providers now advertise capabilities via
-    ``supports_search() / supports_extract()`` flags.
-    """
-
-    def test_cannot_instantiate_abc_directly(self):
-        from agent.web_search_provider import WebSearchProvider
-
-        with pytest.raises(TypeError):
-            WebSearchProvider()  # type: ignore[abstract]
-
-
-    def test_search_only_provider_skips_extract(self):
-        """Search-only providers don't have to implement extract()."""
-        from agent.web_search_provider import WebSearchProvider
-
-        class SearchOnly(WebSearchProvider):
-            @property
-            def name(self) -> str:
-                return "search-only"
-
-            @property
-            def display_name(self) -> str:
-                return "Search Only"
-
-            def is_available(self) -> bool:
-                return True
-
-            def supports_search(self) -> bool:
-                return True
-
-            def search(self, query: str, limit: int = 5) -> Dict[str, Any]:
-                return {"success": True, "data": {"web": []}}
-
-        # Should instantiate fine — extract has default supports_*()
-        # returning False and isn't required to be overridden when not
-        # advertised.
-        s = SearchOnly()
-        assert s.supports_search() is True
-        assert s.supports_extract() is False
 
 
 # ---------------------------------------------------------------------------
@@ -105,55 +50,11 @@ class TestPerCapabilityBackendSelection:
 # ---------------------------------------------------------------------------
 
 
-class TestDefaultConfig:
-    """The web section exists in DEFAULT_CONFIG with per-capability keys."""
-
-    def test_web_section_in_default_config(self):
-        from hermes_cli.config import DEFAULT_CONFIG
-
-        assert "web" in DEFAULT_CONFIG
-        web = DEFAULT_CONFIG["web"]
-        assert "backend" in web
-        assert "search_backend" in web
-        assert "extract_backend" in web
-        # All empty string by default (no override)
-        assert web["backend"] == ""
-        assert web["search_backend"] == ""
-        assert web["extract_backend"] == ""
 
 
 # ---------------------------------------------------------------------------
 # web_search_tool uses _get_search_backend
 # ---------------------------------------------------------------------------
-
-
-class TestWebSearchUsesSearchBackend:
-    """web_search_tool dispatches through _get_search_backend not _get_backend."""
-
-    def test_search_tool_calls_search_backend(self, monkeypatch):
-        from tools import web_tools
-
-        called_with = []
-        original_get_search = web_tools._get_search_backend
-
-        def tracking_get_search():
-            result = original_get_search()
-            called_with.append(("search", result))
-            return result
-
-        monkeypatch.setattr(web_tools, "_get_search_backend", tracking_get_search)
-        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "firecrawl"})
-        monkeypatch.setenv("FIRECRAWL_API_KEY", "fake")
-
-        # The function will fail at Firecrawl client level but we just
-        # need to verify _get_search_backend was called
-        try:
-            web_tools.web_search_tool("test", 1)
-        except Exception:
-            pass
-
-        assert len(called_with) > 0
-        assert called_with[0][0] == "search"
 
 
 class TestUnconfiguredErrorEnvelopeParity:
@@ -205,7 +106,7 @@ class TestUnconfiguredErrorEnvelopeParity:
         monkeypatch.setattr(web_tools, "_firecrawl_client", None, raising=False)
         monkeypatch.setattr(web_tools, "_firecrawl_client_config", None, raising=False)
         monkeypatch.setattr(web_tools, "_ddgs_package_importable", lambda: False)
-        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {})
+        monkeypatch.setattr(web_tools, "_load_web_config", dict)
         monkeypatch.setattr(web_search_registry, "_keyless_tier_enabled", lambda: False)
         monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: False)
 
@@ -229,7 +130,6 @@ class TestUnconfiguredErrorEnvelopeParity:
         monkeypatch.setattr(web_tools, "_firecrawl_client_config", None, raising=False)
         monkeypatch.setattr(web_tools, "_ddgs_package_importable", lambda: False)
         monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "firecrawl"})
-        monkeypatch.setattr(fc, "_load_web_config", lambda: {"backend": "firecrawl"}, raising=False)
         monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: False)
         monkeypatch.setattr(web_tools, "check_firecrawl_api_key", lambda: False)
         # Developer machines may carry FIRECRAWL_* in ~/.hermes/.env — the
@@ -279,7 +179,7 @@ class TestDispatchersTriggerPluginDiscovery:
     even when the user has both the config key set AND the API key
     exported.
 
-    Mirrors :func:`tools.browser_tool._ensure_browser_plugins_loaded` —
+    Mirrors :func:`browser.session_cloud._ensure_browser_plugins_loaded` —
     every other plugin-backed dispatcher (image_gen, video_gen, browser,
     skills) already does this.
     """

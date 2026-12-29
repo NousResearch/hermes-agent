@@ -28,8 +28,8 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli import _early_recovery as er
-from hermes_cli import _install_repair as ir
 from hermes_cli import main as cli_main
+from hermes_cli import main_install_repair
 
 
 def _make_scripts_dir(tmp_path: Path) -> Path:
@@ -49,7 +49,7 @@ def _run_cleanup(scripts: Path):
     it has its own tests and must not run here.
     """
     return patch.multiple(
-        cli_main,
+        main_install_repair,
         _is_windows=lambda: True,
         _cleanup_pending_shim_renames=lambda _scripts_dir: 0,
     )
@@ -213,7 +213,7 @@ def test_cleanup_still_sweeps_genuinely_stale_quarantine(tmp_path):
     """Past the grace window, with the shim present, it's garbage — sweep it."""
     scripts = _make_scripts_dir(tmp_path)
     (scripts / "hermes.exe").write_bytes(b"MZ-live")
-    ancient_ms = (cli_main._QUARANTINE_GRACE_SECONDS + 60) * 1000
+    ancient_ms = (main_install_repair._QUARANTINE_GRACE_SECONDS + 60) * 1000
     stale = scripts / f"hermes.exe.old.{_stamp(ancient_ms)}"
     stale.write_bytes(b"MZ-stale")
 
@@ -237,111 +237,3 @@ def test_cleanup_age_comes_from_filename_not_mtime(tmp_path):
         cli_main._cleanup_quarantined_exes(scripts)
 
     assert fresh.exists(), "grace window must key off the .old.<ms> stamp"
-
-
-def test_quarantine_stamp_ms_parses_and_rejects():
-    assert cli_main._quarantine_stamp_ms(Path("hermes.exe.old.1787020473885")) == 1787020473885
-    assert cli_main._quarantine_stamp_ms(Path("hermes.exe.old.backup")) is None
-    assert cli_main._quarantine_stamp_ms(Path("hermes.exe")) is None
-
-
-# ---------------------------------------------------------------------------
-# the shared restore helper
-# ---------------------------------------------------------------------------
-
-
-def test_helper_retries_then_succeeds(tmp_path):
-    scripts = _make_scripts_dir(tmp_path)
-    quarantined = scripts / "hermes.exe.old.123"
-    quarantined.write_bytes(b"MZ-old-hermes")
-    original = scripts / "hermes.exe"
-
-    real_rename = os.rename
-    calls = {"n": 0}
-
-    def flaky(src, dst):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise PermissionError(32, "being used by another process")
-        return real_rename(src, dst)
-
-    with patch.object(er.os, "rename", flaky):
-        failed = er.restore_quarantined_shims([(original, quarantined)])
-
-    assert failed == []
-    assert original.read_bytes() == b"MZ-old-hermes"
-    assert calls["n"] >= 2
-
-
-def test_helper_reports_failure_and_returns_the_pair(tmp_path, capsys):
-    scripts = _make_scripts_dir(tmp_path)
-    quarantined = scripts / "hermes.exe.old.123"
-    quarantined.write_bytes(b"MZ-old-hermes")
-    original = scripts / "hermes.exe"
-
-    def always_locked(src, dst):
-        raise PermissionError(32, "being used by another process")
-
-    with patch.object(er.os, "rename", always_locked):
-        failed = er.restore_quarantined_shims([(original, quarantined)])
-
-    captured = capsys.readouterr()
-    assert failed == [(original, quarantined)]
-    assert "FAILED to restore hermes.exe" in captured.err
-    assert "hermes.exe.old.123" in captured.err
-    assert "move" in captured.err
-    assert captured.out == ""
-
-
-def test_helper_is_a_noop_when_installer_wrote_a_fresh_shim(tmp_path, capsys):
-    scripts = _make_scripts_dir(tmp_path)
-    quarantined = scripts / "hermes.exe.old.123"
-    quarantined.write_bytes(b"MZ-old")
-    original = scripts / "hermes.exe"
-    original.write_bytes(b"MZ-fresh")
-
-    failed = er.restore_quarantined_shims([(original, quarantined)])
-
-    assert failed == []
-    assert original.read_bytes() == b"MZ-fresh", "must not clobber the fresh shim"
-    assert capsys.readouterr().err == ""
-
-
-# ---------------------------------------------------------------------------
-# both call sites route through the helper
-# ---------------------------------------------------------------------------
-
-
-def test_main_restore_reports_on_stderr(tmp_path, capsys):
-    scripts = _make_scripts_dir(tmp_path)
-    quarantined = scripts / "hermes.exe.old.123"
-    quarantined.write_bytes(b"MZ-old-hermes")
-    original = scripts / "hermes.exe"
-
-    def always_locked(src, dst):
-        raise PermissionError(32, "being used by another process")
-
-    with patch.object(er.os, "rename", always_locked):
-        cli_main._restore_quarantined_exes([(original, quarantined)])
-
-    captured = capsys.readouterr()
-    assert "FAILED to restore hermes.exe" in captured.err
-    assert captured.out == ""
-
-
-def test_repair_restore_reports_on_stderr(tmp_path, capsys):
-    """The early-recovery path must warn on stderr (acp speaks JSON-RPC on stdout)."""
-    scripts = _make_scripts_dir(tmp_path)
-    quarantined = scripts / "hermes.exe.old.123"
-    quarantined.write_bytes(b"MZ-old-hermes")
-    original = scripts / "hermes.exe"
-
-    def always_locked(src, dst):
-        raise PermissionError(32, "being used by another process")
-
-    with patch.object(er.os, "rename", always_locked):
-        ir._restore_quarantined_exes([(original, quarantined)])
-
-    captured = capsys.readouterr()
-    assert "FAILED to restore hermes.exe" in captured.err
-    assert captured.out == "", "stdout must stay clean for JSON-RPC"

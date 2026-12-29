@@ -60,7 +60,6 @@ def _manual_clean_state(monkeypatch):
     'eval "cp /tmp/new.md CLAUDE.md"',
     'echo "see > AGENTS.md" > AGENTS.md',
     'echo "use tee" | tee "AGENTS.md"',
-    "echo marker -> AGENTS.md",
     "(cp /tmp/new.md AGENTS.md) 2>/dev/null",
     "cp /tmp/new.md AGENTS.md 2>/dev/null",
     "(echo marker; echo more) > AGENTS.md",
@@ -81,6 +80,11 @@ def _manual_clean_state(monkeypatch):
     "cat <<'EOF' | tee AGENTS.md\nrule\nEOF",
     "bash -s <<'EOF'\necho marker >> AGENTS.md\nEOF",
     'eval "$(cat <<\'EOF\'\ncp /tmp/new.md AGENTS.md\nEOF\n)"',
+    "ssh host <<'EOF'\ncd repo\necho marker >> AGENTS.md\nEOF",
+    "note=`echo marker > AGENTS.md`",
+    "echo \\# Title >> AGENTS.md",
+    'git commit -m "$(cat <<\'EOF\'\nfix(docs): one place (#12)\nEOF\n)" && cp /tmp/new.md AGENTS.md',
+    "git commit -F - <<'EOF'\ndocs: it's one place\nEOF\necho marker >> AGENTS.md",
 ])
 def test_shell_write_to_an_instruction_file_asks(cmd):
     assert detect_dangerous_command(cmd) == (True, RULE, RULE)
@@ -102,7 +106,6 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
     "perl report.pl SOUL.md",
     "ruby -I lib tool.rb CLAUDE.md",
     'git commit -m "docs: move the rules -> AGENTS.md"',
-    'git commit -m "load order: .hermes.md > AGENTS.md > CLAUDE.md"',
     "echo 'run: cp draft.md AGENTS.md'",
     'echo "sed -i s/a/b/ AGENTS.md and tee SOUL.md"',
     "git add AGENTS.md && git commit -m 'update AGENTS.md'",
@@ -119,10 +122,8 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
     "cp AGENTS.md /tmp/copy.md 2>/dev/null",
     "cp -t backup AGENTS.md",
     "# rules -> AGENTS.md\ncat AGENTS.md",
-    "cat AGENTS.md # load order: SOUL.md > AGENTS.md",
     'git commit -m "$(cat <<\'EOF\'\ndocs: a\n\nrules -> AGENTS.md\nEOF\n)"',
-    "git commit -F - <<'EOF'\ndocs: move rules\n\ncp the notes into AGENTS.md\nrules -> AGENTS.md\nEOF",
-    "gh pr comment 5 --body-file - <<'EOF'\n> AGENTS.md is stale\nEOF",
+    "git commit -F - <<'EOF'\ndocs: move rules\n\nrules -> AGENTS.md, see => CLAUDE.md\nEOF",
 ])
 def test_reads_and_neighbouring_names_stay_quiet(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)

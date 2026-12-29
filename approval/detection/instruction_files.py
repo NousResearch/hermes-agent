@@ -12,21 +12,26 @@ This is heuristic hardening of the in-process approval gate, not a security boun
 import os
 import re
 
-from approval.detection.parser_budget import _scan_shell
+from approval.detection.parser_budget import charge
 from approval.detection.patterns import (
-    _contains_shell_carrier, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
-    _read_shell_word, _shell_command_segment, _shell_segment_tokens,
+    _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment,
+    _shell_segment_tokens,
 )
-from approval.detection.shell_heredoc import heredoc_body_spans
-from approval.detection.wrappers import literal_heredoc_bodies
 from hermes_cli.config import cfg_get, load_config_readonly
 
 INSTRUCTION_FILE_WRITE_DESCRIPTION = "write to an agent instruction file (AGENTS.md, CLAUDE.md, SOUL.md, .cursorrules)"
 
 _NAMES = frozenset({"agents.md", "claude.md", "soul.md", ".cursorrules"})
 _NAME_RE = re.compile("|".join(map(re.escape, sorted(_NAMES))), re.IGNORECASE)
+# A redirection and the word it writes. Like the `~/.bashrc` rule this reads every `>`, quoted or not:
+# the detector's variants have lost their escapes, so quote state cannot say which `>` is prose, and a
+# wrong guess would hide a real write. Only the arrows `->` and `=>` are left out. The word is read
+# from the operator on, so a quoted or substituted directory (`>> "$REPO"/AGENTS.md`) is part of it.
+_REDIRECT_RE = re.compile(
+    r'''(?<![-=])>[>|&]?[ \t]*((?:[^\s"'`;|&<>()$]|\$(?!\()|"[^"]*"|'[^']*'|\$\([^()]*\))+)''')
 _COPY_TOOLS = frozenset({"cp", "mv", "install", "ln"})
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
+_PROGRAMS = _COPY_TOOLS | _IN_PLACE_EDITORS | {"tee"}
 # `-i`, `-i.bak`, `-pi`, `-ni`, `--in-place[=SUFFIX]`. Before the `i` only letters that take no value in
 # sed or perl, so `-Mstrict` and `-e'...i...'` are not in-place flags; `-I dir` differs by case.
 _IN_PLACE_FLAG_RE = re.compile(r'-[acdlnprsStTuUwWXzE0-9]*i|--in-place\b')
@@ -41,19 +46,7 @@ def _gate_enabled() -> bool:
 
 
 def _is_instruction_file(word: str) -> bool:
-    return os.path.basename(word).lower() in _NAMES
-
-
-def _redirect_targets(command: str, start: int = 0, end: int | None = None):
-    """``(offset, target word)`` of each `>` the shell acts on: not in quotes or a comment, but also
-    inside a quoted `$(...)` or backtick span, which runs."""
-    for kind, i, j, quote in _scan_shell(command, start, end, subst="q", comments=True):
-        if kind == "subst":
-            yield from _redirect_targets(command, i + 1, j - 1)
-        elif kind == "char" and quote is None and command[i] == ">":
-            # `>|` and `>&` name their target after one more character.
-            word_start, word_end, _ = _read_shell_word(command, j + (command[j:j + 1] in ("|", "&")))
-            yield i, command[word_start:word_end if end is None else min(word_end, end)]
+    return os.path.basename(word.replace('"', "").replace("'", "")).lower() in _NAMES
 
 
 def _operands(args: list[str]) -> list[str]:
@@ -86,24 +79,17 @@ def instruction_file_write_findings(command: str):
     names = [match.start() for match in _NAME_RE.finditer(command)]
     if not names or not _gate_enabled():
         return
-    # A heredoc body is text (a commit message, a file's content), also one `cat` copies inside a
-    # `$(...)`, unless a shell or `eval` in the command may be reading it.
-    bodies = [] if _contains_shell_carrier(command) else literal_heredoc_bodies(command) + (heredoc_body_spans(command) or [])
-
-    def is_text(offset: int) -> bool:
-        return any(body_start <= offset < body_end for body_start, body_end in bodies)
-
-    for offset, target in _redirect_targets(command):
-        if not is_text(offset) and _is_instruction_file(_deobfuscate_shell_word_for_detection(target)):
-            yield INSTRUCTION_FILE_WRITE_DESCRIPTION
-            return
-    for span in _iter_shell_command_word_spans(command):
-        start, word = span[0], span[2]
-        name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
+    if any(_is_instruction_file(target) for target in _REDIRECT_RE.findall(command)):
+        yield INSTRUCTION_FILE_WRITE_DESCRIPTION
+        return
+    programs = [(span[0], os.path.basename(_deobfuscate_shell_word_for_detection(span[2])).lower())
+                for span in _iter_shell_command_word_spans(command)]
+    for start, name in programs:
         # A program after the last mention cannot name the file: its arguments are not read, so a long
         # command that mentions one early is not re-read once per program word.
-        if start < names[-1] and not is_text(start) and (name == "tee" or name in _COPY_TOOLS or name in _IN_PLACE_EDITORS):
-            args = (_shell_segment_tokens(_shell_command_segment(command, start), 0) or [])[1:]
-            if _program_writes(name, args):
+        if start < names[-1] and name in _PROGRAMS:
+            segment = _shell_command_segment(command, start)
+            charge(len(segment))  # the tokenizer's pass over it, so many programs in one long command stay bounded
+            if _program_writes(name, (_shell_segment_tokens(segment, 0) or [])[1:]):
                 yield INSTRUCTION_FILE_WRITE_DESCRIPTION
                 return

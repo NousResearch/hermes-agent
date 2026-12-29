@@ -45,8 +45,8 @@ _OPEN_KEY_RE = re.compile(
     r"-----BEGIN[A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
     r"(?:\\[nr]|[^A-Za-z]){0,12}(?:(?![a-z/]{16})[A-Za-z0-9+/=]{16}|(?:Version|Comment|Hash|Charset|Proc-Type|DEK-Info): ).*")
 _WITHHELD = "[line withheld: redaction unavailable]"
-# When no cut of a whole buffer is clean, how much of its end is looked at alone for one.
-_BUFFER_END_CHARS = 2000
+# When no cut of a whole buffer is clean, how much of its end is looked at alone for one, and how far from the end.
+_BUFFER_END_CHARS, _BUFFER_END_MARGIN = 8000, 1000
 
 
 def show_transcript_paths() -> bool:
@@ -113,14 +113,17 @@ def _hide_keys(text: str) -> str:
         return _WITHHELD
 
 
-def _clean_split(text: str, at: int) -> int:
+def _clean_split(text: str, at: int, before: str = "") -> int:
     """The cut nearest to *at*, in front of it if there is one, that no secret spans; 0 when there is none.
     ``clean_cut`` vouches for the side it keeps only. Both sides are written here, so masking them apart has to
-    give what masking them together gives."""
-    whole = _redact(_hide_keys(text))
+    give what masking them together gives. Each is masked with *before* in front of it."""
+    def masked(part: str) -> str:
+        return _redact(before + _hide_keys(part)).removeprefix(before)
+
+    whole = masked(text)
     for keep in ("head", "tail"):
         for cut in _candidates(text, at, 0, len(text), keep):
-            if _redact(_hide_keys(text[:cut])) + _redact(_hide_keys(text[cut:])) == whole:
+            if masked(text[:cut]) + masked(text[cut:]) == whole:
                 return cut
     return 0
 
@@ -134,12 +137,15 @@ def _split_at(text: str, goes_on: bool) -> int:
         return cut or len(text)
     # What stands far apart can spoil every cut: a URL turns the masking of lowercase settings off for the whole text,
     # and a key without an end line masks all that follows it. The end of the buffer is no safe place either, a secret
-    # may still be coming in there: end in front of the last key, else at a cut that is clean for what is around it.
-    begin, rest = text.rfind("-----BEGIN"), len(text) - _BUFFER_END_CHARS
-    if begin > 0:
+    # may still be coming in there: end in front of the last key, else at a cut near the end that is clean.
+    if (begin := text.rfind("-----BEGIN")) > 0:
         return begin
-    cut = _clean_split(text[rest:], _BUFFER_END_CHARS // 2)
-    return rest + cut if cut else text.rstrip().rfind(" ") + 1 or len(text)
+    # The whole buffer is tried first, a value can stand far behind the header that names it. A header that starts a
+    # line masks all of it, so the text is read as the middle of one: else no cut behind the header's value is clean.
+    for size in (len(text), _BUFFER_END_CHARS):
+        if cut := _clean_split(text[-size:], size - _BUFFER_END_MARGIN, before="| "):
+            return len(text) - size + cut
+    return text.rstrip().rfind(" ") + 1 or len(text)
 
 
 def _joined(*parts: str) -> str:

@@ -577,11 +577,14 @@ def test_a_reply_is_withheld_and_not_kept_when_the_masking_is_unavailable(monkey
     assert "assistant| [line withheld: redaction unavailable]" in body
 
 
-def test_a_private_key_behind_one_without_an_end_line_is_not_logged():
+@pytest.mark.parametrize("text", [
+    _BEGIN + _PEM_NAME + "-----" + _KEY_BODY + "word " * 1700 + _PEM.replace(_PEM_LINE, "\n".join([_PEM_LINE] * 3)),
+    "".join(_BEGIN + _PGP_NAME + "-----" + _KEY_BODY * 5 + _END + end + "----- " for end in (_PEM_NAME, _PGP_NAME, _PEM_NAME)),
+], ids=["complete", "one-more-without-an-end-line"])
+def test_a_private_key_behind_one_without_an_end_line_is_not_logged(text):
     """The first key masks all that follows it, so no cut in front of the second one looks clean."""
     w = LiveTranscriptWriter("deleg_two_keys", 0, "g")
-    text = _BEGIN + _PEM_NAME + "-----" + _KEY_BODY + "word " * 1700
-    text += _PEM.replace(_PEM_LINE, "\n".join([_PEM_LINE] * 3)) + " word" * 3000
+    text += " word" * 3000
     for i in range(0, len(text), 7):
         w.add_stream_delta(text[i:i + 7])
     w.finalize({"status": "completed"})
@@ -619,6 +622,27 @@ def test_a_streamed_secret_across_the_end_of_the_buffer_is_redacted(first, last,
     body = w.path.read_text(encoding="utf-8")
     assert "TAILpart" not in body
     assert body.count("| ") > 4
+
+
+def _cookies(pairs: int) -> str:
+    return "Cookie: " + "".join(f"c{i:04d}=Zq7Wx2Er5Ty8Ui1Op4As; " for i in range(pairs)) + "session=TAILpartOfTheCookie"
+
+
+@pytest.mark.parametrize("text", [
+    _cookies(410),
+    "send " + _cookies(410),
+    _SETTING + "ordinary words " * 470 + _URL + _cookies(200),
+], ids=["at-the-start", "in-a-line", "behind-a-setting-and-a-url"])
+def test_a_long_streamed_cookie_list_at_the_end_of_the_buffer_is_redacted(text):
+    """A cut is checked with the header's name in view, however far in front of the cut that name stands."""
+    w = LiveTranscriptWriter("deleg_long_cookie", 0, "g")
+    text += " and that is all " + "ordinary words " * 1000
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert "Zq7Wx" not in body and "TAILpart" not in body
+    assert "ordinary words ordinary words" in body
 
 
 class _WatchedLock:

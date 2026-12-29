@@ -21,7 +21,12 @@ export function splitReasoning(input: string): SplitReasoning {
       return ''
     })
 
-    const unclosed = new RegExp(`<${tag}>([\\s\\S]*)$`, 'i')
+    // Anchor to start-of-input so a literal `<think>` mid-prose (model quoting
+    // the word, code blocks containing the tag, etc.) doesn't eat every
+    // paragraph after it. Real unclosed reasoning blocks always lead the
+    // message — that's how reasoning models stream. See test
+    // "does not strip trailing prose after a stray mid-text <think> mention".
+    const unclosed = new RegExp(`^\\s*<${tag}>([\\s\\S]*)$`, 'i')
     text = text.replace(unclosed, (_m, inner: string) => {
       const trimmed = inner.trim()
 
@@ -38,6 +43,13 @@ export function splitReasoning(input: string): SplitReasoning {
     text: text.trim()
   }
 }
+
+const TAG_ALT = TAGS.join('|')
+const OPEN_AT_START = new RegExp(`^<(${TAG_ALT})>`, 'i')
+const CLOSE_ANYWHERE = new RegExp(`</(${TAG_ALT})>`, 'i')
+
+/** Whether `text` (already trimStart'ed) opens with a reasoning tag that has not closed yet. */
+export const openReasoningBlock = (text: string) => OPEN_AT_START.test(text) && !CLOSE_ANYWHERE.test(text)
 
 export const hasReasoningTag = (input: string) => {
   for (const tag of TAGS) {

@@ -1,10 +1,11 @@
-"""Regression tests for tools.tts_tool._strip_markdown_for_tts().
+"""Regression tests for speech.synthesis.text_normalize._strip_markdown_for_tts().
 
 Verifies that markdown emphasis stripping does NOT corrupt literal asterisks
 in cron expressions, math, or other non-markdown content.
 
 Mirrors the tests in tests/gateway/test_prepare_tts_text.py for the
-sibling sanitizer used in the voice-reply gateway path.
+shared sanitizer used by the voice-reply gateway path (moved out of
+tools/tts_tool.py into speech/synthesis/text_normalize.py on current main).
 """
 
 import pytest
@@ -14,7 +15,7 @@ class TestStripMarkdownForTts:
     """Test the _strip_markdown_for_tts asterisk-aware sanitization."""
 
     def _call(self, text: str) -> str:
-        from tools.tts_tool import _strip_markdown_for_tts
+        from speech.synthesis.text_normalize import _strip_markdown_for_tts
 
         return _strip_markdown_for_tts(text)
 
@@ -39,7 +40,8 @@ class TestStripMarkdownForTts:
         assert self._call("[click](https://example.com)") == "click"
 
     def test_header_stripped(self):
-        assert self._call("## Header") == "Header"
+        # The shared cleaner flattens a heading into a sentence-like phrase.
+        assert self._call("## Header") == "Header."
 
     def test_list_item_stripped(self):
         assert self._call("- item") == "item"
@@ -48,7 +50,7 @@ class TestStripMarkdownForTts:
         assert self._call("```code```") == ""
 
     def test_url_stripped(self):
-        assert self._call("visit https://example.com now") == "visit  now"
+        assert self._call("visit https://example.com now") == "visit now"
 
     # --- Must NOT strip: literal asterisks ---
 

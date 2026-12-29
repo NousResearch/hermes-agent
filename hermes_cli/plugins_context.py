@@ -894,12 +894,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         here; ``pre_tool_call`` hooks and ``tool_execution`` middleware do not run for these calls."""
         # health: allow PLC0415 -- pulls the approval gate into every import of hermes_cli.plugins
         from approval.tool_policy import tool_policy_block
-        from hermes_cli.plugin_choices import _running_on_loop
-        # An async handler can run on the gateway's own loop, which has to deliver the prompt and its answer.
-        cannot_ask = ("a plugin cannot wait for the answer on an event loop; it has to make this call through "
-                      "asyncio.to_thread") if _running_on_loop() else ""
+        from hermes_cli.plugin_choices import ask_for_plugin_tool_call
         with _facade()._plugin_home_scope(self._manager.owner_home):
-            return tool_policy_block(tool_name, args, cannot_ask=cannot_ask)
+            return tool_policy_block(tool_name, args, ask_through=ask_for_plugin_tool_call)
 
     @_serialized_replacement
     def register_context_engine(self, engine) -> Optional[PluginRegistration]:

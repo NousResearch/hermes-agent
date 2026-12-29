@@ -14,6 +14,16 @@ function savedCommand(part: ChatMessagePart): part is Command {
   )
 }
 
+// The same physical result can be read without the earlier occurrence that
+// made hydration rename its key. Never infer a provider id from a key suffix.
+function sameInvocation(call: Command, result: Command) {
+  return (
+    (result.repeatedToolCallId ?? result.toolCallId) === (call.repeatedToolCallId ?? call.toolCallId) &&
+    (result.args?.command === undefined || result.args.command === call.args?.command) &&
+    (result.unpairedStoredToolResult || result.argsText === call.argsText)
+  )
+}
+
 // A page can start inside a batch of silent calls. Never infer a missing batch
 // from similar prose, a provider id, or a reply with no overlapping result.
 function savedAnswer(message: ChatMessage) {
@@ -33,7 +43,26 @@ function savedAnswer(message: ChatMessage) {
   }
 }
 
-function savedBatch(message: ChatMessage) {
+// Hydrating the call page separately leaves the completed commands immediately
+// before their answer. Only a clipped read of the same physical results can use them.
+function splitCommands(message: ChatMessage, leading?: ChatMessage) {
+  if (
+    !message.afterHiddenPrompt &&
+    leading?.role === 'assistant' &&
+    leading.rowId === undefined &&
+    leading.durableComplete === false &&
+    !leading.pending &&
+    !leading.hidden &&
+    !leading.interrupted &&
+    !leading.error &&
+    leading.branchGroupId === message.branchGroupId
+  ) {
+    return leading.parts
+  }
+  return []
+}
+
+function savedBatch(message: ChatMessage, leading?: ChatMessage) {
   const answer = savedAnswer(message)
   if (!answer) {
     return
@@ -41,14 +70,15 @@ function savedBatch(message: ChatMessage) {
 
   // Hydration puts the final answer's reasoning immediately before its text.
   const end = message.parts.at(-2)?.type === 'reasoning' ? -2 : -1
-  const commands = message.parts.slice(0, end)
+  const own = message.parts.slice(0, end)
+  const commands = own.length ? own : splitCommands(message, leading)
   if (commands.length && commands.every(savedCommand)) {
     return { answer, commands, tail: message.parts.slice(end) }
   }
 }
 
-function restoreCommands(previous: ChatMessage, current: ChatMessage): ChatMessage | undefined {
-  const before = savedBatch(previous)
+function restoreCommands(previous: ChatMessage, current: ChatMessage, leading?: ChatMessage): ChatMessage | undefined {
+  const before = savedBatch(previous, leading)
   const after = savedBatch(current)
   if (
     !before ||
@@ -87,26 +117,24 @@ function restoreCommands(previous: ChatMessage, current: ChatMessage): ChatMessa
       parts.push(call)
       continue
     }
-    if (
-      result.toolCallId !== call.toolCallId ||
-      (result.args?.command !== undefined && result.args.command !== call.args?.command) ||
-      (!result.unpairedStoredToolResult && result.argsText !== call.argsText)
-    ) {
+    if (!sameInvocation(call, result)) {
       return
     }
     remaining.delete(call.storedResultRowId)
-    parts.push(
-      result.unpairedStoredToolResult
+    parts.push({
+      ...result,
+      toolCallId: call.toolCallId,
+      repeatedToolCallId: call.repeatedToolCallId,
+      ...(result.unpairedStoredToolResult
         ? {
-            ...result,
             args: call.args,
             argsText: call.argsText,
             timestamp: call.timestamp,
             unpairedStoredToolResult: undefined,
             startsResultPage: undefined
           }
-        : result
-    )
+        : {})
+    })
   }
 
   if (!remaining.size) {
@@ -147,7 +175,10 @@ function project(messages: ChatMessage[], scope: string | undefined, previous: P
     if (!restored) {
       const matches = previous.messages.filter(m => m.rowId === clipped.rowId)
       if (matches.length === 1) {
-        restored = restoreCommands(matches[0], clipped)
+        const leading = clipped.afterHiddenPrompt
+          ? undefined
+          : previous.messages[previous.messages.indexOf(matches[0]) - 1]
+        restored = restoreCommands(matches[0], clipped, leading)
       }
     }
     if (!restored || overlapsAnotherReply(messages, clipped, restored)) {

@@ -376,6 +376,7 @@ class TestFamilyKeyNormalization:
 
         assert _normalize_family_key("seedance-2.5") == "seedance-2.5"
         assert _normalize_family_key("bytedance/seedance-2.5") == "seedance-2.5"
+        assert _normalize_family_key("bytedance/seedance-2.5/flash") == "seedance-2.5-flash"
         assert _normalize_family_key("  pixverse-v6  ") == "pixverse-v6"
         assert _normalize_family_key("nonsense/thing") is None
 

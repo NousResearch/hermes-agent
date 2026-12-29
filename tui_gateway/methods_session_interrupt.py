@@ -74,7 +74,9 @@ def _recover_unreachable_compute_host_turn(sid: str, session: dict, inflight_at_
     _clear_pending(sid)
     with contextlib.suppress(Exception):
         _announce_cancelled_gateway_approvals(session, "interrupt", session_id=sid)
+        from approval import deny_hold
         from approval.gate import resolve_gateway_approval
+        deny_hold.swept(session["session_key"])  # nobody answered these cards
         resolve_gateway_approval(session["session_key"], "deny", resolve_all=True)
 
 

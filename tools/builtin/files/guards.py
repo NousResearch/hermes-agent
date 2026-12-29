@@ -454,7 +454,7 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     session_key = get_current_session_key()
     if refusal := preapproved.refuse(session_key, kind="write", target=label):
         return refusal
-    if (earlier := deny_hold.denied_earlier()) is not None:
+    if (earlier := deny_hold.denied_earlier(session_key)) is not None:
         return blocked.format(why="needs approval, but " + deny_hold.HELD.format(denied=earlier))
     display, file_diff = _write_approval_display(preview, label)
     notify_cb = _approval._gateway_notify_cb(session_key)
@@ -474,8 +474,7 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
         if decision.get("cancelled"):
             return blocked.format(why=f"approval was withdrawn before the user answered ({decision['cancelled']}).")
         choice, timed = decision.get("choice"), not decision.get("resolved")
-        if not timed and choice not in {"once", "session", "always"}:
-            deny_hold.note(f"write to {targets}")
+        deny_hold.note(f"write to {targets}", session_key, choice)
     else:
         # CLI surface: per-thread approval callback (prompt_toolkit panel).
         try:

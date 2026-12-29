@@ -7,6 +7,7 @@ background delegation whose child runs through ``_run_single_child`` and asks th
 card transport answers.
 """
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -180,6 +181,67 @@ def test_the_deny_still_holds_in_the_turn_that_corrects_the_output_format(chat):
     assert len(chat.cards) == 1
     assert [a["approved"] for a in child.answers] == [False, False]
     assert entry["status"] == "blocked"
+
+
+def test_what_the_safety_review_allows_still_runs_after_a_deny(chat, monkeypatch):
+    """Smart mode: a request the review approves asks nobody, so the hold has nothing to refuse."""
+    monkeypatch.setattr(approval.approval_context, "_get_approval_mode", lambda: "smart")
+    verdicts = iter(["escalate", "approve", "escalate"])
+    monkeypatch.setattr(approval, "_smart_verdict", lambda *_a, **_kw: next(verdicts))
+    child = _Child("c1", [_code(1), _code(2), _code(3)])
+
+    [entry] = _background(child)
+
+    assert len(chat.cards) == 1
+    assert [a["approved"] for a in child.answers] == [False, True, False]
+    assert entry["status"] == "blocked"
+
+
+@pytest.mark.parametrize("stop", ["_interrupt_session_turn", "_recover_unreachable_compute_host_turn"])
+@pytest.mark.parametrize("first", ["code", "write"])
+def test_a_turn_stop_that_clears_the_open_cards_is_not_a_deny(chat, monkeypatch, first, stop):
+    """Desktop and the TUI: Stop on the chat's turn refuses every open card at once. Nobody answered the
+    subagent's card, so it may ask again."""
+    from tui_gateway import server
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *_a, **_kw: False)
+    monkeypatch.setattr(server, "_clear_pending", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda: SimpleNamespace(has_pending_turn=lambda _sid: True))
+    session = {"_sid": "s", "session_key": KEY, "history": [], "history_lock": threading.Lock(),
+               "running": False, "queued_prompt": None, "agent": None}
+    cards = []
+
+    def notify(data):  # the session notifier these surfaces register: it publishes no transport of its own
+        cards.append(data["request_id"])
+
+        def act():
+            if len(cards) == 1:
+                getattr(server, stop)("s", session, *([None] if "recover" in stop else []))
+            else:
+                approval.resolve_gateway_approval(KEY, "once", request_id=data["request_id"])
+
+        threading.Thread(target=act, daemon=True).start()
+
+    approval.register_gateway_notify(KEY, notify)
+    child = _Child("c1", [_code(1) if first == "code" else _write, _code(2)])
+
+    [entry] = _background(child)
+
+    assert len(cards) == 2
+    assert "denied by" in str(child.answers[0]), "the Stop, not a timeout, ended the first card"
+    assert child.answers[1]["approved"] is True
+    assert (entry["status"], entry["exit_reason"]) == ("completed", "completed")
+
+
+def test_an_answer_that_is_not_a_deny_does_not_hold(chat):
+    chat.answers = ["maybe", "once"]
+    child = _Child("c1", [_write, _code(1)])
+
+    [entry] = _background(child)
+
+    assert len(chat.cards) == 2
+    assert "has NOT consented" in child.answers[0] and child.answers[1]["approved"] is True
+    assert entry["status"] == "completed"
 
 
 def test_a_deny_through_a_plugin_approval_transport_holds_too(chat, monkeypatch):

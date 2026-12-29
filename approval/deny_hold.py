@@ -5,9 +5,10 @@ A background subagent's approval cards reach the chat after the turn that starte
 that: it could ask again, one card per variant, until somebody tapped Allow. After an explicit Deny
 its later requests in the same run are refused without a card, and the run's result says ``blocked``.
 
-Silence is not an answer: a timeout, a withdrawn card, a card that could not be delivered and an
-automatic refusal leave the hold empty, so the subagent may ask again. A foreground subagent asks
-while its user's turn is live and gets no hold. ``delegate_task(action='continue')`` is a new run.
+Silence is not an answer: a timeout, a withdrawn card, a card that could not be delivered, an
+automatic refusal and a turn Stop that sweeps the chat's open cards away leave the hold empty, so the
+subagent may ask again. A foreground subagent asks while its user's turn is live and gets no hold.
+``delegate_task(action='continue')`` is a new run.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -15,6 +16,10 @@ from contextvars import ContextVar
 from approval import notify_lease
 
 _current = ContextVar("approval_deny_hold", default=None)
+# How often each chat's open cards were swept away unanswered (``swept``), and the count a request saw
+# before its card went up: a "deny" that arrives with a sweep is nobody's answer.
+_sweeps: dict[str, int] = {}
+_seen = ContextVar("approval_deny_hold_sweeps_seen", default=0)
 
 HELD = ("the user already denied an approval request from this subagent ({denied}), so it was refused "
         "without asking again and did not run.")
@@ -43,28 +48,38 @@ def bound(hold):
         _current.reset(token)
 
 
-def denied_earlier():
-    """What a person denied earlier in this background subagent run, else None."""
+def denied_earlier(session_key):
+    """What a person denied earlier in this background subagent run. None: a card may go up now."""
     hold = _current.get()
-    return hold.denied if hold is not None else None
+    if hold is None:
+        return None
+    _seen.set(_sweeps.get(session_key, 0))
+    return hold.denied
 
 
-def note(description):
-    """Record a person's Deny of ``description``; the first one is the reason every later refusal names."""
+def note(description, session_key, choice):
+    """Record the answer to a card for ``description`` when it is a person's Deny; the first one is
+    the reason every later refusal names."""
     hold = _current.get()
-    if hold is not None and hold.denied is None:
+    if hold is not None and hold.denied is None and choice == "deny" and _sweeps.get(session_key, 0) == _seen.get():
         hold.denied = description
 
 
-def noted(result):
-    """``note`` for a gate result a person's Deny produced; returns the result."""
-    note(result["description"])
+def noted(result, session_key, choice="deny"):
+    """``note`` for the gate result an answered card produced; returns the result."""
+    note(result["description"], session_key, choice)
     return result
 
 
-def held(noun, pattern_key, description):
+def swept(session_key):
+    """Call before every open card of a chat is refused in one go by something that is not an answer
+    (a turn Stop, a client that went away)."""
+    _sweeps[session_key] = _sweeps.get(session_key, 0) + 1
+
+
+def held(noun, pattern_key, description, session_key):
     """The gate's refusal for a request made after a Deny, else None (ask as usual)."""
-    denied = denied_earlier()
+    denied = denied_earlier(session_key)
     if denied is None:
         return None
     from approval.gate import _denied  # health: allow PLC0415 -- the gate imports this module at its top

@@ -1320,8 +1320,7 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_
     """The shared decision point every gate reaches once a human would be asked: a detached fork
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
     context, but nobody watches it, so its request is denied here, before any transport, notifier,
-    guardian LLM or panel could reach the user's chat on its behalf. Nor is a background subagent a person
-    already said Deny to (``approval.deny_hold``). Everyone else: :func:`_ask_human`."""
+    guardian LLM or panel could reach the user's chat on its behalf. Everyone else: :func:`_ask_human`."""
     from agent.turn_facade import detached_fork_origin
 
     if fork := detached_fork_origin():
@@ -1333,8 +1332,7 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_
                                      target=command if spec.noun == "command" else description):
         return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved", noun=spec.noun)
     shown, file_diff = preview(command) if preview is not None else (command, None)
-    return deny_hold.held(spec.noun, pattern_key, description) or _ask_human(
-        spec, command=shown, file_diff=file_diff, description=description, pattern_key=pattern_key, **ask)
+    return _ask_human(spec, command=shown, file_diff=file_diff, description=description, pattern_key=pattern_key, **ask)
 
 
 def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
@@ -1399,6 +1397,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                                            session_key, human_present=is_cli or is_gateway or is_ask)
         if result is not None:
             return result
+    # From here on a person is asked: not again for a background subagent one already said Deny to.
+    if (held := deny_hold.held(spec.noun, pattern_key, description, session_key)) is not None:
+        return held
     pending_body = pending_body() if pending_body else None
     # A command the scanners could not read to the end is approved one run at a time: a session or
     # always grant on its key would wave through every later command that trips the scan budget.
@@ -1460,7 +1461,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         if choice is not None:
             if choice == "deny":
                 _record_denial(session_key)
-                return deny_hold.noted(deny(spec.transport_denied, "denied"))
+                return deny_hold.noted(deny(spec.transport_denied, "denied"), session_key)
             return grant(choice)
 
     # Gateway/async approval: block the agent thread until /approve or /deny, mirroring the CLI's synchronous input()
@@ -1508,7 +1509,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             if choice is None or choice == "deny":
                 return deny_hold.noted(deny(spec.gateway_refused, "denied", reason="denied by user",
                     reason_addendum=(f' Reason given by the user: "{deny_reason}".' if deny_reason else ""),
-                    timeout_addendum="", deny_reason=deny_reason))
+                    timeout_addendum="", deny_reason=deny_reason), session_key, choice)
             return grant(choice, decision.get("include"))
 
         # No gateway callback (cron, batch, or ask-mode leaked into an interactive CLI, historically via `import

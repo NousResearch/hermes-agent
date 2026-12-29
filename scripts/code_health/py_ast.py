@@ -7,8 +7,9 @@ cycle.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
 _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -17,6 +18,11 @@ _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 class Ctx:
     known_env: set[str] = field(default_factory=set)
     first_party: frozenset[str] = frozenset()
+    path: str = ""
+    raw_tree: ast.Module | None = None
+    decision_vocab: Any = None
+    is_armed_field: Callable[[str], bool] | None = None
+    _decision_cache: dict[int, Any] = field(default_factory=dict)
 
 
 def _dotted(node: ast.AST) -> str:

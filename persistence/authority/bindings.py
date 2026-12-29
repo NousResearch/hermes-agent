@@ -112,6 +112,14 @@ def _require_text(record: object, names: tuple[str, ...], *, optional: bool = Fa
 
 
 @dataclass(frozen=True, slots=True)
+class FinishedReport:
+    """An unread assistant report to publish only with a fresh cron reservation."""
+
+    content: str
+    model_config: Mapping[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
 class NewSessionBinding:
     """The receipt ``reserve`` stores.
 
@@ -128,6 +136,7 @@ class NewSessionBinding:
     created_source: Optional[str]
     legacy_session_id: Optional[str] = None
     lineage: Optional[tuple[SessionId, ...]] = None
+    report: Optional[FinishedReport] = None
 
     def __post_init__(self) -> None:
         _require_text(self, ("profile_id", "principal_id", "request_id", "session_id", "route"))
@@ -135,6 +144,8 @@ class NewSessionBinding:
         if self.created_source is not None and not isinstance(self.created_source, str):
             raise ValueError("NewSessionBinding.created_source must be a string or None")
         source = self.policy.get("source")
+        if self.report is not None and (source != "cron" or self.legacy_session_id or not self.report.content.strip()):
+            raise ValueError("A finished report requires a fresh cron binding and nonempty text")
         if not isinstance(source, str) or not source:
             raise ValueError("NewSessionBinding.policy['source'] must be a non-empty string")
         if not isinstance(self.policy.get("request_json"), str):

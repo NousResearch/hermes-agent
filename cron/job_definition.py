@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any, Collection, Dict
 
+from cron.inbox import script_job_error
 from cron.jobs import (
     _apply_schedule_update, _current_cron_store, _fire_job_lock, _jobs_lock, create_job, is_job_runnable,
     load_jobs, parse_schedule, save_jobs,
@@ -87,10 +88,11 @@ def create_paused_draft(draft_id: str, **fields: Any) -> dict[str, Any]:
 def merge_job_definition(local: dict[str, Any], authored: dict[str, Any]) -> dict[str, Any]:
     """Refresh authored fields while preserving this store's scheduler-owned state.
 
-    Raises ValueError when the authored schedule cannot be scheduled (unparseable string,
-    past one-shot for a live job)."""
+    Raises ValueError for invalid script Inbox routes or an unschedulable definition."""
     merged = {key: value for key, value in local.items() if key not in JOB_DEFINITION_FIELDS}
     merged.update((key, authored[key]) for key in JOB_DEFINITION_FIELDS if key in authored)
+    if error := script_job_error(bool(merged.get("no_agent")), merged.get("deliver"), merged.get("failure_deliver")):
+        raise ValueError(error)
     merged["repeat"] = {
         "completed": (local.get("repeat") or {}).get("completed", 0),
         "times": (authored.get("repeat") or {}).get("times"),

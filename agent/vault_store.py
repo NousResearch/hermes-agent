@@ -36,6 +36,7 @@ from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
 from utils import atomic_write_bytes
+from utils.text import strip_tool_metadata_text
 
 logger = logging.getLogger(__name__)
 
@@ -233,17 +234,19 @@ class VaultItemMeta:
     revision: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """The view a client shows. Names come from shared or imported password-manager entries, so characters
+        that render as nothing or reorder the text are left out here; the stored entry keeps them."""
         out = {
             "id": self.id,
             "kind": self.kind,
-            "label": self.label,
+            "label": strip_tool_metadata_text(self.label),
             "origin": self.origin,
             "created_at": self.created_at,
         }
         if self.revision is not None:
             out["revision"] = self.revision
         if self.identifier is not None:
-            out["identifier"] = self.identifier
+            out["identifier"] = strip_tool_metadata_text(self.identifier)
             out["identifier_type"] = self.identifier_type
         if self.has_otp:
             out["has_otp"] = True

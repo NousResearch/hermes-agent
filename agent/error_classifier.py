@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
-from agent.provider_error_resets import body_reset
+from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
     _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope, unwrap_error_list,
 )
@@ -209,10 +209,6 @@ _USAGE_LIMIT_TRANSIENT_SIGNALS = (
     "try again", "retry", "resets at", "reset in", "resets in", "reset after", "available in",
     "wait", "requests remaining", "periodic", "window", "per minute", "per second",
 )
-# "tpm"/"rpm" (tokens/requests per minute) name a rolling per-minute window even when
-# the body is typed as a quota error — "tpm exhausted (type=quota_exceeded_error)" is
-# a 60 s throttle, not a plan wall (port of can1357/oh-my-pi#13256).
-_PER_MINUTE_ABBREV_RE = re.compile(r"\b[tr]pm\b")
 
 # 413 from message text: proxies embed the status or re-wrap Anthropic's "request_too_large" without one.
 _PAYLOAD_TOO_LARGE_PATTERNS = (
@@ -1730,7 +1726,7 @@ def names_quota_exhaustion(text: str) -> bool:
     (an hour for a spent allowance, a short backoff for a throttle, #18697). An overload or an
     explicit rate-limit phrase ("Rate limit exceeded" contains "limit exceeded") is a throttle."""
     msg = (text or "").lower()
-    if not msg or any(p in msg for p in _OVERLOADED_PATTERNS):
+    if not msg or names_spent_minute_window(msg) or any(p in msg for p in _OVERLOADED_PATTERNS):
         return False
     if "usage_limit_reached" in msg or any(p in msg for p in _ACCOUNT_WALL_PATTERNS):
         return True
@@ -1739,7 +1735,7 @@ def names_quota_exhaustion(text: str) -> bool:
 
 def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_headers) -> bool:
     """Whether a usage-limit response identifies a reset window (message, body fields, or headers)."""
-    if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS) or _PER_MINUTE_ABBREV_RE.search(error_msg):
+    if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS) or names_spent_minute_window(error_msg):
         return True
     payloads = [p for p in (body, _error_obj(body)) if isinstance(p, dict)]
     if any(payload.get(f) not in (None, "") for payload in payloads for f in _RESET_FIELDS):

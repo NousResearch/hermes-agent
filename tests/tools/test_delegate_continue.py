@@ -182,6 +182,23 @@ def test_continue_runs_the_finished_child_on_its_transcript_route_and_toolsets()
     assert [m["content"] for m in stored][-2:] == ["now add tests for it", "done: now add tests for it"]
 
 
+def test_a_child_without_toolsets_continues_without_any():
+    """The parent got toolsets, an MCP server and room to nest since: a saved ``[]`` is still no tools, not "inherit"."""
+    from agent.subagents.spawn import delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    parent.enabled_toolsets = []
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+        parent.enabled_toolsets = ["terminal", "file", "mcp-demo"]
+        with patch("agent.subagents.spawn._get_max_spawn_depth", return_value=2):
+            out = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", background=True,
+                                           parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+    assert [build["enabled_toolsets"] for build in model.builds] == [[], []]
+
+
 @pytest.mark.parametrize("site", ["agent", "registry"])
 @pytest.mark.parametrize("named", [
     {"model": "other-model"},

@@ -103,6 +103,31 @@ def test_removing_the_unapproved_guard_from_the_config_frees_its_tools(home):
     assert _blocks() == []
 
 
+def test_switching_fail_closed_off_frees_the_unapproved_guards_tools(home):
+    command = _guard(home)
+    registry.sync_from_config(lambda: _cfg(command))
+    assert len(_blocks()) == 1
+    registry.sync_from_config(lambda: _cfg(command, fail_closed=False))
+    assert _blocks() == []
+
+
+def test_a_removed_guard_frees_its_tools_while_the_allowlist_cannot_be_read(home):
+    cfg = _cfg(_guard(home))
+    (home / "shell-hooks-allowlist.json").write_text("{half a file", encoding="utf-8")
+    registry.sync_from_config(lambda: cfg)
+    assert len(_blocks()) == 1
+    registry.sync_from_config(lambda: {"hooks": {}, "model": "kept"})
+    assert _blocks() == []
+
+
+def test_the_block_follows_the_switch_that_turns_shell_hooks_off(home, monkeypatch):
+    """Where a real hook does not run by policy (a hosted scope), its stand-in does not block either."""
+    registry.register_from_config(_cfg(_guard(home)))
+    assert len(_blocks()) == 1
+    monkeypatch.setattr("tools.context.host_feature_enabled", lambda name: name != "shell_hooks")
+    assert _blocks() == []
+
+
 def test_an_approved_guard_keeps_running_while_the_allowlist_cannot_be_read(home):
     command = _guard(home)
     cfg = _cfg(command)
@@ -134,6 +159,13 @@ def test_a_routed_profiles_unapproved_guard_blocks_and_gives_way_once_approved(r
     assert not (routed / "ran").exists()
     _approve(routed, str(routed / "guard.sh"))
     assert _blocks() == ["guard ran"]
+
+
+def test_switching_fail_closed_off_frees_a_routed_profiles_tools(routed):
+    assert len(_blocks()) == 1
+    config = routed / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace("fail_closed: true", "fail_closed: false"), encoding="utf-8")
+    assert _blocks() == []
 
 
 def test_a_routed_profiles_block_outlives_an_entry_that_no_longer_parses(routed):

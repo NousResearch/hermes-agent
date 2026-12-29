@@ -139,10 +139,10 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
         with _registered_lock:
             _wire(manager, home_key, wanted)
             _wire(manager, home_key, unapproved, approved=False)
-            standins = {_key(home_key, spec, False) for spec in unapproved}
+            standins = {_key(home_key, spec, False) for spec in unapproved if spec.fail_closed}
+            if complete:  # a stand-in holds no approval: it goes with its config entry even where nothing else does
+                _unwire(manager, {k for k in _registered if k[0] == home_key and k[4] is None and k not in standins})
             if not remove:
-                if complete:  # a stand-in holds no approval: it goes with its config entry even where nothing else does
-                    _unwire(manager, {k for k in _registered if k[0] == home_key and k[4] is None and k not in standins})
                 return readable
             if not (readable and complete):
                 suspended = (home_key, "", "removal")

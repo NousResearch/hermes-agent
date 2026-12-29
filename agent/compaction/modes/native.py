@@ -724,7 +724,7 @@ def try_native_manual_compaction(
         if ready is not None:
             return _native_success(agent, ready, "prepared ahead", check_stale)
 
-        is_codex_backend, is_xai_responses, endpoint, context_management = route
+        is_codex_backend, is_xai_responses, _endpoint, context_management = route
         from agent.turn_context import effective_system_prompt
         from agent.turn_surface_tools import request_tools
 

@@ -18,7 +18,7 @@ import pytest
 
 from agent.compaction.modes import prepared as pc
 from tests.fixtures.storage_seed import seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle  # noqa: F401 -- autouse fixture
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.waiting import wait_until
 
 _CODEX = "https://chatgpt.com/backend-api/codex"

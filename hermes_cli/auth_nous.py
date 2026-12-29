@@ -783,9 +783,8 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
         "Nous OAuth state quarantined (terminal auth death): %s",
         json.dumps(_quarantine_forensics(state, error, reason), sort_keys=True, ensure_ascii=False))
     rejected = dict(state)
-    for key in (*_FLAT_OAUTH_TOKEN_KEYS, *_NOUS_EMPTY_AGENT_KEY_FIELDS):
-        state.pop(key, None)
-    state["last_auth_error"] = _last_auth_error_marker("nous", error, reason=reason)
+    dropped = [state.pop(key, None) for key in (*_FLAT_OAUTH_TOKEN_KEYS, *_NOUS_EMPTY_AGENT_KEY_FIELDS)]
+    state["last_auth_error"] = _last_auth_error_marker("nous", error, reason=reason, dropped=dropped)
     _clear_shared_nous_state(reason, rejected)
     invalidate_nous_auth_status_cache()
 

@@ -1714,11 +1714,12 @@ def _tls_state_from_verify(verify: Any) -> dict[str, Any]:
 
 
 def _last_auth_error_marker(
-    provider: str, error: AuthError, *, reason: str, default_code: Optional[str] = None,
+    provider: str, error: AuthError, *, reason: str, default_code: Optional[str] = None, dropped: Iterable[Any] = (),
 ) -> dict[str, Any]:
-    """The ``last_auth_error`` record persisted when dead OAuth material is quarantined."""
+    """The ``last_auth_error`` record persisted when dead OAuth material (*dropped*) is quarantined."""
+    from agent.credential_pool_errors import redact_error_text  # a provider may echo the token it rejected
     return {
-        "provider": provider, "message": str(error), "reason": reason, "relogin_required": True,
+        "provider": provider, "message": redact_error_text(str(error), dropped), "reason": reason, "relogin_required": True,
         "code": error.code if default_code is None else (error.code or default_code),
         "at": datetime.now(UTC).isoformat()}
 
@@ -1729,10 +1730,9 @@ _FLAT_OAUTH_TOKEN_KEYS = ("access_token", "refresh_token", "expires_at", "expire
 def _quarantine_flat_oauth_state(state: dict[str, Any], provider: str, exc: AuthError) -> None:
     """Strip dead tokens from a flat OAuth state after a terminal runtime refresh failure so
     subsequent calls fail fast without a network retry (mirrors the Nous / xAI / Codex pattern)."""
-    for _k in _FLAT_OAUTH_TOKEN_KEYS:
-        state.pop(_k, None)
+    dropped = [state.pop(key, None) for key in _FLAT_OAUTH_TOKEN_KEYS]
     state["last_auth_error"] = _last_auth_error_marker(
-        provider, exc, reason="runtime_refresh_failure", default_code="refresh_failed")
+        provider, exc, reason="runtime_refresh_failure", default_code="refresh_failed", dropped=dropped)
 
 
 def _coerce_ttl_seconds(expires_in: Any) -> int:

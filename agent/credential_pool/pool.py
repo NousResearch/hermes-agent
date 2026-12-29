@@ -1315,7 +1315,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         state["last_auth_error"] = {
                             "provider": self.provider,
                             "code": getattr(exc, "code", "unknown"),
-                            "message": str(exc),
+                            "message": redact_error_text(str(exc), (entry.access_token, entry.refresh_token)),
                             "reason": "credential_pool_refresh_failure",
                             "relogin_required": True,
                             "at": datetime.now(UTC).isoformat(),

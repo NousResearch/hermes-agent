@@ -89,7 +89,7 @@
  *   the renderer-side walker is the only path that satisfies the issue.
  */
 
-import { markReaderJump } from '@/components/assistant-ui/thread/use-thread-resize-pin'
+import { scrollForReader } from '@/components/assistant-ui/thread/use-thread-resize-pin'
 import { queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 
 import {
@@ -391,8 +391,9 @@ function setActiveGroup(marks: null | readonly HTMLElement[], scroll = true): vo
   if (scroll && typeof first.scrollIntoView === 'function') {
     // A chat parked at the end would read this scroll as layout and pull back (#175897). Its
     // pinned prompt and composer cover both edges, where 'nearest' would leave the match hidden.
-    const inTranscript = markReaderJump(first)
-    first.scrollIntoView({ block: inTranscript ? 'center' : 'nearest', inline: 'nearest' })
+    scrollForReader(first, inTranscript =>
+      first.scrollIntoView({ block: inTranscript ? 'center' : 'nearest', inline: 'nearest' })
+    )
   }
 }
 

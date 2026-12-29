@@ -380,7 +380,7 @@ describe('jumps by code from a chat parked at the end (#175897)', () => {
     // On the prototype because Find scrolls the <mark> it wraps, not `target`.
     const scrollIntoView = vi.fn(() => {
       pin.el.scrollTop = JUMP_TOP
-      pin.el.dispatchEvent(new Event('scroll'))
+      window.setTimeout(() => pin.el.dispatchEvent(new Event('scroll'))) // the browser sends it later
     })
 
     globalThis.HTMLElement.prototype.scrollIntoView = scrollIntoView

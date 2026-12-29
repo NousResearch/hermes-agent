@@ -105,9 +105,10 @@ async def approve_pairing(body: PairingApprove):
     from gateway.pairing import PairingStoreUnreadableError
 
     by_request_id = bool(body.request_id) or store.looks_like_request_id(target)
+    # In the profile's scope: the grant is mirrored into that profile's own ``.env`` allowlist (#77490).
     approve = store.approve_request if by_request_id else store.approve_code
     try:
-        result = await asyncio.to_thread(approve, platform, target if by_request_id else target.upper())
+        result = await config_scoped_to_thread(body.profile, lambda: approve(platform, target if by_request_id else target.upper()))
     except PairingStoreUnreadableError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result:
@@ -129,7 +130,7 @@ async def revoke_pairing(body: PairingRevoke):
     platform = (body.platform or "").lower().strip()
     if not platform or not body.user_id:
         raise HTTPException(status_code=400, detail="platform and user_id are required")
-    if await asyncio.to_thread(store.revoke, platform, body.user_id):
+    if await config_scoped_to_thread(body.profile, lambda: store.revoke(platform, body.user_id)):
         return {"ok": True}
     raise HTTPException(status_code=404, detail=f"User {body.user_id} not found in approved list for {platform}.")
 

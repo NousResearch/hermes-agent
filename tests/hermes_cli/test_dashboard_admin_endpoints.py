@@ -351,6 +351,70 @@ class TestPairingEndpoints:
         assert "work-1" not in [row["user_id"] for row in global_view["approved"]]
         assert "global-1" in [row["user_id"] for row in global_view["pending"]]
 
+    @pytest.mark.parametrize("via", ["request_id", "code"])
+    def test_grant_and_revoke_edit_only_the_named_profiles_allowlist(self, monkeypatch, via):
+        """#77490: the allowlist mirror of a named profile's grant went into the root ``.env``, which
+        let the user into the default profile too. A revoke clears that profile's live bot only."""
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        def allowed(home):
+            return next(line.partition("=")[2].strip("'\"") for line in (home / ".env").read_text().splitlines()
+                        if line.startswith("TELEGRAM_ALLOWED_USERS="))
+
+        def bot(*users):
+            return SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids=set(users))
+
+        root, work = get_hermes_home(), get_hermes_home() / "profiles" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "config.yaml").write_text("{}\n")  # identity marker
+        (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=111,333\n")
+        (work / ".env").write_text("TELEGRAM_ALLOWED_USERS=222\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111,333")
+        root_bot, work_bot = bot("111", "333"), bot("222", "333")
+        runner = SimpleNamespace(adapters={"telegram": root_bot}, _profile_adapters={"work": {"telegram": work_bot}},
+                                 _primary_profile_name="default")
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+        code = PairingStore(profile="work").generate_code("telegram", "333", "Eve")
+        pending = self.client.get("/api/pairing?profile=work").json()["pending"]
+        target = {"code": code} if via == "code" else {"request_id": pending[0]["request_id"]}
+
+        r = self.client.post("/api/pairing/approve", json={"platform": "telegram", "profile": "work", **target})
+        assert r.status_code == 200, r.text
+        assert (allowed(root), allowed(work)) == ("111,333", "222,333")
+
+        r = self.client.post("/api/pairing/revoke",
+                             json={"platform": "telegram", "user_id": "333", "profile": "work"})
+        assert r.status_code == 200, r.text
+        assert (allowed(root), allowed(work)) == ("111,333", "222")
+        assert (root_bot._allowed_user_ids, work_bot._allowed_user_ids) == ({"111", "333"}, {"222"})
+
+    def test_grant_and_revoke_without_a_profile_edit_the_dashboards_own_allowlist(self, monkeypatch):
+        import os
+        from types import SimpleNamespace
+
+        import gateway.run as gateway_run
+        from gateway.pairing import PairingStore
+        from hermes_constants import get_hermes_home
+
+        env = get_hermes_home() / ".env"
+        env.write_text("TELEGRAM_ALLOWED_USERS=111\n")
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+        bot = SimpleNamespace(platform=SimpleNamespace(value="telegram"), _allowed_user_ids={"111", "444"})
+        monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: SimpleNamespace(
+            adapters={"telegram": bot}, _profile_adapters={}, _primary_profile_name="default"))
+        code = PairingStore().generate_code("telegram", "444", "Dan")
+
+        assert self.client.post("/api/pairing/approve", json={"platform": "telegram", "code": code}).status_code == 200
+        assert "111,444" in env.read_text() and os.environ["TELEGRAM_ALLOWED_USERS"] == "111,444"
+        assert self.client.post("/api/pairing/revoke",
+                                json={"platform": "telegram", "user_id": "444"}).status_code == 200
+        assert "444" not in env.read_text() and os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+        assert bot._allowed_user_ids == {"111"}
+
     def test_unknown_profile_is_rejected(self):
         assert self.client.get("/api/pairing?profile=ghost").status_code == 404
 

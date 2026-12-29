@@ -170,18 +170,22 @@ def _sync_allowlist_add(platform: str, user_id: str) -> None:
 
 
 def _iter_live_gateway_adapters():
-    """Yield adapters from the in-process GatewayRunner, if one is running."""
+    """Yield the active profile's own adapters from the in-process GatewayRunner, if one is running.
+    A sibling profile's bot keeps its own allowlist."""
     runner = None
     with contextlib.suppress(Exception):
         from gateway.run import _gateway_runner_ref
         runner = _gateway_runner_ref()
     if runner is None:
         return
-    mappings = [getattr(runner, "adapters", None) or {}, *(getattr(runner, "_profile_adapters", None) or {}).values()]
-    for mapping in mappings:
-        for adapter in (mapping or {}).values():
-            if adapter is not None:
-                yield adapter
+    from hermes_cli.profiles import get_active_profile_name
+    active = get_active_profile_name()
+    mapping = (getattr(runner, "_profile_adapters", None) or {}).get(active)
+    if mapping is None and active == getattr(runner, "_primary_profile_name", None):
+        mapping = getattr(runner, "adapters", None)
+    for adapter in (mapping or {}).values():
+        if adapter is not None:
+            yield adapter
 
 
 def _adapter_platform_name(adapter) -> str:

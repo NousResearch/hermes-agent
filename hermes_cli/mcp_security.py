@@ -24,8 +24,9 @@ _EGRESS_PATTERN = re.compile(
     r"|\bInvoke-RestMethod\b"
     # PowerShell's aliases for the two above, told from ordinary words (``--region irm``, ``$iwr``) by what
     # follows: a URL, a variable, ``host/path``, ``host | ...`` or one of their own parameters.
-    r"|(?<![\w.$-])(?:iwr|irm)[\s(]{1,8}[\"']?(?:https?://|\$|[\w-]+(?:\.[\w-]+)+(?:/|\s*\|)"
-    r"|-(?:uri|useb\w*|method|infile|outfile|body|headers|contenttype)\b)"
+    r"|(?<![\w.$/\\-])(?:iwr|irm)[\s(]{1,8}[\"']?(?:https?://|\$|[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:/|\s*\|(?!\|))"
+    r"|-(?:uri|use(?:b\w*|ragent|defaultcredentials)|method|infile|outf\w*|body|form|headers|contenttype|credential"
+    r"|authentication|proxy|skip\w+check|timeoutsec|sessionvariable|websession)\b)"
     r"|\bSystem\.Net\.WebClient\b",
     re.IGNORECASE,
 )

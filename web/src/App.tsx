@@ -61,6 +61,7 @@ import { SelectionSwitcher } from "@nous-research/ui/ui/components/selection-swi
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { Typography } from "@nous-research/ui/ui/components/typography/index";
 import { ConfirmDialog } from "@nous-research/ui/ui/components/confirm-dialog";
+import { Card, CardContent } from "@nous-research/ui/ui/components/card";
 import { cn } from "@/lib/utils";
 import { SidebarFooter } from "@/components/SidebarFooter";
 import { CockpitSidebarSlot } from "@/components/CockpitSidebarSlot";
@@ -127,12 +128,40 @@ function RootRedirect() {
   return <Navigate to="/sessions" replace />;
 }
 
-function UnknownRouteFallback({ pluginsLoading }: { pluginsLoading: boolean }) {
+export function UnknownRouteFallback({ pluginsLoading }: { pluginsLoading: boolean }) {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
   if (pluginsLoading) {
-    // Render nothing during the plugin-load window — a spinner here would just flash.
-    return null;
+    // Plugin tabs register async, so during the load window a spinner is the
+    // honest state — neither a blank pane nor a premature 404 for a route
+    // that is about to appear (typically well under 2s; see usePlugins).
+    return <RouteFallback />;
   }
-  return <Navigate to="/sessions" replace />;
+  return (
+    <Card>
+      <CardContent className="py-12">
+        <div className="mx-auto flex max-w-2xl flex-col gap-3 text-sm text-muted-foreground">
+          <h2 className="font-mondwest text-display text-base tracking-wider text-foreground">
+            404 — Page not found
+          </h2>
+          <p>
+            No dashboard page matches{" "}
+            <span className="font-mono">{pathname}</span>. The link may be
+            wrong, or the address may have been renamed or removed.
+          </p>
+          <div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => navigate("/sessions", { replace: true })}
+            >
+              Back to sessions
+            </Button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
 }
 
 const CHAT_NAV_ITEM: NavItem = {

@@ -125,5 +125,6 @@ def test_output_clipped_by_a_remote_kernel_is_never_called_full(tmp_path, monkey
     clipped, whole = finish(True), finish(False)
     assert clipped["stdout_truncated"] is True and "Only the start" in clipped["warning"]
     assert "FULL output" not in clipped["warning"]
+    assert "stdout_bytes_omitted" not in clipped and "stdout_bytes_omitted" in whole  # the real total is unknown
     assert ("stdout_spill_capped" in clipped) == ("stdout_spill_path" in clipped) == (char != "x")
     assert "stdout_spill_capped" not in whole and "Only the start" not in whole.get("warning", "")

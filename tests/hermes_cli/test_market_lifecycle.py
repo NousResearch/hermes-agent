@@ -474,15 +474,30 @@ def test_a_changed_prompt_and_delivery_show_both_but_never_the_users_own_deliver
     assert row.before == {"prompt": "Report"} and row.after == {"prompt": "New"}
 
 
-def test_spelling_out_the_default_delivery_is_not_a_change(tmp_path):
-    old = release(tmp_path, "1.0.0")
-    store = json.loads((old / STORE).read_text())
-    del store["jobs"][0]["deliver"]
-    put(old, STORE, json.dumps(store))
-    home = install(tmp_path, old)
+@pytest.mark.parametrize("spelled", [False, True])
+def test_spelling_out_the_default_delivery_is_not_a_change(tmp_path, spelled):
+    def default(version, spelled):
+        stage = release(tmp_path, version, deliver="local")
+        if not spelled:
+            store = json.loads((stage / STORE).read_text())
+            del store["jobs"][0]["deliver"]
+            put(stage, STORE, json.dumps(store))
+        return stage
+
+    home = install(tmp_path, default("1.0.0", spelled))
     turn_on(home)
-    assert not review_apply(home, release(tmp_path, "2.0.0", deliver="local")).routines
-    assert enabled(home) == {PULSE}
+    before = rows(home)
+    preview = review_apply(home, default("2.0.0", not spelled))
+    assert not [key for key in preview.changes if key.startswith("routine:")]
+    assert preview.active_routines == () and preview.routines == ()
+    assert not preview.conflicts and rows(home) == before
+    # The package still owns the delivery, so a later real change arrives, is shown and pauses.
+    moved = review_apply(home, release(tmp_path, "3.0.0", deliver="inbox"))
+    assert f"routine:{PULSE}:delivery" in moved.changes
+    (row,) = moved.routines
+    assert row.pauses and row.after == {"delivery": "inbox"}
+    assert moved.active_routines == (PULSE,) and not enabled(home)
+    assert rows(home)[0]["deliver"] == "inbox"
 
 
 @pytest.mark.parametrize("tier", ["community", "verified", "official"])

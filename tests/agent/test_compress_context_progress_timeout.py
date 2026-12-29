@@ -146,6 +146,55 @@ class TestResolveContextCompressionTimeouts:
         assert idle == 90.0
         assert ceiling == 90.0
 
+    def test_explicit_no_progress_timeout_prevents_idle_clamp_to_total_timeout(self, monkeypatch):
+        """#179043: raising auxiliary.compression.timeout while setting a lower
+        auxiliary.compression.no_progress_timeout must not clamp host idle up to timeout."""
+        import agent.auxiliary_client as aux
+
+        monkeypatch.setattr(aux, "_effective_aux_timeout", lambda task, timeout: 1800.0)
+        monkeypatch.setattr(aux, "_get_task_no_progress_timeout", lambda task: 300.0)
+        monkeypatch.setattr(
+            cc,
+            "resolve_compression_fallback_route",
+            lambda: {"label": "fallback_chain[0](gemini)", "provider": "gemini", "model": "gemini-helium", "timeout": 180.0},
+        )
+        assert resolve_context_compression_timeouts({}) == (300.0, 1800.0)
+        # An explicit higher context_timeout_seconds is still honored.
+        assert resolve_context_compression_timeouts({"context_timeout_seconds": 450}) == (450.0, 1800.0)
+        # no_progress_timeout larger than timeout never pushes idle past the total timeout.
+        monkeypatch.setattr(aux, "_effective_aux_timeout", lambda task, timeout: 300.0)
+        monkeypatch.setattr(aux, "_get_task_no_progress_timeout", lambda task: 900.0)
+        assert resolve_context_compression_timeouts({}) == (300.0, 600.0)
+
+    def test_fallback_chain_preserves_ceiling_headroom_past_idle(self, monkeypatch):
+        """#179043: when timeout >= 600s and a compression fallback_chain is configured,
+        ceiling must preserve pre-commit budget for the fallback instead of idle == ceiling."""
+        import agent.auxiliary_client as aux
+
+        monkeypatch.setattr(aux, "_get_task_no_progress_timeout", lambda task: None)
+        monkeypatch.setattr(
+            cc,
+            "resolve_compression_fallback_route",
+            lambda: {"label": "fallback_chain[0](gemini)", "provider": "gemini", "model": "gemini-helium", "timeout": 180.0},
+        )
+        monkeypatch.setattr(aux, "_effective_aux_timeout", lambda task, timeout: 1800.0)
+        assert resolve_context_compression_timeouts({}) == (1800.0, 1980.0)
+
+        monkeypatch.setattr(aux, "_effective_aux_timeout", lambda task, timeout: 600.0)
+        assert resolve_context_compression_timeouts({}) == (600.0, 780.0)
+
+        # Fallback entry without an explicit timeout reserves a bounded 300s default window.
+        monkeypatch.setattr(
+            cc,
+            "resolve_compression_fallback_route",
+            lambda: {"label": "fallback_chain[0](gemini)", "provider": "gemini", "model": "gemini-helium", "timeout": None},
+        )
+        monkeypatch.setattr(aux, "_effective_aux_timeout", lambda task, timeout: 1800.0)
+        assert resolve_context_compression_timeouts({}) == (1800.0, 2100.0)
+
+        # Wrapper disabled (context_timeout_seconds <= 0) stays disabled.
+        assert resolve_context_compression_timeouts({"context_timeout_seconds": 0}) == (0.0, 600.0)
+
 
 class TestRunCompressContextWithProgressTimeout:
     def test_deadline_before_worker_start_uses_timeout_fallback(self, monkeypatch):

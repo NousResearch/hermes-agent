@@ -232,7 +232,9 @@ describe('chained Voice Chat: speech while a turn runs', () => {
 
     pending = prompt
     await waitFor(() =>
-      expect(mocks.playSpeechText.mock.calls.map(([text]) => text)).toContain('Hermes wants to run rm -rf build. Say yes or no.')
+      expect(mocks.playSpeechText.mock.calls.map(([text]) => text)).toContain(
+        'Hermes wants to run rm -rf build. Say yes or no.'
+      )
     )
     await act(async () => {
       mocks.barge[0].onSpeech(false)

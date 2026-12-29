@@ -55,6 +55,15 @@ def _skill_usage():
     return skill_usage
 
 
+def _skill_index_files(base):
+    """The loader's walk of *base*, plus the skills whose SKILL.md is not a readable file (a link
+    that lost its target): locks are keyed by directory name, so such a skill stays guarded."""
+    try:
+        return iter_skill_index_files(base, "SKILL.md", regular_only=False)
+    except TypeError:  # agent.skill_utils was loaded before an update: its walk lacks the keyword
+        return iter_skill_index_files(base, "SKILL.md")
+
+
 def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
     """``(name, path)`` of skills in the active profile from ONE walk of the skills dirs; *names*
     limits the result to them (None = every skill). A name carried by several distinct real
@@ -68,7 +77,7 @@ def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
         if not base.is_dir():
             continue
         real_base = os.path.realpath(base)
-        for skill_md in iter_skill_index_files(base, "SKILL.md"):
+        for skill_md in _skill_index_files(base):
             name = skill_md.parent.name
             if names is not None and name not in names:
                 continue

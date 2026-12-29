@@ -90,6 +90,8 @@ def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[st
     def declared(path: str) -> str:
         fallback = os.path.basename(os.path.dirname(path))
         header: list[str] = []
+        if not _is_regular(path):  # a named pipe never finishes opening
+            return fallback
         try:
             with open(path, encoding="utf-8-sig", errors="replace") as stream:
                 for line in stream:  # every active skill is read here: stop at the end of the header
@@ -1088,16 +1090,19 @@ def _is_regular(path: str) -> bool:
 
 
 def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
-                           stopping: Callable[[], bool] | None = None):
+                           stopping: Callable[[], bool] | None = None, regular_only: bool = True):
     """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
     EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops. An entry that is
-    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end."""
+    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end.
+    ``regular_only=False`` keeps such entries and dangling links, for a caller that needs the
+    directories and never reads the files."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
     matches: list[str] = []
     # Logical dir path -> real ancestor targets collected across symlink jumps along the active
     # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
     ancestors: dict[str, tuple[str, ...]] = {}
+    keep = _is_regular if regular_only else bool
     walk = (os.walk(str(skills_dir), followlinks=True) if limit is None
             else _bounded_skill_walk(str(skills_dir), 32 * limit, stopping))
     for root, dirs, files in walk:
@@ -1129,7 +1134,7 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 ancestors[child] = chain
             kept.append(d)
         dirs[:] = kept
-        matches += [path for name in filenames if name in files and _is_regular(path := os.path.join(root, name))]
+        matches += [path for name in filenames if name in files and keep(path := os.path.join(root, name))]
         if limit is not None and len(matches) >= limit:
             break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(drop_replaced_restore_backups(skills_dir, matches)))

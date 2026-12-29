@@ -358,6 +358,61 @@ def test_terminal_refuses_writes_named_by_the_link_of_a_locked_skill(linked_layo
 
 
 @pytest.mark.require_symlinks
+def test_a_locked_skill_keeps_its_guards_when_its_skill_md_link_dangles(locked_home, tmp_path):
+    """Locks are keyed by folder name and the guards never read SKILL.md, so a skill whose SKILL.md
+    link lost its target (an unmounted share, a branch switch) is still locked."""
+    from tools.builtin.files.tool import write_file_tool
+    from tools.skill_lock import command_refusal, path_refusal
+
+    locked = locked_home / "skills/ops/locked-skill"
+    (locked / "SKILL.md").unlink()
+    (locked / "SKILL.md").symlink_to(tmp_path / "shared" / "SKILL.md")
+    (locked / "scripts/run.sh").write_text("true\n")
+
+    for path in (locked / "scripts/run.sh", locked / "SKILL.md", locked_home / "skills/.usage.json"):
+        assert "locked" in (path_refusal([str(path)]) or ""), path
+    assert "locked by the user" in json.loads(write_file_tool(str(locked / "scripts/run.sh"), "x\n"))["error"]
+    for command in (f"rm -rf {locked}", f"echo x > {locked}/scripts/run.sh", "hermes curator unlock locked-skill"):
+        assert command_refusal(command, str(locked_home)), command
+    assert (locked / "scripts/run.sh").read_text() == "true\n"
+    assert path_refusal([str(locked_home / "skills/ops/free-skill/SKILL.md")]) is None
+
+
+@pytest.mark.platforms("posix")  # a named pipe, and the time limit is a SIGALRM timer
+def test_a_named_pipe_called_skill_md_neither_hangs_the_guards_nor_unlocks_the_skill(locked_home):
+    """The guards list a skill whose SKILL.md is a pipe but never open it, also when an unrecorded
+    restore backup makes the walk compare skill names."""
+    import os
+    from tools.skill_lock import path_refusal
+
+    locked = locked_home / "skills/ops/locked-skill"
+    (locked / "SKILL.md").unlink()
+    os.mkfifo(locked / "SKILL.md")
+    backup = locked_home / "skills/.restore-backups/older-copy"
+    backup.mkdir(parents=True)
+    (backup / "SKILL.md").write_text("---\nname: older-copy\ndescription: x\n---\nbody\n")
+
+    with _within(10):
+        assert "locked by the user" in (path_refusal([str(locked / "scripts/run.sh")]) or "")
+        assert path_refusal([str(locked_home / "notes.txt")]) is None
+
+
+def test_the_guards_hold_beside_a_skill_walk_loaded_before_an_update(locked_home, monkeypatch):
+    """A process that loaded agent.skill_utils before an update keeps that walk, which does not
+    know the newer keyword; the guards then use it as it is instead of failing every write."""
+    from agent import skill_utils
+    from tools import skill_lock
+
+    def older_walk(skills_dir, *filenames, limit=None, stopping=None):
+        return skill_utils.iter_skill_index_files(skills_dir, *filenames, limit=limit, stopping=stopping)
+
+    monkeypatch.setattr(skill_lock, "iter_skill_index_files", older_walk)
+    locked_md = locked_home / "skills/ops/locked-skill/SKILL.md"
+    assert "locked by the user" in (skill_lock.path_refusal([str(locked_md)]) or "")
+    assert skill_lock.path_refusal([str(locked_home / "skills/ops/free-skill/SKILL.md")]) is None
+
+
+@pytest.mark.require_symlinks
 def test_a_linked_folder_inside_a_locked_skill_is_part_of_it(locked_home, tmp_path, monkeypatch):
     from tools.skill_lock import command_refusal, path_refusal
     shared = tmp_path / "shared-assets"

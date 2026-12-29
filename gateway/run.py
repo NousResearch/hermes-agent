@@ -244,10 +244,10 @@ async def run_codex_hygiene_compaction(
     if getattr(agent, "_codex_session", None) is None:
         return "skipped:no-live-thread"
 
-    compressor = getattr(agent, "context_compressor", None)
-    if not hard_limit_reached and getattr(compressor, "awaiting_real_usage_after_compression", False) is True:
+    from agent.compaction.ui.display import context_snapshot
+    if (snapshot := context_snapshot(agent)) is not None and snapshot.awaiting_real_usage and not hard_limit_reached:
         return "skipped:awaiting-usage"
-    count_before = getattr(compressor, "compression_count", 0)
+    count_before = snapshot.compression_count if snapshot is not None else 0
     # copy_context carries profile secret scope / HERMES_HOME override (executors don't propagate ContextVars).
     worker_future = asyncio.get_running_loop().run_in_executor(
         None, copy_context().run,
@@ -273,7 +273,7 @@ async def run_codex_hygiene_compaction(
             "Session hygiene: codex app-server thread compaction for session %s failed: %s", session_id, exc)
         return f"failed:{exc}"
 
-    count_after = getattr(compressor, "compression_count", 0)
+    count_after = snapshot.compression_count if (snapshot := context_snapshot(agent)) is not None else 0
     if count_after > count_before:
         # Native boundary recorded: compacted server-side; mirror NOT rewritten, agent stays cached.
         _reset_hygiene_failure_streak(gateway, session_key)
@@ -1966,6 +1966,7 @@ from gateway.platforms.base import (
     _terminal_sentinel_start,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.plugin import letting_go
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT,
     DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT,
@@ -2730,28 +2731,13 @@ def _format_concise_process_notification(
 def _format_gateway_process_notification(evt: dict) -> str | None:
     """Format a watch pattern event from completion_queue into a [IMPORTANT:] message."""
     evt_type = evt.get("type", "completion")
-    _sid = evt.get("session_id", "unknown")
-    _cmd = evt.get("command", "unknown")
 
     # watch_disabled / overflow events carry their summary in `message` (process_registry formatter).
     if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released"):
         return f"[IMPORTANT: {evt.get('message', '')}]"
 
-    if evt_type == "watch_match":
-        _pat = evt.get("pattern", "?")
-        _out = evt.get("output", "")
-        _sup = evt.get("suppressed", 0)
-        text = (
-            f"[IMPORTANT: Background process {_sid} matched "
-            f"watch pattern \"{_pat}\".\n"
-            f"Command: {_cmd}\nMatched output:\n{_out}")
-        if _sup:
-            text += f"\n({_sup} earlier matches were suppressed by rate limit)"
-        text += "]"
-        return text
-
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS, format_process_notification
-    if evt_type in ("async_delegation", "heartbeat", *WAKE_NOTICE_KINDS):
+    if evt_type in ("async_delegation", "heartbeat", "watch_match", *WAKE_NOTICE_KINDS):
         return format_process_notification(evt)
 
     return None
@@ -2915,23 +2901,22 @@ async def _dispose_unused_adapter(adapter: BasePlatformAdapter | None) -> None:
 
     Bounded like shutdown teardown: the reconnect watcher awaits this for EVERY queued platform, so one
     adapter whose ``disconnect()`` hangs (a client task that swallows cancellation) would otherwise stop
-    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached.
-    """
+    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached."""
     if adapter is None:
         return
     lifecycle = GatewayAdapterLifecycleMixin
     try:
-        timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
-        if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
-            logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
-                           getattr(adapter, "name", type(adapter).__name__))
-            return
-        await task
+        with letting_go(adapter):
+            timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
+            if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
+                logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
+                               getattr(adapter, "name", type(adapter).__name__))
+                return
+            await task
     except Exception:
         # Half-constructed adapters may raise; must not abort the watcher (CancelledError propagates).
-        logger.debug(
-            "Adapter dispose raised on unowned adapter %r",
-            getattr(adapter, "name", type(adapter).__name__), exc_info=True)
+        logger.debug("Adapter dispose raised on unowned adapter %r",
+                     getattr(adapter, "name", type(adapter).__name__), exc_info=True)
 
 
 # Max seconds between platform reconnect retries (primary watcher and secondary profiles share it).

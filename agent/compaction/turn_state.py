@@ -61,8 +61,16 @@ class CompactionTurnState:
     # ``(session_id, pending pass)`` a prepared splice was deferred under (``modes.prepared``); None = none.
     deferred_prepared_pass: Optional[tuple[Any, Any]] = field(default=None, repr=False)
     native_compaction_rejected: bool = False
-    # ``(prompt-cache clock, display route)`` the route-change offload last checked (``stubs``); None = never.
+    # ``(prompt-cache clock event, display route)`` the route-change offload last checked
+    # (``stubs.route_change_offload``); None = never.
     route_offload_checked: Optional[tuple[Any, tuple[str, str, str]]] = field(default=None, repr=False)
+    # The last attempt's flush-baseline verdict (``transcript_anchors.conversation_history_after_compression``):
+    # ``last_compression_attempt_recorded`` says an attempt ran since the turn began, and then
+    # ``last_compression_attempt_in_place`` is True (committed in place), False (rotated) or None (aborted, no
+    # boundary). ``last_compaction_in_place`` is the older whole-turn flag the gateway re-baselines on.
+    last_compression_attempt_recorded: bool = False
+    last_compression_attempt_in_place: Optional[bool] = None
+    last_compaction_in_place: bool = False
     checkpoint_gate_suppression_count: int = 0
     last_compression_timed_out: bool = False
     # Usage anchors are owned by ``agent.compaction.usage_anchor``; held opaquely here.

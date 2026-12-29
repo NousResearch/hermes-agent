@@ -375,8 +375,12 @@ def test_native_responses_compaction_is_suppressed_when_checkpoint_required():
     def agent(checkpoint_required):
         return SimpleNamespace(
             model="gpt-5.6",
+            provider=None,
             base_url="https://api.openai.com/v1",
+            runtime_capabilities=None,
+            capabilities={},
             codex_responses_native_compaction=True,
+            _native_compaction_rejected=False,
             compression_enabled=True,
             compression_checkpoint_required=checkpoint_required,
             codex_responses_compact_threshold=0.8,
@@ -492,7 +496,7 @@ def test_capability_refusal_names_the_config_key_to_change():
     """The compress-time block must point at the flag that armed it, not only the missing API."""
     with pytest.raises(CompressionCheckpointUnavailable) as excinfo:
         _pre_compress_memory_context(
-            SimpleNamespace(_memory_manager=_legacy_manager()), [{"role": "user", "content": "evidence"}], True
+            SimpleNamespace(_memory_manager=_legacy_manager(), _persist_disabled=False), [{"role": "user", "content": "evidence"}], True
         )
 
     msg = str(excinfo.value)

@@ -65,28 +65,19 @@ _POINTER_INDEX = re.compile(r"0|[1-9][0-9]*")
 _BAD_POINTER_ESCAPE = re.compile(r"~(?![01])")
 
 
-def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] | None = None) -> Any:
-    """Follow a document-local ``$ref`` in *schema* against *root_schema*, for dispatch-time
-    decisions (argument coercion, key unrenaming). Remote, malformed or dangling refs come back
-    unchanged; sibling keywords are kept, and the referenced schema wins where they conflict."""
-    if not isinstance(schema, dict) or not isinstance(root_schema, dict):
-        return schema
-
+def _local_ref_target(schema: dict, root_schema: Any) -> dict | None:
+    """The node itself that *schema*'s document-local ``$ref`` points at, or None (no ref, remote, dangling)."""
     ref = schema.get("$ref")
     if not isinstance(ref, str) or not ref.startswith("#"):
-        return schema
+        return None
     # A $ref is a URI reference: percent-decode the fragment, then read it as a JSON Pointer.
     pointer = unquote(ref[1:])
     if pointer and not pointer.startswith("/"):
-        return schema  # a plain-name anchor such as "#Address", not a pointer
-    seen = seen_refs or set()
-    if ref in seen:
-        return schema
-
+        return None  # a plain-name anchor such as "#Address", not a pointer
     target: Any = root_schema
     for raw_token in pointer.split("/")[1:]:
         if _BAD_POINTER_ESCAPE.search(raw_token):
-            return schema
+            return None
         token = raw_token.replace("~1", "/").replace("~0", "~")
         if isinstance(target, dict) and token in target:
             target = target[token]
@@ -94,8 +85,19 @@ def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] 
             # Path refs can pass through arrays, e.g. zod-to-json-schema's "#/properties/a/anyOf/0".
             target = target[int(token)]
         else:
-            return schema
-    if not isinstance(target, dict):
+            return None
+    return target if isinstance(target, dict) else None
+
+
+def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] | None = None) -> Any:
+    """Follow a document-local ``$ref`` in *schema* against *root_schema*, for dispatch-time
+    decisions (argument coercion, key unrenaming). Remote, malformed or dangling refs come back
+    unchanged; sibling keywords are kept, and the referenced schema wins where they conflict."""
+    if not isinstance(schema, dict) or not isinstance(root_schema, dict):
+        return schema
+    seen = seen_refs or set()
+    target = _local_ref_target(schema, root_schema)
+    if target is None or (ref := schema["$ref"]) in seen:
         return schema
 
     resolved = resolve_local_schema_ref(target, root_schema, seen | {ref})
@@ -586,3 +588,87 @@ def strip_slash_enum(tools: list[dict]) -> tuple[list[dict], int]:
         tools, _strip,
         "schema_sanitizer: stripped %d enum keyword(s) containing '/' "
         "from tool schemas (xAI Responses grammar-compile recovery)")
+
+
+def _required_edges(node: dict, root: dict):
+    """Yield ``(child, is_ref)`` for each link of *node* that Gemini counts as required in a ``$ref`` loop: the
+    ``$ref`` itself, a required property, a combinator branch, ``additionalProperties``, non-empty ``items``.
+    Optional properties and arrays that may be empty end a loop."""
+    target = _local_ref_target(node, root)
+    if target is not None:
+        yield target, True
+    required, min_items = node.get("required"), node.get("minItems")
+    for key, value in node.items():
+        if key == "properties" and isinstance(value, dict):
+            children = [child for name, child in value.items() if isinstance(required, list) and name in required]
+        elif key in ("patternProperties", "dependentSchemas", "dependencies") and isinstance(value, dict):
+            children = list(value.values())
+        elif key in _SCHEMA_CHILD_KEYS and (key != "items" or (isinstance(min_items, (int, float)) and min_items > 0)):
+            children = value if isinstance(value, list) else [value]
+        else:
+            continue
+        for child in children:
+            if isinstance(child, dict):
+                yield child, False
+
+
+def _nullable(node: dict) -> bool:
+    """A schema node whose own ``type`` admits null ends a loop (live: ``type: X, nullable: true`` and
+    ``type: [X, "null"]`` pass); Gemini does NOT count a null ``anyOf`` branch or ``nullable`` beside
+    a ``$ref``, so those stay required."""
+    kind = node.get("type")
+    if "$ref" in node or kind is None:
+        return False
+    return node.get("nullable") is True or kind == "null" or (isinstance(kind, list) and "null" in kind)
+
+
+def _required_loop_ref(root: dict) -> dict | None:
+    """The ``$ref`` node closing a required-only loop anywhere in *root*, or None. Nodes are followed by the
+    place a ``$ref`` resolves to, so a loop through ``#/properties/x`` or a nested ``$defs`` is found too."""
+    done: set[int] = set()
+    for start in _schema_nodes(root):
+        path = [(start, False, _required_edges(start, root))]  # (node, reached by $ref, links left)
+        open_ids = {id(start)}
+        if id(start) in done or _nullable(start):
+            continue
+        while path:
+            node, _, links = path[-1]
+            child, is_ref = next(links, (None, False))
+            if child is None:
+                done.add(id(node))
+                open_ids.discard(id(node))
+                path.pop()
+            elif id(child) in open_ids:
+                if is_ref:
+                    return node
+                # Closed by a plain nesting link: cut the last $ref followed on the way round.
+                return next(path[i - 1][0] for i in range(len(path) - 1, 0, -1) if path[i][1])
+            elif id(child) not in done and not _nullable(child):
+                open_ids.add(id(child))
+                path.append((child, is_ref, _required_edges(child, root)))
+    return None
+
+
+def cut_required_ref_loops(tools: list[dict]) -> list[dict]:
+    """Gemini rejects the WHOLE request (HTTP 400 "ref loops are only supported if they include
+    optional or nullable property values, or a potentially-zero-length array items") when one tool
+    schema has a ``$ref`` cycle through required fields only, e.g. a JSON-value type
+    ``anyOf: [string, {$ref: self}]``. Cut each such loop's closing ``$ref`` to ``{}`` (any value).
+    Tools without a required loop come back as the same objects, so the request bytes and the
+    prompt-cache prefix are unchanged."""
+    out = tools
+    for i, tool in enumerate(tools or ()):
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if not isinstance(fn, dict):
+            continue
+        params = fn.get("parameters")
+        if not isinstance(params, dict) or _required_loop_ref(params) is None:
+            continue
+        fixed = json.loads(json.dumps(params))  # a tree copy: no two places share a node that is cut below
+        while (closing := _required_loop_ref(fixed)) is not None:
+            logger.debug("schema_sanitizer: cut required $ref loop at %s", closing["$ref"])
+            del closing["$ref"]  # only the link: a definition nested beside it may be another parameter's target
+        if out is tools:
+            out = list(tools)
+        out[i] = {**tool, "function": {**fn, "parameters": fixed}}
+    return out

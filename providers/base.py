@@ -251,12 +251,17 @@ class ProviderProfile:
     # ``refresh_credential(entry) -> Mapping | None``: the credential pool's refresh of a pooled OAuth
     # row — return the rotated fields (``access_token``, ``refresh_token``, ``expires_at_ms`` …) or raise.
     # Both own their own token endpoints; Hermes passes no secrets beyond the pooled row itself.
+    # ``recheck_signed_out(entry) -> bool``: an ``external_process`` provider whose pooled rows only point at a
+    # login another CLI keeps (a config directory) says whether a signed-out (DEAD) row is signed in again. Core
+    # asks before refusing a pool whose every row is out, so a login fixed outside Hermes (``claude auth login``)
+    # rejoins rotation without a manual ``hermes auth reset``. True = back in; False/raise = still out.
     # ``classify_api_error(error, *, status_code, error_code, message, body, model) -> Mapping | None``:
     # consulted by ``agent.error_classifier.classify_api_error`` for THIS provider's failures only, after
     # the generic ``transform_api_error_classification`` plugin hooks and before the built-in pipeline.
     # Return ``{"reason": <FailoverReason name>, ...hint flags}`` to override, ``None`` to decline.
     auth_handler: Callable[[str, Any], Any] | None = None
     refresh_credential: Callable[[Any], Any] | None = None
+    recheck_signed_out: Callable[[Any], Any] | None = field(default=None, kw_only=True)
     classify_api_error: Callable[..., Any] | None = None
 
     # ── Vision support ────────────────────────────────────────
@@ -317,6 +322,10 @@ class ProviderProfile:
     process_args: tuple = ()             # default argv tail, e.g. ("--mode", "acp")
     process_command_env_vars: tuple = ()  # env overrides for the binary, in priority order
     process_args_env_var: str = ""       # env override for argv (shlex-split)
+    # Whether the CLI can execute tools itself. True refuses text-only side requests and unrouted plugin
+    # session forks: Hermes cannot stop a tool the CLI runs. Set False only when the CLI is launched with
+    # its own tools disabled and Hermes executes every tool call.
+    process_runs_own_tools: bool = field(default=True, kw_only=True)
     # The CLI's own sign-in, as an argv tail after the resolved binary, e.g. ("auth", "login"). Sign-in
     # hints (error copy, cron notices, the Desktop card) show it; empty keeps ``hermes model``. Declared,
     # not probed: hints are built on the gateway's event loop, so they never run ``setup_status()``.

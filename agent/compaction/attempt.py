@@ -27,7 +27,15 @@ import logging
 import re
 import sqlite3
 import threading
-from typing import TYPE_CHECKING, Any, Optional, cast
+import weakref
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Optional, Protocol, cast, runtime_checkable
+
+from agent.compaction.protocols import (
+    AttemptOwner, CooldownClearer, CooldownRecorder, CooldownRowReader, ModelConfigPatcher, ModelConfigReader,
+    class_provides,
+)
 # Re-exported API; in-tree callers import agent.compaction._feasibility directly (its docstring says why).
 from agent.compaction._feasibility import (
     check_compression_model_feasibility,
@@ -488,16 +496,15 @@ def native_anthropic_tail_prices(compressor: Any):
     list: whether a row's signed thinking survives conversion depends on its neighbours."""
     from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
 
-    if (getattr(compressor, "api_mode", "") or "") != "anthropic_messages" or not native_anthropic_preserves_prior_thinking(
-        getattr(compressor, "base_url", ""), getattr(compressor, "model", "")
+    if (compressor.api_mode or "") != "anthropic_messages" or not native_anthropic_preserves_prior_thinking(
+        compressor.base_url, compressor.model
     ):
         return None
     from agent.anthropic_thinking_replay import session_rejected_thinking, strip_rejected_thinking
     from agent.message_sanitization import native_anthropic_row_costs
 
     rejected = session_rejected_thinking(
-        compressor, getattr(compressor, "_session_db", None), getattr(compressor, "_session_id", ""),
-        persistence=getattr(compressor, "_persistence", None),
+        compressor, compressor._session_db, compressor._session_id, persistence=compressor._persistence,
     )
 
     def prices(messages: list[dict[str, Any]]) -> list[int]:
@@ -738,41 +745,196 @@ class RefillWatch:
 
 # =========================================================================== Durable state
 
-# The storage interface verb each durable per-session read or write runs on a writer handle: (repository, verb).
-_DURABLE_VERBS = {
-    "get_compression_fallback_streak": ("lineage", "compression_fallback_streak"),
-    "get_compression_ineffective_count": ("lineage", "compression_ineffective_count"),
-    "get_compression_overload_streak": ("lineage", "compression_overload_streak"),
-    "get_compression_recovery_deadline": ("lineage", "compression_recovery_deadline"),
-    "increment_compression_overload_streak": ("lineage", "increment_compression_overload_streak"),
-    "set_compression_fallback_streak": ("lineage", "set_compression_fallback_streak"),
-    "set_compression_ineffective_count": ("lineage", "set_compression_ineffective_count"),
-    "set_compression_overload_streak": ("lineage", "set_compression_overload_streak"),
-    "set_compression_recovery_deadline": ("lineage", "set_compression_recovery_deadline"),
-    "get_session_model_config_value": ("sessions", "get_model_config_value"),
-    "patch_session_model_config": ("sessions", "patch_model_config"),
-    "record_compression_failure_cooldown": ("messages", "record_compression_cooldown"),
-    "clear_compression_failure_cooldown": ("messages", "clear_compression_cooldown"),
-    "get_compression_failure_cooldown_row": ("messages", "read_compression_cooldown_snapshot"),
+# Lane-private store roles for the durable lineage counters (the shared store roles live in ``protocols``). Judged on
+# the class like every store capability (``class_provides``): an auto-created instance attribute is not a method.
+@runtime_checkable
+class _CompressionCountReader(Protocol):
+    def get_compression_count(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _CompressionCountWriter(Protocol):
+    def set_compression_count(self, session_id: str, count: int) -> Any: ...
+
+
+@runtime_checkable
+class _FallbackStreakReader(Protocol):
+    def get_compression_fallback_streak(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _FallbackStreakWriter(Protocol):
+    def set_compression_fallback_streak(self, session_id: str, streak: int) -> Any: ...
+
+
+@runtime_checkable
+class _IneffectiveCountReader(Protocol):
+    def get_compression_ineffective_count(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _IneffectiveCountWriter(Protocol):
+    def set_compression_ineffective_count(self, session_id: str, count: int) -> Any: ...
+
+
+@runtime_checkable
+class _OverloadStreakReader(Protocol):
+    def get_compression_overload_streak(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _OverloadStreakIncrementer(Protocol):
+    def increment_compression_overload_streak(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _OverloadStreakWriter(Protocol):
+    def set_compression_overload_streak(self, session_id: str, streak: int) -> Any: ...
+
+
+@runtime_checkable
+class _RecoveryDeadlineReader(Protocol):
+    def get_compression_recovery_deadline(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _RecoveryDeadlineWriter(Protocol):
+    def set_compression_recovery_deadline(self, session_id: str, deadline: float) -> Any: ...
+
+
+def _legacy(role: type, verb: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """``verb`` of a legacy session store whose class implements ``role``; None for any other store."""
+    return lambda session_db: verb(session_db) if class_provides(session_db, role) else None
+
+
+# Each durable per-session read or write: (the verb on a writer's storage interface handle, the legacy store's method).
+_DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
+    "get_compression_count": (
+        lambda store: store.lineage.compression_count,
+        _legacy(_CompressionCountReader, lambda db: db.get_compression_count)),
+    "get_compression_fallback_streak": (
+        lambda store: store.lineage.compression_fallback_streak,
+        _legacy(_FallbackStreakReader, lambda db: db.get_compression_fallback_streak)),
+    "get_compression_ineffective_count": (
+        lambda store: store.lineage.compression_ineffective_count,
+        _legacy(_IneffectiveCountReader, lambda db: db.get_compression_ineffective_count)),
+    "get_compression_overload_streak": (
+        lambda store: store.lineage.compression_overload_streak,
+        _legacy(_OverloadStreakReader, lambda db: db.get_compression_overload_streak)),
+    "get_compression_recovery_deadline": (
+        lambda store: store.lineage.compression_recovery_deadline,
+        _legacy(_RecoveryDeadlineReader, lambda db: db.get_compression_recovery_deadline)),
+    "increment_compression_overload_streak": (
+        lambda store: store.lineage.increment_compression_overload_streak,
+        _legacy(_OverloadStreakIncrementer, lambda db: db.increment_compression_overload_streak)),
+    "set_compression_count": (
+        lambda store: store.lineage.set_compression_count,
+        _legacy(_CompressionCountWriter, lambda db: db.set_compression_count)),
+    "set_compression_fallback_streak": (
+        lambda store: store.lineage.set_compression_fallback_streak,
+        _legacy(_FallbackStreakWriter, lambda db: db.set_compression_fallback_streak)),
+    "set_compression_ineffective_count": (
+        lambda store: store.lineage.set_compression_ineffective_count,
+        _legacy(_IneffectiveCountWriter, lambda db: db.set_compression_ineffective_count)),
+    "set_compression_overload_streak": (
+        lambda store: store.lineage.set_compression_overload_streak,
+        _legacy(_OverloadStreakWriter, lambda db: db.set_compression_overload_streak)),
+    "set_compression_recovery_deadline": (
+        lambda store: store.lineage.set_compression_recovery_deadline,
+        _legacy(_RecoveryDeadlineWriter, lambda db: db.set_compression_recovery_deadline)),
+    "get_session_model_config_value": (
+        lambda store: store.sessions.get_model_config_value,
+        _legacy(ModelConfigReader, lambda db: db.get_session_model_config_value)),
+    "patch_session_model_config": (
+        lambda store: store.sessions.patch_model_config,
+        _legacy(ModelConfigPatcher, lambda db: db.patch_session_model_config)),
+    "record_compression_failure_cooldown": (
+        lambda store: store.messages.record_compression_cooldown,
+        _legacy(CooldownRecorder, lambda db: db.record_compression_failure_cooldown)),
+    "clear_compression_failure_cooldown": (
+        lambda store: store.messages.clear_compression_cooldown,
+        _legacy(CooldownClearer, lambda db: db.clear_compression_failure_cooldown)),
+    "get_compression_failure_cooldown_row": (
+        lambda store: store.messages.read_compression_cooldown_snapshot,
+        _legacy(CooldownRowReader, lambda db: db.get_compression_failure_cooldown_row)),
 }
 
 
 def _durable_verb(store: Any, session_db: Any, method: str) -> Any:
     """What a durable read or write named ``method`` calls: the interface verb on ``store`` (a writer handle), else
-    ``session_db``'s own method (None when it has none)."""
-    if store is not None:
-        repository, verb = _DURABLE_VERBS[method]
-        return getattr(getattr(store, repository), verb)
-    return getattr(session_db, method, None)
+    ``session_db``'s own method (None when its class has none)."""
+    on_interface, on_legacy_store = _DURABLE_VERBS[method]
+    return on_interface(store) if store is not None else on_legacy_store(session_db)
 
 
 class DurableStateMixin:
     """``ContextCompressor`` mixin: best-effort reads and writes of the bound row's durable state."""
 
+    if TYPE_CHECKING:
+        # ContextCompressor declares these (with defaults) and binds them in ``bind_session_state``.
+        _session_db: Any
+        _persistence: Any
+        _session_id: str
+        _fallback_compression_streak: int
+        compression_count: int
+        _ineffective_compression_count: int
+
+    # Committed compactions whose count write failed (an owner that did not take the verb, a locked store): the next
+    # successful write still stores them (#146153). Kept apart from ``compression_count``, which ``compress()``
+    # also advances for attempts the caller then refuses. Per bound session.
+    _unsaved_committed_compactions: int = 0
+
+    def _restore_compression_count(self, *, carry: bool) -> None:
+        """Restore the committed-compaction count from the bound row (#146153).
+
+        Binding another session takes that row's count: a resumed or rebuilt compressor continues it instead of
+        counting from 0. With ``carry`` (the same session again, or a commit this compressor just made) the
+        count never drops: the higher of memory and row wins and a higher memory count is written back. No row
+        (unbound, or no store) leaves memory as it was."""
+        if not carry:
+            self._unsaved_committed_compactions = 0
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        if not found:
+            return
+        stored = stored or 0
+        if not carry or stored > self.compression_count:
+            self.compression_count = stored
+        elif self.compression_count > stored and self._durable_write(
+                "set_compression_count", "compression count", self.compression_count):
+            # Memory holds every committed compaction whose own write failed: this write stored them.
+            self._unsaved_committed_compactions = 0
+
+    def carry_compression_count(self, count: int) -> None:
+        """A rotated child continues its parent's compaction count (#146153): never lower than ``count``."""
+        if count > self.compression_count:
+            self.compression_count = count
+            self.sync_durable_compression_count()
+
+    def _persist_ineffective_compression_count(self) -> None:
+        self._durable_write("set_compression_ineffective_count", "compression ineffective count", self._ineffective_compression_count)
+
+    def sync_durable_compression_count(self) -> None:
+        """Merge memory and the bound row's committed-compaction count (a rotation's carry); never lowers either."""
+        self._restore_compression_count(carry=True)
+
+    def record_committed_compaction_count(self) -> None:
+        """Count one committed compaction on the bound row (#146153): the row's count plus one becomes the count.
+
+        The row, not memory, is the base: ``compress()`` counts every attempt it summarizes, including one the
+        caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
+        be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count,
+        and the compaction waits in ``_unsaved_committed_compactions`` for the next write that succeeds."""
+        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        count = (stored or 0) + 1 + self._unsaved_committed_compactions
+        if found and self._durable_write("set_compression_count", "compression count", count):
+            self.compression_count, self._unsaved_committed_compactions = count, 0
+        else:
+            self._unsaved_committed_compactions += 1
+
     def _store_interface(self) -> Any:
         """The bound store's storage interface handle when it is a writer's beside it, else None."""
         from agent.agent_init_session import writer_interface
-        return writer_interface(getattr(self, "_persistence", None), getattr(self, "_session_db", None))
+        return writer_interface(self._persistence, self._session_db)
 
     def _durable_read(
         self, method: str, label: str, coerce, default, *args,
@@ -783,8 +945,8 @@ class DurableStateMixin:
         row held a non-numeric value. ``coerce=None`` returns the stored value as is. Defaults to the bound session row; pass
         ``session_db``/``session_id`` (and the handle beside that store) to read another row (parent lineage)."""
         if session_db is None:
-            session_db, persistence = getattr(self, "_session_db", None), getattr(self, "_persistence", None)
-        session_id = getattr(self, "_session_id", "") if session_id is None else session_id
+            session_db, persistence = self._session_db, self._persistence
+        session_id = self._session_id if session_id is None else session_id
         from agent.agent_init_session import writer_interface
         from persistence.core.errors import PersistenceError
         try:
@@ -811,8 +973,8 @@ class DurableStateMixin:
             # Resolving the verb touches the handle: an engine still bound to a handle its previous owner closed
             # (a reused plugin engine before agent init rebinds it, #163284) fails this write, not the caller.
             # Class-qualified: tests bind this single method onto a bare stub.
-            setter = _durable_verb(DurableStateMixin._store_interface(self), getattr(self, "_session_db", None), method)
-            session_id = getattr(self, "_session_id", "")
+            setter = _durable_verb(DurableStateMixin._store_interface(self), self._session_db, method)
+            session_id = self._session_id
             if not session_id or not callable(setter):
                 return False
             setter(session_id, *args)
@@ -822,14 +984,17 @@ class DurableStateMixin:
             _durable_logger.info("%s persist failed%s: %s", label, suffix, exc)
         return False
 
-    def _load_durable(self, attr: str, method: str, label: str, coerce, default, *args) -> None:
-        """Restore ``self.<attr>`` from the bound row; a non-numeric row resets it to ``default``."""
+    def _durable_value_or(self, current: Any, method: str, label: str, coerce, default, *args) -> Any:
+        """The bound row's value to restore a field from: ``current`` when no read happened, ``default`` when the
+        row held a non-numeric value. The caller assigns the result to the field it restores."""
         found, value = self._durable_read(method, label, coerce, default, *args)
-        if found:
-            setattr(self, attr, default if value is None else value)
+        if not found:
+            return current
+        return default if value is None else value
 
     def _load_fallback_compression_streak(self) -> None:
-        self._load_durable("_fallback_compression_streak", "get_compression_fallback_streak", "compression fallback streak", int, 0)
+        self._fallback_compression_streak = self._durable_value_or(
+            self._fallback_compression_streak, "get_compression_fallback_streak", "compression fallback streak", int, 0)
 
     def _persisted_timeout_streak(self) -> int:
         """1 when the bound row's last failure diagnostic is a timeout-class backoff stamp, else 0.
@@ -839,7 +1004,9 @@ class DurableStateMixin:
         restart) would otherwise start at zero and never take the deterministic stall fallback that a
         long-lived agent takes once a summary has burned a full window (#112420)."""
         found, row = self._durable_read("get_compression_failure_cooldown_row", "compression timeout streak", None, None)
-        error = row.get("error") if isinstance(row, dict) else getattr(row, "error", None)
+        from persistence.conversation.messages import CooldownSnapshot
+
+        error = row.get("error") if isinstance(row, dict) else row.error if isinstance(row, CooldownSnapshot) else None
         return int(found and isinstance(error, str) and error.startswith("backoff:"))
 
 
@@ -906,6 +1073,33 @@ _COMPRESSOR_ATTEMPT_GENERATION: contextvars.ContextVar[Any] = contextvars.Contex
 )
 
 
+@dataclass
+class _AttemptSlots:
+    """Attempt ownership of an engine that does not declare ``AttemptOwner`` (a plugin engine), kept beside it."""
+
+    _compression_attempt_generation: int = 0
+    _compression_attempt_serial_lock: Any = None
+    _compression_working_attempt_generation: Optional[int] = None
+    _compression_cancelled_check: Any = None
+    _compression_cancelled_check_owner: Optional[int] = None
+
+
+# Keyed weakly: the record lives exactly as long as the engine it tracks. Guarded by ``_COMPRESSOR_ATTEMPT_LOCK``.
+_FOREIGN_ATTEMPT_SLOTS: weakref.WeakKeyDictionary[Any, _AttemptSlots] = weakref.WeakKeyDictionary()
+
+
+def _attempt_slots(compressor: Any) -> AttemptOwner | _AttemptSlots | None:
+    """Where *compressor*'s attempt ownership lives: on the engine when it declares ``AttemptOwner`` (the built-in
+    compressor), else a record kept beside it. None when it neither declares the role nor takes a weak reference
+    (slotted, unhashable): its guard is off, as for an engine that cannot hold the fields."""
+    if isinstance(compressor, AttemptOwner):
+        return compressor
+    try:
+        return _FOREIGN_ATTEMPT_SLOTS.setdefault(compressor, _AttemptSlots())
+    except TypeError:
+        return None
+
+
 def _compressor_attempt_serial_lock(compressor: Any) -> Any:
     """Per-compressor lock serializing the durable cooldown rollback against claims. The process-wide
     claim lock must stay cheap (every compressor in a gateway shares it), so the slow SQLite write in
@@ -913,11 +1107,14 @@ def _compressor_attempt_serial_lock(compressor: Any) -> Any:
     takes it first so a claim on that compressor waits for the restore while other compressors proceed.
     A slotted/frozen compressor that cannot hold the attribute gets a no-op (its guard is off anyway)."""
     with _COMPRESSOR_ATTEMPT_LOCK:
-        lock = getattr(compressor, "_compression_attempt_serial_lock", None)
+        slots = _attempt_slots(compressor)
+        if slots is None:
+            return contextlib.nullcontext()
+        lock = slots._compression_attempt_serial_lock
         if lock is None:
             lock = threading.Lock()
             try:
-                compressor._compression_attempt_serial_lock = lock
+                slots._compression_attempt_serial_lock = lock
             except Exception:
                 return contextlib.nullcontext()
         return lock
@@ -928,9 +1125,12 @@ def _claim_compressor_attempt(compressor: Any) -> int:
     Restores or cancelled-check mutations stamped with an OLDER generation no-op, so a detached late attempt
     cannot clobber its successor's state."""
     with _compressor_attempt_serial_lock(compressor), _COMPRESSOR_ATTEMPT_LOCK:
-        generation = int(getattr(compressor, "_compression_attempt_generation", 0) or 0) + 1
+        slots = _attempt_slots(compressor)
+        if slots is None:
+            return 0
+        generation = int(slots._compression_attempt_generation or 0) + 1
         try:
-            compressor._compression_attempt_generation = generation
+            slots._compression_attempt_generation = generation
         except Exception:
             return 0  # slotted/frozen compressor: gen 0 disables the guard (per-instance, so never mixed)
         return generation
@@ -941,7 +1141,13 @@ def _compressor_attempt_is_current(compressor: Any, generation: int) -> bool:
     if not generation:
         return True
     with _COMPRESSOR_ATTEMPT_LOCK:
-        return int(getattr(compressor, "_compression_attempt_generation", 0) or 0) == generation
+        return _entry_generation(compressor) == generation
+
+
+def _entry_generation(compressor: Any) -> int:
+    """The last claimed generation on *compressor* (0 when never claimed or unguarded). Caller holds the claim lock."""
+    slots = _attempt_slots(compressor)
+    return int(slots._compression_attempt_generation or 0) if slots is not None else 0
 
 
 def _mark_compressor_working_attempt(compressor: Any, generation: int) -> None:
@@ -955,8 +1161,10 @@ def _mark_compressor_working_attempt(compressor: Any, generation: int) -> None:
     cannot hold the attribute keep the entry-generation check as a conservative fallback.
     """
     with _COMPRESSOR_ATTEMPT_LOCK:
-        with contextlib.suppress(Exception):
-            compressor._compression_working_attempt_generation = generation
+        slots = _attempt_slots(compressor)
+        if slots is not None:
+            with contextlib.suppress(Exception):
+                slots._compression_working_attempt_generation = generation
 
 
 def _raise_if_stale_attempt(compressor: Any) -> None:
@@ -983,9 +1191,10 @@ def _working_attempt_is_current(compressor: Any, generation: Any) -> bool:
     if not generation:
         return True
     with _COMPRESSOR_ATTEMPT_LOCK:
-        marker = getattr(compressor, "_compression_working_attempt_generation", None)
+        slots = _attempt_slots(compressor)
+        marker = slots._compression_working_attempt_generation if slots is not None else None
         if marker is None:
-            entry_generation = int(getattr(compressor, "_compression_attempt_generation", 0) or 0)
+            entry_generation = _entry_generation(compressor)
             return not entry_generation or entry_generation == generation
         return int(marker) == int(generation)
 
@@ -993,21 +1202,26 @@ def _working_attempt_is_current(compressor: Any, generation: Any) -> bool:
 def _install_compression_cancelled_check(compressor: Any, check: Any, generation: int) -> None:
     """Install the F4 cancellation consult, stamped with its owner attempt."""
     with _COMPRESSOR_ATTEMPT_LOCK:
-        with contextlib.suppress(Exception):
-            compressor._compression_cancelled_check = check
-            compressor._compression_cancelled_check_owner = generation
+        slots = _attempt_slots(compressor)
+        if slots is not None:
+            with contextlib.suppress(Exception):
+                slots._compression_cancelled_check = check
+                slots._compression_cancelled_check_owner = generation
 
 
 def _clear_compression_cancelled_check_if_owner(compressor: Any, generation: int) -> bool:
     """Clear the cancellation consult only when *generation* installed it.
     Prevents a detached late primary from tearing down a newer fallback's callback. Returns True when cleared."""
     with _COMPRESSOR_ATTEMPT_LOCK:
-        owner = getattr(compressor, "_compression_cancelled_check_owner", None)
+        slots = _attempt_slots(compressor)
+        if slots is None:
+            return True
+        owner = slots._compression_cancelled_check_owner
         if owner is not None and generation and owner != generation:
             return False
         with contextlib.suppress(Exception):
-            compressor._compression_cancelled_check = None
-            compressor._compression_cancelled_check_owner = None
+            slots._compression_cancelled_check = None
+            slots._compression_cancelled_check_owner = None
         return True
 
 
@@ -1026,7 +1240,7 @@ def _restore_compressor_attempt_state(
         logger.warning(
             "Skipping stale compressor attempt-state restore: attempt "
             "generation %s no longer owns the compressor (current: %s). A newer (stall-fallback) attempt's state is preserved.",
-            attempt_generation, getattr(compressor, "_compression_attempt_generation", None),
+            attempt_generation, _entry_generation(compressor),
         )
         return
     restored = copy.deepcopy(snapshot)
@@ -1039,7 +1253,7 @@ def _restore_compressor_attempt_state(
     # the in-memory restore so the next refresh cannot overwrite the rollback.
     with _compressor_attempt_serial_lock(compressor):
         with _COMPRESSOR_ATTEMPT_LOCK:
-            lost = attempt_generation and int(getattr(compressor, "_compression_attempt_generation", 0) or 0) != attempt_generation
+            lost = attempt_generation and _entry_generation(compressor) != attempt_generation
         if lost:
             logger.warning(
                 "Skipping stale compressor attempt-state restore at write "
@@ -1057,8 +1271,9 @@ def _restore_compressor_attempt_state(
             from agent.compaction.persistence.store import _rollback_durable_cooldown
 
             _rollback_durable_cooldown(compressor, snapshot, durable_cooldown_authoritative, durable_cooldown_state)
-        for name, value in restored.items():
-            setattr(compressor, name, value)
+        # The snapshot was read from the instance dict (``_snapshot_compressor_attempt_state``); write it back there.
+        if restored:
+            vars(compressor).update(restored)
 
 
 # =========================================================================== Window
@@ -1123,6 +1338,7 @@ class CompactionWindowMixin:
         compression_count: int
         _previous_summary: Optional[str]
         _session_id: str
+        tail_mode: str
         _verify_compaction_cleared_threshold: bool
         _is_context_summary_message: Any
         _align_boundary_forward: Any
@@ -1278,7 +1494,7 @@ class CompactionWindowMixin:
         original whole."""
         from tools.results import archive_compaction_drops
 
-        session_id = getattr(self, "_session_id", "") or ""
+        session_id = self._session_id or ""
         if pruned_count:
             plan, _written, kept = archive_compaction_drops(originals, plan, session_id)
             pruned_count -= kept
@@ -1290,7 +1506,7 @@ class CompactionWindowMixin:
                 logger.warning("compaction: %d summarized tool result(s) could not be archived (disk full or "
                                "read-only home); only the summary and the session store keep them", failed)
             pruned_count += offloaded
-        if getattr(self, "tail_mode", "lean") == "lean":
+        if self.tail_mode == "lean":
             plan = self._demote_stale_tail_tools(plan, end)
         return plan, pruned_count
 
@@ -1349,7 +1565,7 @@ class CompactionWindowMixin:
                 changed += 1
         if not changed:
             return plan, 0, [], 0
-        rows, written, kept = archive_pruned_originals(plan, demoted, getattr(self, "_session_id", "") or "")
+        rows, written, kept = archive_pruned_originals(plan, demoted, self._session_id or "")
         return rows, changed - kept, written, kept
 
     def _take_prepared_summary(

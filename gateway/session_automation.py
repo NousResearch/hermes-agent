@@ -201,6 +201,10 @@ def _fold_completion(event, waiting, identity):
     event.text = _mark_internal_notification('\n\n'.join((
         _FOLD_HEADER.format(count=len(identities)), body(waiting['payload']['text']), body(event.text))))
     event.metadata['automation_identities'] = identities
+    requester = event.metadata.get('requester_user_id')
+    waiting_source = (waiting['payload'].get('native_text_v1') or {}).get('source') or {}
+    if descriptor.get('borrowed_sender') or (requester and str(waiting_source.get('user_id') or requester) != requester):
+        event.metadata['borrowed_sender'] = '1'  # one turn for two people's results: it names neither
     if 'display_text' in event.metadata:
         event.metadata['display_text'] = process_completion_display_text([{}] * len(identities))
 
@@ -439,7 +443,7 @@ _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', '
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
     'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation',
-    'private_to'})
+    'private_to', 'borrowed_sender'})
 
 
 def admission_display(payload):
@@ -497,6 +501,18 @@ def _reset_predecessor(store, session_id, seen):
     return parent
 
 
+def _shared_route(authority, entry):
+    """Whether several people share *entry*'s conversation (its key names no user)."""
+    from gateway.session import is_shared_multi_user_session
+    config = getattr(getattr(authority.runner, 'session_store', None), 'config', None)
+    origin = getattr(entry, 'origin', None)
+    return bool(origin is not None and is_shared_multi_user_session(
+        origin,
+        group_sessions_per_user=getattr(config, 'group_sessions_per_user', True),
+        thread_sessions_per_user=getattr(config, 'thread_sessions_per_user', False),
+    ))
+
+
 def wake_route_envelope(authority, entry, requester_user_id=None):
     """The current conversation's committed envelope, or its predecessor's.
 
@@ -510,14 +526,7 @@ def wake_route_envelope(authority, entry, requester_user_id=None):
     its session key. There a predecessor's envelope is borrowed only for the producer's authenticated
     user, or a result could be addressed to the predecessor's last speaker.
     """
-    from gateway.session import is_shared_multi_user_session
-    config = getattr(getattr(authority.runner, 'session_store', None), 'config', None)
-    origin = getattr(entry, 'origin', None)
-    shared = bool(origin is not None and is_shared_multi_user_session(
-        origin,
-        group_sessions_per_user=getattr(config, 'group_sessions_per_user', True),
-        thread_sessions_per_user=getattr(config, 'thread_sessions_per_user', False),
-    ))
+    shared = _shared_route(authority, entry)
     requester = str(requester_user_id) if requester_user_id else None
     prefer_human = requester is not None
     envelope = committed_route_envelope(authority, entry, human_only=prefer_human, user_id=requester)
@@ -564,7 +573,8 @@ def snapshot_automation(authority, adapter, event, identity):
     from gateway.session_envelope import restore_native
     owner = authority.logical_owner(entry.session_id)
     private_to = event.metadata.get('private_to')
-    envelope = wake_route_envelope(authority, entry, private_to or event.metadata.get('requester_user_id'))
+    requester = private_to or event.metadata.get('requester_user_id')
+    envelope = wake_route_envelope(authority, entry, requester)
     if envelope is None:
         raise AuthorityRefusal('not_found')
     # Persisted origins deliberately omit relay trust. Borrow only an exact
@@ -594,6 +604,10 @@ def snapshot_automation(authority, adapter, event, identity):
         'automation': {'identity': identity, 'owner': owner}}
     mark_private_result(envelope, private_to)
     envelope['automation'].update(notification)
+    if event.metadata.get('borrowed_sender') or (not requester and _shared_route(authority, entry)):
+        # The turn runs as the chat's last speaker (or answers work such a turn started), who did not ask for
+        # it: hooks must not name them.
+        envelope['automation']['borrowed_sender'] = True
     if getattr(event, '_heartbeat_session_id', None):
         envelope['automation']['heartbeat'] = event._heartbeat_session_id
     identities = event.metadata.get('automation_identities')

@@ -43,6 +43,8 @@ class MCPRuntimeStore:
     lazy_tool_names: dict[ServerKey, list[str]] = field(default_factory=dict)
     connect_retry_after: dict[ServerKey, float] = field(default_factory=dict)
     connect_failures: dict[ServerKey, int] = field(default_factory=dict)
+    # Endpoint a Retry-After-extended cooldown belongs to: a different endpoint is not held by it.
+    connect_retry_identity: dict[ServerKey, TransportIdentity] = field(default_factory=dict)
     error_counts: dict[ServerKey, int] = field(default_factory=dict)
     breaker_opened_at: dict[ServerKey, float] = field(default_factory=dict)
     errors_all_application: dict[ServerKey, bool] = field(default_factory=dict)
@@ -460,6 +462,10 @@ class _AdmissionLapsed(Exception):
 _UNGUARDED = object()
 _call_admission: contextvars.ContextVar = contextvars.ContextVar("mcp_call_admission", default=_UNGUARDED)
 
+# Set in a tool call's captured context when that call ended without a result (``handlers._tool_call_scope``).
+call_ended_without_result: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mcp_call_ended_without_result", default=False)
+
 
 def _check_call_admission(server) -> None:
     admitted = _call_admission.get()
@@ -471,7 +477,7 @@ _KEYED_LEDGERS = (
     "servers", "scope_keys", "tool_scopes", "adopted_identities",
     "connect_errors", "breaker_application_tool",
     "lazy_configs", "lazy_fingerprints", "lazy_tool_names",
-    "connect_retry_after", "connect_failures", "error_counts",
+    "connect_retry_after", "connect_failures", "connect_retry_identity", "error_counts",
     "breaker_opened_at", "errors_all_application", "trust_levels",
     "tool_read_only_hints", "cost_policies",
 )

@@ -120,6 +120,7 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
 from agent.turn_surface_tools import TurnSurfaceToolsMixin
@@ -229,12 +230,14 @@ class _StreamErrorEvent(Exception):
 class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
-    SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
-    TurnSurfaceToolsMixin,
+    SessionPersistenceMixin, CompressionFacadeMixin, CompactionHostDefaults, TurnFacadeMixin, VisionMessagePrepMixin,
+    ReasoningParamsMixin, TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
+    _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "
@@ -887,6 +890,10 @@ class AIAgent(
         review_run = prepare_background_review_run(self)
         if review_run is None:
             return
+        if focus is None and not explicit:
+            self._owed_background_review = (False, False)  # this automatic review pays any owed one
+            if not _review_should_defer(self, task_cfg):  # the idle queue keeps a deferred one itself
+                review_run.owed_scope = (review_memory, review_skills)
         try:
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,
@@ -926,7 +933,7 @@ class AIAgent(
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
                 return
             if not _review_should_defer(self, kwargs.get("task_cfg")):
-                return
+                return  # already owed to the turn that superseded it (finish_background_review_run)
             from agent.review_idle_queue import QUEUE
             # kwargs carries the incremented _requeue_attempts through the queue so the cap survives.
             QUEUE.enqueue(self, _review_queue_key(self), dict(kwargs))

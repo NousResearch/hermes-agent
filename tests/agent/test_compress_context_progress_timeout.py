@@ -39,7 +39,9 @@ class TestContextCompressionTimeoutState:
         reset_finished = threading.Event()
         marker_finished = threading.Event()
         seen = {}
-        original_local = threading.local
+        from agent.compaction.persistence import locks
+
+        original_local = locks._CompressionTimeoutState
 
         class DelayedLocal(original_local):
             def __new__(cls):
@@ -51,7 +53,7 @@ class TestContextCompressionTimeoutState:
                     marker_constructor_finished.set()
                 return state
 
-        monkeypatch.setattr(cc.threading, "local", DelayedLocal)
+        monkeypatch.setattr(locks, "_CompressionTimeoutState", DelayedLocal)
 
         def resetter():
             reset_context_compression_timeout_outcome(agent)
@@ -503,6 +505,7 @@ class TestCompressContextForwarderOwnsTimeout:
         from run_agent import AIAgent
 
         agent = object.__new__(AIAgent)
+        agent._hard_interrupt_requested = threading.Event()  # set by agent_init on a real AIAgent
         agent.session_id = "s1"
         agent._cached_system_prompt = "sys"
         agent._emit_warning = MagicMock()
@@ -578,6 +581,7 @@ class TestCompressContextForwarderOwnsTimeout:
         from agent.compaction.context_compressor import ContextCompressor
 
         agent = object.__new__(AIAgent)
+        agent._hard_interrupt_requested = threading.Event()  # set by agent_init on a real AIAgent
         agent.session_id = "s1"
         agent._cached_system_prompt = "sys"
         agent._emit_warning = MagicMock()
@@ -645,6 +649,7 @@ class TestCompressContextForwarderOwnsTimeout:
         from run_agent import AIAgent
 
         agent = object.__new__(AIAgent)
+        agent._hard_interrupt_requested = threading.Event()  # set by agent_init on a real AIAgent
         agent.session_id = "s1"
         agent._cached_system_prompt = None
         agent._emit_warning = MagicMock()
@@ -699,6 +704,7 @@ class TestCompressContextForwarderOwnsTimeout:
         from run_agent import AIAgent
 
         agent = object.__new__(AIAgent)
+        agent._hard_interrupt_requested = threading.Event()  # set by agent_init on a real AIAgent
         agent.session_id = "s1"
         agent._cached_system_prompt = "sys"
         agent._conversation_root_id = MagicMock(return_value=None)

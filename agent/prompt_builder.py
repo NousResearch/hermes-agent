@@ -4,13 +4,16 @@ All functions are stateless; AIAgent._build_system_prompt() combines the pieces
 with memory and ephemeral prompts.
 """
 
+import codecs
 import contextvars
+import errno
 import hashlib
 import json
 import logging
 import os
 import queue
 import re
+import stat
 import sys
 import threading
 from collections import OrderedDict
@@ -58,6 +61,22 @@ def _get_context_file_read_timeout() -> float:
     return _CONTEXT_FILE_READ_TIMEOUT_SECS
 
 
+def _read_text_any_bom(path: Path, encoding: str) -> str:
+    """``path.read_text(encoding)``, except a UTF-16 BOM file decodes as UTF-16 instead of raising.
+
+    Windows PowerShell 5.1 (``Out-File``, ``>``) writes UTF-16 with a BOM; read as UTF-8 that raised and
+    the context file (AGENTS.md, SOUL.md, ...) was silently skipped.
+    """
+    try:
+        return path.read_text(encoding=encoding)
+    except UnicodeDecodeError:
+        raw = path.read_bytes()
+        # A UTF-32 LE BOM opens with the UTF-16 LE one; read as UTF-16 it is text full of NULs.
+        if not raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or raw.startswith(codecs.BOM_UTF32_LE):
+            raise
+        return raw.decode("utf-16").replace("\r\n", "\n").replace("\r", "\n")  # read_text's newlines
+
+
 def _read_text_with_timeout(
     path: Path, timeout: Optional[float] = None, encoding: str = "utf-8-sig"
 ) -> Optional[str]:
@@ -74,7 +93,17 @@ def _read_text_with_timeout(
 
     def _reader() -> None:
         try:
-            result.put((True, path.read_text(encoding=encoding)))
+            # O_NONBLOCK + fstat: a named pipe (``mkfifo AGENTS.md``) is refused at once instead of parking
+            # this thread forever on a writer that never comes (the timeout only abandons it).
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            try:
+                regular = stat.S_ISREG(os.fstat(fd).st_mode)
+            finally:
+                os.close(fd)
+            if not regular:
+                logger.warning("Context file %s is not a regular file (named pipe or device); skipping", path)
+                raise OSError(errno.EINVAL, "not a regular file", str(path))
+            result.put((True, _read_text_any_bom(path, encoding)))
         except Exception as exc:  # re-raised on the caller thread
             result.put((False, exc))
 

@@ -31,13 +31,28 @@ def _profile_from_session_key(session_key):
     return "main" if namespace == "main~" else namespace
 
 
+def _retired_thinking_patch(conn, target, prepared):
+    """The model_config patch adding the prepared ``retired_thinking`` fingerprints to the target's stored
+    rejected-thinking set, read on this receipt's connection so a concurrent 400 recovery is never lost."""
+    retired = prepared.get('retired_thinking') or ()
+    if not retired:
+        return None
+    from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as key
+    from ..conversation._store.sessions import _parse_model_config
+    row = conn.execute('SELECT model_config FROM sessions WHERE id=?', (target,)).fetchone()
+    stored = _parse_model_config(row[0] if row else None).get(key)
+    known = {v for v in stored if isinstance(v, str) and v} if isinstance(stored, list) else set()
+    return {key: sorted(known | set(retired))}
+
+
 def compress_in_transaction(holder, conn, session_id, payload, prepared, display_check=None):
     snapshot = validate_prepared(holder, conn, session_id, prepared)
     target = snapshot['target']
     from ..workers._compression import archive_on_connection
     # No worker/turn/compactor can be active: validate_prepared checks those
     # obligations on this exact connection. No separate transaction runs. Compaction is always in place.
-    archive_on_connection(holder, conn, target, prepared['messages'], display_check=display_check)
+    archive_on_connection(holder, conn, target, prepared['messages'], display_check=display_check,
+                          model_config_patch=_retired_thinking_patch(conn, target, prepared))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
     return {session_id, target}, {'target_session_id': target, 'previous_target_session_id': target,
@@ -190,8 +205,10 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     _clone_message_rows(holder, conn, ids, session_id=child)
     max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
     fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
-    conn.execute('UPDATE sessions SET message_count=?,tool_call_count=?,model_config=? WHERE id=?',
-                 (len(ids), tools, _json({'_branched_from': target, '_fork_after_row_id': fork_after_row_id}), child))
+    # Keeps what the child row was published with (the marker and the parent's inherited keys).
+    conn.execute("UPDATE sessions SET message_count=?,tool_call_count=?,"
+                 "model_config=json_set(COALESCE(model_config,'{}'),'$._fork_after_row_id',?) WHERE id=?",
+                 (len(ids), tools, fork_after_row_id, child))
     from ..conversation._store.titles import _set_session_title_in_transaction
     if payload.get('title'):
         _set_session_title_in_transaction(holder, conn, child, payload['title'], source=TITLE_SOURCE_USER)

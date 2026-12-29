@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.compaction.context_compressor import ContextCompressor
 from agent.codex_responses_adapter import ResponsesEndpointQuirks
 from agent.compaction.modes.native import (
     DEFAULT_COMPACT_THRESHOLD,
@@ -32,8 +33,11 @@ def _agent(
 ):
     return SimpleNamespace(
         model=model,
+        provider=None,
         base_url=base_url,
+        runtime_capabilities=None,
         codex_responses_native_compaction=enabled,
+        _native_compaction_rejected=False,
         compression_enabled=compression_enabled,
         codex_responses_compact_threshold=threshold,
         context_compressor=compressor,
@@ -144,7 +148,8 @@ class TestRequestGate:
         )
 
     def test_threshold_clamped_below_local_compressor(self):
-        compressor = SimpleNamespace(threshold_tokens=100_000)
+        compressor = ContextCompressor(model="gpt-test", config_context_length=200_000, quiet_mode=True)
+        compressor.threshold_tokens = 100_000
         payload = native_compaction_context_management(
             _agent(compressor=compressor), is_codex_backend=False
         )

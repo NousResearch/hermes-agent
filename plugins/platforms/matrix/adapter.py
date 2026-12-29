@@ -1077,11 +1077,11 @@ class MatrixAdapter(BasePlatformAdapter):
                 reset_if_device_changed=self._reset_crypto_store_if_device_changed,
                 repickle_legacy_account=self._migrate_legacy_crypto_pickle)
             self._crypto_db = crypto_db
-            from plugins.platforms.matrix.adapter_crypto import _CryptoStateStore
+            from plugins.platforms.matrix.adapter_crypto import MissedKeyShares, _CryptoStateStore
             crypto_state = _CryptoStateStore(state_store, self._joined_rooms, client)
             olm = OlmMachine(client, crypto_store, crypto_state)
-            olm.share_keys_min_trust = TrustState.UNVERIFIED
-            olm.send_keys_min_trust = TrustState.UNVERIFIED
+            MissedKeyShares(olm)
+            olm.share_keys_min_trust = olm.send_keys_min_trust = TrustState.UNVERIFIED
             await olm.load()
             if not await self._verify_device_keys_on_server(client, olm):
                 return await self._abort_connect(api, crypto_db)

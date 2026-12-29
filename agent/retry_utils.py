@@ -488,8 +488,16 @@ def retry_error_source(error: Any) -> Any:
     return source if _status_of(source) == 429 else error
 
 
+def unwrap_error_list(body: Any) -> Any:
+    """``[{"error": {...}}]`` -> ``{"error": {...}}``: Google's OpenAI-compatible endpoints list-wrap every error."""
+    if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict) and "error" in body[0]:
+        return body[0]
+    return body
+
+
 def reset_envelope(error: Any, body: Any) -> Any:
     """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
+    body = unwrap_error_list(body)
     if not isinstance(body, (dict, str)) or getattr(error, "status_code", None) != 429:
         return body
     response = getattr(error, "response", None)
@@ -526,10 +534,24 @@ def edge_error_page(error: Any) -> bool:
     return header is None or header == parse_retry_after_seconds(body.get("retry_after"))
 
 
+def in_flight_credit_hold(error: Any) -> Optional[dict[str, Any]]:
+    """``error.metadata`` of the one OpenRouter 402 that clears by waiting, else None. OpenRouter sets credit
+    aside for running and just-finished requests; when they fill the budget the next one is refused with this
+    marker and a ``Retry-After``, though the account has credit. ``error`` is the exception or its body."""
+    body = error if isinstance(error, dict) else getattr(error, "body", None)
+    err = body.get("error", body) if isinstance(body, dict) else None
+    metadata = err.get("metadata") if isinstance(err, dict) else None
+    held = isinstance(metadata, dict) and (
+        metadata.get("reason") == "in_flight_budget_exhausted"
+        or metadata.get("limit_source") == "openrouter_in_flight_budget")
+    return metadata if held else None
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
-    (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
-    cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
+    (top level or nested under ``error``), else the header OpenRouter repeats in a credit hold's metadata.
+    None when absent, unparseable or zero: a zero or expired cooldown carries no usable wait, and treating
+    it as one would hot-loop the provider."""
     error = retry_error_source(error)
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
     if not value:
@@ -540,4 +562,5 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
             if not value and isinstance(nested, dict):
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
+            value = value or parse_retry_after_seconds((in_flight_credit_hold(body) or {}).get("headers"))
     return value if value is not None and value > 0 else None

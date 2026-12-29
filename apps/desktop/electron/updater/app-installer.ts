@@ -328,6 +328,7 @@ export class AppInstallerStrategy {
     const feed = this.deps.feed
 
     if (this.preparing) {
+      opts?.onStep?.('fetch')
       await this.preparing.catch(() => null)
     }
 
@@ -383,6 +384,7 @@ export class AppInstallerStrategy {
         let downloaded: PreparedMsix | null = null
 
         if (this.prepared && !this.deps.feed && this.deps.readDescriptorVersion) {
+          opts?.onStep?.('fetch')
           const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
 
           if (live?.version && live.version !== this.prepared.version) {

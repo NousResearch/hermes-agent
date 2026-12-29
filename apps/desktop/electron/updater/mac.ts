@@ -119,7 +119,8 @@ export class MacStrategy implements UpdaterStrategy {
   }
 
   private async prepareRelease(
-    emitProgress: boolean
+    emitProgress: boolean,
+    onStep?: UpdaterApplyOptions['onStep']
   ): Promise<
     { kind: 'ready'; version: string; files: string[] } | { kind: 'up-to-date' } | { kind: 'read-only'; reason: string }
   > {
@@ -139,6 +140,7 @@ export class MacStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== version) {
       this.prepared = null
+      onStep?.('fetch')
       const files = await this.deps.updater.downloadUpdate()
       await this.deps.verifyDownload?.(files)
 
@@ -209,6 +211,7 @@ export class MacStrategy implements UpdaterStrategy {
 
     try {
       if (this.preparing) {
+        opts?.onStep?.('fetch')
         await this.preparing.catch(() => null)
       }
 
@@ -220,7 +223,7 @@ export class MacStrategy implements UpdaterStrategy {
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-          const outcome = await this.prepareRelease(true)
+          const outcome = await this.prepareRelease(true, opts?.onStep)
 
           if (outcome.kind === 'read-only') {
             throw new UpdateFailure('read_only_location', outcome.reason)
@@ -283,6 +286,8 @@ export class MacStrategy implements UpdaterStrategy {
             }
           }
 
+          // Squirrel holds the verified update and can install it on any exit, even during teardown.
+          opts?.onStep?.('install')
           await stop()
           this.deps.emitProgress({
             stage: 'restart',

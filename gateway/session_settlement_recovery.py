@@ -4,6 +4,7 @@ import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
+from gateway.session_worker_return import clear_worker_returned
 from persistence.authority.admissions import SteerTransfers
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 from storage_errors import is_disk_full_error
@@ -90,6 +91,7 @@ def completion_payload(row, settled, response, captured):
     captured_result = (captured or {}).get('result') or {}
     if captured_result.get('silenced') is True:
         complete['text'] = complete['content'] = ''
+        complete['silent'] = True
     # A gateway-owned refusal brings its own descriptor (``session_cron.execute``); every other failed
     # turn gets the one the TUI path builds from the same result, so the viewer shows the right card.
     surface = captured_result.get('error_surface')
@@ -127,7 +129,7 @@ def completion_payload(row, settled, response, captured):
     # its stored row, so a transcript read racing this frame never paints it twice.
     # ``submission_id`` names whose turn it is: the sending viewer binds its optimistic
     # prompt (``user-<submission_id>``), which the queued admission ack could not name.
-    # A local viewer's turn end recorded the session-cumulative stats (``session_usage.publish_usage``):
+    # The turn end recorded the session-cumulative stats (``session_usage.publish_usage``):
     # main's TUI read ``message.complete.usage`` for its status bar and ``/usage`` totals.
     if isinstance((captured or {}).get('session_usage'), dict):
         from gateway.session_usage import tui_usage
@@ -439,6 +441,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 live.event_stream.execution = {}
                 live.event_stream.settled_turn = live.event_stream.turn_segments if settled is not None and not discarded else None
                 live.event_stream.turn_segments = None
+                clear_worker_returned(authority, ref.session_id, row['generation'])
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)
             authority.pending_steers.pop(ref.session_id, None)

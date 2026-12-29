@@ -167,3 +167,20 @@ describe('mintBootGatewayWsUrl', () => {
     }
   })
 })
+
+it('a start on an SSH machine being updated keeps redialing long after the retry budget, any other failure stops', async () => {
+  const input = {
+    attempt: 99,
+    bootFailureIsRetryable: async () => true,
+    connection: null,
+    stage: 'resolving' as const,
+    startedAt: null
+  }
+
+  const updating = new Error(
+    "Error invoking remote method 'hermes:connection': Error: Hermes on “studio” is being updated. Its chats open again when the update finishes."
+  )
+
+  expect(await decideBootRetry({ ...input, error: updating })).toMatchObject({ retry: true })
+  expect(await decideBootRetry({ ...input, error: new Error('connect ECONNREFUSED') })).toEqual({ retry: false })
+})

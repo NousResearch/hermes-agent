@@ -395,6 +395,9 @@ async function assertRemoteInstallUpdateClear(ssh, hermesHome, hermesPath = '') 
         : 'The remote Hermes update marker is unreadable, malformed, or locked; refusing SSH startup.'
   )
 
+  // Proof that an update is running, unlike a marker nobody could judge (ssh-machine-updating.ts).
+  error.updateRunning = Boolean(live) || observation === 'HELD'
+  error.hermesHome = hermesHome
   error.kind = 'update-in-progress'
   throw error
 }

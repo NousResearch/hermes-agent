@@ -69,6 +69,18 @@ describe('settings search index', () => {
     expect(ids).not.toContain('config-field:stt.local.model')
     expect(ids).toContain('config-field:voice.gemini_live.model')
     expect(ids).not.toContain('config-field:voice.grok_live.model')
+
+    // Portal can deep-link to each live card, but STT still only mounts the chosen provider.
+    const portal = buildConfigSearchEntries({}, config, searchCopy, undefined, { portal: true, stt: 'xai' })
+    const portalIds = portal.map(entry => entry.id)
+    expect(portalIds).toContain('config-field:voice.grok_live.model')
+    expect(portalIds).toContain('config-field:stt.xai.model')
+    expect(portalIds).not.toContain('config-field:stt.local.model')
+
+    // Without the Call Type picker the page has no per-engine cards to link to.
+    const legacy = { voice: { grok_live: { model: 'grok' } } } as unknown as HermesConfigRecord
+    const flat = buildConfigSearchEntries({}, legacy, searchCopy, undefined, { portal: true })
+    expect(flat.some(entry => entry.id === 'config-field:voice.grok_live.model')).toBe(false)
   })
 
   it('discovers future tool and setting entries entirely from backend metadata', () => {

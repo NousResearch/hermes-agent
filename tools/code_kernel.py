@@ -42,7 +42,7 @@ from agent.delegation_context import current_delegation_id, is_delegated_child_c
 from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
-from tools.context import prompt_callback_accessors
+from tools.context import prompt_callback_accessors, script_stop_scope
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
 from tools.clean_truncation import capped_spill, captured_stream
@@ -296,6 +296,19 @@ def _start_parent_process_watchdog():
 
 _start_parent_process_watchdog()
 
+
+def _detach_request_channel():
+    """Move the host's request pipe off fd 0 and leave /dev/null there. Cells and the
+    subprocesses they spawn inherit fd 0: on the request pipe, input() or a stdin-reading
+    child blocked until the cell timeout, and a background reader swallowed the next cell."""
+    requests = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    null_fd = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null_fd, 0)
+    os.close(null_fd)
+    return requests
+
+
+_requests = _detach_request_channel()
 _real_stdout = sys.stdout
 _raw_stderr = os.dup(2)  # a cell may point fd 2 elsewhere
 
@@ -339,7 +352,7 @@ def _reply(payload):
 
 def main():
     execution_count = 0
-    for line in sys.stdin:
+    for line in _requests:
         line = line.strip()
         if not line:
             continue
@@ -1219,6 +1232,7 @@ def _cwd_fallback_fields(missing_cwd: str, *ran_in: Any) -> dict[str, str]:
     return {"cwd_fallback": note} if note else {}
 
 
+@script_stop_scope()
 def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,

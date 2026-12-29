@@ -44,6 +44,7 @@ import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
+import type { SessionInfo } from '@/types/hermes'
 
 import { ChatDiscovery } from '../discovery/chat-discovery'
 import { useIntroUnlessHeld } from '../discovery/held-exchange'
@@ -87,6 +88,7 @@ import { transcriptAccess } from './transcript-access'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
+  olderPageRows,
   transcriptBackfillAvailable
 } from './transcript-backfill'
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
@@ -103,7 +105,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   modelMenuContent?: React.ReactNode
   reasoningMenuContent?: React.ReactNode
   requestModelOptionsForOwner?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  onToggleSelectedPin: () => void
+  onToggleSelectedPin: (session?: SessionInfo) => void
   onDeleteSelectedSession: () => void
   onCancel: (intent?: 'advance') => Promise<void> | void
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
@@ -394,6 +396,7 @@ export function ChatRuntimeBoundary({
         // resolves after the user moved on — same pattern as isCurrentResume.
         isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
         heldMessages: () => view.$messages.get(),
+        limit: olderPageRows(view.$messages.get()),
         applyOlderPage: olderPage => {
           const current = view.$messages.get()
 
@@ -811,7 +814,7 @@ const ChatViewContent = memo(function ChatViewContent({
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
           {connection.blocksFullPane && routedSessionId && (
-            <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
+            <ResumeExhaustedOverlay historySignIn={connection.historySignIn} onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
           <ClassicComposerHeartField />

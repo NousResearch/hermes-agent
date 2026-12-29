@@ -141,7 +141,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
             sections: t.settings.sections
           },
           SECTIONS,
-          { live: live?.mode, stt: stt.autoProvider }
+          { live: live?.mode, portal, stt: stt.autoProvider }
         )
 
   const credentialEntries = buildCredentialSearchEntries(

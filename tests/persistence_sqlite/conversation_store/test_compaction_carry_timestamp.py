@@ -236,7 +236,7 @@ def _assert_durable_identity(db, folder):
 
 
 def _assert_legacy_anchor(db, folder, steps, backfill):
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
     from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
     from persistence.sqlite._schema import _advance_message_uid_backfill, _delete_meta
     from persistence.sqlite.conversation._store.search import _search_messages_like_fallback

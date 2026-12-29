@@ -265,6 +265,7 @@ export const zhHantChat = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `子代理更新延遲 · ${seconds} 秒`,
     hideStack: '隱藏狀態面板',
     showStack: '顯示狀態面板',
     agents: '代理',
@@ -402,7 +403,12 @@ export const zhHantChat = {
       revert: '還原',
       revertAll: '全部還原',
       revertConfirm: '捨棄對此檔案的變更並將其還原至已提交狀態？此操作無法復原。',
+      revertFolderConfirm: '整個資料夾都是新建的。要刪除它及其全部內容嗎？此操作無法復原。',
       revertAllConfirm: '捨棄所有變更並將檔案還原至已提交狀態？此操作無法復原。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `將捨棄 ${count} 項變更${newFolders > 0 ? `，包括 ${newFolders} 個新資料夾及其全部內容` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `正在顯示 ${total} 項變更中的 ${shown} 項。批次操作和提交也會涉及未顯示的變更。`,
       staged: '已暫存',
       noChanges: '沒有變更',
       notRepo: '不是 Git 儲存庫',

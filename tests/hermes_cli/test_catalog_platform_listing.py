@@ -24,7 +24,7 @@ def fixture_catalog(monkeypatch):
     from hermes_cli.plugin_catalog import PluginCatalogEntry
 
     def entry(name, tier, repo="https://github.com/NousResearch/hermes-official-plugins", category="platform"):
-        return PluginCatalogEntry(name=name, repo=repo, sha="1" * 40, description=f"{name} platform. More words.",
+        return PluginCatalogEntry(name=name, repo=repo, sha="1" * 40, description=f"{name} platform. Disclosure — Sends messages. Opens a local webhook.",
                                   maintainer="Nous Research", tier=tier, category=category)
 
     entries = [entry("chatone", "official"), entry("chattwo", "verified"), entry("labschat", "community", repo=LABS),
@@ -44,6 +44,9 @@ def test_only_supported_catalog_platforms_are_offered_not_labs_or_community(fixt
     assert rows["chatone"].badge == "official" and rows["chattwo"].badge == "verified"
     assert rows["chatone"].install_command == "hermes plugins install chatone"
     assert rows["chatone"].summary == "chatone platform." and rows["chatone"].blocked == ""
+    assert rows["chatone"].disclosure == "Sends messages. Opens a local webhook."
+    wire = rows["chatone"].to_dict()
+    assert (wire["disclosure"], wire["disclosure_more"]) == ("Sends messages.", "Opens a local webhook.")
     assert "chatone" not in {row.name for row in available_catalog_platforms(provided={"chatone"})}
     for name in ("labschat", "commchat"):  # a hand-crafted request does not get past the list's rule
         refused = install_catalog_platform(name)
@@ -65,6 +68,21 @@ def test_setup_menu_lists_catalog_platforms_and_lazy_off_says_why(fixture_catalo
     refused = install_catalog_platform("chatone")
     assert refused["ok"] is False and "allow_lazy_installs is off" in refused["error"]
     assert refused["install_command"] == "hermes plugins install chatone"
+
+
+def test_setup_wizard_prints_the_whole_disclosure_before_it_asks(fixture_catalog, monkeypatch, capsys):
+    from hermes_cli.gateway_setup_wizard import _install_catalog_pick
+
+    shown = []
+
+    def decline(*args):
+        shown.append(capsys.readouterr().out)
+        return False
+
+    monkeypatch.setattr(gateway, "prompt_yes_no", decline)
+    row = next(r for r in catalog_platform_listing.available_catalog_platforms(provided=()) if r.name == "chatone")
+    assert _install_catalog_pick(row) == []
+    assert len(shown) == 1 and "Sends messages. Opens a local webhook." in shown[0]
 
 
 @pytest.fixture

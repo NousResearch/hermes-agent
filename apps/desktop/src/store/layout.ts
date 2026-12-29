@@ -275,12 +275,12 @@ export const SIDEBAR_GROUPING_ORDER = ['date', 'project', 'status', 'profile'] a
  *  filter menu and the `view.cycleSidebarGrouping` keybind, which both walk it. */
 export type SidebarGrouping = (typeof SIDEBAR_GROUPING_ORDER)[number]
 /** What ranks rows within whatever grouping is active. */
-export type SidebarOrdering = 'cost' | 'created' | 'manual' | 'status' | 'tokens' | 'updated'
+export type SidebarOrdering = 'created' | 'manual' | 'status' | 'tokens' | 'updated'
 /** The sort keys the menu offers; `manual` is entered by dragging, not picked. */
 export type SidebarSortKey = Exclude<SidebarOrdering, 'manual'>
 /** Optional per-row metadata the user can switch on. `preview` is card-only:
  *  the one-line row has nowhere to put a second line. */
-export type SidebarRowMeta = 'cost' | 'pr' | 'preview' | 'profile' | 'tokens' | 'updated'
+export type SidebarRowMeta = 'pr' | 'preview' | 'profile' | 'tokens' | 'updated'
 
 function oneOf<T extends string>(values: readonly T[], fallback: T): Codec<T> {
   return {
@@ -289,17 +289,24 @@ function oneOf<T extends string>(values: readonly T[], fallback: T): Codec<T> {
   }
 }
 
-function listOf<T extends string>(values: readonly T[]): Codec<T[]> {
+/** Drops values this version no longer offers. A saved list holding nothing else reads as
+ *  `retired` (the default view), while a list the user emptied stays empty. */
+function listOf<T extends string>(values: readonly T[], retired: T[] = []): Codec<T[]> {
   return {
-    decode: raw => Codecs.stringArray.decode(raw).filter((item): item is T => values.includes(item as T)),
+    decode: raw => {
+      const saved = Codecs.stringArray.decode(raw)
+      const known = saved.filter((item): item is T => values.includes(item as T))
+
+      return saved.length > 0 && known.length === 0 ? retired : known
+    },
     encode: value => Codecs.stringArray.encode(value)
   }
 }
 
-const ROW_META: readonly SidebarRowMeta[] = ['cost', 'pr', 'preview', 'profile', 'tokens', 'updated']
+const ROW_META: readonly SidebarRowMeta[] = ['pr', 'preview', 'profile', 'tokens', 'updated']
 const STATUS_FILTERS: readonly SessionStatusBucket[] = ['needs-input', 'working', 'unread', 'draft', 'idle']
 const PR_FILTERS: readonly PullRequestBucket[] = ['open', 'draft', 'merged', 'closed', 'none']
-export const SIDEBAR_SORT_KEYS: readonly SidebarSortKey[] = ['updated', 'created', 'status', 'tokens', 'cost']
+export const SIDEBAR_SORT_KEYS: readonly SidebarSortKey[] = ['updated', 'created', 'status', 'tokens']
 
 // `project` deliberately does NOT live here. Entering a project from ⌘K, the
 // projects store, or a repo scan flips $sidebarAgentsGrouped directly, so that
@@ -339,7 +346,7 @@ const $sidebarSortKey = persistentAtom<SidebarSortKey>(
 const $sidebarRowMetaPref = persistentAtom<SidebarRowMeta[]>(
   SIDEBAR_ROW_META_STORAGE_KEY,
   SIDEBAR_DEFAULT_ROW_META,
-  listOf(ROW_META)
+  listOf(ROW_META, SIDEBAR_DEFAULT_ROW_META)
 )
 
 export const $sidebarRowMeta = modeBound('sidebarRowMeta', $sidebarRowMetaPref, meta => $sidebarRowMetaPref.set(meta))

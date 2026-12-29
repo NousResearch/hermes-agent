@@ -1,6 +1,6 @@
 name: rea
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: 1b6b4148f3c6d11617caa9bca7b5ad634cba7df6
+sha: 94a700a16def7531a5f92044072a291b80978129
 subdir: rea
 description: 'Reverse engineer programs with REA (rea.tools): native binaries, .NET assemblies,
   Electron/JavaScript apps, Android packages, firmware and browser/process activity, through
@@ -19,9 +19,9 @@ maintainer: NousResearch
 tier: official
 category: tools
 requires_hermes: ">=0.22.3"
-version: "0.4.1"
+version: "0.4.2"
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/rea
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/1b6b4148f3c6d11617caa9bca7b5ad634cba7df6/assets/rea.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/94a700a16def7531a5f92044072a291b80978129/assets/rea.jpg
 platforms: []
 capabilities:
   provides_tools: []

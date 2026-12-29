@@ -7,6 +7,7 @@ heavier summarization and commit modules load only when a compaction actually ru
 from __future__ import annotations
 
 import importlib
+import sys
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -74,6 +75,52 @@ _LAZY: dict[str, tuple[str, str]] = {
     "trigger_class": ("agent.compaction.guard", "trigger_class"),
     "walk_tail_budget": ("agent.compaction.cut_plan", "walk_tail_budget"),
 }
+
+
+def _bind_held_orchestrator() -> None:
+    """Answer ``agent.compaction.conversation_compression`` with the orchestrator a pre-update process holds.
+
+    Releases before v1.1.2 had no ``agent.compaction`` package, so a process started on one and still running
+    after ``hermes update`` loads this file fresh the first time newer code imports the orchestrator by its
+    current name, while it already holds its own orchestrator as ``agent.conversation_compression``. Loading
+    the moved module beside that process's older modules fails (v1.0.7's flat ``agent.context_engine`` has no
+    ``host``), so the current name is bound to the held module instead, as the old name was answered before
+    the move. A shim at the old path that is still forwarding here is not a held module: it is skipped, and in
+    a process started on this layout the two names are one module already.
+    """
+    held = sys.modules.get("agent.conversation_compression")
+    if held is None or "agent.compaction.conversation_compression" in sys.modules:
+        return
+    if getattr(getattr(held, "__spec__", None), "_initializing", False) or not callable(
+            held.__dict__.get("compress_context")):
+        return
+    sys.modules["agent.compaction.conversation_compression"] = held
+    globals()["conversation_compression"] = held
+
+
+def _bind_held_compressor() -> None:
+    """Answer ``agent.compaction.context_compressor`` with the engine a pre-update process holds.
+
+    A process started on a release before v1.1.2 holds its compressor as ``agent.context_compressor`` beside
+    that release's dependencies. Loading the moved file there fails before it could reuse anything: it imports
+    names those cached dependencies lack (v0.21.6's ``agent.image_eviction_policy`` has no
+    ``outbound_retired_image_ids``; v0.23.6's ``persistence.workers.vocabulary`` has no proactive-prune keys).
+    So the current name is bound to the held module, which keeps its ``ContextCompressor`` class and summary-route
+    pin. Only a fully initialized module that defines the class counts: a shim at the old path that is still
+    forwarding here owns nothing, and in a process started on this layout the two names are one module already.
+    """
+    held = sys.modules.get("agent.context_compressor")
+    if held is None or "agent.compaction.context_compressor" in sys.modules:
+        return
+    if getattr(getattr(held, "__spec__", None), "_initializing", False) or not isinstance(
+            held.__dict__.get("ContextCompressor"), type):
+        return
+    sys.modules["agent.compaction.context_compressor"] = held
+    globals()["context_compressor"] = held
+
+
+_bind_held_orchestrator()
+_bind_held_compressor()
 
 
 def __getattr__(name: str) -> object:

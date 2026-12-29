@@ -140,7 +140,7 @@ def test_parked_backend_requires_explicit_switch(tmp_path, monkeypatch, reconfig
                         lambda *a, **kw: SimpleNamespace(account_info=None, nous_auth_present=False))
     monkeypatch.setattr(tools, "_post_setup_already_installed", lambda *a: False)
     monkeypatch.setattr(tools, "_run_post_setup", calls.append)
-    monkeypatch.setattr(tools, "_prompt_toolset_checklist", lambda label, current, **kw: current)
+    monkeypatch.setattr(tools, "_prompt_toolset_checklist", lambda label, current, *a, **kw: (current, set()))
     monkeypatch.setattr(tools, "_prompt_choice", lambda question, choices, default: 0 if switch else default)
     tok = set_hermes_home_override(str(home))
     try:

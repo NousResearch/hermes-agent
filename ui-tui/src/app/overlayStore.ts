@@ -75,6 +75,9 @@ const BLOCKING_KEYS = [
 /** The composer holds unsent text (`useComposerState`). */
 export const $composing = atom(false)
 
+/** Pages of the clarify question on screen; 1 when it fits or none is drawn, so Alt+PgUp/PgDn scroll the transcript. */
+export const $clarifyPages = atom(1)
+
 /** A job suggestion is on screen while the person writes a message: the keys are the composer's, and sending
  *  the message makes the gateway withdraw the card. A required card always keeps the keys. */
 export const $writingPastCard = computed(

@@ -312,6 +312,8 @@ class GatewayGoalCommandsMixin:
                 for key in ("chat_id", "chat_type", "thread_id", "user_id", "user_name", "profile"):
                     route[key] = str(getattr(src, key, "") or "")
                 route = {k: v for k, v in route.items() if v}
+                if getattr(src, "is_bot", False) is True:
+                    route["is_bot"] = "true"  # a slash-command tick runs with its setter's permissions
         except Exception:
             route = {}
         from hermes_cli.heartbeat import HeartbeatManager

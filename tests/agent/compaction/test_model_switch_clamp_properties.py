@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 
@@ -23,10 +23,18 @@ from agent.compaction.route_plan import route_plan_for_agent
 from agent.compaction.session import CompactionSession
 from agent.compaction.turn.runtime_bridge import agent_compaction_session
 from agent.context_engine.contract import ContextEngine
+from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
 from agent.turn_overflow import _adopt_provider_context_limit, _Recovery
 
 _UNSTATED = ("prompt is too long", "the request exceeds the context window", "context length exceeded")
 _WINDOWS = st.integers(min_value=32_000, max_value=1_000_000)
+
+
+def _usable_stated(ctx: int, frac: float) -> int:
+    """A smaller window a server may state that Hermes adopts: at or above the 64K minimum, unless the
+    session is already below it (LM Studio pinned there on purpose)."""
+    floor = 1024 if ctx < MINIMUM_CONTEXT_LENGTH else MINIMUM_CONTEXT_LENGTH
+    return floor + int((ctx - 1 - floor) * frac)
 
 
 class Agent:
@@ -112,9 +120,10 @@ def test_issue_repro_adopt_96k_restore_200k_unstated_overflow_keeps_200k():
 def test_unstated_overflow_after_switch_never_reports_a_stale_clamp(
     first: int, frac: float, second: int, unstated: str, read_between: bool,
 ):
+    assume(first != MINIMUM_CONTEXT_LENGTH)
     agent = Agent(_compressor(first))
     session = agent_compaction_session(agent)
-    stated = max(1024, int(first * frac))
+    stated = _usable_stated(first, frac)
     assert _overflow(agent, f"maximum context length is {stated} tokens", first) == stated
     if read_between:
         assert agent_compaction_session(agent) is session
@@ -135,9 +144,10 @@ def test_unstated_overflow_after_switch_never_reports_a_stale_clamp(
 def test_plugin_engine_unstated_overflow_follows_the_engine_window(
     ctx: int, frac: float, honours: bool, unstated: str,
 ):
+    assume(ctx != MINIMUM_CONTEXT_LENGTH)
     engine = PluginEngine(ctx, honours_update_model=honours)
     agent = Agent(engine)
-    stated = max(1024, int(ctx * frac))
+    stated = _usable_stated(ctx, frac)
     assert _overflow(agent, f"maximum context length is {stated} tokens", ctx) == stated
     _switch(agent, ctx)  # restore (ignored by a plugin that ignores update_model)
     assert _overflow(agent, unstated, ctx) is None
@@ -148,8 +158,9 @@ def test_plugin_engine_unstated_overflow_follows_the_engine_window(
 @settings(max_examples=40, deadline=None)
 @given(ctx=_WINDOWS, frac=st.floats(min_value=0.05, max_value=0.95))
 def test_stated_clamp_is_still_adopted_and_kept_until_a_switch(ctx: int, frac: float):
+    assume(ctx != MINIMUM_CONTEXT_LENGTH)
     agent = Agent(_compressor(ctx))
-    stated = max(1024, int(ctx * frac))
+    stated = _usable_stated(ctx, frac)
     assert _overflow(agent, f"maximum context length is {stated} tokens", ctx) == stated
     assert agent.context_compressor.context_length == stated
     assert _overflow(agent, "prompt is too long", stated) is None  # no growth, no further shrink

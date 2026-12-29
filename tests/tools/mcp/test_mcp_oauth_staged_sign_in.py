@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import socket
 import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
@@ -173,6 +174,50 @@ def test_a_changed_client_id_leaves_no_previous_sign_in_to_offer(hermes_home, se
     capsys.readouterr()
     assert not _cli_sign_in(hermes_home.path, servers[0].url, _refuse, monkeypatch)
     assert "previous sign-in" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("client", [{"client_id": "${UNSET_MCP_CLIENT}"},
+                                    {"client_id": "real-client", "client_secret": "${UNSET_MCP_SECRET}"}],
+                         ids=["id", "secret"])
+def test_a_client_naming_an_unset_variable_is_ignored(hermes_home, servers, monkeypatch, capsys, client) -> None:
+    """A process without the profile's .env sees the literal ``${VAR}`` (#108253). It must not replace the stored
+    client, discard its sign-in or reach the authorization server, on a connection, a login or a card sign-in."""
+    from tools.mcp.manager import discover_mcp_tools, get_mcp_status
+    from tui_gateway.mcp_oauth_sessions import poll_flow, start_flow
+
+    mcp_srv, oauth = servers
+    assert _cli_sign_in(hermes_home.path, mcp_srv.url, _open, monkeypatch)
+    token_dir = HermesTokenStorage("srv", hermes_home=hermes_home.path)._tokens_path().parent
+    saved = {path.name: path.read_text(encoding="utf-8") for path in token_dir.glob("srv.*json")}
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    entry = {"url": mcp_srv.url, "auth": "oauth", "oauth": {"cimd": False, **client}}
+    (hermes_home.path / "config.yaml").write_text(json.dumps({"mcp_servers": {"srv": entry}}), encoding="utf-8")
+
+    discover_mcp_tools()
+    assert [row["connected"] for row in get_mcp_status()] == [True]
+    assert {name: (token_dir / name).read_text(encoding="utf-8") for name in saved} == saved
+
+    capsys.readouterr()
+    assert not _cli_sign_in(hermes_home.path, mcp_srv.url, _refuse, monkeypatch)
+    assert "Your previous sign-in to srv is still in use." in capsys.readouterr().out
+
+    started = start_flow(str(hermes_home.path), "srv", {**entry, "oauth": {**client, "redirect_port": port}},
+                         url_timeout=15.0)
+    _open(started["auth_url"])
+    status = lambda: poll_flow(started["session_id"], "srv")["status"]
+    wait_until(lambda: status() != "pending", timeout=15.0, what="the sign-in's outcome")
+    assert status() == "approved"
+    assert "UNSET_MCP" not in json.dumps(oauth.config.requests)
+
+
+def test_a_set_variable_may_hold_text_that_looks_like_a_reference(monkeypatch) -> None:
+    from tools.mcp.auth.flows import unset_client_refs
+    from tools.mcp.transport import _interpolate_env_vars
+
+    monkeypatch.setenv("MCP_TEST_SECRET", "pa${ss}")
+    assert unset_client_refs(_interpolate_env_vars({"client_id": "c", "client_secret": "${MCP_TEST_SECRET}"})) == []
 
 
 def test_cli_sign_in_asks_for_no_prompts_or_resources(hermes_home, servers, monkeypatch) -> None:

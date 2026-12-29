@@ -613,6 +613,8 @@ export const zhHantRedesign: RedesignOverlay = {
       showAllCount: count => `顯示全部 ${count} 個對話`
     },
     row: {
+      pinFailed: '無法釘選對話',
+      unpinFailed: '無法取消釘選對話',
       ownedByProfile: profile => `智慧體：${profile}`,
       copyIdFailed: '無法複製對話 ID',
       sessionActions: '對話動作',

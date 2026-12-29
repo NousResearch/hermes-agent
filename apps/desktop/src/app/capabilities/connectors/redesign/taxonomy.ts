@@ -255,11 +255,7 @@ const CATEGORY_SPECS: readonly CategorySpec[] = [
       },
       {
         id: 'email-calendar',
-        apps: [
-          app('Gmail', 'gmail'),
-          app('Google Calendar', 'googlecalendar', { aliases: ['google-calendar', 'gcal'] }),
-          app('Outlook', 'outlook', { aliases: ['microsoft-outlook', 'outlook-mail'] })
-        ]
+        apps: [app('Outlook', 'outlook', { aliases: ['microsoft-outlook', 'outlook-mail'] })]
       },
       {
         id: 'crm-contracts',

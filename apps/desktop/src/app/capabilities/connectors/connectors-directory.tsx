@@ -3,7 +3,7 @@ import { type ReactNode } from 'react'
 import { PanelEmpty } from '@/app/overlays/panel'
 import { Button } from '@/components/ui/button'
 import { ErrorBanner } from '@/components/ui/error-state'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 
 import { CapabilitySearch } from '../ui/capability-search'
 
@@ -12,7 +12,7 @@ import { ConnectorRowCard } from './connector-row-card'
 import { ConnectorsFilterBar } from './connectors-filter-bar'
 import { cardKey, EMPTY_CONNECTORS_FILTER } from './derive'
 import { showsAttentionFirst } from './derive-page'
-import { useConnectionsCopy } from './redesign/connections-copy'
+import { type ConnectionsCopy, useConnectionsCopy } from './redesign/connections-copy'
 import type { ConnectionCategoryKey } from './redesign/taxonomy'
 import { ToolsWash } from './tools-status'
 import type { ConnectorCardModel, ConnectorsFilter } from './types'
@@ -103,7 +103,7 @@ export function ConnectorsDirectory({
               onPrefetch={onPrefetch}
               onServerToggle={onServerToggle}
               onVerb={onVerb}
-              owner={section.id === 'yours' ? owner : undefined}
+              owner={section.id === 'yours' || section.id === 'off' ? owner : undefined}
               section={section}
               selectedKey={selectedKey}
             />
@@ -132,6 +132,22 @@ export function ConnectorsDirectory({
   )
 }
 
+function sectionHead(
+  { cards, id }: BrowseSection,
+  copy: Translations['connectorsPage']['group'],
+  conn: ConnectionsCopy
+): { subtitle?: string; title: string } {
+  if (id === 'yours') {
+    return { subtitle: showsAttentionFirst({ cards, id: 'connected' }) ? copy.connectedNote : undefined, title: copy.connected }
+  }
+
+  if (id === 'off') {
+    return { subtitle: copy.offNote, title: copy.off }
+  }
+
+  return id === 'other' ? { title: conn.sections.other } : { subtitle: conn.categories[id].subtitle, title: conn.categories[id].name }
+}
+
 function Section({
   busyKey,
   onOpen,
@@ -154,10 +170,7 @@ function Section({
   const { t } = useI18n()
   const copy = t.connectorsPage.group
   const conn = useConnectionsCopy()
-  const title =
-    section.id === 'yours' ? copy.connected : section.id === 'other' ? conn.sections.other : conn.categories[section.id].name
-  const subtitle = section.id === 'yours' || section.id === 'other' ? undefined : conn.categories[section.id].subtitle
-  const attention = section.id === 'yours' && showsAttentionFirst({ cards: section.cards, id: 'connected' })
+  const { subtitle, title } = sectionHead(section, copy, conn)
 
   return (
     <section data-connectors-section={section.id}>
@@ -167,7 +180,7 @@ function Section({
             {title}
             <span className="ml-2 font-normal tabular-nums text-(--ui-text-tertiary)">{section.cards.length}</span>
           </h2>
-          {attention ? <p>{copy.connectedNote}</p> : subtitle ? <p>{subtitle}</p> : null}
+          {subtitle ? <p>{subtitle}</p> : null}
           {owner ? <p>{owner}</p> : null}
         </div>
       </header>

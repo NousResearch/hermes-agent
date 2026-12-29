@@ -22,8 +22,8 @@ export const BROWSE_STATUSES = ['all', 'connected', 'local', 'available', 'off']
 export type BrowseStatus = (typeof BROWSE_STATUSES)[number]
 
 export interface BrowseSection {
-  /** 'yours' heads the page: every app already connected, on this device, or turned off. */
-  id: 'yours' | ConnectionCategoryKey
+  /** 'yours' heads the landing view: apps connected or on this device. 'off' ends it: turned-off ones. */
+  id: 'off' | 'yours' | ConnectionCategoryKey
   cards: ConnectorCardModel[]
 }
 
@@ -92,32 +92,36 @@ export function browseConnectors(
   const rows = cards.map(card => ({ card, category: browseCategoryOfCard(card), source: sourceOf(card), status: statusOf(card) }))
   const searched = rows.filter(row => matchesBrowseQuery(row.card, filter.query, categoryName(row.category)))
 
-  // Each facet counts what the other filters leave, so its chips show what a click would give.
+  // Each facet counts what the other filters leave, so its chips show what a click would give. A
+  // picked value stays listed at zero: it still filters, so it has to be there to take off.
   const bySource = (row: (typeof rows)[number]) => sources.size === 0 || sources.has(row.source)
   const byStatus = (row: (typeof rows)[number]) => status === 'all' || row.status === status
   const byCategory = (row: (typeof rows)[number]) => picked.size === 0 || picked.has(row.category)
 
   const facets: BrowseFacets = {
     categories: count(BROWSE_CATEGORY_ORDER, searched.filter(row => bySource(row) && byStatus(row)).map(row => row.category))
-      .filter(entry => entry.count > 0),
+      .filter(entry => entry.count > 0 || picked.has(entry.id)),
     sources: count(BROWSE_SOURCES, searched.filter(row => byStatus(row) && byCategory(row)).map(row => row.source)),
     statuses: [
       { id: 'all', count: searched.filter(row => bySource(row) && byCategory(row)).length },
       ...count(
         BROWSE_STATUSES.filter(id => id !== 'all') as Array<Exclude<BrowseStatus, 'all'>>,
         searched.filter(row => bySource(row) && byCategory(row)).map(row => row.status)
-      ).filter(entry => entry.count > 0)
+      ).filter(entry => entry.count > 0 || entry.id === status)
     ]
   }
 
   const shown = searched.filter(row => bySource(row) && byStatus(row) && byCategory(row))
-  // The plain landing view leads with your apps, then lists what's left by category. Once any
-  // filter or search is on, every match sits in its category, connected ones first.
-  const landing = !searching && status === 'all' && picked.size === 0
+  // The plain landing view leads with your apps, lists what's left by category and ends with the
+  // turned-off ones. Once any filter or search is on, every match sits in its category, connected
+  // ones first.
+  const landing = !searching && status === 'all' && picked.size === 0 && sources.size === 0
+  // By state, not status: a disabled local server's status is still 'local'.
+  const isOff = (row: (typeof rows)[number]) => row.card.state === 'off'
   const sections: BrowseSection[] = []
 
   if (landing) {
-    const yours = shown.filter(row => row.status !== 'available').map(row => row.card)
+    const yours = shown.filter(row => row.status !== 'available' && !isOff(row)).map(row => row.card)
 
     if (yours.length > 0) {
       sections.push({ id: 'yours', cards: [...yours].sort(byStateThenName) })
@@ -129,6 +133,14 @@ export function browseConnectors(
 
     if (inCategory.length > 0) {
       sections.push({ id, cards: inCategory.map(row => row.card).sort(byStateThenName) })
+    }
+  }
+
+  if (landing) {
+    const off = shown.filter(isOff).map(row => row.card)
+
+    if (off.length > 0) {
+      sections.push({ id: 'off', cards: off.sort(byStateThenName) })
     }
   }
 

@@ -5,6 +5,7 @@ import { $activeGatewayProfile } from './profile'
 import { $connection, $sessions } from './session'
 import {
   canOpenBrowserWindow,
+  canOpenNewWindow,
   canOpenSessionInTerminal,
   isPeerInstanceWindow,
   isProfilePinnedWindow,
@@ -125,6 +126,29 @@ describe('openSessionInNewWindow', () => {
     await openSessionInNewWindow('s1')
 
     expect(notifyError).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('canOpenNewWindow', () => {
+  it('is off on a touch Webapp only: a mouse Webapp and a native touchscreen keep it', () => {
+    const host = document.documentElement.dataset
+    const pointer = (coarse: boolean) => vi.stubGlobal('matchMedia', () => ({ matches: coarse }))
+
+    installBridge(undefined, vi.fn())
+
+    try {
+      host.hermesDesktopHost = 'browser'
+      pointer(true)
+      expect(canOpenNewWindow()).toBe(false)
+      pointer(false)
+      expect(canOpenNewWindow()).toBe(true)
+      delete host.hermesDesktopHost
+      pointer(true)
+      expect(canOpenNewWindow()).toBe(true)
+    } finally {
+      delete host.hermesDesktopHost
+      vi.unstubAllGlobals()
+    }
   })
 })
 

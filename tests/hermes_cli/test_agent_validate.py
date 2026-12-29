@@ -14,6 +14,7 @@ import hermes_yaml as yaml
 import pytest
 
 from hermes_cli import agent_files, agent_validate, plugin_catalog
+from hermes_cli.plugin_validate import ValidationReport
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "apps/docs/agent-marketplace-example"
@@ -410,6 +411,44 @@ def test_file_names_must_be_readable_and_belong_to_a_skill(package):
     detail = {name: detail for name, _, detail in report.checks}["file names"]
     assert "skills/loose.py" in detail and "\\x1b[2Kb.md" in detail
     assert "\x1b" not in "".join([*agent_files.inventory(report.files, report.addresses), *report.warnings, detail])
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("SOUL.md", "soul.md"),
+        ("skills/a/SKILL.md", "skills/a/skill.md"),
+        ("Skills/a/notes.md", "skills/a/notes.md"),
+        ("skills/a/README.md", "skills/a/readme.md"),
+    ],
+)
+def test_two_names_that_are_one_file_on_macos_and_windows_fail(first, second):
+    # Names only: a checkout on those systems cannot hold both files.
+    report = ValidationReport()
+    agent_validate._check_names(report, sorted({"skills/a/SKILL.md", first, second}))
+    detail = {name: detail for name, ok, detail in report.checks if not ok}["file names"]
+    assert f"one file on macOS and Windows: {first} and {second}" in detail
+
+
+@pytest.mark.parametrize(
+    "path, miscased",
+    [
+        ("SOUL.md", "soul.md"),
+        ("distribution.yaml", "Distribution.yaml"),
+        ("cron/jobs.json", "cron/Jobs.json"),
+        ("skills/palette-decision/SKILL.md", "skills/palette-decision/Skill.md"),
+    ],
+)
+def test_a_file_hermes_opens_by_name_must_have_that_exact_name(package, path, miscased):
+    (package / path).rename(package / miscased)
+    detail = _failed(package)[0]["file names"]
+    assert "use the exact names" in detail and miscased in detail.partition("use the exact names")[2]
+
+
+def test_a_skill_needs_a_folder_of_its_own(package):
+    (package / "skills/SKILL.md").write_text("---\nname: skills\ndescription: x\n---\nHi\n", encoding="utf-8")
+    (package / "skills/loose.md").write_text("x\n", encoding="utf-8")
+    assert _failed(package)[0]["file names"].endswith("with a SKILL.md: skills/SKILL.md, skills/loose.md")
 
 
 def test_a_plugin_must_be_at_its_reviewed_commit_at_admission(package):

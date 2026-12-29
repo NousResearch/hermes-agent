@@ -2,9 +2,20 @@
 import asyncio
 import logging
 
+from gateway.bot_loop_guard import configured_bot_user
+from gateway.config import PlatformConfig
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger("gateway.relay.adapter")
+
+
+def mark_configured_bot(adapter, source):
+    """Mark *source* as a bot when the operator listed its sender in the relay's ``bot_users``. The wire
+    carries no bot flag, and ``_event_from_wire`` skips ``build_source``, where native adapters apply it.
+    Read from ``platforms.relay.extra.<platform>`` and from the flat relay ``extra``."""
+    section = PlatformConfig(extra=adapter._relay_platform_extra(source.platform.value))
+    if configured_bot_user(section, source.user_id) or configured_bot_user(adapter.config, source.user_id):
+        source.is_bot = True
 
 
 async def admit_relay_delivery(adapter, runner, event):
@@ -15,6 +26,9 @@ async def admit_relay_delivery(adapter, runner, event):
     ``outbound_result`` only that reader delivers: plugin code (``pre_gateway_dispatch``,
     ``post_gateway_admission``) and answering the chat's running turn (``session_ingress_live_turn``:
     a busy ack, a resolved prompt's card), which can become possible while admission waits."""
+    if not hasattr(event, '_relay_arrival'):  # transports without the WS reader callback
+        from gateway.session_authority import route_order
+        event._relay_arrival = next(route_order)
     lanes = adapter._admission_lanes
     lane = (event.source.platform.value, event.source.chat_id)
     task = asyncio.create_task(_admit_after(lanes.get(lane), adapter, runner, event))
@@ -46,6 +60,11 @@ async def _admit(adapter, runner, event):
         refuse_parked_route(adapter, event.source, exc.profile, reply_to=event.message_id)
         return
     except AuthorityRefusal as exc:
+        if exc.reason == 'stale_generation' and exc.field == 'route':
+            # A lost ACK must not give this delivery a fresh place after the stop.
+            from gateway.session_ingress_live_turn import remember_stopped
+            remember_stopped(event)
+            return
         if exc.reason not in _PERMANENT_REFUSALS:
             raise
         logger.warning("relay inbound refused (%s) for %s chat=%s; acknowledged, not replayed",

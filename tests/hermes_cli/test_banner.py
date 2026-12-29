@@ -5,8 +5,8 @@ from unittest.mock import patch
 from rich.console import Console
 
 from hermes_cli import banner
-import model_tools
-import tools.mcp_tool_discovery
+from tools import schemas as tool_schemas
+import tools.mcp.manager
 
 def test_banner_snapshot_accepts_bom_without_weakening_freshness(tmp_path, monkeypatch):
     import json
@@ -40,10 +40,10 @@ def test_empty_model_shows_no_model_configured(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     (tmp_path / ".hermes").mkdir()
     with (
-        patch.object(model_tools, "check_tool_availability", return_value=([], [])),
+        patch.object(tool_schemas, "check_tool_availability", return_value=([], [])),
         patch.object(banner, "get_available_skills", return_value={}),
         patch.object(banner, "get_update_result", return_value=None),
-        patch.object(tools.mcp_tool_discovery, "get_mcp_status", return_value=[]),
+        patch.object(tools.mcp.manager, "get_mcp_status", return_value=[]),
     ):
         console = Console(record=True, force_terminal=False, color_system=None, width=160)
         banner.build_welcome_banner(console=console, model="", cwd="/tmp/project", tools=[],
@@ -61,11 +61,11 @@ def test_build_welcome_banner_does_not_center_pad_hero_art():
     skin = SimpleNamespace(banner_hero="[green]\u2800X[/]", banner_logo="")
     buf = io.StringIO()
     with (
-        patch.object(model_tools, "check_tool_availability", return_value=([], [])),
+        patch.object(tool_schemas, "check_tool_availability", return_value=([], [])),
         patch.object(banner, "get_available_skills", return_value={}),
         patch.object(banner, "get_update_result", return_value=None),
         patch.object(banner, "get_latest_release_tag", return_value=None),
-        patch.object(tools.mcp_tool_discovery, "get_mcp_status", return_value=[]),
+        patch.object(tools.mcp.manager, "get_mcp_status", return_value=[]),
         patch.object(banner, "_active_skin", return_value=skin),
     ):
         console = Console(file=buf, force_terminal=False, color_system=None, width=80)
@@ -81,3 +81,9 @@ def test_baked_banner_uses_live_identity(monkeypatch):
 
     monkeypatch.setattr(version_info, "get_code_identity", lambda: {"short_sha": "a1b2c3d4"})
     assert banner._baked_banner_state() == {"upstream": "a1b2c3d4", "local": "a1b2c3d4", "ahead": 0}
+
+
+def test_format_context_length_rolls_rounded_thousands_into_millions():
+    assert banner._format_context_length(999_949) == "999.9K"
+    assert banner._format_context_length(999_950) == "1M"
+    assert banner._format_context_length(999_999) == "1M"

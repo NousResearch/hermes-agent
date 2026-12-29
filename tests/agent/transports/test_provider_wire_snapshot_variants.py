@@ -143,7 +143,6 @@ AUX_CELLS: list[tuple[str, str, str, str | None, dict[str, Any]]] = [
     # in _build_call_kwargs is what keeps ``ultra`` off this profile's wire (custom clamps itself).
     ("aux:openrouter-task-ultra", "openrouter", "anthropic/claude-opus-5.5", "https://openrouter.ai/api/v1", {
         "task": "compression", "config": "auxiliary:\n  compression:\n    reasoning_effort: ultra\n"}),
-    ("aux:gemini", "gemini", "gemini-3-flash", "https://generativelanguage.googleapis.com/v1beta", {}),
 ]
 
 CELL_KEYS = frozenset(c[0] for cells in (MODEL_VARIANTS, STREAM_CELLS, AUX_CELLS) for c in cells)

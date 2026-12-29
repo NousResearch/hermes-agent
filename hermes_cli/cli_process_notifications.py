@@ -41,11 +41,11 @@ class CLIProcessNotificationsMixin:
             # notification turn itself; this viewer only paints it (IPS-086).
             queue_admitted_turn(self, store)
             return
-        from tools.process_registry import process_registry
-        from tools.async_delegation import claim_event_delivery, complete_event_delivery
-        from tools.process_registry_notifications import (
-            HEARTBEAT_DISPLAY_KIND, ProcessNotificationBatch, TimelineNotification, group_process_notifications,
-            heartbeat_display_text)
+        from terminal_backends.process_registry import process_registry
+        from agent.subagents.background import claim_event_delivery, complete_event_delivery
+        from agent.completion_notices.rendering import (
+            HEARTBEAT_DISPLAY_KIND, OPT_IN_WAKE_TYPES, ProcessNotificationBatch, TimelineNotification,
+            WAKE_NOTICE_KINDS, group_process_notifications, heartbeat_display_text)
 
         claimed = []
         for event, text in process_registry.drain_notifications(
@@ -57,28 +57,34 @@ class CLIProcessNotificationsMixin:
             claimed.append((event, text))
             complete_event_delivery(event, claim)
         if self._background_notifications_suppressed():
-            # Subagent results are not process notifications: they still land.
-            claimed = [(event, text) for event, text in claimed if event.get("type") == "async_delegation"]
+            # Subagent results and async_rewake hook wakes are not process notifications: they still land.
+            claimed = [(event, text) for event, text in claimed if event.get("type") in OPT_IN_WAKE_TYPES]
         for notifications in group_process_notifications(claimed):
             event, text = notifications[0]
             evt_type = event.get("type", "completion")
-            if evt_type == "completion":
+            if len(notifications) > 1 or evt_type == "completion":
                 pending = ProcessNotificationBatch(notifications)
             elif evt_type == "heartbeat":
                 pending = TimelineNotification(text, heartbeat_display_text(event), HEARTBEAT_DISPLAY_KIND)
-            else:
-                pending = TimelineNotification.for_delegation(text, event) if evt_type == "async_delegation" else text
+            elif (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:
+                pending = TimelineNotification(text, kind.title(event), kind.display_kind)
+            elif evt_type == "async_delegation":
+                pending = TimelineNotification.for_delegation(text, event)
+            else:  # a single watch match or watch notice: typed, so no surface paints it as the user's words
                 from agent.notification_presentation import diagnostic_process_event
-                if diagnostic_process_event(event) and not isinstance(pending, TimelineNotification):
-                    pending = TimelineNotification(text, text, "internal_notification", "diagnostic")
+                pending = TimelineNotification(text, text, "internal_notification",
+                                               "diagnostic" if diagnostic_process_event(event) else "result")
             self._pending_input.put(pending)
 
     def _tui_unwrap_input(self, user_input):
         """Unwrap ``_VoiceInputMessage`` / ``_SeededQueryMessage`` -> ``(text_or_tuple, is_voice_input, is_seeded_query)``."""
         from cli import _VoiceInputMessage, _SeededQueryMessage
-        from tools.process_registry import process_registry
-        from tools.process_registry_notifications import (
+        from terminal_backends.process_registry import process_registry
+        from agent.completion_notices.rendering import (
             PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch, TimelineNotification)
+        from hermes_cli.cli_loops_mixin import GoalReminder
+        if isinstance(user_input, GoalReminder):
+            user_input = user_input.resolve(self._get_goal_manager())  # ty: ignore[missing-attribute]  # CLILoopsMixin
         if isinstance(user_input, ProcessNotificationBatch):
             rendered = user_input.render(process_registry)
             user_input = rendered and TimelineNotification(

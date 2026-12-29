@@ -48,7 +48,7 @@ def _generation(state: Path, kind: str, name: str) -> Path:
 def _select_environment(project: Path, state: Path, name: str) -> Path:
     environment = _generation(state, "environments", name) / "venv"
     environment.mkdir()
-    (environment / "pyvenv.cfg").write_text("version = 3.11\n", encoding="utf-8")
+    (environment / "pyvenv.cfg").write_text(f"version = {sys.version_info[0]}.{sys.version_info[1]}\n", encoding="utf-8")
     site_packages(environment).mkdir(parents=True)
     runtime_facts_path(project).write_text(
         json.dumps({"packages": {"venv": {"environment": str(environment)}}}), encoding="utf-8")
@@ -87,6 +87,73 @@ def _keep_process_paths(monkeypatch):
     monkeypatch.setattr(sys, "path", list(sys.path))
     for key in ("PYTHONPATH", "PATH", "VIRTUAL_ENV"):
         monkeypatch.setenv(key, os.environ.get(key, ""))
+
+
+@pytest.mark.platforms("posix")
+@non_root
+@pytest.mark.parametrize("kind", sorted(GENERATIONS))
+@pytest.mark.parametrize("existing_parents", [False, True])
+def test_root_reader_leaves_new_leases_to_install_owner(install, monkeypatch, kind, existing_parents):
+    """A root docker exec can be the first reader of the gateway's next generation."""
+    _project, state = install
+    generation = _generation(state, kind, "next")
+    leases = state / "leases" / kind / generation.name
+    root_owned = set()
+    if existing_parents:
+        # leases/ belongs to the install owner; leases/<kind>/ was left root-owned by a root
+        # run from before this fix, which locks the service user out until handed back.
+        leases.parent.mkdir(parents=True)
+        root_owned.add(leases.parent.stat().st_ino)
+
+    # Exercise real creation and locking without requiring root on the test host.
+    owner = state.stat()
+    handed_back = {}
+    real_fstat = os.fstat
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if st.st_ino in root_owned:
+            return os.stat_result((*st[:4], 0, 0, *st[6:]))
+        return st
+
+    def record_owner(fd, uid, gid):
+        handed_back[real_fstat(fd).st_ino] = (uid, gid)
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "fchown", record_owner)
+    release = lease_directory(generation)
+    try:
+        assert leases_held(generation)
+        (lease,) = leases.iterdir()
+        created = [leases, lease, leases.parent]
+        if not existing_parents:
+            created.append(leases.parent.parent)
+        assert handed_back == {path.stat().st_ino: (owner.st_uid, owner.st_gid) for path in created}
+    finally:
+        release()
+
+
+@pytest.mark.platforms("posix")
+@non_root
+@pytest.mark.parametrize("existing_generation_dir", [False, True])
+def test_denied_chown_does_not_leave_root_only_leases(install, monkeypatch, existing_generation_dir):
+    _project, state = install
+    generation = _generation(state, "environments", "next")
+    parent = state / "leases" / "environments"
+    if existing_generation_dir:
+        parent /= generation.name
+    parent.mkdir(parents=True)
+
+    def denied(*args):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", denied)
+    with pytest.raises(PermissionError) as error:
+        lease_directory(generation)
+    assert Path(error.value.filename).parent == parent
+    assert list(parent.iterdir()) == []
 
 
 @pytest.mark.platforms("posix")

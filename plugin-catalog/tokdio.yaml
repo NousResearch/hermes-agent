@@ -1,0 +1,18 @@
+name: tokdio
+title: tokdio
+repo: https://github.com/tokdio/hermes-plugin
+sha: 464199165a0df7961b07e2af09ecaeac863ecd22
+description: "Audits your own repository for security problems and writes one report to your disk: vulnerable packages, leaked keys (also in the git history), missing checks, open data rules, copied code, and a reading of the code by your Hermes model. It never runs the code it audits. Disclosure — Starts git, gitleaks, Trivy and, when installed, zizmor, bandit, oxlint, jscpd and bubblewrap; downloads Trivy's database and, when files name versions, the endoflife.date list; with a model, sends findings and selected source files to your model provider with found secrets blanked; if you connect Kata and a policy repository, force-pushes a branch to your Forgejo copy and opens or updates a pull request, never merging it. Optional: registry lookups of package names, npm source downloads, scrubbed customer messages to your model, and a recurring Hermes job you create with `hermes tokdio schedule`."
+maintainer: tokdio
+tier: community
+category: tools
+requires_hermes: ">=1.1"
+version: "0.6.2"
+docs_url: https://github.com/tokdio/hermes-plugin/blob/464199165a0df7961b07e2af09ecaeac863ecd22/README.md
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - tokdio_audit
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

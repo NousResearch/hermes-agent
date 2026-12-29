@@ -4,6 +4,7 @@ Imported into ``tests/conftest.py`` so pytest registers the fixture there;
 ``pytest_plugins`` is not an option because ``tests/conftest.py`` is not the
 rootdir conftest (the rootdir is the repo root, where ``pyproject.toml`` lives).
 """
+import errno
 from pathlib import Path
 
 import pytest
@@ -112,17 +113,20 @@ def _live_system_guard(request, monkeypatch):
         if _psutil is None:
             return False
         try:
-            walker = _psutil.Process(pid)
-        except Exception:
-            # Stale PID — kill would be a no-op anyway, allow it.
-            return True
-        try:
-            for parent in walker.parents():
-                if parent.pid == test_pid:
-                    return True
+            return any(parent.pid == test_pid for parent in _psutil.Process(pid).parents())
+        except _psutil.NoSuchProcess as gone:
+            # Stale PID — kill would be a no-op anyway, allow it. A killed child can also be
+            # reaped (by the thread waiting on it) midway through the ancestry walk; that is the
+            # same stale PID, not a foreign one, or the verdict would depend on the reap's timing.
+            # A vanished ancestor of a live PID proves nothing: refuse. ZombieProcess (a
+            # NoSuchProcess subclass) is an unreaped target, not a gone one: killpg of a
+            # foreign zombie leader still reaches its live group members. psutil also raises
+            # NoSuchProcess for the target when its PID was reused: a PID that exists again
+            # belongs to someone else.
+            return (gone.pid == pid and not isinstance(gone, _psutil.ZombieProcess)
+                    and not _psutil.pid_exists(pid))
         except Exception:
             return False
-        return False
 
     def _is_zombie(pid: int) -> bool:
         # A zombie cannot be harmed by any signal. A killed descendant whose parent exited is
@@ -132,6 +136,10 @@ def _live_system_guard(request, monkeypatch):
             return False
         try:
             return _psutil.Process(pid).status() == _psutil.STATUS_ZOMBIE
+        except _psutil.NoSuchProcess:
+            # Reaped since the subtree walk (init collected the zombie): a real kill would find no
+            # process, so answer as it would, without sending a signal a reused PID could receive.
+            raise ProcessLookupError(errno.ESRCH, _os.strerror(errno.ESRCH), pid) from None
         except Exception:
             return False
 

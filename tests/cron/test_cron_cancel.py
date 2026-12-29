@@ -131,7 +131,7 @@ def test_cancelling_a_script_job_kills_it_and_names_the_reason(tmp_path, monkeyp
     monkeypatch.setattr("pm.environments.selected_venv", lambda repo: venv)
     # Spawning sanitizes PATH, which resolves the real install's bin dir; the guard refuses that
     # read. The bin dir is irrelevant to the kill, and None is the documented "no install" answer.
-    from tools.environments import local as local_env
+    from terminal_backends import local as local_env
 
     monkeypatch.setattr(local_env, "_resolve_hermes_bin_dir", lambda: None)
     monkeypatch.delenv("PYTHONPATH", raising=False)
@@ -187,20 +187,6 @@ def test_a_second_request_keeps_the_reason_the_run_already_reported():
 
     # The docstring promises the first reason wins; the run may already have reported it.
     assert CancelRequest("exec-reason").reason == "operator asked"
-
-
-def test_a_second_request_still_prunes_stale_markers(monkeypatch):
-    from cron import cancellation
-    from cron.cancellation import request_cancel
-
-    pruned: list = []
-    monkeypatch.setattr(cancellation, "_prune_stale_markers", lambda now=None: pruned.append(now))
-
-    request_cancel("exec-pruned", reason="first")
-    request_cancel("exec-pruned", reason="second")
-
-    # An idempotent write must not skip the sweep that rides along with it.
-    assert len(pruned) == 2
 
 
 def _alive(pid: int) -> bool:

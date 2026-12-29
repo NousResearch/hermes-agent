@@ -1,0 +1,28 @@
+name: nodehelix-provider
+title: NodeHelix
+repo: https://github.com/MetatechID/hermes-nodehelix
+sha: d79e9ba48c6a384fcc1cf1317ba0e1d53e78f48b
+description: >-
+  Run Hermes on DeepSeek, GLM and Seed chat models with one NodeHelix key and a prepaid balance,
+  through NodeHelix's OpenAI-compatible API. Context window, tool support, reasoning and image input
+  are declared for each model. Disclosure — submitted by NodeHelix by Metatech, which runs this paid
+  service (no free tier). Prompts, tool schemas and results, attached images and NODEHELIX_API_KEY go
+  to https://nodehelix.io/api/v1 (or NODEHELIX_BASE_URL) through Hermes's own client, and the model
+  picker reads /models there. Usage is charged to your NodeHelix balance. The plugin registers one
+  model provider at import and nothing else: no tools, hooks, background work, file access or telemetry.
+maintainer: MetatechID
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/MetatechID/hermes-nodehelix#readme
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "The picker list is fixed per release. Other NodeHelix chat model ids work with -m."
+  - "Hermes's reasoning effort setting is not sent; each model uses its own default."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - NODEHELIX_API_KEY

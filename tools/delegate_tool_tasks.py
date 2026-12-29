@@ -33,6 +33,28 @@ def _recover_tasks_from_json_string(tasks: Any) -> tuple[Optional[list[dict[str,
         return None, f"tasks must be a JSON array of task objects; parsed {type(parsed).__name__} instead."
     return parsed, None
 
+def names_route(value: Any) -> bool:
+    """Whether a sent ``model``/``provider`` names anything: None and blank text do not, a malformed value does."""
+    return value is not None and not (isinstance(value, str) and not value.strip())
+
+def named_route_fields(*sources: Any) -> list[str]:
+    """Which of ``model``/``provider`` any of *sources* (a call's own values, its tasks) names."""
+    return [name for name in ("model", "provider")
+            if any(names_route(source.get(name)) for source in sources if isinstance(source, dict))]
+
+def continue_route_refusal(requested: dict[str, Any], tasks: Any) -> Optional[str]:
+    """Why ``action='continue'`` is refused when the call, or a task it carries, names a ``model``/``provider``. The
+    child keeps the route it ran on, which is only known for certain once it is claimed, so any named value is
+    refused before that: the child stays finished and the corrected resend can continue it."""
+    recovered, _ = _recover_tasks_from_json_string(tasks)
+    entries = tasks if recovered is None else recovered
+    named = named_route_fields(requested, *(entries if isinstance(entries, list) else ()))
+    if not named:
+        return None
+    listed = " and ".join(f"'{name}'" for name in named)
+    return (f"Not continued: a continued subagent keeps the route it ran on, and delegate_task does not take {listed}. "
+            f"No subagent was started. To continue it on that route, resend without {listed}.")
+
 def _validate_batch_tasks(task_list: list[dict[str, Any]]) -> Optional[str]:
     """Batch-only quality gate beyond per-task goal presence; actionable error or None. No minimum count: a one-entry
     array is the canonical single-task shape (legacy top-level `goal` is wrapped into one). Duplicate goals are
@@ -109,7 +131,7 @@ def _coerce_task_schemas(
 ) -> tuple[list[Optional[dict[str, Any]]], Optional[str]]:
     """Per-task coerced output schemas. A malformed output_schema fails the whole call before any child spawns;
     schema-less tasks resolve to None and take no new code paths downstream."""
-    from tools.delegation_output_schema import coerce_output_schema
+    from agent.subagents.output_schema import coerce_output_schema
     task_schemas: list[Optional[dict[str, Any]]] = []
     for i, task in enumerate(task_list):
         raw_schema = task.get("output_schema")

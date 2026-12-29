@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 from agent.deadline import kill_process_tree
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
-from tools.environments.local import hermes_subprocess_env
+from terminal_backends.local import served_model_cli_env
 
 MIN_CODEX_VERSION = (0, 125, 0)
 
@@ -41,7 +41,10 @@ class CodexAppServerTransportError(CodexAppServerError):
 
     Distinct from server-reported errors so session boundaries can retire the
     session without swallowing unrelated ``RuntimeError`` programming defects.
+    ``post_dispatch`` is True when the request was already written before EOF/close.
     """
+
+    post_dispatch: bool = False
 
     def __str__(self) -> str:  # pragma: no cover - trivial
         return self.message
@@ -93,16 +96,11 @@ class CodexAppServerClient:
         extra_args: Optional[list[str]] = None, env: Optional[dict[str, str]] = None,
     ) -> None:
         self._codex_bin = codex_bin
-        # codex needs LLM provider creds but must not receive Tier-1 Hermes secrets (gateway/GitHub/infra tokens).
-        # codex app-server is a model-driving CLI executor: it runs a model-chosen agentic loop that
-        # executes shell commands, so it legitimately needs LLM provider credentials
-        # (inherit_credentials=True) to authenticate against the model endpoint. But the previous
-        # `os.environ.copy()` also handed it every Tier-1 Hermes secret — gateway bot tokens, GitHub auth,
-        # Modal/Daytona infra tokens, the dashboard session token, AUXILIARY_* side-LLM keys,
-        # GATEWAY_RELAY_* auth — none of which a coding subprocess has any use for. Route through the
-        # centralized helper so Tier-1 + dynamic-internal secrets are always stripped while provider creds
-        # still flow, matching the ACP client (#29157 sibling spawn-site gap).
-        spawn_env = hermes_subprocess_env(inherit_credentials=True)
+        # codex app-server runs a model-chosen agentic loop, so it needs the served profile's LLM provider
+        # credentials (never the launch profile's during a routed turn), but no Tier-1 Hermes secret:
+        # gateway bot tokens, GitHub auth, Modal/Daytona infra tokens, the dashboard session token,
+        # AUXILIARY_* side-LLM keys, GATEWAY_RELAY_* auth (#29157 sibling spawn-site gap).
+        spawn_env = served_model_cli_env()
         if env:
             spawn_env.update(env)
         if codex_home:
@@ -245,8 +243,11 @@ class CodexAppServerClient:
             raise TimeoutError(f"codex app-server method {method!r} timed out after {timeout}s")
         if "error" in msg:
             err = msg["error"]
-            cls = CodexAppServerTransportError if msg.get("transportLost") else CodexAppServerError
-            raise cls(code=err.get("code", -1), message=err.get("message", ""), data=err.get("data"))
+            if msg.get("transportLost"):
+                exc = CodexAppServerTransportError(code=err.get("code", -1), message=err.get("message", ""), data=err.get("data"))
+                exc.post_dispatch = True
+                raise exc
+            raise CodexAppServerError(code=err.get("code", -1), message=err.get("message", ""), data=err.get("data"))
         return msg.get("result", {})
 
     def notify(self, method: str, params: Optional[dict] = None) -> None:
@@ -353,7 +354,7 @@ class CodexAppServerClient:
 def parse_codex_version(output: str) -> Optional[tuple[int, int, int]]:
     """Parse ``codex --version`` output ("codex-cli 0.130.0 ...") into (major, minor, patch)."""
     match = re.search(r"(\d+)\.(\d+)\.(\d+)", output or "")
-    return tuple(int(g) for g in match.groups()) if match else None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else None
 
 
 def check_codex_binary(

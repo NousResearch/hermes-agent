@@ -6,7 +6,6 @@ const doubles = vi.hoisted(() => ({ request: vi.fn(), capture: undefined as Retu
 vi.mock('@hermes/plugin-sdk', async () => {
   const { captureGroupRequests } = await import('./canonical-group-contract-test-utils')
   doubles.capture = captureGroupRequests(doubles.request)
-
   return { host: { requestProfile: doubles.capture.request }, randomUuid: (await import('@hermes/shared')).randomUuid }
 })
 

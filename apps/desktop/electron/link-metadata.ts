@@ -19,6 +19,7 @@ import { isAuthWall, resolveLinkTitle } from './link-title-wall'
 import { createLinkTitleWindow, guardLinkTitleSession, readLinkTitleWindowTitle } from './link-title-window'
 import { metadataRequestOnce } from './metadata-http-hop'
 import { fetchWithSafeRedirects } from './safe-http-redirects'
+import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
 import { decodeWebText } from './web-text-decoder'
 import { hiddenWindowsChildOptions } from './windows-child-options'
 
@@ -56,9 +57,9 @@ const RENDER_TITLE_BLOCKED_RESOURCES = new Set([
   'stylesheet'
 ])
 
-let linkTitleSession = null
+let linkTitleSession: Electron.Session | null = null
 let renderTitleInFlight = 0
-const renderTitleQueue = []
+const renderTitleQueue: Array<{ resolve: (value: string) => void; url: string }> = []
 
 function cacheTitle(key, title) {
   if (titleCache.size >= TITLE_CACHE_LIMIT) {
@@ -134,7 +135,7 @@ function curlTitleRequest(
     let tail = Buffer.alloc(0)
     let bytes = 0
 
-    child.stdout.on('data', chunk => {
+    child.stdout?.on('data', chunk => {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       tail = Buffer.concat([tail, buffer]).subarray(-URL_EFFECTIVE_TAIL_BYTES)
 
@@ -187,7 +188,11 @@ function getLinkTitleSession() {
     return linkTitleSession
   }
 
-  linkTitleSession = session.fromPartition('hermes:link-titles', { cache: false })
+  // The hidden window only reads a <title>; its pages never get a permission.
+  linkTitleSession = installSessionPermissionPolicy(
+    session.fromPartition('hermes:link-titles', { cache: false }),
+    denyAllPermissions
+  )
   linkTitleSession.webRequest.onBeforeRequest((details, callback) => {
     if (RENDER_TITLE_BLOCKED_RESOURCES.has(details.resourceType)) {
       return callback({ cancel: true })
@@ -224,6 +229,9 @@ function getLinkTitleSession() {
 function dequeueRenderTitle() {
   while (renderTitleInFlight < RENDER_TITLE_MAX_CONCURRENT && renderTitleQueue.length) {
     const item = renderTitleQueue.shift()
+    if (!item) {
+      break
+    }
     renderTitleInFlight += 1
     runRenderTitleJob(item.url).then(title => {
       renderTitleInFlight -= 1
@@ -233,7 +241,7 @@ function dequeueRenderTitle() {
   }
 }
 
-function runRenderTitleJob(rawUrl) {
+function runRenderTitleJob(rawUrl): Promise<string> {
   return new Promise(resolve => {
     if (!app.isReady()) {
       return resolve('')
@@ -246,9 +254,9 @@ function runRenderTitleJob(rawUrl) {
     }
 
     let settled = false
-    let window = null
-    let hardTimer = null
-    let graceTimer = null
+    let window: BrowserWindow | null = null
+    let hardTimer: ReturnType<typeof setTimeout> | null = null
+    let graceTimer: ReturnType<typeof setTimeout> | null = null
 
     const finish = title => {
       if (settled) {
@@ -278,13 +286,15 @@ function runRenderTitleJob(rawUrl) {
       resolve(value)
     }
 
+    let win: BrowserWindow
     try {
-      window = createLinkTitleWindow(BrowserWindow, partitionSession)
+      win = createLinkTitleWindow(BrowserWindow, partitionSession)
+      window = win
     } catch {
       return finish('')
     }
 
-    const finishWithTitle = () => finish(readLinkTitleWindowTitle(window))
+    const finishWithTitle = () => finish(readLinkTitleWindowTitle(win))
 
     const scheduleGrace = () => {
       if (graceTimer) {
@@ -296,16 +306,16 @@ function runRenderTitleJob(rawUrl) {
 
     hardTimer = setTimeout(finishWithTitle, RENDER_TITLE_TIMEOUT_MS)
 
-    window.webContents.setUserAgent(TITLE_USER_AGENT)
-    window.webContents.on('page-title-updated', scheduleGrace)
-    window.webContents.on('did-finish-load', scheduleGrace)
-    window.webContents.on('did-fail-load', (_event, _code, _desc, _validatedURL, isMainFrame) => {
+    win.webContents.setUserAgent(TITLE_USER_AGENT)
+    win.webContents.on('page-title-updated', scheduleGrace)
+    win.webContents.on('did-finish-load', scheduleGrace)
+    win.webContents.on('did-fail-load', (_event, _code, _desc, _validatedURL, isMainFrame) => {
       if (isMainFrame) {
         finish('')
       }
     })
 
-    window
+    win
       .loadURL(rawUrl, {
         httpReferrer: 'https://www.google.com/',
         userAgent: TITLE_USER_AGENT
@@ -555,7 +565,10 @@ function resolveFaviconCached(rawUrl: string): Promise<string> {
     .catch(() => '')
     .then(icon => {
       if (cache.size >= FAVICON_CACHE_LIMIT) {
-        cache.delete(cache.keys().next().value)
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) {
+          cache.delete(oldest)
+        }
       }
 
       cache.set(key, { at: Date.now(), icon })

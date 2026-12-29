@@ -86,7 +86,7 @@ hermes webhook subscribe todoist-hermes \
   --deliver telegram --deliver-chat-id "12345"
 ```
 
-Full filter syntax: https://hermes-agent.nousresearch.com/docs/user-guide/messaging/webhooks#payload-filters
+Full filter syntax: https://hermesagent.com/docs/user-guide/messaging/webhooks#payload-filters
 
 ### List subscriptions
 ```bash
@@ -139,7 +139,7 @@ hermes webhook subscribe github-prs \
   --events "pull_request" \
   --signature github \
   --prompt "PR #{pull_request.number} {action}: {pull_request.title}\nBy: {pull_request.user.login}\nBranch: {pull_request.head.ref}\n\n{pull_request.body}" \
-  --skills "github-code-review" \
+  --skills "github" \
   --deliver github_comment
 ```
 

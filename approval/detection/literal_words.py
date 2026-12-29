@@ -84,7 +84,7 @@ def expand_literal_words(text: str, *, fallbacks: bool = False) -> str:
         default = _FALLBACK_VALUE_RE.fullmatch(match.group("value")) if fallbacks else None
         if default and not values.get(default.group("name")) and (
                 default.group("empty") or default.group("name") not in values):
-            value = filled(default.group("fallback"))
+            value = filled(default.group("fallback")) or value  # `${X:-$E}` with an empty E: see the pattern
         values[name] = (values.get(name, "") if match.group("append") else "") + value
         return f"{name}{match.group('append')}={assigned}"
 

@@ -1741,9 +1741,11 @@ def _text_scans_match(
         return True
     for view in with_fallbacks:
         payloads = tuple(dict.fromkeys(_iter_shell_command_payloads(view)))
+        # A nested string is never the top-level command, which alone can be a preview: one level down.
         if any(_direct_lifecycle_scan(payload) for payload in payloads) or (
                 executed and gateway_pid is not None
-                and any(_targets_gateway_pid(text, gateway_pid, depth=depth) for text in (view, *payloads))):
+                and (_targets_gateway_pid(view, gateway_pid, depth=depth)
+                     or any(_targets_gateway_pid(payload, gateway_pid, depth=depth + 1) for payload in payloads))):
             return True
     return False
 

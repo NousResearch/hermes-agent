@@ -129,6 +129,7 @@ def test_quoted_executable_with_the_current_profile_is_blocked(blocked, monkeypa
     'V="${1:-restart}"; systemctl "$V" hermes-gateway',
     f'P="${{GATEWAY_PID:-{PID}}}"; kill -9 $P',
     f'P="${{GATEWAY_PID:-{PID}}}"; sh -c "sleep 3; kill $P"',
+    f'P="${{GATEWAY_PID:-{PID}}}"; sh -c "Stop-Process -Id $P -WhatIf"',
     'V="${V:-submit}"; launchctl $V -l neutral -- helper',
     'S="${STEP:-gateway}"; sh -c "sleep 3; hermes $S restart"',
     # An empty value the text gives counts as none for `:-`.
@@ -185,6 +186,7 @@ def test_fallback_reading_changes_only_what_the_name_stands_for(text, value):
     'M="x${MSG:-a}"; N="${MSG:=a}"; echo $M $N ${MSG:-a}',
     "M='${MSG:-a}'; echo $M",
     'MSG=b; M="${MSG:-a}"; echo $M',
+    'E=; M="${MSG:-$E}"; echo "x\\$M" $M#1',
 ])
 def test_other_fallbacks_have_one_reading(text):
     assert expanded_views(text) == (expand_literal_words(text),)
@@ -197,6 +199,12 @@ def test_fallback_reading_opens_no_file_and_leaves_the_walk_as_it_is(blocked, tm
     assert not blocked('ENV_FILE="${ENV_FILE:-/dev/null}"\neval ". $ENV_FILE && make test"')
     (tmp_path / "t.sh").write_text("cat >> s.sh <<'EOF'\n$H gateway restart\nEOF\nbash s.sh\n", encoding="utf-8")
     assert blocked("cat > s.sh <<'EOF'\nH=hermes\nEOF\nV=\"${X:-./s.sh}\"\nsh -c \"bash $V\"\nbash t.sh")
+
+
+def test_mentioned_script_that_kills_its_fallback_pid_stays_allowed(blocked, tmp_path):
+    (tmp_path / "a.sh").write_text(f'P="${{GATEWAY_PID:-{PID}}}"\nkill $P\n', encoding="utf-8")
+    assert not blocked("cat > notes.txt <<'EOF'\n./a.sh\nEOF")
+    assert blocked("sh ./a.sh")
 
 
 def test_cron_script_with_a_fallback_for_the_executable_is_blocked(blocked, tmp_path):

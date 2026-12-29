@@ -17,6 +17,10 @@ from __future__ import annotations
 import asyncio
 import json
 import multiprocessing
+import os
+import sqlite3
+import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -209,6 +213,84 @@ def test_a_crash_whose_output_quotes_protocol_violation_is_not_one(board):
     run = board.run(run_id)
     assert run["outcome"] == "crashed" and "protocol violation" in run["error"]
     assert kbd._protocol_violation_streak(board.conn, "t_quote") == 0
+
+
+def test_crash_charge_survives_dispatcher_interruption(board):
+    tid = "t_interrupted_sweep"
+    run_id = board.running(tid, owner=False)
+    db_path = kb.kanban_db_path()
+    child = subprocess.run(
+        [sys.executable, "-c", """
+import os
+import sys
+from pathlib import Path
+from hermes_cli import kanban_db_connect as kbc, kanban_db_dispatch as kbd
+
+kbd._account_crashes = lambda *_: os._exit(73)
+with kbc.connect_closing(Path(sys.argv[1])) as conn:
+    kbd.detect_crashed_workers(conn)
+""", str(db_path)],
+        check=False,
+        timeout=30,
+    )
+    assert child.returncode == 73
+
+    with kbc.connect_closing(db_path) as conn:
+        reopened = _Board(conn, board.ledger, board.store)
+        task, run = reopened.state(tid), reopened.run(run_id)
+        # The interrupted transaction rolled back the release and run close too.
+        assert (task["status"], task["consecutive_failures"], task["current_run_id"]) == (
+            "running", 0, run_id,
+        )
+        assert (run["status"], run["ended_at"]) == ("running", None)
+
+        for _ in range(2):
+            reopened.tick(failure_limit=2)
+            task, run = reopened.state(tid), reopened.run(run_id)
+            assert (task["status"], task["consecutive_failures"]) == ("ready", 1)
+            assert run["outcome"] == "crashed"
+            assert conn.execute(
+                "SELECT COUNT(*) FROM task_events WHERE task_id = ? AND kind = 'crashed'",
+                (tid,),
+            ).fetchone()[0] == 1
+
+
+def test_crash_charge_blocks_before_another_dispatcher_can_claim(board, monkeypatch):
+    tid = "t_competing_sweep"
+    run_id = board.running(tid, owner=False)
+    board.conn.execute(
+        "UPDATE tasks SET consecutive_failures = 1, max_retries = 2 WHERE id = ?", (tid,),
+    )
+    board.conn.commit()
+    account_crashes = kbd._account_crashes
+    attempts = []
+
+    def compete_before_accounting(conn, crash_details):
+        with kbc.connect_closing(kb.kanban_db_path()) as other:
+            other.execute("PRAGMA busy_timeout = 10")
+            pid = os.getpid()
+            try:
+                task = kb.claim_task(other, tid, claimer=f"{HOST}:{pid}")
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                    raise
+                task = None
+            attempts.append(task)
+            if task is not None:
+                kbd._set_worker_pid(other, tid, pid, run_id=task.current_run_id,
+                                    claim_lock=task.claim_lock)
+        return account_crashes(conn, crash_details)
+
+    monkeypatch.setattr(kbd, "_account_crashes", compete_before_accounting)
+    assert kbd.detect_crashed_workers(board.conn) == [tid]
+    task = board.state(tid)
+    assert (task["status"], task["consecutive_failures"]) == ("blocked", 2)
+    assert (task["current_run_id"], task["claim_lock"], task["worker_pid"]) == (None, None, None)
+    assert board.run(run_id)["outcome"] == "crashed"
+    assert board.conn.execute(
+        "SELECT COUNT(*) FROM task_runs WHERE task_id = ? AND ended_at IS NULL", (tid,),
+    ).fetchone()[0] == 0
+    assert attempts == [None]
 
 
 # --- A2: an elapsed claim lock is never "still running" after one tick ---------------------

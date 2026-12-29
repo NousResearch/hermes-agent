@@ -32,6 +32,13 @@ def deliver_kept_startup_notices(agent) -> None:
     warn_dependency_blocked_plugins(say=(lambda message: agent._emit_startup_warning(message)) if watched else None)
     if not watched:
         return
+    if not getattr(agent, "_managed_config_checked", False):
+        from hermes_cli import managed_scope
+        agent._managed_config_checked = True
+        # A running gateway may still have the pre-update managed_scope module.
+        check = getattr(managed_scope, "managed_config_problem", None)
+        if check and (problem := check()):
+            agent._emit_startup_warning(problem)
     from agent.compaction.ui.display import offer_codex_native_compaction
     offer_codex_native_compaction(agent)
     from hermes_cli.left_core_migration import claim_kept_notices

@@ -168,8 +168,10 @@ sudo chmod 0644 /etc/hermes/config.yaml /etc/hermes/.env
 ```
 
 Changes take effect on the next Hermes start (a malformed managed file is logged
-loudly and ignored — it never blocks startup, but the admin should check
-`hermes doctor` to confirm the policy is being applied).
+loudly and ignored — it never blocks startup). If Hermes cannot use the managed
+`config.yaml`, new interactive sessions warn that its settings are not applied.
+The administrator should check
+`hermes doctor` to confirm the policy is being applied.
 
 ## Security model and limitations (v1)
 

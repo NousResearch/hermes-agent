@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, 
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback, UninspectableEvent, on_event_delivered
-from tools.tool_binding import PluginReloading, policy_callbacks
+from tools.tool_binding import bind_policy
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -440,16 +440,13 @@ class PluginDispatchMixin:
 
         if safe_worker_enabled():
             return []
+        if hook_name == "pre_tool_call":
+            bind_policy(self, kwargs.get("tool_name"))
         # Gateway platform events define event-local envelopes; a bus-wide version here would turn
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        callbacks = self.hook_callbacks(hook_name)
-        if hook_name == "pre_tool_call":
-            callbacks = policy_callbacks(self, kwargs.get("tool_name"))
-            if callbacks is None:
-                return [{"action": "block", "message": PluginReloading("Plugins are reloading. Wait for discovery to finish.")}]
-        return self._run_hook_callbacks(Delivery(hook_name, callbacks, kwargs))
+        return self._run_hook_callbacks(Delivery(hook_name, self.hook_callbacks(hook_name), kwargs))
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""

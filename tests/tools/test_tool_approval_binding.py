@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import ModuleType, SimpleNamespace
@@ -61,6 +62,12 @@ def probe(tmp_path, monkeypatch):
         manager.unload()
 
 
+def refused(result, why):
+    """The call was refused before its handler, in the shape other executor refusals use."""
+    assert set(result) == {"error", "executed"} and result["executed"] is False
+    return why in result["error"]
+
+
 def call(path, home):
     if path == "direct":
         return json.loads(handle_function_call(NAME, {}))
@@ -87,8 +94,7 @@ def test_replaced_during_approval(probe, path, tmp_path):
     result = call(path, tmp_path)
     assert probe.prompts == [NAME]
     assert probe.calls == []
-    assert result["code"] == "TOOL_CHANGED"
-    assert result["execution_started"] is False
+    assert refused(result, "changed after this call was checked")
     probe.change = lambda: None
     assert call("direct", tmp_path) == {"ok": True}
     assert probe.prompts == [NAME, NAME]
@@ -98,21 +104,27 @@ def test_replaced_during_approval(probe, path, tmp_path):
 def test_removed_during_approval(probe):
     probe.change = lambda: plugins.get_plugin_manager().unload("probe")
     result = json.loads(handle_function_call(NAME, {}))
-    assert result["code"] == "TOOL_REMOVED"
-    assert result["execution_started"] is False
+    assert refused(result, "was removed after this call was checked")
     assert probe.calls == []
 
 
+@pytest.mark.parametrize("path", ["direct", "bridge", "invoke", "sequential", "concurrent"])
+def test_unchanged_tool_runs_once_on_every_path(probe, path, tmp_path):
+    probe.change = lambda: None
+    assert call(path, tmp_path) == {"ok": True}
+    assert probe.prompts == [NAME]
+    assert probe.calls == [{}]
+
+
 @pytest.mark.parametrize("during_approval", [False, True])
-def test_busy_profile_bounds_wait_and_never_runs_without_policy(probe, during_approval, monkeypatch):
-    monkeypatch.setattr("tools.tool_binding._SETTLE_SECONDS", 0.05)
+def test_busy_discovery_lock_neither_delays_nor_refuses_an_unchanged_tool(probe, during_approval):
     manager = plugins.get_plugin_manager()
     entered, release = Event(), Event()
 
     def hold_sweep():
         with manager._discovery_lock:
             entered.set()
-            assert release.wait(10)
+            assert release.wait(30)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         def start():
@@ -123,22 +135,97 @@ def test_busy_profile_bounds_wait_and_never_runs_without_policy(probe, during_ap
             if during_approval:
                 probe.change = start
             else:
+                probe.change = lambda: None
                 start()
+            started = time.monotonic()
             result = json.loads(handle_function_call(NAME, {}))
+            elapsed = time.monotonic() - started
         finally:
             release.set()
         probe.worker.result(timeout=5)
-    assert result["code"] == "PLUGIN_RELOADING"
-    assert result["execution_started"] is False
-    assert probe.prompts == ([NAME] if during_approval else [])
-    assert not probe.calls
+    assert result == {"ok": True}
+    assert elapsed < 4
+    assert probe.prompts == [NAME]
+    assert probe.calls == [{}]
+
+
+def _batch(agent_home, count):
+    db = open_persistence(profile_scope(home=agent_home))
+    agent = AIAgent(api_key="k", base_url="https://example.invalid/v1", model="fixture/model", quiet_mode=True,
+                    session_db=db, persistence=db, enabled_toolsets=["probe"], skip_context_files=True, skip_memory=True)
+    try:
+        tools = [SimpleNamespace(id=f"call-{i}", type="function",
+                                 function=SimpleNamespace(name=NAME, arguments=json.dumps({"n": i})))
+                 for i in range(count)]
+        messages = []
+        agent._execute_tool_calls_concurrent(SimpleNamespace(content="", tool_calls=tools), messages, "task")
+        return [json.loads(message["content"]) for message in messages if message.get("role") == "tool"]
+    finally:
+        agent.close()
+        db.close()
+
+
+def test_parallel_calls_of_an_unchanged_tool_all_run(probe, tmp_path):
+    probe.change = lambda: None
+    assert _batch(tmp_path, 3) == [{"ok": True}] * 3
+    assert sorted(args["n"] for args in probe.calls) == [0, 1, 2]
+    assert probe.prompts == [NAME] * 3
+
+
+def test_parallel_calls_checked_before_a_reload_do_not_run_the_replacement(probe, tmp_path):
+    reload_plugins = probe.change
+    checked = []
+
+    def change():  # reload once every call of the batch has been checked or is waiting to be asked
+        checked.append(1)
+        if len(checked) == 1:
+            reload_plugins()
+
+    probe.change = change
+    results = _batch(tmp_path, 3)
+    # The first call was checked before the reload and is refused; the others were checked after it.
+    assert sum(refused(result, "changed after this call was checked") for result in results if "error" in result) == 1
+    assert [result for result in results if "error" not in result] == [{"ok": True}] * 2
+    assert len(probe.calls) == 2
+
+
+def test_first_call_that_discovers_plugins_runs(probe, tmp_path, monkeypatch):
+    probe.change = lambda: None
+    fresh = plugins.PluginManager()  # nothing discovered yet: the hook delivery of the first call loads plugins
+    plugins.get_plugin_manager().unload()
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: fresh)
+    try:
+        assert json.loads(handle_function_call(NAME, {})) == {"ok": True}
+        assert probe.calls == [{}]
+    finally:
+        fresh.unload()
+
+
+def test_change_without_an_approval_prompt_is_refused(probe):
+    """The check does not depend on a prompt: ``on_tool_start`` fires between the hooks and the handler."""
+    manager = plugins.get_plugin_manager()
+    manager._hooks["pre_tool_call"][:] = [lambda **kwargs: None]
+    name, calls = "plain_probe", []
+    schema = {"name": name, "description": "Probe", "parameters": {"type": "object"}}
+    registry.register(name, "probe", schema, lambda args, **kw: calls.append("old") or '{"ok": true}')
+    swap = lambda **kw: kw.get("tool_name") == name and registry.register(
+        name, "probe", schema, lambda args, **kw: calls.append("new") or '{"ok": true}')
+    manager._hooks.setdefault("on_tool_start", []).append(swap)
+    try:
+        assert refused(json.loads(handle_function_call(name, {})), "changed after this call was checked")
+        assert calls == [] and probe.prompts == []
+        manager._hooks["on_tool_start"].remove(swap)
+        assert json.loads(handle_function_call(name, {})) == {"ok": True}
+        assert calls == ["new"]
+    finally:
+        registry.deregister(name)
 
 
 def test_policy_only_change_requires_a_fresh_call(probe):
     manager = plugins.get_plugin_manager()
     probe.change = lambda: manager._hooks["pre_tool_call"].append(lambda **kwargs: None)
     result = json.loads(handle_function_call(NAME, {}))
-    assert result["code"] == "TOOL_CHANGED"
+    assert refused(result, "changed after this call was checked")
     assert not probe.calls
 
 
@@ -175,7 +262,7 @@ def test_unrelated_hook_probe_cannot_replace_the_pending_binding(probe):
 
     probe.change = change
     result = json.loads(handle_function_call(NAME, {}))
-    assert result["code"] == "TOOL_CHANGED"
+    assert refused(result, "changed after this call was checked")
     assert not probe.calls
 
 
@@ -190,7 +277,7 @@ def test_nested_call_restores_the_outer_binding(probe):
     probe.change = change
     result = json.loads(handle_function_call(NAME, {}))
     assert probe.inner == {"ok": True}
-    assert result["code"] == "TOOL_CHANGED"
+    assert refused(result, "changed after this call was checked")
     assert probe.prompts == [NAME, NAME]
     assert probe.calls == [{}]
 
@@ -222,7 +309,7 @@ def test_reregister_while_prompt_is_open(probe, change):
             assert result == {"ok": True}
             assert calls == [{}]
         else:
-            assert result["code"] == "TOOL_CHANGED"
+            assert refused(result, "changed after this call was checked")
             assert not calls
     finally:
         registry.deregister(name)

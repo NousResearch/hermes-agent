@@ -215,16 +215,25 @@ def _discussion_events(
     max_active_events: int,
 ) -> list[dict[str, Any]]:
     """Merge the thread transcript with the active projection, ordered by seq."""
-    active_rows = []
-    for receipts, bound in ((0, max_active_events), (1, MAX_ACTIVE_RETRY_RECEIPTS)):
-        rows = conn.execute("""SELECT event_json FROM hosted_room_policy_events
-               WHERE room_id=? AND discussion_event_id=?
-                 AND (json_extract(event_json, '$.kind') = 'turn.deferred') = ?
-               ORDER BY seq LIMIT ?""",
-            (room_id, discussion_event_id, receipts, bound + 1)).fetchall()
-        if len(rows) > bound:
+    # Decode once, before classifying retries. SQLite's json_extract would treat a
+    # malformed checkpoint event as a database error instead of a projection failure.
+    active_events = []
+    retries = 0
+    limit = min(2**63 - 1, max_active_events + MAX_ACTIVE_RETRY_RECEIPTS + 1)
+    for row in conn.execute("""SELECT event_json FROM hosted_room_policy_events
+               WHERE room_id=? AND discussion_event_id=? ORDER BY seq LIMIT ?""",
+            (room_id, discussion_event_id, limit)):
+        try:
+            event = json.loads(row["event_json"])
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise PolicyProjectionError("invalid active room policy event") from exc
+        if not isinstance(event, dict) or not isinstance(event.get("kind"), str) or not isinstance(event.get("seq"), int):
+            raise PolicyProjectionError("invalid active room policy event")
+        if event["kind"] == "turn.deferred":
+            retries += 1
+        active_events.append(event)
+        if retries > MAX_ACTIVE_RETRY_RECEIPTS or len(active_events) - retries > max_active_events:
             raise PolicyProjectionError(bound_error)
-        active_rows.extend(rows)
     # LIMIT also reads one overflow sentinel; keep its parameter inside SQLite's integer range.
     max_transcript_policy_events = min(
         2**63 - 2, MAX_THREAD_TRANSCRIPT_EVENTS * (max_active_events + MAX_ACTIVE_RETRY_RECEIPTS + 2))
@@ -235,7 +244,7 @@ def _discussion_events(
         raise PolicyProjectionError("thread policy transcript exceeded its bound")
     events_by_seq = {
         int(event["seq"]): event
-        for event in (*map(_event_from_room_row, rows), *(json.loads(row["event_json"]) for row in active_rows))}
+        for event in (*map(_event_from_room_row, rows), *active_events)}
     for event in _settled_source_users(conn, room_id=room_id, thread_id=thread_id, events=events_by_seq):
         events_by_seq[int(event["seq"])] = event
     return _with_historical_rosters(conn, room_id, [events_by_seq[seq] for seq in sorted(events_by_seq)])

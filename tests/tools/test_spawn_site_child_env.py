@@ -89,7 +89,8 @@ def test_compute_host_is_hermes_and_keeps_its_full_environment(child_env, monkey
 def test_third_party_children_never_see_hermes_credentials(child_env, monkeypatch, site):
     _plant(monkeypatch)
     # Profile home mode (the container default) re-points HOME; the CLIs whose own logins live
-    # under the user's HOME get it back, language servers and installers follow the terminal.
+    # under the user's HOME get it back, and so do the bridges' npm installs, which read the proxy,
+    # CA and registry from ~/.npmrc. Language servers and their installers follow the terminal.
     monkeypatch.setenv("TERMINAL_HOME_MODE", "profile")
     (child_env / "hermes" / "home").mkdir(parents=True, exist_ok=True)
     out = child_env / "seen.json"
@@ -129,7 +130,7 @@ def test_third_party_children_never_see_hermes_credentials(child_env, monkeypatc
     seen = json.loads(out.read_text(encoding="utf-8-sig"))
     assert {k: seen[k] for k in (*_TIER1, _PROVIDER)} == dict.fromkeys((*_TIER1, _PROVIDER))
     assert seen[own]  # the child's own configuration still arrives
-    user_home = site == "buzz_cli"
+    user_home = site == "buzz_cli" or site.startswith(("whatsapp_npm_", "photon_npm_"))
     assert seen["HOME"] == str(child_env if user_home else child_env / "hermes" / "home")
 
 

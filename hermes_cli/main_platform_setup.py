@@ -5,6 +5,7 @@ Split out of ``hermes_cli/main.py``. Names that still live in main are imported 
 
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -148,7 +149,9 @@ def _whatsapp_install_bridge(bridge_dir) -> bool:
 
     try:
         # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
-        npm, env = pm.npm_command(hermes_subprocess_env(), explicit=True)
+        env = hermes_subprocess_env()
+        env["HOME"] = os.environ.get("HOME") or env["HERMES_REAL_HOME"]  # npm reads ~/.npmrc: proxy, CA, registry
+        npm, env = pm.npm_command(env, explicit=True)
         result = subprocess.run(
             [npm, "install", "--no-fund", "--no-audit", "--progress=false"],
             cwd=str(bridge_dir), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,

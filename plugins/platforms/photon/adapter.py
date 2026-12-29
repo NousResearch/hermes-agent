@@ -393,7 +393,9 @@ def _reinstall_sidecar_deps() -> None:
 
     try:
         # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
-        npm, env = pm.npm_command(hermes_subprocess_env())
+        env = hermes_subprocess_env()
+        env["HOME"] = os.environ.get("HOME") or env["HERMES_REAL_HOME"]  # npm reads ~/.npmrc: proxy, CA, registry
+        npm, env = pm.npm_command(env)
     except (pm.InstallError, OSError) as exc:
         logger.warning("[photon] cannot prepare sidecar dependencies: %s", exc)
         return

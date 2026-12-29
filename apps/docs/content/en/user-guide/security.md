@@ -1158,6 +1158,12 @@ or `::/0`) is ignored with a warning rather than widening the guard. On a host w
 browser provider, the declared sentinel also stops counting as private for
 `browser.auto_local_for_private_urls`, so those pages keep going to the cloud browser.
 
+### Pictures in chat replies [#reply-pictures]
+
+On messaging platforms a reply can show a picture by its address (`![alt](https://...)` or an `<img>` tag): the gateway, or the chat platform, fetches that address when the reply is delivered, with no tool call and no approval. Text the agent read on a web page or in a mail could otherwise make a reply carry words from your chat to another host inside such an address.
+
+A picture is therefore fetched only when its address has already appeared, word for word, in the session: in a message you sent, or in a tool result (an image the agent generated or found in a search, for example) that the model had not written itself beforehand. Any other picture arrives as its address in code formatting, which chat platforms do not open for a preview; send the address back to the agent if you want it shown. This covers normal replies, streamed replies and `/bg` results. It does not stop a tool that itself builds text from what the model gives it, such as a shell command or a subagent, from printing a new address; restrict those tools if the agent reads untrusted content.
+
 ### Content-Level Command Checks
 
 The dangerous-command detector also flags two content-level shapes that a

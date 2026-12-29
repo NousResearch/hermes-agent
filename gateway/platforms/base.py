@@ -23,6 +23,7 @@ from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway.reply_images import HTML_IMAGE_TAG_PATTERN, IMAGE_URL_MARKERS as _IMAGE_URL_MARKERS, MD_IMAGE_TAG_PATTERN, session_seen, unseen_as_text
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -1144,11 +1145,6 @@ _MEDIA_EXT_ALTERNATION = "|".join(sorted((e.lstrip(".") for e in MEDIA_DELIVERY_
 # extends past ``.tar``); CJK full-width punctuation terminates paths (``早报.pdf（782.6 KB）``).
 # An underscore closes Markdown emphasis only at a boundary, not in report.pdf_backup.
 _MEDIA_CJK_TERMINATORS = "（）〈〉《》：，。；！？、\u201c\u201d\u2018\u2019【】"
-
-# Image tags ``extract_images`` turns into attachments (the streamed display hides the same tags).
-MD_IMAGE_TAG_PATTERN = r'!\[([^\]]*)\]\((https?://[^\s\)]+)\)'
-HTML_IMAGE_TAG_PATTERN = r'<img\s+src=["\']?(https?://[^\s"\'<>]+)["\']?\s*/?>\s*(?:</img>)?'
-_IMAGE_URL_MARKERS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', 'fal.media', 'fal-cdn', 'replicate.delivery')
 
 _MEDIA_KNOWN_PATH = r'''(?:~/|/|[A-Za-z]:[/\\])(?:(?!MEDIA:)\S)+?(?:[^\S\n]+(?:(?!MEDIA:)\S)+?)*?\.(?:''' + _MEDIA_EXT_ALTERNATION + r''')'''
 MEDIA_TAG_CLEANUP_RE = re.compile(
@@ -2440,12 +2436,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         from gateway.run_media_append import _collect_history_media_paths  # lazy: it imports us
         return _collect_history_media_paths(history)
 
-    async def _bounded_history_media_paths_for_session(self, session_key: str) -> Optional[set]:
-        """Run best-effort history lookup in a bounded isolated daemon thread."""
+    async def _bounded_history_media_paths_for_session(
+            self, session_key: str, read: Optional[Callable[[str], Any]] = None, *,
+            effect: str = "delivering bare local file path(s) without history dedup") -> Any:
+        """Run best-effort history lookup (``read``: another reader of the session) in a bounded isolated daemon thread."""
         def _fail_open(reason: str, *, exc_info: bool = False) -> None:
-            logger.warning(
-                "[%s] " + reason + " %s; delivering bare local file path(s) without history dedup",
-                self.name, session_key, exc_info=exc_info)
+            logger.warning("[%s] " + reason + " %s; " + effect, self.name, session_key, exc_info=exc_info)
         admission = _HISTORY_MEDIA_LOOKUP_ADMISSION
         if not admission.acquire(blocking=False):
             _fail_open("Media-delivery history lookup capacity exhausted for")
@@ -2461,7 +2457,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         def _worker():
             result, error = None, None
             try:
-                result = self._history_media_paths_for_session(session_key)
+                result = (read or self._history_media_paths_for_session)(session_key)
             except BaseException as exc:
                 error = exc
             try:
@@ -4143,11 +4139,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if isinstance(response, TextReply):
             return _ExtractedResponse(str(response), [], [], [], force_document_attachments=False, pre_extract=response)
         force_document, pre_extract = "[[as_document]]" in response, response
+        seen = await session_seen(self, session_key, response)  # a picture is fetched only from an address the session saw
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
             media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
-            images, text_content = self.extract_images(response)
+            images, text_content = self.extract_images(unseen_as_text(self, response, seen))
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
             # the body for extract_local_files below to pick up rather than silently dropped (#34517).

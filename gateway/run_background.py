@@ -11,6 +11,7 @@ from agent.i18n import t
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, cache_image_from_url
 from gateway.relay.egress import declined_send
+from gateway.reply_images import SeenText, unseen_as_text
 from gateway.session import SessionSource
 from gateway.session_ingress_media import _IMAGE_EXT, sniff_image_mime
 
@@ -183,7 +184,9 @@ class GatewayBackgroundMixin:
                 media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
                 from gateway.platforms.docker_media_paths import stage_docker_media
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)
-                images, text_content = adapter.extract_images(response)
+                # Fresh conversation: its own messages are all this run has seen.
+                images, text_content = adapter.extract_images(
+                    unseen_as_text(adapter, response, SeenText.of(result.get("messages"))))
                 # The scrub a chat turn's reply gets: this one does not pass through the turn's delivery
                 # path. After the extraction, so a replaced text cannot take its attachments with it. Only a
                 # failed run's text can be a provider error: "HTTP 404 on /about" is an answer.

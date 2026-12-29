@@ -7,6 +7,7 @@ tag as text and never sent the picture. The post-stream rescan has to deliver th
 and the streamed display must not keep the literal tag on screen.
 """
 
+import functools
 import itertools
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -44,8 +45,12 @@ def _fake_runner(thread_meta):
 
 
 def _adapter():
-    return SimpleNamespace(
+    """Its session has seen the addresses these replies use: only such pictures are fetched (#129975)."""
+    adapter = SimpleNamespace(
         name="test",
+        _session_store=SimpleNamespace(load_transcript=lambda _session_id: [{"role": "tool", "content": (
+            "https://api.memegen.link/images/drake/a/b.png https://example.com/chart.png"
+            " https://example.com/remote.png")}]),
         extract_media=BasePlatformAdapter.extract_media,
         extract_images=BasePlatformAdapter.extract_images,
         extract_local_files=BasePlatformAdapter.extract_local_files,
@@ -55,6 +60,9 @@ def _adapter():
         send_video=AsyncMock(return_value=SendResult(success=True, message_id="video")),
         send_multiple_images=AsyncMock(return_value=SendResult(success=True, message_id="imgs")),
     )
+    adapter._bounded_history_media_paths_for_session = functools.partial(
+        BasePlatformAdapter._bounded_history_media_paths_for_session, adapter)
+    return adapter
 
 
 @pytest.mark.asyncio
@@ -67,6 +75,7 @@ async def test_markdown_image_is_delivered_post_stream():
         "![meme](https://api.memegen.link/images/drake/a/b.png)",
         _event(),
         adapter,
+        session_key="k",
     )
 
     adapter.send_multiple_images.assert_awaited_once()
@@ -84,6 +93,7 @@ async def test_html_image_is_delivered_post_stream():
         'Chart follows.\n<img src="https://example.com/chart.png" />',
         _event(),
         adapter,
+        session_key="k",
     )
 
     adapter.send_multiple_images.assert_awaited_once()
@@ -111,6 +121,7 @@ async def test_url_image_and_media_file_share_one_batch(tmp_path, monkeypatch):
         f"Two pictures.\nMEDIA:{resolved}\n![remote](https://example.com/remote.png)",
         _event(),
         adapter,
+        session_key="k",
     )
 
     adapter.send_multiple_images.assert_awaited_once()
@@ -221,7 +232,7 @@ async def test_queued_lane_sends_the_text_without_the_tag_and_the_image_once():
     await GatewayRunner._deliver_queued_first_response(
         object.__new__(GatewayRunner), "Done.\n\n![chart](https://example.com/chart.png)",
         source=source, adapter=adapter, metadata={}, event_message_id=None,
-        text_already_delivered=False, deliver_media=True)
+        text_already_delivered=False, deliver_media=True, session_key="k")
 
     adapter.send.assert_awaited_once()
     assert adapter.send.await_args.args[1] == "Done."

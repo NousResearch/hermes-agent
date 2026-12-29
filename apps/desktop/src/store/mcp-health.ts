@@ -28,6 +28,7 @@ import { isLoopbackPreviewUrl } from '@/lib/local-preview'
 import { getServers, type McpServerEntry, serverEnabled } from '@/lib/mcp-servers'
 import { persistString, storedString } from '@/lib/storage'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { clearMcpServerLogos, type McpServerLogoInfo, setMcpServerLogos } from '@/store/mcp-server-logos'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -215,6 +216,15 @@ async function sweep(): Promise<void> {
   // getServers drops non-object entries (a bare `name:` in config.yaml parses
   // as `null`), so the lookups below never read off a null entry.
   const servers = getServers(config)
+  const logoMap: Record<string, McpServerLogoInfo> = {}
+
+  for (const [name, server] of Object.entries(servers)) {
+    if (typeof server.url === 'string' && server.url.trim()) {
+      logoMap[name.toLowerCase()] = { url: server.url.trim() }
+    }
+  }
+
+  setMcpServerLogos(logoMap)
 
   for (const row of status.servers) {
     const server = servers[row.name]
@@ -289,6 +299,7 @@ export function startMcpHealthChecker(): void {
   // when the user switches back.
   const rearm = () => {
     sweepEpoch += 1
+    clearMcpServerLogos()
     disarm()
 
     if ($gatewayState.get() === 'open') {

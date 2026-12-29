@@ -47,6 +47,8 @@ import {
 import { IconBrandSlack } from '@tabler/icons-react'
 import type { ComponentType, SVGProps } from 'react'
 
+import { resolveBrandIcon, resolveBrandIconByName } from '@/lib/brand-icon'
+
 export interface McpBrand {
   Icon: ComponentType<SVGProps<SVGSVGElement>>
   color: string
@@ -107,18 +109,48 @@ export const MCP_BRAND_ICONS: Record<string, McpBrand> = {
  *  Engine`). Compare on letters and digits alone so none of them miss. */
 const squash = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, '')
 
-export const brandFor = (name: string): McpBrand | null => {
-  const target = squash(name)
-
-  if (!target) {
+function brandFromUrl(url: null | string | undefined): McpBrand | null {
+  if (!url) {
     return null
   }
 
-  const entries = Object.entries(MCP_BRAND_ICONS)
+  try {
+    const Icon = resolveBrandIcon(new URL(url).hostname)
 
-  return (
-    entries.find(([key]) => squash(key) === target)?.[1] ??
-    entries.find(([key]) => target.includes(squash(key)))?.[1] ??
-    null
-  )
+    return Icon ? { Icon, color: 'currentColor', monochrome: true } : null
+  } catch {
+    return null
+  }
+}
+
+export const brandFor = (name: string, url?: null | string): McpBrand | null => {
+  const target = squash(name)
+
+  if (target) {
+    const entries = Object.entries(MCP_BRAND_ICONS)
+    const curated =
+      entries.find(([key]) => squash(key) === target)?.[1] ??
+      entries.find(([key]) => target.includes(squash(key)))?.[1] ??
+      null
+
+    if (curated) {
+      return curated
+    }
+  }
+
+  const fromUrl = brandFromUrl(url)
+
+  if (fromUrl) {
+    return fromUrl
+  }
+
+  if (target) {
+    const fromDomain = resolveBrandIconByName(name)
+
+    if (fromDomain) {
+      return { Icon: fromDomain, color: 'currentColor', monochrome: true }
+    }
+  }
+
+  return null
 }

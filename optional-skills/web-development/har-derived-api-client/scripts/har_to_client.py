@@ -51,7 +51,6 @@ SECRET_TEXT = re.compile(
     rf"((?:{_SECRET})[\w-]{{0,12}}[\"']?\s{{0,3}}[:=]\s{{0,3}}|\b(?:key|sig|sid|code|auth|pass)="
     r"|\bbearer\s+|\bbasic\s+(?=[\w+/]*[\d=]))"
     r"""("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[^\s&,;<>}"']+)""", re.IGNORECASE)
-JWT = r"(?<![\w-])eyJ[\w-]{8,}\.[\w.-]+"
 
 
 def path_template(path: str) -> str:
@@ -91,7 +90,8 @@ class Redactor:
                     known.update(c.partition("=")[2].strip() for c in h["value"].split(";"))
         # Short or word-like values (lang=en-US, theme=default) would blank out ordinary text.
         known = {v for k in known for v in (k, unquote(k)) if len(v) >= 8 and (len(v) >= 20 or re.search(r"\d", v))}
-        self._known = re.compile("|".join([JWT, *map(re.escape, sorted(known, key=len, reverse=True))]))
+        self._known = re.compile("|".join(
+            [r"(?<![\w-])eyJ[\w-]{8,}\.[\w.-]+", *map(re.escape, sorted(known, key=len, reverse=True))]))  # JWTs too
 
     def text(self, text: str) -> str:
         return SECRET_TEXT.sub(lambda m: m[1] + HIDDEN, self._known.sub(HIDDEN, text))
@@ -121,8 +121,11 @@ class Redactor:
         with contextlib.suppress(ValueError, RecursionError):
             decoded = json.loads(text)
             if not isinstance(decoded, str):
-                shown = json.dumps(self.data(decoded), ensure_ascii=text.isascii())
-                return shown.encode("utf-8", "backslashreplace").decode("utf-8")  # half an emoji cannot print
+                hidden = self.data(decoded)
+                if hidden == decoded and self.text(text) == text:  # the text too: it may repeat a key
+                    return text
+                shown = json.dumps(hidden, ensure_ascii=text.isascii())  # half an emoji cannot print:
+                return shown.encode("utf-8", "backslashreplace").decode("utf-8")
         return None
 
     def body(self, mime: str, text: str) -> str:
@@ -130,9 +133,7 @@ class Redactor:
         shown = self.json(text)
         if shown is None and "x-www-form-urlencoded" in (mime or "").lower():
             shown = "&".join(map(self.form_field, text.split("&")))
-        if shown is None and text:
-            shown = f"[{len(text)} chars, neither JSON nor form data: not shown, it may hold credentials]"
-        return shown or ""
+        return shown or f"[{len(text)} chars, neither JSON nor form data: not shown, it may hold credentials]"
 
     def entry(self, entry: dict, path: str) -> tuple[str, dict]:
         """Hide the credentials of one HAR entry in place. Returns its path for the summary and its
@@ -159,7 +160,7 @@ def save_logins(har: str, sent: list) -> None:
     logins = {}
     for endpoint, status, login in (s for s in sent if s[2]):  # a refused request never replaces what an accepted one sent
         old = logins.get(endpoint, {})
-        logins[endpoint] = {**old, **login} if 200 <= (status or 0) < 400 else {**login, **old}
+        logins[endpoint] = {**old, **login} if str(status)[:1] in ("2", "3") else {**login, **old}
     if not logins:
         return
     path = os.path.abspath(os.path.splitext(har)[0] + ".login.json")
@@ -176,8 +177,7 @@ def save_logins(har: str, sent: list) -> None:
             os.unlink(tmp)
         print(f"  NOT saved for the client: {e}")
         return
-    print(f"  Saved per endpoint for the client, which loads them when it runs:\n"
-          f"    headers.update(json.load(open({path!r}))[{next(iter(logins))!r}])")
+    print(f"  Saved for the client: headers.update(json.load(open({path!r}))[{next(iter(logins))!r}])")
 
 
 def main() -> int:

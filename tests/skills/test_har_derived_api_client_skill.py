@@ -206,6 +206,7 @@ def test_client_signs_in_from_the_login_file_also_without_the_recording(tmp_path
     {"post": ("multipart/form-data; boundary=b", '--b\r\nname="password"\r\n\r\n%s\r\n--b--')},
     {"response": '{"data": [{"client_secret": "%s"}], "sessionId": "%s"}'},
     {"response": '"%s"'},
+    {"response": '{"password": "%s", "password": null}'},
     {"response": '<input name="csrf" value="%s">'},
 ], ids=lambda case: next(iter(case)))
 def test_summary_never_shows_a_credential_value(tmp_path, case, max_body, secret):
@@ -258,9 +259,9 @@ def test_a_refused_request_does_not_replace_an_accepted_login(tmp_path):
         f"GET {url}": {"authorization": "Bearer new", "cookie": "sid=1", "x-api-key": "k"}}
 
 
-@pytest.mark.parametrize("body", ["42", "true", '{"n": 1}'])
+@pytest.mark.parametrize("body", ["42", "true", '{"n":1,  "price":123456789012345.6789}'])
 def test_ordinary_bodies_print_as_recorded(tmp_path, body):
-    form = "tags[]=R%26D&tags[]=C%2B%2B&city=New+York&empty="
+    form = "tags[]=R%26D&tags[]=C%2B%2B&city=New+York&empty=&filter=%7B%22n%22%3A1%7D"
     out = _summary(tmp_path / "out.har", [_entry("https://api.example.com/v1/x", {}, method="POST", response=body,
                                                  post=("application/x-www-form-urlencoded", form + "&password=tok-TEST-1"))])
 

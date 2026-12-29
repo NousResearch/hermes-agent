@@ -490,6 +490,12 @@ def _coerce_int(value: Any, default: int) -> int:
         return default
 
 
+def past_eof_note(offset: int, total_lines: int) -> str:
+    """Recovery hint for an ``offset`` past the last line, shared by every read path."""
+    return (f"Note: offset {offset} is beyond the end of the file "
+            f"({total_lines} lines total). Retry with offset <= {total_lines}.")
+
+
 def normalize_read_pagination(offset: Any = DEFAULT_READ_OFFSET,
                               limit: Any = DEFAULT_READ_LIMIT) -> tuple[int, int]:
     """Clamp read_file pagination so invalid values can never reach a sed range

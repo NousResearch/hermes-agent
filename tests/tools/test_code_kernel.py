@@ -224,6 +224,29 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertIn("7", after["output"])
         self.assertEqual(after["kernel"]["reused"], True)
 
+    def test_earlier_cell_source_stays_readable(self):
+        """inspect.getsource and tracebacks read code defined in an earlier cell, and the
+        traceback starts at the cell, not at the runner's exec call."""
+        with _kernel_config():
+            _run("def f(x):\n    return 1 / x\n")
+            _run("def g():\n    return 2\n")
+            src = _run("import inspect\nprint(inspect.getsource(f))")
+            boom = _run("f(0)")
+        self.assertEqual(src["status"], "success", src)
+        self.assertIn("return 1 / x", src["output"])
+        self.assertIn("return 1 / x", boom["error"])
+        self.assertNotIn("hermes_kernel_runner", boom["error"])
+
+    def test_text_separators_in_a_string_do_not_shift_cached_source(self):
+        """``compile`` counts only LF, CRLF and CR as line ends; the cached source must agree."""
+        with _kernel_config():
+            for sep in ("\u2028", "\x0c", "\x85"):
+                _run(f"label = 'a{sep}b'\r\ndef g():\n    return 1 / 0\n")
+                boom = _run("import inspect\nprint(inspect.getsource(g))\ng()")
+                self.assertIn("def g():\n    return 1 / 0", boom["output"])
+                self.assertIn("return 1 / 0", boom["error"])
+
+
 class TestEditedModuleWarning(unittest.TestCase):
     """A module the kernel already imported keeps its old code after an edit on disk; the cell
     that runs next must say so instead of letting a correct fix look like it failed."""

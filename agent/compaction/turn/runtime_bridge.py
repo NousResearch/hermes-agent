@@ -511,6 +511,7 @@ class RuntimeSessionCompressionMixin:
         def _session(self, session_id): ...
         def _apply(self, operation, payload) -> dict: ...
         def update_system_prompt(self, session_id, system_prompt): ...
+        def owner_takes_compression_count(self) -> bool: ...
 
     def _append_compression_messages(self, session_id, messages, compression_lock_holder,
                                      turn_lease_holder, turn_lease_ttl_seconds):
@@ -674,6 +675,15 @@ class RuntimeSessionCompressionMixin:
     def set_compression_ineffective_count(self, session_id, count):
         self._session(session_id)
         self._apply('compression.ineffective', {'value': max(0, int(count))})
+
+    def set_compression_count(self, session_id, count):
+        self._session(session_id)
+        if not self.owner_takes_compression_count():
+            # An older owner refuses the verb, and a refused journal entry would block every later write. Refused
+            # here instead: nothing left the process, and the compressor keeps the count in memory.
+            from agent.runtime_session_store import WorkerRPCRefused
+            raise WorkerRPCRefused('compression_count_unsupported')
+        self._apply('compression.count', {'value': max(0, int(count))})
 
     def set_compression_recovery_deadline(self, session_id, deadline):
         self._session(session_id)

@@ -539,6 +539,47 @@ def _raising(name):
     return getattr(errors, name)
 
 
+# ── A settled provider failure is the call's answer, not an uncertain send ──
+
+_PROVIDER_ERROR = _Response(502, {"code": "PROVIDER_ERROR",
+                                  "message": "MCP tool error: no such table: boot: SQLITE_ERROR",
+                                  "family": "backend", "hint": "Fix the query before calling again."})
+
+
+def test_a_settled_provider_error_is_returned_with_its_message_and_not_retried(monkeypatch):
+    """A 502 whose body carries a settled execute failure (PROVIDER_ERROR) says the call ran and
+    failed on the provider side. It is the call's own answer: no retry that would make an earlier
+    send look uncertain, and the provider's message and hint reach the model unchanged."""
+    wire = _Wire(_PROVIDER_ERROR, _PROVIDER_ERROR)
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1  # no retry; the second answer is unused
+    assert out == {"error": {"code": "PROVIDER_ERROR",
+                             "message": "MCP tool error: no such table: boot: SQLITE_ERROR",
+                             "hint": "Fix the query before calling again.", "family": "backend"}}
+    rendered = json.dumps(out)
+    assert "OUTCOME_UNKNOWN" not in rendered and "unknown" not in rendered.lower()
+
+
+def test_the_trace_clears_a_settled_failure_answer(monkeypatch):
+    """At the client: a settled 502 leaves the trace with may_have_run False, so the bridge keeps the
+    returned error entry instead of replacing it with an unknown outcome."""
+    from tools.connectors.gateway import client as client_mod, merge
+
+    monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
+    wire = _Wire(_PROVIDER_ERROR, _PROVIDER_ERROR)
+    client = _client(wire)
+    planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {}}]).remote
+    traces = [merge.CallTrace()]
+    results = client.execute(planned, traces=traces)
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1
+    assert (traces[0].earlier_may_have_run, traces[0].final_unresolved) == (False, False)
+    assert traces[0].may_have_run is False
+    assert results[0]["error"]["code"] == "PROVIDER_ERROR"
+    assert "no such table: boot" in results[0]["error"]["message"]
+
+
 # (outcomes, the exception the request raises or None when it returns, earlier, final)
 @pytest.mark.parametrize(("outcomes", "raises", "earlier", "final"), [
     ((fixtures._refused_connect, _lost_200), "ToolGatewayError", False, True),

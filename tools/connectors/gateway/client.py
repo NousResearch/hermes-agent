@@ -94,7 +94,8 @@ class _Attempts:
 
     Preparing a transmission moves all prior uncertainty into ``uncertain_before_last``,
     even if its headers or guard then fail. A refusal settles only its own transmission.
-    A success settles the call, even after a lost reply.
+    A success settles the call, even after a lost reply. A failure whose code says how the
+    call ended (``wire.failure_settles_call``) settles its own transmission too.
     """
 
     guard: Optional[Callable[[], Optional[str]]] = None
@@ -135,6 +136,13 @@ class _Attempts:
         self.maybe_ran = self.maybe_ran or not silent
         self.last_unresolved = not silent
         return evidence is None and isinstance(exc, OSError) and not isinstance(exc, ValueError)
+
+    def settled(self) -> None:
+        """The last answer says how the call ended, whatever its HTTP status: undo the uncertainty
+        status alone latched, so it neither counts as a send that may have run nor licenses a
+        fresh-key fallback. Uncertainty from earlier transmissions stays in ``uncertain_before_last``."""
+        self.maybe_ran = self.uncertain_before_last
+        self.last_unresolved = False
 
     def concluded(self, settled: bool) -> None:
         """A whole failure that says nothing about the outcome counts like a lost reply."""
@@ -615,14 +623,19 @@ class ConnectorClient:
                                   request_id=reason.request_id or request_id, call=self._call)
             if status == 400 and _rejects_single_call_form(payload):
                 return None
-            wait = _retry_wait(status, headers) if attempt < _MAX_RETRIES else None
+            settled = wire.failure_settles_call(reason.code, getattr(reason, "family", None), status)
+            if settled:
+                attempts.settled()
+            # A settled 5xx is the call's own answer, not a transient failure; a short 429 is a refusal.
+            retryable = not (settled and status in _RETRY_ONCE_STATUSES)
+            wait = _retry_wait(status, headers) if attempt < _MAX_RETRIES and retryable else None
             if wait is not None:
                 logger.debug("Connector execute attempt %d got %d; retrying with same key", attempt + 1, status)
                 if wait:
                     self._sleep(wait)
                 continue
             if isinstance(reason, ToolGatewayError):
-                attempts.concluded(wire.failure_settles_call(reason.code, None, status))
+                attempts.concluded(settled)
                 raise reason
             return {"data": None, "error": _error_dict(reason, status=status, request_id=request_id)}
         raise attempts.failure("connector execute retries exhausted")
@@ -749,7 +762,10 @@ class ConnectorClient:
             error = parse_gateway_error(status, _safe_json(response), getattr(response, "headers", None))
             error.request_id = error.request_id or request_id
             log_connector_outcome(route, status, code=error.code, request_id=error.request_id, call=self._call)
-            if error.retryable and attempt < retries:
+            settled = _is_execute(url) and wire.failure_settles_call(error.code, None, status)
+            if settled:
+                attempts.settled()
+            if error.retryable and not settled and attempt < retries:
                 logger.debug(
                     "Connector %s attempt %d got %d; retrying with same key",
                     path,
@@ -757,7 +773,7 @@ class ConnectorClient:
                     status,
                 )
                 continue
-            attempts.concluded(wire.failure_settles_call(error.code, None, status))
+            attempts.concluded(settled)
             raise error
         raise attempts.failure("connector request retries exhausted")
 

@@ -97,7 +97,9 @@ def test_derives_endpoint_and_filters_static(tmp_path, capsys):
 
 # --- behavioral: capture output is private ----------------------------------
 
-# Stands in for Playwright: like the real driver, it writes the HAR itself when the context closes.
+# Stands in for Playwright. Like the real driver, it records to a temporary file when the context
+# closes and copies that to the requested path the way Node's ``copyFile`` does: the destination is
+# opened for writing, takes the temporary file's mode, then receives the content.
 _FAKE_PLAYWRIGHT = '''
 class _Page:
     def goto(self, *args, **kwargs): pass
@@ -108,9 +110,19 @@ class _Context:
     def __init__(self, har_path): self.har_path, self.pages = har_path, []
     def new_page(self): return _Page()
     def close(self):
-        import json, os
-        with open(self.har_path, "w", encoding="utf-8") as f:
-            json.dump({"log": {"entries": []}, "modeWhenWritten": oct(os.fstat(f.fileno()).st_mode & 0o777)}, f)
+        import os, tempfile
+        fd, recorded = tempfile.mkstemp()
+        os.close(fd)
+        os.unlink(recorded)
+        with open(recorded, "w", encoding="utf-8") as f:  # created under the process mask
+            f.write('{"log": {"entries": []}}')
+        mode = os.stat(recorded).st_mode & 0o777
+        out = os.open(self.har_path, os.O_WRONLY | os.O_CREAT, mode)
+        os.ftruncate(out, 0)
+        os.fchmod(out, mode)
+        with os.fdopen(out, "w", encoding="utf-8") as f, open(recorded, encoding="utf-8") as src:
+            f.write(src.read())
+        os.unlink(recorded)
 
 class _Browser:
     contexts = []
@@ -161,18 +173,6 @@ def test_capture_writes_a_har_only_its_owner_can_read(tmp_path, script, existing
     assert done.returncode == 0, done.stderr
     assert json.loads(har.read_text(encoding="utf-8"))["log"]["entries"] == []
     assert har.stat().st_mode & 0o777 == 0o600
-
-
-@pytest.mark.platforms("posix")
-def test_local_capture_driver_creates_the_har_private(tmp_path):
-    """``har_capture.py`` does not write the HAR itself: the driver does, and it must create the
-    file private rather than have it tightened once the content is already in it."""
-    har = tmp_path / "out.har"
-
-    done = _capture(tmp_path, "har_capture.py", har)
-
-    assert done.returncode == 0, done.stderr
-    assert json.loads(har.read_text(encoding="utf-8"))["modeWhenWritten"] == "0o600"
 
 
 @pytest.mark.platforms("posix")

@@ -21,7 +21,7 @@ from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
-from agent.review_signals import build_review_signals, restart_skill_review_count, skill_review_due
+from agent.review_signals import build_review_signals, restart_skill_review_count, reviews_due
 from agent.served_model import result_model_fields
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
@@ -819,11 +819,12 @@ def finalize_turn(
         )
         _notice_fields = _hermes_notice_fields(_unexplained, final_response, _turn_exit_reason)
 
-    # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
-    # the hook's review_signals and the review spawn below agree.
-    _should_review_skills = skill_review_due(agent, messages)
+    # Before reviews_due: memory joining a skill review must not push back memory's own, fuller review.
     if _should_review_memory and not interrupted:  # an interrupted turn keeps its review due
         agent._turns_since_memory = 0
+    # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
+    # the hook's review_signals and the review spawn below agree.
+    _should_review_memory, _should_review_skills = reviews_due(agent, messages, _should_review_memory)
     _platform = getattr(agent, "platform", None) or ""
     _response_transformed = False
     _pre_transform_response = None

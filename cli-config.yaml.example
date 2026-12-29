@@ -1070,7 +1070,7 @@ memory:
 
   # Periodic memory nudge: remind the agent to consider saving memories
   # every N user turns. Set to 0 to disable. Only active when memory is enabled.
-  nudge_interval: 10        # Nudge every 10 user turns (0 = disabled)
+  nudge_interval: 10        # Nudge every 10 user turns; before that, a short chat's skill review may save a fact (0 = no memory reviews)
 
 # =============================================================================
 # Session Continuity (Messaging Platforms)

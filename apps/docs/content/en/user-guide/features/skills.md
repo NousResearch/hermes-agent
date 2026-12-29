@@ -648,6 +648,11 @@ the agent's steps since the last skill review (default 10); `0` turns the review
 The review changes a skill only when the chat gives a reason: a correction from you, something it had to find
 out, or a skill that turned out wrong. Changing nothing is a normal outcome.
 
+In a short chat the same review also looks at [memory](./memory.md). A plain fact you mention, such as a new price or who
+handles what, goes there; how a kind of task is done goes in a skill. That stops once you have sent
+`memory.nudge_interval` messages (default 10): from then on memory has its own, fuller review at that interval. Setting
+it to `0` keeps every automatic review out of memory; skills are still reviewed.
+
 ### What a skill entry looks like
 
 A skill is the instructions for doing a class of task the most efficient and correct

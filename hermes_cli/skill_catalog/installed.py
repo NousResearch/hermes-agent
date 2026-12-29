@@ -88,8 +88,7 @@ def hidden_skill_notes(catalog: list[dict]) -> list[str]:
             notes.append(f"  {s['name']}: {s['path']} — shares its name and path with another skill in "
                          "the same tier, so it cannot load; rename one")
         elif s["status"] == "shadowed":
-            top = min(o["tier"] for o in catalog if o["name"] == s["name"])
-            winners = [o["path"] for o in catalog if o["name"] == s["name"] and o["tier"] == top and o is not s]
+            winners = s["shadowed_by"]
             if winners and not any(provably_same_skill([s["path"], w]) for w in winners):
                 notes.append(f"  {s['name']}: {s['path']} — shadowed by {'; '.join(map(str, winners))}")
     return notes

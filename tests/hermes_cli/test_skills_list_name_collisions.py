@@ -24,6 +24,10 @@ def test_skills_list_names_shadowed_and_unloadable_copies(tmp_path, monkeypatch)
     _skill(ext_a, "solo", "s")
     _skill(ext_b, "mirror", "m")
     _skill(home / "skills", "mirror", "m")  # byte-identical copy: hides nothing, no note
+    _skill(home / "skills", "folder", "f")  # the FOLDER name wins, though the skill declares another one
+    odd = home / "skills" / "folder" / "SKILL.md"
+    odd.write_text("---\nname: other-name\ndescription: f\n---\nf\n", encoding="utf-8")
+    _skill(ext_a, "folder", "team")
     (home / "config.yaml").write_text(f"skills:\n  external_dirs:\n    - {ext_a}\n    - {ext_b}\n", encoding="utf-8")
     from agent.skill_utils import _external_dirs_cache_clear
     _external_dirs_cache_clear()
@@ -37,3 +41,4 @@ def test_skills_list_names_shadowed_and_unloadable_copies(tmp_path, monkeypatch)
     assert f"twin: {ext_a / 'twin' / 'SKILL.md'} — shares its name and path" in out
     assert f"twin: {ext_b / 'twin' / 'SKILL.md'} — shares its name and path" in out
     assert "solo" in out and "mirror: " not in out
+    assert f"folder: {ext_a / 'folder' / 'SKILL.md'} — shadowed by {odd}" in out

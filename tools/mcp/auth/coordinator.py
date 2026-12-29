@@ -542,6 +542,11 @@ class _ProviderEntry:
             self.config_fingerprint = _config_fingerprint(self.oauth_config)
 
 
+def _scope_names(scope: str | None) -> set[str]:
+    """The names in a scope string. Commas separate them too: GitHub's OAuth Apps report the granted ones that way."""
+    return set((scope or "").replace(",", " ").split())
+
+
 class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     _hermes_logger = logger
 
@@ -570,6 +575,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # That scope is a default of Hermes (Figma), not the user's oauth.scope.
         self._hermes_scope_filled_in = scope_filled_in
         self._hermes_challenge_scope: str | None = None
+        # The live access token and the scopes its sign-in requested but was not granted. A refresh carries them
+        # to the new token; tokens another process wrote (``hermes mcp login``) start without them.
+        self._hermes_not_granted: tuple[str, set[str]] = ("", set())
         self._hermes_server_name = server_name
         self._hermes_home = hermes_home
         self._hermes_preregistered = preregistered
@@ -941,6 +949,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         a synthetic 401, and a metadata document may be accepted in a tolerated issuer shape."""
         if out is request and getattr(sent, "status_code", None) in (401, 403):
             from mcp.client.auth.utils import extract_scope_from_www_auth  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+            if needed := insufficient_scope(sent):  # the SDK takes the first ``scope=`` it finds: make it this one
+                sent.headers["WWW-Authenticate"] = (
+                    f'Bearer error="insufficient_scope", scope="{needed}", {sent.headers["WWW-Authenticate"]}')
             self._hermes_challenge_scope = extract_scope_from_www_auth(sent)
         failure = _asm_discovery_failure(sent)
         if failure:
@@ -1121,6 +1132,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             raise OAuthTokenError("Invalid token response") from None
         if token_response.scope is None:  # RFC 6749 §5.1: omitted means granted as requested
             token_response.scope = self.context.client_metadata.scope
+        self._hermes_not_granted = (token_response.access_token, _scope_names(self.context.client_metadata.scope)
+                                    - _scope_names(token_response.scope))
         await self._store_tokens(token_response)
         if not self._hermes_configured_client_refused:
             bind_configured_client(self.context, self._hermes_configured_client_id, self._hermes_signed_in_issuer(),
@@ -1202,6 +1215,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 token_response.refresh_token = prior.refresh_token
             if token_response.scope is None:
                 token_response.scope = prior.scope
+            if self._hermes_not_granted[0] == prior.access_token:
+                self._hermes_not_granted = (token_response.access_token, self._hermes_not_granted[1])
         await self._store_tokens(token_response)
         return True
 
@@ -1463,13 +1478,24 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         return (not self.context.is_token_valid()
                 or (expiry is not None and expiry - time.time() <= _SET_ASIDE_RECHECK_MARGIN_SECONDS))
 
-    @staticmethod
-    def _hermes_refuses_step_up(response) -> bool:
+    def _hermes_refuses_step_up(self, response) -> bool:
         """Whether a tool call's 403 ``insufficient_scope`` goes back to the call as it is, because nobody is
         there to approve more access. The SDK's step-up would raise inside the transport's request task, which
-        closes the session, and the call would only see "Connection closed"."""
-        return (_TOOL_CALL_REJECTIONS.get() is not None and _auth_flows.get_dashboard_oauth_flow() is None
-                and not _is_interactive() and insufficient_scope(response) is not None)
+        closes the session, and the call would only see "Connection closed".
+
+        With a user there, it still goes back when the server names no scope the sign-in lacks, or only ones the
+        provider did not grant when this sign-in asked for them: the same consent page would open again on every
+        such call (#163259)."""
+        if _TOOL_CALL_REJECTIONS.get() is None or (needed := insufficient_scope(response)) is None:
+            return False
+        if _auth_flows.get_dashboard_oauth_flow() is None and not _is_interactive():
+            return True
+        tokens = self.context.current_tokens
+        if tokens is None or not self.context.is_token_valid():
+            return False
+        asked_with, not_granted = self._hermes_not_granted
+        settled = _scope_names(tokens.scope) | (not_granted if asked_with == tokens.access_token else set())
+        return _scope_names(needed) <= settled
 
     async def async_auth_flow(self, request):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():
@@ -1512,6 +1538,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     break
                 if outgoing is request and self._hermes_refuses_step_up(incoming):
                     await inner.aclose()
+                    self._persist_oauth_metadata_if_changed()  # also the answer after an approval in this flow
                     break
                 await self._maybe_flag_poisoned_client(incoming)
                 outgoing = await inner.asend(incoming)

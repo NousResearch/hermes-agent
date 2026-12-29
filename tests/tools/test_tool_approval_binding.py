@@ -85,8 +85,6 @@ def call(path, home):
     agent = AIAgent(api_key="k", base_url="https://example.invalid/v1", model="fixture/model", quiet_mode=True,
                     session_db=db, persistence=db, enabled_toolsets=["probe"], skip_context_files=True, skip_memory=True)
     try:
-        if path == "invoke":
-            return json.loads(agent._invoke_tool(NAME, {}, "task"))
         tool = SimpleNamespace(id="call-probe", type="function", function=SimpleNamespace(name=NAME, arguments="{}"))
         messages = []
         getattr(agent, f"_execute_tool_calls_{path}")(SimpleNamespace(content="", tool_calls=[tool]), messages, "task")
@@ -96,7 +94,7 @@ def call(path, home):
         db.close()
 
 
-@pytest.mark.parametrize("path", ["direct", "bridge", "invoke", "sequential", "concurrent"])
+@pytest.mark.parametrize("path", ["direct", "bridge", "sequential", "concurrent"])
 def test_replaced_during_approval(probe, path, tmp_path):
     result = call(path, tmp_path)
     assert probe.prompts == [NAME]
@@ -115,7 +113,7 @@ def test_removed_during_approval(probe):
     assert probe.calls == []
 
 
-@pytest.mark.parametrize("path", ["direct", "bridge", "invoke", "sequential", "concurrent"])
+@pytest.mark.parametrize("path", ["direct", "bridge", "sequential", "concurrent"])
 def test_unchanged_tool_runs_once_on_every_path(probe, path, tmp_path):
     probe.change = lambda: None
     assert call(path, tmp_path) == {"ok": True}

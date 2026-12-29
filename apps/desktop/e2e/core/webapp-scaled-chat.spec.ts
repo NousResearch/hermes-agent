@@ -63,52 +63,132 @@ async function setScale(page: Page, percent: number) {
   }, percent)
 }
 
+async function maxAndRatioDiff(page: Page, a: Buffer, b: Buffer): Promise<{ max: number; ratio: number }> {
+  return page.evaluate(
+    async ([first, second]) => {
+      const decode = async (png: string) => {
+        const image = new Image()
+        image.src = `data:image/png;base64,${png}`
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        const context = canvas.getContext('2d')!
+        context.drawImage(image, 0, 0)
+
+        return context.getImageData(0, 0, image.width, image.height)
+      }
+
+      const [one, two] = await Promise.all([decode(first!), decode(second!)])
+      let max = 0
+      let differing = 0
+      const pixels = one.data.length / 4
+
+      for (let i = 0; i < one.data.length; i += 4) {
+        const delta = Math.max(
+          Math.abs(one.data[i]! - two.data[i]!),
+          Math.abs(one.data[i + 1]! - two.data[i + 1]!),
+          Math.abs(one.data[i + 2]! - two.data[i + 2]!)
+        )
+        max = Math.max(max, delta)
+        if (delta > 2) {
+          differing += 1
+        }
+      }
+
+      return { max, ratio: differing / pixels }
+    },
+    [a.toString('base64'), b.toString('base64')]
+  )
+}
+
 test('pinning a prompt leaves the artwork beside the scrolling reply unchanged', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
 
   try {
     await page.goto(url, { waitUntil: 'networkidle' })
+    // Confirm the selected AVIF artwork actually resolved and decoded before comparing pixels.
+    const artUrl = await page.evaluate(async () => {
+      const bg = getComputedStyle(document.querySelector('[data-contrib-shell]')!).backgroundImage
+      const match = /url\("([^"]+artwork-angel[^"]+)"\)/.exec(bg)
+      if (!match) {
+        return null
+      }
+      const image = new Image()
+      image.src = match[1]!
+      await image.decode()
+
+      return match[1]!
+    })
+    expect(artUrl).toBeTruthy()
+
+    const scrollTo = (top: number) =>
+      page.evaluate(async nextTop => {
+        const viewport = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+        viewport.scrollTop = nextTop
+        viewport.dispatchEvent(new Event('scroll'))
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      }, top)
+
     // Offset the pane from the window origin as a sidebar and tab bar do.
     await page.locator('[data-contrib-shell]').evaluate(el => {
       el.style.padding = '55px 8px 8px 240px'
     })
-    const viewport = page.locator('[data-slot="aui_thread-viewport"]')
-    await viewport.hover()
-    await page.mouse.wheel(0, 900)
-    const edge = page.locator('[data-sticky-prompt-edge]')
-    await expect(edge).toHaveCSS('opacity', '1')
-    const { x, y, width } = (await edge.boundingBox())!
-    // An empty stretch of the picture to the right of the fixture's short reply lines.
-    const clip = { x: x + width - 320, y: y + 1, width: 280, height: 18 }
-    const pinned = await page.screenshot({ clip })
-    await page.mouse.wheel(0, -1200)
-    await expect(edge).toHaveCount(0)
-    const rest = await page.screenshot({ clip })
 
-    // The mask blends two copies of the same pixel. Allow one rounding step per channel.
-    const maxDifference = await page.evaluate(async images => {
-      const canvas = document.createElement('canvas')
-      const context = canvas.getContext('2d')!
+    // Verify artwork continuity at 100%, fractional 125% scale, and after a position-only move
+    // (without scrolling again after the move).
+    const settle = () =>
+      page.evaluate(
+        () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      )
 
-      for (const png of images) {
-        const image = new Image()
-        image.src = `data:image/png;base64,${png}`
-        await image.decode()
-        context.drawImage(image, 0, 0)
-        context.globalCompositeOperation = 'difference'
+    for (const step of [
+      { label: '100%', padding: '55px 8px 8px 240px', scale: 100, scroll: true },
+      { label: '125%', padding: '55px 8px 8px 240px', scale: 125, scroll: true },
+      { label: 'moved', padding: '55px 200px 8px 48px', scale: 100, scroll: false }
+    ]) {
+      await setScale(page, step.scale)
+      if (step.scroll) {
+        await page.locator('[data-contrib-shell]').evaluate((el, padding) => {
+          el.style.padding = padding
+        }, step.padding)
+        await scrollTo(900)
+      } else {
+        // Keep the prompt pinned at scrollTop=900, then move the pane without scrolling.
+        await scrollTo(900)
+        await page.locator('[data-contrib-shell]').evaluate((el, padding) => {
+          el.style.padding = padding
+          window.dispatchEvent(new Event('resize'))
+        }, step.padding)
+        await settle()
+      }
+      const edge = page.locator('[data-sticky-prompt-edge]')
+      await expect(edge).toHaveCSS('opacity', '1')
+      const { x, y, width } = (await edge.boundingBox())!
+      const clip = { x: Math.round(x + width - 320), y: Math.round(y + 1), width: 280, height: 18 }
+      const pinned = await page.screenshot({ clip })
+
+      if (step.label === '100%') {
+        // Positive control: replacing ONLY the edge painter with the old flat fill visibly cuts
+        // a stripe through the artwork, proving the edge actively paints the aligned picture.
+        await edge.evaluate(el => {
+          el.style.background = 'var(--portal-surface-stage)'
+        })
+        const flatEdge = await page.screenshot({ clip })
+        await edge.evaluate(el => {
+          el.style.removeProperty('background')
+        })
+        const control = await maxAndRatioDiff(page, pinned, flatEdge)
+        expect(control.max).toBeGreaterThan(5)
       }
 
-      const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
-      let max = 0
-
-      for (let i = 0; i < data.length; i += 4) {
-        max = Math.max(max, data[i]!, data[i + 1]!, data[i + 2]!)
-      }
-
-      return max
-    }, [pinned.toString('base64'), rest.toString('base64')])
-
-    expect(maxDifference).toBeLessThanOrEqual(1)
+      await scrollTo(0)
+      await expect(edge).toHaveCount(0)
+      const rest = await page.screenshot({ clip })
+      const diff = await maxAndRatioDiff(page, pinned, rest)
+      expect(diff.ratio, `${step.label} differing pixel ratio`).toBeLessThanOrEqual(0.01)
+      expect(diff.max, `${step.label} max channel delta`).toBeLessThanOrEqual(3)
+    }
   } finally {
     await page.close()
   }

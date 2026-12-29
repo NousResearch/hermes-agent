@@ -252,18 +252,30 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
         100% 100% / var(--corner-r) var(--corner-r) no-repeat;
   }
 
-  /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round its paint
-     inside the frame stroke; the zone and content column already clip overflow square. */
-  :root[data-shell='portal'][data-sessions-docked] [data-tree-group][data-window-start] .portal-sidebar {
+  /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round only the outer
+     corners it actually reaches inside the frame stroke; the zone and content column already clip
+     overflow square. */
+  :root[data-shell='portal']
+    [data-tree-group][data-zone-pane='sessions'][data-window-start][data-window-top]:not([data-zone-header])
+    .portal-sidebar {
     --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
     overflow: visible;
     border-start-start-radius: var(--frame-inner-radius);
+  }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-zone-pane='sessions'][data-window-start][data-window-bottom]
+    .portal-sidebar {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    overflow: visible;
     border-end-start-radius: var(--frame-inner-radius);
   }
 
-  /* Leave the real backdrop visible through those corners. Keep the opposite masks anchored. */
-  :root[data-shell='portal'][data-sessions-docked] [data-slot='layout-tree']::before,
-  :root[data-shell='portal'][data-sessions-docked] [data-slot='layout-tree']::after {
+  /* Leave the real backdrop visible through each sidebar-owned outer corner while keeping the
+     opposite masks anchored. Target `.portal-layout-tree` (not `[data-slot='layout-tree']`) so
+     toggling the root corner flags never invalidates every `[data-slot]` element in the document. */
+  :root[data-shell='portal'][data-sessions-corner-top]:not([data-sessions-fold-preview]) .portal-layout-tree::before,
+  :root[data-shell='portal'][data-sessions-corner-bottom]:not([data-sessions-fold-preview]) .portal-layout-tree::after {
     padding-inline-start: var(--corner-r);
     background-origin: border-box;
     background-clip: content-box;

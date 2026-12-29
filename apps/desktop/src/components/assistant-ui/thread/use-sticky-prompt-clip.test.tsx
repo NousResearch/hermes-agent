@@ -1,12 +1,14 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { $promptPinned } from '@/store/prompt-pin'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 
-const rect = (top: number, height: number) => ({ top, bottom: top + height, height }) as DOMRect
+const rect = (top: number, height: number, left = 0) => ({ bottom: top + height, height, left, top }) as DOMRect
 
 afterEach(() => {
   cleanup()
@@ -335,7 +337,8 @@ it('writes unitless CSS-px numbers under browser UI scale and re-measures when U
   const promptRect = vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(15, 90))
   const replyRect = vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(-1395, 3000))
 
-  let frame: FrameRequestCallback | undefined
+  const frames = new Map<number, FrameRequestCallback>()
+  let nextFrameId = 1
 
   const Observer = class {
     observe() {}
@@ -346,12 +349,13 @@ it('writes unitless CSS-px numbers under browser UI scale and re-measures when U
   vi.stubGlobal('IntersectionObserver', Observer)
   vi.stubGlobal('ResizeObserver', Observer)
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-    frame = callback
+    const id = nextFrameId++
+    frames.set(id, callback)
 
-    return 1
+    return id
   })
-  vi.stubGlobal('cancelAnimationFrame', () => {
-    frame = undefined
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    frames.delete(id)
   })
 
   const { unmount } = renderHook(() =>
@@ -372,11 +376,12 @@ it('writes unitless CSS-px numbers under browser UI scale and re-measures when U
   replyRect.mockReturnValue(rect(-430, 2000))
   act(() => {
     onZoomChanged?.()
-    const run = frame
-    frame = undefined
-    run?.(0)
+    for (let i = 0; i < 4 && frames.size > 0; i += 1) {
+      const batch = Array.from(frames.values())
+      frames.clear()
+      batch.forEach(fn => fn(0))
+    }
   })
-
   expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('500')
   expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('70')
 
@@ -568,5 +573,114 @@ it('suppresses the edge fade when the unobscured transcript space above the dock
     expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
   } finally {
     surface.remove()
+  }
+})
+
+it('tracks inset shell origins, position-only pane moves, and Glass sash-drag freezes on the edge', () => {
+  const shell = window.document.createElement('div')
+  shell.dataset.contribShell = ''
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  const edge = window.document.createElement('div')
+  shell.append(viewport, edge)
+  viewport.append(content)
+  window.document.body.append(shell)
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.top = '0px'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+
+  const shellRect = vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(rect(20, 760, 12))
+  const viewportRect = vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(75, 500, 252))
+  vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(75, 900, 252))
+  vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(75, 60, 252))
+  vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(100, 700, 252))
+
+  const frames = new Map<number, FrameRequestCallback>()
+  let nextFrameId = 1
+  const Observer = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', Observer)
+  vi.stubGlobal('ResizeObserver', Observer)
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    const id = nextFrameId++
+    frames.set(id, callback)
+
+    return id
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    frames.delete(id)
+  })
+
+  const flushFrames = () =>
+    act(() => {
+      for (let i = 0; i < 4 && frames.size > 0; i += 1) {
+        const batch = Array.from(frames.values())
+        frames.clear()
+        batch.forEach(fn => fn(0))
+      }
+    })
+
+  try {
+    renderHook(() =>
+      useStickyPromptClip({
+        contentRef: { current: content },
+        edgeRef: { current: edge },
+        paneVisible: true,
+        rows: 'rows',
+        scrollRef: { current: viewport }
+      })
+    )
+
+    // Inset shell (left=12, top=20) subtracted from viewport (left=252, top=75, edgeTop=60).
+    expect(edge.style.getPropertyValue('--artwork-origin-x')).toBe('240px')
+    expect(edge.style.getPropertyValue('--artwork-origin-y')).toBe('115px')
+    expect(shellRect).toHaveBeenCalledTimes(1)
+
+    // Steady-state scroll reuses the cached shell origin without re-measuring [data-contrib-shell].
+    void act(() => viewport.dispatchEvent(new Event('scroll')))
+    flushFrames()
+    expect(shellRect).toHaveBeenCalledTimes(1)
+
+    // Position-only pane move (e.g. horizontal flip) refreshes artwork origin via pane layout frame.
+    viewportRect.mockReturnValue(rect(75, 500, 52))
+    void act(() => $layoutTree.notify())
+    flushFrames()
+    expect(edge.style.getPropertyValue('--artwork-origin-x')).toBe('40px')
+
+    // Sidebar-scope Glass uses window coordinates and freezes artwork origin while dragging a sash.
+    window.document.documentElement.setAttribute('data-hermes-glass', '')
+    window.document.documentElement.setAttribute('data-hermes-glass-scope', 'sidebar')
+    void act(() => window.dispatchEvent(new Event('resize')))
+    flushFrames()
+    expect(edge.style.getPropertyValue('--artwork-origin-x')).toBe('52px')
+
+    beginSashDrag()
+    viewportRect.mockReturnValue(rect(75, 500, 180))
+    // Multiline prompt rewraps taller during the drag: X stays frozen on the Glass panel while
+    // Y advances with the prompt's new local edge offset.
+    vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(75, 90, 180))
+    void act(() => viewport.dispatchEvent(new Event('scroll')))
+    flushFrames()
+    expect(edge.style.getPropertyValue('--artwork-origin-x')).toBe('52px')
+    expect(edge.style.getPropertyValue('--artwork-origin-y')).toBe('165px')
+    expect(edge.style.getPropertyValue('--artwork-stage-offset-y')).toBe('90px')
+
+    // Release republishes the new window-relative origin.
+    endSashDrag()
+    flushFrames()
+    expect(edge.style.getPropertyValue('--artwork-origin-x')).toBe('180px')
+  } finally {
+    window.document.documentElement.removeAttribute('data-hermes-glass')
+    window.document.documentElement.removeAttribute('data-hermes-glass-scope')
+    shell.remove()
   }
 })

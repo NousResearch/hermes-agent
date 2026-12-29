@@ -1,7 +1,8 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from 'react'
 
 import { COMPOSER_HEIGHT_VAR } from '@/app/chat/surface-vars'
-import { browserUiScale } from '@/lib/browser-zoom'
+import { sashDragging, subscribePaneLayoutFrame } from '@/components/pane-shell/geometry'
+import { browserUiScale, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { usePromptPinActive } from '@/store/prompt-pin'
 
 import { requestScrollFrame, subscribeScrollFrame } from './scroll-frame-scheduler'
@@ -186,6 +187,8 @@ interface ClipPlan {
   edgeTop: number
   artworkX: number
   artworkY: number
+  stageOffsetX: number
+  stageOffsetY: number
   showEdge: boolean
 }
 
@@ -193,14 +196,26 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
   const observed = new Set<HTMLElement>()
   const visible = new Set<HTMLElement>()
   const clipped = new Set<HTMLElement>()
+  const shell = viewport.closest<HTMLElement>('[data-contrib-shell]')
+  const group = viewport.closest<HTMLElement>('[data-tree-group]')
   let pending: ClipPlan | null = null
   let lastArtworkX: number | undefined
   let lastArtworkY: number | undefined
+  let lastStageOffsetX: number | undefined
+  let lastStageOffsetY: number | undefined
+  let frozenGlassBaseX: number | undefined
+  let frozenGlassBaseY: number | undefined
+  let shellLeft = 0
+  let shellTop = 0
+  let groupLeft = 0
+  let groupTop = 0
+  let shellOriginDirty = true
   // Whether anything changed since the last measure. `reconcile` measures before
   // paint and clears it, so the queued frame cannot re-measure the same commit.
   let stale = true
   let needsReconcile = false
-
+  const isSidebarGlass = () =>
+    document.documentElement.matches("[data-hermes-glass][data-hermes-glass-scope='sidebar']")
   /** Read every box this frame clips, converting screen pixels to CSS lengths. */
   const readClipPlan = (viewportRect: DOMRect): ClipPlan => {
     // Boxes are measured in screen pixels; CSS lengths (a prompt's `top`, the clips written below)
@@ -226,14 +241,55 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
     const edgeTop = Math.round((exclusionBottom - viewportTop) / scale)
 
-    // The strip sits beside the scroller, but the artwork is anchored to the window.
-    // Use the same rounded edge as its CSS top, including in zoomed and split panes.
-    return { clips, edgeTop, artworkX: viewportRect.left / scale, artworkY: viewportTop / scale + edgeTop, showEdge }
+    if (shellOriginDirty) {
+      const shellRect = shell?.getBoundingClientRect()
+      shellLeft = shellRect ? shellRect.left : 0
+      shellTop = shellRect ? shellRect.top : 0
+      const groupRect = group?.getBoundingClientRect()
+      groupLeft = groupRect ? groupRect.left : viewportRect.left
+      groupTop = groupRect ? groupRect.top : viewportTop
+      shellOriginDirty = false
+    }
+
+    const stageOffsetX = (viewportRect.left - groupLeft) / scale
+    const stageOffsetY = (viewportTop - groupTop) / scale + edgeTop
+    let artworkX: number
+    let artworkY: number
+
+    if (isSidebarGlass()) {
+      // Sidebar-scope Glass paints the panel from its published --artwork-origin-x/y (geometry.ts),
+      // which stays aligned across global-rail resizes and freezes during sash drags. Derive the
+      // edge from that panel origin plus its live local offset so multiline prompt rewraps stay
+      // aligned even while the panel origin is frozen.
+      const groupOriginX = group ? Number.parseFloat(group.style.getPropertyValue('--artwork-origin-x')) : Number.NaN
+      const groupOriginY = group ? Number.parseFloat(group.style.getPropertyValue('--artwork-origin-y')) : Number.NaN
+
+      if (Number.isFinite(groupOriginX) && Number.isFinite(groupOriginY)) {
+        artworkX = groupOriginX + stageOffsetX
+        artworkY = groupOriginY + stageOffsetY
+      } else {
+        const baseX = viewportRect.left / scale
+        const baseY = viewportTop / scale
+        if (!sashDragging() || frozenGlassBaseX === undefined || frozenGlassBaseY === undefined) {
+          frozenGlassBaseX = baseX
+          frozenGlassBaseY = baseY
+        }
+        artworkX = frozenGlassBaseX
+        artworkY = frozenGlassBaseY + edgeTop
+      }
+    } else {
+      frozenGlassBaseX = undefined
+      frozenGlassBaseY = undefined
+      artworkX = (viewportRect.left - shellLeft) / scale
+      artworkY = (viewportTop - shellTop) / scale + edgeTop
+    }
+
+    return { clips, edgeTop, artworkX, artworkY, stageOffsetX, stageOffsetY, showEdge }
   }
 
   /** Apply a measured plan. Clipping changes no layout, scroll position, or React state; only
    *  covered siblings get a style update. */
-  const writeClipPlan = ({ clips, edgeTop, artworkX, artworkY, showEdge }: ClipPlan) => {
+  const writeClipPlan = ({ clips, edgeTop, artworkX, artworkY, stageOffsetX, stageOffsetY, showEdge }: ClipPlan) => {
     for (const element of clipped) {
       if (!clips.has(element)) {
         element.style.removeProperty(CLIP)
@@ -271,6 +327,16 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
       if (lastArtworkY !== artworkY) {
         edge.style.setProperty('--artwork-origin-y', `${artworkY}px`)
         lastArtworkY = artworkY
+      }
+
+      if (lastStageOffsetX !== stageOffsetX) {
+        edge.style.setProperty('--artwork-stage-offset-x', `${stageOffsetX}px`)
+        lastStageOffsetX = stageOffsetX
+      }
+
+      if (lastStageOffsetY !== stageOffsetY) {
+        edge.style.setProperty('--artwork-stage-offset-y', `${stageOffsetY}px`)
+        lastStageOffsetY = stageOffsetY
       }
 
       edge.setAttribute('data-sticky-prompt-edge', '')
@@ -381,16 +447,28 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
   sizes.observe(viewport)
   sizes.observe(content)
+  const scheduleWithShellOrigin = () => {
+    shellOriginDirty = true
+    schedule()
+  }
+
   viewport.addEventListener('scroll', schedule, { passive: true })
-  const unsubscribeZoom = window.hermesDesktop?.zoom?.onChanged?.(schedule)
+  window.addEventListener('resize', scheduleWithShellOrigin)
+  window.visualViewport?.addEventListener('resize', scheduleWithShellOrigin)
+  window.visualViewport?.addEventListener('scroll', scheduleWithShellOrigin)
+  const paneLayout = subscribePaneLayoutFrame(scheduleWithShellOrigin)
+  const unsubscribeZoom = onBrowserZoomSettled(scheduleWithShellOrigin)
 
   const dispose = () => {
     intersections.disconnect()
     sizes.disconnect()
     viewport.removeEventListener('scroll', schedule)
-    unsubscribeZoom?.()
+    window.removeEventListener('resize', scheduleWithShellOrigin)
+    window.visualViewport?.removeEventListener('resize', scheduleWithShellOrigin)
+    window.visualViewport?.removeEventListener('scroll', scheduleWithShellOrigin)
+    paneLayout.dispose()
+    unsubscribeZoom()
     unsubscribeFrame()
-
     for (const element of clipped) {
       element.style.removeProperty(CLIP)
       element.removeAttribute('data-sticky-prompt-clip')
@@ -399,6 +477,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     edge?.style.removeProperty(EDGE)
     edge?.style.removeProperty('--artwork-origin-x')
     edge?.style.removeProperty('--artwork-origin-y')
+    edge?.style.removeProperty('--artwork-stage-offset-x')
+    edge?.style.removeProperty('--artwork-stage-offset-y')
     edge?.removeAttribute('data-sticky-prompt-edge')
   }
 

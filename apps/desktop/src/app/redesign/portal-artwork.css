@@ -426,8 +426,10 @@
   background-blend-mode: normal;
 }
 
-/* The docked composer's floor fades to the flattened stage fill. */
-:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
+/* The docked composer's floor and no-artwork / custom-skin sticky prompt fade use the flattened
+   stage fill so plain modes avoid redundant multi-layer artwork composition. */
+:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+:root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
   background: var(--artwork-stage-noise), var(--portal-surface-stage);
   background-blend-mode: normal;
 }
@@ -541,9 +543,17 @@
   pointer-events: none;
 }
 
-/* A flat fill below the pinned bubble cuts a horizontal stripe through the picture.
-   The stationary edge uses the same paint as the stage, at its own window coordinates. */
-:root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'],
+/* A flat fill below the pinned bubble cuts a horizontal stripe through the picture. When artwork
+   is active, the stationary edge uses the same paint as the stage, at its own window coordinates
+   (plain modes and custom skins keep the flat fill above; :where() preserves Window Glass's later
+   `background: none` override). */
+:root[data-shell='portal']:where(
+    :not([data-custom-skin]):is(
+      .dark[data-artwork-dark]:not([data-artwork-dark='none']),
+      :not(.dark)[data-artwork-light]:not([data-artwork-light='none'])
+    )
+  )
+  .aui-sticky-prompt-edge,
 :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
   :is(
     [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']),
@@ -552,7 +562,7 @@
   background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-position:
-    0 0,
+    calc(0px - var(--artwork-stage-offset-x, 0px)) calc(0px - var(--artwork-stage-offset-y, 0px)),
     0 0,
     var(--artwork-over-pos),
     calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))

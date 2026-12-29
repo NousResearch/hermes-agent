@@ -584,15 +584,9 @@ import { releaseHolderRetry } from './release-holder-consent'
 import { resolveRemoteLaunchTarget, waitForRemoteBackendWithCloudCascade } from './remote-launch-target'
 import * as remoteLifecycle from './remote-lifecycle'
 import {
-  attachPowerResumeRemoteRevalidation,
-  ensureHealthyPooledRemoteBackendForDispatch,
-  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS,
-  RemoteLivenessTracker,
-  type RemoteRevalidateOptions,
-  RemoteRevalidationCoordinator,
-  revalidatePooledRemoteBackends,
-  revalidateRemoteConnection,
-  revalidateSuspectPooledRemoteBackends
+  attachPowerResumeRemoteRevalidation, ensureHealthyPooledRemoteBackendForDispatch, evictDeadSshConnectionsAfterResume,
+  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS, RemoteLivenessTracker, type RemoteRevalidateOptions,
+  RemoteRevalidationCoordinator, revalidatePooledRemoteBackends, revalidateRemoteConnection, revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
 import { type RemoteLogins, windowLogins } from './remote-logins'
 import {
@@ -8551,7 +8545,8 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
 
   let ssh = sshConnections.get(scope)?.ssh
 
-  if (ssh && !(await ssh.isAlive())) {
+  // Verify the mux channel (not just local -O check) before reusing a cached master (#178393).
+  if (ssh && !(await ssh.isAlive({ signal: lease.signal, verifyMux: true }))) {
     await discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key))
     ssh = null
   }
@@ -12793,9 +12788,10 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
     ])
 
     if (result.rebuilt) {
-      if ((await connectionPromise.catch(() => null))?.remoteKind === 'ssh') {
-        const profile = primaryProfileKey()
-        await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(profile), () => teardownSshConnection(profile))
+      const rebuilt = await connectionPromise.catch(() => null)
+      if (rebuilt?.remoteKind === 'ssh') {
+        const sshTarget = rebuilt.source === 'profile' ? primaryProfileKey() : null
+        await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(sshTarget), () => teardownSshConnection(sshTarget))
       }
     }
 
@@ -12836,31 +12832,26 @@ function redialPoolBackendAfterResume(poolKey: string) {
 // in-flight sweep instead of stacking probes.
 const suspectPoolSweepScope = {}
 
-// Sleep/wake recovery for POOLED remote/SSH backends (#93910). The primary
-// renderer socket already has wake-path probe/reconnect nudges, but pooled
-// descriptors (Bots pane, secondary connections) kept serving dead SSH
-// tunnels after macOS resume: no child 'exit' fires for a remote, and the
-// background failure-streak policy takes several rounds to drop one. On
-// resume every pooled remote is suspect — probe each once (bounded), tear
-// down the dead ones (pool entry + SSH bootstrap + tunnel/master) and rebuild
-// them through the claim-guarded dial path.
+// Sleep/wake recovery for cached SSH transports and pooled remotes (#93910, #178393).
 function revalidateSuspectPoolAfterResume() {
-  return remoteRevalidation.run(suspectPoolSweepScope, () =>
-    revalidateSuspectPooledRemoteBackends({
-      entries: backendPool.entries(),
-      log: rememberLog,
+  return remoteRevalidation.run(suspectPoolSweepScope, async () => {
+    await evictDeadSshConnectionsAfterResume({
+      connections: sshConnections.entries(), currentConnection: scope => sshConnections.get(scope),
+      currentPrimaryPromise: () => backendConnectionState.getPromise(),
+      discard: (scope, state) => discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key), state),
+      isBootstrapPending: scope => sshBootstrapCoordinator.pending.has(scope),
+      log: sshRememberLog, resetPrimary: () => resetHermesConnectionState({ soft: true })
+    })
+    return revalidateSuspectPooledRemoteBackends({
+      entries: backendPool.entries(), log: rememberLog, tracker: remoteLiveness,
       probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
       rebuild: poolKey => redialPoolBackendAfterResume(poolKey),
       retire: async poolKey => {
         await stopPoolBackend(poolKey)
-        // The pool key doubles as the SSH scope for registry SSH backends and
-        // resolves through sshScopeKey() for bare-profile remotes; both
-        // teardown calls no-op when the scope holds no SSH state.
         await sshBootstrapCoordinator.cancelAndWait(poolKey, () => teardownSshConnection(poolKey))
-      },
-      tracker: remoteLiveness
+      }
     })
-  )
+  })
 }
 
 ipcMain.handle('hermes:gateway:ws-url', async (_event, profile, opts) => {

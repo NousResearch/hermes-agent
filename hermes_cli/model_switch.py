@@ -25,7 +25,8 @@ from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
     list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
 from hermes_cli.route_identity import normalize_route_base_url
-from hermes_cli.runtime_provider_custom import custom_provider_slug, custom_spelling, runs_endpoint, selectable_entry_id
+from hermes_cli.runtime_provider_custom import (
+    _normalize_custom_provider_name, custom_provider_slug, custom_spelling, runs_endpoint, selectable_entry_id)
 
 
 logger = logging.getLogger(__name__)
@@ -1016,20 +1017,17 @@ def _current_provider_match(st: _Switch, cfg_matches: dict[str, str]) -> Optiona
     same-provider switch keeps the caller's slug instead of flipping it (#112788)."""
     if st.current_provider in cfg_matches:
         return st.current_provider
-    current = _clean(st.current_provider).lower()
+    current = _normalize_custom_provider_name(_clean(st.current_provider))
     providers = st.user_providers if isinstance(st.user_providers, dict) else {}
     if runs_endpoint(current, providers):  # its own entry: an alias of the key is another one
-        return next((slug for slug in cfg_matches if slug.lower() == current), None)
+        return next((slug for slug in cfg_matches if _normalize_custom_provider_name(slug) == current), None)
     return next((slug for slug in cfg_matches if isinstance(providers.get(slug), dict)
                  and current in custom_provider_aliases(str(providers[slug].get("name") or ""), slug)), None)
 
 
 def _resolve_named_custom_model_id(model_name: str, target_provider: str, custom_providers: Optional[list]) -> str:
     """Map a picker-prefixed custom model selection (``prefix/model``) to its configured ID."""
-    if "/" not in model_name:
-        return model_name
-
-    prefix, candidate = (part.strip() for part in model_name.split("/", 1))
+    prefix, _slash, candidate = (part.strip() for part in model_name.partition("/"))
     if not prefix or not candidate:
         return model_name
     for entry in entries_behind_name(target_provider, _custom_entries(custom_providers)):

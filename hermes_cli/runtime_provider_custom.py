@@ -290,8 +290,9 @@ def persisted_provider_id(provider: str, providers: Any) -> str:
 def runs_endpoint(name: str, providers: Any) -> bool:
     """Whether an enabled ``providers:`` entry keyed ``name`` declares an address: only such an entry claims a name."""
     from hermes_cli.config import is_provider_enabled
+    key = _normalize_custom_provider_name(name)  # callers pass raw config keys too
     return isinstance(providers, dict) and any(isinstance(v, dict) and is_provider_enabled(v) and _declares_address(v)
-                                               for v in builtin_named_entries(name, providers).values())
+                                               for v in builtin_named_entries(key, providers).values())
 
 
 def custom_spelling(name: str, providers: Any) -> str:

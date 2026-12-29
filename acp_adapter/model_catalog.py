@@ -258,10 +258,11 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     from hermes_cli.codex_models import codex_model_requires_account_discovery
     from hermes_cli.inventory import build_models_payload, load_picker_context
     from hermes_cli.models import _configured_custom_provider_ids, normalize_provider, provider_label
+    from hermes_cli.runtime_provider_custom import _normalize_custom_provider_name
 
     # From the config, not the listed catalogs: an entry whose server is down lists nothing but can be current.
     bare_entries = frozenset(i for i in _configured_custom_provider_ids() if i != "custom" and not i.startswith("custom:"))
-    current_choice_provider = str(provider or "").strip().lower()
+    current_choice_provider = _normalize_custom_provider_name(str(provider or ""))
     # An entry's bare key is no alias of a built-in (``chatgpt`` -> ``openai-codex``).
     normalized_provider = current_choice_provider if current_choice_provider in bare_entries else normalize_provider(provider)
     context = load_picker_context().with_overrides(
@@ -290,7 +291,7 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     )
     inventory_rows: list = []
     for row in all_rows:
-        slug = str(row.get("slug") or "").strip().lower()
+        slug = _normalize_custom_provider_name(str(row.get("slug") or ""))  # a raw config key may hold spaces
         if not row.get("is_user_defined") or not {slug, f"custom:{slug}"} & named_slugs:
             inventory_rows.append(row)
             continue

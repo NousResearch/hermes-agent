@@ -248,19 +248,20 @@ def test_a_card_without_a_model_runs_the_held_entrys_own(prefixed_first):
 
 
 @ORDERS
-@pytest.mark.parametrize("picked", ["relay", "custom:relay"])
-def test_freezing_a_pick_keeps_the_other_entry(picked, prefixed_first):
+@pytest.mark.parametrize("name", ["relay", "Relay", "My Relay"])
+@pytest.mark.parametrize("prefix", ["", "custom:"])
+def test_freezing_a_pick_keeps_the_other_entry(prefix, name, prefixed_first):
     from copy import deepcopy
     from gateway.session_mutation_model import _freeze_selected_provider
 
-    config = _write(_rows("relay"), prefixed_first)
+    config = _write(_rows(name), prefixed_first)
     frozen = {"providers": deepcopy(config["providers"])}
-    _freeze_selected_provider(config, frozen, picked)
-    assert {key: entry["api"] for key, entry in frozen["providers"].items()} == {"custom:relay": A_URL, "relay": B_URL}
+    _freeze_selected_provider(config, frozen, prefix + name.lower().replace(" ", "-"))
+    assert {key: entry["api"] for key, entry in frozen["providers"].items()} == {f"custom:{name}": A_URL, name: B_URL}
 
 
 @ORDERS
-@pytest.mark.parametrize("name", ["relay", "openai", "deepseek", "ollama", "chatgpt", "relay:team"])
+@pytest.mark.parametrize("name", ["relay", "openai", "deepseek", "ollama", "chatgpt", "relay:team", "My Relay"])
 def test_editor_model_choices_name_the_entry_that_lists_them(name, prefixed_first):
     from acp_adapter.model_catalog import build_model_state
     from hermes_cli.model_switch import resolve_startup_model_route
@@ -272,10 +273,11 @@ def test_editor_model_choices_name_the_entry_that_lists_them(name, prefixed_firs
         provider, model = parse_model_input(state.current_model_id, "")
         assert (_resolved(provider), model) == ((url, KEYS[url]), "m")
         choices = [parse_model_input(row.model_id, "") for row in state.available_models]
+        assert not any(" " in row.model_id for row in state.available_models)  # a raw config key is no id
         offered = {(_resolved(provider)[0], model) for provider, model in choices
                    if provider != "custom" and "relay" in _resolved(provider)[0]}
         assert offered == {(A_URL, "m"), (A_URL, "only-a"), (B_URL, "m"), (B_URL, "only-b")}
-    route = resolve_startup_model_route(f"{name}:only-b", user_providers=config["providers"])
+    route = resolve_startup_model_route(f"{name.replace(' ', '-')}:only-b", user_providers=config["providers"])
     assert (_resolved(route.provider)[0], route.model) == (B_URL, "only-b")
 
 
@@ -441,6 +443,15 @@ def test_a_typed_model_goes_to_the_only_entry_that_declares_it(prefixed_first):
                               custom_providers=get_compatible_custom_providers(config))
         assert result.success, result.error_message
         assert _resolved(result.target_provider) == (url, KEYS[url]), (current, model)
+
+
+@ORDERS
+def test_config_keys_with_spaces_match_their_dashed_ids(prefixed_first):
+    """The running provider is stored as ``my-relay``; both entries declare ``m``."""
+    config = _write(_rows("My Relay"), prefixed_first)
+    for current, url in (("my-relay", B_URL), ("my relay", B_URL), ("custom:my-relay", A_URL), ("custom:My Relay", A_URL)):
+        result = _switch(config, "m", current)
+        assert (_resolved(result.target_provider), result.new_model) == ((url, KEYS[url]), "m"), current
 
 
 def test_auth_add_prefers_a_keyed_entry_named_like_a_legacy_one():

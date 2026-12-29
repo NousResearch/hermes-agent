@@ -438,9 +438,16 @@ def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
     skills_root = os.path.realpath(_skill_usage()._skills_dir())
     if ".usage.json" in text:
         return RECORD_REFUSAL
+
+    def named(path: str) -> bool:  # the path or something below it, not a neighbour that starts the same
+        return re.search(re.escape(path) + r"(?![\w.-])", text) is not None
+
     for name, root in locked:
         rel = os.path.relpath(root, skills_root) if skills_root and _inside(root, skills_root) else ""
-        if root in text or (rel and f"skills/{rel}" in text) or f"skills/{os.path.basename(root)}" in text:
+        # A linked skill's real directory may carry another name: under skills/ it goes by the
+        # skill's own, and by the directory's only where that one sits in a skills/ directory too.
+        own = {name, os.path.basename(root)} if os.path.basename(os.path.dirname(root)) == "skills" else {name}
+        if named(root) or (rel and named(f"skills/{rel}")) or any(named(f"skills/{n}") for n in own):
             return skill_refusal(name)
     return None
 

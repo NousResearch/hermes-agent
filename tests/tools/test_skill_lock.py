@@ -362,12 +362,37 @@ def test_terminal_refuses_writes_named_by_the_link_of_a_locked_skill(linked_layo
 @pytest.mark.parametrize("command", [
     "cp {H}/file.txt {S}/catlink",
     "ln -s {H}/new {S}/catlink/new-skill",
+    "python3 -c \"open('{E}/repo-v2-output/a','w').write('x')\"",
+    "python3 -c \"open('{E}/repo-v2.log','w').write('x')\"",
+    "python3 -c \"open('{E}/repo-v2x/a','w').write('x')\"",
+    "python3 -c \"open('{S}/repo-v2/notes.md','w').write('x')\"",
+    "python3 -c \"open('{S}/solo/under-skill-drafts/a','w').write('x')\"",
+    "python3 - <<'E'\nopen('{E}/cat/deep-skill-old/a','w').write('x')\nE",
 ])
-def test_a_locked_linked_skill_leaves_work_beside_it_alone(linked_layout, locked_home, command):
-    """Only what can change the locked skill is refused, not a write below a folder above it."""
+def test_a_locked_linked_skill_leaves_work_beside_it_alone(linked_layout, locked_home, tmp_path, command):
+    """Only what can change the locked skill is refused: not a folder that merely starts with its
+    path, not a skills entry named like the link's target, not a write below a folder above it."""
     from tools.skill_lock import command_refusal
-    command = command.format(S=linked_layout, H=locked_home)
+    command = command.format(S=linked_layout, H=locked_home, E=tmp_path / "elsewhere")
     assert command_refusal(command, str(locked_home)) is None, command
+
+
+@pytest.mark.require_symlinks
+def test_inline_code_names_a_linked_skill_by_its_folder_in_another_skills_dir(locked_home, tmp_path):
+    """A skill linked in under another name, from a repo that keeps it in its own skills/ folder:
+    code run in that repo names it by the folder's name there."""
+    from tools import skill_usage
+    from tools.skill_lock import command_refusal
+
+    real = tmp_path / "proj" / "skills" / "repo-v2"
+    real.mkdir(parents=True)
+    (real / "SKILL.md").write_text("---\nname: renamed\ndescription: x\n---\nbody\n")
+    (locked_home / "skills" / "renamed").symlink_to(real, target_is_directory=True)
+    assert skill_usage.set_locked("renamed", True)
+
+    write = "python3 -c \"open('skills/{}/SKILL.md','w').write('x')\""
+    assert "locked by the user" in (command_refusal(write.format("repo-v2"), str(tmp_path)) or "")
+    assert command_refusal(write.format("repo-v2-next"), str(tmp_path)) is None
 
 
 @pytest.mark.require_symlinks

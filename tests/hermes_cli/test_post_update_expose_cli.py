@@ -319,15 +319,18 @@ class TestExposeCli:
         wrapper = home / ".local/bin/hermes"
         wrapper.parent.mkdir(parents=True)
         wrapper.write_text(f'#!/bin/sh\nexec "{root}/venv/bin/hermes" "$@"\n', encoding="utf-8")
-        lstat = Path.lstat
+        # Fixed owners, none of them root: root may replace any launcher, whoever owns the directory.
+        user = os.geteuid() + 1
+        lstat, stat = Path.lstat, Path.stat
 
-        def other_owner(path):
-            info = lstat(path)
-            if path != wrapper:
-                return info
-            return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1, st_mtime_ns=info.st_mtime_ns)
+        def owned_by(uid, info):
+            fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return SimpleNamespace(**{**fields, "st_uid": uid})
 
-        monkeypatch.setattr(Path, "lstat", other_owner)
+        monkeypatch.setattr(os, "geteuid", lambda: user)
+        monkeypatch.setattr(Path, "lstat", lambda path: owned_by(user + 1, lstat(path)) if path == wrapper else lstat(path))
+        monkeypatch.setattr(Path, "stat", lambda path, **kwargs: (
+            owned_by(user, stat(path, **kwargs)) if path == wrapper.parent else stat(path, **kwargs)))
 
         result = _launchers.expose_cli(create=create)
 

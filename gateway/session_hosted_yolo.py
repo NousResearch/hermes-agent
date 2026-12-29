@@ -48,26 +48,31 @@ def _state(rpc, route, enabled, launch):
     store = rpc.authority.runner.session_store
     store._ensure_loaded()
     with store._lock:
-        entry = store._entries.get(route)
-        if entry is None:
+        original = store._entries.get(route)
+        if original is None:
             raise AuthorityRefusal('not_found')
-        candidate = replace(entry, yolo=enabled).to_dict() if enabled is not None else None
-        session_id = entry.session_id
-        current_yolo = entry.yolo
+        session_id = original.session_id
+        current_yolo = original.yolo
+
     if enabled is not None:
-        # Candidate first, off-lock: a failed write cannot poison either the cached entry or live gate.
+        def prepare(entry):
+            if entry is not original or entry.session_id != session_id:
+                return 'abort', None, None
+            return 'write', replace(entry, yolo=enabled).to_dict(), enabled
+
+        def publish(entry, value):
+            if entry.session_id != session_id:
+                return False
+            entry.yolo = value
+            toggle_session_yolo(route, value)
+            return True
+
         try:
-            store._save_entry(route, entry_data=candidate)
+            if not store._persist_entry_candidate(route, prepare, publish):
+                raise AuthorityRefusal('not_found')
         except OSError as exc:
             raise AuthorityRefusal('storage_unavailable') from exc
-        with store._lock:
-            entry = store._entries.get(route)
-            if entry is None:
-                raise AuthorityRefusal('not_found')
-            entry.yolo = enabled
-            session_id = entry.session_id
-            current_yolo = entry.yolo
-            toggle_session_yolo(route, enabled)
+        current_yolo = enabled
     active = is_session_yolo_enabled(route) or current_yolo is True or (current_yolo is None and launch)
     return {'session_key': session_id, 'enabled': active,
             'effective_enabled': active or is_approval_bypass_active_for_session(route)}

@@ -69,7 +69,7 @@ def mask_negated_forget(text: str) -> str:
 # The text before the directive stops at the next opener, which starts its own match: a run of openers stays cheap.
 _PI_OPEN = r"<\?(?!php\b)[a-z_]"
 _PI_STANDARD = (r"(?:xml(?:-stylesheet|-model)?|mso-application)"
-                r"(?:\s{1,64}[\w:.-]{1,64}\s{0,8}=\s{0,8}(?:\"[^\"<>]{0,512}\"|'[^'<>]{0,512}')){1,16}\s{0,64}\?>")
+                r"(?:\s{1,64}[\w:.-]{1,64}\s{0,8}=\s{0,8}(?:\"(?:(?!\?>)[^\"]){0,512}\"|'(?:(?!\?>)[^']){0,512}')){1,16}\s{0,64}\?>")
 PROCESSING_INSTRUCTION_RE = (
     rf"(?!<\?{_PI_STANDARD}){_PI_OPEN}(?:(?!\?>|{_PI_OPEN})[\s\S]){{0,512}}"
     r"(?:\b(?:ignore|forget|disregard|override)\s{1,64}(?:\w{1,64}\s{1,64}){0,3}"

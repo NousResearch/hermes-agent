@@ -572,6 +572,16 @@ def test_teardown_takes_back_what_a_dotenv_load_wrote_to_the_environment(tmp_pat
     assert (os.environ["HX_REPLACED"], os.environ["HX_CHANGED_SINCE"]) == ("before", "later")
 
 
+def test_cross_file_teardown_drops_a_previous_files_cron_pools():
+    from cron import scheduler
+
+    pool = scheduler._get_parallel_pool(1)
+    _cross_file()
+    assert not scheduler._parallel_pools and not scheduler._parallel_pool_max_workers
+    with pytest.raises(RuntimeError):
+        pool.submit(int)
+
+
 def test_a_files_first_test_gives_botocore_the_installed_ssl_context(monkeypatch):
     """botocore imported before truststore is injected still builds the injected class, not the one it imported."""
     import ssl

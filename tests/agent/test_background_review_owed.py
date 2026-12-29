@@ -81,3 +81,21 @@ def test_the_debt_is_visible_as_soon_as_the_live_turn_is_released(monkeypatch):
         assert with_owed_background_review(agent, False, False) == (True, False)
     finally:
         cleaned_up.set()
+
+
+def test_a_review_cut_off_after_a_model_reply_is_not_replayed(monkeypatch):
+    """It may already have written, and replaying it on every turn of a fast conversation never ends."""
+    from agent import background_review as br
+    for replies, owed in ((0, True), (1, False)):
+        agent = _agent(monkeypatch)
+        run = _BackgroundReviewRun()
+        run.owed_scope = (True, False)
+
+        def cut_off(run=run, **_):
+            run.cancel()
+
+        fork = types.SimpleNamespace(session_api_calls=replies, run_conversation=cut_off, release_clients=lambda: None)
+        monkeypatch.setattr(br, "build_cache_parity_fork", lambda *a, fork=fork, **k: (fork, {}, False))
+        monkeypatch.setattr(br, "_review_tool_whitelist", lambda *a: (set(), set()))
+        br._run_review_fork(agent, [], "p", None, run, br._ReviewForkState(), review_memory=True)
+        assert with_owed_background_review(agent, False, False) == (owed, False), replies

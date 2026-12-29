@@ -128,14 +128,17 @@ def _newer_release(key: str, installed: str) -> AgentCatalogEntry | None:
 
 
 @contextmanager
-def _candidate(key: str, name: str) -> Generator[_Candidate | None, None, None]:
+def _candidate(
+    key: str, name: str, *, applying: bool = False
+) -> Generator[_Candidate | None, None, None]:
     with _profile_scope(key, name) as home:
         baseline = ownership.read_baseline(home)
         installed = baseline.version if baseline else ownership.identity(home)[1]
         entry = _newer_release(key, installed)
-        if entry is not None:
-            # The saved feed can be hours old and miss a recall. Only an update on offer pays for a
-            # download; when that fails, the saved and shipped removals still apply.
+        if applying and entry is not None:
+            # The saved feed can be hours old and miss a recall. Only a write pays for a download:
+            # reviews and setup reads repeat, and must not wait on an unreachable feed each time.
+            # When the download fails, the saved and shipped removals still apply.
             agent_catalog.fetch_live_catalog(force=True)
             entry = _newer_release(key, installed)
         if entry is None:
@@ -207,7 +210,7 @@ def _apply(
 ) -> tuple[dist.InstallPlan, lifecycle.UpdatePreview]:
     if not isinstance(expected_token, str) or not expected_token.strip():
         raise ValueError("An update review token is required.")
-    with _candidate(key, name) as candidate:
+    with _candidate(key, name, applying=True) as candidate:
         if candidate is None or candidate.preview.token != expected_token:
             raise StalePreview("The update changed. Review it again.")
         if not candidate.can_apply:

@@ -610,10 +610,34 @@ def test_an_update_looks_for_a_recall_newer_than_the_saved_feed(catalog, publish
     assert published["hits"] == 0  # nothing on offer, so nothing to download for
     catalog.release()
     review = updates.preview_market_update(PULSE, COPY)
-    assert review and published["hits"] == 1
+    assert review and published["hits"] == 0  # a review reads the saved feed
     published["body"] = _feed(RECALLED)
     with pytest.raises(agent_catalog.RemovedAgentError, match="Security problem"):
         updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert published["hits"] == 1
+    assert ownership.read_baseline(home).version == "1.0.0"
+
+
+@pytest.mark.parametrize(("saved_hours_ago", "downloads"), [(1, 0), (7, 1)])
+def test_repeated_offline_reviews_do_not_repeat_the_download(
+    catalog, published, saved_hours_ago, downloads
+):
+    home = catalog.install()
+    catalog.release()
+    cache = _save_feed(home)
+    saved = time.time() - saved_hours_ago * 3600
+    os.utime(cache, (saved, saved))
+    published["hits"] = 0
+    agent_catalog._live_fetch_failed_until = 0.0
+    first = updates.preview_market_update(PULSE, COPY)
+    second = updates.preview_market_update(PULSE, COPY)
+    assert first and second and first["token"] == second["token"]
+    assert published["hits"] == downloads  # one failed attempt, then the cooldown
+    # Applying still looks for a recall, even while that cooldown runs.
+    published["body"] = _feed(RECALLED)
+    with pytest.raises(agent_catalog.RemovedAgentError, match="Security problem"):
+        updates.apply_market_update(PULSE, COPY, expected_token=second["token"])
+    assert published["hits"] == downloads + 1
     assert ownership.read_baseline(home).version == "1.0.0"
 
 

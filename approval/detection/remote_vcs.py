@@ -85,10 +85,11 @@ _PUSH_TO_REPO = (r'(?:(?:' + _PUSH_OPTION + r')*+\s++(?!-)' + _ARG_WORD
 _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?(?:main|master)["']?"""
                            + _WORD_END)
 _GRAPHQL_ENDPOINT = _GH_OPTS + r'''["']?graphql["']?''' + _WORD_END
-# GraphQL queries read from a file or stdin cannot be inspected for `mutation`: fail closed.
+# GraphQL queries read from a file or stdin cannot be inspected for `mutation`: fail closed. Only `-F` reads
+# `@file` (`-f` sends it as text); it may follow `-i` in one word (`-iF`) and take its value glued or after `=`.
 _GRAPHQL_OPAQUE_QUERY = (
     r'''\s["']?(?:--input(?:["']?(?:\s|$)|=)'''
-    r'''|(?:(?-i:-F)(?:["']?\s++|(?=["']?query["']?=))|--field(?:["']?\s++|=))["']?query["']?=["']?@)'''
+    r'''|(?:(?-i:-i*F)(?:["']?\s++|=|(?=["']?query["']?=))|--field(?:["']?\s++|=))["']?query["']?=["']?@)'''
 )
 
 REMOTE_WRITE_PATTERNS = [

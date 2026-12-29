@@ -35,6 +35,8 @@ REMOTE_WRITES = [
     "gh api graphql --field query=@reply.graphql",
     "gh api graphql --field=query=@reply.graphql",
     "gh api -F query=@reply.graphql graphql",
+    "gh api graphql -F=query=@reply.graphql",
+    "gh api graphql -iF query=@reply.graphql",
     "git push origin main", "git push -u origin HEAD:main", "git push origin :master", "git push origin --delete main",
     "git -C /repo push origin refs/heads/main", "git push --all origin", "git push --mirror",
     # Text that only looks like an exception: a field value, a comment, a push option's value.
@@ -52,6 +54,8 @@ NOT_REMOTE_WRITES = [
     # A quoted GraphQL endpoint is still a read; a remote or option value named main is not a branch.
     "gh api 'graphql' -f query='query { viewer { login } }'",
     "gh api graphql -F pr=42 -f query='query($pr: Int!) { viewer { login } }'",
+    "gh api graphql -f query='query { viewer { login } }' -F body=@notes.md",
+    "gh api graphql -f query=@reply.graphql",  # `-f` sends the text `@reply.graphql`, it reads no file
     "gh api graphql --field owner=o -f query='query { viewer { login } }'",
     "gh api graphql -f query='query { search(query: \"--input x -F query=@y\") { issueCount } }'",
     "git push main feature-x",

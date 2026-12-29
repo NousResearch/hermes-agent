@@ -19,8 +19,8 @@ def _unread_stdin() -> bool:
         mode = os.fstat(fd).st_mode
         if stat.S_ISREG(mode):
             return os.fstat(fd).st_size > os.lseek(fd, 0, os.SEEK_CUR)
-        if not stat.S_ISFIFO(mode):
-            return False  # a terminal, /dev/null, or a socket some parent handed down
+        if not (stat.S_ISFIFO(mode) or (sys.platform != "win32" and stat.S_ISSOCK(mode))):
+            return False  # a terminal or /dev/null (Node's spawn hands its children a socket)
         if sys.platform == "win32":
             import _winapi
             import msvcrt
@@ -61,7 +61,11 @@ def apply_stdin(args) -> None:
         raise StdinPromptError(f"cannot read stdin: {exc}") from exc
     if not text.strip():
         raise StdinPromptError("--stdin got no input")
-    setattr(args, field, f"{prompt}\n\n<stdin>\n{text.rstrip()}\n</stdin>")
+    # Someone else's diff or log: an @file: / @url: in it must not attach anything. The prompt's own still do.
+    from agent.context_references import inert_references
+    text = inert_references(text)
+    end = "" if text.endswith("\n") else "\n"
+    setattr(args, field, f"{prompt}\n\n<stdin>\n{text}{end}</stdin>")
 
 
 def _read_query_file(args) -> None:

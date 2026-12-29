@@ -9,7 +9,7 @@ import hermes_cli.gateway_chat_startup as startup
 from hermes_cli._parser import build_top_level_parser
 
 pytestmark = pytest.mark.platforms("posix", "windows")
-LOG = "line one\nline two \u2713\n"
+LOG = "line one \u2713\n+ see @file:secret.txt\n \n \n"  # ends like a diff whose last context rows are blank
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def launch(monkeypatch, tmp_path):
 @pytest.mark.parametrize("argv", [("-z", "review"), ("chat", "-q", "review")])
 def test_stdin_flag_appends_piped_input(launch, source, argv):
     code, sent, _ = launch(source, *argv, "--stdin")
-    assert code == 0 and sent == [f"review\n\n<stdin>\n{LOG.rstrip()}\n</stdin>"]
+    assert code == 0 and sent == ["review\n\n<stdin>\n" + LOG.replace("@", "\uff20") + "</stdin>"]
 
 
 @pytest.mark.parametrize("source", ["pipe", "file"])

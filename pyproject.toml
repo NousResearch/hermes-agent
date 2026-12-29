@@ -167,7 +167,10 @@ dependencies = [
   # FastAPI's UploadFile/Form depend on python-multipart; it is NOT pulled in
   # by fastapi itself, so the dashboard's multipart upload endpoint would 500
   # without an explicit dependency here (and in the `web` extra below).
-  "python-multipart>=0.0.9,<1; python_version >= '3.14'",
+  # 0.0.31 is the first release clear of every published advisory (GHSA-5rvq-cxj2-64vf,
+  # GHSA-v9pg-7xvm-68hf and earlier). uv.lock and the `web` extra hold a newer version; this bound
+  # keeps the core requirement from accepting an older one by itself.
+  "python-multipart>=0.0.31,<1; python_version >= '3.14'",
   "ptyprocess>=0.7.0,<1; sys_platform != 'win32' and python_version >= '3.14'",
   # Python 3.14 requires pywinpty 3.x. 3.1.2 (winpty-rs 1.0.8) no longer hands
   # the kernel freed memory for a pending ConPTY write or cancels I/O on a reused

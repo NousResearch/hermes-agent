@@ -1991,7 +1991,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           />
         </div>
       </div>
-      <div aria-hidden="true" className="hidden" data-slot="aui_sticky-prompt-edge" ref={promptEdgeRef} />
+      <div aria-hidden="true" className="aui-sticky-prompt-edge hidden" data-slot="aui_sticky-prompt-edge" ref={promptEdgeRef} />
     </div>
   )
 }

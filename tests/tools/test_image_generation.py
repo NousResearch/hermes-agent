@@ -80,15 +80,17 @@ def test_mai_image_27_routes_edits_and_sends_only_schema_keys(image_tool, monkey
     monkeypatch.setenv("FAL_KEY", "test-key")
     selected, meta = image_tool._resolve_fal_model()
     assert selected == model
-    refs = [f"https://example.com/{i}.png" for i in range(7)]
+    refs = [f"https://example.com/{i}.png" for i in range(5)]
     t2i_keys = {"prompt", "image_size", "resolution", "output_format", "background", "sync_mode"}
     for sources, endpoint in (([], model), (refs, f"microsoft/mai-image-2.7{path}/edit")):
         actual, payload = image_tool._prepare_fal_request(selected, meta, "a cup", "landscape", 42, {}, sources)
         assert actual == endpoint
         assert set(payload) <= t2i_keys | {"image_urls"} and "seed" not in payload
         assert payload["resolution"] == "1K"
-        assert payload.get("image_urls", []) == sources[:5]
+        assert payload.get("image_urls", []) == sources
         assert ("image_size" in payload) == (not sources)
+    with pytest.raises(ValueError, match="at most 5"):
+        image_tool._prepare_fal_request(selected, meta, "a cup", "landscape", 42, {}, [*refs, refs[0]])
 
 
 class TestFalCatalog:

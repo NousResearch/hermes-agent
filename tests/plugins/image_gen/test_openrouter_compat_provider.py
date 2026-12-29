@@ -239,9 +239,11 @@ class TestLiveCatalog:
             monkeypatch.setattr(provider, "_live_models", lambda: chat)
             monkeypatch.setattr(provider, "_image_api_live_models", lambda: images)
 
-        assert providers["openrouter"].list_models() == [
-            {"id": flare, "display": "Image API" if images_live else "Chat", "replaces": "openai/gpt-image-1-mini"}
-        ]
+        rows = {row["id"]: row for row in providers["openrouter"].list_models()}
+        assert rows.pop(flare) == {
+            "id": flare, "display": "Image API" if images_live else "Chat", "replaces": "openai/gpt-image-1-mini"}
+        # /images/models down: every other retired pick's successor stays selectable; live rows alone decide otherwise.
+        assert set(rows) == (set() if images_live else {"microsoft/mai-image-2.7", "microsoft/mai-image-2.7-flash"})
         assert providers["nous"].list_models() == [{"id": flare, "display": "Chat"}]
         assert all("replaces" not in row for row in chat + images)
 

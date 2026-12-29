@@ -395,12 +395,21 @@ class TestEventFilter:
         ("generic", "standard", "X-GitLab-Event", "Merge Request Hook",
          {"object_kind": "merge_request", "event_type": "merge_request"}),
         ("gitlab", "standard", "X-GitLab-Event", "Push Hook", {"type": "push"}),
+        # The same template on a route that is not pinned to gitlab but lists GitLab's header name.
+        ("generic", "standard", "X-GitLab-Event", "Push Hook", {"type": "push"}),
+        (None, "standard", "X-GitLab-Event", "Push Hook", {"event_type": "push"}),
     ])
     async def test_a_provider_delivery_still_takes_its_event_from_the_header(
             self, pin, family, header, event, payload):
         """GitLab's signing token and a forwarder that re-signs GitHub or GitLab deliveries keep working:
         GitHub's body names no event in text, and GitLab's spells it differently from the header."""
         assert await self._post(pin, family, payload, {header: event}, [event]) == (202, event)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("events", [["comment"], None])  # None: an empty ``events:`` key
+    async def test_a_gitlab_event_name_the_route_does_not_list_leaves_the_signed_event_type(self, events):
+        assert await self._post("generic", "standard", {"type": "comment"}, {"X-GitLab-Event": "Push Hook"},
+                                events) == (202, "comment")
 
     @pytest.mark.asyncio
     async def test_a_numeric_event_type_still_matches_a_route_that_lists_it(self):

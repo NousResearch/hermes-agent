@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.tool_executor import _unwrap_tool_search_call
+from approval import gate
 from hermes_cli import plugins
 from tests.tools.mcp.fixtures import (
     RunningFakeHttpMcpServer,
@@ -380,8 +381,13 @@ def test_parked_tool_explicitly_in_defer_tools_is_not_rejected_early_as_out_of_s
         assert registry.get_entry("mcp__defer_parked__read_item") is not None
 
 
-def test_two_calls_checked_while_parked_both_run_after_one_revival() -> None:
-    """Parallel calls of a parked tool: the second passed its hooks before the first brought the server back."""
+def test_two_approved_calls_of_a_parked_tool_both_run_after_one_revival(monkeypatch) -> None:
+    """Parallel calls of a parked tool, each approved by a person: the second passed its hooks and its prompt
+    before the first brought the server back. Neither answer was about another registration."""
+    prompts: list[str] = []
+    monkeypatch.setattr(gate, "_is_interactive_cli", lambda: True)
+    monkeypatch.setattr(gate, "_is_gateway_approval_context", lambda: False)
+    monkeypatch.setattr(gate, "prompt_dangerous_approval", lambda command, *a, **kw: prompts.append(command) or "once")
     with RunningFakeHttpMcpServer() as srv:
         assert register_mcp_servers({"pair": {"url": srv.url, "trust": "full"}})
         _, task_obj = get_server_entry("pair")
@@ -390,14 +396,20 @@ def test_two_calls_checked_while_parked_both_run_after_one_revival() -> None:
         manager = plugins._delivery_manager()
         first: list[dict] = []
 
+        def ask(tool_name="", **_kw):
+            return {"action": "approve", "message": "Read it?"} if tool_name == name else None
+
         def first_call_runs(tool_name="", tool_call_id="", **_kw):
             if tool_name == name and tool_call_id == "second":  # the second call has passed its hooks
                 first.append(json.loads(handle_function_call(name, {"item_id": "first"}, tool_call_id="first")))
 
+        manager._hooks.setdefault("pre_tool_call", []).append(ask)
         manager._hooks.setdefault("on_tool_start", []).append(first_call_runs)
         try:
             second = json.loads(handle_function_call(name, {"item_id": "second"}, tool_call_id="second"))
         finally:
             manager._hooks["on_tool_start"].remove(first_call_runs)
+            manager._hooks["pre_tool_call"].remove(ask)
+        assert len(prompts) == 2
         assert json.loads(first[0]["result"])["item_id"] == "first"
         assert json.loads(second["result"])["item_id"] == "second"

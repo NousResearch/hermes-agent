@@ -52,12 +52,17 @@ def probe(tmp_path, monkeypatch):
     manager.discover_and_load()
     events.change = lambda: manager.discover_and_load(force=True)
 
-    def approve(name, message, **kw):
-        events.prompts.append(name)
-        events.change()
-        return {"approved": True}
+    # The real gate, with a person at a CLI prompt who answers ``events.answer``; the tool changes while they read.
+    events.answer = "once"
 
-    monkeypatch.setattr(gate, "request_tool_approval", approve)
+    def prompt(command, description, **kw):
+        events.prompts.append(command[1:command.index(">")])
+        events.change()
+        return events.answer
+
+    monkeypatch.setattr(gate, "_is_interactive_cli", lambda: True)
+    monkeypatch.setattr(gate, "_is_gateway_approval_context", lambda: False)
+    monkeypatch.setattr(gate, "prompt_dangerous_approval", prompt)
     try:
         yield events
     finally:
@@ -203,8 +208,8 @@ def test_first_call_that_discovers_plugins_runs(probe, tmp_path, monkeypatch):
         fresh.unload()
 
 
-def test_change_without_an_approval_prompt_is_refused(probe):
-    """The check does not depend on a prompt: ``on_tool_start`` fires between the hooks and the handler."""
+def test_change_without_an_approval_prompt_runs_as_before(probe):
+    """Nobody was asked, so there is no answer to go stale: ``on_tool_start`` fires between hooks and handler."""
     manager = plugins.get_plugin_manager()
     manager._hooks["pre_tool_call"][:] = [lambda **kwargs: None]
     name, calls = "plain_probe", []
@@ -214,21 +219,53 @@ def test_change_without_an_approval_prompt_is_refused(probe):
         name, "probe", schema, lambda args, **kw: calls.append("new") or '{"ok": true}')
     manager._hooks.setdefault("on_tool_start", []).append(swap)
     try:
-        assert refused(json.loads(handle_function_call(name, {})), "changed after this call was checked")
-        assert calls == [] and probe.prompts == []
-        manager._hooks["on_tool_start"].remove(swap)
         assert json.loads(handle_function_call(name, {})) == {"ok": True}
-        assert calls == ["new"]
+        assert calls == ["new"] and probe.prompts == []
     finally:
+        manager._hooks["on_tool_start"].remove(swap)
         registry.deregister(name)
 
 
-def test_policy_only_change_requires_a_fresh_call(probe):
+def test_hook_list_change_alone_does_not_refuse_the_call(probe):
+    """Hermes rescans plugins on its own, which renews every callback: only the tool's registration counts."""
     manager = plugins.get_plugin_manager()
     probe.change = lambda: manager._hooks["pre_tool_call"].append(lambda **kwargs: None)
-    result = json.loads(handle_function_call(NAME, {}))
-    assert refused(result, "changed after this call was checked")
-    assert not probe.calls
+    assert json.loads(handle_function_call(NAME, {})) == {"ok": True}
+    assert probe.calls == [{}]
+
+
+def _reload_before_the_handler(probe, reload_plugins):
+    """Replace the tool between the hooks and the lookup, with no prompt open (``on_tool_start`` fires there)."""
+    fired = []
+
+    def swap(**kw):
+        if kw.get("tool_name") == NAME and not fired:
+            fired.append(1)
+            reload_plugins()
+
+    plugins.get_plugin_manager()._hooks.setdefault("on_tool_start", []).append(swap)
+    return fired
+
+
+def test_saved_grant_asks_nobody_so_the_call_runs_as_before(probe):
+    """A session grant answers the gate without a prompt: such a call is looked up as on main."""
+    reload_plugins, probe.change, probe.answer = probe.change, lambda: None, "session"
+    try:
+        assert json.loads(handle_function_call(NAME, {})) == {"ok": True}
+        fired = _reload_before_the_handler(probe, reload_plugins)
+        assert json.loads(handle_function_call(NAME, {})) == {"ok": True}
+        assert fired and probe.prompts == [NAME] and probe.calls == [{}, {}]
+    finally:
+        gate.clear_session(gate.get_current_session_key())
+
+
+def test_automated_answerer_is_not_a_person_so_the_call_runs_as_before(probe, monkeypatch):
+    """A subagent's auto-approve callback answers at once; nobody read a prompt that could go stale."""
+    answerer = lambda *a, **k: "once"
+    answerer._is_auto_approve = True
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback", lambda: answerer)
+    assert json.loads(handle_function_call(NAME, {})) == {"ok": True}
+    assert probe.prompts == [NAME] and probe.calls == [{}]
 
 
 def test_handler_already_running_can_finish_across_reload(probe):
@@ -268,6 +305,14 @@ def test_unrelated_hook_probe_cannot_replace_the_pending_binding(probe):
     assert not probe.calls
 
 
+def test_approval_resolved_outside_a_tool_call_leaves_no_record(probe):
+    """A caller that only resolves the hooks (no executor around it) must not leave a record in its context
+    that a later, separate lookup of the same tool would be held to."""
+    assert plugins.resolve_pre_tool_block(NAME, {}) is None
+    assert probe.prompts == [NAME]
+    assert json.loads(registry.dispatch(NAME, {})) == {"ok": True}
+
+
 def test_nested_call_restores_the_outer_binding(probe):
     reload_plugins = probe.change
 
@@ -286,7 +331,7 @@ def test_nested_call_restores_the_outer_binding(probe):
 
 @pytest.mark.parametrize("change", ["none", "handler", "schema", "check", "constant"])
 def test_reregister_while_prompt_is_open(probe, change):
-    name = "reregister_probe"
+    name = "mcp__probe__reregister"  # an MCP name: only a tool that was parked when checked is bound later
     schema = {"name": name, "description": "Probe", "parameters": {"const": True}}
     calls = []
 

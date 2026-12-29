@@ -1,10 +1,17 @@
-"""Keep one pre_tool_call decision paired with one registry registration.
+"""Keep a person's answer about a tool call paired with the registration it was given for.
 
 An outer agent executor can run policy and then delegate to handle_function_call
 with hooks skipped. Nested calls that run their own policy replace the binding
 locally. Nothing here takes a plugin lock or waits: hook delivery reads its
-tables without one, and a registration or callback that is not the one recorded
-before the hooks ran refuses the call.
+tables without one.
+
+Only a call a person was asked about (a plugin hook's ``approve`` that the gate
+put to them) is held to the registration recorded before the hooks ran. A call
+nobody was asked about has no answer that could go stale and is looked up as it
+always was: Hermes re-registers unchanged tools on its own (a plugin rescan on a
+provider lookup that misses, a memory provider load, MCP reconnects), and an
+unattended or parallel call must not be refused for that. The hook list is not
+compared for the same reason: a rescan gives every callback a new object.
 """
 
 from __future__ import annotations
@@ -18,13 +25,13 @@ from typing import Any
 @dataclass(frozen=True)
 class _Binding:
     name: str
-    manager: Any
     entry: Any
-    callbacks: tuple
+    asked: bool = False
 
 
 _OUTSIDE = object()
 _current = ContextVar("tool_binding", default=_OUTSIDE)
+_prompted = ContextVar("tool_binding_prompted", default=False)
 
 
 @contextmanager
@@ -44,13 +51,32 @@ def begin_policy(name: str) -> None:
         _current.set(name)
 
 
-def bind_policy(manager, name) -> None:
-    """Record what the policy pass that starts now decides on. Called before delivery reads the
-    callbacks, so a change that lands in between also differs when the call is dispatched."""
+def bind_policy(name) -> None:
+    """Record the registration the policy pass that starts now decides on. Called before the hooks
+    run, so a registration that lands while they run also differs when the call is dispatched."""
     from tools.registry import registry  # health: allow PLC0415 -- avoid loading the registry at agent import
 
     if name and _current.get() == name:
-        _current.set(_Binding(name, manager, registry.get_entry(name), manager.iter_hook_callbacks("pre_tool_call")))
+        _current.set(_Binding(name, registry.get_entry(name)))
+
+
+def expect_prompt() -> None:
+    """A plugin's approval request starts: a prompt of an earlier request in this context does not count."""
+    _prompted.set(False)
+
+
+def note_prompt(answerer=None) -> None:
+    """The approval gate goes on to ask (approval/gate.py). A saved grant, a bypass and an unattended mode
+    return before this, and an automated answerer (a subagent's auto-approve callback) is not a person."""
+    if not getattr(answerer, "_is_auto_approve", False):
+        _prompted.set(True)
+
+
+def note_asked(name: str) -> None:
+    """A person approved this call just now: hold it to the registration they were asked about."""
+    bound = _current.get()
+    if _prompted.get() and isinstance(bound, _Binding) and bound.name == name:
+        _current.set(replace(bound, asked=True))
 
 
 def bind_revival(name: str, entry) -> None:
@@ -67,20 +93,12 @@ def resolve_entry(registry, name, scope):
 
     entry = registry.get_entry(name, scope=scope)
     bound = _current.get()
-    if not isinstance(bound, _Binding) or bound.name != name:
+    if not isinstance(bound, _Binding) or bound.name != name or not bound.asked:
         return entry, None
-    from hermes_cli.plugins import get_plugin_manager  # health: allow PLC0415 -- plugin runtime depends on registry
-
-    manager = get_plugin_manager()
-    callbacks = manager.iter_hook_callbacks("pre_tool_call")
-    same_policy = manager is bound.manager and len(callbacks) == len(bound.callbacks) and all(
-        a is b for a, b in zip(callbacks, bound.callbacks)
-    )
     if entry is None and bound.entry is not None:
         return None, tool_error(f"Tool '{name}' was removed after this call was checked. It did not run. "
                                 "Refresh the tool list.", executed=False)
-    if not same_policy or entry is not bound.entry:
-        return None, tool_error(f"Tool '{name}' or the plugin hooks that check it changed after this call was "
-                                "checked. It did not run. Check its description and call it again for a "
-                                "fresh check.", executed=False)
+    if entry is not bound.entry:
+        return None, tool_error(f"Tool '{name}' changed after this call was checked. It did not run. Check its "
+                                "description and call it again for a fresh check.", executed=False)
     return entry, None

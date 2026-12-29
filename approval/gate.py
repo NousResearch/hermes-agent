@@ -58,6 +58,7 @@ from approval.provenance import allowlisted_result, nearest_saved_rule, preappro
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
 from gateway.session_finite import hermes_launched_turn, unattended_turn
+from tools.tool_binding import note_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -1665,6 +1666,7 @@ def _run_approval_gate(
                        "HERMES_GATEWAY_SESSION to require approval.", *log_args)
         return _approved()
 
+    note_prompt(approval_callback)  # a person is asked from here on (tools/tool_binding.py)
     return _human_decision(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key, preview=preview,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,

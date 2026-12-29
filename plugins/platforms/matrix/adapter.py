@@ -1960,17 +1960,17 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _resolve_message_context(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict,
-        relates_to: dict, mention_claimed: bool = False,
+        relates_to: dict, claimed_by: Optional[str] = None,
         voice_gate: Optional[VoiceGate] = None) -> Optional[tuple]:
         """Shared mention/thread/DM gating. Returns (body, is_dm, chat_type, thread_id,
-        display_name, source) or None when the message should be dropped. ``mention_claimed``
-        marks a parked voice claimed by the sender's follow-up bare @mention; ``voice_gate`` is
+        display_name, source) or None when the message should be dropped. ``claimed_by``
+        is the bare @mention event that claimed this parked voice, read along with it; ``voice_gate`` is
         the in-flight mark of a parkable voice, released once the park decision is made."""
         identity = await self._resolve_room_identity(room_id)
         is_dm = await self._is_dm_room(room_id)
         chat_type = "dm" if is_dm else "group"
         thread_id = _thread_root(relates_to)
-        is_mentioned = mention_claimed or self._content_mentions_bot(body, source_content)
+        is_mentioned = bool(claimed_by) or self._content_mentions_bot(body, source_content)
         if not is_dm:
             # Whitelist first: non-listed rooms are dropped even when @mentioned (DMs exempt).
             if self._allowed_rooms and room_id not in self._allowed_rooms:
@@ -2036,6 +2036,8 @@ class MatrixAdapter(BasePlatformAdapter):
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
         self._background_read_receipt(source, event_id)
+        if claimed_by:  # the newest event last: the read marker must end on the mention
+            self._background_read_receipt(source, claimed_by)
         return body, is_dm, chat_type, thread_id, display_name, source
 
     async def _extract_reply_context(
@@ -2099,10 +2101,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 voice_id, voice_content, voice_relates = parked
                 await self._handle_media_message(
                     room_id, sender, voice_id, event_ts, voice_content, voice_relates, "m.audio",
-                    mention_claimed=True)
-                # The claim receipted the voice. "group": a voice is only parked outside DMs.
-                self._background_read_receipt(
-                    self.build_source(chat_id=room_id, chat_type="group", user_id=sender), event_id)
+                    claimed_by=event_id)
                 return
         msg_event = await self._build_inbound_event(
             room_id, sender, event_id, _normalize_matrix_bang_command(body), source_content, relates_to)
@@ -2115,7 +2114,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _handle_media_message(
         self, room_id: str, sender: str, event_id: str, event_ts: float, source_content: dict,
-        relates_to: dict, msgtype: str, mention_claimed: bool = False) -> None:
+        relates_to: dict, msgtype: str, claimed_by: Optional[str] = None) -> None:
         body = source_content.get("body", "") or ""
         url = source_content.get("url", "")
         if url and not str(url).startswith("mxc://"):
@@ -2146,10 +2145,10 @@ class MatrixAdapter(BasePlatformAdapter):
         # non-allowlisted room must not pull media onto the host only to drop it.
         # First await: mark a voice that may park in-flight so a concurrent bare mention waits for it.
         gate = self._parked_voices.begin(room_id, sender) if self._voice_may_park(
-            room_id, body, source_content, relates_to, mention_claimed) else None
+            room_id, body, source_content, relates_to, bool(claimed_by)) else None
         try:
             ctx = await self._resolve_message_context(
-                room_id, sender, event_id, body, source_content, relates_to, mention_claimed=mention_claimed,
+                room_id, sender, event_id, body, source_content, relates_to, claimed_by=claimed_by,
                 voice_gate=gate)
         finally:
             if gate is not None:

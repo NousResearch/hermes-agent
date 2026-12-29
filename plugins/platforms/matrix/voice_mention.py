@@ -116,7 +116,7 @@ class ParkedVoices:
     def claim(self, room_id: str, sender: str, before: int) -> Optional[ParkedVoice]:
         """Pop the sender's newest parked voice for this room that began before ``before``
         (``mark()`` taken when the bare mention arrived); older ones are dropped, later voices
-        stay for their own mention. The caller re-dispatches it with ``mention_claimed=True``."""
+        stay for their own mention. The caller re-dispatches it with ``claimed_by`` set."""
         self._prune()
         key = (room_id, sender)
         entries = self._parked.get(key, [])

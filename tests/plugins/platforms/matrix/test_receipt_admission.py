@@ -4,12 +4,15 @@ there told strangers that the bot is running and reads the room (#159149)."""
 import asyncio
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from gateway import run as gateway_run
 from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.pairing import PairingStore
+from gateway.profile_routing import parse_profile_routes
+from plugins.platforms.matrix.rooms import receipts
 
 ROOM = "!room:example.org"
 BOT = "@bot:example.org"
@@ -34,7 +37,7 @@ def adapter(monkeypatch):
     runner.config, runner.pairing_stores = GatewayConfig(), {}
     runner.pairing_store = SimpleNamespace(is_approved=lambda platform, user_id: False)
     runner.adapters = {Platform.MATRIX: adapter}
-    adapter.set_authorization_check(runner._make_adapter_auth_check(Platform.MATRIX))
+    adapter.gateway_runner = runner
     adapter._text_batch_delay_seconds = 0
     adapter._startup_ts = time.time() - 10
     adapter._get_display_name = AsyncMock(return_value="Someone")
@@ -77,12 +80,100 @@ async def test_receipts_keep_arrival_order_while_the_policy_loads(adapter):
     loaded = asyncio.Event()
     waits = [loaded.wait]
 
-    async def prepare():
+    authorize = adapter.gateway_runner._authorize_source_prepared
+
+    async def authorize_when_loaded(source):
         if waits:
             await waits.pop()()
-    adapter._authorization_check.prepare = prepare
+        return await authorize(source)
+    adapter.gateway_runner._authorize_source_prepared = authorize_when_loaded
     adapter._dm_rooms[ROOM] = True
     hello = {"msgtype": "m.text", "body": "hello"}
     assert await _receipts(adapter, FRIEND, hello, hello) == []
     loaded.set()
     assert await _receipts(adapter, FRIEND) == ["$e0", "$e1"]
+
+
+IN_THREAD = {"m.relates_to": {"rel_type": "m.thread", "event_id": "$root"}}
+
+
+@pytest.fixture
+def multiplexed(adapter, tmp_path, monkeypatch):
+    """The same bot on a gateway that also serves ``ops`` and ``team_b``; nobody is on an allowlist."""
+    from agent import secret_scope
+
+    home = tmp_path / "hh"
+    served = [("default", home), *((name, home / "profiles" / name) for name in ("ops", "team_b"))]
+    for _name, path in served:
+        path.mkdir(parents=True)
+        (path / ".env").write_text("")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("MATRIX_ALLOWED_USERS")
+    runner = adapter.gateway_runner
+    runner.config = GatewayConfig(multiplex_profiles=True)
+    runner._primary_profile_name, runner._profile_adapters = "default", {}
+    runner.pairing_stores = {name: PairingStore(profile=name) for name in ("default", "ops", "team_b")}
+    runner.pairing_store = runner.pairing_stores["default"]
+    before = secret_scope.is_multiplex_active()
+    secret_scope.set_multiplex_active(True)
+    with patch("hermes_cli.profiles.profiles_to_serve", return_value=served), \
+            patch("hermes_cli.profiles.get_profile_dir", side_effect=lambda name: home / "profiles" / name), \
+            patch("hermes_cli.profiles.profile_exists", return_value=True):
+        yield adapter
+    secret_scope.set_multiplex_active(before)
+
+
+@pytest.mark.parametrize(("contents", "read"), [
+    pytest.param([{**MENTION, **IN_THREAD}], ["$e0"], id="mention"),
+    pytest.param([{**VOICE, **IN_THREAD}, MENTION], ["$e0", "$e1"], id="parked-voice-claim"),
+])
+@pytest.mark.parametrize("paired_in_routed", [True, False])
+@pytest.mark.parametrize(("owner", "route"), [
+    pytest.param("default", {"guild_id": "example.org"}, id="server-route"),
+    pytest.param("default", {"thread_id": "$root"}, id="thread-route"),
+    pytest.param("team_b", {"chat_id": ROOM}, id="secondary-bot-room-route"),
+])
+@pytest.mark.asyncio
+async def test_a_routed_room_asks_the_profile_that_answers_it(
+        multiplexed, owner, route, paired_in_routed, contents, read):
+    """The gateway looks a routed sender up in the target profile's pairings, not in the bot's own."""
+    adapter, runner = multiplexed, multiplexed.gateway_runner
+    if owner != "default":
+        adapter.set_owner_profile(owner)
+        runner.adapters, runner._profile_adapters = {}, {owner: {Platform.MATRIX: adapter}}
+    runner.config.profile_routes = parse_profile_routes(
+        [{"name": "r", "platform": "matrix", "profile": "ops", "bot_profile": owner, **route}])
+    store = runner.pairing_stores["ops" if paired_in_routed else owner]
+    assert store.approve_code("matrix", store.generate_code("matrix", FRIEND))
+    adapter._dm_rooms[ROOM] = False
+    await _receipts(adapter, FRIEND, *contents)
+    while pending := list(receipts._pending):  # the policy is read off the loop
+        await asyncio.gather(*pending)
+    assert await _receipts(adapter, FRIEND) == (read if paired_in_routed else [])
+    message = adapter.handle_message.await_args.args[0]
+    assert runner._is_user_authorized_for_source(message.source) is paired_in_routed
+
+
+@pytest.mark.asyncio
+async def test_a_route_to_an_unserved_profile_gets_no_receipt(multiplexed):
+    """The gateway drops these messages, so the sender's pairing with the bot's own profile does not count."""
+    runner = multiplexed.gateway_runner
+    runner.config.profile_routes = parse_profile_routes(
+        [{"name": "r", "platform": "matrix", "profile": "gone", "chat_id": ROOM}])
+    store = runner.pairing_store
+    assert store.approve_code("matrix", store.generate_code("matrix", FRIEND))
+    await _receipts(multiplexed, FRIEND, MENTION)
+    while pending := list(receipts._pending):
+        await asyncio.gather(*pending)
+    assert await _receipts(multiplexed, FRIEND) == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError, SystemExit])
+@pytest.mark.asyncio
+async def test_a_failed_access_check_costs_only_its_own_receipt(adapter, error):
+    """An unreachable config backend raises a SystemExit; from a background task that would end the gateway."""
+    runner = adapter.gateway_runner
+    runner._authorize_source_prepared = AsyncMock(side_effect=[error("config unavailable"), True])
+    adapter._dm_rooms[ROOM] = True
+    hello = {"msgtype": "m.text", "body": "hello"}
+    assert await _receipts(adapter, FRIEND, hello, hello) == ["$e1"]

@@ -7,38 +7,41 @@ Uses agent/usage_pricing.py for route-aware, versioned pricing instead of a stat
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
-def _get_pricing(model: str, provider: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Look up pricing via the existing usage_pricing module.
+class _PricingUnavailable(RuntimeError):
+    """agent.usage_pricing could not be imported; only then is the fallback table used."""
 
-    Returns dict with input_cost_per_million, output_cost_per_million, or None.
-    """
-    try:
-        from agent.usage_pricing import get_pricing_entry
-        entry = get_pricing_entry(model, provider=provider)
-        if entry is None:
-            return None
-        result = {}
-        if entry.input_cost_per_million is not None:
-            result["input"] = float(entry.input_cost_per_million)
-        if entry.output_cost_per_million is not None:
-            result["output"] = float(entry.output_cost_per_million)
-        if entry.cache_read_cost_per_million is not None:
-            result["cache_read"] = float(entry.cache_read_cost_per_million)
-        if entry.cache_write_cost_per_million is not None:
-            result["cache_write"] = float(entry.cache_write_cost_per_million)
-        return result if result else None
-    except ImportError:
+
+def _pricing_entry_to_rates(entry: Any, provider: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Convert a usage_pricing.PricingEntry to the tool's rate dict, or None without input/output rates."""
+    result: Dict[str, Any] = {}
+    if entry.input_cost_per_million is not None:
+        result["input"] = float(entry.input_cost_per_million)
+    if entry.output_cost_per_million is not None:
+        result["output"] = float(entry.output_cost_per_million)
+    if entry.cache_read_cost_per_million is not None:
+        result["cache_read"] = float(entry.cache_read_cost_per_million)
+    if entry.cache_write_cost_per_million is not None:
+        result["cache_write"] = float(entry.cache_write_cost_per_million)
+    if "input" not in result or "output" not in result:
         return None
+    if provider:
+        result["provider"] = provider
+    source = getattr(entry, "source", None)
+    if source:
+        result["pricing_source"] = source
+    version = getattr(entry, "pricing_version", None)
+    if version:
+        result["pricing_version"] = version
+    return result
 
 
-# Fallback catalog when usage_pricing is not importable (e.g. tests).
-# Covers the most common models with approximate rates ($/MTok).
+# Fallback catalog used ONLY when agent.usage_pricing cannot be imported (e.g. a stripped
+# test harness). Normal lookups never fall back to it: an unpriceable model stays unknown.
 _FALLBACK_RATES: Dict[str, Dict[str, Any]] = {
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "provider": "anthropic"},
-    "claude-sonnet-4-5": {"input": 3.0, "output": 15.0, "provider": "anthropic"},
     "claude-haiku-4-5": {"input": 1.0, "output": 5.0, "provider": "anthropic"},
     "gpt-4o": {"input": 2.5, "output": 10.0, "provider": "openai"},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60, "provider": "openai"},
@@ -47,16 +50,116 @@ _FALLBACK_RATES: Dict[str, Dict[str, Any]] = {
     "gemini-2.5-pro": {"input": 0.50, "output": 1.50, "provider": "google"},
 }
 
+# Provider priority when a bare model id appears in more than one catalog provider.
+_PROVIDER_PRIORITY = (
+    "anthropic", "openai", "google", "deepseek", "fireworks", "minimax", "minimax-cn", "bedrock", "openrouter",
+)
+
+
+def _official_catalog() -> List[Dict[str, Any]]:
+    """Every route-priced model from agent.usage_pricing's official snapshot.
+
+    Raises _PricingUnavailable when usage_pricing cannot be imported, so callers can decide
+    to use the tiny fallback; a normal import with no entry for a model is NOT an import error.
+    """
+    try:
+        from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
+    except ImportError as exc:
+        raise _PricingUnavailable(str(exc)) from exc
+    rows: List[Dict[str, Any]] = []
+    for (prov, model), entry in sorted(_OFFICIAL_DOCS_PRICING.items()):
+        rates = _pricing_entry_to_rates(entry, provider=prov)
+        if rates is None:
+            continue
+        rows.append({"model": model, "provider": prov, **rates})
+    return rows
+
+
+def known_models() -> List[Dict[str, Any]]:
+    """Priced model rows from the existing usage_pricing catalog (fallback only on import failure)."""
+    try:
+        return _official_catalog()
+    except _PricingUnavailable:
+        return [
+            {"model": name, **rates}
+            for name, rates in sorted(_FALLBACK_RATES.items())
+        ]
+
+
+def _supported_providers() -> List[str]:
+    """Providers present in the catalog, in priority order."""
+    seen = {row["provider"] for row in known_models() if row.get("provider")}
+    ordered = [p for p in _PROVIDER_PRIORITY if p in seen]
+    return ordered + sorted(seen - set(ordered))
+
+
+def _split_provider_prefix(model: str) -> Tuple[Optional[str], str]:
+    """'anthropic/claude-opus-4-6' -> ('anthropic', 'claude-opus-4-6'); bare ids unchanged."""
+    if "/" in model:
+        prefix, rest = model.split("/", 1)
+        if prefix.strip().lower() in set(_PROVIDER_PRIORITY):
+            return prefix.strip().lower(), rest
+    return None, model
+
+
+def _infer_provider(model: str) -> Optional[str]:
+    """Infer a catalog provider for a bare model id (e.g. claude-opus-4-6 -> anthropic)."""
+    lowered = model.strip().lower()
+    providers = sorted(
+        {row["provider"] for row in known_models() if row["model"].lower() == lowered and row.get("provider")},
+        key=lambda p: _PROVIDER_PRIORITY.index(p) if p in _PROVIDER_PRIORITY else len(_PROVIDER_PRIORITY),
+    )
+    return providers[0] if providers else None
+
+
+def _get_pricing(model: str, provider: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Look up pricing via the existing usage_pricing module.
+
+    Raises _PricingUnavailable only when agent.usage_pricing cannot be imported. Returns None
+    when the pricing catalog genuinely has no entry for this route/model (never a fallback).
+    When *provider* is omitted it is inferred from a 'provider/model' prefix, usage_pricing's
+    billing route, or the official catalog (so claude-opus-4-6 resolves to anthropic).
+    """
+    try:
+        from agent.usage_pricing import get_pricing_entry, resolve_billing_route
+    except ImportError as exc:
+        raise _PricingUnavailable(str(exc)) from exc
+
+    prefix_provider, query_model = _split_provider_prefix(model.strip())
+    if provider:
+        query_provider: Optional[str] = provider.strip().lower()
+    elif prefix_provider:
+        query_provider = prefix_provider
+    else:
+        route = resolve_billing_route(query_model)
+        if route.provider and route.provider not in {"unknown", ""}:
+            query_model, query_provider = route.model, route.provider
+        else:
+            query_provider = _infer_provider(query_model)
+
+    entry = get_pricing_entry(query_model, provider=query_provider)
+    if entry is None:
+        return None
+    return _pricing_entry_to_rates(entry, provider=query_provider)
+
 
 def _resolve_rates(model: str, provider: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Resolve pricing for a model, trying usage_pricing then fallback."""
-    pricing = _get_pricing(model, provider=provider)
+    """Resolve pricing for a model via usage_pricing; fallback ONLY when it is not importable."""
+    try:
+        pricing = _get_pricing(model, provider=provider)
+    except _PricingUnavailable:
+        return _fallback_rates(model)
     if pricing and "input" in pricing and "output" in pricing:
+        resolved_provider = pricing.get("provider") or (provider.strip().lower() if provider else _infer_provider(model))
+        if resolved_provider:
+            pricing["provider"] = resolved_provider
         return pricing
-    fb = _FALLBACK_RATES.get(model)
-    if fb:
-        return fb
     return None
+
+
+def _fallback_rates(model: str) -> Optional[Dict[str, Any]]:
+    fb = _FALLBACK_RATES.get(model)
+    return dict(fb) if fb else None
 
 
 def _validate_tokens(value: Any, name: str) -> int:
@@ -68,6 +171,12 @@ def _validate_tokens(value: Any, name: str) -> int:
     if v < 0:
         return 0
     return v
+
+
+def _cost_for(rates: Dict[str, Any], input_tokens: int, output_tokens: int) -> Tuple[float, float, float]:
+    input_cost = (input_tokens / 1_000_000) * rates["input"]
+    output_cost = (output_tokens / 1_000_000) * rates["output"]
+    return input_cost, output_cost, input_cost + output_cost
 
 
 def cost_optimizer(
@@ -84,7 +193,7 @@ def cost_optimizer(
         model: Specific model to analyze (omit for all models comparison)
         input_tokens: Estimated input tokens (default 1000, must be >= 0)
         output_tokens: Estimated output tokens (default 500, must be >= 0)
-        provider: Compare costs across specific provider
+        provider: Compare costs across specific provider (inferred for model lookups if omitted)
 
     Returns:
         JSON string with cost analysis and optimization recommendations
@@ -93,20 +202,27 @@ def cost_optimizer(
     output_tokens = _validate_tokens(output_tokens, "output_tokens")
 
     result: Dict[str, Any] = {"success": True}
+    catalog = known_models()
 
     if model:
         rates = _resolve_rates(model, provider=provider)
         if rates is None:
             return json.dumps({
                 "success": False,
-                "error": f"Unknown model: {model}. Try a full model ID like 'claude-sonnet-4-6' or 'gpt-4o'.",
+                "error": (
+                    f"Unknown model: {model}"
+                    f"{' for provider ' + provider if provider else ''}. "
+                    "Try a full model ID like 'claude-sonnet-4-6', 'claude-opus-4-6', or 'gpt-4o' "
+                    "(optionally as 'provider/model'), or pass provider explicitly."
+                ),
             })
-        input_cost = (input_tokens / 1_000_000) * rates["input"]
-        output_cost = (output_tokens / 1_000_000) * rates["output"]
-        total_cost = input_cost + output_cost
+        input_cost, output_cost, total_cost = _cost_for(rates, input_tokens, output_tokens)
 
         result["analysis"] = {
             "model": model,
+            "provider": rates.get("provider"),
+            "pricing_source": rates.get("pricing_source", "fallback"),
+            "pricing_version": rates.get("pricing_version"),
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "costs": {
@@ -119,20 +235,27 @@ def cost_optimizer(
         }
 
         alt_models = []
-        for alt_name in _FALLBACK_RATES:
-            if alt_name == model:
+        seen_alt: set = set()
+        query_model = _split_provider_prefix(model.strip())[1]
+        for row in catalog:
+            alt_name, alt_provider = row["model"], row.get("provider")
+            anchor = (alt_name, alt_provider)
+            if anchor in seen_alt:
                 continue
-            alt_rates = _resolve_rates(alt_name)
+            seen_alt.add(anchor)
+            if alt_name == query_model and (not provider or alt_provider == provider.strip().lower()):
+                continue
+            if provider and alt_provider != provider.strip().lower():
+                continue
+            alt_rates = _pricing_entry_to_rates_from_row(row)
             if alt_rates is None:
                 continue
-            alt_input = (input_tokens / 1_000_000) * alt_rates["input"]
-            alt_output = (output_tokens / 1_000_000) * alt_rates["output"]
-            alt_total = alt_input + alt_output
+            alt_input, alt_output, alt_total = _cost_for(alt_rates, input_tokens, output_tokens)
             savings = total_cost - alt_total
-
             if savings > 0.001:
                 alt_models.append({
                     "model": alt_name,
+                    "provider": alt_provider,
                     "total_cost": round(alt_total, 6),
                     "savings": round(savings, 6),
                     "savings_pct": round((savings / total_cost) * 100, 1) if total_cost > 0 else 0,
@@ -143,21 +266,35 @@ def cost_optimizer(
             result["alternatives"] = alt_models[:5]
             cheapest = alt_models[0]
             result["recommendation"] = (
-                f"Switch to {cheapest['model']} to save ${cheapest['savings']:.4f} "
+                f"Switch to {cheapest['model']} ({cheapest['provider']}) to save ${cheapest['savings']:.4f} "
                 f"({cheapest['savings_pct']}%) on this request."
             )
 
     else:
         comparisons = []
-        for m_name, m_rates in _FALLBACK_RATES.items():
-            if provider and m_rates.get("provider") != provider:
+        provider_filter = provider.strip().lower() if provider else None
+        if provider_filter and provider_filter not in _supported_providers():
+            return json.dumps({
+                "success": False,
+                "error": (
+                    f"Unknown provider: {provider}. Supported providers: "
+                    + ", ".join(_supported_providers())
+                ),
+            })
+        seen: set = set()
+        for row in catalog:
+            m_name, m_rates = row["model"], row
+            m_provider = row.get("provider", "unknown")
+            if provider_filter and m_provider != provider_filter:
                 continue
-            input_cost = (input_tokens / 1_000_000) * m_rates["input"]
-            output_cost = (output_tokens / 1_000_000) * m_rates["output"]
-            total = input_cost + output_cost
+            anchor = (m_name, m_provider)
+            if anchor in seen:
+                continue
+            seen.add(anchor)
+            input_cost, output_cost, total = _cost_for(m_rates, input_tokens, output_tokens)
             comparisons.append({
                 "model": m_name,
-                "provider": m_rates.get("provider", "unknown"),
+                "provider": m_provider,
                 "total_cost": round(total, 6),
                 "input_cost": round(input_cost, 6),
                 "output_cost": round(output_cost, 6),
@@ -173,12 +310,19 @@ def cost_optimizer(
 
             result["summary"] = {
                 "models_compared": len(comparisons),
-                "cheapest": {"model": cheapest["model"], "cost": cheapest["total_cost"]},
-                "most_expensive": {"model": most_expensive["model"], "cost": most_expensive["total_cost"]},
+                "cheapest": {"model": cheapest["model"], "provider": cheapest["provider"], "cost": cheapest["total_cost"]},
+                "most_expensive": {"model": most_expensive["model"], "provider": most_expensive["provider"], "cost": most_expensive["total_cost"]},
                 "cost_ratio": round(ratio, 1),
             }
 
     return json.dumps(result, ensure_ascii=False)
+
+
+def _pricing_entry_to_rates_from_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Rate dict from a catalog row; None when input/output rates are missing."""
+    if "input" not in row or "output" not in row:
+        return None
+    return row
 
 
 def check_cost_optimizer_requirements() -> bool:
@@ -191,12 +335,13 @@ COST_OPTIMIZER_SCHEMA = {
         "Analyze API costs and provide optimization recommendations.\n\n"
         "Compare costs across models, identify savings opportunities,\n"
         "and get recommendations for cost-effective alternatives.\n\n"
-        "Uses route-aware pricing from the agent's pricing catalog.\n\n"
+        "Uses route-aware pricing from agent/usage_pricing.py (official provider pricing catalog);\n"
+        "provider is inferred for bare model ids when omitted.\n\n"
         "Parameters:\n"
         "- model: Specific model to analyze (omit for all models comparison)\n"
         "- input_tokens: Estimated input tokens (default 1000, must be >= 0)\n"
         "- output_tokens: Estimated output tokens (default 500, must be >= 0)\n"
-        "- provider: Filter by provider"
+        "- provider: Filter by provider (or pin the route for a model)"
     ),
     "parameters": {
         "type": "object",
@@ -217,7 +362,7 @@ COST_OPTIMIZER_SCHEMA = {
             },
             "provider": {
                 "type": "string",
-                "description": "Filter by provider",
+                "description": "Filter by provider (or pin the route for a model lookup)",
             },
             "task_id": {
                 "type": "string",

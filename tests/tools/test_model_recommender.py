@@ -66,19 +66,36 @@ class TestModelRecommender:
         assert task_type == "explain"
         assert complexity <= 0.5
 
-    def test_openrouter_provider_includes_all_models(self):
-        """openrouter should map to all models since it routes to multiple providers."""
-        from tools.model_recommender import PROVIDER_MODELS, MODEL_COST_PER_MTOK
-        assert "openrouter" in PROVIDER_MODELS
-        assert len(PROVIDER_MODELS["openrouter"]) == len(MODEL_COST_PER_MTOK)
+    def test_openrouter_not_advertised_as_provider(self):
+        """openrouter has no static pricing catalog here, so it is not an advertised provider."""
+        from tools.model_recommender import MODEL_RECOMMEND_SCHEMA, _supported_providers
+        enum = MODEL_RECOMMEND_SCHEMA["parameters"]["properties"]["preferred_provider"]["enum"]
+        assert "openrouter" not in enum
+        assert "openrouter" not in _supported_providers()
+        assert "anthropic" in enum and "openai" in enum
 
-    def test_openrouter_filtering_works(self):
-        """Filtering by openrouter should return all candidates (no filtering)."""
+    def test_openrouter_request_rejected_instead_of_silently_unfiltered(self):
+        """preferred_provider='openrouter' must be distinguishable from an unfiltered call."""
         from tools.model_recommender import model_recommend
-        output = model_recommend("Write code", preferred_provider="openrouter")
-        data = json.loads(output)
+        unfiltered = json.loads(model_recommend("Write code"))
+        assert unfiltered["success"] is True
+        assert unfiltered["recommendations"]
+        out = json.loads(model_recommend("Write code", preferred_provider="openrouter"))
+        assert out["success"] is False
+        assert "openrouter" in out["error"]
+        assert "recommendations" not in out
+
+    def test_candidates_derived_from_pricing_catalog(self):
+        """Candidates come from the usage_pricing catalog, beyond the old static 7-model table."""
+        from tools.cost_optimizer import known_models
+        from tools.model_recommender import model_recommend
+        anthropic_catalog = [r for r in known_models() if r["provider"] == "anthropic"]
+        assert len(anthropic_catalog) > 2
+        assert any(r["model"] == "claude-opus-4-6" for r in anthropic_catalog)
+        data = json.loads(model_recommend("Write a complex algorithm", preferred_provider="anthropic"))
         assert data["success"] is True
-        assert len(data["recommendations"]) >= 1
+        assert data["recommendations"]
+        assert all(r["provider"] == "anthropic" for r in data["recommendations"])
 
 
 class TestModelRecommenderSchema:
@@ -90,7 +107,7 @@ class TestModelRecommenderSchema:
         assert "preferred_provider" in props
         assert "task_id" in props
 
-    def test_openrouter_in_enum(self):
+    def test_openrouter_not_in_enum(self):
         from tools.model_recommender import MODEL_RECOMMEND_SCHEMA
         enum = MODEL_RECOMMEND_SCHEMA["parameters"]["properties"]["preferred_provider"]["enum"]
-        assert "openrouter" in enum
+        assert "openrouter" not in enum

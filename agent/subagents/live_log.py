@@ -39,10 +39,14 @@ _KICKOFF_MAX = 500
 _STREAM_BUFFER_FLUSH_CHARS = 4000
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
 _WHITESPACE_RE = re.compile(r"\s+")
-# A private key block that has begun and not ended, on one line: the masking knows it only by its end or its lines.
+# A begin line with key text behind it (16 lowercase letters and slashes are a path). Looked for once the finished
+# blocks are masked, so this one has no end line of its own.
 _OPEN_KEY_RE = re.compile(
-    r"-----BEGIN[A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?!.*-----END[A-Z ]*PRIVATE KEY)"
-    r"(?:\\[nr]|[^A-Za-z]){0,12}(?:[A-Za-z0-9+/=]{16}|(?:Version|Comment|Hash|Charset|Proc-Type|DEK-Info): ).*")
+    r"-----BEGIN[A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:\\[nr]|[^A-Za-z]){0,12}(?:(?![a-z/]{16})[A-Za-z0-9+/=]{16}|(?:Version|Comment|Hash|Charset|Proc-Type|DEK-Info): ).*")
+_WITHHELD = "[line withheld: redaction unavailable]"
+# When no cut of a whole buffer is clean, how much of its end is looked at alone for one.
+_BUFFER_END_CHARS = 2000
 
 
 def show_transcript_paths() -> bool:
@@ -97,22 +101,45 @@ def _redact(text: str) -> str:
         from agent.redact import redact_sensitive_text
         return redact_sensitive_text(text, force=True) or ""
     except Exception:  # pragma: no cover - core module; never leak on failure
-        return "[line withheld: redaction unavailable]"
+        return _WITHHELD
 
 
-def _split_at(text: str) -> int:
-    """Where to end the first line of *text*: at the cap, else in front of the secret there, else behind it.
+def _hide_keys(text: str) -> str:
+    """Mask the private key blocks of one-line *text*; one without its end line is masked up to the end of the text."""
+    try:
+        from agent.redact import _redact_private_key_blocks  # health: allow PLC0415 -- same late import as _redact
+        return _OPEN_KEY_RE.sub("[REDACTED PRIVATE KEY]", _redact_private_key_blocks(text))
+    except Exception:  # health: allow BLE001 -- as in _redact: withhold, and let the buffer drain
+        return _WITHHELD
+
+
+def _clean_split(text: str, at: int) -> int:
+    """The cut nearest to *at*, in front of it if there is one, that no secret spans; 0 when there is none.
     ``clean_cut`` vouches for the side it keeps only. Both sides are written here, so masking them apart has to
     give what masking them together gives."""
-    cap = _STREAM_BUFFER_FLUSH_CHARS
-    if len(text) <= cap:
-        return len(text)
-    whole = _redact(text)
+    whole = _redact(_hide_keys(text))
     for keep in ("head", "tail"):
-        for cut in _candidates(text, cap, 0, len(text), keep):
-            if _redact(text[:cut]) + _redact(text[cut:]) == whole:
+        for cut in _candidates(text, at, 0, len(text), keep):
+            if _redact(_hide_keys(text[:cut])) + _redact(_hide_keys(text[cut:])) == whole:
                 return cut
-    return len(text)
+    return 0
+
+
+def _split_at(text: str, goes_on: bool) -> int:
+    """Where to end the first line of *text*: at the cap, else in front of the secret there, else behind it."""
+    if len(text) <= _STREAM_BUFFER_FLUSH_CHARS:
+        return len(text)
+    cut = _clean_split(text, _STREAM_BUFFER_FLUSH_CHARS)
+    if cut or not goes_on:
+        return cut or len(text)
+    # What stands far apart can spoil every cut: a URL turns the masking of lowercase settings off for the whole text,
+    # and a key without an end line masks all that follows it. The end of the buffer is no safe place either, a secret
+    # may still be coming in there: end in front of the last key, else at a cut that is clean for what is around it.
+    begin, rest = text.rfind("-----BEGIN"), len(text) - _BUFFER_END_CHARS
+    if begin > 0:
+        return begin
+    cut = _clean_split(text[rest:], _BUFFER_END_CHARS // 2)
+    return rest + cut if cut else text.rstrip().rfind(" ") + 1 or len(text)
 
 
 def _joined(*parts: str) -> str:
@@ -221,11 +248,9 @@ class LiveTranscriptWriter:
         The caller holds ``_stream_lock``."""
         # Cut the text as it is masked later, on one line: a header's value can stand on the line below its name.
         text = _WHITESPACE_RE.sub(" ", "".join(self._stream_buf))
-        if not keep:
-            text = _OPEN_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
         while len(text) > keep:
-            cut = _split_at(text[:_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS])
-            self.assistant_text(text[:cut])
+            cut = _split_at(text[:_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS], goes_on=keep > 0)
+            self.assistant_text(_hide_keys(text[:cut]))
             text = text[cut:]
         self._stream_buf, self._stream_len = [text] if text else [], len(text)
 

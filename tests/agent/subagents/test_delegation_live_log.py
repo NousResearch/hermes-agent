@@ -11,6 +11,7 @@ Covers:
 
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -525,6 +526,99 @@ def test_text_after_a_mentioned_or_finished_private_key_is_kept():
     body = w.path.read_text(encoding="utf-8")
     assert "line was found in agent/subagents/progress/handlers" in body
     assert "[REDACTED PRIVATE KEY] and the documentation/reference/pages follow" in body
+
+
+_KEY_BODY = "\n" + "\n".join([_PEM_LINE] * 12) + "\n"
+_BEGIN, _END = "-----BEGIN ", "-----END "
+_PEM_NAME, _PGP_NAME = "PRIVATE KEY", "PGP PRIVATE KEY BLOCK"
+
+
+@pytest.mark.parametrize("key", [
+    *[_BEGIN + name + "-----" + _KEY_BODY + (_END + name + "-----")[:-cut]
+      for name in (_PEM_NAME, "RSA " + _PEM_NAME, _PGP_NAME) for cut in (1, 3, 5, 8)],
+    _BEGIN + _PGP_NAME + "-----" + _KEY_BODY + _END + "PGP " + _PEM_NAME + "-----",
+    _BEGIN + _PEM_NAME + "-----" + _KEY_BODY + _END + _PEM_NAME + " BLOCK-----",
+    _BEGIN + _PEM_NAME + "-----" + _KEY_BODY + _BEGIN + _PGP_NAME + "-----" + _KEY_BODY + _END + _PGP_NAME + "-----",
+    _BEGIN + _PGP_NAME + "-----" + _KEY_BODY + _PEM,
+    "private_key=" + _BEGIN + _PEM_NAME + "-----" + _KEY_BODY,
+    _BEGIN + _PEM_NAME + "-----" + _KEY_BODY * 7,
+])
+@pytest.mark.parametrize("before", ["", "word " * 900], ids=["at-the-start", "behind-the-cut"])
+@pytest.mark.parametrize("after", ["", " word" * 4000], ids=["reply-ends", "reply-goes-on"])
+def test_a_private_key_without_its_own_end_line_is_not_logged(key, before, after):
+    """An end line counts only when the masking pairs it with that begin line."""
+    w = LiveTranscriptWriter("deleg_key_end", 0, "g")
+    text = before + "here it is: " + key + after
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.finalize({"status": "interrupted"})
+    body = w.path.read_text(encoding="utf-8")
+    assert _PEM_LINE[:12] not in body
+    assert ("here " if after else "here it is: ") in body, "the text in front of the key is shown"
+
+
+@pytest.mark.parametrize("after", ["", " word" * 4000], ids=["reply-ends", "reply-goes-on"])
+def test_a_path_behind_a_mentioned_begin_line_is_kept(after):
+    w = LiveTranscriptWriter("deleg_key_path", 0, "g")
+    w.add_stream_delta("After `" + _BEGIN + _PEM_NAME + "-----`, documentation/reference/pages explains it." + after)
+    w.finalize({"status": "completed"})
+    assert "documentation/reference/pages explains it." in w.path.read_text(encoding="utf-8")
+
+
+def test_a_reply_is_withheld_and_not_kept_when_the_masking_is_unavailable(monkeypatch):
+    w = LiveTranscriptWriter("deleg_no_masking", 0, "g")
+    monkeypatch.setitem(sys.modules, "agent.redact", None)
+    for _ in range(3):
+        w.add_stream_delta("plain words " * 1200)
+        assert w._stream_len < _WINDOW
+    w.finalize({"status": "completed"})
+    body = w.path.read_text(encoding="utf-8")
+    assert "plain words" not in body
+    assert "assistant| [line withheld: redaction unavailable]" in body
+
+
+def test_a_private_key_behind_one_without_an_end_line_is_not_logged():
+    """The first key masks all that follows it, so no cut in front of the second one looks clean."""
+    w = LiveTranscriptWriter("deleg_two_keys", 0, "g")
+    text = _BEGIN + _PEM_NAME + "-----" + _KEY_BODY + "word " * 1700
+    text += _PEM.replace(_PEM_LINE, "\n".join([_PEM_LINE] * 3)) + " word" * 3000
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.finalize({"status": "completed"})
+    body = w.path.read_text(encoding="utf-8")
+    assert _PEM_LINE[:12] not in body
+    assert "word word" in body
+
+
+_WINDOW = _STREAM_BUFFER_FLUSH_CHARS + dll.CONTEXT_CHARS
+_SK = "sk-" + "proj-" + "aBcD1234eFgH5678" * 3 + "TAILpartOfTheKey"
+_URL, _SETTING = "see https://example.com/docs ", "app.password=" + "Hunter2Hunter2 "
+
+
+@pytest.mark.parametrize(("first", "last", "secret"), [
+    (_SETTING, _URL, _SK),
+    ("openai_key=" + "Hunter2Hunter2 ", _URL, _SK),
+    (_URL, _SETTING, _SK),
+    (_BEGIN + _PEM_NAME + "----- ", _END + _PEM_NAME + "----- ", _SK),
+    (_URL, _SETTING, "openai_key=" + _SK),
+    (_SETTING, "", "https://example.com/" + _SK),
+    (_SETTING, _URL, "x-api-key: " + _SK[8:]),
+    (_SETTING, _SETTING + "word " * 386, "https://example.com/" + _SK),
+], ids=["setting-then-url", "lowercase-key-then-url", "url-then-setting", "key-lines-far-apart", "in-a-setting", "in-a-url",
+        "in-a-header", "in-a-url-soon-after-a-setting"])
+@pytest.mark.parametrize("inside", [20, 50, 64])
+def test_a_streamed_secret_across_the_end_of_the_buffer_is_redacted(first, last, secret, inside):
+    """A URL switches the masking of lowercase settings off for the whole text, so masking two sides apart hides
+    more than masking them together. That is no reason to cut at the end of the buffer, where nothing was checked."""
+    w = LiveTranscriptWriter("deleg_buffer_end", 0, "g")
+    room = _WINDOW - len(first) - len(last) - len(secret) + inside
+    text = first + ("word " * _WINDOW)[:room - 1] + " " + last + secret + " and that is all " + "word " * 3000
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert "TAILpart" not in body
+    assert body.count("| ") > 4
 
 
 class _WatchedLock:

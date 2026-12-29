@@ -535,6 +535,12 @@ def test_dashlane_lists_cards_as_payment_items_with_configured_origins(fake_dcli
     assert card.origin == "https://other.test"
     assert list(card.allowed_origins) == ["https://other.test", "https://shop.test"]
 
+    int_key = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe),
+                                    "card_origins": {4242: "https://int-key.test"}})
+    int_key.unlock("correct horse")
+    card = next(m for m in int_key.list_items() if m.kind == "payment")
+    assert card.origin == "https://int-key.test"
+
 
 def test_dashlane_card_secret_maps_to_hermes_payment_fields(fake_dcli):
     from agent.vault_backends.dashlane import DashlaneLoginBackend

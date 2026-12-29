@@ -177,12 +177,14 @@ class DashlaneLoginBackend(LoginBackend):
         so a card is fillable once the user maps one of its keys (last-4, Dashlane id, handle)
         to the exact origin(s) they trust it on.
         """
-        table = self.cfg.get("card_origins")
-        if not isinstance(table, dict):
+        raw_table = self.cfg.get("card_origins")
+        if not isinstance(raw_table, dict):
             return []
+        table = {str(key): value for key, value in raw_table.items()}
         bare_id = card_id.strip("{}")
+        last4 = str(card.get("cardNumberLastDigits") or "").strip()
         keys = (f"{self.prefix}card:{card_id}", f"card:{bare_id}", card_id, bare_id,
-                str(card.get("cardNumberLastDigits") or "").strip())
+                last4, last4.lstrip("0"))
         out: list[str] = []
         seen: set[str] = set()
         for key in keys:

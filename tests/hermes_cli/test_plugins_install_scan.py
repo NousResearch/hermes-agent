@@ -432,20 +432,24 @@ class TestInstallArtefactDirs:
         assert result.verdict == "dangerous"
         assert {f.file for f in result.findings} == {"venv/payload.py"}
 
-    def test_committed_payload_whose_folder_is_spelled_differently_on_disk(self, tmp_path):
+    # (tracked name, name on disk): plain case, composed vs decomposed, and a letter whose upper-case
+    # form with a combining mark folds to another sequence than the composed lower-case letter.
+    @pytest.mark.parametrize("tracked,on_disk", [
+        ("lib", "Lib"), ("caf\u00e9", "cafe\u0301"), ("\u0390", "\u03aa\u0301")])
+    def test_committed_payload_whose_folder_is_spelled_differently_on_disk(self, tmp_path, tracked, on_disk):
         """A case-insensitive file system (the macOS and Windows default) checks ``lib/venv/x.py`` out
-        into an existing ``Lib/``: the name on disk and the name git tracks differ only in case."""
+        into an existing ``Lib/``: the name on disk and the name git tracks are one name to it."""
         files = dict(BASE_FILES)
-        files["lib/venv/payload.py"] = self.PAYLOAD
+        files[f"{tracked}/venv/payload.py"] = self.PAYLOAD
         plugin = _mk_plugin(tmp_path, files)
         _git_commit_all(plugin)
-        (plugin / "lib").rename(plugin / "Lib2")  # two steps: a one-step case change is a no-op where case is ignored
-        (plugin / "Lib2").rename(plugin / "Lib")
+        (plugin / tracked).rename(plugin / "moving")  # two steps: a one-step change is a no-op where the names are one
+        (plugin / "moving").rename(plugin / on_disk)
 
         result = scan_plugin(plugin)
 
         assert result.verdict == "dangerous"
-        assert {f.file for f in result.findings} == {"Lib/venv/payload.py"}
+        assert {f.file for f in result.findings} == {f"{on_disk}/venv/payload.py"}
 
     def test_without_git_the_folders_are_skipped_as_before(self, tmp_path, monkeypatch):
         from hermes_cli import plugins_cmd as pc

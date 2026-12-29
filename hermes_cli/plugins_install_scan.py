@@ -144,8 +144,9 @@ def _git_tracked_paths(plugin_dir: Path, *pathspec: str) -> frozenset[str]:
 def _folded(rel: str) -> str:
     """*rel* as a file system that ignores case or composes Unicode (the macOS and Windows defaults)
     compares it: there ``lib/venv/x.py`` is checked out into an existing ``Lib/``, so the name on disk
-    and the name in the index differ for one tracked file."""
-    return unicodedata.normalize("NFC", rel).casefold()
+    and the name in the index differ for one tracked file. Normalized before AND after the fold (Unicode
+    canonical caseless matching): folding a composed letter can yield a sequence that composes differently."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", rel).casefold())
 
 
 def _walk(plugin_dir: Path) -> Iterator[tuple[Path, str]]:

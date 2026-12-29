@@ -18,17 +18,15 @@ _BRACKET_OR_COMMA_RE = re.compile(r"\$\{[^}\n]{1,100}\}|[(),]")
 
 
 def deletes_over_split_list(script: str) -> bool:
-    """Whether *script*, the text from the ``powershell`` word on, has both. Commas in a method call (``Replace('a',
-    $b + 'c')``) separate arguments and build no list."""
+    """Whether *script*, one ``powershell`` command, has both. Commas in a method call (``$s.Replace('a', $b + 'c')``)
+    separate arguments and build no list; those in a cmdlet's brackets (``rm('a', $b + 'c')``) do."""
     if not _DELETE_VERB_RE.search(script):
         return False
     in_call = [False]
     for match in _BRACKET_OR_COMMA_RE.finditer(script):
         token, start = match[0], match.start()
         if token == "(":
-            before = re.search(r"[\w-]*$", script[max(0, start - 40):start])
-            word = before[0].lower() if before else ""
-            in_call.append(bool(word) and word not in ("in", "foreach", "if", "while", "return"))
+            in_call.append(bool(re.search(r"(?:\.|::)\w+$", script[max(0, start - 80):start])))
         elif token == ")":
             if len(in_call) > 1:
                 in_call.pop()

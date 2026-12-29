@@ -62,6 +62,9 @@ def smart_cli(monkeypatch):
     r"""powershell -Command "rm -Recurse -Force @('C:\a', $env:APPDATA + '\npm-cache')" """,
     r"""powershell -c "$p = 'C:\a', $env:APPDATA + '\npm-cache'; Get-ChildItem $p -Recurse -File | ri -Force" """,
     "powershell -c \"$p = @('C:\\a', $env:APPDATA + '\\b')\nrm $p -Recurse -Force\"",
+    r"""powershell -c "Remove-Item('C:\a', $env:APPDATA + '\b') -Recurse -Force" """,
+    r"""powershell -c "$n = $s.Replace('a', 'b'); $p = 'C:\a', $env:APPDATA + '\b'; rm $p -Recurse" """,
+    r"""powershell -c "Get-Date" && """ + REPORTED,
     r"""powershell -c 'Remove-Item -Recurse -Path @("C:\a", $env:APPDATA + "\npm-cache")'""",
 ])
 def test_a_person_decides_even_when_the_reviewer_would_approve(smart_cli, command):
@@ -83,6 +86,8 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
 
 @pytest.mark.parametrize("command", [
     r"""powershell -c "$p = 'C:\a', $env:APPDATA + '\b'; Get-ChildItem $p" """,
+    r"""powershell -c "Get-ChildItem 'C:\a', $env:APPDATA + '\b'" > out.txt; cat out.txt; rm out.txt""",
+    "pwsh ./build.ps1 && awk '{print $1, $2 + $3}' r.txt > s.txt && rm r.txt",
     """git commit -m "powershell Remove-Item: $p = @('a', $x + 'b') splits" """,
     """grep -n Remove-Item a.ps1; awk '{x = ($1, $2 + $3)}' f""",
 ])
@@ -91,7 +96,7 @@ def test_a_list_without_a_delete_keeps_its_rule(command):
 
 
 def test_long_lists_are_read_quickly():
-    script = "Remove-Item $p; " + "x(, (, $b, " * 20_000 + "$x[" * 20_000
+    script = "Remove-Item $p; " + "$a.x(, (, $b, " * 20_000 + "$x[" * 20_000
     started = time.monotonic()
     assert not deletes_over_split_list(script)
     assert time.monotonic() - started < 5

@@ -1880,15 +1880,16 @@ def _execution_flag_findings_both_reads(command: str):
         yield from _execution_flag_findings(_normalize_command_for_detection(text))
 
 
-def _powershell_start(command: str) -> int | None:
-    """Offset of the first powershell/pwsh the command runs, also by a quoted or backslash path and behind ``cmd /c``."""
+def _powershell_deletes_split_list(command: str) -> bool:
+    """:func:`deletes_over_split_list` for each powershell/pwsh command on the line, also by a quoted or backslash path
+    and behind ``cmd /c``. Each is read to its own end: an ``rm`` or an awk list in a later command is not its script."""
     if not re.search(r"powershell|pwsh", command, re.IGNORECASE):
-        return None
-    for start, _, word, *_ in _iter_shell_command_word_spans(command):
-        if re.search(r"(?:powershell|pwsh)(?:\.exe)?$", _deobfuscate_shell_word_for_detection(word), re.IGNORECASE):
-            return start
-    launched = re.search(_PS_EXE_AT_COMMAND_POSITION, command, re.IGNORECASE)
-    return launched.start() if launched else None
+        return False
+    starts = [start for start, _, word, *_ in _iter_shell_command_word_spans(command) if re.search(
+        r"(?:powershell|pwsh)(?:\.exe)?$", _deobfuscate_shell_word_for_detection(word), re.IGNORECASE)]
+    if not starts and (launched := re.search(_PS_EXE_AT_COMMAND_POSITION, command, re.IGNORECASE)):
+        starts = [launched.end()]
+    return any(deletes_over_split_list(_shell_command_segment(command, start)) for start in dict.fromkeys(starts))
 
 
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
@@ -1906,8 +1907,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         # (`do shell script "rm ..."` would otherwise surface as a guardian-reviewable rm rule).
         yield from sorted(classify_osascript(unicodedata.normalize("NFKC", command.replace("\x00", ""))))
         # Manual-only too, so ahead of the general PowerShell delete rows.
-        if (start := _powershell_start(command)) is not None and deletes_over_split_list(command[start:]):
-            yield PS_SPLIT_LIST_DELETE_DESCRIPTION
+        yield from [PS_SPLIT_LIST_DELETE_DESCRIPTION] * _powershell_deletes_split_list(command)
     patterns = DANGEROUS_PATTERNS_COMPILED if only is None else [
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]

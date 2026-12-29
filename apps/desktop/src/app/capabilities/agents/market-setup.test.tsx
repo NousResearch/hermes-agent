@@ -71,7 +71,8 @@ function mount(
   client = queryClient,
   machine = connectionId,
   extra?: (req: { path: string; method?: string; body?: unknown; connectionId?: string; profile?: string }) => unknown,
-  item = entry
+  item = entry,
+  { url = `/?agent=${id}`, listed }: { url?: string; listed?: Promise<unknown> } = {}
 ) {
   if (item !== entry) {
     vi.stubGlobal(
@@ -89,6 +90,7 @@ function mount(
       return { name: body.name, warnings: [] }
     }
     if (path === catalog) {
+      await listed
       return { entries: [item], installed: names.map(name => ({ id, name, display_name: name })) }
     }
     if (path.startsWith(`${catalog}/setup?`)) {
@@ -107,7 +109,7 @@ function mount(
   })
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/?agent=${id}`]}>
+      <MemoryRouter initialEntries={[url]}>
         <AgentsTab
           scope={{ ...scope, key: `${machine}::work`, profile: { ...scope.profile, connectionId: machine } }}
         />
@@ -197,6 +199,32 @@ it('adds the machine’s bundled release while the hosted feed lists a newer one
   await click('Add agent')
   await waitFor(() => expect(posts()).toHaveLength(1))
   expect(posts()[0].body).toMatchObject({ id, expected_version: '1.0' })
+})
+
+it.each([
+  ['version', '2.0', ref],
+  ['plugin pin', '1.0', 'b'.repeat(40)]
+])('moves a sheet opened early to the machine’s release when its %s differs', async (_what, version, pin) => {
+  const own = { ...entry, version: '1.0', bundled: true, repo: '', sha: '' }
+  const hosted = { ...own, version, plugins: [{ name: 'art', ref: pin, required: false }] }
+  queryClient.setQueryData(['public-catalog', 'agents'], parseAgentCatalog([hosted]))
+  const listed = Promise.withResolvers<void>()
+  const read = (name: string | null) => ({ ...setup(name), version: '1.0' })
+  mount([], read, queryClient, connectionId, undefined, own, { url: '/', listed: listed.promise })
+  // The same card is in the featured row and in the list.
+  fireEvent.click(screen.getAllByRole('button', { name: paper.title })[0])
+  const add = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add agent' })
+  expect(within(screen.getByRole('dialog')).getByText(version)).toBeTruthy()
+  expect(add().disabled).toBe(true)
+  listed.resolve()
+  await waitFor(() => expect(add().disabled).toBe(false))
+  expect(within(screen.getByRole('dialog')).getByText('1.0')).toBeTruthy()
+  fireEvent.click(add())
+  await waitFor(() => expect(posts()).toHaveLength(1))
+  expect(posts()[0].body).toMatchObject({ id, expected_version: '1.0' })
+  // Closing still works, and nothing reopens it.
+  await click('Close')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
 function simulateReview(onInstall: () => void) {

@@ -1,230 +1,261 @@
 /**
- * #95279: the Bot Mode model picker's catalog read must always SETTLE, and it
- * must not churn the network on every surface remount.
+ * The bot's model field opens the composer's own catalog menu. Exercised
+ * through the real `ModelCatalogMenu`, because the shared menu IS the feature:
+ * only configured providers, with search, staged into the dialog's form.
  *
- * The read rides the BOT's own socket — a second, lazily dialed pool backend
- * that can wedge (cold pool spawn, dropped remote hop) without the primary
- * socket noticing. Two defects made the picker unusable while Bots was active:
- *
- *   1. The RPC had no deadline, so a wedged dial left it pending forever and
- *      the spinner never settled ("model picker never settles").
- *   2. Every fetch forced `refresh: true`, bypassing the react-query cache, so
- *      each Bots view remount (tab re-front, dialog reopen, pane visibility
- *      flip) knocked the picker back into loading and discarded the staged
- *      selection mid-edit.
- *
- * Pinned here through the real component: bounded settlement into the
- * free-text fallback, one cached unforced read across remounts, and no
- * dispatch at all for a row whose connection is gone.
+ * Also pinned: the catalog read rides the BOT's own route, and a wedged bot
+ * socket (#95279) ends in an error rather than endless loading rows.
  */
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { translateBots } from './i18n-test-helper'
 import { ModelPicker } from './model-picker'
 import type { RosterRow } from './types'
 
 const { hostMock } = vi.hoisted(() => ({
-  hostMock: {
-    request: vi.fn(),
-    requestProfile: vi.fn(),
-    state: { connectionId: { get: () => 'local' }, gateway: { get: () => 'open' }, profile: { get: () => 'default' } }
-  }
+  hostMock: { request: vi.fn(), requestProfile: vi.fn() }
 }))
 
 vi.mock('@hermes/plugin-sdk', async () => {
-  const { useQuery } = await import('@tanstack/react-query')
-  const { catalogProviderMatches, useI18n } = await vi.importActual<typeof HermesSdk>('@hermes/plugin-sdk')
+  const sdk = await vi.importActual<typeof HermesSdk>('@hermes/plugin-sdk')
 
-  return {
-    Button: (props: React.ComponentProps<'button'>) => <button {...props} />,
-    catalogProviderMatches,
-    GlyphSpinner: () => <span data-testid="spinner" />,
-    host: hostMock,
-    Input: (props: React.ComponentProps<'input'>) => <input {...props} />,
-    Select: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    SelectContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    SelectItem: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    SelectTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    SelectValue: () => null,
-    useI18n,
-    usePluginI18n: () => translateBots,
-    useQuery
-  }
+  return { ...sdk, host: { ...sdk.host, ...hostMock }, usePluginI18n: () => translateBots }
 })
 
-vi.mock('./shared', () => ({ ID: 'hermes-bots' }))
+const CATALOG = {
+  providers: [
+    { models: ['claude-sonnet-5-5', 'claude-opus-5-5'], name: 'Claude Code', slug: 'claude-code' },
+    { models: ['glm-5'], name: 'OpenCode Go', slug: 'opencode-go' }
+  ]
+}
+
+const localBot = { name: 'scout' } as RosterRow
 
 const remoteBot = {
   connectionId: 'remote-a',
-  name: 'default',
+  name: 'scout',
   remoteSource: true,
-  route: { connectionId: 'remote-a', mode: 'remote', profile: 'default', targetProfile: 'backend-default' },
-  sourceScoped: true,
-  targetProfile: 'backend-default'
+  route: { connectionId: 'remote-a', mode: 'remote', profile: 'scout', targetProfile: 'backend-scout' },
+  sourceScoped: true
 } as RosterRow
 
-/** One client per render group, so "did the remount refetch?" is a real
- *  question about the cache rather than about a fresh store. */
-let client: QueryClient
+const onChange = vi.fn()
 
-function mount(bot: null | RosterRow) {
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+function mount(
+  bot: RosterRow,
+  initial = { model: '', provider: '' },
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
+  function Form() {
+    const [value, setValue] = useState(initial)
+
+    return (
+      <ModelPicker
+        bot={bot}
+        onChange={next => {
+          onChange(next)
+          setValue(next)
+        }}
+        value={value}
+      />
+    )
+  }
+
+  return render(
+    <QueryClientProvider client={client}>
+      <Form />
+    </QueryClientProvider>
   )
-
-  return render(<ModelPicker bot={bot} onChange={vi.fn()} value={{ model: '', provider: '' }} />, { wrapper })
 }
 
-/** Mount with the selection a saved bot profile would carry into the editor. */
-function mountWithSelection(bot: null | RosterRow, value: { model: string; provider: string }) {
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  )
+const openMenu = () => fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' })
 
-  return render(<ModelPicker bot={bot} onChange={vi.fn()} value={value} />, { wrapper })
-}
-
-/** The fallback the picker paints when the catalog is unavailable. */
-const isFreeText = (container: HTMLElement) =>
-  Boolean(container.querySelector('input[placeholder*="omnirouter"]')) &&
-  !container.querySelector('[data-testid="spinner"]')
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+  Element.prototype.hasPointerCapture = vi.fn(() => false)
+  Element.prototype.releasePointerCapture = vi.fn()
+})
 
 beforeEach(() => {
-  vi.clearAllMocks()
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  hostMock.request.mockResolvedValue(CATALOG)
+  hostMock.requestProfile.mockResolvedValue(CATALOG)
 })
 
 afterEach(() => {
+  cleanup()
   vi.useRealTimers()
+  vi.clearAllMocks()
 })
 
-describe('a bot gateway that never answers', () => {
-  it('settles into the free-text fallback instead of spinning forever', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    hostMock.requestProfile.mockReturnValue(new Promise(() => undefined))
+describe('picking a model', () => {
+  it('filters by search and stages provider and model together', async () => {
+    mount(localBot)
+    openMenu()
+    await screen.findByText(/sonnet/i)
 
-    const { container } = mount(remoteBot)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'glm' } })
+    await waitFor(() => expect(screen.queryByText(/sonnet/i)).toBeNull())
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
 
-    expect(container.querySelector('[data-testid="spinner"]')).toBeTruthy()
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ model: 'glm-5', provider: 'opencode-go' }))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    expect(screen.getByRole('button').textContent).toContain('opencode-go: glm-5')
+  })
 
-    await vi.advanceTimersByTimeAsync(30_000)
-    await waitFor(() => expect(isFreeText(container)).toBe(true))
+  it('picks on click, with no options submenu to open', async () => {
+    mount(localBot)
+    openMenu()
+
+    const row = (await screen.findByText(/opus/i)).closest('[role="menuitem"]')!
+
+    expect(row.getAttribute('aria-haspopup')).toBeNull()
+    fireEvent.click(row)
+
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ model: 'claude-opus-5-5', provider: 'claude-code' }))
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('shift-click stars a row without picking it or closing the menu', async () => {
+    mount(localBot)
+    openMenu()
+    fireEvent.click((await screen.findByText(/opus/i)).closest('[role="menuitem"]')!, { shiftKey: true })
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeTruthy()
+  })
+
+  it('goes back to inheriting', async () => {
+    mount(localBot, { model: 'glm-5', provider: 'opencode-go' })
+    openMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: /inherit/i }))
+
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ model: '', provider: '' }))
   })
 })
 
 describe('the catalog read', () => {
-  it('rides the bot’s own route, unforced, and survives a remount from cache', async () => {
-    hostMock.requestProfile.mockResolvedValue({ providers: [{ models: ['m1'], name: 'Prov', slug: 'prov' }] })
+  it("asks for the bot profile's configured providers only", async () => {
+    mount(localBot)
+    expect(hostMock.request).not.toHaveBeenCalled()
+    openMenu()
 
-    const first = mount(remoteBot)
+    await waitFor(() =>
+      expect(hostMock.request).toHaveBeenCalledWith('model.options', { explicit_only: true, profile: 'scout' })
+    )
+  })
 
-    await waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(1))
+  it("rides a remote bot's own route", async () => {
+    mount(remoteBot)
+    openMenu()
 
-    expect(hostMock.requestProfile).toHaveBeenCalledWith(remoteBot.route, 'model.options', {
-      explicit_only: false,
-      include_unconfigured: true
-    })
-    // A forced refresh here is what re-entered the loading state on every
-    // remount and wiped the user's in-progress pick.
-    expect(hostMock.requestProfile.mock.calls[0][2]).not.toHaveProperty('refresh')
-
-    first.unmount()
-
-    const second = mount(remoteBot)
-
-    await waitFor(() => expect(second.container.querySelector('[data-testid="spinner"]')).toBeNull())
-    expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(hostMock.requestProfile).toHaveBeenCalledWith(remoteBot.route, 'model.options', {
+        explicit_only: true,
+        profile: 'backend-scout'
+      })
+    )
+    expect(hostMock.request).not.toHaveBeenCalled()
   })
 
   it('never dispatches for a row whose connection was removed', async () => {
-    const orphan = { name: 'ghost', remoteSource: true } as RosterRow
-    const { container } = mount(orphan)
+    mount({ name: 'ghost', remoteSource: true } as RosterRow)
+    openMenu()
 
-    await waitFor(() => expect(isFreeText(container)).toBe(true))
+    expect(await screen.findByText(/no connection owner/i)).toBeTruthy()
     expect(hostMock.request).not.toHaveBeenCalled()
     expect(hostMock.requestProfile).not.toHaveBeenCalled()
   })
 
-  it('reads the ambient gateway for a local bot', async () => {
-    hostMock.request.mockResolvedValue({ providers: [] })
+  it('reports a gateway that never answers', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    hostMock.requestProfile.mockReturnValue(new Promise(() => undefined))
+    // The app's client keeps React Query's default retries: the picker must
+    // turn them off itself, or the error waits for every attempt.
+    mount(remoteBot, undefined, new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } }))
+    openMenu()
+    await vi.advanceTimersByTimeAsync(25_000)
 
-    mount({ name: 'default' } as RosterRow)
-
-    await waitFor(() => expect(hostMock.request).toHaveBeenCalledTimes(1))
-    expect(hostMock.request).toHaveBeenCalledWith('model.options', {
-      explicit_only: false,
-      include_unconfigured: true
-    })
-  })
-
-  it('shares one cache entry between two bots on the same route', async () => {
-    hostMock.requestProfile.mockResolvedValue({ providers: [{ models: ['m1'], slug: 'prov' }] })
-
-    mount(remoteBot)
-    await waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(1))
-
-    mount({ ...remoteBot, name: 'default' } as RosterRow)
-    await waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText(/did not answer/i)).toBeTruthy()
+    expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
   })
 })
 
-describe('the manual-entry form vs the dropdowns (#121875)', () => {
-  it('shows the dropdowns on the FIRST open once the async catalog resolves', async () => {
-    // The saved provider is known to the catalog, but the read is still in
-    // flight at mount — exactly the first-open state of the Edit flow. The
-    // picker must not latch the manual-entry form from the empty inventory
-    // it paints before the data arrives.
-    let resolveCatalog!: (value: { providers: Array<{ models: string[]; name?: string; slug: string }> }) => void
-    hostMock.requestProfile.mockReturnValue(
-      new Promise(resolve => {
-        resolveCatalog = resolve
-      })
-    )
+// The shared menu folds `x-fast` into the `x` row. A profile stores a plain
+// model id, so the fast id must stay reachable from that row's Fast switch.
+describe('a model with a -fast sibling', () => {
+  const FAST_CATALOG = { providers: [{ models: ['grok-4', 'grok-4-fast'], name: 'xAI', slug: 'xai' }] }
 
-    const { container } = mountWithSelection(remoteBot, { model: 'm1', provider: 'prov' })
+  // The menu opens with the current pick already keyboard-selected; with no
+  // pick, the first ArrowDown selects the Grok row.
+  const openFastSwitch = async ({ picked = false } = {}) => {
+    openMenu()
+    await screen.findByRole('menuitem', { name: /grok 4/i })
 
-    // Still loading: spinner, no form yet.
-    expect(container.querySelector('[data-testid="spinner"]')).toBeTruthy()
+    const input = screen.getByRole('textbox')
 
-    resolveCatalog({ providers: [{ models: ['m1'], name: 'Prov', slug: 'prov' }] })
+    if (!picked) {
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+    }
 
-    await waitFor(() => expect(container.querySelector('[data-testid="spinner"]')).toBeNull())
-    expect(isFreeText(container)).toBe(false)
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+
+    return screen.findByRole('switch', { name: 'Fast' })
+  }
+
+  beforeEach(() => {
+    hostMock.request.mockResolvedValue(FAST_CATALOG)
+    hostMock.requestProfile.mockResolvedValue(FAST_CATALOG)
   })
 
-  it('keeps the manual form for a provider the catalog does not know, and Back to dropdowns still returns', async () => {
-    hostMock.requestProfile.mockResolvedValue({ providers: [{ models: ['m1'], slug: 'prov' }] })
+  it('lists the pair once and picks the fast id from the Fast switch', async () => {
+    mount(localBot)
+    const toggle = await openFastSwitch()
 
-    const { container } = mountWithSelection(remoteBot, { model: 'custom-model', provider: 'my-router' })
+    expect(screen.getAllByRole('menuitem', { name: /grok/i })).toHaveLength(1)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
 
-    // Unknown even to the LOADED inventory: the manual form is the only way
-    // to keep editing the hand-typed provider/model pair.
-    await waitFor(() => expect(isFreeText(container)).toBe(true))
+    expect(onChange).toHaveBeenLastCalledWith({ model: 'grok-4-fast', provider: 'xai' })
+  })
 
-    // The explicit "Back to dropdowns" gesture still wins over the derived
-    // form — it is the user's choice, not the catalog's.
-    fireEvent.click(screen.getByRole('button'))
-    await waitFor(() => expect(isFreeText(container)).toBe(false))
+  it('shows an agent on the fast id as Fast on, and switches it back to the base id', async () => {
+    mount(localBot, { model: 'grok-4-fast', provider: 'xai' })
+    const toggle = await openFastSwitch({ picked: true })
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+
+    expect(onChange).toHaveBeenLastCalledWith({ model: 'grok-4', provider: 'xai' })
+  })
+
+  it('offers no Ultrafast switch, since a profile cannot store a speed setting', async () => {
+    const withUltrafast = {
+      providers: [{ ...FAST_CATALOG.providers[0], capabilities: { 'grok-4': { fast: true, ultrafast: true } } }]
+    }
+
+    hostMock.request.mockResolvedValue(withUltrafast)
+    hostMock.requestProfile.mockResolvedValue(withUltrafast)
+    mount(localBot)
+    await openFastSwitch()
+
+    expect(screen.queryByRole('switch', { name: 'Ultrafast' })).toBeNull()
   })
 })
 
-describe('a saved custom provider', () => {
-  it('matches its catalog row through the custom:<key> alias', async () => {
-    // model.options reports a user-defined provider as `custom:<key>`, while
-    // the catalog row carries the bare key as its slug plus the alias list.
-    hostMock.requestProfile.mockResolvedValue({
-      providers: [{ aliases: ['custom:lab', 'lab'], models: ['lab-small', 'lab-large'], name: 'Lab', slug: 'lab' }]
-    })
+describe('a pair the catalog does not list', () => {
+  it('still reads on the trigger, and can be typed by hand', async () => {
+    mount(localBot, { model: 'custom-model', provider: 'my-router' })
+    expect(screen.getByRole('button').textContent).toContain('my-router: custom-model')
 
-    const { container } = mountWithSelection(remoteBot, { model: 'lab-large', provider: 'custom:lab' })
+    openMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: /enter manually/i }))
 
-    await waitFor(() => expect(container.querySelector('[data-testid="spinner"]')).toBeNull())
-    expect(isFreeText(container)).toBe(false)
-    expect(screen.getByText('lab-small')).toBeTruthy()
+    fireEvent.change(await screen.findByDisplayValue('custom-model'), { target: { value: 'other-model' } })
+    expect(onChange).toHaveBeenCalledWith({ model: 'other-model', provider: 'my-router' })
   })
 })

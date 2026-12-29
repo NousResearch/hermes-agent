@@ -88,15 +88,14 @@ it('localizes the advanced editor without translating capability IDs or user dat
   const zh = translateBotsIn('zh')
   expect(await screen.findByText(zh('editor.editSoul'))).toBeTruthy()
   expect(screen.getByText(zh('editor.skillsEnabled', 1, 1))).toBeTruthy()
-  expect(await screen.findByText(i18n.t.settings.model.provider)).toBeTruthy()
+  expect(screen.getByText(i18n.t.settings.model.model)).toBeTruthy()
   fireEvent.click(screen.getByRole('checkbox', { name: 'my-skill' }))
   await act(() => i18n.setLocale('ja'))
   const ja = translateBotsIn('ja')
   expect(screen.getByText(ja('editor.skillsEnabled', 0, 1))).toBeTruthy()
 
-  for (const value of ['My English persona', 'my-provider', 'my-model']) {
-    expect(screen.getByDisplayValue(value)).toBeTruthy()
-  }
+  expect(screen.getByDisplayValue('My English persona')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'my-provider: my-model' })).toBeTruthy()
 
   fireEvent.click(screen.getByRole('button', { name: 'Persist fixture' }))
   await waitFor(() =>

@@ -213,11 +213,12 @@ def _staged(subsystem: str, why: str = "") -> GateDecision:
 
 
 def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: str = "") -> GateDecision:
-    """Decide what to do with a pending write: gate off → allow; gate on + skills (any origin) or
-    background → stage; gate on + memory + foreground → inline prompt when an interactive channel
+    """Decide what to do with a pending write: gate off → allow, except a subagent's skill write, which
+    stages; gate on + skills (any origin) or background → stage; gate on + memory + foreground →
+    inline prompt when an interactive channel
     exists, else stage. The gate only ever delays a write, never silently refuses it; ``blocked``
     is produced only when the user actively denies the inline prompt."""
-    # A subagent works from pages and files nobody has checked, and every later session loads a skill:
+    # A subagent works from pages and files nobody has checked, and a saved skill reaches later sessions:
     # its skill change waits for the user whatever the setting says.
     by_subagent = subsystem == SKILLS and is_delegated_child_context()
     if not by_subagent and not write_approval_enabled(subsystem):

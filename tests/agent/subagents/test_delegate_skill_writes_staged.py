@@ -140,6 +140,7 @@ def test_subagent_skill_write_waits_for_approval_with_the_gate_off(tmp_path, mon
     from hermes_cli import write_approval_commands as commands
     commands.handle_pending_subcommand("skills", ["approve", pending[0]["id"]])
     assert _saved(home) == ["staged-probe"]
+    assert next((home / "skills").rglob("staged-probe/SKILL.md")).read_text(encoding="utf-8") == SKILL
     assert not list((home / "pending" / "skills").glob("*.json"))
 
 

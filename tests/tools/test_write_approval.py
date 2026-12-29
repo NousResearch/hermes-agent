@@ -66,6 +66,29 @@ def test_normalize_enabled_coerces_values():
 # Memory gate
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("shape", ["flat", "batch"])
+def test_subagent_skill_write_stages_with_the_gate_off_and_only_inside_the_subagent(hermes_home, shape):
+    from agent.delegation_context import delegated_child_context
+    from tools.skill_manager_tool import skill_manage
+
+    def create(name):
+        op = {"action": "create", "name": name,
+              "content": f"---\nname: {name}\ndescription: Use when probing. Probe.\n---\n# Probe\n"}
+        write = {"action": "", "name": "", "operations": [op]} if shape == "batch" else op
+        return json.loads(skill_manage(**write))
+
+    with delegated_child_context("child-session"):
+        held = create("held-probe")
+    direct = create("direct-probe")  # the parent's next write, after the subagent has ended
+    assert held["success"] is True and held["staged"] is True
+    assert "write_approval is on" not in held["message"]
+    assert direct["success"] is True and not direct.get("staged")
+    assert [r["id"] for r in wa.list_pending("skills")] == [held["pending_id"]]
+    saved = sorted(os.path.basename(root) for root, _, names in os.walk(os.path.join(hermes_home, "skills"))
+                   if "SKILL.md" in names)
+    assert saved == ["direct-probe"]
+
+
 def test_memory_gate_off_allows_write(hermes_home):
     # Default (gate off) → write straight through, no staging.
     from tools.memory_tool import memory_tool, MemoryStore

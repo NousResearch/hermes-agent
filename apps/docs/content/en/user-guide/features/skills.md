@@ -712,8 +712,9 @@ in the pending JSON file). Memory writes have the same gate under
 
 A [subagent](./delegation.md)'s `skill_manage` write is always staged this way, even with
 `write_approval: false`: a subagent often works from pages and files nobody has checked, and a
-skill is loaded by every later session. The subagent's result names the pending id; apply it with
-`/skills approve <id>`. Your own agent's writes follow the setting.
+saved skill reaches later sessions. Find such writes with `/skills pending` and apply one with
+`/skills approve <id>`; for a subagent that ran as another agent, do that in a chat of that
+agent. Your own agent's writes follow the setting.
 
 To stop the agent from changing one *specific* skill at all, lock it:
 `hermes curator lock <skill>` (or the lock switch in Desktop). A locked skill stays

@@ -23,6 +23,10 @@ from approval.detection.patterns import (
 _DENY_PROJECTION_WORK_PER_CHAR = _MAX_EVAL_NESTING + 1
 
 
+# With these git prints its help or version and runs no subcommand.
+_GIT_PRINT_OPTIONS = ("-h", "--help", "-v", "--version")
+
+
 def _dequoted_escape(char: str, quote: str | None) -> str:
     """What a backslash escape leaves after shell quote removal."""
     if char == "\n":
@@ -32,12 +36,16 @@ def _dequoted_escape(char: str, quote: str | None) -> str:
 
 def _git_subcommand_start(segment: str, pos: int) -> int:
     """Where git's subcommand starts, past the global options after *pos* (`git -C <dir> --no-pager push`)."""
-    start, end, word = _read_shell_word(segment, pos)
-    while (option := _deobfuscate_shell_word_for_detection(word)).startswith("-"):
+    first = pos
+    while True:
+        start, pos, word = _read_shell_word(segment, pos, subst="uq")
+        option = _deobfuscate_shell_word_for_detection(word).lstrip("\n")  # a line continuation before it
+        if option in _GIT_PRINT_OPTIONS:
+            return first
+        if not option.startswith("-"):
+            return start
         if option in GIT_GLOBAL_OPTIONS_WITH_VALUE:
-            _, end, _ = _read_shell_word(segment, end)
-        start, end, word = _read_shell_word(segment, end)
-    return start
+            _, pos, _ = _read_shell_word(segment, pos, subst="uq")
 
 
 def _deny_projection_variants(command: str, capped: list[str]):
@@ -67,9 +75,15 @@ def _deny_projection_variants(command: str, capped: list[str]):
             segment = _shell_command_segment(source, start)
             executable = _deobfuscate_shell_word_for_detection(word)
             tail = segment[end - start:]
+            # `git -C <dir> push` is the `git push` a rule names: the arguments from the subcommand on are matched too.
+            is_git = os.path.basename(executable).lower() == "git"
+            subcommand = _git_subcommand_start(segment, end - start) - (end - start) if is_git else 0
+            cut = None
             # Collapse only unquoted inter-word whitespace; quoted prose is data.
             parts, bare = [], []
             for kind, i, j, quote in _scan_shell(tail):
+                if cut is None and i >= subcommand:
+                    cut = len(parts), len(bare)
                 if kind == "char" and quote is None and tail[i].isspace():
                     if not parts or parts[-1] != " ":
                         parts.append(" ")
@@ -81,19 +95,17 @@ def _deny_projection_variants(command: str, capped: list[str]):
                         bare.append(_dequoted_escape(tail[i + 1], quote))
                     elif kind != "quote":
                         bare.append(tail[i:j])
-            tail = "".join(parts)
+            tails = [("".join(parts), "".join(bare))]
+            if cut and tail[:subcommand].strip():
+                tails.append((" " + "".join(parts[cut[0]:]), " " + "".join(bare[cut[1]:])))
             for name in dict.fromkeys((executable, os.path.basename(executable))):
-                candidate = name + tail
-                yield candidate
-                yield name + "".join(bare)
-                # Apply the existing text matching semantics only AFTER locating
-                # executable positions; never parse its rewritten quotes again.
-                yield _normalize_command_for_detection(candidate)
-            if os.path.basename(executable) == "git":
-                # `git -C <dir> push` is the `git push` a rule names; the spelling as typed is a candidate too.
-                subcommand = _git_subcommand_start(segment, end - start)
-                if segment[end - start:subcommand].strip():
-                    pending.append((f"{word} {segment[subcommand:]}", eval_depth))
+                for typed, dequoted in tails:
+                    candidate = name + typed
+                    yield candidate
+                    yield name + dequoted
+                    # Apply the existing text matching semantics only AFTER locating
+                    # executable positions; never parse its rewritten quotes again.
+                    yield _normalize_command_for_detection(candidate)
             if os.path.basename(executable) == "env":
                 tokens = _shell_segment_tokens(segment, 0)
                 if tokens:

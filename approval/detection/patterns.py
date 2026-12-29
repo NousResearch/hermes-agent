@@ -1402,10 +1402,10 @@ def _skip_shell_whitespace(command: str, pos: int) -> int:
     return pos
 
 
-def _read_shell_word(command: str, pos: int) -> tuple[int, int, str]:
-    """Read one shell word without executing expansions."""
+def _read_shell_word(command: str, pos: int, subst: str = "u") -> tuple[int, int, str]:
+    """Read one shell word without executing expansions. *subst* as in _scan_shell: "uq" also skips `"$(...)"` whole."""
     start = end = _skip_shell_whitespace(command, pos)
-    for kind, i, j, quote in _scan_shell(command, start, subst="u", brace=True):
+    for kind, i, j, quote in _scan_shell(command, start, subst=subst, brace=True):
         if kind == "char" and quote is None and (command[i].isspace() or command[i] in ";&|<>()"):
             break
         end = j

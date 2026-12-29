@@ -80,12 +80,15 @@ def test_git_global_options_do_not_hide_the_denied_subcommand(deny_config, clean
         "git -C $(git rev-parse --show-toplevel) push --force origin main",
         "cd /srv && sudo -E /usr/bin/git -C repo push --force origin main; true",
         "bash -c 'git -C /srv/repo push --force'",
+        'git -C "$(dirname "/srv/my repo/x")" push --force origin main',
+        "git \\\n-C /srv/repo push --force origin main",
     ):
         result = mod.check_all_command_guards(command, "local")
         assert result.get("user_deny") is True and result["approved"] is False, command
     for command in (
         "git -C /srv/repo push origin main", "git -C push --force", "git -c alias.x='push --force' status",
         "git -C /srv/repo log --grep 'git push --force'", "git -C", "git --no-pager", "git log -C push --force",
+        "git --help push --force", 'git -C "$(dirname "a push --force")" status',
     ):
         assert approval_floors._match_user_deny_rule(command) is None, command
     deny_config(["git -C /srv/*"])
@@ -291,6 +294,7 @@ def test_deny_reads_a_benign_nested_command_through(command, guard, deny_config,
 
 
 @pytest.mark.parametrize("command", (
+    pytest.param("\n".join(f"H{i}=`git -C repo{i} rev-parse HEAD`" for i in range(150)), id="backticked-git-options"),
     pytest.param("eval " * 5 + shlex.quote(_SCRIPT_LINES), id="five-evals-40kb-script"),
     pytest.param("bash <<'EOF'\n" + _SCRIPT_LINES + "\n" + _SCRIPT_LINES[:20000] + "\nEOF", id="heredoc-60kb"),
 ))

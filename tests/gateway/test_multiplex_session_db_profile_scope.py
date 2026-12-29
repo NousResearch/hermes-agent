@@ -857,10 +857,10 @@ def test_undo_leaves_a_sibling_profiles_transcript_of_the_same_id_alone(
 
 
 @contextlib.contextmanager
-def _turn(key):
+def _turn(key, session_id="shared"):
     """The session binding of a turn running under *key*, with no profile scope (a pool thread's view)."""
     from gateway.session_context import clear_session_vars, set_session_vars
-    tokens = set_session_vars(session_key=key, session_id="shared")
+    tokens = set_session_vars(session_key=key, session_id=session_id)
     try:
         yield
     finally:
@@ -989,6 +989,74 @@ def test_a_write_queued_before_a_sibling_routes_the_id_stays_with_its_profile(sh
     assert _stored(store, other) == ["next"]
 
 
+@pytest.mark.parametrize("sibling_routes_it", [True, False], ids=["sibling-keeps-the-id", "nobody-routes-it"])
+@pytest.mark.parametrize("writer", ["turn", "scope"])
+def test_unsaved_rows_reach_their_profile_after_its_chat_left_the_session(
+        shared_id_store, multiplex_homes, monkeypatch, sibling_routes_it, writer):
+    """``/new``, ``/resume`` or a reset moves the route while rows wait; the old turn then writes once more."""
+    store = shared_id_store
+    moved, other = store._entries
+    with monkeypatch.context() as outage:
+        _failing(store, outage, moved, None)
+        _say(store, moved, "w1", "w2", "w3")  # past the threshold: on disk
+        _say(store, moved, "w4")
+    store._entries[moved].session_id = "fresh"
+    if not sibling_routes_it:
+        del store._entries[other]
+    if writer == "turn":
+        _say(store, moved, "late")
+    else:
+        token = set_hermes_home_override(str(_home_of(moved, multiplex_homes)))
+        try:
+            store.append_to_transcript("shared", {"role": "user", "content": "late"})
+        finally:
+            reset_hermes_home_override(token)
+    assert _stored(store, moved) == ["w1", "w2", "w3", "w4", "late"]
+    assert _stored(store, other) == []
+
+
+@pytest.mark.parametrize("detached", [False, True], ids=["sibling-in-its-chat", "sibling-detached"])
+def test_a_turns_late_write_stays_with_its_profile_when_nothing_is_queued(shared_id_store, detached):
+    store = shared_id_store
+    moved, other = store._entries
+    store._entries[moved].session_id = "fresh"
+    if detached:  # the sibling's copy also runs as a detached conversation, which records its owner by id
+        store._session_owner_hints["shared"] = f"{':'.join(other.split(':')[:2])}:detached:shared"
+        del store._entries[other]
+    _say(store, moved, "late")
+    _say(store, other, "theirs")
+    assert _stored(store, moved) == ["late"] and _stored(store, other) == ["theirs"]
+
+
+@pytest.mark.parametrize("rows", [1, 4], ids=["in-memory", "on-disk"])
+def test_unsaved_rows_follow_a_renamed_profile(shared_id_store, multiplex_homes, monkeypatch, rows):
+    store, old, new = shared_id_store, "agent:fitness:local:dm:shared", "agent:sport:local:dm:shared"
+    queued = [f"q{n}" for n in range(rows)]
+    with monkeypatch.context() as outage:
+        _failing(store, outage, old, None)
+        _say(store, old, *queued)
+    store.close_all_db_handles()
+    multiplex_homes[1].rename(multiplex_homes[1].with_name("sport"))
+    assert store.rekey_profile_routing("fitness", "sport") == 1
+    _say(store, new, "next")
+    assert _stored(store, new)[1:] == [*queued, "next"]  # after the row seeded under the old name
+    assert _stored(store, "agent:main:local:dm:shared") == []
+
+
+def test_a_deleted_profiles_unsaved_rows_are_not_left_for_a_new_one_of_that_name(shared_id_store, monkeypatch):
+    store, key = shared_id_store, "agent:fitness:local:dm:shared"
+    entry = store._entries[key]
+    with monkeypatch.context() as outage:
+        _failing(store, outage, key, None)
+        _say(store, key, "gone")
+        store._session_owner_hints.update(old="agent:fitness:detached:old", kept="agent:main:detached:kept")
+        store.purge_profile_routing("fitness")
+    assert store._session_owner_hints == {"kept": "agent:main:detached:kept"}
+    store._entries[key] = entry
+    _say(store, key, "new")
+    assert _stored(store, key) == ["new"]
+
+
 def test_retrys_commit_hook_drops_only_its_own_profiles_queue(shared_id_store, monkeypatch):
     """The hook runs outside the turn, so it names the route it rewrote."""
     first, second = shared_id_store._entries
@@ -1019,7 +1087,8 @@ def test_compression_moves_only_its_own_profile_to_the_child(shared_id_store, mo
 
     _say(store, other, "o1")
     _say(store, compressed, "c1")
-    _say(store, compressed, "c2")  # still holding the parent id
+    with _turn(compressed, "child-1"):  # bound to the child, still holding the parent id
+        store.append_to_transcript("shared", {"role": "user", "content": "c2"})
     _say(store, other, "o2")
 
     assert {key: entry.session_id for key, entry in store._entries.items()} == ids
@@ -1059,10 +1128,34 @@ def test_index_repair_runs_on_the_store_whose_append_failed(shared_id_store, mul
             with monkeypatch.context() as broken:
                 broken.setattr(store, "_persistence_for_key", lambda key, _f=fake, _c=corrupt: (
                     _f if key == _c else SessionStore._persistence_for_key(store, key)))
+                store._dirty_transcripts[store._transcript_queue_id("shared", corrupt)] = [
+                    {"role": "user", "content": "queued"}]
                 _say(store, corrupt, "saved after repair")
         finally:
             reset_hermes_home_override(token)
-        assert repaired and "saved after repair" in _stored(store, corrupt)
+        assert repaired and _stored(store, corrupt)[-2:] == ["queued", "saved after repair"]
+        assert len(_stored(store, corrupt)) == 2 and not store._dirty_transcripts
+
+
+def test_a_long_repair_that_does_not_help_is_tried_once_per_write(shared_id_store, monkeypatch):
+    from persistence.core.errors import SearchIndexCorrupt
+
+    store, clock, rebuilds = shared_id_store, [1000.0], []
+    key = next(iter(store._entries))
+
+    def rebuild():
+        rebuilds.append(1)
+        clock[0] += store._FTS_REBUILD_COOLDOWN_SECONDS + 1
+        return int(len(rebuilds) < 5)  # ends a write that would rebuild for ever
+
+    _failing(store, monkeypatch, key, SearchIndexCorrupt("messages_fts"))
+    broken = store._persistence_for_key(key)
+    broken.search.rebuild_search_index = rebuild
+    monkeypatch.setattr(store, "_persistence_for_key", lambda _key: broken)
+    monkeypatch.setattr("gateway.session_transcript.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _say(store, key, "waiting")
+    assert rebuilds == [1]
+    assert [m["content"] for q in store._dirty_transcripts.values() for m in q] == ["waiting"]
 
 
 def test_a_boot_hold_back_is_drained_by_the_profile_whose_home_holds_it(

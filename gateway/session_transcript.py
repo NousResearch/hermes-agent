@@ -161,6 +161,26 @@ class SessionTranscriptMixin(SessionStoreHost):
         self._persist_routing_data(*save)
         return entry
 
+    def _move_transcript_state(self, old: str, new: Optional[str]) -> None:
+        """Profile *old* is now called *new* (None: deleted): its unsaved rows and their bookkeeping follow.
+        Drain lock held, so no append is between looking up its owner and using it."""
+        def follow(state: dict[str, Any]) -> None:
+            for queue_id in list(state):
+                profile, session_id = self._split_queue_id(queue_id)
+                if profile == old:
+                    value = state.pop(queue_id)
+                    if new is not None:
+                        state[self._profile_queue_id(session_id, new)] = value
+
+        with self._transcript_retry_lock:
+            follow(self._dirty_transcripts)
+            follow(self._transcript_append_failures)
+            follow(self._transcript_reroutes)
+            spooled = dict.fromkeys(self._lazy("_spooled_drop_sessions", set))
+            follow(spooled)
+            self._spooled_drop_sessions = set(spooled)
+        self._profile_home_cache.pop(old, None)
+
     def _get_transcript_drain_lock(self):
         """Return the lock that serializes pending-queue drain boundaries."""
         return self._lazy("_transcript_drain_lock", threading.RLock)
@@ -323,7 +343,6 @@ class SessionTranscriptMixin(SessionStoreHost):
 
         # DB write outside the retry lock so other sessions can append.
         while True:
-            spool_exc = None
             try:
                 # Spooled backlog (cap eviction, a stalled session, a boot hold-back) is older than
                 # ``msg``: replay it first. While any of it stays on disk ``msg`` stays queued, since
@@ -372,16 +391,7 @@ class SessionTranscriptMixin(SessionStoreHost):
                             "no unique live child; not retrying", session_id)
                         return
                 if self._is_fts_corruption_error(exc) and self._rebuild_fts_once(owner_key):
-                    if spool_exc is not None:
-                        continue  # repaired: drain the older spool again before ``msg``
-                    try:
-                        self._append_transcript_message(session_id, msg, owner_key)
-                    except Exception as retry_exc:
-                        exc = retry_exc
-                    else:
-                        with self._transcript_retry_lock:
-                            _ack_head()
-                        continue
+                    continue  # repaired: drain the older spool again, then ``msg``; the cooldown bounds this
                 with self._transcript_retry_lock:
                     failures = self._transcript_append_failures.get(queue_id, 0) + 1
                     self._transcript_append_failures[queue_id] = failures
@@ -527,6 +537,8 @@ class SessionTranscriptMixin(SessionStoreHost):
         except Exception as exc:
             logger.warning("Session DB FTS rebuild failed: %s", exc)
             return False
+        finally:  # from its end: the writer retries at once, and a long rebuild must not use the cooldown up
+            self._fts_rebuild_last_attempt_at = time.monotonic()
         if rebuilt:
             logger.warning("Rebuilt %d Session DB FTS index(es) after append corruption", rebuilt)
         return rebuilt > 0

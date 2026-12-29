@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from utils import atomic_json_write
 
+from gateway.session_context import bound_session_env
 from gateway.session_routing_state import SessionStoreHost
+from session_rules.route_entries import _session_key_namespace
 
 if TYPE_CHECKING:
     from gateway.session import SessionEntry, SessionSource
@@ -302,32 +304,44 @@ class SessionPersistenceMixin(SessionStoreHost):
         ``_session_owner_hints`` covers the window where ownership is proven but routing not yet
         published. Profiles restored from one another can route the same id: the bound turn's own
         key then wins over index order, and outside a turn (``/undo``) the profile whose scope is
-        bound. Deliberately lock-free: several callers already hold ``_lock``."""
+        bound. A turn still owns the id it was started for after its route moved on (``/new``).
+        Deliberately lock-free: several callers already hold ``_lock``."""
         if not session_id:
             return None
         try:
             keys = self._route_keys_for_session_id(session_id)
+            bound = bound_session_env("HERMES_SESSION_KEY")
+            if bound in keys:
+                return bound
+            multiplexed = getattr(getattr(self, "config", None), "multiplex_profiles", False)
+            if multiplexed and self._profile_from_session_key(bound) \
+                    and not self._home_unresolved(bound):  # unresolved: renamed or deleted under the turn
+                own = self._transcript_queue_id(session_id, bound)
+                if bound_session_env("HERMES_SESSION_ID") == session_id or any(
+                        self._transcript_queue_id(session_id, key) == own for key in keys):
+                    return bound
+            if len(keys) > 1:
+                return next((key for key in keys if self._scope_serves_key(key)), keys[0])
             if keys:
-                if len(keys) > 1:
-                    from gateway.session_context import bound_session_env
-                    bound = bound_session_env("HERMES_SESSION_KEY")
-                    if bound in keys:
-                        return bound
-                    return next((key for key in keys if self._scope_serves_key(key)), keys[0])
                 return keys[0]
         except Exception:
             pass  # bare stores / foreign entry objects in suites
         return self._state.session_owner_hints.get(session_id)
 
     def _route_keys_for_session_id(self, session_id: str) -> list[str]:
-        """Every routing key that carries *session_id*, in index order, then those whose profile's copy
-        of it moved on to a compression child: a late write by such a turn is still that profile's."""
-        reroutes = getattr(self, "_transcript_reroutes", None) or {}
+        """Every routing key that carries *session_id*, in index order, then one per other profile that
+        still holds retry state for it (unsaved rows, a compression reroute): its route moved on, but a
+        late write is still that profile's, and the rows waiting there must go out first."""
         try:
-            entries = list(self._entries.items())
-            keys = [key for key, entry in entries if entry.session_id == session_id]
-            return keys + [key for key, entry in entries if reroutes and entry.session_id != session_id
-                           and self._transcript_queue_id(session_id, key) in reroutes]
+            keys = [key for key, entry in list(self._entries.items()) if entry.session_id == session_id]
+            routed = {self._transcript_queue_id(session_id, key) for key in keys}
+            for name in ("_dirty_transcripts", "_spooled_drop_sessions", "_transcript_reroutes"):
+                for queue_id in list(getattr(self, name, None) or ()):
+                    profile, held_id = self._split_queue_id(queue_id)
+                    if held_id == session_id and queue_id not in routed:
+                        routed.add(queue_id)
+                        keys.append(f"{_session_key_namespace(profile)}:")
+            return keys
         except (AttributeError, TypeError, RuntimeError):
             return []  # bare stores / foreign entry objects in suites
 
@@ -358,6 +372,12 @@ class SessionPersistenceMixin(SessionStoreHost):
     @staticmethod
     def _profile_queue_id(session_id: str, profile: Optional[str]) -> str:
         return session_id if profile in (None, "default") else f"{profile}\0{session_id}"
+
+    @staticmethod
+    def _split_queue_id(queue_id: str) -> tuple[str, str]:
+        """``(profile, session id)`` of a :meth:`_profile_queue_id`."""
+        profile, _, session_id = queue_id.rpartition("\0")
+        return profile or "default", session_id
 
     @contextlib.contextmanager
     def _owner_home_scope(self, owner_key: Optional[str]):

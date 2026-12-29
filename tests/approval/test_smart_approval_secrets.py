@@ -161,6 +161,12 @@ def test_a_long_run_of_capitals_takes_no_time():
     assert time.monotonic() - started < 5  # 0.01 s; over 10 s when every start position rescans the run
 
 
+def test_a_long_run_of_separators_after_a_key_prefix_takes_no_time():
+    started = time.monotonic()
+    assert mask_for_review("rm sk-proj-" + "_" * 26 + "YOUR_TOKEN") == "rm ***"
+    assert time.monotonic() - started < 5  # 1 ms; twice as long for every further separator when they can be split
+
+
 def test_a_plus_in_a_url_key_is_not_a_blank():
     assert mask_for_review(f"curl 'https://h.example/?api_key={SLASHED.replace('/', '+')}'") == "curl 'https://h.example/?api_key=***'"
 

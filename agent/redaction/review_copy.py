@@ -42,7 +42,7 @@ _LOWER_RUN_RE = re.compile(r"(?<![A-Za-z0-9])[a-z0-9]{20,}+(?![A-Z])")
 # A path step that can be read: ``x86``, ``v4l2``, a commit hash, ``ProdDb2024``, ``API``.
 _STEP_RE = re.compile(r"[a-z0-9]{0,8}|[0-9a-f]{7,}|(?:[A-Z][a-z]++|[a-z]{2,}+|[A-Z]{2,}+|[0-9]++)+")
 # The same for text with a vendor prefix, where ``abc123def456`` is a key: ``sk-prod-backup-2024``.
-_PLAIN_WORDS_RE = re.compile(r"(?:(?:[A-Z]?[a-z]{1,19}(?:[A-Z][a-z]{1,19}+)*+)?[0-9]{0,8}(?:[^A-Za-z0-9]+|$))+")
+_PLAIN_WORDS_RE = re.compile(r"(?:(?:[A-Z]?[a-z]{1,19}(?:[A-Z][a-z]{1,19}+)*+)?[0-9]{0,8}(?:[^A-Za-z0-9]++|$))+")
 
 
 def _is_random(text: str, one_in: int = 4) -> bool:

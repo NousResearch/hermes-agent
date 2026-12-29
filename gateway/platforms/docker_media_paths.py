@@ -245,17 +245,24 @@ def _configured_volume_mounts() -> list[tuple[Path, Path]]:
 
 
 def live_container_mounts(env) -> list[tuple[Path | None, Path]]:
-    """``(host, container)`` for the mounts of the running container ``env``: the configured volumes, and the working
-    folder and own folders it recorded at start, since this turn's settings can name another project. A named volume
-    has no host path (None), but it hides whatever a shallower mount has at that place."""
-    from terminal_backends.docker import _split_volume_spec
+    """``(host, container)`` for the mounts of the running container ``env``, from what it was started with: the settings
+    of this turn can name other volumes or another project. A named volume has no host path (None), but it hides
+    whatever a shallower mount has at that place."""
+    recorded = getattr(env, "container_mounts", None)  # only the Docker backend mounts host folders
+    return [(Path(host) if host else None, Path(container)) for host, container in (recorded() if recorded else ())]
 
-    mounts: list[tuple[Path | None, Path]] = [*_configured_volume_mounts()]
-    mounts += [(None, Path(parts[1])) for spec in _docker_volume_specs() if (parts := _split_volume_spec(spec))]
-    if (cwd := getattr(env, "host_cwd", None)) and (mount := getattr(env, "host_cwd_mount", None)):
-        mounts.append((Path(cwd), Path(mount)))
-    mounts += [(Path(host), Path(container)) for host, container in getattr(env, "_sandbox_mounts", None) or ()]
-    return mounts
+
+def _running_container_mounts() -> list[tuple[Path, Path]]:
+    """Host folders mounted into the containers this process runs now. All of them: a reply is checked after its turn has
+    let go of the session, so there is no telling which container was the turn's own."""
+    from gateway.platforms.base import _docker_env_active
+    from tools.terminal_tool import _active_environments, _env_lock
+
+    if not _docker_env_active():
+        return []
+    with _env_lock:
+        envs = list(_active_environments.values())
+    return [(host, container) for env in envs for host, container in live_container_mounts(env) if host is not None]
 
 
 def docker_media_mounts(
@@ -302,21 +309,21 @@ def _mounted_profile_homes(mounts: list[tuple[Path, Path]]) -> set[Path]:
 
 
 def docker_volume_credential_paths() -> list[Path]:
-    """Host side of the container home's credential stores that ``docker_volumes`` entries mount."""
-    from gateway.platforms.base import (
-        _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS, _path_is_within)
+    """Host side of the container home's credential stores that a mount brings in: ``docker_volumes`` as configured now,
+    and what a running container was started with, which stays readable there after the setting is edited."""
+    from gateway.platforms.base import _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS
 
     try:
-        mounts = _configured_volume_mounts()
+        mounts = list(dict.fromkeys([*_configured_volume_mounts(), *_running_container_mounts()]))
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
     hermes_homes = [Path("/root/.hermes"), *_mounted_profile_homes(mounts)]
     stores = [home / rel for home in (Path("/root"), *(h / "home" for h in hermes_homes))
               for rel in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS]
     stores += [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
-    return [host / store.relative_to(container) if _path_is_within(store, container) else host
-            for host, container in mounts for store in stores
-            if _path_is_within(store, container) or _path_is_within(container, store)]
+    # One path holds the other when the shorter one's parts lead the longer one's.
+    return [host.joinpath(*store.parts[len(container.parts):]) for host, container in mounts for store in stores
+            if all(a == b for a, b in zip(container.parts, store.parts))]
 
 
 async def stage_docker_media(

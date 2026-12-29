@@ -292,3 +292,41 @@ def test_a_bind_of_a_sibling_profile_linked_outside_the_root_is_not_reused(docke
     docker.containers = [("old", "running", [(source.format(home=layout["home"], srv=srv), "/workspace")])]
 
     assert (make_env()._container_id == "old") is reused
+
+
+@PATHS
+def test_container_mounts_are_those_of_the_shared_container_attached_to(docker, make_env, layout, path):
+    """Another process started it, and its volumes can differ from the ones asked for here."""
+    theirs = [("owner", "running", json.dumps([
+        {"Type": "bind", "Source": layout["project"], "Destination": "/workspace"},
+        {"Type": "bind", "Source": "/host_mnt/srv/share/aws", "Destination": "/root/.aws"},
+        {"Type": "bind", "Source": "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/0123abcd", "Destination": "/data"},
+        {"Type": "bind", "Source": "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/4567cdef", "Destination": "/unknown"},
+        {"Type": "volume", "Name": "r", "Source": "/var/lib/docker/volumes/r/_data", "Destination": "/data/out"}]))]
+    docker.containers = theirs if path == "attach" else []
+    env = make_env(volumes=["/srv/share:/data/", "/srv/mine:/mine", "C:/mine:/win", "named:/cache"])
+    if path == "recovery":
+        assert {("/srv/share", "/data/"), ("/srv/mine", "/mine"), ("C:/mine", "/win"), (None, "/cache"),
+                (layout["project"], "/workspace"), *env._sandbox_mounts} <= set(env.container_mounts())
+        docker.containers = theirs
+        assert env._recreate_container()
+
+    assert env._container_id == "owner"
+    assert env.container_mounts() == [
+        (layout["project"], "/workspace"), ("/host_mnt/srv/share/aws", "/root/.aws"), ("/srv/share/aws", "/root/.aws"),
+        ("/srv/share", "/data"), (None, "/unknown"), (None, "/data/out")]
+
+
+def test_container_mounts_of_a_skipped_candidate_do_not_count(docker, make_env, layout):
+    docker.containers = [("refused", "running", [(layout["home"], "/workspace")])]
+    env = make_env(volumes=["/srv/share:/data"])
+    assert env._container_id == "fresh-container"
+    assert ("/srv/share", "/data") in env.container_mounts() and (layout["home"], "/workspace") not in env.container_mounts()
+
+
+def test_container_mounts_keep_the_spelling_of_the_setting(docker, make_env, layout):
+    """Docker Desktop for WSL reports ``/mnt/c/...`` in a form that does not lead back to it."""
+    docker.containers = [("own", "running", [("/run/desktop/mnt/host/c/share", "/data")])]
+    docker.same_fingerprint = True
+    env = make_env(volumes=["/mnt/c/share:/data"], shared_key="")
+    assert env._container_id == "own" and ("/mnt/c/share", "/data") in env.container_mounts()

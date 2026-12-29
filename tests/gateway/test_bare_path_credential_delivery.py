@@ -9,7 +9,9 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult, validate_media_delivery_path
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
+from terminal_backends.docker import DockerEnvironment
 from terminal_backends.terminal_scope import TerminalPolicyRefusal, reset_terminal_scope, set_terminal_scope
+from tools.terminal_tool import _active_environments
 
 _HOME_STORES = (".claude/settings.json", ".claude/.credentials.json", ".claude.json", ".codex/auth.json",
                 ".netrc", ".git-credentials", ".npmrc")
@@ -202,11 +204,14 @@ def test_empty_cli_config_folder_is_unset(home, monkeypatch):
 
 
 class _MountedSandbox:
-    """A live container that can read ``files``; ``link`` is what ``/tmp/link.txt`` points to."""
+    """A live container that can read ``files``; ``link`` is what ``/tmp/link.txt`` points to, ``mounts`` its ``-v`` values."""
 
-    def __init__(self, files, link="", **bind):
+    container_mounts = DockerEnvironment.container_mounts
+    _container_id, _inspected_mounts = "own", ("", None)
+
+    def __init__(self, files, mounts, link=""):
         self.files, self.link = {*files, link}, link
-        self.__dict__.update(bind)
+        self._all_run_args = [arg for spec in mounts for arg in ("-v", spec)]
 
     def fetch_realpath(self, path):
         return self.link if path == "/tmp/link.txt" else path
@@ -228,11 +233,13 @@ def sandbox(home, monkeypatch):
     monkeypatch.setattr("gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (cache,))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(volume / "claude-work"))
 
-    def attached(paths, *mounts, backend="docker", **env):
+    def attached(paths, *mounts, backend="docker", own_mounts=(), started_with=None, link=""):
+        volumes = [f"{volume / 'aws'}:/root/.aws", *mounts]
         monkeypatch.setenv("TERMINAL_ENV", backend)
-        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{volume / 'aws'}:/root/.aws", *mounts]))
-        monkeypatch.setattr("gateway.media_fetch._active_remote_env",
-                            lambda: _MountedSandbox(paths, **env))
+        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(volumes))
+        running = _MountedSandbox(paths, [*(volumes if started_with is None else started_with), *own_mounts], link)
+        monkeypatch.setattr("gateway.media_fetch._active_remote_env", lambda: running)
+        monkeypatch.setitem(_active_environments, "sandbox-of-the-turn", running)
         media = [p for p, _ in BasePlatformAdapter.filter_media_delivery_paths([(p, False) for p in paths])]
         assert len(BasePlatformAdapter.filter_local_delivery_paths(paths)) == len(media)
         return media
@@ -261,7 +268,7 @@ def test_live_sandbox_does_not_hand_over_a_refused_store(sandbox, closed):
 
 def test_live_sandbox_working_folder_bind_is_a_mount_too(sandbox):
     volume, attached = sandbox
-    kept = attached([f"/host-cwd/{rel}" for rel in _IN_VOLUME], host_cwd=str(volume), host_cwd_mount="/host-cwd")
+    kept = attached([f"/host-cwd/{rel}" for rel in _IN_VOLUME], own_mounts=[f"{volume}:/host-cwd"])
     assert [Path(p).name.split("_")[-1] for p in kept] == ["report.pdf"]
 
 
@@ -281,15 +288,48 @@ def test_live_sandbox_working_folder_is_the_one_it_was_started_with(sandbox, mon
     monkeypatch.setattr("hermes_constants._account_home", lambda: volume.parent / "account")
     monkeypatch.setenv("TERMINAL_CWD", str(volume))
     path = "/workspace/aws/plot.pdf"
-    assert len(attached([path], host_cwd=str(project), host_cwd_mount="/workspace")) == 1
-    assert attached([path], host_cwd=str(volume), host_cwd_mount="/workspace") == []
+    assert len(attached([path], own_mounts=[f"{project}:/workspace"])) == 1
+    assert attached([path], own_mounts=[f"{volume}:/workspace"]) == []
+
+
+@pytest.mark.parametrize("now", [[], ["{volume}:/data"], ["{other}:/data"], ["reports:/data/aws"]])
+def test_live_sandbox_keeps_the_volumes_it_was_started_with(sandbox, monkeypatch, now):
+    """An edit of ``docker_volumes`` does not change the container that is still running."""
+    volume, attached = sandbox
+    (other := volume.parent / "other").mkdir()
+    aws, data = f"{volume / 'aws'}:/root/.aws", f"{volume}:/data"
+    paths = ["/data/aws/credentials", "/data/report.pdf"]
+    attached(paths, started_with=[aws, data])
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([spec.format(volume=volume, other=other) for spec in now]))
+    kept = [p for p, _ in BasePlatformAdapter.filter_media_delivery_paths([(p, False) for p in paths])]
+    assert [Path(p).name.split("_")[-1] for p in kept] == ["report.pdf"]
+
+
+def test_live_sandbox_store_added_to_the_settings_later_is_refused(sandbox):
+    """The host check already refuses the file by its host path; the running container is no way around it."""
+    volume, attached = sandbox
+    kept = attached(["/data/aws/credentials", "/data/report.pdf"], started_with=[f"{volume}:/data"])
+    assert [Path(p).name.split("_")[-1] for p in kept] == ["report.pdf"]
+
+
+def test_mounted_store_is_refused_after_the_turn_let_go_of_its_session(sandbox, monkeypatch):
+    """A reply is checked when the session is no longer bound, so a container of one session is not found by its id."""
+    volume, attached = sandbox
+    paths = ["/data/aws/credentials", "/data/report.pdf"]
+    attached(paths, started_with=[f"{volume / 'aws'}:/root/.aws", f"{volume}:/data"])
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{volume}:/data"]))
+    monkeypatch.setattr("gateway.media_fetch._active_remote_env", lambda: None)
+    assert BasePlatformAdapter.filter_local_delivery_paths(paths) == [str((volume / "report.pdf").resolve())]
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    store = str((volume / "aws" / "credentials").resolve())
+    assert BasePlatformAdapter.filter_local_delivery_paths([store]) == [store]
 
 
 def test_live_sandbox_own_folders_are_mounts_too(sandbox, monkeypatch):
     volume, attached = sandbox
     monkeypatch.setenv("CODEX_HOME", str(volume / "workspace"))
     kept = attached(["/workspace/auth.json", "/workspace/plot.pdf"],
-                    _sandbox_mounts=[(str(volume / "home"), "/root"), (str(volume / "workspace"), "/workspace")])
+                    own_mounts=[f"{volume / 'home'}:/root", f"{volume / 'workspace'}:/workspace"])
     assert [Path(p).name.split("_")[-1] for p in kept] == ["plot.pdf"]
 
 

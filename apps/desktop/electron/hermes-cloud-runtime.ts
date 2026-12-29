@@ -56,6 +56,9 @@ export interface HermesCloudRuntimeDeps {
   localGatewayDescriptor?: () => Promise<Parameters<typeof gatewayInstanceKey>[0]>
   /** The local gateway started on demand, for a Cloud row's own dial (cloud-gateway-machines.ts). */
   startLocalGateway?: () => LocalGatewayCall
+  /** A roster enumeration deferred a Cloud row while its listing was in flight and that listing
+   *  then confirmed the machine awake: the renderer re-enumerates instead of waiting for focus. */
+  onDeferredRosterReady?: () => void
   readRegistry: () => { connections?: Array<Record<string, unknown>> }
   log: (line: string) => void
 }
@@ -125,18 +128,26 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
     background: () => !isUserWake(),
     rowIdsFor: baseUrl => {
       const url = deps.normalizeUrl(baseUrl)
+
+      // A saved row whose URL no longer parses matches nothing; it never hides the other rows.
+      const sameUrl = (entryUrl: unknown) => {
+        try {
+          return typeof entryUrl === 'string' && deps.normalizeUrl(entryUrl) === url
+        } catch {
+          return false
+        }
+      }
+
       const row = deps
         .readRegistry()
-        .connections?.find(
-          entry =>
-            cloudMachineLink(entry) !== null && typeof entry.url === 'string' && deps.normalizeUrl(entry.url) === url
-        )
+        .connections?.find(entry => cloudMachineLink(entry) !== null && sameUrl(entry.url))
 
       const link = cloudMachineLink(row)
 
       return link && { ...link, connectionId: String(row?.id ?? '') }
     },
     normalizeBaseUrl: deps.normalizeUrl,
+    ...(deps.onDeferredRosterReady && { onDeferredRosterReady: deps.onDeferredRosterReady }),
     log: deps.log
   })
 

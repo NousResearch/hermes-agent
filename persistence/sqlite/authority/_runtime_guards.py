@@ -2,6 +2,8 @@
 target, the delete target walk and its footprint, the row probes and continuation clauses they use, and the
 gateway's history-mount check."""
 
+import time
+
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema_ddl import _non_continuation_child_sql
@@ -60,6 +62,63 @@ def require_idle(holder, conn, session_ids):
         _require_transcript_unleased(holder, conn, sid)
 
 
+def require_branchable(holder, conn, session_ids):
+    """Fence for a branch: an in-flight turn does not refuse it, because the child copies a prefix
+    that ends before that turn (``_mutation_publish._branch_boundary``). What still cannot be copied is a turn whose
+    outcome is unknown and a session a compression is rewriting (its summary would race the row
+    selection); a live turn lease is the running turn's and is allowed."""
+    for sid in session_ids:
+        admissions = conn.execute("SELECT status FROM session_admissions WHERE target_session_id=? AND status IN ('started','unknown')", (sid,)).fetchall()
+        workers = conn.execute("SELECT status FROM worker_executions WHERE session_id=? AND status IN ('registered','running','unknown')", (sid,)).fetchall()
+        if any(row[0] == 'unknown' for row in [*admissions, *workers]):
+            raise AuthorityRefusal('unknown_execution')
+    for sid in session_ids:
+        if _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (sid,)).fetchone()):
+            continue
+        from ..conversation._store.messages import _check_transcript_write_guards
+        _check_transcript_write_guards(holder, conn, sid, None,
+            reject_active_turn_lease=False, reject_active_compression_lock=True)
+
+
+def has_active_branch_turn(holder, conn, session_ids) -> bool:
+    """Whether a turn has written its first row on any of ``session_ids``: a ``started`` admission, a
+    live worker, or a turn lease the transcript guards would treat as active (same table, key walk
+    and staleness rule as :func:`..conversation._store.messages._check_transcript_write_guards`).
+    A ``queued`` admission is not one: it waits behind the head and has written no row, so the branch
+    copies the whole transcript. A compression-ended segment is not the live target; its successor
+    carries the lease."""
+    for sid in session_ids:
+        for sql in ("SELECT 1 FROM session_admissions WHERE target_session_id=? AND status='started' LIMIT 1",
+                    "SELECT 1 FROM worker_executions WHERE session_id=? AND status IN ('registered','running') LIMIT 1"):
+            if conn.execute(sql, (sid,)).fetchone() is not None:
+                return True
+    from ..conversation._store.compression import _session_turn_lease_key_on_conn
+    from ..conversation._store.messages_sql import _TURN_LEASE_ROW_SQL, _stale_holder
+    now = time.time()
+    for sid in session_ids:
+        if _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (sid,)).fetchone()):
+            continue
+        lease = conn.execute(_TURN_LEASE_ROW_SQL,
+                             (_session_turn_lease_key_on_conn(holder, conn, sid),)).fetchone()
+        if lease is not None and not _stale_holder(lease, now):
+            return True
+    return False
+
+
+def active_turn_transcript_mark(conn, session_ids) -> int | None:
+    """The claim's ``transcript_mark`` for a started turn on ``session_ids``, or ``None``.
+
+    The mark is ``messages.id``'s high-water value at the instant the turn started (``claim``), so
+    every row that turn writes is above it and ``MAX(id) <= mark`` is the transcript exactly as it
+    stood before the turn: no interim answer, hidden row or mid-turn compaction summary can widen a
+    branch. ``None`` when the active turn holds only a lease (no admission: the legacy TUI/CLI path)
+    or predates the recorded mark; the boundary then falls back to row classification."""
+    marks = [row[0] for sid in session_ids for row in
+             conn.execute("SELECT transcript_mark FROM session_admissions WHERE target_session_id=? "
+                          "AND status='started' AND transcript_mark IS NOT NULL", (sid,))]
+    return min(marks) if marks else None
+
+
 def _continuation_edges(conn, sid):
     """One both-direction compression step from *sid*: its continuation children and its
     compression parent. Fork markers are matched against the edge's parent id (the
@@ -81,19 +140,35 @@ def delete_targets(conn, session_id, rule=None):
     import json
     from ..conversation._store.compression import _CHAIN_CAP
     from ..conversation._store.local import POLICY_PREFIX
-    from ..conversation._store.local_lineage import validate_local_lineage
-    from ..conversation._store.local import local_lineage_owner
+    from ..conversation._store.local_lineage import earlier_chat_segments, validate_local_lineage
+    from ..conversation._store.local import delete_lineage_owner, recovered_local_lineage
     targets = {session_id}
     # A reset/compression segment of a local conversation is that conversation: the listing
-    # shows one row for it, so its delete takes the creation id (policy, FIFO) and every segment.
-    owner = local_lineage_owner(conn, session_id)
+    # shows one row for it, so its delete takes the creation id (policy, FIFO) and every segment,
+    # or refuses when which segments those are cannot be established (``delete_lineage_owner``).
+    owner = delete_lineage_owner(conn, session_id)
     targets.add(owner)
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                          (POLICY_PREFIX + owner,)).fetchone()
     if saved is not None:
-        receipt = json.loads(saved[0])
-        validate_local_lineage(conn, receipt)
-        targets.update(receipt.get('lineage', [session_id]))
+        # A receipt that does not decode to its shape (bad JSON, `{}`, `[]`, missing or mistyped
+        # fields) leaves its lineage unknown, so which segments go with it is unknown too.
+        try:
+            receipt = json.loads(saved[0])
+            if not isinstance(receipt, dict):
+                raise TypeError('local receipt is not an object')
+            validate_local_lineage(conn, receipt)
+            lineage = receipt.get('lineage', [session_id])
+        except AuthorityRefusal:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AuthorityRefusal('storage_unavailable') from exc
+        targets.update(lineage)
+    else:
+        # A local chat whose receipt is gone (#155582): its verified ``/new`` and compression segments, from the rows.
+        lineage = recovered_local_lineage(conn, owner)
+        targets.update(lineage or ())
+    local_chat = saved is not None or lineage is not None
     # Canonical admissions bind to the compression root for every producer, not only
     # local receipts: every physical continuation of a target goes with it, or the next
     # message on the route re-admits the "deleted" conversation through the surviving child.
@@ -123,6 +198,11 @@ def delete_targets(conn, session_id, rule=None):
         anchor.update(found)
         targets.update(found)
         frontier = list(found)
+    # A local chat's earlier segments (the rows an older version's compactions split off before it had a receipt) go
+    # with it. One the owner walk could not prove the actor's would be left behind, so the delete refuses instead.
+    if local_chat and any(sid not in targets for sid in earlier_chat_segments(conn, owner, None)):
+        raise AuthorityRefusal('permission_denied', field='session_id',
+                               detail='an earlier segment of this chat is not provably yours')
     return [session_id, *sorted(targets - {session_id})]
 
 

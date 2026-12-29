@@ -152,7 +152,8 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         *AUTH_MODES),
     "voice.gpt_live.model": {
         "type": "string",
-        "description": "OpenAI GPT-Live voice model",
+        "description": ("OpenAI GPT-Live voice model (unset: gpt-live-1.2 on Nous credits, gpt-live-1.1 on an "
+                        "OpenAI key; a ChatGPT sign-in always runs gpt-live-1.1-codex)"),
     },
     "voice.gpt_live.voice": {
         "type": "string",
@@ -296,10 +297,11 @@ _CATEGORY_MERGE: dict[str, str] = {
     # agent tab rather than spawning a one-field orphan category.
     "runtime": "agent",
     "session": "general",
+    "session_search": "general",
     "nous": "agent",
     "connections": "agent",
     "auth": "security",
-    # `fallback.min_switch_reset_seconds` is the only schema-surfaced fallback field.
+    # `fallback.min_switch_reset_seconds` and `fallback.on_usage_window` are the schema-surfaced fallback fields.
     "fallback": "agent",
 }
 

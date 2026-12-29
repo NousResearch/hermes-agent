@@ -137,7 +137,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      issues: write
+      pull-requests: write
     outputs:
       comment-id: ${{ steps.ack.outputs.comment-id }}
     steps:
@@ -176,7 +176,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      issues: write
+      pull-requests: write
     steps:
       - id: trusted
         env:
@@ -508,7 +508,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      issues: write
+      pull-requests: write
     steps:
       - id: trusted
         env:

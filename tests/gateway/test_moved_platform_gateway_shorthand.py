@@ -17,7 +17,8 @@ import pytest
 
 from hermes_cli.left_core_migration import LEFT_CORE
 
-_PLATFORMS = sorted({f.platform for f in LEFT_CORE if f.platform})
+# One is enough: the loader merges the whole LEFT_CORE name set, with no per-platform branch.
+_PLATFORMS = sorted({f.platform for f in LEFT_CORE if f.platform})[:1]
 
 _SCRIPT = r'''
 import json, sys

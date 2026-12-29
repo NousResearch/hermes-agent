@@ -102,14 +102,12 @@ The agent invokes the script via the terminal tool inside the cron job's agent l
 
 ## State files
 
-Every watcher writes `$HERMES_HOME/watcher-state/<name>.json`. Inspect it with
-`read_file` (e.g. `$HERMES_HOME/watcher-state/hn.json`).
+Each watcher stores its baseline in `<name>.json` under `WATCHER_STATE_DIR`
+(default: `$HERMES_HOME/watcher-state/`). Inspect it with `read_file`.
 
-Force a replay (next run treated as first poll):
-
-```bash
-rm $HERMES_HOME/watcher-state/hn.json
-```
+Removing the state file resets the baseline, **not** the feed. The next
+successful poll silently records the items it finds, including any that
+arrived since the previous poll. It does not replay them.
 
 ## Writing your own
 
@@ -118,6 +116,6 @@ All three scripts use the same template: load watermark, fetch, diff, save, emit
 ## Common Pitfalls
 
 1. **Printing a "no new items" header every tick.** Callers rely on empty stdout = silent. If you print anything on an empty delta, you spam the channel. The shipped scripts handle this; custom scripts must too.
-2. **Expecting the first run to emit items.** It won't — first run records a baseline. If you need an initial digest, delete the state file after the first run or add a `--prime-with-latest N` flag in your own script.
+2. **Expecting the first run to emit items.** For an initial digest, fetch and summarize the current items separately. Keep the watcher's state intact so subsequent polls report only new items.
 3. **Unbounded watermark growth.** The shared helper caps at 500 IDs. Raise it for high-churn feeds; lower it on constrained filesystems.
 4. **Putting the state dir where the agent's sandbox can't write.** `$HERMES_HOME/watcher-state/` is always writable. Docker/Modal backends may not see arbitrary host paths.

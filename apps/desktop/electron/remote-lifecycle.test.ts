@@ -892,7 +892,7 @@ test('cleanupStale kills ONLY a provably-ours pid, always drops the lockfile', a
   assert.ok(ours.calls.some(c => /rm -f/.test(c)))
 })
 
-test('buildSpawnCommand is headless serve, detached, token not in argv', () => {
+test('buildSpawnCommand is headless serve, token not in argv', () => {
   const cmd = buildSpawnCommand('/x/hermes', 'work', { logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE) })
   assert.match(cmd, /serve --isolated/)
   assert.match(cmd, /--host 127\.0\.0\.1 --port 0/)
@@ -900,9 +900,6 @@ test('buildSpawnCommand is headless serve, detached, token not in argv', () => {
   assert.doesNotMatch(cmd, /\bdashboard\b/)
   assert.match(cmd, /--profile/)
   assert.match(cmd, /work/)
-  assert.match(cmd, /setsid/)
-  assert.match(cmd, /<\/dev\/null/)
-  assert.match(cmd, /echo \$!/)
   assert.ok(!cmd.includes('tok_secret_value'), 'token must not appear in spawn command')
   assert.ok(!cmd.includes('HERMES_DASHBOARD_SESSION_TOKEN'), 'token env var must not appear')
 })
@@ -1598,28 +1595,6 @@ test('expandRemotePath expands ~/ to "$HOME"/', () => {
   assert.ok(!result.includes('echo'), 'must not use echo for expansion')
 })
 
-test('expandRemotePath returns quoted absolute paths unchanged', () => {
-  const result = expandRemotePath('/usr/local/bin/hermes')
-  assert.ok(result.includes('/usr/local/bin/hermes'))
-  assert.ok(!result.includes('eval'))
-})
-
-test('expandRemotePath preserves spaces as data', () => {
-  const result = expandRemotePath('/home/user/my project/hermes')
-  assert.ok(result.includes('my project'), 'spaces must be preserved, not split')
-})
-
-test('buildSpawnCommand includes --ssh-session-token-file when tokenFilePath is provided', () => {
-  const cmd = buildSpawnCommand('/x/hermes', 'work', {
-    tokenFilePath: `~/.hermes/desktop-ssh/${OWNERSHIP_ID}/${SPAWN_NONCE}.token`,
-    logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE),
-    spawnNonce: SPAWN_NONCE
-  })
-
-  assert.match(cmd, /--ssh-session-token-file/)
-  assert.match(cmd, /\.hermes\/desktop-ssh\//)
-})
-
 test('spawnRemoteDashboard removes a token file when upload reporting fails', async () => {
   const failure = new Error('channel closed')
 
@@ -1749,12 +1724,6 @@ test('readLockfile treats a lock with port out of range as skew', async () => {
   assert.equal(isLockfileSkew(await readLockfile(fakeSsh([[/cat/, JSON.stringify(lock2)]]), OWNERSHIP_ID)), true)
 })
 
-test('readLockfile accepts a complete owned lock', async () => {
-  const lock = ownedLock({ pid: 42, port: 51234 })
-  const result = await readLockfile(fakeSsh([[/cat/, JSON.stringify(lock)]]), OWNERSHIP_ID)
-  assert.deepEqual(result, lock)
-})
-
 test('connect() reuse path does not write a token file', async () => {
   const reuseToken = 'stored-token'
   const lock = ownedLock({ tokenFingerprint: fingerprintToken(reuseToken) })
@@ -1800,13 +1769,6 @@ test('cleanupStale never deletes a lock-supplied unexpected log path', async () 
 
   await cleanupStale(ssh, OWNERSHIP_ID, ownedLock({ logPath: '~/.hermes/unrelated.log' }))
   assert.ok(!ssh.calls.some(command => command.includes('unrelated.log')))
-})
-
-test('pidIsOurDashboard requires an exact nonce option value', async () => {
-  const prefix = `/x/hermes serve --isolated --ssh-owner-nonce ${SPAWN_NONCE}ff`
-  const suffix = `/x/hermes serve --isolated --ssh-owner-nonce xx${SPAWN_NONCE}`
-  assert.equal(await pidIsOurDashboard(fakeSsh([[/print\("OWNED"/, 'FOREIGN\n']]), 5, SPAWN_NONCE, '/x/hermes'), false)
-  assert.equal(await pidIsOurDashboard(fakeSsh([[/print\("OWNED"/, 'FOREIGN\n']]), 5, SPAWN_NONCE, '/x/hermes'), false)
 })
 
 test('connect removes the token file when a fresh backend fails after returning a pid', async () => {

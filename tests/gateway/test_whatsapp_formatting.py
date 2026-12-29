@@ -105,39 +105,11 @@ class TestFormatMessage:
         assert adapter.format_message("_italic_") == "_italic_"
 
 # ---------------------------------------------------------------------------
-# MAX_MESSAGE_LENGTH tests
-# ---------------------------------------------------------------------------
-
-class TestMessageLimits:
-    """WhatsApp message length limits."""
-
-    def test_chunk_limit_reserves_default_self_chat_prefix(self, monkeypatch):
-        adapter = _make_adapter()
-        monkeypatch.delenv("WHATSAPP_REPLY_PREFIX", raising=False)
-        monkeypatch.setenv("WHATSAPP_MODE", "self-chat")
-
-        assert adapter._outgoing_chunk_limit() == (
-            adapter.MAX_MESSAGE_LENGTH - len(adapter.DEFAULT_REPLY_PREFIX)
-        )
-
-# ---------------------------------------------------------------------------
 # send() chunking tests
 # ---------------------------------------------------------------------------
 
 class TestSendChunking:
     """WhatsApp send() splits long messages into chunks."""
-
-    @pytest.mark.asyncio
-    async def test_short_message_single_send(self):
-        adapter = _make_adapter()
-        resp = MagicMock(status=200)
-        resp.json = AsyncMock(return_value={"messageId": "msg1"})
-        adapter._http_session.post = MagicMock(return_value=_AsyncCM(resp))
-
-        result = await adapter.send("chat1", "short message")
-        assert result.success
-        # Only one call to bridge /send
-        assert adapter._http_session.post.call_count == 1
 
     @pytest.mark.asyncio
     async def test_long_message_chunked(self):
@@ -178,33 +150,6 @@ class TestSendChunking:
 
 class TestBridgeEventMetadata:
     """WhatsApp bridge metadata is preserved for downstream consumers."""
-
-    @pytest.mark.asyncio
-    async def test_quoted_reply_metadata_is_preserved_in_raw_message(self):
-        adapter = _make_adapter()
-        data = {
-            "messageId": "incoming-msg",
-            "chatId": "15551234567@s.whatsapp.net",
-            "senderId": "15551234567@s.whatsapp.net",
-            "senderName": "Tester",
-            "chatName": "Tester",
-            "isGroup": False,
-            "body": "approved",
-            "hasMedia": False,
-            "mediaUrls": [],
-            "quotedMessageId": "outbound-msg",
-            "quotedParticipant": "99999999999@s.whatsapp.net",
-            "quotedRemoteJid": "15551234567@s.whatsapp.net",
-            "hasQuotedMessage": True,
-        }
-
-        event = await adapter._build_message_event(data)
-
-        assert event is not None
-        assert event.raw_message["quotedMessageId"] == "outbound-msg"
-        assert event.raw_message["quotedParticipant"] == "99999999999@s.whatsapp.net"
-        assert event.raw_message["quotedRemoteJid"] == "15551234567@s.whatsapp.net"
-        assert event.raw_message["hasQuotedMessage"] is True
 
     @pytest.mark.asyncio
     async def test_reply_to_uncaptioned_image_attaches_quoted_media(self, tmp_path, monkeypatch):

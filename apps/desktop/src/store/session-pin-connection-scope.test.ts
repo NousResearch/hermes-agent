@@ -18,7 +18,7 @@ vi.mock('@/hermes', () => ({
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $sessions, setConnection } from '@/store/session'
+import { $connection, $sessions, setConnection } from '@/store/session'
 
 import { resetSessionPinMirror, watchSessionPins } from './session-pin-sync'
 
@@ -166,7 +166,7 @@ describe('desktop pin list is connection-scoped, not profile-scoped', () => {
     expect(patch).not.toHaveBeenCalledWith('s1', true, 'k9')
   })
 
-  it('passes the active registry connectionId and active profile on pin writes even when the row is untagged or unloaded', async () => {
+  it('passes the active registry connectionId and active profile on pin writes even when the row is untagged', async () => {
     $primaryGatewayRoute.set({ connectionId: 'local', mode: 'local' })
     $activeGatewayProfile.set('work')
     setConnection({ connectionId: 'local', mode: 'local', profile: 'work' } as unknown as HermesConnection)
@@ -182,10 +182,27 @@ describe('desktop pin list is connection-scoped, not profile-scoped', () => {
       $sessions.set([])
       unpinSession('shared-1')
       await flush()
+      // Unloaded, the unpin cannot tell which profile owns the chat: it waits for the row (#155582).
+      expect(patch).not.toHaveBeenCalled()
+      $sessions.set([row('shared-1', { pinned: true })])
+      await flush()
       expect(patch).toHaveBeenCalledWith('shared-1', false, { connectionId: 'local', profile: 'work' })
     } finally {
       $activeGatewayProfile.set('default')
     }
+  })
+
+  it('does not push the bare list while a new connection is published but not yet rescoped', async () => {
+    // setConnection publishes $connection before rescopeConnectionScopedStores
+    // repoints the connection-scoped stores. A reconcile that lands in that gap
+    // would read $pinnedSessionIds still holding the previous scope's list and
+    // push it to the new gateway, re-pinning chats unpinned there.
+    $connection.set(remote('default', 'https://other-gw.example'))
+    $sessions.set([row('stale-pin', { pinned: false, profile: 'default' })])
+    $pinnedSessionIds.set(['stale-pin'])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalledWith('stale-pin', true, expect.anything())
   })
 })
 

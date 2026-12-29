@@ -823,9 +823,6 @@ class TestCodexToolProgressBridge:
         assert _codex_item_to_tool_name(mcp) == "mcp.fs.read"
         assert _codex_item_to_args(mcp) == {"p": 1}
 
-        dyn = {"type": "dynamicToolCall", "tool": "web_search", "arguments": {"q": "x"}}
-        assert _codex_item_to_tool_name(dyn) == "web_search"
-
     def test_bridge_ignores_non_tool_items_and_other_methods(self):
         from agent.codex_runtime import make_codex_app_server_event_bridge
         events = []

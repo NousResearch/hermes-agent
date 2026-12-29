@@ -45,19 +45,10 @@
   scrollbar-gutter: stable both-edges;
 }
 
-/* Chat-switch paint mask (HADESK-620). The restore loop writes the switch's
-   target scrollTop in a layout effect, but rows commit a frame or two before
-   the transcript's height settles (deferred markdown, budget backfill). The
-   rows can be painted at their pre-snap offset in that gap, which reads as a
-   visible top-to-bottom jump. Hide only the scrolling viewport for the settle
-   window; the spinner is a sibling and stays visible. holdSessionSwitching
-   releases the marker when the settle loop finds a stable height, and each
-   holder's own safety timer reveals the transcript even if that release is
-   lost, so the mask can never strand content hidden. */
-:root[data-shell='portal'] [data-chat-surface][data-session-switching] [data-slot='aui_thread-viewport']:not(
-    [data-hud-shell] *
-  ) {
-  visibility: hidden;
+/* The loading placeholder stands in the same column as the transcript it stands in for. */
+:root[data-shell='portal'] [data-slot='transcript-placeholder-column'] {
+  max-width: var(--portal-conversation-column);
+  padding-inline: var(--portal-conversation-inset);
 }
 
 :root[data-shell='portal']:not(.dark) :is([data-slot='aui_thread-content'], [data-room-transcript]) {
@@ -507,7 +498,9 @@
 
 /* ── Branched chat fork boundary marker (Figma 3159:10935) ─────────────── */
 
-:root[data-shell='portal'] [data-slot='aui_message-group']:has(+ [data-slot='branch-fork-marker']) {
+/* The row names itself (fork-marker.tsx): a sibling `:has(+ …)` here restyled every mounted turn
+   each time a streaming reply added an element. */
+:root[data-shell='portal'] [data-slot='aui_message-group'][data-before-fork] {
   padding-bottom: 0;
 }
 
@@ -602,7 +595,7 @@
 :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
   position: absolute;
   top: calc(var(--sticky-prompt-edge) * 1px);
-  right: var(--portal-scrollbar-size);
+  right: max(var(--portal-scrollbar-size), var(--portal-page-scrollbar-gutter));
   left: 0;
   display: block;
   height: 2.8rem;
@@ -656,6 +649,22 @@
   width: fit-content;
   max-width: min(100%, max(23.75rem, 60%));
   align-self: flex-end;
+}
+
+/* Sent attachments (pasted images, media, mixed file+image rows) align to the same far edge as
+   the user's bubble above them, including wrapped rows of multiple thumbnails (HADESK-842). */
+:root[data-shell='portal'] [data-slot='aui_user-message-attachments'] {
+  width: fit-content;
+  max-width: min(100%, max(23.75rem, 60%));
+  align-self: flex-end;
+  justify-content: flex-end;
+  text-align: end;
+}
+
+:root[data-shell='portal']
+  :is([data-slot='aui_user-message-attachments'], [data-slot='aui_user-bubble-actions'], [data-room-message='user'])
+  [data-slot='aui_embedded-images'] {
+  justify-content: flex-end;
 }
 
 :root[data-shell='portal'] [data-slot='aui_edit-composer-root'] .composer-human-message-container {
@@ -1465,37 +1474,11 @@
 
 /* The thinking preview is a real scroller (its `max-h-40` body), but the app's scrollbars are
    hover-only (styles.css): a long reasoning block read as text cut off at the box's edge, with
-   nothing saying the rest was below. Redesign gives that body a resting thin thumb, so overflow
-   announces itself before the pointer arrives; the transcript itself keeps the hover-only
-   treatment. Chromium 121+ (Electron) prefers the standard pair over ::-webkit-scrollbar and
-   ignores the latter when both are set, so the standard pair is gated to engines without webkit
-   scrollbar support (Firefox); the webkit rules below carry the redesign thumb. Both take the
-   same token: ink-28 holds its contrast on the navy stage and on light's near-white. Classic
-   never matches this gate. */
-@supports not selector(::-webkit-scrollbar) {
-  :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_thinking-body'] {
-    scrollbar-width: thin;
-    scrollbar-color: var(--portal-stroke-strong) transparent;
-  }
-}
-
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_thinking-body']::-webkit-scrollbar {
-  width: var(--portal-scrollbar-size);
-  height: var(--portal-scrollbar-size);
-}
-
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_thinking-body']::-webkit-scrollbar-track,
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_thinking-body']::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_thinking-body']::-webkit-scrollbar-thumb {
-  border-radius: var(--portal-radius-round);
-  background: var(--portal-stroke-strong);
-}
-
-:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_thinking-body']::-webkit-scrollbar-button {
-  display: none;
+   nothing saying the rest was below. Redesign gives that body a resting thin thumb via standard
+   scrollbar-width/scrollbar-color so it stays compositor-driven alongside the rest of the app. */
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-slot='aui_thinking-body'] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--portal-stroke-strong) transparent;
 }
 
 /* Errors: the card language, with the destructive banner tint (877:4212) only
@@ -1652,7 +1635,13 @@
    transcript's edge, while a tick has focus and for a moment after the user scrolls; inset from the
    stage edge. The current turn is marked in ink, not the theme accent: quiet chrome. */
 :root[data-shell='portal'] {
-  --thread-timeline-inset: 0.375rem;
+  /* Clear the standard thin scrollbar gutter (10px on Linux, 0px on macOS overlay) so the sibling
+     timeline rail does not overlap the scrollbar track or steal :hover from the viewport. */
+  --thread-timeline-inset: max(0.375rem, calc(var(--portal-page-scrollbar-gutter) + 0.125rem));
+}
+
+:root[data-shell='portal'] [data-chat-surface]:hover [data-slot='aui_thread-viewport'] {
+  scrollbar-color: color-mix(in srgb, var(--dt-scrollbar-thumb) 28%, transparent) transparent;
 }
 
 :root[data-shell='portal'] [data-slot='thread-timeline'] {
@@ -1704,4 +1693,70 @@
     background: var(--portal-surface-chrome-pressed);
     color: var(--ui-text-primary);
   }
+}
+
+/* Reply "jump to original" pulse (HADESK-838): a transparent wash over the whole
+   message root, gone in under two seconds, so the eye finds the quoted turn
+   without changing the transcript's resting surface. */
+@keyframes reply-target-pulse {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+  18%,
+  58% {
+    background-color: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  }
+}
+
+/* token-exempt: the Classic shell never loads the portal token sheet, so these literal fallbacks keep the jump pulse visible there. */
+[data-reply-highlight] {
+  border-radius: var(--portal-radius-control, 6px);
+  animation: reply-target-pulse var(--portal-motion-spin, 1.2s) ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-reply-highlight] {
+    animation: none;
+    background-color: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  }
+}
+
+/* ── Work summary task list (HADESK-1189) ─────────────────────────────────
+   A running or settled delegation is a list of the goals the user gave. Each
+   row's status is words first (`Checking`, `Complete`, `Failed`); colour only
+   reinforces it. Activity belongs to its task alone: 8px in from the task
+   label, with no second vertical rail — the row already names its owner. */
+
+:root[data-shell='portal'] [data-slot='aui_work-task-list'] {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task'] {
+  min-width: 0;
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'] {
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'][data-status='complete'] {
+  color: var(--portal-status-online);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'][data-status='failed'] {
+  color: var(--portal-text-danger);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-activity'] {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-block: 0;
+  padding-inline: 0.5rem 0;
+  border-inline-start: 0;
 }

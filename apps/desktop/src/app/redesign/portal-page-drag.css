@@ -26,14 +26,37 @@
   :root[data-shell='portal']:not([data-portal-sheet])
     [data-overlay-surface][data-page-surface]:not([data-in-tile])
     > div
-    > [data-glass-raised]::before {
+    > [data-glass-raised]::before,
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-tree-group][data-zone-page][data-window-top][data-window-end]:not([data-zone-header])::before {
     right: max(0px, calc(var(--window-controls-right, 0px) - var(--portal-workspace-inset-end)));
   }
 
-  /* Later in document order than the strip, so these win wherever they cross it. */
+  /* Contributed plugin pages and headerless plugin workspaces own no Portal header band, so on
+     Windows/Linux/WSLg desktop widths their top-right controls sit directly under the 48px
+     self-drawn - □ × caption cluster (and the 48px page drag strip). Inset the plugin surface
+     below that band whenever its host touches the window's top-right corner with no header strip
+     above it; macOS (lights on the left), fullscreen, Classic, compact (<640px), tabbed zones,
+     and pages beside an open right side panel stay unaffected. */
+  :root[data-shell='portal'][data-window-controls-end]
+    :is(
+      [data-pane-host][data-window-end]:not([data-zone-header]),
+      [data-tree-group][data-zone-page][data-window-top][data-window-end]:not([data-zone-header])
+    )
+    [data-plugin-page] {
+    padding-block-start: var(--portal-chat-bar-height);
+  }
+
+  /* Later in document order than the strip, so these win wherever they cross it. An embedded
+     document (a plugin page's SandboxedFrame, a preview) cannot carve its own controls out of
+     the host's drag region, so the frame as a whole takes its clicks. */
   :root[data-shell='portal']
     :is([data-overlay-surface][data-page-surface], [data-tree-group][data-zone-page])
     :is(
+      iframe,
+      webview,
+      embed,
+      object,
       a[href],
       button,
       input,

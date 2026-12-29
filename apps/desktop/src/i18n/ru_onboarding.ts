@@ -62,6 +62,7 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: 'Вставьте код авторизации или callback URL',
   reopenAuthPage: 'Открыть страницу авторизации снова',
   waitingAuthorize: 'Ждём вашей авторизации...',
+  runOnMachine: machine => `Выполните её на ${machine}, а не на этом компьютере.`,
   externalPending: provider =>
     `${provider} входит через собственный CLI. Выполните эту команду в терминале, затем вернитесь и выберите «Я вошёл»:`,
   qwenOAuthDiscontinued:
@@ -71,6 +72,8 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Открыть страницу подтверждения снова',
   copy: 'Копировать',
   defaultModel: 'Модель по умолчанию',
+  defaultReadyDesc: 'Модель по умолчанию можно изменить сейчас или в любой момент в поле ввода.',
+  defaultUnchangedDesc: 'Модель по умолчанию не изменена. Новые модели доступны в выборе моделей.',
   freeTier: 'Бесплатный тариф',
   pro: 'Pro',
   free: 'Free',

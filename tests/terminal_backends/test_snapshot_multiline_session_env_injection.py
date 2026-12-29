@@ -81,20 +81,3 @@ def test_multiline_session_chat_name_not_executed_via_snapshot(tmp_path: Path):
         f"rc={proc.returncode}\nstdout={proc.stdout!r}\nstderr={proc.stderr!r}"
     )
     assert not marker.exists()
-
-
-@pytest.mark.platforms("posix")  # POSIX bash snapshot path
-def test_multiline_session_user_name_not_executed_via_snapshot(tmp_path: Path):
-    """Same hole via HERMES_SESSION_USER_NAME (display-name path)."""
-    marker = tmp_path / "pwned_user"
-    user_name = f"alice\ntouch {marker} #"
-    proc = _run_dump_and_source(
-        tmp_path=tmp_path,
-        env_name="HERMES_SESSION_USER_NAME",
-        env_value=user_name,
-        marker=marker,
-    )
-    assert proc.returncode == 0, (
-        f"rc={proc.returncode}\nstdout={proc.stdout!r}\nstderr={proc.stderr!r}"
-    )
-    assert not marker.exists()

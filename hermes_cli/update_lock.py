@@ -1713,6 +1713,51 @@ class UpdateLock:
         self.release()
 
 
+def claim_marker_for(pid: int, *, path: Path | None = None) -> bytes | None:
+    """Publish the marker naming live process ``pid``, not this one: a helper claiming for the app
+    whose update outlives it (a Store install runs in the app). The claim ends when ``pid`` exits,
+    or at :func:`withdraw_marker_claim`. Returns the bytes written, or None when a live claim (which
+    fences on its own) or an unwritable marker kept ours out."""
+    path = path or update_marker_path()
+    # A delayed pause must not match a retry by the same app within the same second.
+    body = f"{pid}\n{int(time.time())}\n{_identity_line(pid)}\nstore:{secrets.token_hex(16)}\n".encode()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if _publish_exclusive(path, body) or (_reclaim_dead(path) == "reclaimed" and _publish_exclusive(path, body)):
+            return body
+        existing = _read_marker(path)
+        if existing is not None and existing.pid == pid and existing.delegate_pid is None and existing.owner_live():
+            return existing.raw  # an earlier attempt's claim for the same app, never withdrawn: adopt it
+    except OSError as exc:
+        logger.debug("Could not claim update marker %s for pid %s: %s", path, pid, exc)
+    return None
+
+
+def withdraw_marker_claim(body: bytes, *, path: Path | None = None) -> bool:
+    """Remove the marker only while it still holds exactly ``body`` (:func:`claim_marker_for`)."""
+    path = path or update_marker_path()
+    try:
+        with marker_mutex(path):
+            if _read_bytes(path) != body:
+                return False
+            path.unlink()
+            return True
+    except OSError as exc:
+        logger.debug("Could not withdraw update marker %s: %s", path, exc)
+        return False
+
+
+def marker_holds(body: bytes, *, path: Path | None = None) -> bool:
+    """Whether the marker still holds exactly ``body``: a claim :func:`withdraw_marker_claim` could not remove."""
+    path = path or update_marker_path()
+    try:
+        return path.read_bytes() == body
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # unreadable: assume it stands, so the caller keeps what withdraws it
+
+
 def _release_marker(path: Path) -> None:
     with marker_mutex(path):
         raw = _read_bytes(path)

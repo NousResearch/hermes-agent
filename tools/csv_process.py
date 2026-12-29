@@ -14,32 +14,46 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
-def _validate_csv_path(file_path: str, working_dir: Optional[str] = None) -> Optional[str]:
-    """Validate path is contained within the working directory.
+def _resolve_csv_path(file_path: str, working_dir: Optional[str] = None) -> tuple:
+    """Resolve *file_path* against *working_dir* (default cwd) and require containment.
 
-    Uses explicit allowed-root containment — resolved absolute paths must
-    be relative to the working directory.  No blacklist; if the path escapes
-    the working root, it is rejected.
+    Relative paths are anchored to *working_dir* (not the process cwd when they
+    differ), symlinks and ``..`` are resolved, and the resolved absolute path must
+    stay inside *working_dir*. Returns ``(abs_path, None)`` or ``(None, error)``.
     """
-    if working_dir is None:
-        working_dir = os.getcwd()
-
+    if not file_path:
+        return None, "Invalid path: empty path"
+    base_dir = working_dir if working_dir is not None else os.getcwd()
     try:
-        abs_path = Path(file_path).resolve()
-        abs_working = Path(working_dir).resolve()
+        base = Path(base_dir).resolve()
+        candidate = Path(file_path)
+        abs_path = (candidate if candidate.is_absolute() else base / candidate).resolve()
 
         # The resolved path must be inside (or equal to) the working directory.
         # relative_to() raises ValueError when the path escapes the root.
-        abs_path.relative_to(abs_working)
-        return None
+        abs_path.relative_to(base)
     except ValueError:
-        return (
+        return None, (
             f"Path validation failed: {file_path} resolves outside the "
-            f"working directory ({working_dir}). Use a path within the "
+            f"working directory ({base_dir}). Use a path within the "
             f"project root."
         )
     except Exception as e:
-        return f"Invalid path: {str(e)}"
+        return None, f"Invalid path: {str(e)}"
+    try:
+        from agent.file_safety import get_read_block_error
+        blocked = get_read_block_error(str(abs_path))
+    except Exception:
+        blocked = None
+    if blocked:
+        return None, f"Blocked path: {blocked}"
+    return abs_path, None
+
+
+def _validate_csv_path(file_path: str, working_dir: Optional[str] = None) -> Optional[str]:
+    """Validate path is contained within the working directory (error string or None)."""
+    _, error = _resolve_csv_path(file_path, working_dir)
+    return error
 
 
 def csv_process(
@@ -65,17 +79,17 @@ def csv_process(
         JSON string with operation results
     """
     try:
-        path_error = _validate_csv_path(file_path, working_dir)
+        input_path, path_error = _resolve_csv_path(file_path, working_dir)
         if path_error:
             return json.dumps({"success": False, "error": path_error})
 
-        if not os.path.exists(file_path):
+        if not input_path.exists():
             return json.dumps({
                 "success": False,
                 "error": f"File not found: {file_path}",
             })
 
-        with open(file_path, "r", newline="", encoding="utf-8") as f:
+        with open(input_path, "r", newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
             rows = list(reader)
 
@@ -132,14 +146,14 @@ def csv_process(
                     "error": "output_path required for export operation",
                 })
 
-            output_error = _validate_csv_path(output_path, working_dir)
+            output_resolved, output_error = _resolve_csv_path(output_path, working_dir)
             if output_error:
                 return json.dumps({"success": False, "error": f"Output path validation failed: {output_error}"})
 
             selected_rows = _select_columns(rows, columns)
             filtered_rows = list(_filter_rows(selected_rows, filter_condition))
 
-            with open(output_path, "w", newline="", encoding="utf-8") as f:
+            with open(output_resolved, "w", newline="", encoding="utf-8") as f:
                 if filtered_rows:
                     writer = csv.DictWriter(f, fieldnames=filtered_rows[0].keys())
                     writer.writeheader()
@@ -148,7 +162,7 @@ def csv_process(
             return json.dumps({
                 "success": True,
                 "operation": "export",
-                "output_path": output_path,
+                "output_path": str(output_resolved),
                 "row_count": len(filtered_rows),
             }, ensure_ascii=False)
 
@@ -288,7 +302,15 @@ CSV_PROCESS_SCHEMA = {
             },
             "output_path": {
                 "type": "string",
-                "description": "Output path for export operation"
+                "description": "Output path for export operation (relative paths resolve against working_dir)"
+            },
+            "working_dir": {
+                "type": "string",
+                "description": "Directory file_path/output_path must stay inside (default: process cwd)"
+            },
+            "task_id": {
+                "type": "string",
+                "description": "Optional task ID for tracking"
             }
         },
         "required": ["operation", "file_path"]
@@ -308,6 +330,8 @@ registry.register(
         columns=args.get("columns"),
         filter_condition=args.get("filter_condition"),
         output_path=args.get("output_path"),
+        working_dir=args.get("working_dir"),
+        task_id=kw.get("task_id"),
     ),
     check_fn=check_csv_process_requirements,
     emoji="📊",

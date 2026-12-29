@@ -7,12 +7,67 @@ Supports GET, POST, PUT, DELETE, PATCH methods with headers, query parameters,
 and JSON body. Returns response as JSON.
 """
 
+import ipaddress
 import json
 import ssl
 import urllib.request
 import urllib.error
 import urllib.parse
 from typing import Any, Dict, Optional
+
+
+_BLOCKED_HOSTNAMES = frozenset({
+    "localhost", "localhost.localdomain", "metadata", "metadata.google.internal",
+    "instance-data", "169.254.169.254",
+})
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+
+
+def _validate_url(url: str) -> Optional[str]:
+    """Return an error string when *url* is not an allowed external http(s) target.
+
+    Only http/https are accepted (file://, data:, ftp:, gopher:, etc. are refused so
+    the tool cannot read local files or other schemes). Localhost, private, loopback,
+    link-local, reserved, multicast and cloud-metadata hosts/addresses are blocked,
+    and the shared always-blocked URL floor is consulted as defense in depth.
+    """
+    if not isinstance(url, str) or not url.strip():
+        return "Invalid URL: empty URL"
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError as exc:
+        return f"Invalid URL: {exc}"
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return (
+            f"Unsupported URL scheme '{scheme or '<empty>'}': only http and https "
+            "are allowed (file/data/ftp and other schemes are refused)."
+        )
+    try:
+        hostname = parsed.hostname
+    except ValueError as exc:
+        return f"Invalid URL hostname: {exc}"
+    if not hostname:
+        return "Invalid URL: missing hostname"
+    host = hostname.rstrip(".").lower()
+    if host in _BLOCKED_HOSTNAMES or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        return f"Blocked URL host '{host}': localhost/internal/metadata hosts are not allowed."
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (
+        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+        or ip.is_multicast or ip.is_unspecified
+    ):
+        return f"Blocked URL host '{host}': private/loopback/link-local/reserved addresses are not allowed."
+    try:
+        from utils.url_safety import check_url, UrlVerdict
+        if check_url(url) is UrlVerdict.BLOCKED:
+            return "Blocked URL: target is a private/internal/metadata or ambiguous URL."
+    except Exception:
+        pass
+    return None
 
 
 def rest_api_call(
@@ -28,17 +83,30 @@ def rest_api_call(
     Make a REST API call to an external HTTP service.
 
     Args:
-        url: Full URL to call
+        url: Full http(s) URL to call (file/data/ftp, localhost, private and metadata targets refused)
         method: HTTP method (GET, POST, PUT, DELETE, PATCH)
         headers: HTTP headers as key-value pairs
         body: Request body (for POST, PUT, PATCH)
         timeout: Request timeout in seconds
-        verify_ssl: Whether to verify SSL certificates (default: True)
+        verify_ssl: Deprecated; TLS verification is always enforced. Passing False is refused.
         task_id: Optional task ID for context tracking
 
     Returns:
         JSON string with response data or error information
     """
+    url_error = _validate_url(url)
+    if url_error:
+        return json.dumps({"success": False, "error": url_error}, ensure_ascii=False)
+
+    if verify_ssl is False:
+        return json.dumps({
+            "success": False,
+            "error": (
+                "verify_ssl=False is not allowed: TLS certificate verification is always "
+                "enforced for rest_api_call."
+            ),
+        }, ensure_ascii=False)
+
     if headers is None:
         headers = {}
 
@@ -55,10 +123,10 @@ def rest_api_call(
         if body is not None:
             req.data = json.dumps(body).encode("utf-8")
 
+        # TLS verification is always on (no insecure opt-out).
         context = ssl.create_default_context()
-        if not verify_ssl:
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
 
         with urllib.request.urlopen(req, timeout=timeout, context=context) as response:
             response_body = response.read()
@@ -117,6 +185,9 @@ REST_API_CALL_SCHEMA = {
         "Make REST API calls to external HTTP services. Supports GET, POST, PUT, DELETE, "
         "PATCH methods with headers and JSON body. Use for interacting with REST APIs, "
         "webhooks, and HTTP services.\n\n"
+        "Only http:// and https:// URLs are allowed: file://, data:, ftp: and other schemes "
+        "are refused, as are localhost, private, link-local and cloud-metadata targets. "
+        "TLS certificate verification is always enforced (no insecure opt-out).\n\n"
         "Returns:\n"
         "- success: boolean indicating if request succeeded\n"
         "- status_code: HTTP status code\n"
@@ -147,10 +218,6 @@ REST_API_CALL_SCHEMA = {
             "timeout": {
                 "type": "integer",
                 "description": "Request timeout in seconds"
-            },
-            "verify_ssl": {
-                "type": "boolean",
-                "description": "Whether to verify SSL certificates (set to false for self-signed certs)"
             }
         },
         "required": ["url"]
@@ -170,7 +237,6 @@ registry.register(
         headers=args.get("headers"),
         body=args.get("body"),
         timeout=args.get("timeout", 30),
-        verify_ssl=args.get("verify_ssl", True),
     ),
     check_fn=check_rest_api_call_requirements,
     emoji="🌐",

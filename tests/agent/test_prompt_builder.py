@@ -1165,7 +1165,7 @@ class TestContextFileReadTimeout:
         with pytest.raises(FileNotFoundError):
             _read_text_with_timeout(tmp_path / "missing.md", timeout=1.0)
 
-    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX-only")
+    @pytest.mark.platforms("posix")
     def test_named_pipe_agents_md_is_refused_without_a_stuck_reader(self, tmp_path):
         """A FIFO at AGENTS.md must be skipped at once, not after the timeout with a reader parked on it forever."""
         import threading

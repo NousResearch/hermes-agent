@@ -15,8 +15,9 @@ import { useEffect, useRef, useState } from 'react'
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
-import { routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
+import { $routesVersion, appViewForPath, routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -180,32 +181,79 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
   return connection.mode === 'local' ? 'local' : null
 }
 
-/**
- * Open a Webapp tab on the profile it was loaded for, the way a live switch reaches it. The tab's one
- * socket answers for the profile its gateway runs as (`primary`) when a request names none, as its REST
- * does; any other profile rides that socket with `profile` on every request. So the profile the restored
- * chat's own route names (opening it drops the tab's `?profile=`), else the tab's `?profile=` (which a live
- * switch keeps current, so a reload lands where the user was), else on a cold boot the origin's saved
- * default, is selected on top of the primary instead of becoming it.
- */
-async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: string, startup: boolean) {
-  const chatOwner = routeSessionOwnerFromHash()
+function waitForWebappRoute(signal: AbortSignal): Promise<void> | undefined {
+  const unresolved = () =>
+    $diskPluginsScanPending.get() && appViewForPath(window.location.hash.slice(1), undefined, true) === 'unresolved'
 
-  const profile = browserDraftOwnerFromHash()
-    ? null
-    : ((chatOwner?.connectionId === LOCAL_CONNECTION_ID ? chatOwner.profile : windowProfileOverride()) ??
-      (startup && !isPeerInstanceWindow() && !routeSessionId(window.location.hash.replace(/^#/, ''))
-        ? (await desktop.profile?.getDefault?.())?.profile?.trim()
-        : null))
-
-  if (!profile || normalizeProfileKey(profile) === primary) {
+  if (!unresolved()) {
     return
   }
 
-  // A stale link or bookmark can name a profile this gateway no longer has or does not serve: stay on its own.
-  const routes = await desktop.getProfileRoutes?.([profile]).catch(() => null)
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const finish = () => {
+    offScan()
+    offRoutes()
+    window.removeEventListener('hashchange', check)
+    signal.removeEventListener('abort', finish)
+    resolve()
+  }
+  const check = () => {
+    if (!unresolved()) {
+      finish()
+    }
+  }
+  const offScan = $diskPluginsScanPending.listen(check)
+  const offRoutes = $routesVersion.listen(check)
+  window.addEventListener('hashchange', check)
+  signal.addEventListener('abort', finish, { once: true })
+  return promise
+}
 
-  if (routes && !routes.some(route => normalizeProfileKey(route.profile) === normalizeProfileKey(profile))) {
+async function openWebappTabProfile(
+  desktop: Window['hermesDesktop'],
+  primary: string,
+  startup: boolean,
+  selectionRevision: number,
+  shouldPublish: () => boolean,
+  signal: AbortSignal
+) {
+  const isCurrent = (revision = selectionRevision) =>
+    !signal.aborted && shouldPublish() && currentProfileSelectionRevision() === revision
+
+  while (isCurrent()) {
+    const pending = waitForWebappRoute(signal)
+    if (!pending) {
+      break
+    }
+    await pending
+  }
+
+  const hash = window.location.hash
+  if (!isCurrent() || browserDraftOwnerFromHash(hash)) {
+    return
+  }
+
+  const outerProfile = windowProfileOverride()
+  const isCurrentRoute = (revision = selectionRevision) =>
+    isCurrent(revision) && window.location.hash === hash && windowProfileOverride() === outerProfile
+  const chatOwner = routeSessionOwnerFromHash(hash)
+  const profile =
+    (chatOwner?.connectionId === LOCAL_CONNECTION_ID ? chatOwner.profile : outerProfile) ??
+    (startup && !isPeerInstanceWindow() && !routeSessionId(hash.slice(1))
+      ? (await desktop.profile?.getDefault?.())?.profile?.trim()
+      : null)
+  const target = normalizeProfileKey(profile)
+
+  if (!profile || target === primary || !isCurrentRoute()) {
+    return
+  }
+
+  const routes = await desktop.getProfileRoutes?.([profile]).catch(() => null)
+  if (!isCurrentRoute()) {
+    return
+  }
+
+  if (routes && !routes.some(route => normalizeProfileKey(route.profile) === target)) {
     console.warn(
       `[gateway] this gateway has no profile "${profile}" or does not serve it; this tab stays on "${primary}"`
     )
@@ -215,10 +263,12 @@ async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: s
   }
 
   try {
-    await ensureGatewayProfile(profile)
-    // As a live switch does: the address names the profile the tab is on, so a reload lands here and
-    // files and the terminal, which fall back to the address's profile, follow it.
-    await desktop.profile?.remember?.(normalizeProfileKey(profile))
+    const activation = ensureGatewayProfile(profile)
+    const activationRevision = currentProfileSelectionRevision()
+    await activation
+    if (isCurrentRoute(activationRevision)) {
+      await desktop.profile?.remember?.(target)
+    }
   } catch (error) {
     console.warn('[gateway] could not open this tab on profile "%s"; it stays on "%s"', profile, primary, error)
   }
@@ -812,7 +862,7 @@ export function useGatewayBoot({
       connection: HermesConnection,
       profileLookup: Promise<string>,
       selectionRevision: number,
-      shouldPublish: () => boolean = () => true,
+      shouldPublish: () => boolean,
       startup = false
     ): Promise<boolean> {
       const webapp = hostHas('servingOriginConnection') && !isOtherGateway(connection)
@@ -824,10 +874,7 @@ export function useGatewayBoot({
           return false
         }
 
-        // A profile the user picked after this boot/apply started is newer
-        // intent than the primary adoption (T19, #134889): record the primary
-        // socket, but leave the active route and the profile atom — which
-        // scopes the session list refreshed next — on the user's pick.
+        // Record the primary socket without replacing a newer profile pick (#134889).
         const userPicked = currentProfileSelectionRevision() !== selectionRevision
 
         if (!userPicked) {
@@ -841,7 +888,7 @@ export function useGatewayBoot({
         }
 
         if (webapp && !userPicked) {
-          await openWebappTabProfile(desktop, key, startup)
+          await openWebappTabProfile(desktop, key, startup, selectionRevision, shouldPublish, bootAbort.signal)
         }
       } catch {
         if (!shouldPublish()) {
@@ -853,7 +900,7 @@ export function useGatewayBoot({
         }
       }
 
-      return true
+      return shouldPublish()
     }
 
     // Seed the working dir from the backend default on a fresh view (nothing
@@ -1672,12 +1719,7 @@ export function useGatewayBoot({
           progress: 95
         })
 
-        // A profile picked while the primary lookup was in flight already
-        // published its own descriptor with its socket (T19, #134889). Record
-        // the primary, but keep $connection on the pick so socket, profile and
-        // connection agree.
-        // Resolved before the record so the request scope moves to the
-        // primary's (connection, profile) pair in one frame.
+        // Resolve the primary before recording its request scope, without republishing a newer pick.
         const profileLookup = lookupPrimaryProfile(conn)
         const primaryProfile = await profileLookup.catch(() => normalizeProfileKey(primaryProfileOverride(conn)))
 
@@ -1686,35 +1728,32 @@ export function useGatewayBoot({
         }
 
         if (currentProfileSelectionRevision() === selectionRevision) {
-          batch(() => { $activeGatewayProfile.set(primaryProfile); publish(conn) })
+          batch(() => {
+            $activeGatewayProfile.set(primaryProfile)
+            publish(conn)
+          })
         }
 
         recordPrimaryConnection(conn, primaryProfile)
 
-        // Config + session list are REST reads scoped by the profile, not the socket: overlap them
-        // with the mint + handshake. Sessions are never boot-fatal; a failed dial drops both.
-        const adopted = adoptPrimaryProfile(conn, profileLookup, selectionRevision, undefined, true)
-
-        const restReads = adopted.then(() =>
-          Promise.all([
-            callbacksRef.current.refreshHermesConfig(false, attemptLive),
-            callbacksRef.current
-              .refreshSessions(attemptLive)
-              .catch(() => setSessionsLoading(false))
-              .finally(() => attemptLive() && markDesktopBootSessionsLoaded())
-          ])
-        )
+        // Profile-scoped REST reads can overlap the socket handshake.
+        const adopted = adoptPrimaryProfile(conn, profileLookup, selectionRevision, attemptLive, true)
+        const restReads = adopted.then(async ready => {
+          if (ready && attemptLive()) {
+            await Promise.all([
+              callbacksRef.current.refreshHermesConfig(false, attemptLive),
+              callbacksRef.current
+                .refreshSessions(attemptLive)
+                .catch(() => attemptLive() && setSessionsLoading(false))
+                .finally(() => attemptLive() && markDesktopBootSessionsLoaded())
+            ])
+          }
+        })
 
         restReads.catch(() => undefined)
 
-        // Seed the workspace BEFORE the gateway opens: every session-restore
-        // path is gated on gatewayState === 'open', so nothing can be active yet
-        // and ensureDefaultWorkspaceCwd's live-session guard passes. The
-        // post-connect seed could lose that race on a slow start (#71873). A
-        // resumed session's own cwd still supersedes this once its runtime
-        // arrives. Non-fatal: the remembered cwd is a fine fallback and the
-        // post-connect pass retries the sync.
-        // Overlap workspace cwd seeding with WS URL minting; both finish before gateway.connect.
+        // Seed the workspace before the socket opens and session restore can claim the cwd (#71873).
+        // Mint in parallel; the post-connect pass retries a failed seed.
         const [, wsUrl] = await Promise.all([
           ensureDefaultWorkspaceCwd().catch(err => {
             console.warn('Failed to seed default workspace cwd pre-connect', err)
@@ -1726,29 +1765,14 @@ export function useGatewayBoot({
           return
         }
 
-        // Only a valid WebSocket dial against a remote descriptor counts as a
-        // transient renderer-side failure; URL and capability failures stay
-        // terminal at their own boundaries.
         if (conn.mode === 'remote' && isGatewayWebSocketUrl(wsUrl)) {
           stage = 'dialing'
         }
 
         if (conn.mode === 'remote') {
-          // REMOTE keeps the single dial: a remote dial failure must stay a
-          // retryable boot failure (stage 'dialing') so the bounded boot-retry
-          // loop below re-runs the whole handshake — including a fresh
-          // getConnection() against a possibly-rebuilt tunnel.
           await gateway.connect(wsUrl)
         } else {
-          // LOCAL retries the dial across backend cold-start (#49645): main's
-          // readiness probe already passed, but a freshly spawned backend can
-          // still stall its event loop for seconds on the first WS handshake —
-          // a local boot failure is latched non-retryable, so without this
-          // retry the one lost race ended the boot in "Could not connect to
-          // Hermes gateway". The first attempt reuses the URL minted at the
-          // boot boundary above — the mint count stays observable (#93454) —
-          // while later attempts re-mint; local token URLs are long-lived, so
-          // the re-mint is a cheap no-op.
+          // Retry local cold starts, reusing the boot mint on the first dial (#49645, #93454).
           await connectInitialGateway({
             connect: async (attemptWsUrl?: string) => {
               const url =

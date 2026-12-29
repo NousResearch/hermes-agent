@@ -1,7 +1,9 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
+import { ROUTES_AREA, routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
+import { registry } from '@/contrib/registry'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $desktopBoot } from '@/store/boot'
 import {
@@ -72,19 +74,26 @@ async function flush() {
   })
 }
 
-/** Boot a Webapp tab at `url` against a gateway launched as `launch`; resolves once boot is done. */
-async function bootWebappTab(url: string, launch = 'default') {
+function startWebappTab(url: string, launch = 'default') {
   ;(window as WebappWindow).__HERMES_DASHBOARD_PROFILE__ = launch
   window.history.replaceState(null, '', url)
   seedWebappSession('served-token')
   expect(installBrowserDesktopBridge()).toBe(true)
   render(<Harness />)
+}
 
+async function finishWebappBoot() {
   for (let i = 0; i < 10 && $desktopBoot.get().running; i += 1) {
     await flush()
   }
 
-  expect($desktopBoot.get().running).toBe(false)
+  expect($desktopBoot.get()).toMatchObject({ error: null, running: false })
+}
+
+/** Boot a Webapp tab at `url` against a gateway launched as `launch`; resolves once boot is done. */
+async function bootWebappTab(url: string, launch = 'default') {
+  startWebappTab(url, launch)
+  await finishWebappBoot()
 }
 
 /** The params the tab's socket carried for one request to `profile`. */
@@ -144,6 +153,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $diskPluginsScanPending.set(false)
   closeSurvivor()
   closeSecondaryGateways()
   $connection.set(null)
@@ -287,7 +297,95 @@ it('a default-profile session link opened on a gateway launched as a named profi
   expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
 })
 
+it.for([
+  { outer: 'default', inner: 'research' },
+  { outer: 'research', inner: 'default' }
+])(
+  'a late plugin page keeps outer profile $outer over hash profile $inner',
+  async ({ outer, inner }, { onTestFinished }) => {
+    const hash = `#/late-board?profile=${inner}`
+    $diskPluginsScanPending.set(true)
+    startWebappTab(`/?profile=${outer}${hash}`)
+    await flush()
+
+    expect($desktopBoot.get().running).toBe(true)
+    expect($activeGatewayProfile.get()).toBe('default')
+    expect(window.location.search).toBe(`?profile=${outer}`)
+    expect(window.location.hash).toBe(hash)
+
+    act(() => {
+      onTestFinished(
+        registry.register({
+          area: ROUTES_AREA,
+          id: 'late-board',
+          data: { path: '/late-board' },
+          render: () => null
+        })
+      )
+    })
+    await finishWebappBoot()
+
+    expect($activeGatewayProfile.get()).toBe(outer)
+    expect(window.location.search).toBe(`?profile=${outer}`)
+    expect(window.location.hash).toBe(hash)
+  }
+)
+
+it('a genuine chat uses its hash owner once plugin discovery finishes', async () => {
+  const hash = '#/stored-chat?profile=research'
+  $diskPluginsScanPending.set(true)
+  startWebappTab(`/?profile=default${hash}`)
+  await flush()
+
+  expect($desktopBoot.get().running).toBe(true)
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(window.location.search).toBe('?profile=default')
+
+  act(() => $diskPluginsScanPending.set(false))
+  await finishWebappBoot()
+
+  expect($activeGatewayProfile.get()).toBe('research')
+  expect($connection.get()?.profile).toBe('research')
+  expect(window.location.search).toBe('?profile=research')
+  expect(window.location.hash).toBe(hash)
+})
+
+it('a profile picked during discovery wins over the original chat link', async () => {
+  const hash = '#/stored-chat?profile=research'
+  installed = ['default', 'research', 'work']
+  $diskPluginsScanPending.set(true)
+  startWebappTab(`/?profile=default${hash}`)
+  await flush()
+
+  expect($desktopBoot.get().running).toBe(true)
+  expect($gatewayState.get()).toBe('open')
+
+  await act(async () => {
+    await ensureGatewayProfile('work')
+    await window.hermesDesktop!.profile.remember('work')
+  })
+  expect($activeGatewayProfile.get()).toBe('work')
+
+  act(() => $diskPluginsScanPending.set(false))
+  await finishWebappBoot()
+
+  expect($activeGatewayProfile.get()).toBe('work')
+  expect($connection.get()?.profile).toBe('work')
+  expect(window.location.search).toBe('?profile=work')
+  expect(window.location.hash).toBe(hash)
+})
+
+it('a known page uses the tab profile without waiting for plugin discovery', async () => {
+  $diskPluginsScanPending.set(true)
+  await bootWebappTab('/?profile=research#/artifacts?profile=default')
+
+  expect($activeGatewayProfile.get()).toBe('research')
+  expect(window.location.search).toBe('?profile=research')
+  expect(window.location.hash).toBe('#/artifacts?profile=default')
+})
+
 it('a remote new-chat draft hash URL does not stamp the saved local default or apply a stale ?profile=', async () => {
+  $diskPluginsScanPending.set(true)
   window.localStorage.setItem(
     'hermes:webapp:default-profile:/',
     JSON.stringify({ connectionId: 'local', profile: 'research' })

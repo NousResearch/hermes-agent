@@ -20,6 +20,10 @@ The batch runner (`batch_runner.py`) writes to a custom output file per batch
 
 You can override the filename via the `filename` parameter in `save_trajectory()`.
 
+A new trajectory file is readable only by the account that runs Hermes (mode `0600`); run `chmod` on it
+to share it, and later runs keep the mode you set. Managed (NixOS) installs and containers follow the
+umask instead.
+
 
 ## JSONL Entry Format
 

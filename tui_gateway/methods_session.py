@@ -2020,8 +2020,8 @@ def _(rid, params: dict, session: dict) -> dict:
                     "system_prompt": getattr(agent, "_cached_system_prompt", "") or "",
                     "messages": list(session.get("history", []))}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(render_session_for_save(data, "json"), encoding="utf-8")
+        from agent.private_files import write_private_text
+        write_private_text(path, render_session_for_save(data, "json"))
     except Exception as e:
         return _err(rid, 5011, f"failed to save {path}: {e}")
     return _ok(rid, {"file": str(path)})

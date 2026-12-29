@@ -43,6 +43,7 @@ from tools.mcp.auth.storage import (
     release_refresh_fence,
     remove_oauth_tokens,
 )
+from utils.url_safety import refuse_cloud_metadata
 
 if TYPE_CHECKING:
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata, OAuthToken
@@ -1434,7 +1435,8 @@ async def login_device(name, server_url, oauth_config):
     )
     httpx = sdk_httpx()
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False,
+                                     event_hooks={"request": [refuse_cloud_metadata(httpx)]}) as client:
             await _discover(client, provider)
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)

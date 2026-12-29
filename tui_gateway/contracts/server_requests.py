@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 from tools.tour_presets import TourPreset
 
 from .base import JsonValue, Params, Payload, Result, WireEnum
-from .common import ApprovalBoundary, ApprovalFileDiff, ApprovalJob, RuleProposal
+from .common import ApprovalBoundary, ApprovalCard, ApprovalFileDiff, ApprovalJob, RuleProposal
 from .registry import event, server_request
 
 
@@ -240,6 +240,7 @@ class ApprovalRequestParams(ServerRequestParams):
     label: str | None = None
     risk: str | None = None
     jobs: list[ApprovalJob] | None = None
+    card: ApprovalCard | None = None
     # The terminal backend a command or script will run under (``local``, ``ssh``, ``docker``, a plugin
     # backend's name...); ``device`` is the user's own computer, reached through the Desktop app, outside
     # wherever the agent itself runs. Absent on folder/site cards and from older backends.

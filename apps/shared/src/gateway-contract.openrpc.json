@@ -5865,6 +5865,143 @@
         "title": "ApprovalCancelledPayload",
         "type": "object"
       },
+      "ApprovalCard": {
+        "additionalProperties": false,
+        "description": "The generic diff card payload: metadata plus the change fields. Presence of ``card`` selects\nthe diff renderer; ``kind`` still picks the choices, copy and timeout.",
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "icon": {
+            "default": "info",
+            "title": "Icon",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Summary"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalCardField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalCardFact"
+            },
+            "title": "Facts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "ApprovalCard",
+        "type": "object"
+      },
+      "ApprovalCardFact": {
+        "additionalProperties": false,
+        "description": "A labelled fact beside the change list, such as the next run time.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "title": "ApprovalCardFact",
+        "type": "object"
+      },
+      "ApprovalCardField": {
+        "additionalProperties": false,
+        "description": "One changed value on the generic approval diff card (approval/diff_card.py). ``format`` picks\nthe renderer: ``text``, ``code``, or ``diff`` (a unified diff in ``diff``, masked and cut\nserver-side). ``before`` / ``after`` are the plain values as shown, secrets already masked.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "format": {
+            "default": "text",
+            "enum": [
+              "text",
+              "code",
+              "diff"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After"
+          },
+          "diff": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Diff"
+          },
+          "partial": {
+            "default": false,
+            "title": "Partial",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "ApprovalCardField",
+        "type": "object"
+      },
       "ApprovalChoice": {
         "enum": [
           "once",
@@ -6258,6 +6395,17 @@
             ],
             "default": null,
             "title": "Jobs"
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalCard"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "runs_on": {
             "anyOf": [
@@ -11191,6 +11339,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalCard"
               },
               {
                 "type": "null"
@@ -30895,6 +31054,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalCard"
               },
               {
                 "type": "null"

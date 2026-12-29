@@ -30,7 +30,7 @@ from typing import Any, Optional
 from pathlib import Path
 
 from agent.subagent_lifecycle import get_active_subagent_parent
-from approval import context as approval_context, gate, schedule_card, smart
+from approval import context as approval_context, diff_card as _diff_card, gate, schedule_card, smart
 from cron import jobs as cron_jobs
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron.missed_runs import job_catches_up
@@ -430,7 +430,8 @@ def _refuse_unwatched(action: str, name: str) -> None:
 
 
 def ask_card(*, action: str, name: str, description: str, display_target: str, kind: str = "schedule",
-             once_only: bool = False, pattern_key: str = CREATE_KEY, jobs: Optional[list] = None) -> Optional[dict]:
+             once_only: bool = False, pattern_key: str = CREATE_KEY, jobs: Optional[list] = None,
+             card: Optional[dict] = None) -> Optional[dict]:
     """Show one schedule card; the gate result on approval (``include`` = 1-based jobs kept on a batched
     card), None when no card can be shown here; raises ``ScheduleDeclined`` otherwise."""
     reason = _skip_reason(pattern_key)
@@ -440,7 +441,7 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
     _refuse_unwatched(action, name)
     # Cards follow ``cron.proactive`` and whether anyone can answer, never ``approvals.mode`` or yolo.
     result = schedule_card.ask_schedule_card(display_target=display_target, description=description, pattern_key=pattern_key,
-                                    kind=kind, once_only=once_only, jobs=jobs)
+                                    kind=kind, once_only=once_only, jobs=jobs, card=card)
     if result.get("approved"):
         return result
     message = {
@@ -739,6 +740,18 @@ def preview_resume(job: dict[str, Any]) -> ResumePreview:
                                 f"{_local(last, '%H:%M:%S %Z')})")
 
 
+# Fields whose value reads better as a line-by-line diff on the card; every other field is text.
+_EDIT_DIFF_KEYS = frozenset({"prompt", "script", "monitor"})
+
+
+def _edit_card_field(key: str, label: str, show, job: dict[str, Any], after: dict[str, Any]) -> dict:
+    """One change of the generic diff card: raw before / after values, and a diff for code-like fields."""
+    before, after_text = show(job) or "", show(after) or ""
+    if key in _EDIT_DIFF_KEYS:
+        return _diff_card.diff_field(key, label, before, after_text)
+    return _diff_card.text_field(key, label, before, after_text)
+
+
 def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any], *,
                      resume: Optional[ResumePreview] = None) -> tuple:
     """Show a model-initiated update (or resume) on a "Change this job?" card before it is saved: each
@@ -747,8 +760,10 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     of ``changed_since_card``; None with no card), for ``save_edit`` to keep and re-check. ``resume`` words
     a run that is already overdue. Raises ``ScheduleDeclined`` when the user does not approve, or when a one-shot's new time passed while the
     card waited (a decline, never an error after consent)."""
-    changes = [f"{label}: {show(job) or '(none)'} -> {show(after) or '(none)'}"
-               for key, label, show in EDIT_CARD_FIELDS if _edit_changed(key, show, job, after)]
+    fields = [_edit_card_field(key, label, show, job, after)
+              for key, label, show in EDIT_CARD_FIELDS if _edit_changed(key, show, job, after)]
+    changes = [f"{field['label']}: {field.get('before') or '(none)'} -> {field.get('after') or '(none)'}"
+               for field in fields]
     done = (job.get("repeat") or {}).get("completed") or 0
     if "repeat" in updates and done:  # "runs: 5 -> 2" with 3 done leaves none: say so
         changes.append(f"{done} runs already done")
@@ -758,16 +773,26 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     # the card does not block an unrelated edit; one that changes while the card waits does.
     seen = (scripts_seen(after), after.get("workdir") or None if "workdir" in updates else folder_seen(after))
     previewed = after.get("next_run_at") if cron_jobs.effective_job_state(after) != "paused" else None
+    next_run_text = (resume.next_run if resume and resume.next_run else f"next run {_local(previewed)}") if previewed else ""
     if previewed:
-        changes.append(resume.next_run if resume and resume.next_run else f"next run {_local(previewed)}")
+        changes.append(next_run_text)
     answer_by = resume.answer_by if resume else None
     name = job.get("name") or job["id"]
     moved_once = bool({"schedule", "state", "enabled"} & set(updates)) and (after.get("schedule") or {}).get("kind") == "once"
+    deadline = _answer_by(after.get("next_run_at")) if moved_once and not answer_by else ""
+    # The generic diff card: the same change list as structured fields, for a client that draws it.
+    # ``description`` stays the plain-text fallback for surfaces without a card renderer.
+    facts = ([{"label": "Runs already done", "value": str(done)}] if "repeat" in updates and done else [])
+    if previewed:
+        facts.append({"label": "Next run", "value": next_run_text.removeprefix("next run ")})
+    card = {"title": f'Change "{name}"', "icon": "watch",
+            "summary": "\n".join(part for part in (_why(turn_user_request()), deadline.strip()) if part),
+            "fields": fields, "facts": facts}
     # Its own key, never persisted (once_only): an "Always allow new jobs" grant does not cover an edit.
     shown = ask_card(action="update", name=name, kind="schedule_edit", once_only=True, pattern_key=_EDIT_KEY,
                      description=f"Change \"{name}\": " + "; ".join(changes) + f"\n{_why(turn_user_request())}"
-                                 + (_answer_by(after.get("next_run_at")) if moved_once and not answer_by else ""),
-                     display_target=f"<cronjob_manage> (change \"{name}\")")
+                                 + deadline,
+                     display_target=f"<cronjob_manage> (change \"{name}\")", card=card)
     if shown is not None and moved_once and _passed_while_waiting(answer_by or after.get("next_run_at")):
         raise _declined("The change card was answered after the new run time it showed had passed; nothing "
                         "was saved. Offer the change again with a later time if it is still wanted.")

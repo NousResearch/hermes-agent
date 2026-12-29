@@ -46,6 +46,8 @@ import {
   accessTarget,
   answerApproval,
   type ApprovalEffect,
+  type ApprovalCard,
+  type ApprovalCardField,
   type ApprovalFileDiff,
   type ApprovalJob,
   type ApprovalRequest,
@@ -687,7 +689,7 @@ interface TurnCardView {
 }
 
 // One card for the turn's own approvals; each kind supplies only its words and body.
-const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
+const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule' | 'diff', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
   command: (request, copy) => {
     const command = request.command.trim()
     const showsDescription = !command || SYNTHETIC_COMMAND_RE.test(command)
@@ -737,11 +739,26 @@ const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule', (request: App
     alwaysDescription: copy.schedule.alwaysDescription,
     alwaysPreview: '',
     denyInMenu: false
+  }),
+  // A generic diff card (metadata + changed fields): kind still supplies the copy and the choices.
+  diff: (request, copy) => ({
+    icon: request.card?.icon || 'watch',
+    title: request.card?.title || copy.commandDetails,
+    body: '',
+    code: false,
+    deny: copy.deny,
+    primary: copy.allow,
+    allowSession: copy.schedule.allowSession,
+    alwaysMenu: copy.schedule.alwaysAllowMenu,
+    alwaysTitle: copy.schedule.alwaysTitle,
+    alwaysDescription: copy.schedule.alwaysDescription,
+    alwaysPreview: '',
+    denyInMenu: false
   })
 }
 
 const turnCardKind = (request: ApprovalRequest): keyof typeof TURN_CARD_VIEWS =>
-  isScheduleApproval(request) ? 'schedule' : request.fileDiff ? 'fileEdit' : 'command'
+  request.card ? 'diff' : isScheduleApproval(request) ? 'schedule' : request.fileDiff ? 'fileEdit' : 'command'
 
 /** The file a card asks to write and what changes in it. Lines wrap: they are read, not skimmed. */
 function ApprovalFileChange({ change }: { change?: ApprovalFileDiff }) {
@@ -763,6 +780,81 @@ function ApprovalFileChange({ change }: { change?: ApprovalFileDiff }) {
     </div>
   )
 }
+
+/** One changed value of the generic diff card: plain text, code blocks, or a unified diff. */
+const ApprovalCardFieldView: FC<{ field: ApprovalCardField }> = ({ field }) => {
+  const { t } = useI18n()
+  const before = field.before ?? ''
+  const after = field.after ?? ''
+  const value = (text: string) => text || '(none)'
+
+  return (
+    <div className="min-w-0 pt-1.5" data-field-key={field.key} data-slot="tool-approval-card-field">
+      <p className="m-0 px-2.5 pb-1 text-xs font-medium text-(--ui-text-secondary)">{field.label}</p>
+      {field.format === 'diff' && field.diff ? (
+        <div className="mx-0 mb-0">
+          <FileDiffPanel
+            className="mx-0 mb-0 max-h-80 [&_span.block]:min-w-0 [&_span.block]:whitespace-pre-wrap! [&_span.block]:[overflow-wrap:anywhere]"
+            diff={field.diff}
+            path={field.label}
+          />
+          {field.partial && (
+            <p className="m-0 px-2.5 pt-1.5 text-xs text-(--ui-text-secondary)">{t.assistant.approval.fileEdit.partial}</p>
+          )}
+        </div>
+      ) : field.format === 'code' ? (
+        <div className="grid gap-1 px-2.5 pb-0.5 font-mono text-xs" data-slot="tool-approval-card-code">
+          {before && (
+            <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words text-(--ui-text-secondary)">
+              {before
+                .split('\n')
+                .map(line => `- ${line}`)
+                .join('\n')}
+            </pre>
+          )}
+          {after && (
+            <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words text-(--ui-text-primary)">
+              {after
+                .split('\n')
+                .map(line => `+ ${line}`)
+                .join('\n')}
+            </pre>
+          )}
+        </div>
+      ) : (
+        <p className="m-0 min-w-0 px-2.5 text-xs leading-relaxed [overflow-wrap:anywhere]">
+          <span className="text-(--ui-text-secondary) line-through">{value(before)}</span>
+          <span className="mx-1 text-(--ui-text-tertiary)">→</span>
+          <span className="text-(--ui-text-primary)">{value(after)}</span>
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** The generic diff card body: title-adjacent summary, the changed fields, then labelled facts. */
+const ApprovalCardBody: FC<{ card: ApprovalCard }> = ({ card }) => (
+  <>
+    {card.summary && (
+      <p className="m-0 whitespace-pre-wrap px-2.5 pb-1 text-xs leading-relaxed text-(--ui-text-secondary)">
+        {card.summary}
+      </p>
+    )}
+    {(card.fields ?? []).map(field => (
+      <ApprovalCardFieldView field={field} key={field.key} />
+    ))}
+    {(card.facts ?? []).length > 0 && (
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-2 px-2.5 pb-1 text-xs" data-slot="tool-approval-card-facts">
+        {(card.facts ?? []).map((fact, index) => (
+          <div className="contents" key={`${fact.label}-${index}`}>
+            <dt className="text-(--ui-text-secondary)">{fact.label}</dt>
+            <dd className="m-0 text-(--ui-text-primary)">{fact.value}</dd>
+          </div>
+        ))}
+      </dl>
+    )}
+  </>
+)
 
 /** Which extra answers the backend offers; `allowPermanent: false` hides "Always allow". */
 function turnCardChoices(request: ApprovalRequest) {
@@ -857,7 +949,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
     <article
       aria-hidden={!present || undefined}
       className="min-w-0"
-      data-approval-kind={kind === 'schedule' ? 'schedule' : undefined}
+      data-approval-kind={kind === 'schedule' ? 'schedule' : kind === 'diff' ? 'diff' : undefined}
       data-request-id={request.requestId}
       data-slot="tool-approval-card"
       inert={!present}
@@ -875,6 +967,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
       </div>
       <ApprovalRunsOn boundary={request.boundary} runsOn={request.runsOn} />
       <ApprovalFileChange change={request.fileDiff} />
+      {request.card && <ApprovalCardBody card={request.card} />}
       {view.body.length > 0 &&
         (view.code ? (
           <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)">

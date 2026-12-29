@@ -377,3 +377,20 @@ test("a voice-only chat's title rides the rename with its voice_chat flag", () =
     payload: { archived: true }
   })
 })
+
+test('a canonical approval prompt keeps the generic diff card', async () => {
+  const { canonicalPromptParams } = await import('./canonical-protocol')
+  const card = {
+    title: 'Change "Water"', icon: 'watch', summary: 'Why: you said "x"',
+    fields: [{ key: 'schedule', label: 'schedule', format: 'text', before: 'every day at 8am', after: 'every 2h' }],
+    facts: [{ label: 'Next run', value: 'Mon 08:00' }]
+  }
+  const params = canonicalPromptParams('approval', 's1', {
+    kind: 'approval', prompt_id: 'p1', execution_generation: 5, choices: ['once', 'deny'],
+    approval_kind: 'schedule_edit', command: '<cronjob_manage> (change "Water")', description: 'Change "Water"',
+    card
+  })
+
+  expect(params.card).toEqual(card)
+  expect(params.kind).toBe('schedule_edit')
+})

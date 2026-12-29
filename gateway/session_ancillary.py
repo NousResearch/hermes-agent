@@ -304,7 +304,8 @@ async def approvals(connection, ref, params, *, ack=False):
                            'description': prompt['description'], 'choices': list(prompt['choices']),
                            'allow_permanent': 'always' in prompt['choices'],
                            **({'kind': prompt['approval_kind']} if 'approval_kind' in prompt else {}),
-                           **({'jobs': deepcopy(prompt['jobs'])} if 'jobs' in prompt else {})}
+                           **({'jobs': deepcopy(prompt['jobs'])} if 'jobs' in prompt else {}),
+                           **({'card': deepcopy(prompt['card'])} if 'card' in prompt else {})}
                           for _, prompt in pending]}
 
 

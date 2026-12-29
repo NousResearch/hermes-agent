@@ -7,7 +7,8 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import ApprovalFileDiff, ApprovalJob, CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
+from .common import (ApprovalCard, ApprovalFileDiff, ApprovalJob, CanonicalClientIdentity, ProfileParams,
+                     TranscriptMessage, VoiceAside)
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -159,6 +160,9 @@ class CanonicalPendingPrompt(Result):
     effect: dict[str, JsonValue] | None = None
     # A file write's change. Absent for every other prompt and from an owner that predates it.
     file_diff: ApprovalFileDiff | None = None
+    # The generic diff card: metadata and changed fields. Absent for every other prompt and from an
+    # owner that predates it.
+    card: ApprovalCard | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):

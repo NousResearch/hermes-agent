@@ -34,6 +34,9 @@ def redacted(payload: dict) -> dict:
     if "effect" in payload:
         from tools.connectors.effects import redact_effect
         payload["effect"] = redact_effect(payload["effect"])
+    if isinstance(payload.get("card"), dict):
+        from approval.diff_card import redact_card
+        payload["card"] = redact_card(payload["card"], redact=_redact_approval_command)
     if isinstance(payload.get("jobs"), list):
         payload["jobs"] = [{**job, **{k: _redact_approval_command(str(job.get(k) or "")) for k in ("name", "summary")}}
                            for job in payload["jobs"] if isinstance(job, dict)]

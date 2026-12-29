@@ -66,6 +66,8 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   smart_denied?: boolean
   /** Which policy asked and what the chat's and profile's saved choices already cover. */
   why?: string
+  /** The generic diff card: metadata and changed fields; absent for command cards. */
+  card?: unknown
 }
 
 export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {

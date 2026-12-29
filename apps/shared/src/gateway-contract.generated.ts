@@ -3471,6 +3471,7 @@ export interface PendingApproval {
   boundary?: ApprovalBoundary | null
   why?: string | null
   file_diff?: ApprovalFileDiff | null
+  card?: ApprovalCard | null
   rule_proposal?: RuleProposal | null
   [key: string]: unknown
 }
@@ -3506,6 +3507,29 @@ export interface ApprovalFileDiff {
   path: string
   diff: string
   partial?: boolean
+}
+/** The generic diff card payload: metadata plus the change fields. Presence of ``card`` selects the diff renderer; ``kind`` still picks the choices, copy and timeout. */
+export interface ApprovalCard {
+  title: string
+  icon?: string
+  summary?: string | null
+  fields?: ApprovalCardField[]
+  facts?: ApprovalCardFact[]
+}
+/** One changed value on the generic approval diff card (approval/diff_card.py). ``format`` picks the renderer: ``text``, ``code``, or ``diff`` (a unified diff in ``diff``, masked and cut server-side). ``before`` / ``after`` are the plain values as shown, secrets already masked. */
+export interface ApprovalCardField {
+  key: string
+  label: string
+  format?: 'text' | 'code' | 'diff'
+  before?: string | null
+  after?: string | null
+  diff?: string | null
+  partial?: boolean
+}
+/** A labelled fact beside the change list, such as the next run time. */
+export interface ApprovalCardFact {
+  label: string
+  value: string
 }
 /** The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``): this profile's ``command_allowlist`` entries for these detector keys. Present only when saving one is safe, so a client offers "save a rule for next time" on an expired card only then. */
 export interface RuleProposal {
@@ -5986,6 +6010,7 @@ export interface CanonicalPendingPrompt {
   why?: string | null
   effect?: Record<string, unknown> | null
   file_diff?: ApprovalFileDiff | null
+  card?: ApprovalCard | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -6528,6 +6553,7 @@ export interface ApprovalRequestParams {
   label?: string | null
   risk?: string | null
   jobs?: ApprovalJob[] | null
+  card?: ApprovalCard | null
   runs_on?: string | null
   boundary?: ApprovalBoundary | null
   why?: string | null

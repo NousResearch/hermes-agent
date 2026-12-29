@@ -115,6 +115,36 @@ export interface ApprovalRequest extends KeyedPrompt {
   effect?: ApprovalEffect
   /** A file write: the change itself, drawn instead of `command` (which carries it as plain text). */
   fileDiff?: ApprovalFileDiff
+  /** A generic diff card: metadata and the changed fields. Its presence selects the diff renderer. */
+  card?: ApprovalCard
+}
+
+/** How one changed field of a generic diff card is drawn. */
+export type ApprovalCardFieldFormat = 'text' | 'code' | 'diff'
+
+export interface ApprovalCardField {
+  key: string
+  label: string
+  format?: ApprovalCardFieldFormat
+  /** The value as it was and as it will be (display text, secrets already masked by the backend). */
+  before?: string | null
+  after?: string | null
+  /** A unified diff for `format: 'diff'`; `partial` means its middle was left out. */
+  diff?: string | null
+  partial?: boolean
+}
+
+export interface ApprovalCardFact {
+  label: string
+  value: string
+}
+
+export interface ApprovalCard {
+  title: string
+  icon?: string
+  summary?: string | null
+  fields?: ApprovalCardField[]
+  facts?: ApprovalCardFact[]
 }
 
 export interface ApprovalFileDiff {
@@ -169,7 +199,7 @@ export interface ApprovalJob {
   summary: string
 }
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'card' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -272,6 +302,66 @@ export function approvalEffect(raw: unknown): ApprovalEffect | undefined {
   }
 }
 
+function approvalCardField(raw: unknown): ApprovalCardField | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+  const v = raw as Record<string, unknown>
+  const key = wireText(v.key)
+  const label = wireText(v.label)
+
+  if (!key || !label) {
+    return undefined
+  }
+
+  const format = oneOf(v.format, ['text', 'code', 'diff'] as const) ?? 'text'
+  const text = (value: unknown) => (typeof value === 'string' && value.length ? value : undefined)
+  const before = text(v.before)
+  const after = text(v.after)
+
+  return {
+    key,
+    label,
+    format,
+    ...(before !== undefined ? { before } : {}),
+    ...(after !== undefined ? { after } : {}),
+    ...(format === 'diff' && typeof v.diff === 'string' && v.diff ? { diff: v.diff, partial: v.partial === true } : {})
+  }
+}
+
+/** The generic diff card: metadata and changed fields. Missing fields are dropped, never drawn blank. */
+function approvalCard(raw: unknown): ApprovalCard | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+  const v = raw as Record<string, unknown>
+  const title = wireText(v.title)
+
+  if (!title) {
+    return undefined
+  }
+
+  const summary = wireText(v.summary)
+  const icon = typeof v.icon === 'string' && /^[a-z][a-z0-9-]{0,31}$/i.test(v.icon) ? v.icon : undefined
+  const fields = Array.isArray(v.fields)
+    ? v.fields.map(approvalCardField).filter((field): field is ApprovalCardField => !!field)
+    : []
+  const facts = Array.isArray(v.facts)
+    ? v.facts.flatMap(item => {
+        if (!item || typeof item !== 'object') {
+          return []
+        }
+        const fact = item as Record<string, unknown>
+        const label = wireText(fact.label)
+        const value = wireText(fact.value)
+
+        return label && value ? [{ label, value }] : []
+      })
+    : []
+
+  return { title, ...(icon ? { icon } : {}), ...(summary ? { summary } : {}), fields, facts }
+}
+
 function approvalFileDiff(raw: unknown): ApprovalFileDiff | undefined {
   const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const path = nameText(value.path)
@@ -340,8 +430,14 @@ function commandFields(raw: Record<string, unknown> | null | undefined): Approva
   const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
 
   const fileDiff = approvalFileDiff(raw?.file_diff)
+  const card = approvalCard(raw?.card)
 
-  return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(fileDiff ? { fileDiff } : {}) }
+  return {
+    ...(runsOn ? { runsOn } : {}),
+    ...(boundary ? { boundary } : {}),
+    ...(fileDiff ? { fileDiff } : {}),
+    ...(card ? { card } : {})
+  }
 }
 
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
@@ -352,7 +448,12 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
   }
 
   const risk = wireText(raw.risk)
-  const fields: ApprovalKindFields = { kind: raw.kind as ApprovalKind, ...(risk ? { risk } : {}) }
+  const card = approvalCard(raw.card)
+  const fields: ApprovalKindFields = {
+    kind: raw.kind as ApprovalKind,
+    ...(risk ? { risk } : {}),
+    ...(card ? { card } : {})
+  }
 
   if (SCHEDULE_KINDS.has(raw.kind)) {
     const jobs = scheduleJobs(raw.jobs)

@@ -20,6 +20,10 @@ import type { ChannelTarget } from './channel'
 import { verifyChannelDownload } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
 import { MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
+import { prepareMacBundleSwap, removeReplacedMacBundles, resetShipItAttempts } from './mac-bundle-swap'
+
+/** Once per run, before this run can replace its own bundle. */
+let cleanupReplacedBundles: Promise<void> | null = null
 
 export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
   private activeCheckBaseline: SemVer | null = null
@@ -173,12 +177,21 @@ export function createMacStrategy(
           })
         })
 
+  // .../Hermes.app/Contents/MacOS/Hermes -> .../Hermes.app
+  const bundlePath = path.resolve(process.execPath, '..', '..', '..')
+  const host = { bundlePath, systemVersion: process.getSystemVersion?.() ?? '', log: deps.log }
+  cleanupReplacedBundles ??= removeReplacedMacBundles(host)
+
   return new MacStrategy({
     ...deps,
     verifyStateCompat,
     updater,
-    // .../Hermes.app/Contents/MacOS/Hermes -> .../Hermes.app
-    bundlePath: path.resolve(process.execPath, '..', '..', '..'),
-    prepareInstall: () => prepareMacInstall(nativeUpdater)
+    bundlePath,
+    prepareInstall: () => prepareMacInstall(nativeUpdater),
+    prepareSwap: async () => {
+      await resetShipItAttempts(host)
+
+      return prepareMacBundleSwap(host)
+    }
   })
 }

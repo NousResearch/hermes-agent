@@ -128,6 +128,11 @@ export function registerFsIpc({
 
       let resolved = resolveRequestedPathForIpc(expanded, { baseDir: base || undefined, purpose: 'Path check' })
 
+      // A hover never reaches another machine: a Windows share path stays plain text.
+      if (process.platform === 'win32' && /^[\\/]{2}/.test(resolved)) {
+        return null
+      }
+
       // `link/..` is the parent of the link's target, not the link's own folder:
       // let the filesystem walk `..` segments instead of path.resolve.
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(expanded)) {

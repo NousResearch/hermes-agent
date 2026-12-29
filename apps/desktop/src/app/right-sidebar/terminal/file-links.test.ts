@@ -123,6 +123,24 @@ describe('terminal file links', () => {
     expect((await linksAt(2)).map(link => link.text)).toEqual(['./a.ts'])
   })
 
+  it.each([
+    ['Ctrl+L', '\r\n\r\n\r\n\r\n\r\n', '\x1b[H\x1b[2J'],
+    ['a prompt redrawn from a row above', '', '\x1b[A\x1b[J']
+  ])('%s after a `cd` never lets an older row borrow the new directory', async (_name, gap, erase) => {
+    // 5 rows: `./a.ts` printed in /repo stays above whatever is erased.
+    const { linksAt, noteCwd, term } = await terminalWith(`./a.ts\r\n\r\n${gap}`)
+    const write = (data: string) => new Promise<void>(resolve => term.write(data, resolve))
+
+    noteCwd('/other')
+    await write(erase)
+    expect(await linksAt(1)).toEqual([])
+
+    // Output after the erase still links.
+    await write('./a.ts\r\n')
+    const { baseY, cursorY } = term.buffer.active
+    expect((await linksAt(baseY + cursorY)).map(link => link.text)).toEqual(['./a.ts'])
+  })
+
   it('opens a relative link only while the shell is confirmed in its directory', async () => {
     const pathKind = vi.mocked(window.hermesDesktop.pathKind!)
 

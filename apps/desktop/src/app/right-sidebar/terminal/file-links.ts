@@ -294,6 +294,8 @@ export interface TerminalFileLinks {
 export function registerTerminalFileLinks(term: Terminal, options: TerminalFileLinkOptions): TerminalFileLinks {
   let cwd = ''
   let since: IMarker | undefined
+  // 1 when `since` sits on the last row before the cwd's own rows, else 0.
+  let sinceOffset = 0
 
   // Rows before the latest cwd change came from an earlier directory (or from a
   // `cd x && ls` whose change was seen only after its output): no relative links.
@@ -303,7 +305,7 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
     }
 
     // A marker trimmed off the top of the scrollback means every row left is newer.
-    const boundary = since.isDisposed ? 0 : since.line
+    const boundary = since.isDisposed ? 0 : since.line + sinceOffset
 
     return boundary >= 0 && row >= boundary ? cwd : ''
   }
@@ -380,9 +382,34 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
 
     since?.dispose()
     cwd = next
+    sinceOffset = 0
     // Undefined on the alternate screen: nothing links relative until the next change.
     since = term.registerMarker(0)
   }
+
+  // Erasing the marker's row disposes it while older rows survive above, which
+  // would read as trimmed scrollback. Move it out of the erased rows first.
+  const eraseHandler = term.parser.registerCsiHandler({ final: 'J' }, params => {
+    const { baseY, cursorY, type } = term.buffer.active
+
+    if (type !== 'normal' || !since || since.isDisposed || since.line < baseY) {
+      return false
+    }
+
+    if (params[0] === 0 && since.line > baseY + cursorY) {
+      // Erase below: this cwd's next output starts at the cursor.
+      since.dispose()
+      since = term.registerMarker(0)
+      sinceOffset = 0
+    } else if (params[0] === 2 && baseY > 0) {
+      // Whole screen (Ctrl+L): every row left in the scrollback is older.
+      since.dispose()
+      since = term.registerMarker(-cursorY - 1)
+      sinceOffset = 1
+    }
+
+    return false
+  })
 
   // The throttled cwd probe can miss a quick `cd` before the output it printed.
   // A relative link opens only once the shell is confirmed still in the cwd it
@@ -402,6 +429,7 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
   return {
     dispose: () => {
       since?.dispose()
+      eraseHandler.dispose()
       disposable.dispose()
     },
     noteCwd

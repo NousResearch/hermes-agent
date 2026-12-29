@@ -100,6 +100,24 @@ describe('hermes:fs:pathKind', () => {
     await expect(pathKind('package.json')).resolves.toBeNull()
   })
 
+  it('answers null for a Windows share path without looking it up', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const stat = vi.spyOn(fs.promises, 'stat')
+    const realpath = vi.spyOn(fs.promises, 'realpath')
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+
+    try {
+      await expect(pathKind('//box/share/a.md')).resolves.toBeNull()
+      await expect(pathKind('//box/share/x/../a.md')).resolves.toBeNull()
+      expect(stat).not.toHaveBeenCalled()
+      expect(realpath).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      stat.mockRestore()
+      realpath.mockRestore()
+    }
+  })
+
   it.skipIf(process.platform === 'win32')('walks `..` after a symlink the way the shell does', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(scratch, 'dots-')))
     fs.mkdirSync(path.join(root, 'cwd'))

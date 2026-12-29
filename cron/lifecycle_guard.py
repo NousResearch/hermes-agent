@@ -123,7 +123,16 @@ def _is_interpreter_image(value: str, *, substring: bool = False) -> bool:
         return False
     if name.endswith("*"):
         prefix = name.rstrip("*")
-        return "python".startswith(prefix) or _HOST_INTERPRETER_NAME.startswith(prefix)
+        # A bare `*` (empty prefix) is not an interpreter image: it is a fragment the
+        # guard itself produces when `_ARGV_LIST_PUNCTUATION` re-splits a bracketed ERE
+        # character class (`pkill -f "[s]trata[^[:space:]]* ..."` → `... `*` ...`),
+        # never a real operand — the intact quoted operand is judged separately and
+        # correctly. A real full operand that is pure wildcard (`pkill -f '*'`) would be
+        # self-destructive (it matches every process) and does not occur; requiring a
+        # non-empty prefix keeps every true positive (`py*`, `python*`, `python3*`)
+        # while returning False for the empty one ("python".startswith("") is
+        # vacuously true, so without this check the fragment matched).
+        return bool(prefix) and ("python".startswith(prefix) or _HOST_INTERPRETER_NAME.startswith(prefix))
     if _INTERPRETER_IMAGE_RE.match(name) or name == _HOST_INTERPRETER_NAME.removesuffix(".exe"):
         return True
     return substring and len(name) >= 2 and "python".startswith(name)

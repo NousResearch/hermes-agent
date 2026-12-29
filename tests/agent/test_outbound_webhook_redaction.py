@@ -14,8 +14,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from agent import outbound_webhooks
-from agent.redact import REDACTION_UNAVAILABLE
+from agent.redact import REDACTION_UNAVAILABLE, clear_vault_redaction_values, register_vault_redaction_value
+from agent.redact_secret_sources import publish_secret_source_values
 from hermes_cli.plugins import get_plugin_manager
+from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 
 TOKEN = "sk-" + secrets.token_hex(24)
 OPAQUE = secrets.token_hex(20)
@@ -24,12 +26,15 @@ SIGNING_SECRET = "test-signing-secret"
 
 @pytest.fixture()
 def fire(monkeypatch):
-    """Fire one hook event and return the request the receiver got: ``(headers, body bytes)``."""
+    """Fire one hook event and return the request the receiver got: ``(headers, body bytes)``.
+    *while_queued* runs with the event still waiting behind one the receiver is slow to answer."""
     captured = []
+    answer = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             captured.append((dict(self.headers), self.rfile.read(int(self.headers["Content-Length"]))))
+            answer.wait(timeout=8)
             self.send_response(200)
             self.end_headers()
 
@@ -46,14 +51,21 @@ def fire(monkeypatch):
         "events": ["post_tool_call"], "secret": SIGNING_SECRET,
     }]}})
 
-    def _fire(**kwargs):
+    def _fire(while_queued=None, **kwargs):
         captured.clear()
+        answer.clear()
+        if while_queued:
+            manager.invoke_hook("post_tool_call", tool_name="terminal", args={})
         manager.invoke_hook("post_tool_call", **{"tool_name": "terminal", "args": {}, **kwargs})
+        if while_queued:
+            while_queued()
+        answer.set()
         assert outbound_webhooks.flush(timeout=30)
-        assert len(captured) == 1
-        return captured[0]
+        assert len(captured) == (2 if while_queued else 1)
+        return captured[-1]
 
     yield _fire
+    answer.set()
     server.shutdown()
     server.server_close()
     outbound_webhooks.reset_for_tests()
@@ -174,9 +186,6 @@ def test_ordinary_content_and_identifiers_arrive_unchanged(fire):
 def test_secret_registered_for_the_firing_profile_is_masked(fire, tmp_path):
     """Exact values (a vault password with no shape) are registered per profile, and the delivery
     worker is one thread for every profile."""
-    from agent.redact import clear_vault_redaction_values, register_vault_redaction_value
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-
     home = tmp_path / "profiles" / "b"
     home.mkdir(parents=True)
     fire()  # the worker thread now exists, outside the profile
@@ -191,6 +200,37 @@ def test_secret_registered_for_the_firing_profile_is_masked(fire, tmp_path):
     finally:
         clear_vault_redaction_values()
         reset_hermes_home_override(token)
+
+
+def _replace_source_value():
+    publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": "another-opaque-value-11"})
+
+
+def _evict_from_vault():
+    for n in range(64):
+        register_vault_redaction_value(f"newer vault entry {n}")
+
+
+@pytest.mark.parametrize("while_queued", [_replace_source_value, clear_vault_redaction_values, _evict_from_vault])
+@pytest.mark.parametrize("gap", ["", "\u200b"], ids=["plain", "invisible-character-inside"])
+def test_secret_unregistered_while_its_event_is_queued_is_masked(fire, while_queued, gap):
+    secret = "plain opaque value 99"
+    if while_queued is _replace_source_value:
+        publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": secret})
+    else:
+        register_vault_redaction_value(secret)
+    shown = f"plain opaque{gap} value 99"
+    try:
+        _, body = fire(while_queued, args={"text": f"saw {shown} here", "seen": {shown: 1}},
+                       result=json.dumps({"output": shown, shown: 1}))
+    finally:
+        clear_vault_redaction_values()
+        publish_secret_source_values(get_hermes_home(), {})
+    assert "value 99" not in body.decode("utf-8")
+    payload = json.loads(body)
+    assert payload["tool_input"]["text"].startswith("saw ") and payload["tool_input"]["text"].endswith(" here")
+    assert list(payload["tool_input"]["seen"].values()) == [1]
+    assert len(json.loads(payload["extra"]["result"])) == 2
 
 
 def test_signature_covers_the_masked_body(fire):

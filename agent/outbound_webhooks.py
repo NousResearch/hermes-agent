@@ -29,11 +29,14 @@ from urllib import request as urlrequest
 
 from agent.deadline import poll_until
 from agent.redact import redact_credential_shapes, redact_for_egress
+from agent.redact_secret_sources import REDACTED_SECRET_SOURCE_VALUE, secret_source_values
 from agent.redact_structured import distinct_keys
+from agent.redact_vault_values import REDACTED_VAULT_VALUE, vault_scope, vault_values
+from agent.redaction.as_read import as_read
 from agent.shell_hooks.registry import _forget_home_registrations, _home_key
 from agent.shell_hooks.spec import _TOOL_EVENTS as _TOOL_SCOPED_EVENTS, _ToolMatcherMixin
 from agent.shell_hooks.wire import _payload_fields, _utc_now_iso
-from hermes_constants import get_hermes_home_override
+from hermes_constants import get_hermes_home_override, hermes_home_key
 from hermes_scope import push_state
 
 logger = logging.getLogger(__name__)
@@ -46,6 +49,8 @@ QUEUE_MAX_SIZE = 256
 
 _JSON_STRING_RE = re.compile(r'(?P<string>"(?:[^"\\]|\\.)*+")(?P<colon>\s*:\s*)?')
 _OPAQUE_SAMPLE = "9f3kd0alsq7xhw2mzv81ab34cd56"  # matches no credential shape of its own
+
+_Secrets = tuple[tuple[str, str], ...]  # (exact value, its mask)
 
 # (home, event, url) triples already wired in this process. Home is part of the key so a
 # multiplexed gateway's secondary profiles (own plugin managers) can register identical targets.
@@ -239,11 +244,12 @@ def _make_callback(event: str, target: WebhookTarget):
         delivery_id = uuid.uuid4().hex
         try:
             body = _serialize_payload(event, kwargs, delivery_id)
+            secrets = _registered_secrets()
         except Exception:  # a bad payload must not hurt the loop
             logger.warning("outbound webhook payload serialization failed (event=%s target=%s)", event, target.label, exc_info=True)
             return
         # The exact secret values to mask are registered per profile, and the worker serves them all.
-        build = partial(_build_delivery, event, target, body, delivery_id, get_hermes_home_override())
+        build = partial(_build_delivery, event, target, body, delivery_id, get_hermes_home_override(), secrets)
         _enqueue({"event": event, "label": target.label, "build": build})
 
     _callback.__name__ = f"outbound_webhook[{event}:{target.label}]"
@@ -265,46 +271,61 @@ def _serialize_payload(event: str, kwargs: dict[str, Any], delivery_id: str) -> 
     return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
 
 
-def _redact_body(body: bytes) -> bytes:
+def _registered_secrets() -> _Secrets:
+    """Every exact value registered for the calling profile now. A queued delivery keeps them: a reload or a
+    newer vault entry can unregister one before the worker masks the event that holds it."""
+    return (*((value, REDACTED_VAULT_VALUE) for value in vault_values(vault_scope())),
+            *((value, REDACTED_SECRET_SOURCE_VALUE) for value in secret_source_values(hermes_home_key())))
+
+
+def _redact_body(body: bytes, secrets: _Secrets) -> bytes:
     """*body* with credentials masked in the tool input and the event extras.  Leaf strings are
     rewritten, never the JSON text: a mask there can swallow a closing quote.  The other top-level
     fields are Hermes' own ids and names, which receivers match on."""
     payload = json.loads(body)
-    payload.update({name: _redact_value(payload[name]) for name in ("tool_input", "extra") if name in payload})
+    payload.update({name: _redact_value(payload[name], secrets) for name in ("tool_input", "extra") if name in payload})
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def _redact_value(value: Any, key: str = "") -> Any:
+def _redact_value(value: Any, secrets: _Secrets, key: str = "") -> Any:
     if isinstance(value, str):
-        return _redact_text(value, key)
+        return _redact_text(value, secrets, key)
     if isinstance(value, dict):
-        names = distinct_keys(value, [_scrub(name) for name in value])
-        return {name: _redact_value(item, original) for name, (original, item) in zip(names, value.items(), strict=True)}
+        names = distinct_keys(value, [_scrub(name, secrets) for name in value])
+        return {name: _redact_value(item, secrets, original)
+                for name, (original, item) in zip(names, value.items(), strict=True)}
     if isinstance(value, list):
-        return [_redact_value(item, key) for item in value]
+        return [_redact_value(item, secrets, key) for item in value]
     return value
 
 
-def _scrub(text: str) -> str:
+@as_read
+def _mask_exact(text: str, secrets: _Secrets) -> str:
+    for value, mask in secrets:
+        text = text.replace(value, mask)
+    return text
+
+
+def _scrub(text: str, secrets: _Secrets) -> str:
     # The receiver is another machine, so this holds even with ``security.redact_secrets: false``. Phone
     # numbers stay: they are the chat and sender ids of WhatsApp, Signal and SMS events, not credentials.
-    return redact_for_egress(text, urls=True, keep_phone_numbers=True)
+    return redact_for_egress(_mask_exact(text, secrets), urls=True, keep_phone_numbers=True)
 
 
-def _redact_text(text: str, key: str) -> str:
+def _redact_text(text: str, secrets: _Secrets, key: str) -> str:
     if text.lstrip()[:1] in ("{", "[", '"'):  # most tool results are a JSON document in a string: keep it parseable
         try:
             json.loads(text, parse_int=str)  # str: int() refuses more than 4300 digits
         except (ValueError, RecursionError):
             pass
         else:
-            return _redact_json_strings(text, key)
+            return _redact_json_strings(text, secrets, key)
     if _names_a_secret(key):
         # An opaque value, or the opaque rest of a partly recognised one, only shows next to its field name.
         field_text = json.dumps({key: text}, ensure_ascii=False)
-        if _scrub(field_text) != field_text:
+        if _scrub(field_text, secrets) != field_text:
             return "***"
-    return _scrub(text)
+    return _scrub(text, secrets)
 
 
 def _names_a_secret(key: str) -> bool:
@@ -314,7 +335,7 @@ def _names_a_secret(key: str) -> bool:
     return _OPAQUE_SAMPLE not in redact_credential_shapes(field_text, force=True)
 
 
-def _redact_json_strings(document: str, key: str) -> str:
+def _redact_json_strings(document: str, secrets: _Secrets, key: str) -> str:
     """Valid JSON text with its strings masked in place, so numbers, layout and repeated keys stay.
     *key* is the field the document sits under: it names a document that is one bare string."""
     value_at = document.find('"')
@@ -324,9 +345,9 @@ def _redact_json_strings(document: str, key: str) -> str:
         text = json.loads(token["string"])
         if token["colon"]:
             key, value_at = text, token.end()
-            masked = _scrub(text)
+            masked = _scrub(text, secrets)
         else:
-            masked = _redact_text(text, key if token.start() == value_at else "")
+            masked = _redact_text(text, secrets, key if token.start() == value_at else "")
         return token[0] if masked == text else json.dumps(masked) + (token["colon"] or "")
 
     return _JSON_STRING_RE.sub(mask, document)
@@ -334,11 +355,12 @@ def _redact_json_strings(document: str, key: str) -> str:
 
 def _build_delivery(
     event: str, target: WebhookTarget, body: bytes, delivery_id: str, home: Optional[str] = None,
+    secrets: _Secrets = (),
 ) -> dict[str, Any]:
     """The masked, signed POST for one event of the profile at *home* (``None``: the process's own).
     Runs on the delivery worker: masking a long conversation would hold up the turn that fired it."""
     with push_state(home=home):
-        body = _redact_body(body)
+        body = _redact_body(body, secrets)
     # X-Request-ID repeats the delivery id for receivers that dedupe retries on a request id: an
     # unsigned loopback route here, an older Hermes, a third party.
     headers = {

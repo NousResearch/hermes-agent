@@ -99,6 +99,10 @@ def _plain(text: str) -> str:
     return strip_markdown(text, keep_link_targets=True)
 
 
+def _formatted(text: str) -> str:
+    return text if _markdown_enabled() else _plain(text)
+
+
 # -- Event cursor -----------------------------------------------------------------------------
 # One profile runs one Photon project, so the file holds that project's last handled cursor; a
 # different project id starts live again.
@@ -210,16 +214,18 @@ class _PhotonApi:
         return str(photon_auth._data(await self._call("send_message", {"body": body})).get("id") or "")
 
     async def send_text(self, route: _Route, text: str, parent: Optional[str] = None) -> str:
-        """Markdown when enabled, except a lone URL, which Photon wants plain for its preview; Photon's
-        content validation refusing it falls back to plain text."""
-        if _markdown_enabled() and not _url_only_candidate(text):
-            try:
-                return await self.send(route, {"type": "text", "format": "markdown", "text": text}, parent)
-            except photon_auth.ApiError as e:
-                if photon_auth.problem_code(e) != "INVALID_CONTENT":
-                    raise
-                logger.info("[photon] Photon refused the markdown reply; resending it as plain text")
-        return await self.send(route, {"type": "text", "format": "plain", "text": _plain(text)}, parent)
+        """``text`` is ``_formatted``. It goes out as markdown when enabled, except a lone URL, which Photon
+        wants plain for its preview; Photon's content validation refusing it falls back to plain text."""
+        if _markdown_enabled():
+            if not _url_only_candidate(text):
+                try:
+                    return await self.send(route, {"type": "text", "format": "markdown", "text": text}, parent)
+                except photon_auth.ApiError as e:
+                    if photon_auth.problem_code(e) != "INVALID_CONTENT":
+                        raise
+                    logger.info("[photon] Photon refused the markdown reply; resending it as plain text")
+            text = _plain(text)
+        return await self.send(route, {"type": "text", "format": "plain", "text": text}, parent)
 
     async def send_file(self, route: _Route, path: str, *, name: Optional[str] = None, voice: bool = False,
                         parent: Optional[str] = None) -> str:
@@ -668,7 +674,7 @@ class PhotonV2Adapter(BasePlatformAdapter):
     # -- Outbound --------------------------------------------------------------------------------
 
     def format_message(self, content: str) -> str:
-        return content if _markdown_enabled() else _plain(content)
+        return _formatted(content)
 
     def _quoted(self, route: _Route, reply_to: Optional[str]) -> Optional[str]:
         """Quote the message being answered in a group, where several people talk; never in a DM."""
@@ -835,7 +841,7 @@ async def standalone_send(
     last_message_id: Optional[str] = None
     try:
         route = await api.route(chat_id)
-        for chunk in BasePlatformAdapter.truncate_message(message, _MAX_MESSAGE_LENGTH) if message else []:
+        for chunk in BasePlatformAdapter.truncate_message(_formatted(message), _MAX_MESSAGE_LENGTH) if message else []:
             last_message_id = await api.send_text(route, chunk)  # text first, so it leads the conversation
             await _record_sent_text_async(route.space_id, last_message_id, chunk)
         # media_files is List[Tuple[path, is_voice]] (filter_media_delivery_paths).

@@ -133,6 +133,23 @@ async def test_markdown_can_be_turned_off(photon_async_api, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True], ids=["gateway", "standalone"])
+async def test_plain_mode_strips_once_so_code_keeps_its_markers(photon_async_api, monkeypatch, standalone):
+    monkeypatch.setenv("PHOTON_MARKDOWN", "false")
+    photon_async_api.on("GET", SPACES, {"items": [photon_async_api.space()]})
+    photon_async_api.serve_participants()
+    photon_async_api.on("POST", MESSAGES, _sent())
+    text = "**Type** `**bold**`"
+
+    if standalone:
+        await photon_adapter.standalone_send(PlatformConfig(enabled=True, extra={}), FakePhotonApi.PHONE, text)
+    else:
+        await _adapter().send(FakePhotonApi.SPACE_ID, text)
+
+    assert _contents(photon_async_api) == [{"type": "text", "format": "plain", "text": "Type **bold**"}]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reply, retryable", [
     (FakePhotonApi.problem(409, "SPACE_NOT_SENDABLE"), False),
     (FakePhotonApi.problem(422, "VALIDATION_FAILED"), False),

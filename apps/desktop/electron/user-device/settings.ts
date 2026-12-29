@@ -5,7 +5,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { savedUserDeviceMode, type UserDeviceMode } from '../../../shared/src/user-device'
-import type { RegistryConnection } from '../connection-registry'
+import {
+  type ConnectionRegistry,
+  type RegistryConnection,
+  type ResolvedConnectionDescriptor,
+  resolvedConnectionId
+} from '../connection-registry'
+import { isLightVariant } from '../install-stamp'
 
 import { userDeviceTargetKey } from './target'
 
@@ -18,6 +24,29 @@ export interface UserDeviceSettings {
 // Registry ids are recycled and the shared list can change while Desktop is closed.
 export function deviceTarget(row: RegistryConnection): string {
   return crypto.createHash('sha256').update(userDeviceTargetKey(row)).digest('hex')
+}
+
+/**
+ * Light: a connection descriptor names the saved gateway it was dialled for, and keeps that name while it is
+ * reused, so a request on its socket is never judged by a gateway the saved connection was pointed at later.
+ */
+export function dialedSource(row: RegistryConnection): { connectionId: string; deviceTarget?: string } {
+  const target = isLightVariant() && row.kind !== 'local' ? { deviceTarget: deviceTarget(row) } : {}
+
+  return { connectionId: row.id, ...target }
+}
+
+/** The same for a primary dialled by address: the saved gateway it was matched to, when there is one. */
+export function dialedRoute<C extends ResolvedConnectionDescriptor>(
+  registry: ConnectionRegistry,
+  route: { connectionId?: string },
+  connection: C
+): C & { connectionId?: string; deviceTarget?: string } {
+  const id = route.connectionId ?? resolvedConnectionId(registry, connection)
+  const row = registry.connections.find(entry => entry.id === id)
+  const { connectionId: _matched, ...target } = row ? dialedSource(row) : {}
+
+  return { ...connection, ...target, ...(route.connectionId ? { connectionId: route.connectionId } : {}) }
 }
 
 export const USER_DEVICE_SETTINGS_FILE = 'user-device.json'

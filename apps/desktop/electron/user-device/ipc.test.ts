@@ -49,11 +49,12 @@ import { CLOUD_BINDING_MAX_AGE_MS, createCloudAgentAuth, createCloudAgentRegistr
 import { AGENT_URL, memoryIo } from '../cloud-agent-auth.test-helpers'
 import { evictConnectionCaches } from '../connection-caches'
 import { normalizeRemoteBaseUrl } from '../connection-config'
+import type { ConnectionRegistry } from '../connection-registry'
 import { LightTools } from '../light-tools'
 
 import type { DescriptorHost } from './descriptor'
-import { deviceExecEnv, registerUserDeviceIpc, withDialedDeviceTarget } from './ipc'
-import { deviceTarget, LIGHT_USER_DEVICE_SETTINGS_FILE, USER_DEVICE_SETTINGS_FILE } from './settings'
+import { deviceExecEnv, registerUserDeviceIpc } from './ipc'
+import { deviceTarget, dialedRoute, dialedSource, LIGHT_USER_DEVICE_SETTINGS_FILE, USER_DEVICE_SETTINGS_FILE } from './settings'
 
 describe('deviceExecEnv', () => {
   it("keeps the user's shell env but never the app's credentials or settings", () => {
@@ -659,45 +660,28 @@ describe('a removed connection', () => {
   })
 })
 
-describe('withDialedDeviceTarget', () => {
-  const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test/' }
-  const moved = { ...row, url: 'https://other.test' }
-  const dialed = { baseUrl: 'https://spark.test', connectionId: 'spark' }
+it('only Light names the saved gateway a descriptor was dialled for, and never this computer', () => {
+  const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
+  const local = { id: 'local', kind: 'local' as const, label: 'This device' }
+  const registry: ConnectionRegistry = {
+    connections: [local, row],
+    lastUsed: 'spark',
+    launchMode: 'primary',
+    primary: 'spark',
+    version: 2
+  }
+  const connection = { authMode: 'token', baseUrl: row.url, mode: 'remote' as const, remoteKind: 'url' as const }
+  const spark = { connectionId: 'spark', deviceTarget: deviceTarget(row) }
 
-  it('names the saved gateway a dial reached, and nothing when that cannot be told', async () => {
-    electron.light = true
-    let rows = [row]
-    const dial = (answer: unknown, during = () => undefined as void) =>
-      withDialedDeviceTarget(
-        () => rows,
-        async () => {
-          during()
-
-          return answer
-        }
-      )()
-
-    expect(await dial(dialed)).toEqual({ ...dialed, deviceTarget: deviceTarget(row) })
-    // Not a saved gateway, or no answer at all.
-    expect(await dial({ baseUrl: 'https://spark.test' })).toEqual({ baseUrl: 'https://spark.test' })
-    expect(await dial(undefined)).toBeUndefined()
-    // Edited during the dial.
-    expect(await dial(dialed, () => void (rows = [moved]))).toEqual(dialed)
-    // A descriptor kept from before the edit still names the old address.
-    expect(await dial(dialed)).toEqual(dialed)
-    expect(await dial({ ...dialed, baseUrl: 'https://other.test' })).toMatchObject({ deviceTarget: deviceTarget(moved) })
-
-    electron.light = false
-    rows = [row]
-    expect(await dial(dialed)).toEqual(dialed)
-  })
-
-  it('never stops a dial over an unreadable list', async () => {
-    electron.light = true
-    const unreadable = () => {
-      throw new Error('unreadable')
-    }
-
-    expect(await withDialedDeviceTarget(unreadable, async () => dialed)()).toEqual(dialed)
-  })
+  electron.light = true
+  expect(dialedSource(row)).toEqual(spark)
+  expect(dialedSource(local)).toEqual({ connectionId: 'local' })
+  expect(dialedRoute(registry, { connectionId: 'spark' }, connection)).toEqual({ ...connection, ...spark })
+  // An address set outside the list still finds its row, whose id the caller fills in; an unknown one has none.
+  expect(dialedRoute(registry, {}, connection)).toEqual({ ...connection, deviceTarget: spark.deviceTarget })
+  const unknown = { ...connection, baseUrl: 'https://other.test' }
+  expect(dialedRoute(registry, {}, unknown)).toEqual(unknown)
+  electron.light = false
+  expect(dialedSource(row)).toEqual({ connectionId: 'spark' })
+  expect(dialedRoute(registry, { connectionId: 'spark' }, connection)).toEqual({ ...connection, connectionId: 'spark' })
 })

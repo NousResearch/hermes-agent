@@ -310,6 +310,14 @@ describe('device.* server requests', () => {
       expect($deviceConsents.get()).toEqual([])
     })
 
+    it('Light refuses at once, with no card, when main cannot read the saved gateways', async () => {
+      const { bridge } = installLight('first')
+
+      bridge.authorize = () => Promise.reject(new Error('gateway connections store is unreadable'))
+      expect(await askFrom('first').settled).toEqual({ error: [4403, expect.stringMatching(/unreadable/)] })
+      expect($deviceConsents.get()).toEqual([])
+    })
+
     it('Light: allowing the new gateway grants nothing to a card still open from the old one', async () => {
       const { main } = installLight('first')
       const { settled } = askFrom('first')

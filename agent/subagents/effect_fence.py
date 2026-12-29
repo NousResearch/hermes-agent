@@ -119,35 +119,58 @@ def _attempt(row: dict[str, Any]) -> _Attempt:
     uids = _occurrence_uids(row, calls)
     if all(uids):
         names.append(("calls", tuple(uids)))
-    elif not any(uids) and row.get("timestamp") is not None:
-        # Saved before calls had uids, and a uid backfilled later differs per copy. A rotation carries the original's
-        # clock, so the store's own rule for such copies applies (``_display_dedupe_key``). Content alone never does:
-        # an identical later attempt has it too.
-        told = json.dumps([row["timestamp"], row.get("content"), calls], sort_keys=True, default=str)
-        names.append(("time", hashlib.sha256(told.encode("utf-8", "surrogatepass")).hexdigest()))
+    # Never the stored time and text: a rotation by a build without uids kept both, but an identical later write on a
+    # repeated clock has them too, reply included, and nothing else stored tells the two apart.
     kept = {key: row[key] for key in ("role", "tool_calls", MESSAGE_UID, TOOL_CALL_UIDS) if key in row}
     return _Attempt([kept], tuple(names))
 
 
 def _outcome(row: dict[str, Any]) -> dict[str, Any]:
     """A tool row without the text of a finished result: a long-lived child's outputs are most of its history."""
-    kept = {key: row[key] for key in ("role", "tool_call_id", TOOL_CALL_UID, "effect_disposition") if key in row}
+    kept = {key: row[key] for key in ("role", "tool_call_id", "tool_name", "name", TOOL_CALL_UID, "effect_disposition")
+            if key in row}
     return {**kept, "content": row["content"] if is_unfinished_tool_result(row) else ""}
+
+
+def _reply_keys(row: dict[str, Any]) -> tuple[Any, ...]:
+    """What a carried copy of result *row* can be recognised by, strongest first; falsy where the row does not say.
+    Calls sharing an id can share a uid too, so a full ``call|item`` id outranks it and the tool name counts beside each."""
+    uid, call_id, tool = row.get(TOOL_CALL_UID), row.get("tool_call_id"), row.get("tool_name") or row.get("name")
+    full = call_id if isinstance(call_id, str) and "|" in call_id else None
+    return (full and tool and (full, tool), full, uid and tool and (uid, tool), uid,
+            call_id and tool and (call_id, tool), call_id)
+
+
+def _keep_lost_replies(original: _Attempt, copy: _Attempt) -> None:
+    """Results are carried with their call and may be shortened on the way, which cuts what said a reply was lost. So
+    the original's word on those stands and only a further result settles the call. The copy's text is no evidence
+    either way: a shortened result can read like a finished one. Order pairs only results nothing else tells apart."""
+    left, carried = original.rows[1:], copy.rows[1:]
+    for rank in range(6):  # every result a stronger key names is paired before a weaker one may take its copy
+        for before in list(left):
+            key = _reply_keys(before)[rank]
+            result = next((row for row in carried if key and _reply_keys(row)[rank] == key), None)
+            if result is None:
+                continue
+            left.remove(before)
+            carried.remove(result)
+            if is_unfinished_tool_result(before):
+                result.update({field: before[field] for field in ("content", "effect_disposition") if field in before})
 
 
 def _replace_carried(known: dict[tuple[str, Any], list[_Attempt]], segment: list[_Attempt]) -> None:
     """Let each call *segment* carried over stand for its original in *known*: the copy is what a later result answers.
 
-    The original goes with its own results, which could otherwise settle an identical earlier attempt, and lends the
-    copy its uid, which an approval names. When a name fits several rows nothing is replaced: a call counted twice
-    costs a readback, one taken for another runs again."""
+    The original goes with its own results, which could otherwise settle an identical earlier attempt; its lost replies
+    stay on the copy. An approval follows by the uid the two share. A row without one, or whose uid fits several rows,
+    replaces nothing: a call counted twice costs a readback, one taken for another runs again."""
     named = Counter(name for attempt in segment for name in attempt.names)
     for copy in segment:
         original = next((known[name][0] for name in copy.names if named[name] == 1 and len(known.get(name, ())) == 1), None)
         if original is not None:
+            _keep_lost_replies(original, copy)
             for name in original.names:
                 known[name].remove(original)
-            copy.rows[0] = {**copy.rows[0], MESSAGE_UID: original.rows[0].get(MESSAGE_UID)}
             copy.names = tuple(dict.fromkeys((*copy.names, *original.names)))
             original.rows.clear()
     for attempt in segment:

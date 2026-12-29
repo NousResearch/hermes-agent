@@ -25,6 +25,7 @@ from tests.hermes_cli import plugin_worker_support
 
 isolated_python = plugin_worker_support.isolated_python
 plugin_world = plugin_worker_support.plugin_world
+IS_REMOVED = agent_catalog.is_removed  # stage() doubles it; recall tests use the real one
 PIN = "a" * 40
 REPO = "https://github.com/example/fixtures"
 PLUGIN = {"name": "ink-kit", "ref": PIN, "required": True}
@@ -155,15 +156,65 @@ def test_noninteractive_and_no_overrides(market, monkeypatch, capsys):
         ("ref", "d" * 40),
     ],
 )
-def test_installed_manifest_must_match_reviewed_entry(market, key, value, capsys):
+def test_a_changed_listing_does_not_block_setup_of_the_installed_release(
+    market, monkeypatch, key, value
+):
     _, entry, _ = market
+    monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
     if key in {"required", "ref"}:
         entry.plugins = [entry.plugins[0].model_copy(update={key: value})]
     else:
         setattr(entry, key, value)
-    with pytest.raises(SystemExit) as error:
-        command("artist")
-    assert error.value.code == 1 and "Marketplace" in capsys.readouterr().err
+    (row,) = setup_agent_plugins("artist")
+    assert (row.name, row.ref, row.required) == ("ink-kit", PIN, True)
+
+
+def _list_v2(entry):
+    entry.version, entry.sha = "2.0", "c" * 40
+    entry.plugins = [
+        entry.plugins[0].model_copy(update={"name": "new-kit", "ref": "d" * 40})
+    ]
+
+
+def test_an_older_installed_release_finishes_setup(market, monkeypatch, capsys):
+    _, entry, _ = market
+    _list_v2(entry)
+    monkeypatch.setattr("builtins.input", lambda prompt: "no")
+    (row,) = setup_agent_plugins("artist")
+    assert (row.name, row.ref, row.attempt) == ("ink-kit", PIN, "declined")
+    assert "new-kit" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("scope", ["root", "copy"])
+@pytest.mark.parametrize("named", [{"name": "studio"}, {"repo": REPO + ".git"}])
+def test_an_older_installed_release_is_refused_once_recalled(
+    market, monkeypatch, scope, named
+):
+    home, entry, _ = market
+    _list_v2(entry)
+    monkeypatch.setattr(agent_catalog, "is_removed", IS_REMOVED)
+    monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kwargs: None)
+    cache = {"root": home.parent.parent, "copy": home}[scope] / "cache"
+    cache.mkdir(exist_ok=True)
+    (cache / "agent-catalog.json").write_text(
+        json.dumps({"entries": [], "removed": [named]}), encoding="utf-8"
+    )
+    with pytest.raises(SetupError, match="removed from Agents Marketplace"):
+        setup_agent_plugins("artist")
+
+
+@pytest.mark.parametrize("damage", ["edited", "missing"])
+def test_an_older_installed_release_needs_its_verified_manifest(market, damage):
+    home, entry, _ = market
+    _list_v2(entry)
+    descriptor = home / "distribution.yaml"
+    if damage == "missing":
+        descriptor.unlink()
+    else:
+        text = descriptor.read_text(encoding="utf-8")
+        descriptor.write_text(text.replace(PIN, "d" * 40), encoding="utf-8")
+    with pytest.raises(SetupError, match="Cannot verify"):
+        setup_agent_plugins("artist")
 
 
 def test_missing_ownership_or_locally_edited_manifest_refuses_even_matching_listing(
@@ -183,7 +234,7 @@ def test_missing_ownership_or_locally_edited_manifest_refuses_even_matching_list
 
 
 def test_loose_manifest_and_unreviewed_receipts_are_not_authority(market, monkeypatch):
-    home, entry, _ = market
+    home, _, _ = market
     for name in (str(home), "../artist", "default"):
         with pytest.raises(SystemExit):
             command(name)
@@ -194,10 +245,6 @@ def test_loose_manifest_and_unreviewed_receipts_are_not_authority(market, monkey
             monkeypatch.setattr(agent_catalog, "is_removed", lambda *args: True)
         with pytest.raises(SystemExit):
             command("artist")
-    monkeypatch.setattr(agent_catalog, "is_removed", lambda *args: None)
-    entry.plugins = []
-    with pytest.raises(SystemExit):
-        command("artist")
 
 
 def test_rechecks_both_catalogs_and_receipt_after_approval(market, monkeypatch, capsys):

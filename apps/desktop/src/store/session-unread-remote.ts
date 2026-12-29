@@ -39,10 +39,13 @@ export const $listedRows = map<Record<string, readonly SessionInfo[]>>({})
 
 const listedRows = (): SessionInfo[] => Object.values($listedRows.get()).flat()
 
-const ownerKey = (row: SessionInfo) => JSON.stringify([row.connection_id || getApiRequestConnection(), row.profile || 'default'])
+const ownerKey = (row: SessionInfo) =>
+  JSON.stringify([row.connection_id || getApiRequestConnection(), row.profile || 'default'])
 
 export function guardedUnread(row: SessionInfo, entry?: UnreadWrite): boolean {
-  return entry && (!entry.owner || entry.owner === ownerKey(row)) && (entry.pending || Date.now() - entry.at < UNREAD_WRITE_GUARD_MS)
+  return entry &&
+    (!entry.owner || entry.owner === ownerKey(row)) &&
+    (entry.pending || Date.now() - entry.at < UNREAD_WRITE_GUARD_MS)
     ? entry.value
     : row.unread === true
 }
@@ -111,9 +114,10 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
   try {
     // A row listed from another gateway names its owner: the write must go
     // there, not to the window's connection, whose backend may lack the profile.
-    const owner = typeof target !== 'string' || row.connection_id?.trim()
-      ? { connectionId: row.connection_id || undefined, profile: row.profile || 'default' }
-      : row.profile
+    const owner =
+      typeof target !== 'string' || row.connection_id?.trim()
+        ? { connectionId: row.connection_id || undefined, profile: row.profile || 'default' }
+        : row.profile
 
     await setSessionUnreadRemote(storedId, unread, owner, previous)
     confirmed = unread

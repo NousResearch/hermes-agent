@@ -63,13 +63,13 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start)\b[^\n]*\bhermes[.\-]?gateway)"
     # Branch D: pkill/kill of the gateway process, both token orders. The lookbehind keeps "skill"
     # and option spellings such as `--kill-after=3s` / `--signal=KILL` from matching as the `kill`
-    # command; a real killer at command position still has whitespace, a shell operator, or a path
-    # separator before it. `taskkill` / `Stop-Process` are the Windows spellings of the same
+    # command. A bare `=` still matches: `x=kill; $x ...` and `$r=Stop-Process ...` are real
+    # killers. `taskkill` / `Stop-Process` are the Windows spellings of the same
     # operation; `\bp?kill\b` cannot reach inside `taskkill`, so they are named outright.
     # Service-control forms (`net stop`, `sc stop`) presuppose a service install this guard has no
     # evidence of and stay uncovered.
-    r"|(?:(?<![-\w=])(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
-    r"|(?:(?<![-\w=])(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
+    r"|(?:(?<![\w-])(?<!--signal[= ])(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
+    r"|(?:(?<![\w-])(?<!--signal[= ])(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
 )
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised

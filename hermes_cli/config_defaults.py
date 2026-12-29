@@ -960,10 +960,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # IPs / bounded CIDRs of reverse proxies trusted to supply X-Forwarded-Proto/-For. Loopback
         # always trusted; wildcards and /0 rejected (spoofing guard).
         "trusted_proxies": [],
+        "hsts": False,  # opt-in Strict-Transport-Security; a browser applies it to the host NAME on every port
         # WS keepalive (s), NON-loopback binds only (loopback never pings); fail after TWO missed pongs
         # under the ~100 s tunnel cap (web_server_keepalive). Remote: 60/40. null or 0 = pings off.
-        "ws_ping_interval": 20.0,
-        "ws_ping_timeout": 20.0,
+        "ws_ping_interval": 20.0, "ws_ping_timeout": 20.0,
         "replay_coalesce_deltas": True,  # reconnect replay: one entry per streamed block; False = per token
         # Grace (seconds) before a WS-orphaned gateway session is interrupted/reaped after its
         # client disconnects. 0 = park forever. Env: HERMES_TUI_WS_ORPHAN_REAP_GRACE_S.

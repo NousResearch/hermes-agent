@@ -1604,14 +1604,14 @@ class GatewayBusySessionMixin:
         if not self._command_turn_admitted(event, session_key):
             self._enqueue_fifo(session_key, event, adapter)
             return False
-        from gateway.session_ingress import dispatch_shared_busy
+        from gateway.session_ingress import dispatch_shared_busy, record_command_receipt
         from gateway.session_ingress_context import carry_callback
         carry_callback(command, event)  # the native or relay callback authenticated the command's event
         epoch = self._route_stop_epoch(session_key) if stop_epoch is None else stop_epoch
         if ack:
             event._on_commit = functools.partial(self._send_after_commit, adapter, event, ack)
         await dispatch_shared_busy(adapter, self._as_fifo_turn(event, epoch), session_key)
-        return True
+        return record_command_receipt(command, event)  # mirror the turn's receipt onto the command
 
     def _send_after_commit(self, adapter, event: MessageEvent, text: str) -> None:
         async def send():

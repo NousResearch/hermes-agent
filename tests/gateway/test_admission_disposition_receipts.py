@@ -698,3 +698,100 @@ async def test_new_turn_gates_refusing_an_in_process_turn_stay_retry(monkeypatch
     finally:
         await adapter.cancel_background_tasks()
         close_stores_under(authority.persistence.scope.profile_dir)
+
+
+
+async def _matrix_setup(lane, monkeypatch, instance):
+    """Runner/adapter/authority for a receipt-matrix lane, plus the running turn helper.
+
+    Lanes: ``idle`` (nothing running), ``adapter-busy`` (a turn runs through the adapter guard)
+    and ``core-busy`` (the same turn, adapter guard free — a drained row / pending sentinel).
+    """
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id=instance)
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id=instance, chat_type='dm', user_id=SOURCE_USER)
+    key = runner._session_key_for_source(source)
+    seen, running, finish = [], asyncio.Event(), asyncio.Event()
+
+    async def turn(event, source, quick_key, run_generation):
+        seen.append(event.message_id)
+        if event.message_id == 'A':
+            running.set()
+            await finish.wait()
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+    if lane != 'idle':
+        await adapter.handle_message(MessageEvent(text='A', source=source, message_id='A'))
+        await asyncio.wait_for(running.wait(), 10)
+        if lane == 'core-busy':  # the adapter guard is free while the core still runs the turn
+            adapter._active_sessions.pop(key, None)
+            adapter._session_tasks.pop(key, None)
+    return runner, adapter, authority, source, key, seen, finish
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('lane', ['idle', 'adapter-busy', 'core-busy'])
+@pytest.mark.parametrize('text', ['/queue overflow', '/steer overflow'])
+async def test_command_payload_on_a_full_fifo_retries_in_every_lane(lane, text, monkeypatch):
+    """Review matrix: a command payload that becomes a FIFO turn (``/queue``/``/steer``) settles
+    on the FIFO verdict in every lane. A full FIFO refuses the turn: the command event stays
+    RETRY (a replay after the drain runs it once), never an ACK for a turn that never committed."""
+    from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX
+
+    _runner, adapter, authority, source, _key, seen, finish = await _matrix_setup(lane, monkeypatch, f'm-full-{lane}')
+    try:
+        if lane == 'idle':
+            with monkeypatch.context() as m:
+                m.setattr(authority, '_schedule', lambda ref: None)  # drain stopped: rows stay queued
+                for i in range(ADMISSION_QUEUE_MAX):
+                    await authority.admit_native(MessageEvent(text=f'seed {i}', source=source, message_id=f's{i}'))
+                event = MessageEvent(text=text, source=source, message_id='q1')
+                await adapter.handle_message(event)
+                assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None), text
+            from gateway.session_contract import SessionRef
+            for sid in list(authority.sessions):
+                authority._schedule(SessionRef(authority.profile_id, sid))
+        else:
+            for i in range(ADMISSION_QUEUE_MAX):  # the running turn keeps the drain busy: rows queue
+                await authority.admit_native(MessageEvent(text=f'seed {i}', source=source, message_id=f's{i}'))
+            event = MessageEvent(text=text, source=source, message_id='q1')
+            await adapter.handle_message(event)
+            assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None), text
+            finish.set()  # the running turn ends; the drain proceeds
+        await async_wait_until(lambda: 's0' in seen and f's{ADMISSION_QUEUE_MAX - 1}' in seen, timeout=20,
+                               what='the full FIFO to drain')
+        assert 'q1' not in seen, 'the refused payload turn ran anyway'
+        retry = MessageEvent(text=text, source=source, message_id='q1')
+        await adapter.handle_message(retry)
+        assert (retry.gateway_status, retry.gateway_drop_reason) == ('ACK', None), text
+        await async_wait_until(lambda: seen.count('q1') == 1, timeout=20, what='the retried payload runs once')
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('lane', ['idle', 'adapter-busy', 'core-busy'])
+@pytest.mark.parametrize('text', ['/queue queued text', '/steer queued text'])
+async def test_command_payload_turn_acks_in_every_lane(lane, text, monkeypatch):
+    """Review matrix: an admitted ``/queue``/``/steer`` payload turn ACKs its command event in
+    every lane (idle, adapter busy, core busy with the adapter guard free)."""
+    _runner, adapter, authority, source, _key, seen, finish = await _matrix_setup(lane, monkeypatch, f'm-ack-{lane}')
+    try:
+        event = MessageEvent(text=text, source=source, message_id='t1')
+        await adapter.handle_message(event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('ACK', None), text
+        finish.set()
+        await async_wait_until(lambda: seen.count('t1') == 1, timeout=20, what='the payload turn runs once')
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)

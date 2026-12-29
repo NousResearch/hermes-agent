@@ -47,12 +47,26 @@ def settle_idle_receipt() -> None:
         future.set_result(None)
 
 
+def record_command_receipt(command, turn_event) -> bool:
+    """Mirror a queued command turn's admission receipt onto the command's own event: accepted
+    when the turn committed, its drop when fenced, a transient ``_gateway_retry`` (nothing ran)
+    otherwise — a refused turn never retires its command. Returns True (handed to the queue)."""
+    if turn_event._gateway_accepted:
+        command._gateway_accept()
+    elif turn_event._gateway_drop_reason:
+        command._gateway_drop(turn_event._gateway_drop_reason)
+    else:
+        command._gateway_retry = True
+    return True
+
+
 def ack_idle_effect(event) -> None:
     """An idle input consumed as an effect (command reply, usage, refusal notice): ACK on the
     transport's event and settle an opted-in adapter's wait — never over a recorded DROP or a
-    transient drain refusal (which stays RETRY, like queue_full). Stub events carry no disposition."""
+    transient refusal (``_gateway_retry``: nothing ran, the receipt stays RETRY). Stub events
+    carry no disposition."""
     if (not hasattr(event, "_gateway_accept") or getattr(event, "_gateway_drop_reason", None) is not None
-            or getattr(event, "_gateway_drain_refusal", False)):
+            or getattr(event, "_gateway_retry", False)):
         return
     event._gateway_accept()
     settle_idle_receipt()

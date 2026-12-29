@@ -747,7 +747,10 @@ def label_shared_sender(
     if source.platform == Platform.SLACK and source.user_id:
         name = f"{name} | Slack user <@{source.user_id}>"
     elif source.platform == Platform.MATRIX and source.user_id:
-        name = f"{name} | Matrix user <{source.user_id}>"
+        # The sender's own homeserver picks the part before ":", so that part is cleaned like the name. The
+        # server name stays as it is: homeservers check it, and an IPv6 one has brackets of its own.
+        local, colon, server = source.user_id.partition(":")
+        name = f"{name} | Matrix user <{tag_safe_display_name(local)}{colon}{server}>"
     return f"[{name}] {text}"
 
 

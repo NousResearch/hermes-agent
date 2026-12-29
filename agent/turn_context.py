@@ -48,9 +48,22 @@ from agent.model_metadata import (
 from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
 from agent.turn_author import parse_turn_author
+from agent.turn_identity_projection import request_context_row
 from agent.turn_surface_tools import bind_turn_tools, request_tools
 
 logger = logging.getLogger(__name__)
+
+
+def hook_sender_id(agent: Any, *, opener: bool = False) -> str:
+    """The messaging user hooks report for ``agent``'s turn, ``""`` for nobody. A delegated child reports the sender
+    pinned at spawn, never the live turn its context was copied from. A gateway turn reports its live requester: the
+    route's user may be empty (Telegram observe mode) or someone who did not ask. Else the agent's own user."""
+    pinned = getattr(agent, "_inherited_sender_id", None)
+    if pinned is not None:
+        return pinned
+    from gateway.session_context import turn_requester  # health: allow PLC0415 -- agent code loads without a gateway
+    asked = turn_requester(opener=opener)  # opener: ``pre_llm_call`` hands over that person's message
+    return _str_attr(agent, "_user_id") if asked is None else asked or ""
 
 
 def _str_attr(agent: Any, name: str) -> str:
@@ -1129,7 +1142,7 @@ def _collect_pre_llm_call_context(
             model=agent.model,
             platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
-            sender_id=getattr(agent, "_user_id", None) or "",
+            sender_id=hook_sender_id(agent, opener=True),
         )
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent
@@ -1832,20 +1845,6 @@ def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: s
         return updated
 
 
-def _request_context_row(agent: Any, messages: list, has_context: Any) -> Any:
-    """The row that carries this turn's ephemeral context on the wire when no row proves the turn: the request's
-    final user message when first chosen, kept for every later iteration while that row is still in the
-    projection (a replaced projection chooses again). Request-only: it is never bound, stamped or persisted."""
-    row = agent._request_context_row
-    if not (has_context and agent._current_turn_message_uid):
-        return None
-    if not any(m is row for m in messages):
-        last = messages[-1] if messages else None
-        row = last if isinstance(last, dict) and last.get("role") == "user" else None
-    agent._request_context_row = row
-    return row
-
-
 def effective_system_prompt(agent: Any, active_system_prompt: Any) -> str:
     """The system text used both for prepared-pass admission and for dispatch."""
     effective_system = active_system_prompt or ""
@@ -1945,7 +1944,7 @@ def build_api_messages(
         plugin_user_context = without_memory_note(plugin_user_context)
     has_current = isinstance(current_turn_user_idx, int) and 0 <= current_turn_user_idx < len(messages)
     current_turn_message = messages[current_turn_user_idx] if has_current else None
-    overlay = None if has_current else _request_context_row(agent, messages, plugin_user_context or ext_prefetch_cache)
+    overlay = None if has_current else request_context_row(agent, messages, plugin_user_context or ext_prefetch_cache)
 
     # Replay consumers canonicalize the persisted prefix on read; the request copy must
     # carry the same bytes or a resume diverges mid-prefix. Only the rows BEFORE this

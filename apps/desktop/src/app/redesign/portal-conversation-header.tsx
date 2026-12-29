@@ -36,8 +36,9 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { PaneStripGlyph } from '@/components/ui/pane-tab'
-import { Tip } from '@/components/ui/tooltip'
+import { Tip, TipHintLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { formatCombo } from '@/lib/keybinds/combo'
 import {
   publishSimpleChatChipHost,
   SIMPLE_CHAT_CHIP_HOST_SLOT,
@@ -45,6 +46,7 @@ import {
 } from '@/lib/simple-chat-chip-host'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { $bindings } from '@/store/keybinds'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
@@ -461,6 +463,7 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   return (
     <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
       <PortalChatsToggle />
+      <PortalTerminalToggle />
       <PortalSidePanelToggle />
       <PortalViewMenu />
     </div>
@@ -589,6 +592,38 @@ export function PortalSidePanelToggle() {
         variant="ghost"
       >
         <TitlebarIcon name="layout-sidebar-right" />
+      </Button>
+    </Tip>
+  )
+}
+
+/** The chat bar's Terminal control: the visible door to the tool panel, next to
+ *  the side-panel toggle. Without it the pane was reachable only from the View
+ *  menu (compact) or a ⌃`/palette chord — remote users who needed a shell on a
+ *  machine had no on-screen hint it existed. Reads the tree, so a stacked or
+ *  minimized terminal reports its real visibility. */
+export function PortalTerminalToggle() {
+  const { t } = useI18n()
+  const bindings = useStore($bindings)
+  const open = useStore($paneVisible('terminal'))
+  const label = open ? t.rightSidebar.terminalHide : t.sidebar.terminal
+  const hint = bindings['view.showTerminal']?.[0]
+
+  return (
+    <Tip label={<TipHintLabel hint={hint && formatCombo(hint)} text={label} />} placement="toolbar">
+      <Button
+        aria-expanded={open}
+        aria-label={label}
+        aria-pressed={open}
+        className="portal-chrome-button"
+        data-slot="portal-terminal-toggle"
+        onClick={() => toggleTerminalPane()}
+        onPointerDown={event => event.stopPropagation()}
+        size="icon-titlebar"
+        type="button"
+        variant="ghost"
+      >
+        <TitlebarIcon name="terminal" />
       </Button>
     </Tip>
   )

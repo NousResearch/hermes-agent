@@ -1000,6 +1000,9 @@ What changes in `host` mode:
   agent gets its own host, started with only that agent's environment and secrets.
 - **Crashes stay contained.** A plugin that crashes or exits kills its host, not Hermes; the call in
   flight returns a tool error and Hermes restarts the host and reloads its plugins (bounded retries).
+- **A reload replaces an open sandbox.** Installing, updating or toggling any plugin reloads them all. A
+  command already running in a plugin's terminal sandbox finishes there; the chat's next command opens a
+  new one, so variables it exported are gone. Without the plugin, commands are refused, never run unsandboxed.
 - **A few surfaces need in-process code** and fail that plugin with a clear reason instead of loading:
   gateway platform adapters (`register_platform`), approval transports, Telegram/platform handlers,
   model-provider profiles that build their own SDK client (`create_client`; only that profile is refused,

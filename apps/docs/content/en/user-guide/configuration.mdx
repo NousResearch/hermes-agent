@@ -1209,7 +1209,8 @@ platform's saved config still lists it. Use this when you want a single
 switch for "turn X off everywhere" rather than editing 15+ platform rows in
 the `hermes tools` UI.
 
-One string with commas (`disabled_toolsets: "memory, web"`) means the same list.
+One string with commas (`disabled_toolsets: "memory, web"`) means the same list. To disable an MCP server
+whose name contains a comma, write it as a list item (`disabled_toolsets: ["mcp-work,personal"]`).
 An agent you build yourself with the [Python library](../guides/python-library.md#settings-the-library-does-not-apply)
 does not read this key.
 

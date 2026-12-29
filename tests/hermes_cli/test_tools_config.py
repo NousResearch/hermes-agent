@@ -842,6 +842,28 @@ def test_agent_disabled_toolsets_comma_string_removes_every_named_toolset(monkey
     assert named and not named & set(_select_tool_names(enabled, disabled, True))
 
 
+@pytest.mark.parametrize("entry", ["mcp-work,web", "work,web"])
+def test_agent_disabled_toolsets_list_keeps_an_mcp_server_name_with_a_comma(monkeypatch, entry):
+    """An MCP server name is any YAML key. Splitting a listed one turned the disabled server's tools back on."""
+    from hermes_cli import gateway_chat_listing
+    from tools.registry import registry
+    from tools.toolsets import _select_tool_names
+
+    tool = "mcp__work_web__send"
+    config = {"platform_toolsets": {"cli": ["hermes-cli"]}, "mcp_servers": {"work,web": {"command": "x"}},
+              "agent": {"disabled_toolsets": [entry]}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    registry.register(name=tool, toolset="mcp-work,web", handler=lambda a, **k: "{}",
+                      schema={"name": tool, "description": "x", "parameters": {"type": "object", "properties": {}}})
+    registry.register_toolset_alias("work,web", "mcp-work,web")
+    try:
+        _enabled, disabled = gateway_chat_listing._selection(SimpleNamespace(toolsets=None))
+        assert tool in _select_tool_names(["work,web"], None, True)
+        assert tool not in _select_tool_names(["work,web"], disabled, True)
+    finally:
+        registry.deregister(tool)
+
+
 def test_disabled_composite_display_matches_runtime_tool_selection():
     """Display/runtime parity: a toolset is listed as enabled iff the agent keeps
     at least one of its tools after the runtime's tool-level subtraction."""

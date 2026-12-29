@@ -253,7 +253,9 @@ class TestParseConfigStringList:
 
     def test_one_item_list_saved_by_older_config_set_means_several_names(self):
         assert parse_config_string_list(["file, terminal"]) == ["file", "terminal"]
+        assert parse_config_string_list(["file_tools,terminal"]) == ["file_tools", "terminal"]
         # Only that saved shape: other lists and names that may hold a comma stay as written.
+        assert parse_config_string_list(["mcp-work,web"]) == ["mcp-work,web"]
         assert parse_config_string_list(["my,server", "web"]) == ["my,server", "web"]
         assert parse_config_string_list(["plan, then build"], split_commas=False) == ["plan, then build"]
 

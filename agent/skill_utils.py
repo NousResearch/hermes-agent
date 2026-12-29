@@ -392,9 +392,13 @@ def parse_config_string_list(value, *, split_commas: bool = True) -> list[str]:
 
     See #13026, #86661.
     """
-    # ``hermes config set`` used to save "file,terminal" as the one-item list ["file,terminal"].
+    # ``hermes config set`` used to save "file,terminal" as the one-item list ["file,terminal"]. A list
+    # item may also be one MCP server's name with a comma in it, so only built-in names are split.
     if split_commas and isinstance(value, list) and len(value) == 1 and isinstance(value[0], str) and "," in value[0]:
-        value = value[0]
+        from tools.toolsets import _LEGACY_TOOLSET_MAP, TOOLSETS
+        names = [name.strip() for name in value[0].split(",") if name.strip()]
+        if all(name in TOOLSETS or name in _LEGACY_TOOLSET_MAP for name in names):
+            return names
     if isinstance(value, str):
         if value.strip().startswith("["):
             try:

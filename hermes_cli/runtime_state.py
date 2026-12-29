@@ -151,6 +151,9 @@ def _rollback_configs(configs: list[tuple[Path, bytes | None, str | None]]) -> N
 
 def restore_configs_locked(rollback: list[tuple[Path, bytes | None, str | None]]) -> None:
     """Undo only our own writes while still holding every affected config lock."""
+    # Publication wrote the config path itself: a symlink there now leads to a file it never wrote.
+    if any(config.is_symlink() for config, _, _ in rollback):
+        raise ValueError("config became a symlink after publication began; preserve it for manual recovery")
     if any(_digest(config) != after for config, _, after in rollback):
         raise ValueError("config changed during rollback; preserve it for manual recovery")
     for config, previous, _ in rollback:
@@ -176,7 +179,8 @@ def recover_publication(project: Path) -> None:
         configs = []
         for entry in entries:
             config = Path(entry["config"])
-            if config.name != "config.yaml" or not config.resolve().is_relative_to(dependency_home_root().resolve()):
+            # The home must be ours. Its config may link out of it: a rollback checks where that leads.
+            if config.name != "config.yaml" or not config.parent.resolve().is_relative_to(dependency_home_root().resolve()):
                 raise ValueError("config path is outside Hermes state")
             previous = base64.b64decode(entry["previous"], validate=True) if entry["previous"] is not None else None
             configs.append((config, previous, entry.get("config_after")))

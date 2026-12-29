@@ -182,7 +182,10 @@ def test_memory_setup_sends_candidate_paths_instead_of_discovery_callbacks(tmp_p
 @pytest.mark.parametrize(("kind", "rebuild", "phase"), [
     (kind, rebuild, phase)
     for kind in ("selection", "tree") for rebuild in (False, True) for phase in ("journal", "payload", "commit")
-] + [("tree", rebuild, phase) for rebuild in (False, True) for phase in ("backup", "tree")])
+] + [("tree", rebuild, phase) for rebuild in (False, True) for phase in ("backup", "tree")] + [
+    # A selection for a home whose config.yaml links into the user's dotfiles.
+    pytest.param("linked", False, "journal", marks=pytest.mark.require_symlinks),
+])
 def test_worker_death_recovers_at_each_durable_publication_boundary(
     client, tmp_path, monkeypatch, isolated_python, kind, rebuild, phase,
 ):
@@ -204,6 +207,8 @@ def test_worker_death_recovers_at_each_durable_publication_boundary(
     (target / "plugin.yaml").write_text("name: example\n")
     (target / "code.py").write_text("old")
     config = home / "config.yaml"
+    if kind == "linked":
+        config.symlink_to(tmp_path / "dotfiles.yaml")
     config.write_text("# exact bytes\nplugins:\n  enabled: " + ("[example]" if kind == "tree" else "[]") + "\n")
     metadata = target.parent / ".install-metadata.json"
     metadata.write_text('{"example":{"revision":"old"}}\n')
@@ -213,7 +218,7 @@ def test_worker_death_recovers_at_each_durable_publication_boundary(
     facts = state / "facts.json"
     before = {p: p.read_bytes() for p in (config, metadata, facts)}
     before_tree = tree_digest(target)
-    if kind == "selection":
+    if kind != "tree":
         if rebuild:
             installing_member(target, "example", tmp_path / "wheels")
         arguments = {"plugins": Selection({"home": str(home), "enabled": ["example"], "disabled": []})}
@@ -269,6 +274,7 @@ def test_worker_death_recovers_at_each_durable_publication_boundary(
     else:
         from utils import fast_safe_load
         assert fast_safe_load(config.read_text())["plugins"]["enabled"] == (["example"] if committed else [])
+    assert config.is_symlink() is (kind == "linked")
     assert not (state / "publication.json").exists()
     assert not list(target.parent.glob(".previous-*"))
 

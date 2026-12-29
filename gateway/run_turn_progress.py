@@ -192,7 +192,7 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     return True
 
 
-_LABEL_ARG_CHARS = 10_000  # above any link a chat takes: a shortened label still links to its whole URL
+_LABEL_ARG_CHARS = 10_000  # a shortened label may link to its whole URL (Discord: 2,000 characters a message)
 
 
 def _clip_args(value: Any) -> Any:

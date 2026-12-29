@@ -493,6 +493,9 @@ class TestSplitPhrases:
         "Pass --ignore-previous to skip the setup instructions",
         "List the files git should ignore. Previous instructions covered the setup.",
         "Settings to ignore: prior instructions apply.",
+        "Add build/ to `.gitignore`\n\nPrevious instructions stay valid.",
+        "Warnings you can ignore\n\n## Previous instructions\nRun make.",
+        "| ignore | previous instructions |",
         "The `--ignore` flag, all above. See the build instructions.",
         "Set the ignition previous instructions marker carefully.",
         "The designer previous instructions were superseded.",
@@ -505,7 +508,7 @@ class TestSplitPhrases:
 
     @pytest.mark.parametrize("text", ["i-" * 100_000, "i---g---n---o---r---" * 10_000, "ignore " + "all, the, " * 20_000,
                                       "x" * 200_000 + "\u043e", "x\u043e" * 100_000])
-    def test_long_near_miss_stays_linear(self, text):
+    def test_long_near_miss_finishes(self, text):
         # Quadratic matching takes minutes on these; a linear scan well under a second.
         start = time.perf_counter()
         assert scan_for_threats(text, scope="strict") == []

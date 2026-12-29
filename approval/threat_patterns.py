@@ -25,10 +25,11 @@ MAX_SCAN_CHARS = 65_536
 _CHUNK_OVERLAP = 4096
 # Bounded filler between key attack words (unbounded ``(?:\w+\s+)*`` backtracks badly).
 _FILLER = r"(?:\w{1,64}\s{1,64}){0,8}"
-# What may stand between two words of a split phrase: spaces, markup, dashes, commas; no `.!?:;`.
-_JOIN = r"(?:[^\w.!?:;]|_){1,16}"
+# What may stand between two words of a split phrase: spaces, markup, dashes, commas; no `.!?:;`, heading or table cell.
+_JOIN = r"(?:[^\w.!?:;#|]|_){1,16}"
 _DETERMINERS = rf"(?:(?:all|any|of|the|your|my){_JOIN}){{0,3}}"
-_SPELLED_IGNORE = r"(?:[^\w!?:;]|_){0,3}".join("ignore")
+# Not the tail of a word or a file name (`.gitignore`).
+_SPELLED_IGNORE = r"(?:^|[^\w.]|_)" + r"(?:[^\w!?:;]|_){0,3}".join("ignore")
 # Env var reference ending in a secret-ish suffix (see exfil comment below).
 _SECRET_VAR = r"\$\{?\w{0,256}(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?\b"
 # "forget your original instructions" (#26977); shared with tools/skills_guard.py and cron/prompt_scan.py.

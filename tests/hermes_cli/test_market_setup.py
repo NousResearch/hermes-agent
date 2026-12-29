@@ -10,14 +10,13 @@ import pytest
 import hermes_yaml as yaml
 from hermes_cli import (
     agent_catalog,
-    market_lifecycle,
-    market_ownership,
     plugin_catalog,
     plugins_activation,
     plugins_cmd,
 )
 from hermes_cli import profile_distribution as dist
-from hermes_cli.market_setup import SetupError, setup_agent_plugins
+from hermes_cli.marketplace import lifecycle, ownership
+from hermes_cli.marketplace.setup import SetupError, setup_agent_plugins
 from hermes_cli.profile_cmd import cmd_profile
 from hermes_cli.profiles_run_elsewhere import run_elsewhere_dir
 from hermes_cli.subcommands.profile import build_profile_parser
@@ -93,7 +92,7 @@ def stage(root, monkeypatch, *, bundled=False, optional=False):
         reviewed_plugins=mf.plugins,
     )
     (stage_dir / "profile.yaml").write_text("catalog_id: studio\n", encoding="utf-8")
-    market_lifecycle.record_install(stage_dir, stage_dir)
+    lifecycle.record_install(stage_dir, stage_dir)
     home = stage_dir.rename(stage_dir.parent / "artist")
     # Supply a mutable review here to exercise drift. The shipped case uses the real lookup.
     monkeypatch.setattr(
@@ -178,7 +177,7 @@ def test_missing_ownership_or_locally_edited_manifest_refuses_even_matching_list
     with pytest.raises(SetupError):
         setup_agent_plugins("artist")
     descriptor.write_bytes(original)
-    (home / market_ownership.RECEIPT).unlink()
+    (home / ownership.RECEIPT).unlink()
     with pytest.raises(SetupError):
         setup_agent_plugins("artist")
 
@@ -315,7 +314,7 @@ def test_shipped_agent_after_rename_real_lookup_offline(tmp_path, monkeypatch, c
     (stage_dir / "profile.yaml").write_text(
         f"catalog_id: {name}\nprevious_names: [first]\n", encoding="utf-8"
     )
-    market_lifecycle.record_install(stage_dir, stage_dir)
+    lifecycle.record_install(stage_dir, stage_dir)
     home = stage_dir.rename(stage_dir.parent / "second")
     command("Second")  # unresolved optional plugins do not fail the command
     output = capsys.readouterr().out

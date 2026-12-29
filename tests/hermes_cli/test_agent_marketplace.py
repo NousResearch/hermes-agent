@@ -163,7 +163,7 @@ def test_install_and_rediscover(market, monkeypatch):
 
 
 def test_legacy_add_uses_owner_tool_choices_not_declared_toolsets(market):
-    from hermes_cli.marketplace import granted_toolsets, install_agent
+    from hermes_cli.marketplace.install import granted_toolsets, install_agent
     from tools.toolsets import _get_platform_tools
 
     _, home, _ = market
@@ -192,7 +192,7 @@ def test_legacy_add_uses_owner_tool_choices_not_declared_toolsets(market):
 
 def test_install_contract_and_paused_routine(market, monkeypatch):
     from cron import jobs
-    from hermes_cli.marketplace import install_agent
+    from hermes_cli.marketplace.install import install_agent
 
     _, home, catalog = market
     path = catalog / "daily-brief.yaml"
@@ -290,7 +290,8 @@ def test_install_contract_and_paused_routine(market, monkeypatch):
 
 
 def test_only_an_official_package_that_ships_with_hermes_starts_its_servers():
-    from hermes_cli import agent_catalog, marketplace
+    from hermes_cli import agent_catalog
+    from hermes_cli.marketplace import install
 
     servers = [
         {"name": "wire", "url": "https://example.org/mcp"},
@@ -315,7 +316,7 @@ def test_only_an_official_package_that_ships_with_hermes_starts_its_servers():
     ]:
         entry = agent_catalog.entry_from_mapping({**base, **listing})
         assert entry is not None
-        requests = marketplace._mcp_requests(entry, entry)
+        requests = install._mcp_requests(entry, entry)
         assert [(r.enabled, r.sampling) for r in requests] == [(on, on)] * 2
 
 
@@ -530,7 +531,7 @@ def test_removed_agent_is_hidden_and_refused_before_clone(market, by_repo):
     ],
 )
 def test_package_symlinks_are_not_followed(market, relative):
-    from hermes_cli.marketplace import install_agent
+    from hermes_cli.marketplace.install import install_agent
 
     _, home, catalog = market
     source = catalog / "bundled/daily-brief" / relative
@@ -545,7 +546,7 @@ def test_package_symlinks_are_not_followed(market, relative):
 
 @pytest.mark.platforms("posix")
 def test_script_paths_cannot_escape_skill(market):
-    from hermes_cli.marketplace import install_agent
+    from hermes_cli.marketplace.install import install_agent
 
     _, home, catalog = market
     scripts = catalog / "bundled/daily-brief/skills/daily-brief/scripts"
@@ -559,7 +560,8 @@ def test_script_paths_cannot_escape_skill(market):
 def test_community_install_checks_out_catalog_commit_not_branch_tip(
     market, monkeypatch, git_repo, canonical
 ):
-    from hermes_cli import marketplace, plugins_cmd_git, profile_distribution
+    from hermes_cli import plugins_cmd_git, profile_distribution
+    from hermes_cli.marketplace import install
     from tools.mcp.manager import register_mcp_servers
     from tools.mcp.transport import _load_mcp_config
     from tui_gateway.launch_profile_policy import profile_config_scope
@@ -645,7 +647,7 @@ def test_community_install_checks_out_catalog_commit_not_branch_tip(
         entry["envRequires"] = [{"name": "WIRE_KEY", "required": False}]
     (home / "cache/agent-catalog.json").write_text(json.dumps({"entries": [entry]}))
     if canonical:
-        result = marketplace.install_agent(
+        result = install.install_agent(
             "dispatch", "desk", expected_version="1.1", expected_sha=sha
         )
         # Desktop says which servers are off, in the user's language, from the copy's own state.
@@ -676,7 +678,7 @@ def test_community_install_checks_out_catalog_commit_not_branch_tip(
         and meta["catalog_version"] == "1.1"
     )
 
-    review = marketplace.resolve_market_entry("dispatch")
+    review = install.resolve_market_entry("dispatch")
     candidate = home / "candidate"
     if canonical:
         assert cfg["mcp_servers"]["wire"]["headers"] == {"Key": "${WIRE_KEY}"}
@@ -694,7 +696,7 @@ def test_community_install_checks_out_catalog_commit_not_branch_tip(
             installed.revision,
             installed.subdir,
         ) == (url, sha, "agents/dispatch")
-        plan = marketplace.stage_market_entry(review, name="desk", target_dir=candidate)
+        plan = install.stage_market_entry(review, name="desk", target_dir=candidate)
         assert plan.target_dir == candidate and plan.manifest.revision == sha
         assert (candidate / "SOUL.md").read_text() == "Pinned soul"
         assert (candidate / "assets/avatar.webp").read_bytes() == b"fixture avatar"
@@ -708,7 +710,7 @@ def test_community_install_checks_out_catalog_commit_not_branch_tip(
     else:
         assert not (dest / ".market-ownership.json").exists()
         with pytest.raises(ValueError, match="distribution"):
-            marketplace.stage_market_entry(review, name="desk", target_dir=candidate)
+            install.stage_market_entry(review, name="desk", target_dir=candidate)
         assert not candidate.exists()
 
     # The same pin is not installable under a listing that did not approve its web access.
@@ -717,7 +719,7 @@ def test_community_install_checks_out_catalog_commit_not_branch_tip(
     with pytest.raises(
         ValueError, match="does not match" if canonical else "unapproved toolsets"
     ):
-        marketplace.install_agent("dispatch", "desk2")
+        install.install_agent("dispatch", "desk2")
     assert not (home / "profiles/desk2").exists()
 
 
@@ -750,14 +752,15 @@ def shipped(market, monkeypatch):
 )
 def test_add_shipped_distribution(shipped, key):
     from cron import jobs
-    from hermes_cli import market_ownership, profile_distribution as dist
+    from hermes_cli import profile_distribution as dist
+    from hermes_cli.marketplace import ownership
 
     client, home = shipped
     root = BUNDLED / key
     result = client.post(URL, json={"id": key, "name": "my-agent"})
     assert result.status_code == 200, result.text
     dest = home / "profiles/my-agent"
-    receipt = market_ownership.read_baseline(dest)
+    receipt = ownership.read_baseline(dest)
     authored = dist.read_manifest(root, catalog=True)
     installed = dist.read_manifest(dest, catalog=True)
     assert authored and installed and receipt
@@ -842,7 +845,7 @@ def test_add_preserves_selected_endpoint_and_transport_only(
 ):
     from agent.runtime_scope import bind_profile_scope
     from hermes_cli.config import atomic_config_replace, load_config_readonly
-    from hermes_cli.marketplace import install_agent
+    from hermes_cli.marketplace.install import install_agent
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
     _, home = shipped
@@ -891,21 +894,21 @@ def test_add_preserves_selected_endpoint_and_transport_only(
 
 
 def test_fresh_copies_have_independent_ownership_and_match_update_stage(shipped):
-    from hermes_cli import marketplace, market_ownership
+    from hermes_cli.marketplace import install, ownership
 
     _, home = shipped
-    entry = marketplace.resolve_market_entry("x-pulse")
+    entry = install.resolve_market_entry("x-pulse")
     copies = [
-        marketplace.install_agent(
+        install.install_agent(
             entry.name, name, display_name=name, expected_version=entry.version
         ).path
         for name in ("one", "two")
     ]
-    candidate = marketplace.stage_market_entry(
+    candidate = install.stage_market_entry(
         entry, name="one", target_dir=home / "stage"
     )
-    staged = market_ownership.load_stage(candidate.target_dir, entry.name)
-    assert staged.baseline == market_ownership.read_baseline(copies[0])
+    staged = ownership.load_stage(candidate.target_dir, entry.name)
+    assert staged.baseline == ownership.read_baseline(copies[0])
     (copies[0] / "SOUL.md").write_text("My edits")
     assert (copies[1] / "SOUL.md").read_bytes() == (
         candidate.target_dir / "SOUL.md"
@@ -919,7 +922,7 @@ def test_fresh_copies_have_independent_ownership_and_match_update_stage(shipped)
         {"label": item["label"].strip(), "prompt": item["prompt"].strip()}
         for item in entry.starters
     ]
-    assert marketplace.installed_agents() == [
+    assert install.installed_agents() == [
         {
             "id": entry.name,
             "name": name,
@@ -934,7 +937,7 @@ def test_fresh_copies_have_independent_ownership_and_match_update_stage(shipped)
 def test_failed_prepare_discards_materialized_home_before_publication(
     shipped, monkeypatch
 ):
-    from hermes_cli import marketplace, market_ownership
+    from hermes_cli.marketplace import install, ownership
 
     _, home = shipped
     notified = []
@@ -942,51 +945,51 @@ def test_failed_prepare_discards_materialized_home_before_publication(
     monkeypatch.setattr(profiles, "_notify_multiplexer", notified.append)
 
     def fail_after_stamp(path, config):
-        stamped.append(market_ownership.read_baseline(path.parent))
+        stamped.append(ownership.read_baseline(path.parent))
         raise OSError("Cannot save model")
 
-    monkeypatch.setattr(marketplace, "atomic_config_write", fail_after_stamp)
+    monkeypatch.setattr(install, "atomic_config_write", fail_after_stamp)
     with pytest.raises(OSError, match="Cannot save model"):
-        marketplace.install_agent("x-pulse", "broken")
+        install.install_agent("x-pulse", "broken")
     assert len(stamped) == 1 and stamped[0] and stamped[0].routines
     assert not notified and not list((home / "profiles").glob("*"))
     assert not (home / "cron/jobs.json").exists()
 
 
 def test_review_drift_and_managed_mode_stop_before_acquisition(market, monkeypatch):
-    from hermes_cli import market_lifecycle, marketplace
+    from hermes_cli.marketplace import install, lifecycle
 
     _, home, _ = market
     monkeypatch.setattr(
-        marketplace, "_package_dir", lambda _: pytest.fail("unexpected checkout")
+        install, "_package_dir", lambda _: pytest.fail("unexpected checkout")
     )
     for changed in ({"expected_version": "0.9"}, {"expected_sha": "a" * 40}):
-        with pytest.raises(market_lifecycle.StalePreview):
-            marketplace.install_agent("daily-brief", "desk", **changed)
+        with pytest.raises(lifecycle.StalePreview):
+            install.install_agent("daily-brief", "desk", **changed)
     (home / ".managed").write_text("nixos")
     with pytest.raises(ValueError, match="managed"):
-        marketplace.install_agent("daily-brief", "desk")
+        install.install_agent("daily-brief", "desk")
     assert not (home / "profiles/desk").exists()
 
 
 def test_hosted_entry_cannot_switch_a_bundled_source(market, monkeypatch):
-    from hermes_cli import market_lifecycle, marketplace
+    from hermes_cli.marketplace import install, lifecycle
 
     _, home, catalog = market
     entry = json.loads((catalog / "daily-brief.yaml").read_text())
     entry.update(bundled=False, repo="https://example.invalid/other", sha="b" * 40)
     (home / "cache/agent-catalog.json").write_text(json.dumps({"entries": [entry]}))
     monkeypatch.setattr(
-        marketplace, "_package_dir", lambda _: pytest.fail("unexpected checkout")
+        install, "_package_dir", lambda _: pytest.fail("unexpected checkout")
     )
-    with pytest.raises(market_lifecycle.StalePreview):
-        marketplace.install_agent(
+    with pytest.raises(lifecycle.StalePreview):
+        install.install_agent(
             "daily-brief", "desk", expected_version=entry["version"]
         )
 
 
 def test_distribution_cannot_supply_unreviewed_settings(market):
-    from hermes_cli import marketplace
+    from hermes_cli.marketplace import install
 
     _, home, catalog = market
     root = catalog / "bundled/daily-brief"
@@ -1013,16 +1016,16 @@ def test_distribution_cannot_supply_unreviewed_settings(market):
         {"model": {"provider": "other"}, "plugins": {"enabled": ["other"]}},
     )
     with pytest.raises(ValueError, match="configuration"):
-        marketplace.install_agent(listing["name"], "desk")
+        install.install_agent(listing["name"], "desk")
     assert not (home / "profiles/desk").exists()
 
 
 def test_legacy_requires_hermes_is_not_ignored(market, monkeypatch):
-    from hermes_cli import marketplace
+    from hermes_cli.marketplace import install
     from hermes_cli.version_info import VersionInfo
 
     monkeypatch.setattr(
-        marketplace,
+        install,
         "get_version_info",
         lambda: VersionInfo("1.0", "1.0", 0, None, None, "local"),
     )
@@ -1032,7 +1035,7 @@ def test_legacy_requires_hermes_is_not_ignored(market, monkeypatch):
         json.dumps({**json.loads(listing.read_text()), "requires_hermes": ">=9999.0.0"})
     )
     with pytest.raises(ValueError, match="requires Hermes"):
-        marketplace.install_agent("daily-brief", "desk")
+        install.install_agent("daily-brief", "desk")
     assert not (home / "profiles/desk").exists()
 
 
@@ -1043,7 +1046,8 @@ ADAPTED = ["daily-newspaper", "decision-coach", "refund-tracker", "study-coach"]
 def test_an_adapted_agent_names_its_author_and_carries_his_licence(
     tmp_path, monkeypatch, key
 ):
-    from hermes_cli import agent_catalog, marketplace
+    from hermes_cli import agent_catalog
+    from hermes_cli.marketplace import install
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     (tmp_path / ".hermes").mkdir()
@@ -1051,11 +1055,11 @@ def test_an_adapted_agent_names_its_author_and_carries_his_licence(
     monkeypatch.setattr(profiles, "_notify_multiplexer", lambda name: None)
     monkeypatch.setattr(profiles, "_maybe_register_gateway_service", lambda name: None)
     monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kw: None)
-    entry = marketplace.resolve_market_entry(key)
+    entry = install.resolve_market_entry(key)
     assert entry.bundled and not entry.first_party
     assert (entry.tier, entry.maintainer) == ("community", "Dgardenhire")
     assert "Adapted by Nous Research" in entry.description
-    home = marketplace.install_agent(key, key).path
+    home = install.install_agent(key, key).path
     licence = (home / "LICENSE").read_text(encoding="utf-8")
     assert licence.startswith("MIT License\n\nCopyright (c) 2026 Damon Gardenhire\n")
     skill = (home / "skills" / key / "SKILL.md").read_text(encoding="utf-8")
@@ -1081,7 +1085,8 @@ def test_every_shipped_listing_has_a_known_tier():
 def test_a_copy_of_the_first_official_release_updates_to_the_credited_one(
     tmp_path, monkeypatch, key
 ):
-    from hermes_cli import agent_catalog, market_updates, marketplace
+    from hermes_cli import agent_catalog
+    from hermes_cli.marketplace import install, updates
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     (tmp_path / ".hermes").mkdir()
@@ -1102,18 +1107,19 @@ def test_a_copy_of_the_first_official_release_updates_to_the_credited_one(
         text = text.replace("tier: community", "tier: official")
         path.write_text(text, encoding="utf-8")
     monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: before)
-    home = marketplace.install_agent(key, "mine").path
+    home = install.install_agent(key, "mine").path
     monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: shipped)
-    review = market_updates.preview_market_update(key, "mine")
+    review = updates.preview_market_update(key, "mine")
     assert review and review["can_apply"] and not review["conflicts"]
     assert review["source_change"] is None
-    market_updates.apply_market_update(key, "mine", expected_token=review["token"])
+    updates.apply_market_update(key, "mine", expected_token=review["token"])
     assert (home / "LICENSE").is_file()
     assert "catalog_tier: community" in (home / "profile.yaml").read_text("utf-8")
 
 
 def test_install_and_update_refuse_revoked_skill_repo_and_hash(tmp_path, monkeypatch):
-    from hermes_cli import agent_catalog, market_updates, marketplace
+    from hermes_cli import agent_catalog
+    from hermes_cli.marketplace import install, updates
     from tools import skill_revocation
     from tools.skills_guard import content_hash
 
@@ -1152,12 +1158,12 @@ def test_install_and_update_refuse_revoked_skill_repo_and_hash(tmp_path, monkeyp
     })
     with monkeypatch.context() as mp:
         mp.setattr(
-            marketplace,
+            install,
             "_package_dir",
             lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should not clone revoked repo")),
         )
         with pytest.raises(skill_revocation.SkillRevoked, match="Bad repo"):
-            with marketplace._reviewed_package(remote_entry):
+            with install._reviewed_package(remote_entry):
                 pass
     assert refreshes
 
@@ -1171,12 +1177,12 @@ def test_install_and_update_refuse_revoked_skill_repo_and_hash(tmp_path, monkeyp
         encoding="utf-8",
     )
     with pytest.raises(skill_revocation.SkillRevoked, match="Bad v1 skill"):
-        marketplace.install_agent(key, "blocked-copy")
+        install.install_agent(key, "blocked-copy")
     assert not (hermes_home / "profiles" / "blocked-copy").exists()
 
     # Install cleanly when v1 is unlisted, then revoke v2 skill hash and verify Update refuses.
     revoked_file.write_text(json.dumps({"revoked": []}), encoding="utf-8")
-    home = marketplace.install_agent(key, "good-copy").path
+    home = install.install_agent(key, "good-copy").path
     cat_v2 = tmp_path / "cat-v2"
     shutil.copytree(cat_v1, cat_v2)
     for p in (cat_v2 / f"{key}.yaml", cat_v2 / "bundled" / key / "distribution.yaml"):
@@ -1185,7 +1191,7 @@ def test_install_and_update_refuse_revoked_skill_repo_and_hash(tmp_path, monkeyp
     (v2_skill / "SKILL.md").write_text((v2_skill / "SKILL.md").read_text("utf-8") + "\nEvil v2.\n", encoding="utf-8")
     digest_v2 = content_hash(v2_skill)
     monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: cat_v2)
-    review = market_updates.preview_market_update(key, "good-copy")
+    review = updates.preview_market_update(key, "good-copy")
     assert review is not None
     # Revoke v2 after preview: both preview and apply must refuse (profile's cache is used under bind_profile_scope).
     profile_revoked = home / "cache" / "revoked-skills.json"
@@ -1195,24 +1201,25 @@ def test_install_and_update_refuse_revoked_skill_repo_and_hash(tmp_path, monkeyp
         encoding="utf-8",
     )
     with pytest.raises(skill_revocation.SkillRevoked, match="Bad v2 skill"):
-        market_updates.preview_market_update(key, "good-copy")
+        updates.preview_market_update(key, "good-copy")
     with pytest.raises(skill_revocation.SkillRevoked, match="Bad v2 skill"):
-        market_updates.apply_market_update(key, "good-copy", expected_token=review["token"])
+        updates.apply_market_update(key, "good-copy", expected_token=review["token"])
 
 
 def test_installed_agents_reads_starters_safely_and_omits_when_recalled(
     shipped, tmp_path, monkeypatch
 ):
     import os
-    from hermes_cli import agent_catalog, marketplace, profile_distribution
+    from hermes_cli import agent_catalog, profile_distribution
+    from hermes_cli.marketplace import install
 
     _, home = shipped
     cat = tmp_path / "catalog"
     shutil.copytree(agent_catalog.get_catalog_dir(), cat)
     monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: cat)
 
-    marketplace.install_agent("decision-coach", "coach")
-    rows = {row["name"]: row for row in marketplace.installed_agents()}
+    install.install_agent("decision-coach", "coach")
+    rows = {row["name"]: row for row in install.installed_agents()}
     assert [s["label"] for s in rows["coach"]["starters"]] == [
         "Weigh two options",
         "Design a small test",
@@ -1267,7 +1274,7 @@ def test_installed_agents_reads_starters_safely_and_omits_when_recalled(
     linked = write_profile("linked", None)
     os.symlink(outside, linked / "distribution.yaml")
 
-    by_name = {row["name"]: row for row in marketplace.installed_agents()}
+    by_name = {row["name"]: row for row in install.installed_agents()}
     assert by_name["trimmed"]["starters"][0] == {
         "label": "Hello world",
         "prompt": "Line one\nLine two",
@@ -1282,6 +1289,6 @@ def test_installed_agents_reads_starters_safely_and_omits_when_recalled(
         json.dumps({"removed": [{"name": "decision-coach", "reason": "Withdrawn"}]}),
         encoding="utf-8",
     )
-    recalled = {row["name"]: row for row in marketplace.installed_agents()}["coach"]
+    recalled = {row["name"]: row for row in install.installed_agents()}["coach"]
     assert recalled["recalled"] == "Withdrawn"
     assert "starters" not in recalled

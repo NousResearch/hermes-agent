@@ -564,7 +564,7 @@ def _profile_install(args):
 
 
 def _profile_setup(args):
-    from hermes_cli.market_setup import SetupError, setup_agent_plugins
+    from hermes_cli.marketplace.setup import SetupError, setup_agent_plugins
 
     try:
         rows = setup_agent_plugins(args.profile_name)
@@ -575,7 +575,7 @@ def _profile_setup(args):
 
 
 def _market_update_target(name: str, home: Path) -> tuple[str, str]:
-    from hermes_cli import market_ownership
+    from hermes_cli.marketplace import ownership
     from hermes_cli.profiles_run_elsewhere import profile_exists_here
     from pm.filesystem import is_junction
 
@@ -583,9 +583,9 @@ def _market_update_target(name: str, home: Path) -> tuple[str, str]:
         _die("Agents Marketplace updates require an existing local agent profile.")
     # This also validates profile.yaml against the committed receipt. For legacy
     # copies, only profile.yaml identifies the agent, never distribution.yaml.
-    baseline = market_ownership.read_baseline(home)
+    baseline = ownership.read_baseline(home)
     if baseline is None:
-        return market_ownership.identity(home)
+        return ownership.identity(home)
     return baseline.catalog_id, baseline.version
 
 
@@ -649,8 +649,8 @@ def _render_market_update(name: str, review: dict) -> None:
 
 def _review_market_update(name: str, home: Path) -> None:
     from packaging.version import Version
-    from hermes_cli.market_lifecycle import StalePreview
-    from hermes_cli.market_updates import apply_market_update, preview_market_update
+    from hermes_cli.marketplace.lifecycle import StalePreview
+    from hermes_cli.marketplace.updates import apply_market_update, preview_market_update
 
     key, installed = _market_update_target(name, home)
     review = preview_market_update(key, name)
@@ -693,7 +693,7 @@ def _review_market_update(name: str, home: Path) -> None:
 
 
 def _profile_market_update(args, name: str, home: Path) -> None:
-    from hermes_cli.market_lifecycle import RecoveryRequired, StalePreview
+    from hermes_cli.marketplace.lifecycle import RecoveryRequired, StalePreview
     from hermes_cli.profile_distribution import DistributionError
 
     if getattr(args, "force_config", False):
@@ -711,7 +711,7 @@ def _profile_market_update(args, name: str, home: Path) -> None:
 
 
 def _profile_update(args):
-    from hermes_cli.market_ownership import RECEIPT
+    from hermes_cli.marketplace.ownership import RECEIPT
     from hermes_cli.profile_distribution import DistributionError, _has_catalog_receipt, read_manifest, update_distribution
     from hermes_cli.profiles import get_profile_dir, normalize_profile_name
     try:

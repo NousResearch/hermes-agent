@@ -21,9 +21,6 @@ from agent.runtime_scope import bind_profile_scope
 from hermes_cli import (
     agent_catalog,
     config,
-    market_lifecycle,
-    market_ownership,
-    market_recall,
     profile_distribution,
     profiles,
 )
@@ -38,6 +35,7 @@ from hermes_cli.config import DEFAULT_CONFIG, atomic_config_write, read_user_con
 from hermes_cli.config_backend import require_file_tooling
 from hermes_cli.config_model_section import _normalize_root_model_keys
 from hermes_cli.isolated_scope import scope_to_launch_profile
+from hermes_cli.marketplace import lifecycle, ownership, recall
 from hermes_cli.profile_distribution import DistributionManifest, InstallPlan
 from hermes_cli.profile_env import load_env_file
 from hermes_cli.profile_model_seed import _selected_model_seed
@@ -81,21 +79,21 @@ def _display_name(meta: dict) -> str | None:
 
 def _recalled(home: Path, *, live: bool = True) -> dict[str, str | bool]:
     """Why the catalog removed this copy's agent, and whether that paused a routine. The pause comes first."""
-    removed = market_recall.find_recall(home, live=live)
+    removed = recall.find_recall(home, live=live)
     if removed is None:
         return {}
     paused = False
     try:
         if not home_runs_elsewhere(home):  # else the machine that runs it pauses it
             with bind_profile_scope(home, hydrate_secrets=False):
-                market_recall.pause_routines(home, removed)
-        paused = market_recall.holds_a_routine(home)
+                recall.pause_routines(home, removed)
+        paused = recall.holds_a_routine(home)
     except (OSError, ValueError) as exc:
         _log.warning(
             "Could not pause a removed agent's routines (%s)", type(exc).__name__
         )
     return {
-        "recalled": market_recall.recall_reason(removed),
+        "recalled": recall.recall_reason(removed),
         "recalled_paused": paused,
     }
 
@@ -103,7 +101,7 @@ def _recalled(home: Path, *, live: bool = True) -> dict[str, str | bool]:
 def _read_manifest_text(home: Path) -> str | None:
     if home.is_symlink() or is_junction(home):
         return None
-    path = market_ownership.checked_path(home, profile_distribution.MANIFEST_FILENAME)
+    path = ownership.checked_path(home, profile_distribution.MANIFEST_FILENAME)
     limit = profile_distribution._MAX_MANIFEST_SIZE
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -143,7 +141,7 @@ def _installed_starters(home: Path) -> list[dict[str, str]]:
         )
     except (
         *profile_distribution.YAML_READ_ERRORS,
-        market_ownership.LifecycleError,
+        ownership.LifecycleError,
         profile_distribution.DistributionError,
     ):
         return []
@@ -176,14 +174,14 @@ def installed_agents(*, live: bool = True) -> list[dict[str, Any]]:
             # Updates advance the ownership receipt, not the editable display metadata.
             # A legacy copy (or a damaged receipt) still belongs in the user's list.
             try:
-                baseline = market_ownership.read_baseline(home)
-            except (OSError, market_ownership.LifecycleError):
+                baseline = ownership.read_baseline(home)
+            except (OSError, ownership.LifecycleError):
                 baseline = None
             if baseline:
                 receipt["version"] = baseline.version
-            if recall := _recalled(home, live=live):
+            if notice := _recalled(home, live=live):
                 # The listing is gone, so the sheet has only this copy to describe the agent.
-                receipt.update(recall)
+                receipt.update(notice)
                 receipt["description"] = str(meta.get("description") or "")
                 receipt["tier"] = str(meta.get("catalog_tier") or "community")
             elif starters := _installed_starters(home):
@@ -231,14 +229,14 @@ def resolve_market_entry(
         or (expected_version is not None and expected_version != entry.version)
         or (expected_sha is not None and expected_sha != entry.sha)
     ):
-        raise market_lifecycle.StalePreview(
+        raise lifecycle.StalePreview(
             "This agent changed. Review it again before adding it."
         )
     if (
         not entry.bundled
         and _inside(agent_catalog.get_catalog_dir(), Path("bundled") / key).is_dir()
     ):
-        raise market_lifecycle.StalePreview(
+        raise lifecycle.StalePreview(
             "A remote agent cannot replace a bundled agent."
         )
     return entry
@@ -297,7 +295,7 @@ def _reviewed_package(
             # The canonical stager checks its own floor. Legacy listings could also
             # specify one independently of the package's requirements.
             if entry.version and pkg.version != entry.version:
-                raise market_lifecycle.StalePreview(
+                raise lifecycle.StalePreview(
                     "The agent version no longer matches the catalog."
                 )
             try:
@@ -691,7 +689,7 @@ def _provision(
             },
         )
         if manifest is not None:
-            market_lifecycle.record_install(home, home)
+            lifecycle.record_install(home, home)
         with profile_config_scope(home):
             current = read_user_config_raw()
             current.update(config, _config_version=DEFAULT_CONFIG["_config_version"])

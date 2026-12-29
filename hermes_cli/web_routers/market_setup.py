@@ -22,9 +22,9 @@ _log = logging.getLogger(__name__)
 def market_errors():
     from hermes_cli.agent_catalog import RemovedAgentError
     from hermes_cli.config_backend import ConfigBackendUnavailable
-    from hermes_cli.market_dependencies import ReviewChanged
-    from hermes_cli.market_ownership import LifecycleError
-    from hermes_cli.marketplace import ProviderUnavailable, UnknownRecipe
+    from hermes_cli.marketplace.dependencies import ReviewChanged
+    from hermes_cli.marketplace.ownership import LifecycleError
+    from hermes_cli.marketplace.install import ProviderUnavailable, UnknownRecipe
     from hermes_cli.profile_distribution import DistributionError
     from tools.skill_revocation import SkillRevoked
 
@@ -101,11 +101,8 @@ def require_writable(name: str) -> None:
 @contextmanager
 def _copy(key: str, name: str):
     from agent.runtime_scope import bind_profile_scope
-    from hermes_cli import (
-        market_ownership as ownership,
-        market_setup as cli_setup,
-        profiles,
-    )
+    from hermes_cli import profiles
+    from hermes_cli.marketplace import ownership, setup as cli_setup
 
     _check_scope(name)
     if name == "default" or not profiles.profile_exists(name):
@@ -178,7 +175,7 @@ def _show_servers(
 
 
 def _plugins(items: list[dict], profile: str, *, catalog_only: bool = False):
-    from hermes_cli.market_dependencies import Dependency, inspect_dependencies
+    from hermes_cli.marketplace.dependencies import Dependency, inspect_dependencies
 
     pins = [
         {k: p[k] for k in ("name", "ref", "required")} for p in items if p.get("ref")
@@ -205,7 +202,7 @@ def _plugins(items: list[dict], profile: str, *, catalog_only: bool = False):
 def _browse(key: str) -> dict:
     from agent.runtime_scope import bind_profile_scope
     from hermes_cli.agent_catalog import catalog_entries_payload
-    from hermes_cli.marketplace import _launch_settings, granted_toolsets
+    from hermes_cli.marketplace.install import _launch_settings, granted_toolsets
     from hermes_constants import get_hermes_home, profile_name_for_home
 
     entry = next((e for e in catalog_entries_payload() if e["name"] == key), None)
@@ -240,7 +237,8 @@ def _browse(key: str) -> dict:
 
 def _legacy(home: Path) -> dict:
     import hermes_yaml
-    from hermes_cli import agent_catalog as catalog, market_ownership as ownership
+    from hermes_cli import agent_catalog as catalog
+    from hermes_cli.marketplace import ownership
 
     meta = hermes_yaml.safe_load(
         (ownership.read_bytes(home, "profile.yaml") or b"").decode("utf-8-sig")
@@ -265,7 +263,8 @@ def _legacy(home: Path) -> dict:
 
 def _installed(home: Path, key: str, version: str):
     import hermes_yaml
-    from hermes_cli import market_ownership as ownership, profiles
+    from hermes_cli import profiles
+    from hermes_cli.marketplace import ownership
     from hermes_cli.profile_distribution import DistributionManifest, MANIFEST_FILENAME
 
     baseline = ownership.read_baseline(home)
@@ -303,7 +302,7 @@ def _candidate(key: str, name: str) -> dict | None:
     from hermes_cli.config_backend import ConfigBackendUnavailable
 
     try:
-        from hermes_cli.market_updates import preview_market_update
+        from hermes_cli.marketplace.updates import preview_market_update
 
         preview = preview_market_update(key, name)
     # health: allow BLE001 -- an optional preview; only the type is logged, messages can quote private files
@@ -344,7 +343,7 @@ def _with_capability_descriptions(row: dict) -> dict:
 @router.get("/setup")
 def agent_setup(request: Request, id: str, name: str | None = None):
     from hermes_cli.config import load_config_readonly, read_user_config_raw
-    from hermes_cli.marketplace import granted_toolsets
+    from hermes_cli.marketplace.install import granted_toolsets
 
     validate_query(request, "id", "name")
     with market_errors():
@@ -379,7 +378,7 @@ def agent_setup(request: Request, id: str, name: str | None = None):
 
 
 def _review(body: ProfileCatalogSetup, home: Path, version: str):
-    from hermes_cli.market_dependencies import ReviewChanged
+    from hermes_cli.marketplace.dependencies import ReviewChanged
 
     if body.expected_token is not None:
         update = _candidate(body.id, body.name)
@@ -415,7 +414,7 @@ def _review(body: ProfileCatalogSetup, home: Path, version: str):
 
 
 def _validated_approval(body: ProfileCatalogSetup, reviewed) -> tuple[str, list[str]]:
-    from hermes_cli.market_dependencies import ReviewChanged
+    from hermes_cli.marketplace.dependencies import ReviewChanged
 
     requested = body.capabilities
     key = reviewed.plugin_key
@@ -440,7 +439,7 @@ def _validated_approval(body: ProfileCatalogSetup, reviewed) -> tuple[str, list[
 def _approve_plugin(body: ProfileCatalogSetup, home: Path, reviewed):
     from hermes_cli import plugins_activation, plugins_cmd, plugins_cmd_install
     from hermes_cli.config_effective import load_user_config_effective
-    from hermes_cli.market_dependencies import ReviewChanged, verify_dependency
+    from hermes_cli.marketplace.dependencies import ReviewChanged, verify_dependency
     from hermes_cli.plugin_capabilities import (
         parse_declared_capabilities,
         plugin_capability_granted,
@@ -485,7 +484,7 @@ def _approve_plugin(body: ProfileCatalogSetup, home: Path, reviewed):
 
 @router.post("/setup")
 def check_agent_plugin(request: Request, body: ProfileCatalogSetup):
-    from hermes_cli.market_dependencies import prepare_dependency, verify_dependency
+    from hermes_cli.marketplace.dependencies import prepare_dependency, verify_dependency
 
     validate_query(request)
     if body.phase != "approve" and (
@@ -508,7 +507,7 @@ def update_agent(request: Request, body: ProfileCatalogUpdate):
     validate_query(request)
     with market_errors(), _copy(body.id, body.name):
         require_writable(body.name)
-        from hermes_cli.market_updates import apply_market_update
+        from hermes_cli.marketplace.updates import apply_market_update
 
         result = apply_market_update(
             body.id,

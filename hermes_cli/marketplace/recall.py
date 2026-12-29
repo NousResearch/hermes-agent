@@ -12,7 +12,8 @@ import logging
 from pathlib import Path
 
 from cron import jobs
-from hermes_cli import agent_catalog, market_ownership, profiles
+from hermes_cli import agent_catalog, profiles
+from hermes_cli.marketplace import ownership
 from utils import atomic_yaml_write
 
 _HANDLED = "catalog_recall"
@@ -23,8 +24,8 @@ logger = logging.getLogger(__name__)
 def _package_routines(home: Path) -> set[str] | None:
     """The routines the package shipped; None when a legacy or damaged copy does not say."""
     try:
-        baseline = market_ownership.read_baseline(home)
-    except (OSError, market_ownership.LifecycleError):
+        baseline = ownership.read_baseline(home)
+    except (OSError, ownership.LifecycleError):
         return None
     return set(baseline.routines) if baseline else None
 

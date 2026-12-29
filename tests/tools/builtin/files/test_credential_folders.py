@@ -199,3 +199,21 @@ def test_assignment_masks_with_url(home, line):
 ])
 def test_auth_examples(home, text):
     assert _output(_store(home, ".hermes/config.yaml", text)) == text
+
+
+@pytest.mark.parametrize("method", ["read_file", "search_files"])
+def test_wrapped_parameters(home, method):
+    first = HEX[:24] if method == "read_file" else HEX
+    text = f"Key: (private-key (rsa\n (d\n  #{first}\n  {HEX}\n  {HEX}#)))"
+    out = _output(_store(home, ".gnupg/private-keys-v1.d/x.key", text), method)
+    assert first not in out and out.count(MASK) == 3
+
+
+@pytest.mark.parametrize("name", [".env", ".bashrc", ".hermes/config.yaml"])
+def test_hash_literals(home, name):
+    sha = HEX[:40]
+    text = f"# comment\nCOLOR=#A1B2C3\n# {sha}\nREV={sha}\nrev: {sha}"
+    if name == ".env":
+        assert redact_terminal_output(text, "cat .env") == text
+    else:
+        assert _output(_store(home, name, text)) == text

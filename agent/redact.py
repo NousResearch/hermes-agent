@@ -526,7 +526,7 @@ _KEY_QUALIFIED_NAME = (
 )
 _JSON_KEY_NAMES = (
     r"(?:api_?[Kk]ey|token|secret|password|pgpassword|mysql_pwd|sshpass|access_token|refresh_token|auth_token|bearer"
-    r"|secret_value|raw_secret|secret_input|key_material|client[_.\-]?key[_.\-]?data"
+    r"|secret[_.\-]?value|raw[_.\-]?secret|secret[_.\-]?input|key[_.\-]?material|client[_.\-]?key[_.\-]?data"
     rf"|{_KEY_QUALIFIED_NAME})"
 )
 _JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"([^"]+)"', re.IGNORECASE)
@@ -592,7 +592,7 @@ _PYTHON_REPR_CREDENTIAL_SUFFIXES = (
     "password",
     "passwd",
     "credential",
-    "credentials",
+    "credentials", "bearer",  # ``x_bearer`` / ``authBearer``: the exact key ``bearer`` alone was listed
 )
 # Possessive value loops avoid storing a backtracking frame per character on
 # large repr payloads (e.g. inline base64 audio); the two branches are disjoint
@@ -1010,7 +1010,7 @@ def _redact_private_key_blocks(text: str) -> str:
 
 
 def _is_python_repr_secret_key(key: str) -> bool:
-    """Return True for exact secret keys or credential-suffixed key names."""
+    """True for an exact secret key, however its words are joined (``secretValue``), or a credential-suffixed name."""
     folded = key.casefold()
     if folded in _PYTHON_REPR_SECRET_KEYS:
         return True
@@ -1028,7 +1028,7 @@ def _is_python_repr_secret_key(key: str) -> bool:
     # ``aws_secret_access_key``, ``SECRET_KEY``, ``privateKey``, ``signing_key``,
     # ``encryption_key``, ``master_key``, ``hmac_key``. A bare ``key``, ``public_key``,
     # ``hotkey`` and ``key_id`` stay untouched — they name cache keys, limits and ids.
-    return _is_qualified_key_name(key)
+    return "_".join(_key_name_words(key)) in _PYTHON_REPR_SECRET_KEYS or _is_qualified_key_name(key)
 
 
 # A qualified key masks short values too, except a sample or switch that cannot be the

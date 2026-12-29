@@ -97,6 +97,9 @@ def test_trust_gate_masks_secret_arguments() -> None:
     assert masked["api_key"] == "***"
     assert masked["token"] == "***"
     assert masked["query"] == "safe"
+    # Spellings of a credential field other than snake_case, and a bearer-suffixed name.
+    respelt = _mask_secret_fields({"secretValue": "abc", "keyMaterial": "abc", "x_bearer": "abc", "secretName": "abc"})
+    assert respelt == {"secretValue": "***", "keyMaterial": "***", "x_bearer": "***", "secretName": "abc"}
 
 
 def test_tool_include_exclude_and_glob_filters_on_real_server(hermes_home) -> None:

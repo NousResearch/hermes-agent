@@ -251,6 +251,25 @@ def bound_turn_origin() -> str | None:
     return event.turn_origin() if event is not None else None
 
 
+def turn_requester(*, opener: bool = False) -> str | None:
+    """Who asked for the turn this context runs: its live actor. ``""``: nobody known (two people's input, or a wake
+    nobody is known to have asked for, ``MessageEvent._borrowed_sender``). ``None``: no gateway turn bound.
+    *opener*: who sent the message that opened it, whoever joined since."""
+    event = _SESSION_TURN_EVENT.get()
+    if event is None:
+        return None
+    if getattr(event, "_borrowed_sender", False) is True:
+        return ""
+    return _SESSION_ACTOR_ID.get() if opener else bound_session_env("HERMES_SESSION_ACTOR_ID")
+
+
+def borrowed_sender() -> str:
+    """``"1"`` while the user of this context's route is not who asked for its turn: the result of work it starts
+    runs as that user and must not name them as the requester. ``""`` otherwise."""
+    asked = turn_requester()
+    return "1" if asked is not None and str(asked or "") != bound_session_env("HERMES_SESSION_USER_ID") else ""
+
+
 def bound_turn_client() -> dict[str, Any] | None:
     """``MessageEvent.turn_client`` override recorded when a steer/redirect joined this turn."""
     event = _SESSION_TURN_EVENT.get()

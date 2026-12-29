@@ -283,7 +283,7 @@ What's the weather in Las Vegas?                    3d ago        tele   2025030
 
 另有 `--only user-prompts` 只导出你的 prompt（jsonl 或 md）。
 
-所有格式共享同一套选择方式：`--session-id` 导出单个 session，或使用与 `prune` / `archive` 相同的完整过滤器进行批量导出 — `--older-than` / `--newer-than` / `--before` / `--after`（时长如 `5h`/`2d`/`1w`、纯数字天数或 ISO 时间戳）、`--source`、`--title`、`--model`、`--provider`、`--cwd`、`--min/--max-messages`、`--min/--max-tokens`、`--min/--max-cost`、`--min/--max-tool-calls`、`--user`、`--chat-id`、`--chat-type`、`--branch`、`--end-reason`。`--dry-run` 可预览匹配集而不写入。`--redact` 在任意格式下从导出内容中清除密钥（API key、token、凭据）— 任何打算分享的导出都建议加上。注意：带过滤器的批量导出只匹配*已结束*的 session；不带过滤器的 `export` 会导出所有 session（包括活跃的）。
+所有格式共享同一套选择方式：`--session-id` 导出单个 session，或使用与 `prune` / `archive` 相同的完整过滤器进行批量导出 — `--older-than` / `--newer-than` / `--before` / `--after`（时长如 `5h`/`2d`/`1w`、纯数字天数或 ISO 时间戳）、`--source`、`--title`、`--model`、`--provider`、`--cwd`、`--min/--max-messages`、`--min/--max-tokens`、`--min/--max-tool-calls`、`--user`、`--chat-id`、`--chat-type`、`--branch`、`--end-reason`。`--dry-run` 可预览匹配集而不写入。`--redact` 在任意格式下从导出内容中清除密钥（API key、token、凭据）— 任何打算分享的导出都建议加上。注意：带过滤器的批量导出只匹配*已结束*的 session；不带过滤器的 `export` 会导出所有 session（包括活跃的）。
 
 #### JSONL（默认）
 
@@ -511,6 +511,17 @@ session_search()
 `session_search` 读取其所在智能体的整个 session 存储：该智能体中来自所有平台、所有允许名单用户的每一个对话。在共享或家庭机器人上，任何被允许与它对话的人都可以让 agent 查找并阅读其他人与它的对话。Hermes 不在同一个智能体内区分用户（见 `SECURITY.md` §2.6），同一主机上的各个智能体之间也不相互隔离：default 智能体可以读取所有智能体的 session（见下文），拥有终端或代码执行工具的 agent 可以读取任何智能体的文件。需要私密历史的每个人都应使用自己的实例，运行在单独的操作系统用户或容器下（见 `SECURITY.md` §2.2）。
 
 `profile=`（以及 `@session:<profile>/<id>` 链接）读取另一个智能体的存储。当一个进程同时服务多个智能体（多路复用的 gateway，或在拥有多个智能体的主机上运行的 dashboard / `hermes serve` 后端）时，只有 **default** 智能体可以这样做（你自己的 Desktop、TUI、CLI 和编辑器（ACP）会话除外）；来自其他智能体、指定不同智能体的调用会被拒绝并返回错误。单独运行单个智能体的进程保留跨智能体读取。
+
+如需让某个 profile 完全不参与跨 profile 搜索，请在该 profile 的 `config.yaml` 中设置：
+
+```yaml
+session_search:
+  allow_cross_profile: false   # 默认：true
+```
+
+该设置双向生效：该 profile 的 agent 不能用 `session_search` 搜索其他 profile，其他任何 profile（包括 default，以及你自己的 Desktop、TUI、CLI 和 ACP 会话）也不能用它搜索该 profile。跨越该边界的 `@session:` 链接会返回错误。搜索该 profile 自己的 session 不受影响。如果在 default profile 上设置，default 智能体也将无法搜索所有其他 profile。如果任一 profile 的 `config.yaml` 无法读取，或该值为空或不是布尔值，跨 profile 搜索会被拒绝。管理员托管配置中设置的值优先于两个 profile 的设置。
+
+`session_search.allow_cross_profile` 仅限制 `session_search` 工具，并不隔离 profile：拥有终端、文件或代码执行工具的 agent 仍可读取其他 profile 的文件，Desktop 和 dashboard 中的 session 列表也不受影响。如需真正隔离，请使用单独的操作系统用户或容器（见 `SECURITY.md` §2.2）。
 
 ### 使用时机
 

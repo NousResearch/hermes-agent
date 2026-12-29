@@ -494,6 +494,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   } = useAgentSidebar(props)
   useSidebarMessagingViewMetric()
 
+  const canOrderPins = ordering === 'updated' || ordering === 'manual'
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
@@ -748,17 +749,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             <SimplifiedPinnedSessions
               {...shared}
               agentLabel={pinnedAgentLabel}
-              onReorder={
-                ordering === 'updated' || ordering === 'manual'
-                  ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
-                  : undefined
-              }
+              onReorder={canOrderPins ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row))) : undefined}
               onResumeSession={resumePinned}
-              sessions={
-                ordering === 'updated' || ordering === 'manual'
-                  ? pinned
-                  : sortPortalSessions(pinned, ordering, dotStates)
-              }
+              sessions={canOrderPins ? pinned : sortPortalSessions(pinned, ordering, dotStates)}
+              turnActivity={turnActivity}
             />
           ) : (
             !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />

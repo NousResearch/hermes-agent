@@ -13,19 +13,20 @@ import threading
 import time
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
 from agent.display import redact_tool_args_for_display
+from agent.provider_error_resets import responses_reset_fields
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
+from agent.review_signals import restart_skill_review_count
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.compaction.context_accounting import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
-from agent.repetition_guard import ToolArgsWhitespaceWatch
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -266,6 +267,13 @@ def _measured_thread(turn) -> bool:
     return isinstance(usage, dict) and (usage.get("inputTokens") or 0) > 0
 
 
+@runtime_checkable
+class _DurableCompactionCounter(Protocol):
+    """An engine that stores its committed-compaction count on the bound session row (#146153)."""
+
+    def record_committed_compaction_count(self) -> None: ...
+
+
 def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | None = None, force: bool = False) -> bool:
     """Record a Codex-native compaction boundary: the app-server owns the compacted thread,
     so local transcript rows are NOT rewritten — only session event/usage counters."""
@@ -281,6 +289,9 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
     compressor = getattr(agent, "context_compressor", None)
     if compressor is not None:
         compressor.compression_count = getattr(compressor, "compression_count", 0) + 1
+        # No transcript commit follows (the app-server owns the thread): this boundary is the commit to count.
+        if isinstance(compressor, _DurableCompactionCounter):
+            compressor.record_committed_compaction_count()
         compressor.last_compression_rough_tokens = approx_tokens or 0
         # Codex owns this summary: a prior Hermes deterministic-fallback flag must not leak into it.
         record_boundary = getattr(type(compressor), "record_completed_compaction", None)
@@ -627,10 +638,12 @@ def _store_codex_thread_id(agent, thread_id: str | None) -> None:
                   args=(session_id, {CODEX_THREAD_ID_MODEL_CONFIG_KEY: thread_id}))
 
 
-def _start_codex_thread(agent) -> str:
+def _start_codex_thread(agent, messages: list[dict[str, Any]] | None = None) -> str:
     """``ensure_started`` with the fail-closed resume policy: a stored thread that codex cannot hand back
     (unknown id, rollout locked by a killed app-server, different thread) is dropped from the session row,
-    the user is told once on the status rail, and a fresh thread starts on the same client."""
+    the user is told once on the status rail, and a fresh thread starts on the same client, seeded from
+    *messages*: turns finished since the session object was built are missing from the seed it holds."""
+    from agent.codex_runtime_history_seed import render_history_seed
     from agent.transports.codex_app_server_session import CodexThreadResumeError
     try:
         return agent._codex_session.ensure_started()
@@ -638,6 +651,8 @@ def _start_codex_thread(agent) -> str:
         logger.warning("%s; starting a new codex thread (session=%s)", exc.message, getattr(agent, "session_id", None))
         _store_codex_thread_id(agent, None)
         agent._emit_diagnostic_status(_CODEX_THREAD_RESUME_NOTICE)
+        if messages is not None:
+            agent._codex_session.history_seed = render_history_seed(messages) or None
         return agent._codex_session.ensure_started()
 
 
@@ -844,7 +859,10 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
         if should_review_memory:
             agent._turns_since_memory = 0
         if should_review_skills:
-            agent._iters_since_skill = 0
+            restart_skill_review_count(agent)
+    from agent.background_review import with_owed_background_review
+    should_review_memory, should_review_skills = with_owed_background_review(
+        agent, should_review_memory, should_review_skills)
     # External memory sync skipped on interrupt/error (no partial transcripts).
     if not turn.interrupted and turn.error is None:
         _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised", kwargs=dict(
@@ -897,7 +915,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
                                   "without a truthful pre-compaction transcript boundary")
     _ensure_codex_session(agent, messages)
     try:
-        _start_codex_thread(agent)
+        _start_codex_thread(agent, messages)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
         turn = agent._codex_session.run_turn(
             user_input=user_message,
@@ -1013,7 +1031,13 @@ def _raise_stream_error(event: Any) -> None:
         return _event_field(nested, name) if value is None and nested is not None else value
     raw_message = _error_field("message")
     message = (str(raw_message) if raw_message is not None else "stream emitted error event").strip() or "stream emitted error event"
-    raise _StreamErrorEvent(message, code=_error_field("code"), param=_error_field("param"))
+    code = _error_field("code")
+    if not code and _event_field(nested, "type") == "usage_limit_reached":
+        code = "usage_limit_reached"
+    exc = _StreamErrorEvent(message, code=code, param=_error_field("param"))
+    exc.body.update(responses_reset_fields(event))
+    exc.body["error"].update(responses_reset_fields(nested))
+    raise exc
 
 
 def _message_phase(item: Any) -> str | None:
@@ -1052,6 +1076,7 @@ class _CodexResponseAssembler:
     saw_answer_item_added = False
     # Live consumption only: Relay's finalizer replays the same frames and must not raise again.
     abort_degenerate_args = False
+    on_reasoning_started: Callable | None = None
 
     def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
         self.model, self.on_text_delta, self.on_reasoning_delta = model, on_text_delta, on_reasoning_delta
@@ -1061,6 +1086,7 @@ class _CodexResponseAssembler:
         # back in stream order.
         self.output_indexes, self.output_sequences = [], []
         self.text_deltas, self.commentary_text_deltas = [], []
+        self.active_text_item_started = True
         # pending_function_calls: announced-but-unconfirmed function calls keyed by item id. announced_output_order:
         # first-observed (sequence, output_index) per announced item id so a later .done keeps its announced position.
         self.pending_function_calls: dict[str, dict[str, Any]] = {}
@@ -1075,9 +1101,13 @@ class _CodexResponseAssembler:
     def _on_item_added(self, event: Any, event_type: str) -> None:
         item = _event_field(event, "item")
         item_type = _event_field(item, "type", "")
+        if item_type == "reasoning":
+            self._safe(self.on_reasoning_started, "on_reasoning_started")
         self.active_message_phase = _message_phase(item) if item_type == "message" else None
         if item_type == "message" and self.active_message_phase not in ("commentary", "analysis"):
             self.saw_answer_item_added = True
+        if item_type == "message":
+            self.active_text_item_started = False
         if self.active_message_phase == "commentary":
             self.commentary_text_deltas = []
         # Record first-observed ordering for EVERY announced item; .done must reuse it or a mixed
@@ -1112,6 +1142,10 @@ class _CodexResponseAssembler:
         elif phase == "analysis":
             self._safe(self.on_reasoning_delta, "on_reasoning_delta", delta_text)
         else:
+            if not self.active_text_item_started:
+                if self.text_deltas:
+                    delta_text = f"\n\n{delta_text}"
+                self.active_text_item_started = True
             self.text_deltas.append(delta_text)
             if self.has_tool_calls:
                 return
@@ -1150,12 +1184,15 @@ class _CodexResponseAssembler:
             delta = _event_field(event, "delta", "") or ""
             pending["arguments"] += delta
             if self.abort_degenerate_args:
+                # Deferred: it needs httpx, which the fresh-install CI env lacks when it loads this module.
+                from agent.repetition_guard import ToolArgsWhitespaceWatch
+
                 pending.setdefault("ws_watch", ToolArgsWhitespaceWatch()).feed(delta)
         elif event_type.endswith("function_call_arguments.done"):
-            # Authoritative for the accumulated string; an explicit "" (zero-arg call) counts, only a
-            # missing field keeps the streamed deltas.
-            if (done_args := _event_field(event, "arguments", None)) is not None:
-                pending["arguments"] = str(done_args)
+            # Authoritative only when non-blank: compatible hosts/proxies that rebuild the stream close the
+            # call with "" after streaming the real deltas, and a zero-arg call has no deltas to lose.
+            if str(_event_field(event, "arguments", None) or "").strip():
+                pending["arguments"] = str(_event_field(event, "arguments"))
 
     def _on_reasoning_delta(self, event: Any, event_type: str) -> None:
         reasoning_text = _event_field(event, "delta", "")
@@ -1207,11 +1244,22 @@ class _CodexResponseAssembler:
             announced_sequence, self.next_output_sequence = self.next_output_sequence, self.next_output_sequence + 1
         self.output_indexes.append(_event_field(event, "output_index", announced_index))
         self.output_sequences.append(announced_sequence)
-        # The done payload is authoritative for every pending alias of this call.
+        # The done payload is authoritative for every pending alias of this call, except blank arguments:
+        # a host that empties the final item after streaming them must not run the tool with {}.
+        streamed = next((args for key in pending_keys
+                         if (args := self.pending_function_calls[key]["arguments"]).strip()), "")
+        if streamed and not str(_event_field(done_item, "arguments", "") or "").strip():
+            if isinstance(done_item, dict):
+                self.output_items[-1] = {**done_item, "arguments": streamed}
+            else:
+                done_item.arguments = streamed
         for pending_key in pending_keys:
             self.pending_function_calls.pop(pending_key, None)
         if _message_phase(done_item) == "commentary" and self.on_commentary_message is not None:
-            commentary_text = "".join(self.commentary_text_deltas).strip() or _output_text_of(done_item)
+            # Cleaned like the stored copy, or the interim display sees two texts and shows both.
+            from agent.codex_responses_adapter import strip_citation_markers
+            commentary_text = strip_citation_markers(
+                "".join(self.commentary_text_deltas).strip() or _output_text_of(done_item)).strip()
             if commentary_text:
                 self._safe(self.on_commentary_message, "on_commentary_message", commentary_text)
             self.commentary_text_deltas = []
@@ -1303,7 +1351,7 @@ class _CodexResponseAssembler:
 
 def _consume_codex_event_stream(
     event_iter: Any, *, model: str, on_text_delta=None, on_reasoning_delta=None, on_commentary_message=None,
-    on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False,
+    on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False, on_reasoning_started=None,
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
     :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
@@ -1311,13 +1359,15 @@ def _consume_codex_event_stream(
 
     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;
     ``on_reasoning_delta`` for reasoning and ``phase=analysis`` deltas (also commentary without a commentary
-    callback); ``on_commentary_message`` once per completed ``phase=commentary`` message, before any following
+    callback); ``on_reasoning_started`` when a reasoning item opens, before any of its text;
+    ``on_commentary_message`` once per completed ``phase=commentary`` message, before any following
     tool item; ``on_first_delta`` one-shot; ``on_event`` every event before any processing; ``interrupt_check()``
     True breaks the loop and may raise ``TimeoutError`` / ``InterruptedError`` for request retirement that
     must not become a partial final response."""
     assembler = _CodexResponseAssembler(model=model, on_text_delta=on_text_delta, on_reasoning_delta=on_reasoning_delta,
                                         on_commentary_message=on_commentary_message, on_first_delta=on_first_delta)
     assembler.abort_degenerate_args = abort_degenerate_args
+    assembler.on_reasoning_started = on_reasoning_started
     for event in event_iter:
         if on_event is not None:
             try:
@@ -1401,10 +1451,13 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         """Wrap a live-display callback so a superseded writer's frames never reach the sink (retired ones neither)."""
         return lambda *args: fn(*args) if _request_is_current() and _writer_is_current() else None
 
+    from agent.codex_responses_adapter import CitationStreamScrubber
+    citations = CitationStreamScrubber()  # ChatGPT citation tokens never reach the live display (#168151)
+
     def _on_text_delta(text: str) -> None:
         agent._codex_streamed_text_parts.append(text)
-        if _writer_is_current():
-            agent._fire_stream_delta(text)
+        if _writer_is_current() and (visible := citations.feed(text)):
+            agent._fire_stream_delta(visible)
 
     def _on_event(event: Any) -> None:  # TTFB/activity touch — once per SSE event.
         now = time.time()
@@ -1443,6 +1496,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         return bool(agent._interrupt_requested)
 
     def _open_codex_stream(next_api_kwargs: dict[str, Any]):
+        from agent.transports.codex_websocket import open_responses_stream
         from hermes_cli.providers import is_actual_route
 
         if is_actual_route(
@@ -1454,7 +1508,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             )
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
         stream_kwargs["stream"] = True
-        return api_timed_open(agent, active_client.responses.create, **bypass_sdk_request_transform(stream_kwargs))
+        return api_timed_open(agent, functools.partial(open_responses_stream, agent, active_client),
+                              **bypass_sdk_request_transform(stream_kwargs))
 
     def _log_failure(exc: BaseException) -> None:
         request_body_bytes, exception_chain = _codex_request_failure_details(exc)
@@ -1571,6 +1626,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 logger.info("Codex physical stream retry at %.3f (attempt=%s/%s, model=%s)",
                     watchdog_state.retry_started_ts, attempt + 1, max_stream_retries + 1, model)
         intercepted_events: list = []
+        citations.reset()
         writer_token["value"] = writer_token["raw_stream"] = event_stream = None
         writer_token["superseded_logged"] = False
         try:
@@ -1592,7 +1648,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     on_reasoning_delta=_live(agent._fire_reasoning_delta), on_commentary_message=on_commentary_message,
                     on_first_delta=_live(on_first_delta) if on_first_delta is not None else None,
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
-                    abort_degenerate_args=True,
+                    abort_degenerate_args=True, on_reasoning_started=_live(agent._fire_reasoning_started),
                 )
             except transport_errors as exc:
                 if attempt >= max_stream_retries:
@@ -1633,6 +1689,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 raise
             if not agent._interrupt_requested:
                 _drain_for_finalizer(event_stream)
+            if (held := citations.flush()) and _request_is_current() and _writer_is_current():
+                agent._fire_stream_delta(held)
             if final.status in {"incomplete", "failed"}:
                 logger.warning("Codex Responses stream terminal status=%s "
                                "(incomplete_details=%s, error=%s, streamed_chars=%d). %s",

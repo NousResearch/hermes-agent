@@ -283,6 +283,7 @@ class SessionListingMixin:
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
             transcript_revision=tip.transcript_revision, turn_started_at=tip.turn_started_at,
+            runtime_revision=tip.runtime_revision, runtime_generation=tip.runtime_generation,
         )
 
     def _entry(
@@ -863,6 +864,8 @@ class SessionListingMixin:
         else:
             tip = compression_tip(self._backend, scope, root["session_id"])
         target = table.get(tip) or root
+        segments = dict.fromkeys([*self._backend.lineage.lineage(SessionId(root["session_id"])),
+                                  *self._backend.bindings.conversation_ids(SessionId(root["session_id"]))]) if canonical else ()
         transcript = self._transcripts(scope).get(tip)
         lines = [
             stored.message.content
@@ -879,6 +882,7 @@ class SessionListingMixin:
             started_at=target["started_at"].timestamp(),
             last_active=activity_or_start(target),
             message_count=self._counter(scope, tip),
+            earlier_ids=tuple(sid for sid in segments if sid not in (root["session_id"], tip)),
         )
 
     def roster_sessions(self, *, owner_user_id: Optional[str], owner: OwnerRule | None) -> RosterSessions:

@@ -263,6 +263,8 @@ interface SimplifiedSessionListProps {
   markArchived?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
+  /** Keep each parent at its own position instead of raising it to its most recent branch. */
+  preserveRootOrder?: boolean
   showAgent?: boolean
   /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
@@ -369,7 +371,7 @@ function beginRowGesture(input: {
   onSessionDrag: () => void
   reorderHandle?: HTMLAttributes<HTMLElement>
 }): void {
-  if (input.event.button !== 0 || !shellOwnsPress(input.event) || input.event.pointerType === 'touch') {
+  if (input.event.button !== 0 || !shellOwnsPress(input.event)) {
     return
   }
 
@@ -1286,7 +1288,7 @@ export function SimplifiedSessionList({
 
   const allClusters = groupPortalBranches(sessions, {
     contextSessions,
-    preserveOrder: Boolean(props.showAgent || props.searching),
+    preserveOrder: props.preserveRootOrder ?? Boolean(props.searching),
     searching: Boolean(props.searching)
   })
 

@@ -170,7 +170,8 @@ def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=
 def _canonical_session_row(persistence, profile_path):
     """Summary of the profile's canonical "Bot Chat" row (identity is the NAME), or None.
     Follow the local receipt across resets and otherwise only compression edges;
-    worker sources count as absent. ``id`` is the logical owner, ``resolved_id`` the live tip.
+    worker sources count as absent. ``id`` is the logical owner, ``resolved_id`` the live tip,
+    ``earlier_ids`` every other id the chat was stored under (a client can still show it by one).
 
     The canonical chat's identity is the NAME: the session titled exactly "Bot Chat" on this profile (core
     UNIQUE(title) makes it a registry of at most one row). Complements ``last_session``: that field answers
@@ -197,13 +198,16 @@ def _canonical_session_row(persistence, profile_path):
         tip = head.tip
         tip_row = persistence.sessions.get(tip) or row
         started = row.started_at or 0
+        segments = dict.fromkeys([*persistence.lineage.lineage(head.owner),
+                                  *persistence.bindings.conversation_ids(head.owner)])
         return {
             "id": head.owner, "resolved_id": tip, "root_title": row.title or "",
             "title": head.display_title(row.title, row.end_reason, tip_row.title),
             "preview": _latest_message_preview(persistence, tip),
             "started_at": tip_row.started_at or started,
             "last_active": tip_row.last_activity_at or tip_row.started_at or started,
-            "message_count": tip_row.message_count or 0, **_display_count_field(persistence, tip)}
+            "message_count": tip_row.message_count or 0, **_display_count_field(persistence, tip),
+            "earlier_ids": [sid for sid in segments if sid not in (head.owner, tip)]}
     except Exception:
         return None
 
@@ -396,7 +400,11 @@ def _(rid, params: dict) -> dict:
             for md in (iter_skill_index_files(skills_root, "SKILL.md") if skills_root.is_dir() else ())]
         toolsets_out, pinned_set = _describe_toolsets(cfg)
         soul_path = profile_dir / "SOUL.md"
-        soul = _try(lambda: soul_path.read_text(encoding="utf-8-sig", errors="replace") if soul_path.is_file() else "", "")
+        # A failed read is an error, never "": an editor would save that empty text over the real file.
+        try:
+            soul = soul_path.read_text(encoding="utf-8-sig", errors="replace") if soul_path.is_file() else ""
+        except OSError as e:
+            raise OSError(f"Could not read SOUL.md: {e}") from e
         mcp_cfg = cfg.get("mcp_servers")
         mcp_out = _try(lambda m=mcp_cfg: [
             {"name": str(srv_name), "enabled": _mcp_entry_enabled(entry),
@@ -411,7 +419,7 @@ def _(rid, params: dict) -> dict:
             "model": {"provider": str(model_cfg.get("provider") or ""),
                       "default": str(model_cfg.get("default") or "")},
             "skills": installed, "toolsets": toolsets_out,
-            "toolsets_pinned": pinned_set is not None, "mcp_servers": mcp_out})
+            "toolsets_pinned": pinned_set is not None, "takes_offered_toolsets": True, "mcp_servers": mcp_out})
 
 
 @_profile_handler("profiles.configure", 5064)
@@ -509,7 +517,9 @@ def _describe_toolsets(cfg):
     default_off = _try(lambda: _lazy("hermes_cli.tools_config", "_DEFAULT_OFF_TOOLSETS"), set())
     toolsets_out = []
     for ts_name, ts_label, ts_desc in _get_effective_configurable_toolsets():
-        enabled = ts_name in (pinned_set if pinned_set is not None else platform_enabled)
+        # What the runtime runs, not only what the pin lists: a default-on plugin toolset the pin never
+        # offered is on, and showing it unticked would turn the next save into an opt-out.
+        enabled = ts_name in platform_enabled or ts_name in (pinned_set or ())
         # Default-off integrations are noise unless already enabled.
         if not _toolset_allowed_for_platform(ts_name, "cli") or (ts_name in default_off and not enabled):
             continue
@@ -640,14 +650,21 @@ def _clean_names(values) -> set:
     return {str(v).strip() for v in values if str(v).strip()}
 
 
-def _save_toolset_pin(cfg, enabled, save_config) -> None:
+def _save_toolset_pin(cfg, enabled, save_config, offered=None) -> None:
     """Pin ``platform_toolsets.cli``: the key ``_load_enabled_toolsets`` reads and ``hermes tools`` writes.
     An empty selection clears the pin so the platform default applies again."""
-    from hermes_cli.tools_config import _save_platform_tools
+    from hermes_cli.tools_config import _configurable_keys, _save_platform_tools
 
     wanted = _clean_names(enabled)
     if wanted:
-        _save_platform_tools(cfg, "cli", wanted)
+        # A complete replacement pin: an omitted row the editor DISPLAYED is an opt-out. ``offered`` is the
+        # editor's snapshot of those rows, so a plugin discovered after it opened stays default-on; a
+        # client without one falls back to the rows profiles.describe would show now.
+        shown = _clean_names(offered) if isinstance(offered, list) else {r["name"] for r in _describe_toolsets(cfg)[0]}
+        offered_plugins = shown - _configurable_keys()
+        _save_platform_tools(
+            cfg, "cli", wanted, offered_plugin_toolset_keys=offered_plugins,
+        )
     elif isinstance(cfg.get("platform_toolsets"), dict):
         cfg["platform_toolsets"].pop("cli", None)
     save_config(cfg)
@@ -700,7 +717,8 @@ def _configure_cfg_sections(profile_dir, params, applied) -> None:
             except Exception:
                 applied["skills"] = False
         if isinstance(params.get("enabled_toolsets"), list):
-            applied["toolsets"] = _best_effort(lambda: _save_toolset_pin(cfg, params["enabled_toolsets"], save_config)) \
+            applied["toolsets"] = _best_effort(lambda: _save_toolset_pin(
+                cfg, params["enabled_toolsets"], save_config, params.get("offered_toolsets"))) \
                 and _landed(cfg, ("platform_toolsets", "cli"))
         if want_mcp:
             mcp_cfg = load_config() or {}

@@ -20,6 +20,7 @@
   },
   "overrides": {
     "css-what": "8.1.0",
+    "parse5": "8.1.1",
     "undici": "7.30.3",
     "protobufjs": "8.8.1",
     "@opentelemetry/resources": "2.12.1",

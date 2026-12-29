@@ -75,12 +75,22 @@ export function resolveExpectHistory(
   return true
 }
 
+/** Every stored id that names this bot's forever-chat: the durable registry
+ *  row, the compression-lineage tip, and the ids it was stored under before. */
+export function canonicalChatIds(bot: null | RosterRow | undefined): string[] {
+  const canonical = bot?.canonical_session
+
+  return [
+    ...new Set([canonical?.id, canonical?.resolved_id, ...(canonical?.earlier_ids ?? [])].filter(Boolean).map(String))
+  ]
+}
+
 /** Is the chat on screen the given bot's forever-chat?
  *
  *  Identity comes off the roster's `canonical_session`, resolved server-side
- *  by title, and matches EITHER the durable registry row or the
- *  compression-lineage tip — a compacted Bot Chat is on screen under its tip
- *  id while the registry still names it by the root.
+ *  by title, and matches ANY id the chat goes by — a compacted Bot Chat is on
+ *  screen under its tip id while the registry still names it by the root, and
+ *  a tab opened before an older version split the chat names an earlier one.
  *
  *  Takes the STORED id. The runtime id belongs to a different id space and
  *  matches neither, which is how the `/new` guard that calls this went dead. */
@@ -88,13 +98,7 @@ export function isCanonicalChatOnScreen(
   bot: null | RosterRow | undefined,
   storedSessionId: null | string | undefined
 ): boolean {
-  const canonical = bot?.canonical_session
-
-  if (!storedSessionId || !canonical) {
-    return false
-  }
-
-  return [canonical.id, canonical.resolved_id].filter(Boolean).map(String).includes(String(storedSessionId))
+  return Boolean(storedSessionId) && canonicalChatIds(bot).includes(String(storedSessionId))
 }
 
 interface OpenStoredBotChatOptions {

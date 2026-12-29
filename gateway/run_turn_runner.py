@@ -32,6 +32,7 @@ from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
+from gateway.session_results import settled_outcome
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.mem_trim import note_agent_building
@@ -116,6 +117,16 @@ def _finite_viewer_turn() -> bool:
     return finite_turn_required() is True
 
 
+def _compression_count(agent) -> int | None:
+    """The agent's engine compaction count (``engine_outcome``); ``None`` without a context engine."""
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    return engine_outcome(agent_engine(agent)).compression_count
+
+
+_RECEIPT_STATUS = {"interrupted": "interrupted", "failed": "error", "completed": "complete"}
+
+
 def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
     """``message.complete.persisted_turn`` for this turn, the receipt the TUI gateway's own turns
     publish: clients bind the streamed reply to its stored row instead of comparing words. The
@@ -124,13 +135,10 @@ def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
     from agent.persisted_turn_receipt import persisted_turn_receipt
     if not isinstance(result, dict):
         return None
-    status = ("interrupted" if result.get("interrupted")
-              else "error" if result.get("failed") or result.get("error") else "complete")
     return persisted_turn_receipt(
         result.get("messages"), getattr(agent, "_persist_user_message_idx", None), agent_history,
-        result.get("final_response"), status,
-        compression_unchanged=type(compressions) is int and compressions == getattr(
-            getattr(agent, "context_compressor", None), "compression_count", None),
+        result.get("final_response"), _RECEIPT_STATUS[settled_outcome(result)],
+        compression_unchanged=type(compressions) is int and compressions == _compression_count(agent),
         prefix_row_matches=lambda before, after: before is after,
         turn_uids=getattr(agent, "_current_turn_uids", ()))
 
@@ -152,7 +160,7 @@ def _agent_persisted_flag(result, agent) -> bool:
     # retryable user row only when the agent never wrote it. The turn-start flush stamps the row it wrote
     # (``_db_persisted``), and a later tool-round failure must not get a second copy of that row.
     if str(result.get("failure_reason") or "").startswith("session_persistence_failed:"):
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         idx, messages = getattr(agent, "_persist_user_message_idx", None), result.get("messages") or []
         user_row = messages[idx] if isinstance(idx, int) and 0 <= idx < len(messages) else None
         return isinstance(user_row, dict) and bool(user_row.get(_DB_PERSISTED_MARKER))
@@ -302,7 +310,14 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         return _gateway_provider_error_reply(str(exc)), code, True
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
-        # resolved without credentials ...") is the diagnosis; /login is not.
+        # resolved without credentials ...") is the diagnosis; /login is not. A missing or dead
+        # sign-in also carries the command that restores it (``format_auth_error``), which the
+        # bare sentence ("Hermes is not logged into Nous Portal.") leaves out.
+        relogin = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.relogin_required), None)
+        if relogin is not None:
+            from hermes_cli.auth import format_auth_error
+            return f"⚠️ {format_auth_error(relogin)}", auth_permanent, False
         return f"⚠️ {exc}", auth_permanent, False
     links = list(_cause_chain(exc))
     host = any(isinstance(link, OSError) for link in links)
@@ -1781,7 +1796,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             agent_history, observed_group_context, history_media_paths = self._load_turn_history(agent, reused_cached_agent)
             turn_trace_span("history", _history_started, history_rows=len(agent_history or ()))
             persist_msg, persist_ts = self._prepare_turn_message(agent_history)
-            compressions = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
+            compressions = _compression_count(agent)
             from gateway.session_cli_turn import run_classic_cli_turn
             from gateway.session_secret_prompt import secret_prompt_scope
             from gateway.session_sudo_prompt import sudo_prompt_scope
@@ -1816,15 +1831,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Actual token counts from the agent instance used for this run.
         agent = ctx.agent_holder[0]
         has_comp = bool(agent) and hasattr(agent, "context_compressor")
-        comp = agent.context_compressor if has_comp else None
+        # The engine's snapshot, not its raw ledger: a turn that ended on a compaction has no reading for
+        # the compacted prompt yet, and the pre-compaction figure must not be persisted for hygiene.
+        from agent.compaction.ui.display import context_snapshot
+        snapshot = context_snapshot(agent) if has_comp else None
         usage = {
-            "last_prompt_tokens": getattr(comp, "last_prompt_tokens", 0) if has_comp else 0,
+            "last_prompt_tokens": snapshot.prompt_tokens if snapshot is not None else 0,
             "input_tokens": getattr(agent, "session_prompt_tokens", 0) if has_comp else 0,
             "output_tokens": getattr(agent, "session_completion_tokens", 0) if has_comp else 0,
             "model": getattr(agent, "model", None) if agent else None,
             # Most failed results name no provider; the error card's sign-in / update-key action needs it.
             "provider": getattr(agent, "provider", None) if agent else None,
-            "context_length": (getattr(comp, "context_length", 0) or 0) if has_comp else 0,
+            "context_length": snapshot.context_window if snapshot is not None else 0,
             # The rest of the `-z --usage-file` ledger (hermes_cli/oneshot._USAGE_KEYS): a finite
             # viewer reads the committed result over `prompt.receipt`, so the projection must keep
             # what the in-process one-shot took straight from `run_conversation`.

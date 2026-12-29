@@ -1228,6 +1228,34 @@ def test_overload_streak_defaults_clamps_and_increments_atomically(backend, scop
     assert store_a.lineage.increment_compression_overload_streak(SessionId("")) is None
 
 
+def test_compression_count_defaults_persists_clamps_and_isolates(backend, scope_a, scope_b):
+    """The committed-compaction count a compressor bound to a resumed session restores (#146153)."""
+    store_a = backend.open(scope_a)
+    store_b = backend.open(scope_b)
+    store_a.sessions.create(_new("cp-cnt"))
+    store_b.sessions.create(_new("cp-cnt"))
+    sid, ghost = SessionId("cp-cnt"), SessionId("cp-cnt-ghost")
+    assert store_a.lineage.compression_count(sid) == 0
+    store_a.lineage.set_compression_count(sid, 7)
+    # CONTRACT: durable across a fresh open; last write wins; negatives clamp to 0.
+    assert backend.open(scope_a).lineage.compression_count(sid) == 7
+    assert store_a.sessions.get(sid).compression_count == 7
+    store_a.lineage.set_compression_count(sid, 8)
+    assert store_a.lineage.compression_count(sid) == 8
+    store_a.lineage.set_compression_count(sid, -3)
+    assert store_a.lineage.compression_count(sid) == 0
+    # CONTRACT: independent of the anti-thrash counters.
+    store_a.lineage.set_compression_count(sid, 2)
+    store_a.lineage.set_compression_ineffective_count(sid, 1)
+    assert (store_a.lineage.compression_count(sid), store_a.lineage.compression_ineffective_count(sid)) == (2, 1)
+    # CONTRACT: profile isolation; an unknown or empty id reads 0 and a write to it creates nothing.
+    assert store_b.lineage.compression_count(sid) == 0
+    store_a.lineage.set_compression_count(ghost, 3)
+    assert store_a.lineage.compression_count(ghost) == 0 and store_a.sessions.get(ghost) is None
+    store_a.lineage.set_compression_count(SessionId(""), 3)
+    assert store_a.lineage.compression_count(SessionId("")) == 0
+
+
 def test_counters_unknown_session_reads_default_and_writes_nothing(backend, scope_a, scope_b):
     store_a = backend.open(scope_a)
     store_b = backend.open(scope_b)

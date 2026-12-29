@@ -411,7 +411,7 @@ it('preserves saved tabs when page unload closes the browser socket', async () =
   updateTerminalReviveBuffer(id, SAVED_HISTORY)
   render(<Harness id={id} />)
   await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
-  act(() => window.dispatchEvent(new Event('beforeunload')))
+  void act(() => window.dispatchEvent(new Event('beforeunload')))
   expect(Socket.instances[0].readyState).toBe(3)
   expect($terminals.get().find(tab => tab.id === id)?.reviveBuffer).toBe(SAVED_HISTORY)
 })
@@ -760,6 +760,89 @@ it('does not compile WebGL while the host has no box, then attaches once it is s
     width.mockRestore()
     height.mockRestore()
   }
+})
+
+it('leaves a background terminal unobserved until it is fronted', async () => {
+  let observed = 0
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor() {
+        observed += 1
+      }
+
+      disconnect() {}
+      observe() {}
+      unobserve() {}
+    }
+  )
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness id={id} />)
+
+  await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
+  expect(observed).toBe(0)
+
+  view.rerender(<Harness active id={id} />)
+  await waitFor(() => expect(observed).toBe(1))
+})
+
+it('fits on the activation frame itself and drops a pending fit once the tab is hidden', async () => {
+  const frames = installManualFrames()
+  const resizeCallbacks: Array<() => void> = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resizeCallbacks.push(callback)
+      }
+      disconnect() {}
+      observe() {}
+      unobserve() {}
+    }
+  )
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'zsh' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness active id={id} />)
+
+  await waitFor(() => {
+    act(() => frames.flush())
+    expect(screen.getByText('open')).toBeTruthy()
+  })
+  act(() => {
+    for (let frame = 0; frame < 8 && frames.pending() > 0; frame += 1) {
+      frames.flush()
+    }
+  })
+  expect(frames.pending()).toBe(0)
+
+  // Hide, then return: the activation frame itself must fit, and nothing may
+  // be left queued behind it (the old code fitted one frame late).
+  view.rerender(<Harness active={false} id={id} />)
+  expect(frames.pending()).toBe(0)
+  emulator.fits = 0
+  view.rerender(<Harness active id={id} />)
+  expect(frames.pending()).toBeGreaterThan(0)
+
+  act(() => frames.flush())
+  // Exactly one fit: the activation frame's start-or-fit. The open-tab focus
+  // frame repaints and focuses but must not fit a second time.
+  expect(emulator.fits).toBe(1)
+  expect(frames.pending()).toBe(0)
+
+  // A resize burst already waiting on its frame dies with deactivation.
+  const observer = resizeCallbacks.at(-1)!
+  observer() // ResizeObserver's initial delivery: absorbed by the activation fit.
+  observer() // A real burst: exactly one frame is pending.
+  expect(frames.pending()).toBe(1)
+  emulator.fits = 0
+  view.rerender(<Harness active={false} id={id} />)
+  expect(frames.pending()).toBe(0)
+
+  act(() => frames.flush())
+  expect(emulator.fits).toBe(0)
 })
 
 it('starts neither the shell nor WebGL before the terminal opens, even when the pane is sized first', async () => {

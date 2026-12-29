@@ -86,3 +86,29 @@ async def test_an_unknown_command_without_detail_still_says_unknown(capsys):
         session_id='s')
     await forward(view, 'not-a-real-command', '')
     assert 'Unknown command: /not-a-real-command' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('surface', ['skill', 'plugin', 'setting', 'btw', 'bg'])
+def test_the_interactive_cli_prints_the_owner_hint_too(monkeypatch, surface):
+    """`hermes --resume` sends a skill, a plugin command, /review, /btw and /bg through its own helpers."""
+    import cli as cli_module
+    from hermes_cli import gateway_plugin_commands, gateway_setting_commands, gateway_side
+    from hermes_cli.cli_commands_mixin import CLICommandsMixin
+
+    hint = '/x runs in the telegram chat that owns this session, not from this viewer'
+    printed = []
+
+    def refuse(*_args, **_kwargs):
+        raise GatewayRPCError('unsupported_command', data={'reason': 'unsupported_command', 'detail': hint})
+
+    monkeypatch.setattr(cli_module, '_cprint', printed.append)
+    monkeypatch.setattr(gateway_side, 'connection_for', lambda _cli: SimpleNamespace(call=refuse, call_tagged=refuse))
+    monkeypatch.setattr(gateway_plugin_commands, 'call_unbounded', refuse)
+    host = SimpleNamespace(session_id='s', _background_task_counter=0)
+    run = {'skill': lambda: gateway_plugin_commands.run_skill(host, '/x', ''),
+           'plugin': lambda: gateway_plugin_commands.run(host, 'x', ''),
+           'setting': lambda: gateway_setting_commands.run(host, 'review', '/review it'),
+           'btw': lambda: CLICommandsMixin._handle_btw_command(host, '/btw hi'),
+           'bg': lambda: CLICommandsMixin._handle_background_command(host, '/bg hi')}[surface]
+    run()
+    assert [line.strip() for line in printed] == [hint]

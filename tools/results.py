@@ -183,7 +183,7 @@ def _coerce_int(value: Any, default: int, minimum: int) -> int:
     """Return ``value`` as an int >= ``minimum``, or ``default`` on any issue."""
     try:
         iv = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return default if iv < minimum else iv
 
@@ -723,7 +723,7 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
         return None
     from pathlib import Path, PurePath
 
-    from agent.context_compressor import _json_dict
+    from agent.compaction.context_compressor import _json_dict
     from hermes_constants import display_hermes_home, get_hermes_home
 
     path = _json_dict(tool_args).get("path")

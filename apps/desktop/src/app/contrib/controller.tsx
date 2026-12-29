@@ -32,6 +32,7 @@ import {
   paneRootSide,
   registerLayoutResetHandler,
   registerPaneCloser,
+  registerPaneIntent,
   registerPaneOpener,
   removeTreePane,
   resetLayoutTree,
@@ -41,7 +42,7 @@ import {
   togglePaneVisible,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
-import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import { $workspaceOwnerChats, $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
 import { AppPromptOverlays } from '@/components/prompt-overlays'
 import { Codicon } from '@/components/ui/codicon'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -579,7 +580,8 @@ const syncWorkspaceTitle = () => {
     // the same name, which told two open bots apart by nothing (#99152).
     title: workspaceOwnerTitle(
       stored ? storedSessionTitle(stored) : NEW_SESSION_TITLE,
-      selected ? $botChatScopes.get()[selected] : undefined
+      selected ? $botChatScopes.get()[selected] : undefined,
+      selected
     ),
     data: {
       // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat has
@@ -643,6 +645,7 @@ $botChatScopes.listen(syncWorkspaceTitle)
 // puts the bot's face in the tab. A runtime shell flip must re-register now.
 $portalShell.listen(syncWorkspaceTitle)
 $workspaceOwnerLabels.listen(syncWorkspaceTitle)
+$workspaceOwnerChats.listen(syncWorkspaceTitle)
 $workspaceIsPage.listen(syncWorkspaceTitle)
 registry.subscribeArea(WORKSPACE_PAGE_HEADER_AREA, syncWorkspaceTitle)
 
@@ -705,6 +708,12 @@ bindPaneVisibility(
   closeOverviewPane,
   openOverviewPane
 )
+// Each gate above also hides its pane for reasons the user never chose (no
+// workspace yet, classic shell). A saved layout rests a pane by its toggle,
+// not that gate, or applying it closes a side the user left open.
+registerPaneIntent('files', () => $fileBrowserOpen.get())
+registerPaneIntent('review', () => $reviewOpen.get())
+registerPaneIntent(OVERVIEW_PANE_ID, () => $overviewOpen.get())
 // hide it completely. PersistentTerminal keeps the shells alive in either case.
 bindToolPaneCollapse(
   'terminal',

@@ -290,6 +290,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             compression_ineffective_count=row.get("compression_ineffective_count", 0),
             compression_recovery_deadline=row.get("compression_recovery_deadline"),
             compression_overload_streak=row.get("compression_overload_streak", 0),
+            compression_count=row.get("compression_count", 0),
             profile_name=row.get("profile_name"),
             transport_profile=row.get("transport_profile"),
             archived=bool(row["archived"]),
@@ -432,6 +433,12 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             from sqlite3 import IntegrityError
 
             raise PermanentStoreError("FOREIGN KEY constraint failed") from IntegrityError("FOREIGN KEY constraint failed")
+        if spec.parent_session_id is not None and config.get("_branched_from") == spec.parent_session_id:
+            # A new branch starts with the signed thinking its parent retired (it replays the copied transcript).
+            from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as key
+            parent_config = table[spec.parent_session_id]["model_config"]
+            if key in parent_config:
+                config = {key: copy.deepcopy(parent_config[key]), **config}
         row = blank_session_row(spec.session_id, lineage_kind=spec.lineage_kind, model_config=config)
         for field in (*_SPEC_FIELDS, *_SEAM_FIELDS, "user_id"):
             row[field] = getattr(spec, field)

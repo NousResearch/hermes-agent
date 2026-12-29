@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.conversation.search import SenderScope
 from persistence.sqlite._state.common import fts_rebuild_admission
-from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER, is_transient_sqlite_error
+from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
 from sqlite_support import routed_sessions_setting
 from storage_errors import is_fts_scoped_corruption_error, is_malformed_db_error
@@ -591,17 +591,24 @@ def _detach_fts_for_search(holder: StoreHolder, exc: sqlite3.DatabaseError) -> b
     return True
 
 
+def _store_unreadable(exc: sqlite3.OperationalError) -> bool:
+    """The store could not be read (busy, disk trouble), as opposed to a query FTS5 rejects, which
+    SQLite reports as plain ``SQLITE_ERROR``. The code decides: the text repeats the query's words."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF != sqlite3.SQLITE_ERROR
+
+
 def _match_rows(holder: StoreHolder, table: str, match_query: str, order_by_sql: str, *, fail_open: Optional[str] = None,
                 operational_debug: Optional[str] = None, **kwargs) -> Optional[list[dict[str, Any]]]:
     """Run one MATCH against *table*; ``None`` when the query cannot execute (tokenizer /
     syntax) and, with *fail_open*, after a corruption-class ``DatabaseError`` detached the
     derived indexes; the caller decides the fallback. A live search never runs the unbounded
-    rebuild. A busy store and other ``DatabaseError``s propagate."""
+    rebuild. An unreadable store and other ``DatabaseError``s propagate."""
     try:
         return _fts_match_read(holder, table, match_query, order_by_sql, **kwargs)
     except sqlite3.OperationalError as exc:
-        if is_transient_sqlite_error(exc):
-            raise  # busy, not a tokenizer/syntax miss: falling back would report "no matches"
+        if _store_unreadable(exc):
+            raise  # not a tokenizer/syntax miss: falling back would report "no matches"
         if operational_debug:
             logger.debug(operational_debug, exc_info=True)
         return None
@@ -959,8 +966,8 @@ def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> lis
         try:
             matches = _fts_match_read(holder, "messages_fts", query, **route)
         except sqlite3.OperationalError as exc:
-            if is_transient_sqlite_error(exc):
-                raise  # a busy store is "could not search", never "no matches"
+            if _store_unreadable(exc):
+                raise  # "could not search", never "no matches"
             return []  # FTS5 syntax error despite sanitization
         except sqlite3.DatabaseError as exc:
             # Corruption parent class: detach the derived indexes and answer from

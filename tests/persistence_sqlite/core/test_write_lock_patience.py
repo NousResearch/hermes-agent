@@ -273,3 +273,33 @@ def test_search_on_a_locked_store_raises_instead_of_reporting_no_matches(tmp_pat
     finally:
         sibling.close()
         db.close()
+
+
+def test_a_query_that_names_busy_is_a_bad_query_not_a_busy_store(tmp_path):
+    """FTS5 repeats the query's word in its error (``no such column: busy``); only SQLite's result code
+    tells that from a store that could not be read."""
+    db = StoreHolder(tmp_path / "state.db")
+    try:
+        create_session(db, "s", "cli")
+        append_message(db, session_id="s", role="user", content="deploy the nimbus cluster")
+        assert search_messages(db, "nimbus -busy") == search_messages(db, "nimbus -other") == []
+    finally:
+        db.close()
+
+
+def test_search_on_an_unreadable_store_raises_instead_of_reporting_no_matches(tmp_path, monkeypatch):
+    db = StoreHolder(tmp_path / "state.db")
+    try:
+        create_session(db, "s", "cli")
+        full = sqlite3.OperationalError("database or disk is full")
+        full.sqlite_errorcode = sqlite3.SQLITE_FULL
+
+        def fail(_read):
+            raise full
+
+        monkeypatch.setattr(db, "_read_retrying_ioerr", fail)
+        for query in ("nimbus", "部署集群"):
+            with pytest.raises(sqlite3.OperationalError, match="full"):
+                search_messages(db, query)
+    finally:
+        db.close()

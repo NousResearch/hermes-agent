@@ -73,6 +73,12 @@ def test_whole_line_pass_preserves_non_secret_and_code(line):
         # A reader that writes a file or echoes a here-document prints no file either.
         "cat > app.py <<'EOF'\nprint(1)\nEOF\npython3 app.py",
         "cat <<EOF\nit's\nEOF\nsudo env | grep PASSWORD",
+        # Also when the reader takes a pattern or an option value before the here-document.
+        "grep PASSWORD <<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\nEOF",
+        "grep PASSWORD<<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\nEOF",
+        "grep PASSWORD <<-'EOF'\nMY_DB_PASSWORD=placeholder\nEOF\nsudo env",
+        "head -n 5 <<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\nEOF",
+        'grep -i password <<< "$(env)"',
         None,
     ],
 )
@@ -96,6 +102,10 @@ def test_program_output_masks_whole_line_secret(command):
         "awk '/PASSWORD/ {print $0}' settings.py",
         "make build || cat build/settings.env",
         "cat /tmp/proc/self/environ.example",
+        # A here-document on a later line belongs to another command; ``<<`` inside a quoted pattern is none.
+        "cat demo.sh\npython3 - <<EOF\nprint(1)\nEOF",
+        'grep -n "x << 3" bits.sh',
+        "tail -c $((1<<20)) build.log",
     ],
 )
 def test_file_a_reader_prints_stays_readable(command):

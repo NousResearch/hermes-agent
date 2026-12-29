@@ -26,6 +26,9 @@ _PS_COLON_PARAM_RE = re.compile(r"-[A-Za-z]+:(.+)")
 # it are files, so ``grep .bashrc app.py`` must not gate on the pattern.
 _PATTERN_FIRST_COMMANDS = frozenset({"grep", "awk", "sed"})
 _OUTPUT_OR_HEREDOC_RE = re.compile(r"\d*(?:>|<<)")
+_QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+# ``<<EOF``, ``<<-'EOF'``, ``<<\EOF``, ``<<< text``; not the shift in ``$((1<<20))``.
+_FED_RE = re.compile(r"<<(?:<|-?[ \t]*[A-Za-z_\\])")
 
 
 def _readers(command: str | None) -> list[tuple[bool, str, list[str]]]:
@@ -46,7 +49,10 @@ def _readers(command: str | None) -> list[tuple[bool, str, list[str]]]:
             if not arg.startswith("-")
             or (reader not in _PATTERN_FIRST_COMMANDS and (m := _PS_COLON_PARAM_RE.fullmatch(arg)))
         ]
-        readers.append((piped, reader, positional))
+        # A here-document or here-string on the reader's own line feeds it like a pipe does, also after a
+        # pattern or an option value (``grep KEY <<EOF``). A later line's here-document is another command's.
+        fed = bool(_FED_RE.search(_QUOTED_RE.sub("Q", seg.split("\n", 1)[0])))
+        readers.append((piped or fed, reader, positional))
     return readers
 
 

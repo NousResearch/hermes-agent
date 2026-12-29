@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agent.compaction.attempt import summary_view
 from agent.compaction.context_compressor import ContextCompressor
 
 
@@ -23,6 +24,22 @@ def compressor():
 
 def _call(call_id: str, name: str, args: str) -> dict:
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": args}}
+
+
+@pytest.mark.parametrize("tools", [("clarify", "read_file"), ("read_file", "clarify")])
+def test_summary_window_keeps_only_the_clarify_result_filtered_when_ids_repeat(tools):
+    originals = []
+    for tool in tools:
+        originals.extend([
+            {"role": "user", "content": "Next task"},
+            {"role": "assistant", "content": "", "tool_calls": [_call("call_1", tool, "{}")]},
+            {"role": "tool", "tool_call_id": "call_1", "content": f"raw {tool}"},
+        ])
+    plan = [dict(row, content="filtered") if row["role"] == "tool" else row for row in originals]
+
+    window = summary_view(plan, originals, 2, len(originals))
+    results = [row["content"] for row in window if row["role"] == "tool"]
+    assert dict(zip(tools, results, strict=True)) == {"clarify": "filtered", "read_file": "raw read_file"}
 
 
 def test_same_tool_called_twice_pairs_results_by_index(compressor):
@@ -43,6 +60,36 @@ def test_same_tool_called_twice_pairs_results_by_index(compressor):
     assert "a" * 60 not in out
 
 
-def test_result_without_a_serialized_call_keeps_id_and_name(compressor):
-    turns = [{"role": "tool", "tool_call_id": "orphan-1", "name": "terminal", "content": "ok"}]
-    assert "[TOOL RESULT orphan-1 terminal]: ok" in compressor._serialize_for_summary(turns)
+def test_result_without_a_unique_call_keeps_its_id_and_name(compressor):
+    turns = [
+        {"role": "assistant", "tool_calls": [
+            _call("call_1|fc_a", "read_file", "{}"), _call("call_1|fc_b", "terminal", "{}"),
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ambiguous"},
+        {"role": "user", "content": "Continue"},
+        {"role": "tool", "tool_call_id": "fc_a", "name": "terminal", "content": "orphan"},
+    ]
+    text = compressor._serialize_for_summary(turns)
+    assert "[TOOL RESULT call_1]: ambiguous" in text
+    assert "[TOOL RESULT fc_a terminal]: orphan" in text
+
+
+def test_parallel_results_keep_their_call_in_both_summary_formats(compressor):
+    turns = [
+        {"role": "user", "content": "Compare the files"},
+        {"role": "assistant", "tool_calls": [
+            _call("call_1|fc_a", "read_file", '{"path":"a"}'),
+            _call("call_1|fc_b", "read_file", '{"path":"b"}'),
+        ]},
+        {"role": "tool", "tool_call_id": "fc_b", "content": "second"},
+        {"role": "tool", "tool_call_id": "call_1|fc_a", "content": "first"},
+    ]
+    text = compressor._serialize_for_summary(turns)
+    assert "[TOOL RESULT #2 read_file]: second" in text
+    assert "[TOOL RESULT #1 read_file]: first" in text
+    with patch.object(compressor, "_call_summary_llm", return_value="Compared the files.") as summarize:
+        compressor._generate_summary(turns)
+    messages = summarize.call_args.args[0]
+    assert [(m["tool_call_id"], m["content"]) for m in messages if m["role"] == "tool"] == [
+        ("call_1|fc_a", "first"), ("call_1|fc_b", "second"),
+    ]

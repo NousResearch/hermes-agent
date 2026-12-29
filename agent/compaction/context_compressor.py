@@ -39,7 +39,7 @@ from agent.compaction.attempt import (
     _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions, _collect_paths_from_jsonish,
     _compact_fallback_turn, _content_length_for_budget, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
     _last_assistant_index, _last_index_with_role, _memory_provider_section, _model_threshold_key_rank,
-    _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get, _tool_calls_by_id,
+    _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get,
     resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, elide_keeping_skill_safety_rule,
     with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
@@ -67,7 +67,7 @@ from agent.compaction.skills import (
     _LEAN_SESSION_LOG_HEADING, _LEAN_SESSION_LOG_SECTION, _LEAN_USER_MESSAGES_HEADING, _PRUNED_SKILLS_SECTION_HEADING,
     _SKILL_PRUNE_RECENT_WINDOW, _SYNTHETIC_USER_ROW_PREFIXES, _build_anchor_index, _build_recovery_footer,
     _build_verbatim_user_section, _collect_ghosted_skill_names, _collect_protected_skill_names,
-    _reinject_pruned_skill_markers, _skill_view_call_sites, _synthetic_user_row, skill_view_names_by_call_id,
+    _reinject_pruned_skill_markers, _skill_view_call_sites, _synthetic_user_row,
 )
 from agent.compaction.summary import (
     _TERMINAL_SUMMARY_FAILURES, _TRUNCATED_SUMMARY_MARKER, _classify_summary_failure,
@@ -105,6 +105,7 @@ from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
+from session_rules.tool_result_pairing import ToolPosition, tool_result_positions
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
@@ -1540,12 +1541,12 @@ class ContextCompressor(
     def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
         return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
 
-    def _serialize_records_for_summary(self, turns: list[dict[str, Any]]) -> list[str]:
+    def _serialize_records_for_summary(self, turns: list[dict[str, Any]], positions: dict[int, ToolPosition]) -> list[str]:
         """Serialize turns into labeled, redacted records with ``#N`` tool-call/result pairing."""
         # Lazy import: agent_runtime_helpers pulls heavy transitive imports.
         from agent.agent_runtime_helpers import strip_think_blocks
-        parts, call_index, call_count = [], {}, 0
-        for msg in turns:
+        parts, call_index = [], {}
+        for i, msg in enumerate(turns):
             role = msg.get("role", "unknown")
             content = _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
@@ -1558,19 +1559,17 @@ class ContextCompressor(
             if len(content) > self._CONTENT_MAX:
                 content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
             if role == "tool":
-                parts.append(format_tool_result_for_summary(msg, call_index, content))
+                match = call_index.get(positions[i]) if i in positions else None
+                parts.append(format_tool_result_for_summary(msg, match, content))
                 continue
             if role == "assistant" and msg.get("tool_calls", []):
-                block, call_count = render_tool_calls_for_summary(
-                    msg["tool_calls"], self._render_tool_call_for_summary, call_index, call_count,
-                )
-                content += block
+                content += render_tool_calls_for_summary(i, msg["tool_calls"], self._render_tool_call_for_summary, call_index)
             parts.append(f"[{role.upper()}]: {content}")
         return label_records_before_summary(turns, parts)
 
     def _serialize_for_summary(self, turns: list[dict[str, Any]]) -> str:
         """Serialize turns into labeled, redacted text for the summarizer."""
-        return "\n\n".join(self._serialize_records_for_summary(turns))
+        return "\n\n".join(self._serialize_records_for_summary(turns, tool_result_positions(turns)))
 
     def _begin_compress_attempt(self, current_tokens: Optional[int], force: bool) -> dict[str, Any]:
         """Reset per-call result state (callers read it after compress()) and open telemetry."""

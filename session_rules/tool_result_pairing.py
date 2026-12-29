@@ -11,8 +11,10 @@ NEAREST PRECEDING assistant call carrying any alias of its id (``call_id`` / ``i
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
+ToolPosition = tuple[int, int]  # assistant row, slot in tool_calls
 UNPAIRED: tuple[str, str] = ("unknown", "")
 
 
@@ -20,29 +22,38 @@ def _field(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 
 
-def calls_for_rows(messages: list[Any]) -> list[tuple[str, str]]:
-    """``(tool_name, raw_arguments)`` of the call each row answers, index-aligned with *messages*:
-    the nearest preceding assistant call carrying an alias of the row's ``tool_call_id``. Rows that are
-    not tool results, or answer no preceding call, get ``UNPAIRED``. Arguments are the raw string (a
-    dict-shaped argument payload is JSON-encoded)."""
+def tool_result_positions(messages: Sequence[Any]) -> dict[int, ToolPosition]:
+    """Resolve each result to one call in the latest matching assistant row of this turn."""
     from session_rules.turns import tool_call_id_variants, tool_result_id_variants
 
-    latest: dict[str, tuple[str, str]] = {}
-    out: list[tuple[str, str]] = []
-    for msg in messages:
+    latest: dict[str, tuple[int, int | None]] = {}
+    positions: dict[int, ToolPosition] = {}
+    for i, msg in enumerate(messages):
         role = msg.get("role") if isinstance(msg, dict) else None
-        if role == "tool":
-            out.append(next((latest[v] for v in tool_result_id_variants(msg.get("tool_call_id")) if v in latest),
-                            UNPAIRED))
-            continue
-        out.append(UNPAIRED)
-        if role != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or ():
-            fn = _field(tc, "function")
-            name = _field(fn, "name") or "unknown"
-            args = _field(fn, "arguments") or ""
-            call = (str(name), args if isinstance(args, str) else json.dumps(args, default=str))
-            for variant in tool_call_id_variants(tc):
-                latest[variant] = call
+        if role == "user":
+            latest.clear()
+        elif role == "assistant":
+            for slot, tc in enumerate(msg.get("tool_calls") or ()):
+                for key in tool_call_id_variants(tc):
+                    # Parallel calls can share one alias. It shadows older rows but cannot pick a slot.
+                    previous = latest.get(key)
+                    latest[key] = (i, None if previous and previous[0] == i else slot)
+        elif role == "tool":
+            aliases = tool_result_id_variants(msg.get("tool_call_id"))
+            matches = [latest[key] for key in aliases if key in latest]
+            newest = max((row for row, _ in matches), default=-1)
+            slots = {slot for row, slot in matches if row == newest and slot is not None}
+            if len(slots) == 1:
+                positions[i] = (newest, slots.pop())
+    return positions
+
+
+def calls_for_rows(messages: list[Any]) -> list[tuple[str, str]]:
+    """Index-aligned (name, raw arguments) for paired results, UNPAIRED for every other row."""
+    out = [UNPAIRED] * len(messages)
+    for i, (row, slot) in tool_result_positions(messages).items():
+        fn = _field(messages[row]["tool_calls"][slot], "function")
+        name = _field(fn, "name") or "unknown"
+        args = _field(fn, "arguments") or ""
+        out[i] = (str(name), args if isinstance(args, str) else json.dumps(args, default=str))
     return out

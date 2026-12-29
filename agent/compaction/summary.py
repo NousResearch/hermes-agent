@@ -83,6 +83,7 @@ from agent.redact import redact_sensitive_text
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
+from session_rules.tool_result_pairing import ToolPosition, tool_result_positions
 from session_rules.turns import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     HISTORICAL_TASK_HEADING,
@@ -90,8 +91,6 @@ from session_rules.turns import (
     _HISTORICAL_TASK_SECTION_RE,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _SUMMARY_END_MARKER,
-    tool_call_id_variants,
-    tool_result_id_variants,
 )
 
 if TYPE_CHECKING:
@@ -805,13 +804,12 @@ def render_tool_call_for_summary(tc: Any, render_args: Callable[[Any], str], ind
 
 
 def format_tool_result_for_summary(
-    msg: dict[str, Any], call_index: dict[str, tuple[int, str]], content: str,
+    msg: dict[str, Any], matched: tuple[int, str] | None, content: str,
 ) -> str:
     """Format a tool result record using ``#N <name>`` when its call ID pairs with an indexed call. The row's
     ``effect_disposition`` never reaches the summarizer, so an unfinished call states it in words."""
     call_id = str(msg.get("tool_call_id") or "")
     name = str(msg.get("name") or msg.get("tool_name") or "")
-    matched = next((call_index[v] for v in tool_result_id_variants(call_id) if v in call_index), None)
     call_name = ""
     if matched is not None:
         num, call_name = matched
@@ -825,20 +823,16 @@ def format_tool_result_for_summary(
 
 
 def render_tool_calls_for_summary(
-    tool_calls: list[Any],
-    render_call: Callable[[Any, int], str],
-    call_index: dict[str, tuple[int, str]],
-    call_count: int,
-) -> tuple[str, int]:
-    """Render an assistant message's tool calls with sequential ``#N`` numbers and index all ID variants."""
+    row: int, tool_calls: list[Any], render_call: Callable[[Any, int], str],
+    call_index: dict[ToolPosition, tuple[int, str]],
+) -> str:
+    """Number calls in display order, keyed by their position even when provider IDs repeat."""
     rendered = []
-    for tc in tool_calls:
-        call_count += 1
-        call_name = _tool_call_name(tc)
-        for variant in tool_call_id_variants(tc):
-            call_index[variant] = (call_count, call_name)
-        rendered.append(render_call(tc, call_count))
-    return "\n[Tool calls:\n" + "\n".join(rendered) + "\n]", call_count
+    for slot, tc in enumerate(tool_calls):
+        number = len(call_index) + 1
+        call_index[row, slot] = (number, _tool_call_name(tc))
+        rendered.append(render_call(tc, number))
+    return "\n[Tool calls:\n" + "\n".join(rendered) + "\n]"
 
 
 class SummaryGenerationMixin:
@@ -1300,7 +1294,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
         if self.tail_mode == "lean":
-            records = self._serialize_records_for_summary(turns_to_summarize)
+            positions = tool_result_positions(turns_to_summarize)
+            records = self._serialize_records_for_summary(turns_to_summarize, positions)
             slices: list = []
             searchable = self._session_search_available()
             content_to_summarize, coverage = self._sample_summary_records(
@@ -1311,7 +1306,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             typed_turns = typed_summary_messages(
                 turns_to_summarize, records, slices,
                 lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-                self._render_tool_args_for_summary, recovery_hint=searchable,
+                self._render_tool_args_for_summary, recovery_hint=searchable, positions=positions,
             )
             content_to_summarize = TYPED_TURNS_POINTER
         else:

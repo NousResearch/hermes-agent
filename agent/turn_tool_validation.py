@@ -133,9 +133,9 @@ def fallback_call_id(tool_call: Any, index: int) -> str:
     """The single owner of the deterministic id for an id-less call: every no-argument
     spelling (``None``, ``""``, ``"null"``, ``"{}"``) hashes as ``"{}"`` so staging,
     results, persistence and prompt-cache replay all agree on one id."""
-    fn = getattr(tool_call, "function", None)
-    name = getattr(fn, "name", "") if fn is not None else ""
-    arguments = getattr(fn, "arguments", None) if fn is not None else None
+    fn = _tc_field(tool_call, "function")
+    name = _tc_field(fn, "name") if fn is not None else ""
+    arguments = _tc_field(fn, "arguments") if fn is not None else None
     return deterministic_call_id(name or "", _normalize_tool_args(arguments), index)
 
 

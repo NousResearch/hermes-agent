@@ -66,8 +66,8 @@ interface CatalogCardProps {
   variant?: CatalogCardVariant
   entry: CatalogEntry
   action?: ReactNode
-  byline?: ReactNode
-  footer?: ReactNode
+  /** Replaces the footer's source and version. */
+  meta?: ReactNode
   accentIndex: number
   onOpen: (entry: CatalogEntry) => void
   onCategory: (category: string) => void
@@ -81,10 +81,17 @@ const isEditorialArt = (entry: CatalogEntry) => Boolean(entry.imageUrl?.includes
 /** Every card shows its artwork, the hero included (its slot is the right 42%, see catalog-discovery.css). */
 const showsCardImage = (entry: CatalogEntry) => Boolean(entry.imageUrl)
 
-function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; action: ReactNode; hero: boolean }) {
+interface CatalogCardFooterProps {
+  entry: CatalogEntry
+  action: ReactNode
+  hero: boolean
+  meta?: ReactNode
+}
+
+function CatalogCardFooter({ entry, action, hero, meta }: CatalogCardFooterProps) {
   return (
     <div className="catalog-card-footer">
-      <CatalogHeaderMeta entry={entry} />
+      {meta ?? <CatalogHeaderMeta entry={entry} />}
       <span className="flex shrink-0 items-center gap-3">
         <CatalogRating entry={entry} />
         {hero && <span className="catalog-hero-action relative z-10 shrink-0">{action}</span>}
@@ -93,7 +100,7 @@ function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; actio
   )
 }
 
-export const CatalogCard = memo(function CatalogCard({ entry, action, byline, footer, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
+export const CatalogCard = memo(function CatalogCard({ entry, action, meta, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
   return (
     <article
       className={cn(
@@ -108,7 +115,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, byline, fo
     >
       {showsCardImage(entry) && <CatalogImage className="catalog-card-image aspect-[2/1]" key={entry.imageUrl!} src={entry.imageUrl!} />}
       {variant !== 'default' && <div className="catalog-card-topline">
-        {byline ?? <span className="min-w-0 truncate" title={catalogAuthor(entry) || undefined}>{catalogAuthor(entry)}</span>}
+        <span className="min-w-0 truncate" title={catalogAuthor(entry) || undefined}>{catalogAuthor(entry)}</span>
         {/* z-10: this slot precedes the title button, whose card-wide ::after
             would otherwise paint over it and swallow the click. */}
         {variant !== 'hero' && action && <span className="relative z-10 shrink-0">{action}</span>}
@@ -163,7 +170,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, byline, fo
           ) : null}
         </div>
       )}
-      {variant !== 'default' && (footer ?? <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} />)}
+      {variant !== 'default' && <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} meta={meta} />}
     </article>
   )
 })

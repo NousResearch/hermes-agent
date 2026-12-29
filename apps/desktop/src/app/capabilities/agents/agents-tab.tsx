@@ -16,6 +16,7 @@ import type { CatalogEntry } from '../catalog/catalog-data'
 import { CatalogDeveloper } from '../catalog/catalog-developer'
 import { CatalogFeaturedSlider } from '../catalog/catalog-featured-slider'
 import { CatalogToolbar } from '../catalog/catalog-filter-bar'
+import { CatalogHeaderMeta } from '../catalog/catalog-metadata'
 import {
   catalogCategories,
   catalogSources,
@@ -29,7 +30,6 @@ import { useCatalogFilters } from '../catalog/use-catalog-filters'
 import type { CapabilityScope } from '../scope-selector'
 
 import { AgentCardActions } from './agent-card-actions'
-import { AgentCredit } from './agent-credit'
 import { AgentDetails } from './agent-details'
 import { searchAgents } from './agent-search'
 import { type AgentRecipe, useAgentCatalog } from './catalog'
@@ -121,33 +121,28 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   function card(entry: CatalogEntry, index: number, hero = false) {
     const recipe = entriesById.get(entry.id)!
     const copies = added.get(entry.id) ?? []
-    const footer = (
-      <div className="catalog-card-footer">
-        {entry.category && (
-          <button
-            className="market-category relative z-10"
-            onClick={() => filters.chooseCategory(entry.category)}
-            type="button"
-          >
-            {entry.categoryLabel}
-          </button>
-        )}
-        <AgentCardActions
-          copies={copies}
-          key={copies.length === 1 ? copies[0] : undefined}
-          market={market}
-          onOpen={() => open(entry)}
-          title={entry.name}
-        />
-      </div>
-    )
     return (
       <CatalogCard
         accentIndex={index}
-        byline={<AgentCredit onTier={browseTier} recipe={recipe} selected={facets.sources.includes(recipe.tier)} />}
+        action={
+          <AgentCardActions
+            copies={copies}
+            key={copies.length === 1 ? copies[0] : undefined}
+            market={market}
+            onOpen={() => open(entry)}
+            title={entry.name}
+          />
+        }
         entry={entry}
-        footer={footer}
         key={entry.id}
+        meta={
+          <CatalogHeaderMeta
+            entry={entry}
+            onSource={() => browseTier(recipe.tier)}
+            selected={facets.sources.includes(recipe.tier)}
+            sourceLabel={t.catalog.tierLabels[recipe.tier]}
+          />
+        }
         onCategory={filters.chooseCategory}
         onOpen={open}
         onSearch={setQuery}

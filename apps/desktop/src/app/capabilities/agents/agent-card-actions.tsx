@@ -37,7 +37,7 @@ export function AgentCardActions({ title, copies, market, onOpen }: AgentCardAct
   }
 
   return (
-    <>
+    <span className="inline-flex max-w-full flex-wrap items-center justify-end gap-1.5">
       {copies.length > 0 && (
         <Badge size="xs" variant="success">
           <Check aria-hidden />
@@ -63,10 +63,11 @@ export function AgentCardActions({ title, copies, market, onOpen }: AgentCardAct
         </span>
       )}
       {error && (
-        <p className="basis-full text-xs text-destructive wrap-anywhere" role="alert">
+        // Zero width with a full minimum: its own line, never a wider slot.
+        <span className="w-0 min-w-full text-end text-xs text-destructive wrap-anywhere" role="alert">
           {error}
-        </p>
+        </span>
       )}
-    </>
+    </span>
   )
 }

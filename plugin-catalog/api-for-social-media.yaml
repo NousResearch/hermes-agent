@@ -1,0 +1,22 @@
+name: api-for-social-media
+title: API for Social Media
+repo: https://github.com/juicer-io/api-for-social-media-skills
+sha: 45af05ac21a70a785387aa00fac69f436209cbd2
+subdir: hermes
+version: "1.0.0"
+description: "API for Social Media connects Hermes to your API for Social Media account: publish and schedule posts on Instagram, Facebook, TikTok, LinkedIn, X, YouTube, Reddit, Pinterest, Threads, Bluesky, Telegram, Snapchat and Google Business Profile, read post analytics, and look up public social posts and profiles for a handle, hashtag or keyword. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/) submitted by API for Social Media, which runs the service. It contains no local code: it adds one skill and one remote MCP server (Streamable HTTP at https://api.apiforsocialmedia.com/mcp). Hermes stores the sign-in token; none is in the package. You need an API for Social Media account. Disclosure: hosted-only connector with no local code: every tool call goes to API for Social Media (api.apiforsocialmedia.com) after you sign in with `hermes mcp login`, and acts on your own account. What the tools return reaches your model provider through the session: your connected channels, your drafts, scheduled and published posts, post analytics, webhooks, and the public posts and profiles a lookup returns. The tool list comes from the server at run time, so a pinned commit does not fix it. Publishing tools send posts to your connected social accounts, and a published post is public; they can also edit, reschedule, retry and delete posts. Channel tools return a link to connect a social account and can disconnect one. Webhook tools create, change and delete webhooks. Publishing needs a plan or a trial, and get_data_posts and get_data_profiles spend credits per call. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only and refuses them in unattended runs. No background process, no self-update, no telemetry from the package."
+maintainer: API for Social Media
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://docs.apiforsocialmedia.com/mcp-server
+readme: true
+platforms: []
+known_issues:
+  - "The package's mcp.json cannot complete sign-in, because Agent Plugins v1 has no OAuth field. Add mcp_servers.api-for-social-media to ~/.hermes/config.yaml with url https://api.apiforsocialmedia.com/mcp, auth: oauth and trust: untrusted, then run `hermes mcp login api-for-social-media` and `hermes mcp test api-for-social-media`, and start a new session or run /reload-mcp. A config.yaml entry replaces the package's, so keep trust: untrusted in it."
+  - "Publishing tools post to your real social accounts, and data lookups spend credits. Hermes asks before each of these calls."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

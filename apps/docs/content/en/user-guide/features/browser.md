@@ -89,6 +89,16 @@ configured without terminal access (for example a locked-down messaging
 surface) gets no browser.
 :::
 
+:::warning[A sandboxed terminal does not contain `browser_exec`]
+"Your machine" is the one running Hermes, with the files, network and permissions
+of the user Hermes runs as. That stays true when `terminal.backend` is `docker`,
+`ssh` or a cloud sandbox, and whichever browser the call drives: the browser may
+be in the sandbox or in the cloud, the Python is not. If you sandbox the terminal
+to keep the agent off this machine, turn the `browser` toolset off in
+`hermes tools`, or run all of Hermes in a container (see
+[Security](../security.md#execute-code-scripts) for how these scripts are approved).
+:::
+
 The driver is [browser-harness](https://github.com/browser-use/browser-use), the
 engine of the Browser Use CLI. It is a regular Python dependency of Hermes, so
 every install — the Desktop app included — ships it with no separate download.

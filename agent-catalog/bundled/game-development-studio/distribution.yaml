@@ -7,7 +7,7 @@ hermes_requires: ""
 env_requires: []
 plugins:
   - name: meshy
-    ref: "849a6bbe67b4321431098c2b69a9fa4a4f013f01"
+    ref: "94a700a16def7531a5f92044072a291b80978129"
     required: false
   - name: elevenlabs-music
     ref: "1b6b4148f3c6d11617caa9bca7b5ad634cba7df6"

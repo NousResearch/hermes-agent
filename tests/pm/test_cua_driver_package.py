@@ -68,7 +68,7 @@ def test_cua_install_replaces_stale_selection_and_repairs_cache(isolated_store, 
     monkeypatch.setattr(paths, "lockfile_path", lambda: tmp_path / "lock.json")
     lock = Lockfile(paths.lockfile_path())
     previous = None
-    for version in ("0.82.1", "0.88.0"):
+    for version in ("0.82.1", "0.88.1"):
         script = f"#!/bin/sh\necho cua-driver {version}\n"
         name, digest = make_tar(root, f"{version}.tar.gz", {"cua-driver": script})
         lock.set_pin("cua-driver", version, {current_target(): {"url": f"{url}/{name}", "sha256": digest}})

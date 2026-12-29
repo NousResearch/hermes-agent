@@ -76,13 +76,13 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_image_batch import collect_image_uploads
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
-        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
+        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, strip_own_mention, unfurl_part)
     from .adapter_forwarded import (
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
 except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_authorship import (  # type: ignore
-        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
+        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, strip_own_mention, unfurl_part)
     from adapter_forwarded import (  # type: ignore
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
@@ -4688,7 +4688,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         bot_uid: str, thread_ts: Optional[str], team_id: str) -> tuple[str, str, str, bool]:
         """Strip our mention, re-probe for a command hidden behind it, remember the thread.
         Returns updated ``(text, original_text, command_probe_text, is_command_text)``."""
-        text = text.replace(f"<@{bot_uid}>", "").strip()
+        text = strip_own_mention(text, bot_uid).strip()
         # Re-probe commands on the canonical text (block-augmented text would leak quoted text
         # into arguments): handles ``@bot !cmd`` / ``@bot /cmd``.
         mention_stripped = original_text.replace(f"<@{bot_uid}>", "").strip()

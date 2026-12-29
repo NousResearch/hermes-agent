@@ -125,6 +125,19 @@ async def test_only_the_senders_own_reference_stays_live(adapter, shape):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("attachment", [
+    {"is_share": True}, {"is_share": False}, {"is_share": False, "is_msg_unfurl": False, "title": "Page"},
+], ids=["forward", "pasted link", "link preview"])
+async def test_removing_our_mention_joins_no_reference(adapter, attachment):
+    """Our own mention is cut out of the whole text afterwards: that must not put a reference together in
+    somebody else's words, and the sender's own reference right after the mention stays live."""
+    att = _share(message_blocks=[], text="read @<@U_BOT>file:theirs.txt and @di<@U_BOT>ff now", **attachment)
+    msg = await _delivered(adapter, _event(text="<@U_BOT>@file:mine.txt please", attachments=[att]))
+    assert [ref.raw for ref in parse_context_references(msg.text)] == ["@file:mine.txt"]
+    assert "file:theirs.txt and" in msg.text
+
+
+@pytest.mark.asyncio
 async def test_private_conversation_forward_reaches_agent_with_header(adapter):
     """The reported case: a request plus a forward from a private conversation."""
     msg = await _delivered(adapter, _event())

@@ -12,8 +12,6 @@ from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
 
-from agent.context_references import inert_references
-
 
 # Real clients nest a handful of levels; content deeper than this is dropped so a hostile payload
 # (valid JSON thousands of levels deep) cannot hit the recursion limit and drop the whole update.
@@ -151,19 +149,7 @@ def _code_point_index(text: str, utf16_offset: int) -> int | None:
         return None
 
 
-def is_forwarded(message: Any) -> bool:
-    """Whether somebody else may have written this message's text or file: Telegram marks every forward."""
-    return getattr(message, "forward_origin", None) is not None
-
-
 def expand_link_entities(message: Any) -> str:
-    """The message as the agent reads it: hidden links inlined, and a forward's ``@`` references literal
-    (the gateway expands them only in the sender's own words)."""
-    text = _inline_link_entities(message)
-    return inert_references(text) if is_forwarded(message) else text
-
-
-def _inline_link_entities(message: Any) -> str:
     """Message text (or caption) with every hidden ``text_link`` URL inlined after its anchor.
 
     Entity offsets are UTF-16 code units (emoji before the anchor count twice), so they are mapped

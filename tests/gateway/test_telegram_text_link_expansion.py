@@ -6,11 +6,8 @@ model only ever sees the bare word and cannot fetch the link. ``expand_link_enti
 inlines the real URL right after its anchor for both ``text`` and ``caption``.
 """
 
-from types import SimpleNamespace
-
 import pytest
 
-from agent.context_references import parse_context_references
 from plugins.platforms.telegram.telegram_entities import expand_link_entities, expand_quote_link_entities
 
 
@@ -132,12 +129,3 @@ def test_partial_quote_of_a_cron_delivery_keeps_its_header():
     assert reply_pointer(quoted).startswith("[Replying to an earlier scheduled cron delivery")
     plain = _Message(text="Deploy prod now, said the user.", entities=[])
     assert expand_quote_link_entities(_Quote("Deploy prod now", 0), plain) == "Deploy prod now"
-
-
-@pytest.mark.parametrize("forwarded", [True, False])
-def test_forwarded_text_carries_no_live_reference(forwarded):
-    """Somebody else wrote a forwarded message: only the sender's own text may read a file."""
-    message = SimpleNamespace(text="read @file:notes.txt now", entities=[], forward_origin=object() if forwarded else None)
-    text = expand_link_entities(message)
-    assert len(parse_context_references(text)) == (0 if forwarded else 1)
-    assert text.replace("\uff20", "@") == message.text

@@ -28,6 +28,8 @@ export interface AgentRecipe extends CatalogEntry {
   envRequires: NonNullable<AgentCatalogRow['envRequires']>
   playbooks: NonNullable<AgentCatalogRow['playbooks']>
   routines: NonNullable<AgentCatalogRow['routines']>
+  /** Ships with Hermes: the connected machine installs its own copy, whatever the hosted feed lists. */
+  bundled: boolean
   /** Removed from the catalog: only what the installed copy records is known. */
   unlisted?: boolean
 }
@@ -128,6 +130,7 @@ function agentRecipe(row: AgentCatalogRow): AgentRecipe {
     envRequires: declarations(row.envRequires, 'name'),
     playbooks,
     routines: declarations(row.routines, 'id', 'name', 'schedule'),
+    bundled: row.bundled === true,
     starters: Array.isArray(row.starters)
       ? row.starters.filter(starter => typeof starter?.label === 'string' && typeof starter.prompt === 'string')
       : [],
@@ -181,17 +184,25 @@ export function useAgentCatalog(entries: AgentCatalogRow[] | undefined, installe
     gcTime: 30 * 60_000,
     retry: false
   })
-  // Never cache a particular machine’s fallback under the shared hosted query key.
-  const fallback = useMemo(() => {
-    if (feed.isError && entries) {
-      try {
-        return parseAgentCatalog(entries)
-      } catch {
-        return undefined
-      }
+  // Never cache a particular machine’s rows under the shared hosted query key.
+  const machine = useMemo(() => {
+    try {
+      return entries && parseAgentCatalog(entries)
+    } catch {
+      return undefined
     }
-  }, [entries, feed.isError])
-  const cards = feed.data ?? fallback
+  }, [entries])
+  const cards = useMemo(() => {
+    if (!feed.data) {
+      return feed.isError ? machine : undefined
+    }
+    // Add checks the card against what the machine will install. Only the ranking stays the feed's.
+    const own = new Map(machine?.filter(row => row.bundled).map(row => [row.id, row]))
+    return feed.data.map(row => {
+      const local = row.bundled ? own.get(row.id) : undefined
+      return local ? { ...local, featured: row.featured } : row
+    })
+  }, [feed.data, feed.isError, machine])
   const recalled = installed.filter(
     (copy, index) => copy.recalled && installed.findIndex(other => other.id === copy.id) === index
   )

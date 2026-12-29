@@ -9,15 +9,22 @@
  */
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { MemoryRouter } from 'react-router'
+import { useRef } from 'react'
+import { HashRouter, MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $diskPluginsScanPending } from '@/contrib/plugin-discovery-state'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { registry } from '@/contrib/registry'
 import { $shellChoice } from '@/store/shell-variant'
+
+import { appViewForPath, ROUTES_AREA, routeSessionId } from '../routes'
+import { useRouteResume } from '../session/hooks/use-route-resume'
 
 import { ChatRoutesSurface } from './surfaces'
 import type { WiringActions } from './types'
 
+vi.mock('@/store/session-states', () => ({ markSelectionRestore: vi.fn() }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom('local') }))
 vi.mock('@/store/gateway', () => ({ $gateway: atom<unknown>(null) }))
 vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
@@ -29,7 +36,17 @@ vi.mock('@/store/session-focus', () => ({
 }))
 vi.mock('@/store/session', () => ({
   $freshDraftReady: atom(false),
-  $gatewayState: atom('open')
+  $gatewayState: atom('open'),
+  $resumeReattachSessionId: atom(null),
+  setResumeExhaustedSessionId: vi.fn()
+}))
+vi.mock('../page-views', () => ({
+  ArtifactsView: () => null,
+  CapabilitiesView: () => null,
+  ConnectionsView: () => null,
+  DesignSystemView: () => null,
+  InboxView: () => null,
+  MessagingView: () => null
 }))
 vi.mock('../chat', () => ({ ChatView: () => <div data-testid="chat-view" /> }))
 vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
@@ -91,5 +108,121 @@ describe('ChatRoutesSurface late-registered plugin routes', () => {
     expect(screen.queryByTestId('chat-view')).toBeNull()
 
     act(() => dispose())
+  })
+})
+
+describe('cold Webapp links during disk plugin discovery', () => {
+  const resumeSession = vi.fn(async () => undefined)
+  const startFreshSessionDraft = vi.fn()
+  const actions = {} as WiringActions
+
+  function StartupRoute() {
+    const { pathname, search } = useLocation()
+    const routes = useContributions(ROUTES_AREA)
+    const activeSessionIdRef = useRef<string | null>(null)
+    const creatingSessionRef = useRef(false)
+    const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
+    const selectedStoredSessionIdRef = useRef<string | null>(null)
+
+    useRouteResume({
+      activeSessionId: null,
+      activeSessionIdRef,
+      creatingSessionRef,
+      currentView: appViewForPath(pathname, routes),
+      freshDraftReady: false,
+      gatewayState: 'open',
+      locationPathname: pathname,
+      locationSearch: search,
+      resumeFailedSessionId: null,
+      resumeExhaustedSessionId: null,
+      resumeSession,
+      routedSessionId: routeSessionId(pathname, routes),
+      runtimeIdByStoredSessionIdRef,
+      selectedStoredSessionId: null,
+      selectedStoredSessionIdRef,
+      sessionResumeRequest: null,
+      startFreshSessionDraft
+    })
+
+    return <ChatRoutesSurface actions={actions} />
+  }
+
+  const url = () => `${window.location.pathname}${window.location.search}${window.location.hash}`
+  let priorUrl: string
+  let priorHost: string | undefined
+
+  beforeEach(() => {
+    priorUrl = url()
+    priorHost = window.document.documentElement.dataset.hermesDesktopHost
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    resumeSession.mockClear()
+    startFreshSessionDraft.mockClear()
+    $diskPluginsScanPending.set(true)
+    $shellChoice.set(true)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $diskPluginsScanPending.set(false)
+    window.history.replaceState(null, '', priorUrl)
+
+    if (priorHost === undefined) {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    } else {
+      window.document.documentElement.dataset.hermesDesktopHost = priorHost
+    }
+  })
+
+  function renderLink(link: string) {
+    window.history.replaceState(null, '', link)
+    render(
+      <HashRouter>
+        <StartupRoute />
+      </HashRouter>
+    )
+  }
+
+  it('mounts the late plugin page without resuming a chat or changing the link', () => {
+    const link = '/?profile=zf-reviewer#/late-board'
+    renderLink(link)
+
+    expect(url()).toBe(link)
+    expect(resumeSession).not.toHaveBeenCalled()
+
+    let dispose = () => {}
+    act(() => {
+      dispose = registry.register({
+        area: ROUTES_AREA,
+        id: 'late-board',
+        data: { path: '/late-board' },
+        render: () => <h1>Late plugin board</h1>
+      })
+    })
+
+    try {
+      expect(screen.getByRole('heading', { name: 'Late plugin board' })).toBeTruthy()
+
+      act(() => $diskPluginsScanPending.set(false))
+
+      expect(screen.getByRole('heading', { name: 'Late plugin board' })).toBeTruthy()
+      expect(url()).toBe(link)
+      expect(resumeSession).not.toHaveBeenCalled()
+      expect(startFreshSessionDraft).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      dispose()
+    }
+  })
+
+  it('resumes a genuine cold chat link once discovery settles without claiming the route', () => {
+    renderLink('/#/stored-chat?profile=default')
+    expect(resumeSession).not.toHaveBeenCalled()
+
+    act(() => $diskPluginsScanPending.set(false))
+
+    expect(resumeSession).toHaveBeenCalledExactlyOnceWith('stored-chat', true, {
+      connectionId: 'local',
+      profile: 'default'
+    })
   })
 })

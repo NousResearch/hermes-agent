@@ -7,14 +7,17 @@
  * Beside a workspace page the chat sidebar is collapsed for the route, not unmounted
  * (pane-shell/tree/store-route-collapse.ts). Background sessions keep streaming into their stores.
  */
+import { useStore } from '@nanostores/react'
 import { memo, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { type Location, Routes, useLocation } from 'react-router'
 
 import { PaneVisibleContext, usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { $diskPluginsScanPending } from '@/contrib/plugin-discovery-state'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { appViewForPath, isOverlayView } from '../routes'
+import { appViewForPath, isNewChatRoute, isOverlayView, ROUTES_AREA } from '../routes'
 
 import { AtLocation, type RouterLocation, useRouterLocation } from './frozen-location'
 
@@ -135,18 +138,22 @@ interface KeptChatRoutesProps {
  *  once (a deep link straight to a page) there is nothing to keep, so nothing renders under it. */
 export function KeptChatRoutes({ chat, cover, pages }: KeptChatRoutesProps) {
   const current = useRouterLocation()
-  const onChat = appViewForPath(current.location.pathname) === 'chat'
-  const [kept, setKept] = useState<RouterLocation | null>(onChat ? current : null)
+  const { pathname } = current.location
+  const routes = useContributions(ROUTES_AREA)
+  const diskPluginsScanPending = useStore($diskPluginsScanPending)
+  const onChat = appViewForPath(pathname, routes) === 'chat'
+  const canKeepChatLocation = onChat && (!diskPluginsScanPending || isNewChatRoute(pathname))
+  const [kept, setKept] = useState<RouterLocation | null>(canKeepChatLocation ? current : null)
   const covered = Boolean(cover)
 
-  if (onChat && (!kept || !samePlace(kept.location, current.location))) {
+  if (canKeepChatLocation && (!kept || !samePlace(kept.location, current.location))) {
     setKept(current)
   }
 
   return (
     <>
       {kept && (
-        <CoveredRegion className="absolute inset-0" covered={!onChat || covered}>
+        <CoveredRegion className="absolute inset-0" covered={!canKeepChatLocation || covered}>
           <ChatAt chat={chat} location={kept} />
         </CoveredRegion>
       )}

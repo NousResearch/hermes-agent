@@ -126,13 +126,7 @@ import { FileActionDialogs } from '../right-sidebar/file-actions'
 import { RemoteFolderPicker } from '../right-sidebar/files/remote-picker'
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
-import {
-  CRON_ROUTE,
-  routeSessionId,
-  sessionRoute,
-  SETTINGS_ROUTE,
-  syncWorkspaceRoute
-} from '../routes'
+import { CRON_ROUTE, sessionRoute, SETTINGS_ROUTE, syncWorkspaceRoute } from '../routes'
 import { SessionImportView } from '../session-import'
 import { SessionPickerOverlay } from '../session-picker-overlay'
 import { SessionSwitcher } from '../session-switcher'
@@ -478,7 +472,26 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const sessionListProfileScope = useStore($sessionListProfileScope)
   const boot = useStore($desktopBoot)
 
-  const routedSessionId = routeSessionId(location.pathname)
+  const {
+    agentsOpen,
+    chatOpen,
+    closeOverlayToPreviousRoute,
+    commandCenterInitialSection,
+    commandCenterOpen,
+    cronOpen,
+    currentView,
+    openAgents,
+    openCommandCenterSection,
+    openStarmap,
+    profilesOpen,
+    resetOverlayReturnRoute,
+    routedSessionId,
+    settingsOpen,
+    starmapOpen,
+    toggleCommandCenter,
+    webhooksOpen
+  } = useOverlayRouting()
+
   const routedSessionIdRef = useRef(routedSessionId)
 
   routedSessionIdRef.current = routedSessionId
@@ -493,33 +506,11 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     routedSessionIdRef.current = null
   }, [])
 
-  // Point the workspace at the route: the pane contribution re-registers
-  // headerVeto from $workspaceIsPage (so the main zone's tab bar stands down
-  // on pages), and a page route fronts the pane so it can't stay stuck behind
-  // a focused session tile.
+  // A contribution can turn this pathname into a page without navigating.
   useEffect(() => {
     syncWorkspaceRoute(location.pathname)
-  }, [location.pathname])
+  }, [currentView, location.pathname])
   useSessionHistoryReplay(navigate)
-
-  const {
-    agentsOpen,
-    chatOpen,
-    closeOverlayToPreviousRoute,
-    commandCenterInitialSection,
-    commandCenterOpen,
-    cronOpen,
-    currentView,
-    openAgents,
-    openCommandCenterSection,
-    openStarmap,
-    profilesOpen,
-    resetOverlayReturnRoute,
-    settingsOpen,
-    starmapOpen,
-    toggleCommandCenter,
-    webhooksOpen
-  } = useOverlayRouting()
 
   const {
     activeSessionIdRef,

@@ -14,6 +14,7 @@ import {
   isRoutedDraftOwnerActive,
   isRoutedDraftSupersededByPick
 } from '@/app/session/routed-draft-owner'
+import { $diskPluginsScanPending } from '@/contrib/plugin-discovery-state'
 import {
   browserDraftOwnerFromHash,
   browserOuterLocalDraftOwner,
@@ -308,6 +309,11 @@ function syncNewChatDraftRoute({
   startFreshSessionDraft: RouteResumeOptions['startFreshSessionDraft']
   traversedHistory: boolean
 }): void {
+  // A gateway reconnect must not replace the active chat with a fresh draft.
+  if (gatewayBecameOpen && activeSessionId && !freshDraftReady) {
+    return
+  }
+
   const needsDraftReset = Boolean(selectedStoredSessionId || activeSessionId || !freshDraftReady)
   const isColdRestore = bootResumeRef.current && !selectedStoredSessionId && !activeSessionId
 
@@ -429,6 +435,8 @@ export function useRouteResume({
   const [popstateTick, setPopstateTick] = useState(0)
   const preservedDraftReconcile = useStore($preservedDraftReconcile)
   const lastReconcileRef = useRef(preservedDraftReconcile)
+  const diskPluginsScanPending = useStore($diskPluginsScanPending)
+  const awaitingSessionRouteClassification = diskPluginsScanPending && routedSessionId !== null
   const routeOwner = routeOwnerForSession(routedSessionId, locationSearch)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot browser history traversal target, not an atom mirror
@@ -459,6 +467,10 @@ export function useRouteResume({
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
+    if (awaitingSessionRouteClassification) {
+      return
+    }
+
     const traversedHistory = readMatchingPopstateTraversal(popstateTargetRef)
     const currentRouteOwner = routeOwnerForSession(routedSessionId, locationSearch)
     const currentDraftOwner = isNewChatRoute(locationPathname)
@@ -588,15 +600,6 @@ export function useRouteResume({
       return
     }
 
-    // A sleep/wake WS reconnect can reopen on a new-chat route while the active
-    // runtime session is still the user's current chat. The gateway re-opened;
-    // nothing navigated. Forcing a fresh draft here is what turned every
-    // Windows/macOS sleep/wake cycle into a brand-new session and parked the
-    // previous chat in the sidebar (#53374). Preserve the active chat instead.
-    if (isNewChatRoute(locationPathname) && gatewayBecameOpen && activeSessionId && !freshDraftReady) {
-      return
-    }
-
     if (isNewChatRoute(locationPathname) && !creatingSessionRef.current && !rawHashLooksLikeSession()) {
       syncNewChatDraftRoute({
         activeSessionId,
@@ -623,6 +626,7 @@ export function useRouteResume({
     locationSearch,
     popstateTick,
     preservedDraftReconcile,
+    awaitingSessionRouteClassification,
     resumeSession,
     sessionResumeRequest,
     routedSessionId,
@@ -662,7 +666,7 @@ export function useRouteResume({
       retryAttemptRef.current = 0
     }
 
-    if (currentView !== 'chat' || gatewayState !== 'open') {
+    if (currentView !== 'chat' || gatewayState !== 'open' || awaitingSessionRouteClassification) {
       return
     }
 
@@ -742,6 +746,7 @@ export function useRouteResume({
     currentView,
     gatewayState,
     locationSearch,
+    awaitingSessionRouteClassification,
     resumeSession,
     resumeFailedSessionId,
     resumeExhaustedSessionId,
@@ -757,7 +762,7 @@ export function useRouteResume({
     gatewayState,
     resumeSession,
     routeOwner,
-    routedSessionId,
+    routedSessionId: awaitingSessionRouteClassification ? null : routedSessionId,
     selectedStoredSessionIdRef
   })
 }

@@ -9,9 +9,12 @@ import {
   COMMAND_CENTER_ROUTE,
   isOverlayView,
   NEW_CHAT_ROUTE,
+  ROUTES_AREA,
+  routeSessionId,
   STARMAP_ROUTE
 } from '@/app/routes'
 import { commandCenterRedirectTarget } from '@/app/settings/command-center-redirect'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { usePortalShell } from '@/store/shell-variant'
 
 const SECTIONS = ['sessions', 'system', 'usage'] as const
@@ -39,8 +42,10 @@ export function useOverlayRouting() {
   const location = useLocation()
   const navigate = useNavigate()
   const portal = usePortalShell()
+  const routes = useContributions(ROUTES_AREA)
 
-  const currentView = appViewForPath(location.pathname)
+  const currentView = appViewForPath(location.pathname, routes)
+  const routedSessionId = routeSessionId(location.pathname, routes)
   const settingsOpen = currentView === 'settings'
   const commandCenterOpen = currentView === 'command-center'
   const agentsOpen = currentView === 'agents'
@@ -126,6 +131,7 @@ export function useOverlayRouting() {
     openStarmap,
     profilesOpen,
     resetOverlayReturnRoute,
+    routedSessionId,
     settingsOpen,
     starmapOpen,
     toggleCommandCenter,

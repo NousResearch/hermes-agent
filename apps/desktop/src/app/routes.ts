@@ -120,24 +120,37 @@ export interface RouteContribution {
 export const $routesVersion = atom(0)
 onMount($routesVersion, () => registry.subscribeArea(ROUTES_AREA, () => $routesVersion.set($routesVersion.get() + 1)))
 
-// React consumers must pass their `useContributions(ROUTES_AREA)` snapshot in:
-// with React Compiler enabled, an independently-called `contributedRoutes()`
-// can stay memoized across a late registration the subscription DID deliver.
+function contributedRoutePath(contribution: Contribution): string | null {
+  const path = (contribution.data as RouteContribution | undefined)?.path
+
+  return path?.startsWith('/') && contribution.render && !RESERVED_PATHS.has(path) ? path : null
+}
+
+// React consumers must pass their useContributions(ROUTES_AREA) snapshot to
+// route helpers so React Compiler sees the dependency on late registration.
 export function contributedRoutes(
   contributions: readonly Contribution[] = registry.getArea(ROUTES_AREA)
 ): Array<{ key: string; path: string; title?: string; render: () => ReactNode }> {
-  return contributions
-    .map(c => ({
-      key: `${c.source ?? 'core'}:${c.id}`,
-      path: (c.data as RouteContribution | undefined)?.path ?? '',
-      title: c.title,
-      render: c.render!
-    }))
-    .filter(route => Boolean(route.path.startsWith('/') && route.render) && !RESERVED_PATHS.has(route.path))
+  const routes: Array<{ key: string; path: string; title?: string; render: () => ReactNode }> = []
+
+  for (const contribution of contributions) {
+    const path = contributedRoutePath(contribution)
+
+    if (path) {
+      routes.push({
+        key: `${contribution.source ?? 'core'}:${contribution.id}`,
+        path,
+        title: contribution.title,
+        render: contribution.render!
+      })
+    }
+  }
+
+  return routes
 }
 
-function isContributedPath(pathname: string): boolean {
-  return contributedRoutes().some(route => route.path === pathname)
+function isContributedPath(pathname: string, contributions = registry.getArea(ROUTES_AREA)): boolean {
+  return contributions.some(contribution => contributedRoutePath(contribution) === pathname)
 }
 
 // ── Contributed sidebar nav — the `sidebar.nav` registry area ────────────────
@@ -209,10 +222,10 @@ export function isNewChatRoute(pathname: string): boolean {
   return routePathname(pathname) === NEW_CHAT_ROUTE
 }
 
-export function routeSessionId(pathname: string): string | null {
+export function routeSessionId(pathname: string, contributions?: readonly Contribution[]): string | null {
   const path = routePathname(pathname)
 
-  if (!path.startsWith(SESSION_ROUTE_PREFIX) || RESERVED_PATHS.has(path) || isContributedPath(path)) {
+  if (!path.startsWith(SESSION_ROUTE_PREFIX) || RESERVED_PATHS.has(path) || isContributedPath(path, contributions)) {
     return null
   }
 
@@ -275,18 +288,10 @@ export function routeSessionOwnerFromHash(
   return queryIndex === -1 ? null : sessionRouteOwner(raw.slice(queryIndex))
 }
 
-export function appViewForPath(pathname: string): AppView {
+export function appViewForPath(pathname: string, contributions?: readonly Contribution[]): AppView {
   const path = routePathname(pathname)
 
-  if (isNewChatRoute(path) || routeSessionId(path)) {
-    return 'chat'
-  }
-
-  if (isContributedPath(path)) {
-    return 'extension'
-  }
-
-  return APP_VIEW_BY_PATH.get(path) ?? 'chat'
+  return APP_VIEW_BY_PATH.get(path) ?? (isContributedPath(path, contributions) ? 'extension' : 'chat')
 }
 
 /** Does `to` land on a full page rendered INSIDE the workspace pane

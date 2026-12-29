@@ -85,6 +85,11 @@ def hidden_skill_notes(catalog: list[dict]) -> list[str]:
     notes = []
     for s in catalog:
         if s["status"] == "ambiguous" and not s["load_name"]:
+            clashing = [o for o in catalog if o["tier"] == s["tier"] and o["name"] == s["name"]]
+            if len(clashing) > 1 and len({o["path"].resolve() for o in clashing}) == 1:
+                notes.append(f"  {s['name']}: {s['path']} — the same file is reached through two skill folders; "
+                             "it still loads")
+                continue
             notes.append(f"  {s['name']}: {s['path']} — shares its name and path with another skill in "
                          "the same tier, so it cannot load; rename one")
         elif s["status"] == "shadowed":

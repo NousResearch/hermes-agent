@@ -44,6 +44,7 @@ from agent.compaction.persistence.locks import (
     _CompressionLockLeaseRefresher, _prior_timeout_failures, _release_compression_lock, _resolve_lock_api,
     lease_bound, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
+from agent.compaction.host_defaults import pending_engine_notice
 from agent.compaction.protocols import AttemptOwner, CooldownEngine, NoticeSink, PreparedEngine
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.attempt import (
@@ -1414,7 +1415,7 @@ def _begin_compression_attempt(
     ``conversation_history_after_compression()``."""
     snapshot = _snapshot_compressor_attempt_state(agent.context_compressor)
     generation = _claim_compressor_attempt(agent.context_compressor)
-    if defer_notification and isinstance(agent._pending_context_engine_compression_notification, DeferredEngineNotice):
+    if defer_notification and isinstance(pending_engine_notice(agent), DeferredEngineNotice):
         raise RuntimeError("a compression notification is already pending")
     agent._last_compression_attempt_recorded = True
     agent._last_compression_attempt_in_place = None

@@ -1580,10 +1580,12 @@ def context_compression_timed_out(agent: Any) -> bool:
     """Return whether this thread's owned compression hit its host timeout.
     Thread-local so overlapping automatic/manual entrypoints cannot hide each other's timeout; attribute
     fallback for minimal doubles; reads type-pinned."""
+    from agent.compaction.host_defaults import compression_timeout_mirror
+
     locked_state = _get_context_compression_timeout_state(agent, create=False)
     if locked_state is not None:
         lock, state = locked_state
         with lock:
             if isinstance(state, _CompressionTimeoutState):
                 return state.timed_out is True
-    return agent._last_compression_timed_out is True
+    return compression_timeout_mirror(agent)

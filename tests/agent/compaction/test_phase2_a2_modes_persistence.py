@@ -13,7 +13,7 @@ from pathlib import Path
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from agent.compaction import conversation_compression
+from agent.compaction import conversation_compression, host_defaults
 from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.host_defaults import CompactionHostDefaults
 from persistence_assembly import open_persistence, profile_scope
@@ -172,3 +172,36 @@ def test_agent_declares_the_compaction_defaults():
     assert host._pending_context_engine_compression_notification is None
     host._compression_skipped_due_to_lock = True
     assert CompactionHostDefaults()._compression_skipped_due_to_lock is False
+
+
+# --- hosts that are not an AIAgent ----------------------------------------------------------------------------
+
+
+class _BareHost:
+    """An agent-shaped owner with none of the optional slots (the gateway's one-compaction owner, a surface
+    that delegates the whole attempt)."""
+
+
+def test_optional_slot_readers_answer_defaults_for_a_bare_host():
+    host = _BareHost()
+    assert host_defaults.pending_engine_notice(host) is None
+    assert host_defaults.engine_session_db(host) is None
+    assert host_defaults.compression_report(host) is None
+    assert host_defaults.compression_timeout_mirror(host) is False
+    assert host_defaults.tool_schemas(host) is None
+    assert host_defaults.context_engine_of(host) is None
+    # Nothing staged: settling or closing is a no-op, not an AttributeError.
+    assert conversation_compression.finalize_context_engine_compression_notification(host, committed=True) is False
+    conversation_compression.close_context_engine_session_db(host)
+
+
+@_SETTINGS
+@given(timed_out=st.sampled_from([True, False, None]), report=st.one_of(st.none(), st.dictionaries(st.text(), st.integers())))
+def test_optional_slot_readers_read_a_host_that_has_the_slots(timed_out, report):
+    host = _BareHost()
+    host._last_compression_timed_out = timed_out
+    host.compression_summary = report
+    host.tools = [{"type": "function"}]
+    assert host_defaults.compression_timeout_mirror(host) is (timed_out is True)
+    assert host_defaults.compression_report(host) == report
+    assert host_defaults.tool_schemas(host) == [{"type": "function"}]

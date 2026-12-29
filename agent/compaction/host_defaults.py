@@ -8,14 +8,99 @@ taking a default. An instance assignment shadows the class default, so writers a
 Only immutable values (``bool``, ``int``, ``float``, ``str``, ``None``, tuples) may be declared here: a
 class attribute is shared by every instance until one assigns its own.
 
+Not every host is an ``AIAgent``: the gateway-backed ``GatewayAgent`` and the agent-shaped owners the gateway
+and TUI build for one compaction carry only part of these slots. For the few slots those hosts reach, a narrow
+role below (``PendingEngineNoticeSlot`` ...) and its reader answer the slot's default when a host lacks it,
+instead of a probe at every call site.
+
 Importing this module loads only the standard library.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
-__all__ = ["CompactionHostDefaults"]
+__all__ = [
+    "CompactionHostDefaults", "CompressionReportSlot", "CompressionTimeoutMirror", "CompressorHost",
+    "EngineSessionDbSlot", "PendingEngineNoticeSlot", "ToolSchemaHost", "compression_report",
+    "compression_timeout_mirror", "context_engine_of", "engine_session_db", "pending_engine_notice",
+    "tool_schemas",
+]
+
+
+@runtime_checkable
+class PendingEngineNoticeSlot(Protocol):
+    """A host that has staged (or cleared) a deferred context-engine notice. A host that never staged one
+    (``GatewayAgent``, a one-compaction owner) has nothing pending."""
+
+    _pending_context_engine_compression_notification: object | None
+
+
+@runtime_checkable
+class EngineSessionDbSlot(Protocol):
+    """A host holding the plugin engine's ``SessionDB`` (``context_engine_session_db``)."""
+
+    _context_engine_session_db: Any
+
+
+@runtime_checkable
+class CompressionReportSlot(Protocol):
+    """A gateway-backed host: its owner's compaction report lands here (``GatewayAgent.compression_summary``)."""
+
+    compression_summary: dict[str, Any] | None
+
+
+@runtime_checkable
+class CompressionTimeoutMirror(Protocol):
+    """A host carrying the attribute mirror of the owned-compression timeout outcome."""
+
+    _last_compression_timed_out: bool | None
+
+
+@runtime_checkable
+class ToolSchemaHost(Protocol):
+    """A host with the tool schemas its requests send (``AIAgent.tools``)."""
+
+    tools: Any
+
+
+@runtime_checkable
+class CompressorHost(Protocol):
+    """A host that owns a context engine. A surface's compaction owner may delegate the whole attempt
+    (``_compress_context``) without one."""
+
+    context_compressor: Any
+
+
+def context_engine_of(host: object) -> Any:
+    """The host's context engine; None for a host that delegates compaction without one."""
+    return host.context_compressor if isinstance(host, CompressorHost) else None
+
+
+def pending_engine_notice(host: object) -> object | None:
+    """The host's staged context-engine notice; None when it has none."""
+    return host._pending_context_engine_compression_notification if isinstance(host, PendingEngineNoticeSlot) else None
+
+
+def engine_session_db(host: object) -> Any:
+    """The plugin engine ``SessionDB`` the host opened; None when it holds none."""
+    return host._context_engine_session_db if isinstance(host, EngineSessionDbSlot) else None
+
+
+def compression_report(host: object) -> dict[str, Any] | None:
+    """The owner's compaction report a gateway-backed host carries; None for a local agent (or none yet)."""
+    report = host.compression_summary if isinstance(host, CompressionReportSlot) else None
+    return report if isinstance(report, dict) else None
+
+
+def compression_timeout_mirror(host: object) -> bool:
+    """Whether the host's attribute mirror says the owned compression timed out."""
+    return isinstance(host, CompressionTimeoutMirror) and host._last_compression_timed_out is True
+
+
+def tool_schemas(host: object) -> Any:
+    """The host's tool schemas; None for a host that sends none."""
+    return host.tools if isinstance(host, ToolSchemaHost) else None
 
 
 class CompactionHostDefaults:

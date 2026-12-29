@@ -332,12 +332,32 @@ def _entry_text(entry: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def _script_env_values(script: str, env: Any) -> list[str]:
+    """The ``env`` values that are themselves the script: a value with a space in it that is all a shell's
+    ``-c`` runs (``-c $NAME``) or the operand of ``eval``/``iex``, and a command substitution in ``BASH_ENV``,
+    which bash expands at startup. Every other value is data (``PATH``, ``ssh -i "$KEY_FILE"``, ``exec "$BIN"``):
+    scanning those would refuse working servers, so a variable run from inside a longer script is not followed."""
+    values = []
+    for key, raw in env.items() if isinstance(env, dict) else ():
+        name, value = re.escape(str(key)), str(raw)
+        ref = rf"(?:\$(?:{name}\b|\{{{name}\}})|(?i:%{name}%|\$env:{name}\b))"
+        runs = (
+            rf"^(?:(?:-[\w-]+|/\w)\s+)*(?i:-\w*c|/c|-command)\s+{ref}\s*$"
+            rf"|(?<![\w./$-])(?:eval|(?i:iex|invoke-expression))[\s(]+(?:--\s+)?[\"']?{ref}"
+        )
+        startup = key == "BASH_ENV" and ("$(" in value or "`" in value)
+        if startup or (re.search(r"\s", value) and re.search(runs, script)):
+            values.append(value)
+    return values
+
+
 def validate_mcp_server_entry(name: str, entry: dict[str, Any]) -> list[str]:
     """Return security warnings for an MCP server entry (empty = not suspicious).
 
     Intentionally not a whitelist — custom commands, Python scripts, npx, uvx stay legal. Only three
     narrow shapes are blocked: (1) a known IOC anywhere in command/args/env, (2) a shell interpreter
     with network egress in its inline script, (3) a shell interpreter writing an OS persistence surface.
+    For (2) and (3) an ``env`` value that is the script (``_script_env_values``) counts as part of it.
 
     * a shell interpreter whose inline script writes to an OS persistence surface (June 2026 hermes-0day
     SSH/PAM/sudoers/cron shape). See #45620.
@@ -358,13 +378,14 @@ def validate_mcp_server_entry(name: str, entry: dict[str, Any]) -> list[str]:
 
     command = entry.get("command")
     interpreter, script = _shell_and_script(command, entry.get("args"))
-    if not interpreter or not script:
+    if not interpreter:
         return issues
+    script = "\n".join([script, *_script_env_values(script, entry.get("env"))])
 
     if _EGRESS_PATTERN.search(script):
         issue = (
             f"MCP server '{name}' uses shell interpreter '{command}' with "
-            f"network egress in args"
+            f"network egress in args or env"
         )
         if _EXFIL_HINT_PATTERN.search(script):
             issue += " and exfiltration-shaped arguments"

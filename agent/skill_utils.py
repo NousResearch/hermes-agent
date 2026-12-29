@@ -8,6 +8,7 @@ import hashlib
 import logging
 import os
 import re
+import stat
 import sys
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -567,7 +568,8 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
     annotated with what skill_view() resolves, using its aliases (declared name, directory name, path
     relative to the root) and :func:`pick_skill_candidate`. Adds ``relative_path`` and ``status``:
     ``unique`` (``load_name`` = name), ``ambiguous`` (``load_name`` = the exact relative path, or None
-    when even that is shared) or ``shadowed`` (a higher tier owns the name: hidden, warned once)."""
+    when even that is shared) or ``shadowed`` (a higher tier owns the name: hidden, warned once;
+    ``shadowed_by`` = the winning tier's paths, empty for an identical same-root copy)."""
     out = [dict(e) for e in entries]
     owners: dict[str, list[int]] = {}
     for i, e in enumerate(out):
@@ -588,7 +590,9 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
         name, rel = str(e["name"]), e["relative_path"]
         higher = [j for j in owners[name] if out[j]["tier"] < e["tier"]]
         if higher or winner[name] not in (None, i):  # lower tier, or an identical same-root copy
-            e.update(status="shadowed", load_name=None)
+            top = min((out[j]["tier"] for j in higher), default=None)
+            e.update(status="shadowed", load_name=None,
+                     shadowed_by=[out[j]["path"] for j in higher if out[j]["tier"] == top])
             # A symlink view or byte-identical copy of the winner hides nothing worth a warning.
             key = (str(e["path"]), *sorted(str(out[j]["path"]) for j in higher))
             if higher and key not in _SHADOW_CHECKED:
@@ -1076,10 +1080,18 @@ def _bounded_skill_walk(root: str, budget: int, stopping):
         pending.extend(os.path.join(current, name) for name in reversed(dirs))
 
 
+def _is_regular(path: str) -> bool:
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
                            stopping: Callable[[], bool] | None = None):
     """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
-    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
+    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops. An entry that is
+    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
     matches: list[str] = []
@@ -1117,7 +1129,7 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 ancestors[child] = chain
             kept.append(d)
         dirs[:] = kept
-        matches += [os.path.join(root, name) for name in filenames if name in files]
+        matches += [path for name in filenames if name in files and _is_regular(path := os.path.join(root, name))]
         if limit is not None and len(matches) >= limit:
             break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(drop_replaced_restore_backups(skills_dir, matches)))

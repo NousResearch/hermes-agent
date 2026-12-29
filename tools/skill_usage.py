@@ -28,6 +28,7 @@ from agent import skill_utils
 from agent.skill_utils import (
     external_skill_roots, is_excluded_skill_path, is_external_skill_path, iter_installed_skill_mds)
 from utils import atomic_write_text
+from utils.files import read_regular_text
 
 logger = logging.getLogger(__name__)
 
@@ -271,7 +272,7 @@ def list_archived_skill_names() -> list[str]:
 def _explicit_skill_name(skill_md: Path) -> Optional[str]:
     """The frontmatter ``name:`` field of a SKILL.md (first 4000 chars), else None."""
     try:
-        lines = [line.strip() for line in skill_md.read_text(encoding="utf-8-sig", errors="replace")[:4000].split("\n")]
+        lines = [line.strip() for line in read_regular_text(skill_md, errors="replace")[:4000].split("\n")]
     except OSError:
         return None
     if "---" not in lines:

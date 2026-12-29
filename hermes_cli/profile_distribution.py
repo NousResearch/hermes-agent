@@ -618,6 +618,14 @@ def _settle_access(new: Path, old: Path | None, folder: os.stat_result) -> None:
             _settle_access(child, old / child.name if old is not None else None, new.lstat())
 
 
+def _make_owner_writable(path: Path) -> None:
+    """A read-only package (the Nix store) lends its content, not its modes: the copy is the user's."""
+    for entry in (path, *path.rglob("*")):
+        mode = entry.stat().st_mode
+        if not mode & stat.S_IWUSR:
+            entry.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
+
+
 def _replace_entry(src: Path, dest: Path) -> None:
     """Replace *dest* with *src* wholesale so files retired upstream disappear and
     file<->directory transitions cannot raise or leave stale content behind.
@@ -643,6 +651,7 @@ def _replace_entry(src: Path, dest: Path) -> None:
             shutil.copytree(src, staging)
         else:
             shutil.copy2(src, staging)
+        _make_owner_writable(staging)
         _settle_access(staging, dest, dest.parent.stat())
         if os.path.lexists(dest):
             dest.rename(backup)

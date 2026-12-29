@@ -767,3 +767,96 @@ def test_read_market_package_uses_live_plugin_removals(distribution, monkeypatch
     with pytest.raises(ValueError, match="not in the reviewed catalog"):
         catalog.read_market_package(distribution, entry)
     assert live_calls == ["hit"]
+
+
+@pytest.fixture
+def packaged(tmp_path, monkeypatch):
+    """A sealed install: no catalog beside the code, a linked one elsewhere."""
+    import shutil
+    from pathlib import Path
+
+    from scripts.build.inputs import RESOURCE_ENV
+
+    shipped = Path(__file__).resolve().parents[2] / "agent-catalog"
+    store = tmp_path / "store/agent-catalog"
+    name = "daily-newspaper"
+    shutil.copytree(shipped / "bundled" / name, store / "bundled" / name)
+    shutil.copyfile(shipped / f"{name}.yaml", store / f"{name}.yaml")
+    link = tmp_path / "package/share/agent-catalog"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(store, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(
+        _startup_fast, "project_root_str", lambda: str(tmp_path / "site-packages")
+    )
+    monkeypatch.setenv(RESOURCE_ENV["agent-catalog"], str(link))
+    return store, name
+
+
+@pytest.mark.platforms("posix")
+def test_packaged_catalog_supplies_bundled_agents(packaged):
+    store, name = packaged
+    entries, _ = catalog.load_in_tree_catalog()
+    assert list(entries) == [name]
+    root = catalog._inside(catalog.get_catalog_dir(), f"bundled/{name}")
+    package = catalog.read_market_package(root, entries[name])
+    assert package.name == name
+    assert package.soul == (store / "bundled" / name / "SOUL.md").read_text(
+        encoding="utf-8-sig"
+    )
+
+
+@pytest.mark.platforms("posix")
+def test_read_only_packaged_agent_becomes_a_writable_profile(packaged, monkeypatch):
+    from pathlib import Path
+
+    from hermes_cli import marketplace, profiles
+
+    store, name = packaged
+    monkeypatch.setattr(Path, "home", lambda: store.parents[1])
+    (store.parents[1] / "home").mkdir()
+    monkeypatch.setattr(profiles, "_notify_multiplexer", lambda name: None)
+    monkeypatch.setattr(profiles, "_maybe_register_gateway_service", lambda name: None)
+    monkeypatch.setattr(catalog, "fetch_live_catalog", lambda **kw: None)
+    entries = [store, *store.rglob("*")]
+    for path in entries:
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    try:
+        home = marketplace.install_agent(name, "mine").path
+    finally:
+        for path in entries:
+            path.chmod(0o755 if path.is_dir() else 0o644)
+    skills = list((store / "bundled" / name / "skills").rglob("SKILL.md"))
+    assert skills
+    for skill in skills:
+        copied = home / skill.relative_to(store / "bundled" / name)
+        assert copied.read_bytes() == skill.read_bytes()
+    assert all(path.stat().st_mode & 0o200 for path in home.rglob("*"))
+
+
+@pytest.mark.platforms("posix")
+def test_packaged_catalog_still_rejects_links_out_of_it(packaged, tmp_path):
+    store, name = packaged
+    (store / "bundled" / name).rename(tmp_path / "outside")
+    (store / "bundled" / name).symlink_to(tmp_path / "outside")
+    with pytest.raises(ValueError, match="symlinks"):
+        catalog._inside(catalog.get_catalog_dir(), f"bundled/{name}")
+    assert catalog.load_in_tree_catalog()[0] == {}
+
+
+@pytest.mark.parametrize("value", ["", "  ", "missing", "news.yaml"])
+def test_unusable_packaged_catalog_falls_back_to_the_source_one(
+    tree, monkeypatch, value
+):
+    if value.strip():
+        value = str(tree / value)
+    monkeypatch.setenv("HERMES_BUNDLED_AGENT_CATALOG", value)
+    assert catalog.get_catalog_dir() == tree
+    assert list(catalog.load_in_tree_catalog()[0]) == ["news"]
+
+
+def test_generated_services_keep_every_packaged_resource():
+    from hermes_cli.gateway_bundled_env import BUNDLED_RESOURCE_ENV_VARS
+    from scripts.build.inputs import RESOURCE_ENV
+
+    assert set(RESOURCE_ENV.values()) <= set(BUNDLED_RESOURCE_ENV_VARS)

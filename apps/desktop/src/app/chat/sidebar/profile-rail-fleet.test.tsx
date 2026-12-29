@@ -150,6 +150,7 @@ const connectionsRegistry = connectionsStore.$connectionsRegistry as ReturnType<
   typeof atom<DesktopConnectionsRegistry | null>
 >
 
+const { $connectionsRegistry: $primaryRegistry } = await import('@/store/connection-registry-state')
 const { $activeGatewayProfile, $profileOrder, $profiles, $profileScope } = await import('@/store/profile')
 const activeGatewayProfile = $activeGatewayProfile as ReturnType<typeof atom<string>>
 const profiles = $profiles as ReturnType<typeof atom<Array<{ is_default: boolean; name: string }>>>
@@ -377,10 +378,17 @@ describe('ProfileRail local profile switch', () => {
 })
 
 describe('ProfileRail fleet mode', () => {
-  it.each([false, true])(
-    'keeps right-click launch routes exact without selecting a profile (condensed=%s)',
-    async condensed => {
+  it.each([
+    [false, 'local'],
+    [true, 'local'],
+    [false, 'gateway-a'],
+    [true, 'gateway-a']
+  ])(
+    'keeps right-click launch routes exact without selecting a profile (condensed=%s, primary=%s)',
+    async (condensed, primary) => {
       armFleet()
+      connectionsRegistry.set({ ...registry, primary })
+      $primaryRegistry.set({ ...registry, primary })
       activeConnectionId.set('local')
       profiles.set([
         { is_default: true, name: 'default' },
@@ -390,7 +398,7 @@ describe('ProfileRail fleet mode', () => {
       await renderFleet()
 
       for (const target of [
-        { label: 'builder', connectionId: null, profile: 'builder' },
+        { label: 'builder', connectionId: primary === 'local' ? null : 'local', named: true, profile: 'builder' },
         { label: 'scout · Gateway A', connectionId: 'gateway-a', profile: 'scout' },
         { label: 'Gateway A', connectionId: 'gateway-a', profile: 'default' }
       ]) {
@@ -399,7 +407,7 @@ describe('ProfileRail fleet mode', () => {
         }
 
         fireEvent.contextMenu(
-          screen.getByRole(condensed ? (target.connectionId ? 'menuitem' : 'menuitemradio') : 'button', {
+          screen.getByRole(condensed ? (target.named ? 'menuitemradio' : 'menuitem') : 'button', {
             name: target.label
           })
         )

@@ -15,7 +15,11 @@ import { dropSessionState } from '@/store/session-states'
 
 import { actRender, Harness, type HarnessHandle, RUNTIME_SESSION_ID } from './index-test-utils'
 
-const fixture = vi.hoisted(() => ({ activate: vi.fn<() => Promise<void>>() }))
+const fixture = vi.hoisted(() => ({
+  activate: vi.fn<() => Promise<void>>(),
+  activateAgent: vi.fn(async () => undefined),
+  source: null as null | { connectionId: string; profile: string }
+}))
 vi.mock('@/hermes', () => ({
   getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
   getProfiles: vi.fn(async () => ({ profiles: [{ name: 'alpha' }, { name: 'beta' }] })),
@@ -28,11 +32,14 @@ vi.mock('@/hermes', () => ({
 }))
 vi.mock('@/store/profile', async original => ({
   ...(await original<Record<string, unknown>>()),
-  ensureGatewayProfile: fixture.activate
+  ensureGatewayAgent: fixture.activateAgent,
+  ensureGatewayProfile: fixture.activate,
+  resolveActiveSourceOwnerRoute: () => fixture.source
 }))
 
 afterEach(() => {
   cleanup()
+  fixture.source = null
   $connection.set(null)
   $newChatProfile.set(null)
   captureNewChatSource(null)
@@ -105,4 +112,14 @@ it.each([true, false])('keeps the latest slash selection when lookups overlap (o
   await Promise.all([first, second])
   expect($newChatProfile.get()).toBe('beta')
   expect(fixture.activate.mock.calls).toEqual([['beta']])
+})
+
+it('activates the picked profile on the source the window is on', async () => {
+  fixture.activate.mockReset().mockResolvedValue(undefined)
+  fixture.source = { connectionId: 'local', profile: 'alpha' }
+  let handle: HarnessHandle | null = null
+  await actRender(<Harness onReady={value => { handle = value }} refreshSessions={async () => undefined} requestGateway={vi.fn(async () => ({} as never))} />)
+  await handle!.submitText('/profile alpha')
+  expect(fixture.activateAgent).toHaveBeenCalledWith('local', 'alpha', { rejectIfNotActivated: true })
+  expect(fixture.activate).not.toHaveBeenCalled()
 })

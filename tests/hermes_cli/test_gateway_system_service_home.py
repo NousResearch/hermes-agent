@@ -13,12 +13,14 @@ import json
 import os
 import shlex
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import hermes_constants
+from hermes_cli import config
 from hermes_cli import gateway as gw
 from hermes_cli import gateway_service_owner as gso
 from hermes_cli import gateway_service_writes
@@ -81,6 +83,11 @@ def service_account(tmp_path, monkeypatch):
     monkeypatch.setattr(hermes_constants, "account_default_hermes_home", lambda: caller_home)
     monkeypatch.setattr(gso, "refuse_service_write", lambda *a, **k: False)
     monkeypatch.setattr(gso, "refuse_foreign_systemd_unit", lambda *a, **k: None)
+    # The verbs switch the process to this home; a thread an earlier file left running then loads config too
+    # and would make folders here. A thread the verb itself starts still counts.
+    earlier, ensure_home = frozenset(threading.enumerate()) - {threading.current_thread()}, config.ensure_hermes_home
+    monkeypatch.setattr(config, "ensure_hermes_home",
+                        lambda: None if threading.current_thread() in earlier else ensure_home())
 
     def snapshot():
         return (sorted(str(p.relative_to(account)) for p in account.rglob("*")), sorted(os.listdir(elsewhere)),

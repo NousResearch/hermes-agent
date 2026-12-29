@@ -10,6 +10,7 @@ from contextlib import ExitStack, suppress
 
 import pytest
 
+from tests.waiting import wait_until
 from tui_gateway import server
 from tui_gateway.transport import FanoutTransport, StdioTransport
 from tui_gateway.ws import WSTransport
@@ -52,8 +53,9 @@ def _await_frame_count(transport, count, timeout=2.0):
 
 
 def _overflow_slow_peer(fan, healthy, slow):
-    """Emit non-streaming frames (a WS peer blocks on each) until the slow mailbox overflows."""
-    for n in range(FanoutTransport._MAX_PENDING_FRAMES + 64):
+    """Emit non-streaming frames (a WS peer blocks on each) until the slow mailbox overflows. Its writer
+    takes all that is queued as one batch before it blocks, so up to two mailboxes full can go in."""
+    for n in range(2 * FanoutTransport._MAX_PENDING_FRAMES + 2):
         frame = {"params": {"type": "tool.progress", "n": n}}
         assert fan.write(frame)
         _await_frame_count(healthy, n + 1)
@@ -256,6 +258,9 @@ def test_backpressure_never_blocks_later_frames_or_other_subscribers(slow_first,
             assert not errors
             assert [healthy.receive()["params"]["type"] for _ in range(3)] == [
                 "message.start", "message.delta", "message.complete"]
+            # The slow peer's writer takes all that is queued as one batch: let it block on that batch
+            # first, or a late start takes most of the backlog the loop below is meant to fill.
+            wait_until(lambda: slow.writes == 1, what="the slow subscriber's writer to block")
             # Exhaust only the slow peer's bounded backlog; pace the healthy
             # reader by receipts so scheduler latency cannot make it overflow.
             for n in range(FanoutTransport._MAX_PENDING_FRAMES + 64):

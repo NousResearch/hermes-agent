@@ -725,6 +725,18 @@ def test_playbooks_derive_from_skills_and_intervals_keep_their_display(distribut
     assert catalog.lookup_entry("news", live=False) is None
 
 
+def test_a_skill_needs_its_own_folder(distribution):
+    text = "---\nname: {}\ndescription: Edit a report.\n---\nBody"
+    (distribution / "skills/report").mkdir(parents=True)
+    (distribution / "skills/report/SKILL.md").write_text(text.format("report"))
+    assert catalog.lookup_entry("news", live=False) is not None
+    # The receipt cannot own this one, so a recall or update would never reach it.
+    (distribution / "skills/SKILL.md").write_text(text.format("skills"))
+    with pytest.raises(ValueError, match="Marketplace skill"):
+        catalog._distribution_package(distribution)
+    assert catalog.lookup_entry("news", live=False) is None
+
+
 @pytest.mark.parametrize(
     "change", ["dual", "vendor", "drift", "destination", "display", "raw_source"]
 )

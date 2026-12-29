@@ -172,7 +172,11 @@ class ReasoningParamsMixin:
 
         msg = build_assistant_message(self, assistant_message, finish_reason)
         stamp_reasoning_tokens(msg, getattr(self, "_last_response_reasoning_tokens", 0))
-        return withhold_held_row(self, msg)
+        withheld = withhold_held_row(self, msg)
+        if withheld.get("content") or withheld.get("tool_calls"):
+            from agent.turn_context import record_model_authorship
+            record_model_authorship(self)
+        return withheld
 
     def _reasoning_replay_route(self):
         """Reasoning replay decision for the active route (``message_sanitization.reasoning_replay_route``).

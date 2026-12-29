@@ -31,6 +31,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.launchd_env import redact_launchd_env
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -1798,6 +1799,8 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.
     if code_file and (force or _redact_enabled()) and ":" in redacted and ("'" in redacted or '"' in redacted):
         redacted = _redact_python_diagnostic_repr_fields(redacted)
+    if force or _redact_enabled():
+        redacted = redact_launchd_env(redacted, command, _mask_token, _should_redact_assignment)
     return redacted
 
 

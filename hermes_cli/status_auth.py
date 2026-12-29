@@ -29,7 +29,12 @@ def _format_iso_timestamp(value) -> str:
 
 
 def _qwen_expiry(expires_at_ms) -> str:
-    return datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=UTC).isoformat()
+    # A finite-but-huge expiresAt passes the credential gate (year > 9999); guard the
+    # formatter so `hermes status --full` reports the raw value instead of crashing.
+    try:
+        return datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=UTC).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return str(expires_at_ms)
 
 
 def _oauth_block(name: str, status: dict, hint: str, rows) -> None:
@@ -70,11 +75,23 @@ _OAUTH_BLOCKS = (
         ("Auth file:", "auth_file", None, None),
         ("Access exp:", "expires_at_ms", _qwen_expiry, None),
         ("Error:", "error", None, False))),
+    ("Qwen Plus/Pro", "get_qwen_subscription_auth_status", "hermes auth add qwen-subscription", (
+        ("Auth file:", "auth_file", None, None),
+        ("Access exp:", "expires_at_ms", _qwen_expiry, None),
+        ("Error:", "error", None, False))),
     ("MiniMax OAuth", "get_minimax_oauth_auth_status", "hermes auth add minimax-oauth", (
         ("Region:", "region", None, True),
         ("Access exp:", "expires_at", None, None),
         ("Error:", "error", None, False))),
     ("xAI OAuth", "get_xai_oauth_auth_status", "hermes auth add xai-oauth", _FILE_REFRESH_ROWS))
+
+# No-arg getters the status snapshot calls. Qwen Plus/Pro defaults to refresh=True (fetched
+# explicitly with refresh=False below) and xAI is guarded separately, so neither is here.
+# The legacy Qwen getter refresh-validates (pre-existing behavior); Codex and MiniMax are
+# read-only. Name-based, not positional: inserting a block must not drop another from the snapshot.
+_STATUS_NOARG_GETTERS = tuple(
+    getter for _, getter, _, _ in _OAUTH_BLOCKS
+    if getter not in ("get_qwen_subscription_auth_status", "get_xai_oauth_auth_status"))
 
 _APIKEY_PROVIDERS = {
     "Z.AI / GLM": ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "Kimi / Moonshot": ("KIMI_API_KEY",),
@@ -106,10 +123,10 @@ def _render_auth_providers(ctx):
     _status._section("Auth Providers")
     from hermes_cli import auth
     try:
-        # Read-only display: the refresh-free snapshot, so `hermes status` never performs an OAuth
-        # refresh or burns a single-use refresh token.
+        # Read-only display: the Qwen Plus/Pro block is fetched refresh-free below; the no-arg
+        # getters are called as-is (the legacy Qwen getter refresh-validates, pre-existing).
         nous_status = auth.get_nous_auth_status_local()
-        statuses = {getter: getattr(auth, getter)() for _, getter, _, _ in _OAUTH_BLOCKS[:3]}
+        statuses = {getter: getattr(auth, getter)() for getter in _STATUS_NOARG_GETTERS}
     except Exception:
         nous_status, statuses = {}, {}
     # xAI OAuth is guarded separately so an import failure there cannot disrupt the other rows.
@@ -117,6 +134,10 @@ def _render_auth_providers(ctx):
         statuses["get_xai_oauth_auth_status"] = auth.get_xai_oauth_auth_status() or {}
     except Exception:
         statuses["get_xai_oauth_auth_status"] = {}
+    try:
+        statuses["get_qwen_subscription_auth_status"] = auth.get_qwen_subscription_auth_status(refresh=False) or {}
+    except (AuthError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        statuses["get_qwen_subscription_auth_status"] = {}
 
     info = None
     if any(nous_status.get(k) for k in ("logged_in", "access_token", "portal_base_url",

@@ -36,6 +36,21 @@ def resolve_plugin_oauth_client(req: Any) -> tuple[Any, Any]:
     base_url = (req.explicit_base_url or str(getattr(entry, "runtime_base_url", "") or "")
                 or _configured_endpoint(provider)).strip().rstrip("/")
     client = aux._api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url) if api_key else None
+    if client is None and api_key:
+        # The base create_client contract: None means "fall through to the standard OpenAI client".
+        # A non-strict profile that supplies no custom transport speaks OpenAI-compatible HTTP, so
+        # build the shared client with the resolved key (mirrors the main api_key branch). Only a
+        # genuinely signed-out route (no api_key) or a strict profile that supplied none is a dead-end.
+        from providers import get_provider_profile
+        profile = get_provider_profile(provider)
+        if profile is not None and not bool(getattr(profile, "strict_client", False)):
+            headers = aux._endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
+            # A key_cmd/Entra credential stays a callable on purpose: the SDK parks it in
+            # `_api_key_provider` and invokes it per request (agent/auxiliary_async_rebuild.py), so
+            # materializing it here would pin one short-lived token for the client's whole lifetime.
+            client = aux._create_openai_client(
+                api_key=api_key,  # ty: ignore[invalid-argument-type] -- the annotation is narrower than the SDK contract
+                base_url=base_url, **({"default_headers": headers} if headers else {}))
     if client is None:
         aux._log_once_debug(aux._LOGGED_UNSUPPORTED_OAUTH_KEYS, provider,
                             "resolve_provider_client: OAuth provider %s has no signed-in credential or "

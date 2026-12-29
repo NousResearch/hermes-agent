@@ -64,6 +64,7 @@ Hermes 拥有一个共享的 provider 运行时解析器，用于以下场景：
 - GMI Cloud
 - StepFun
 - Qwen OAuth
+- Qwen Plus/Pro（`qwen-subscription`）
 - Xiaomi
 - Ollama Cloud
 - LM Studio

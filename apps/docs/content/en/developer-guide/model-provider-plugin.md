@@ -421,6 +421,21 @@ output budget.
 | `agent.reasoning_effort.clamp_effort(effort, supported, overrides=None)` | Clamps an effort onto a declared level tuple: unchanged when supported, else the nearest weaker level (the weakest one when nothing is weaker). |
 | `agent.reasoning_effort.bare_gemini_model_id(model)` | The model id the native Gemini client sends (`gemini/` and `google/` prefixes stripped). `gemini_thinking_config` already applies it; it imports no HTTP stack. |
 
+### Public helpers for Qwen subscription credentials
+
+A provider on the Qwen Plus/Pro subscription login (Qwen CLI credentials protocol) resolves and
+refreshes credentials through these helpers, so signing in, pool accounts, and CLI-file rewrites
+share one implementation.
+
+| Helper | What it does |
+|---|---|
+| `hermes_cli.auth._qwen_subscription_auth_path()` | Path of the shared Qwen CLI subscription credentials file (`~/.qwen/subscription_credentials.json`). |
+| `hermes_cli.auth_constants.QWEN_SUBSCRIPTION_BASE_URL` | Default inference endpoint (`https://api.qwen.ai/compatible-mode/v1`); `QWEN_SUBSCRIPTION_BASE_URL` overrides it. |
+| `hermes_cli.auth_qwen_subscription.resolve_qwen_subscription_runtime_credentials(force_refresh=False, refresh_if_expiring=True)` | Reads the shared CLI login, refreshing in place when near expiry; returns `api_key`, `base_url`, `expires_at_ms`. |
+| `hermes_cli.auth_qwen_subscription.qwen_subscription_cached_models()` | Model ids cached by the CLI in the credentials file (picker fallback; `[]` when unreadable). |
+| `hermes_cli.auth_qwen_subscription.qwen_subscription_refresh_cooldown_seconds()` | Remaining recorded 429 cooldown before a refresh may be retried, in seconds. |
+| `hermes_cli.auth_qwen_subscription._JS_TRIM_CHARS` | JavaScript `String.prototype.trim` whitespace set used when parsing `/models` ids. |
+
 ## Account usage
 
 Model-provider plugins can provide account or plan usage to `/usage` by
@@ -559,6 +574,7 @@ Look at these bundled plugins for idioms:
 | `plugins/model-providers/kimi-coding/` | `OMIT_TEMPERATURE`, `extra_body.thinking`, top-level `reasoning_effort`, key-prefix `runtime_base_url` |
 | `plugins/model-providers/zai/` | `runtime_base_url` can probe for a regional endpoint and cache successful results |
 | `plugins/model-providers/qwen-oauth/` | Message normalization, `cache_control` injection, VL high-res |
+| `plugins/model-providers/qwen-subscription/` | Qwen Plus/Pro subscription (Qwen CLI login): device-code sign-in, shared `~/.qwen/subscription_credentials.json`, single-use-grant refresh |
 | `plugins/model-providers/nous/` | Attribution tags, "omit reasoning when disabled" |
 | `plugins/model-providers/custom/` | Ollama `num_ctx` + `think: false` quirks |
 | `plugins/model-providers/bedrock/` | `api_mode="bedrock_converse"`, `fetch_models` returns None (no REST endpoint) |

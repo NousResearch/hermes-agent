@@ -28,7 +28,7 @@ class _HostGone(ProviderProfile):
         self._maybe_raise("is_stale_credential_error")
         return True
 
-    def refresh_runtime_credentials(self, *, reason):
+    def refresh_runtime_credentials(self, *, reason, rejected_token=None):
         self._maybe_raise("refresh_runtime_credentials")
         return ("fresh-token", None)
 
@@ -89,3 +89,26 @@ def test_a_raising_refresh_hook_keeps_the_api_error_and_walks_the_fallback_chain
     assert verdict.action == "break"
     assert agent.activated == [True]
     assert agent.api_key == "stale-token"
+
+
+class _RecordingProfile(ProviderProfile):
+    """Records the refused bearer the main-turn 401 path forwards to the refresh hook."""
+
+    def __init__(self, name):
+        super().__init__(name=name)
+        self.seen_rejected = None
+
+    def refresh_runtime_credentials(self, *, reason, rejected_token=None):
+        self.seen_rejected = rejected_token
+        return ("fresh-token", None)
+
+
+def test_main_turn_401_forwards_the_refused_bearer_to_the_refresh_hook():
+    # The single-flight guard re-mints only when the shared file still holds the refused
+    # bearer, so the main-turn path must forward self.api_key (not "" / None). Dropping the
+    # forwarding makes the hook adopt the dead token without re-minting; this pin fails then.
+    profile = _RecordingProfile(name="acme-hosted")
+    agent = _Agent()
+    with patch("agent.conversation_loop._credential_refresh_profile", lambda a: profile):
+        agent._try_refresh_provider_runtime_credentials(reason="unauthorized")
+    assert profile.seen_rejected == "stale-token"

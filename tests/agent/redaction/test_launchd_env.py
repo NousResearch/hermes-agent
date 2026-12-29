@@ -25,6 +25,8 @@ KEPT = ("state = running", "TOKENIZER => cl100k_base", "PATH => /usr/bin:/bin")
     # quoted words
     '"/bin/launchctl" print gui/501/com.example', 'sudo -u "$USER" launchctl print gui/501/com.example',
     "'launchctl' 'print' system/x",
+    # the other subcommands that list an environment
+    "sudo launchctl procinfo 7475", "launchctl dumpstate", "launchctl dumpstate | grep -A3 environment",
 ])
 def test_launchd_environment_credentials_are_masked(command):
     shown = redact.redact_terminal_output(OUTPUT, command, force=True)

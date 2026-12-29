@@ -1,7 +1,7 @@
-"""Masks the ``NAME => value`` environment lines ``launchctl print`` writes.
+"""Masks the ``NAME => value`` environment lines ``launchctl print``, ``procinfo`` and ``dumpstate`` write.
 
 A launchd job's environment often holds its API keys. ``=>`` also appears in Perl, PHP and Ruby source,
-so the pass runs only for output of that command.
+so the pass runs only for output of those commands.
 """
 
 import re
@@ -9,6 +9,8 @@ import re
 from agent.redact_credential_stores import _LINE_NUMBER_GUTTER
 
 _COMMAND_BREAKS = frozenset("\n;|&()`")
+# ``procinfo`` and ``dumpstate`` list environments in the same form as ``print``.
+_LISTING_SUBCOMMANDS = (["print"], ["procinfo"], ["dumpstate"])
 # Words a shell allows in front of the command it runs.
 _PREFIX_WORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "command", "exec",
                            "builtin", "sudo"})
@@ -86,7 +88,7 @@ def _lists_launchd_env(words: list[str]) -> bool:
             break
         sudo = sudo or word == "sudo"
         i += 1
-    return words[i:i + 1] in (["launchctl"], ["/bin/launchctl"]) and words[i + 1:i + 2] == ["print"]
+    return words[i:i + 1] in (["launchctl"], ["/bin/launchctl"]) and words[i + 1:i + 2] in _LISTING_SUBCOMMANDS
 
 
 def redact_launchd_env(output: str, command: str | None, mask, should_redact_assignment) -> str:

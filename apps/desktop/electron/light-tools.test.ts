@@ -235,8 +235,12 @@ it('stops counting on its packed Git once the user cancels unpacking it', async 
   await light.act('remove')
   expect(light.packedGit()).toMatchObject({ gaveUp: true })
   expect(await light.unpackBundled()).toBe(true)
-  rmSync(root, { recursive: true })
-  expect(light.packedGit()).toMatchObject({ gaveUp: false })
+
+  // The same when only the deleting failed: the folder was already moved out of use.
+  disk.stuck = dir => dir.endsWith('.removed') && existsSync(dir)
+  expect((await light.act('remove')).status).toBe('removeFailed')
+  expect(existsSync(root)).toBe(false)
+  expect(light.packedGit()).toMatchObject({ gaveUp: true })
 })
 
 it('unpacks the package this build carries when something needs it, without downloading', async () => {

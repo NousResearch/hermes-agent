@@ -8,6 +8,7 @@ import pytest
 
 from speech.transcription import preview as tp
 from speech.transcription import transcriber as tt
+from tests.waiting import wait_until
 
 SECOND = (b"\xb8\x0b" + b"\x48\xf4") * (tp.INPUT_RATE // 2)  # 1 s of loud (+-3000) 16 kHz s16le
 QUIET = b"\x05\x00" * tp.INPUT_RATE  # 1 s of room tone
@@ -136,22 +137,24 @@ def test_too_little_audio_is_never_sent():
     assert calls == []
 
 
-def test_past_the_cap_no_audio_is_kept_or_sent(monkeypatch):
+def test_past_the_cap_the_words_keep_coming_from_a_fresh_window(monkeypatch):
     monkeypatch.setattr(tp, "PREVIEW_MAX_AUDIO_S", 2.0)
     runs: list[float] = []
+    partials: list[str] = []
+    third = threading.Event()
 
     def transcribe(path: str) -> dict:
         import wave
         with wave.open(path, "rb") as clip:
             runs.append(clip.getnframes() / clip.getframerate())
-        return {"success": True, "transcript": "words"}
+        return {"success": True, "transcript": f"w{len(runs)}"}
 
-    session = tp.RetranscribeSession("local", None, transcribe=transcribe, interval_s=0.0).start()
-    _push_seconds(session, 2)
-    for _ in range(40):
-        if runs and runs[-1] >= 2.0:
-            break
-        threading.Event().wait(0.05)
+    def on_partial(text: str) -> None:
+        partials.append(text)
+        if text.count(" ") >= 2:
+            third.set()
+
+    session = tp.RetranscribeSession("local", on_partial, transcribe=transcribe, interval_s=0.0).start()
     retained: list[int] = []
     real_take = session._take_audio
 
@@ -164,12 +167,18 @@ def test_past_the_cap_no_audio_is_kept_or_sent(monkeypatch):
         return chunk
 
     monkeypatch.setattr(session, "_take_audio", spy)
-    _push_seconds(session, 6)
+    for pushed in range(1, 8):  # a run reads each second before the next arrives, as when spoken
+        _push_seconds(session, 1)
+        wait_until(lambda n=pushed: len(runs) >= n, timeout=5, what=f"a run over second {pushed}")
+    assert third.wait(5), "a take three windows long keeps showing words"
     session.finalize(timeout=5)
 
-    assert max(runs) <= 2.0  # nothing past the cap is ever transcribed
-    assert retained and max(retained) <= 2 * tp.INPUT_RATE * 2  # and nothing past it is kept
-    assert session.stats["spoken_s"] == 8.0
+    assert max(runs) <= 2.0  # no run ever reads more than one window
+    assert retained and max(retained) <= 2 * tp.INPUT_RATE * 2  # and no more than one window is kept
+    # Each closed window's words stay in front of the current window's.
+    words = partials[-1].split(" ")
+    assert len(words) >= 3 and words == sorted(words, key=lambda w: int(w[1:]))
+    assert session.stats["spoken_s"] == 7.0
 
 
 def test_a_provider_switch_mid_preview_ends_it_instead_of_billing_the_new_one():

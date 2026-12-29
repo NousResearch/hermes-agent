@@ -8,12 +8,13 @@ configured batch provider and reports it as a partial. The partials are display-
 transcribes it exactly as it does without a preview. The text sent to the agent never changes.
 
 Runs are serialized on the session's worker (one in flight; the next one takes the newest buffer),
-a run that finishes after cancel is dropped, and past ``PREVIEW_MAX_AUDIO_S`` the preview stops
-refreshing and keeps no more audio (each run re-reads the whole utterance, so a long take would grow
-quadratically). The provider is the one checked when the preview opened: before each run the gate
-is re-read, and a profile now routing to another provider (a paid API in place of local Whisper)
-ends the preview instead of re-billing the audio. A run transcribes with the provider and config
-its gate check admitted, never a second read a switch could land in between.
+and a run that finishes after cancel is dropped. A run re-reads at most ``PREVIEW_MAX_AUDIO_S`` of
+audio: when the utterance outgrows that window, the window's words are kept and a fresh window
+starts, so a long take keeps showing words at a cost that grows linearly, not quadratically. The
+provider is the one checked when the preview opened: before each run the gate is re-read, and a
+profile now routing to another provider (a paid API in place of local Whisper) ends the preview
+instead of re-billing the audio. A run transcribes with the provider and config its gate check
+admitted, never a second read a switch could land in between.
 Nothing is sent before the take holds speech (Whisper reads silence as "You" / "Thank you"), and a
 cut-off clip's trailing non-word tokens ("// //", "...") are dropped from the shown text.
 
@@ -97,16 +98,26 @@ class RetranscribeSession(StreamingSession):
         self.stats = {"runs": 0, "audio_s": 0.0, "compute_s": 0.0, "spoken_s": 0.0}
 
     def _session(self) -> dict[str, Any]:
-        heard = bytearray()
+        heard = bytearray()  # the current window: at most PREVIEW_MAX_AUDIO_S
+        kept = ""  # the words of the windows already closed
+        shown = ""  # the current window's latest words
         spoken = 0
         sent = 0
         spoke = False
         checked = 0
-        # Past the cap, or once the gate no longer admits this provider: drain, keep and send nothing.
+        # Once the gate no longer admits this provider: drain, keep and send nothing.
         over = False
         cap = PREVIEW_MAX_AUDIO_S * _BYTES_PER_S
         due = time.monotonic() + self._interval
         tmp = Path(tempfile.mkdtemp(prefix="stt-preview-"))
+
+        def run(pcm: bytes) -> None:
+            nonlocal shown
+            text = self._retranscribe(pcm, tmp / f"take-{self.stats['runs']}.wav")
+            if text is not None:
+                shown = text
+                self._set_partial(_joined(kept, shown))
+
         try:
             while True:
                 chunk, ended = self._drain(self._take_audio(block=True, timeout=0.05))
@@ -117,11 +128,21 @@ class RetranscribeSession(StreamingSession):
                     return self._error(PREVIEW_ONLY)
                 if over:
                     continue
-                if len(heard) + len(chunk) > cap:
-                    over = True
-                    heard.clear()
-                    continue
+                if heard and len(heard) + len(chunk) > cap:
+                    # Close the full window: its words (brought up to date by one last run over the
+                    # window) stay on screen, and the next window starts with this chunk.
+                    if spoke and len(heard) > sent:
+                        if not self._still_allowed():
+                            over = True
+                            heard.clear()
+                            continue
+                        run(bytes(heard))
+                    kept, shown = _joined(kept, shown), ""
+                    heard, sent, spoke, checked = bytearray(), 0, False, 0
                 heard += chunk
+                if len(heard) > cap:  # one drained backlog longer than a window: keep its newest part
+                    del heard[:len(heard) - (int(cap) & ~1)]  # whole s16 samples
+                    sent, spoke, checked = 0, False, 0
                 if not spoke and len(heard) - checked >= _WINDOW_BYTES:
                     spoke = has_speech(bytes(heard[checked:]))
                     checked = len(heard) - (len(heard) - checked) % _WINDOW_BYTES
@@ -132,7 +153,7 @@ class RetranscribeSession(StreamingSession):
                         heard.clear()
                         continue
                     sent = len(heard)
-                    self._retranscribe(bytes(heard), tmp / f"take-{self.stats['runs']}.wav")
+                    run(bytes(heard))
                     # Measured from the end of the run: a slow provider never queues a backlog.
                     due = time.monotonic() + self._interval
         finally:
@@ -154,7 +175,8 @@ class RetranscribeSession(StreamingSession):
             pending += more or b""
         return bytes(pending), more is None
 
-    def _retranscribe(self, pcm: bytes, path: Path) -> None:
+    def _retranscribe(self, pcm: bytes, path: Path) -> Optional[str]:
+        """The window's words as shown, or None when the run failed or the session was cancelled."""
         with wave.open(str(path), "wb") as out:
             out.setnchannels(1)
             out.setsampwidth(2)
@@ -167,7 +189,12 @@ class RetranscribeSession(StreamingSession):
         self.stats["audio_s"] += len(pcm) / _BYTES_PER_S
         self.stats["compute_s"] += time.monotonic() - started
         if result.get("success") and not self._cancelled.is_set():
-            self._set_partial(shown_text(str(result.get("transcript") or "")))
+            return shown_text(str(result.get("transcript") or ""))
+        return None
+
+
+def _joined(kept: str, shown: str) -> str:
+    return " ".join(part for part in (kept, shown) if part)
 
 
 def _opted_in(stt_config: dict[str, Any], purpose: StreamPurpose,

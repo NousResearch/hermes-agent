@@ -527,6 +527,10 @@ _PS_RECURSE = r"-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?\b"
 _PS_FORCE = r"-fo(?:r(?:c(?:e)?)?)?\b"
 _PS_FORCE_ONLY_F = r"-f(?:o(?:r(?:c(?:e)?)?)?)?\b"
 _PS_DELETE_VERB = r"(?:remove-item|rmdir|erase|del|rd|ri|rm)"
+# `'a', $env:X + '\\b'` is the list `a`, `$env:X`, `\\b`: PowerShell's comma binds tighter than `+`, so the parent folder is
+# an item of its own. `($env:X + '\\b')` is one path.
+_PS_SPLIT_PATH_LIST = r""",\s*+(?:\$[\w:]++|'[^'\n]*'|"[^"\n]*")\s*+\+"""
+_PS_SPLIT_LIST_DELETE_DESCRIPTION = "PowerShell delete over a list that splits joined paths into their parent folders"
 # powershell/pwsh as the program a command runs: line start, a shell separator, or a launcher
 # (sudo -u bob, env FOO=1, timeout 5, xargs, wsl, cmd /c, ssh -p 22 <host>; option tokens may carry
 # one value; ssh and cmd /c may quote the remote command), with an optional directory prefix (`C:\\...\\powershell.exe`). The prefix excludes
@@ -550,6 +554,9 @@ _DEV_TCP_REDIRECT_DESCRIPTION = "reverse shell via /dev/tcp or /dev/udp redirect
 _REG_WRITE_VERB = r'(?:sp|si|ni|set-item|new-item|md|mkdir)'
 
 DANGEROUS_PATTERNS = [
+    # First, so its key (always a person's decision) is not hidden behind the general delete rows below (#147373).
+    (r'\A(?=[\s\S]*(?:\bremove-item\b|[|;{]\s*+' + _PS_DELETE_VERB + r'(?![\w-])[^\n;|&]*\s' + _PS_RECURSE + r'))(?=[\s\S]*' + _PS_SPLIT_PATH_LIST + r')',
+     _PS_SPLIT_LIST_DELETE_DESCRIPTION),
     # A drive letter is a root too (`rm X:/f`; `X:\f` arrives as `X:/f` via the Windows-path variant).
     (r'\brm\s+(-[^\s]*\s+)*["\']?(?:[a-z]:)?/', "delete in root path"),
     (r'\brm\s+-[^\s]*r', "recursive delete"),
@@ -961,7 +968,8 @@ _CONTENT_RULE_DESCRIPTIONS = frozenset({
 # owns, so an auxiliary-LLM APPROVE is not consent for them: smart mode asks the human instead of
 # consulting the guardian, and the answer covers that one command (no session/always grant).
 # Keep this list to actions that destroy state the agent did not create and cannot recreate.
-SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRIPT_OPAQUE_DESCRIPTION})
+SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRIPT_OPAQUE_DESCRIPTION,
+                                            _PS_SPLIT_LIST_DELETE_DESCRIPTION})
 
 # Preserve approvals stored under the removed interpreter regex rules.
 _REMOVED_PATTERN_KEY_ALIASES = {

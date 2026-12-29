@@ -244,10 +244,10 @@ async def run_codex_hygiene_compaction(
     if getattr(agent, "_codex_session", None) is None:
         return "skipped:no-live-thread"
 
-    compressor = getattr(agent, "context_compressor", None)
-    if not hard_limit_reached and getattr(compressor, "awaiting_real_usage_after_compression", False) is True:
+    from agent.compaction.ui.display import context_snapshot
+    if (snapshot := context_snapshot(agent)) is not None and snapshot.awaiting_real_usage and not hard_limit_reached:
         return "skipped:awaiting-usage"
-    count_before = getattr(compressor, "compression_count", 0)
+    count_before = snapshot.compression_count if snapshot is not None else 0
     # copy_context carries profile secret scope / HERMES_HOME override (executors don't propagate ContextVars).
     worker_future = asyncio.get_running_loop().run_in_executor(
         None, copy_context().run,
@@ -273,7 +273,7 @@ async def run_codex_hygiene_compaction(
             "Session hygiene: codex app-server thread compaction for session %s failed: %s", session_id, exc)
         return f"failed:{exc}"
 
-    count_after = getattr(compressor, "compression_count", 0)
+    count_after = snapshot.compression_count if (snapshot := context_snapshot(agent)) is not None else 0
     if count_after > count_before:
         # Native boundary recorded: compacted server-side; mirror NOT rewritten, agent stays cached.
         _reset_hygiene_failure_streak(gateway, session_key)

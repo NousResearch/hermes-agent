@@ -206,6 +206,10 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
+    # What the adapter has to tell the agent about this message that the user did not type (an attachment
+    # it could not download). Added when the turn's text is built, so it is never a prompt's answer,
+    # steer text or a command argument, and an adapter picks ``message_type`` without it.
+    attachment_note: Optional[str] = None
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -213,6 +217,8 @@ class MessageEvent:
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
     _admitted_before_drain: bool = field(default=False, init=False, repr=False, compare=False)
+    # A wake nobody is known to have asked for, in a shared chat: it runs as the last speaker (``snapshot_automation``).
+    _borrowed_sender: bool = field(default=False, init=False, repr=False, compare=False)
     # ``(authority, ref, row)`` of the claim this event executes (gateway/session_claim_return.py).
     _drain_claim: Optional[tuple] = field(default=None, init=False, repr=False, compare=False)
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
@@ -390,6 +396,7 @@ class MessageEvent:
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
+        self._absorb_attachment_note(other)
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
             self.message_id = str(latest_message_id)
 
@@ -403,6 +410,10 @@ class MessageEvent:
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
         self._absorb_voice_consult(other)
+        self._absorb_attachment_note(other)
+
+    def _absorb_attachment_note(self, other: "MessageEvent") -> None:
+        self.attachment_note = "\n\n".join(filter(None, (self.attachment_note, other.attachment_note))) or None
 
     def _absorb_voice_consult(self, other: "MessageEvent") -> None:
         """A realtime voice consult and a typed message share one turn: it keeps BOTH contracts.

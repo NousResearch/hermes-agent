@@ -87,9 +87,9 @@ class PreLlmSkipMixin:
 
         def _durable_write(self, method: str, label: str, *args: Any) -> bool: ...
 
-        def _load_durable(
-            self, attr: str, method: str, label: str, coerce: Callable[[Any], Any], default: Any, *args: Any,
-        ) -> None: ...
+        def _durable_value_or(
+            self, current: Any, method: str, label: str, coerce: Callable[[Any], Any], default: Any, *args: Any,
+        ) -> Any: ...
 
     def _set_fallback_probe_at(self, at: float) -> None:
         """Set the summary-model probe deadline, persisting on change only (0 = unarmed) so a rebuilt
@@ -102,8 +102,8 @@ class PreLlmSkipMixin:
         )
 
     def _load_fallback_probe_at(self) -> None:
-        self._load_durable(
-            "_fallback_probe_at", "get_session_model_config_value", "summary-model probe deadline",
+        self._fallback_probe_at = self._durable_value_or(
+            self._fallback_probe_at, "get_session_model_config_value", "summary-model probe deadline",
             float, 0.0, FALLBACK_PROBE_AT_MODEL_CONFIG_KEY, 0.0,
         )
 

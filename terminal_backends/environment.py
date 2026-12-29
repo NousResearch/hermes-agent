@@ -655,7 +655,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         poller) must never expose ``/`` to a concurrent file op, even briefly."""
         self._parse_cwd_marker(result)
         if move_session and result.get("cwd_observed"):
-            accepted = self._shell_policy is None or self._shell_policy.accept_cwd(result["cwd"])
+            try:
+                accepted = self._shell_policy is None or self._shell_policy.accept_cwd(result["cwd"])
+            except Exception as exc:  # health: allow BLE001 -- the command already ran: raising would run it again
+                logger.warning("The sandbox could not check %s, so the session stays in %s: %s",
+                               result["cwd"], self.cwd, exc)
+                accepted = False
             result["cwd_accepted"] = accepted
             if accepted:
                 self.cwd = result["cwd"]

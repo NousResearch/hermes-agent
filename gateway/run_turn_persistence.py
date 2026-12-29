@@ -256,10 +256,14 @@ class GatewayTurnPersistenceMixin:
             return False
         from gateway.run import _load_gateway_config, _platform_config_key, _resolve_gateway_display_bool
         try:
+            config, key = _load_gateway_config(), _platform_config_key(source.platform)
+            if key in _REASONING_PLATFORM_OPT_IN and isinstance(config.get("display"), dict):
+                # Only the platform's own value counts: a blank one must not fall through to the global key.
+                config = {"display": {"platforms": config["display"].get("platforms")}}
             return _resolve_gateway_display_bool(
-                _load_gateway_config(), _platform_config_key(source.platform), "show_reasoning",
+                config, key, "show_reasoning",
                 default=bool(getattr(self, "_show_reasoning", False)), platform=source.platform,
-                require_platform_override_for=set(_REASONING_PLATFORM_OPT_IN),
+                require_platform_override_for={Platform.MATTERMOST},
             )
         except Exception:
             logger.debug("show_reasoning resolution failed; using the gateway default", exc_info=True)

@@ -128,6 +128,16 @@ async def test_global_show_reasoning_does_not_reach_a2a_peers(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_blank_a2a_value_does_not_inherit_the_global_key(monkeypatch):
+    """A blank display.platforms.a2a.show_reasoning is not an opt-in: the global key stays out."""
+    _runner, _adapter, returned = await _deliver(
+        monkeypatch, show_reasoning=True, already_sent=False, platform=Platform("a2a"),
+        display={"show_reasoning": True, "platforms": {"a2a": {"show_reasoning": None}}})
+
+    assert returned == "the answer is 42"
+
+
+@pytest.mark.asyncio
 async def test_a2a_platform_opt_in_still_sends_reasoning(monkeypatch):
     """Control: display.platforms.a2a.show_reasoning turns the block back on for peers."""
     _runner, _adapter, returned = await _deliver(

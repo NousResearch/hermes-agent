@@ -56,6 +56,13 @@ def blocked(tmp_path, monkeypatch):
     # The gateway's own PID.
     f"P={PID}; kill -9 $P",
     f"kill $(printf {PID})",
+    # The label is on a line that does not change.
+    'V=bootout\nfor s in ai.hermes.gateway; do\n  launchctl $V "gui/501/$s"\ndone',
+    'V=bootout\nlabels=(ai.hermes.gateway)\nfor s in "${labels[@]}"; do\n  launchctl $V "gui/501/$s"\ndone',
+    # A new launchd job, whatever its label.
+    "L=launchctl; $L submit -l neutral -- /bin/sh x",
+    "V=submit; launchctl $V -l neutral -- helper",
+    "launchctl boot$(printf strap) gui/501 /tmp/a.plist",
 ])
 def test_spelled_out_lifecycle_command_is_blocked(blocked, command):
     assert blocked(command)
@@ -86,9 +93,26 @@ def test_spelled_out_lifecycle_command_is_blocked(blocked, command):
     'grep "$(printf %s hermes) gateway restart" gateway.log',
     f"P={PID}; kill -0 $P",
     f"P={PID + 100000}; kill $P",
+    # New launchd jobs: only the verbs that register one, and not in a note.
+    "L=launchctl; $L list",
+    "cat > notes.md <<'EOF'\nV=submit\nlaunchctl $V -l neutral -- helper\nEOF",
 ])
 def test_other_values_and_data_stay_allowed(blocked, command):
     assert not blocked(command)
+
+
+@pytest.mark.parametrize("command, refused", [
+    ('"/opt/hermes/bin/hermes" --profile {} gateway stop', True),
+    ('H="$HOME/.local/bin/hermes"; "$H" -p {} gateway restart', True),
+    ('H=hermes; "$H" --profile={} gateway stop', True),
+    ("subprocess.run(['hermes', '-p', '{}', 'gateway', 'stop'])", True),
+    ('H=hermes; "$H" -p {} gateway start', False),
+    ('"/opt/hermes/bin/hermes" -p {} gateway status', False),
+])
+def test_quoted_executable_with_the_current_profile_is_blocked(blocked, monkeypatch, command, refused):
+    monkeypatch.setattr("cron.lifecycle_guard._current_profile_name", lambda: "zeus")
+    assert blocked(command.format("zeus")) is refused
+    assert not blocked(command.format("venus"))
 
 
 def test_script_and_cron_job_with_the_unit_in_a_variable_are_blocked(blocked, tmp_path):

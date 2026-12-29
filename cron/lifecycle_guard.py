@@ -419,11 +419,11 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", strip_inert_heredoc_bodies(text, mask_code_consumers=False))
     if _contains_spelled_out_lifecycle_command(normalized):
         return True
-    # A second look at the lines that change once variables and substitutions the text itself spells
-    # out are filled in (`U=hermes-gateway; systemctl stop "$U"`, `systemctl st$(printf op) ...`).
+    # A second look with the variables and substitutions the text itself spells out filled in
+    # (`U=hermes-gateway; systemctl stop "$U"`, `systemctl st$(printf op) ...`). All of it, not only the
+    # lines that change: a launchctl label may be on another line than its verb.
     expanded = _expand_literal_words(normalized)
-    return expanded != normalized and _contains_spelled_out_lifecycle_command("\n".join(
-        new for old, new in zip(normalized.split("\n"), expanded.split("\n"), strict=True) if new != old))
+    return expanded != normalized and _contains_spelled_out_lifecycle_command(expanded)
 
 
 def _expand_literal_words(text: str) -> str:
@@ -432,34 +432,37 @@ def _expand_literal_words(text: str) -> str:
     return expand_literal_words(text)
 
 
-def _contains_spelled_out_lifecycle_command(normalized: str) -> bool:
-    """The passes of ``contains_gateway_lifecycle_command`` on text with heredocs masked and
-    continuations joined."""
-    if _GATEWAY_LIFECYCLE_PATTERN.search(normalized):
+def _matches_lifecycle_pattern(text: str) -> bool:
+    """The lifecycle regex, or its profile-flag form when the named profile IS the one running the guard."""
+    if _GATEWAY_LIFECYCLE_PATTERN.search(text):
         return True
-    # Profile-flag form: blocked only when the named profile IS the one running the guard.
     # Profile-flag form (#78028): `hermes -p <profile> gateway restart|stop` bypasses Branch A because the
     # selector sits between `hermes` and `gateway`. It is only the same foot-gun when the named profile IS
     # the profile running the guard — sibling-profile restarts are legitimate fleet operations and stay
     # allowed.
-    profile_match = _PROFILE_FLAG_LIFECYCLE_PATTERN.search(normalized)
-    if profile_match:
-        named = profile_match.group(1) or profile_match.group(2)
-        # Profile ids cannot contain quotes (`^[a-z0-9][a-z0-9_-]{0,63}$`), so a shell-quoted
-        # `-p 'zeus'` compares equal to the bare name.
-        if named and _named_profile_is_current(named.strip().strip("\"'")):
-            return True
+    profile_match = _PROFILE_FLAG_LIFECYCLE_PATTERN.search(text)
+    named = profile_match and (profile_match.group(1) or profile_match.group(2))
+    # Profile ids cannot contain quotes (`^[a-z0-9][a-z0-9_-]{0,63}$`), so a shell-quoted
+    # `-p 'zeus'` compares equal to the bare name.
+    return bool(named) and _named_profile_is_current(named.strip().strip("\"'"))
+
+
+def _contains_spelled_out_lifecycle_command(normalized: str) -> bool:
+    """The passes of ``contains_gateway_lifecycle_command`` on text with heredocs masked and
+    continuations joined."""
+    if _matches_lifecycle_pattern(normalized):
+        return True
     # Token-aware pass. Tokens are also re-joined with Python argv-list punctuation stripped, since
     # `subprocess.run(["launchctl", "bootout", ...])` separates argv words with commas/brackets.
     # Token-aware second pass (#80269): re-run the pattern on shell-tokenized segments where quotes/escapes
-    # are resolved, closing splice bypasses like `kick"start"`. Runs after the profile-flag check so both
-    # passes apply independently.
+    # are resolved, closing splice bypasses like `kick"start"`. The profile-flag form is checked here too: in
+    # the raw text a quoted executable (`"$H" -p zeus gateway stop`) does not match it.
     for segment in _iter_command_segments(normalized):
         joined = " ".join(segment)
-        if joined and _GATEWAY_LIFECYCLE_PATTERN.search(joined):
+        if joined and _matches_lifecycle_pattern(joined):
             return True
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
-        if stripped != joined and _GATEWAY_LIFECYCLE_PATTERN.search(stripped):
+        if stripped != joined and _matches_lifecycle_pattern(stripped):
             return True
         # Branch A does not read `hermes` as a path component (`/docs/hermes gateway restart-notes.md`);
         # in command position the path names the executable (`"$HOME/.local/bin/hermes" gateway stop`).
@@ -886,12 +889,16 @@ def contains_launchctl_submit_command(command: str) -> bool:
 
     See #62891.
     """
-    for segment in _iter_command_segments(command):
-        index = _executed_command_index(segment)
-        if index is not None and _executable_name(segment[index]) == "launchctl":
-            arguments = segment[index + 1 :]
-            if arguments and arguments[0].lower() in {"submit", "bootstrap"}:
-                return True
+    from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+
+    # The expanded view too: `V=submit; launchctl $V ...`.
+    for view in dict.fromkeys((command, _expand_literal_words(strip_inert_heredoc_bodies(command)))):
+        for segment in _iter_command_segments(view):
+            index = _executed_command_index(segment)
+            if index is not None and _executable_name(segment[index]) == "launchctl":
+                arguments = segment[index + 1 :]
+                if arguments and arguments[0].lower() in {"submit", "bootstrap"}:
+                    return True
     return False
 
 

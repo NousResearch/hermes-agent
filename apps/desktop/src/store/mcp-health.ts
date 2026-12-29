@@ -28,6 +28,13 @@ import { isLoopbackPreviewUrl } from '@/lib/local-preview'
 import { getServers, type McpServerEntry, serverEnabled } from '@/lib/mcp-servers'
 import { persistString, storedString } from '@/lib/storage'
 import { requestGatewayForAgent } from '@/store/gateway'
+import {
+  getMcpServerLogosForOwner,
+  type McpServerLogoInfo,
+  mcpServerLogoKey,
+  mcpServerLogoOwnerKey,
+  setMcpServerLogosForOwner
+} from '@/store/mcp-server-logos'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -188,40 +195,113 @@ async function sweep(): Promise<void> {
   // The local pool keeps the bare profile key, so existing snoozes still apply.
   const sourceKey = connectionId ? `${connectionId}::${profileKey}` : profileKey
 
-  let config: Record<string, unknown>
-  let status: McpServersStatusResult
-
-  try {
-    ;[config, status] = await Promise.all([
-      getHermesConfigRecord(connectionId ? { connectionId, profile: profileKey } : undefined),
-      requestGatewayForAgent<McpServersStatusResult>(
-        connectionId,
-        profileKey,
-        'mcp.servers.status',
-        {},
-        STATUS_TIMEOUT_MS
-      )
-    ])
-  } catch {
-    // Backend unreachable / mid-restart, or one too old to report MCP runtime
-    // state (a missing capability, not a failure) — the next tick retries.
-    return
-  }
+  const [configResult, statusResult] = await Promise.allSettled([
+    getHermesConfigRecord(connectionId ? { connectionId, profile: profileKey } : undefined),
+    requestGatewayForAgent<McpServersStatusResult>(
+      connectionId,
+      profileKey,
+      'mcp.servers.status',
+      {},
+      STATUS_TIMEOUT_MS
+    )
+  ])
 
   if (epoch !== sweepEpoch || $gatewayState.get() !== 'open') {
     return
   }
 
+  if (configResult.status !== 'fulfilled') {
+    return
+  }
+
   // getServers drops non-object entries (a bare `name:` in config.yaml parses
   // as `null`), so the lookups below never read off a null entry.
-  const servers = getServers(config)
+  const servers = getServers(configResult.value)
 
-  for (const row of status.servers) {
+  setMcpServerLogosForOwner(sourceKey, buildConfigLogoMap(servers))
+
+  if (statusResult.status !== 'fulfilled') {
+    // Backend too old to report MCP runtime state, or status RPC timed out —
+    // configured URLs are still published above; health checks retry next tick.
+    return
+  }
+
+  for (const row of statusResult.value.servers) {
     const server = servers[row.name]
 
     if (server && serverEnabled(server)) {
       recordResult(sourceKey, row.name, healthOf(row, server))
     }
+  }
+}
+
+function buildConfigLogoMap(
+  servers: Readonly<Record<string, { url?: unknown }>>,
+  existing?: Readonly<Record<string, McpServerLogoInfo>>
+): Record<string, McpServerLogoInfo> {
+  const next: Record<string, McpServerLogoInfo> = {}
+  const seenKeys = new Map<string, string>()
+  const collidingKeys = new Set<string>()
+
+  for (const [name, server] of Object.entries(servers)) {
+    const key = mcpServerLogoKey(name)
+
+    if (!key) {
+      continue
+    }
+
+    const prevName = seenKeys.get(key)
+
+    if (prevName && prevName !== name) {
+      collidingKeys.add(key)
+      delete next[key]
+
+      continue
+    }
+
+    seenKeys.set(key, name)
+
+    if (collidingKeys.has(key)) {
+      continue
+    }
+
+    const url = typeof server.url === 'string' && server.url.trim() ? server.url.trim() : undefined
+    const prev = existing?.[key]
+    const keepIcons = prev && prev.url === url
+    const entry: McpServerLogoInfo = {
+      ...(keepIcons && prev.iconUrl ? { iconUrl: prev.iconUrl } : {}),
+      ...(keepIcons && prev.iconUrlDark ? { iconUrlDark: prev.iconUrlDark } : {}),
+      ...(url ? { url } : {})
+    }
+
+    if (entry.url || entry.iconUrl || entry.iconUrlDark) {
+      next[key] = entry
+    }
+  }
+
+  return next
+}
+
+/** Update cached MCP logo URLs immediately after a settings save so chat rows
+ *  reflect edited/removed servers without waiting for the 30-minute timer. */
+export function syncMcpServerConfigLogos(
+  servers: Readonly<Record<string, { url?: unknown }>>,
+  scope?: null | string | { connectionId?: null | string; profile?: null | string }
+): void {
+  const scopedConnection = typeof scope === 'object' && scope ? scope.connectionId : undefined
+  const scopedProfile = typeof scope === 'string' ? scope : scope?.profile
+  const connectionId = scopedConnection !== undefined ? scopedConnection : $apiRequestScope.get().connectionId
+  const profileKey = normalizeProfileKey(scopedProfile ?? $activeGatewayProfile.get())
+  const ownerKey = mcpServerLogoOwnerKey(connectionId, profileKey)
+
+  sweepEpoch += 1
+  setMcpServerLogosForOwner(ownerKey, buildConfigLogoMap(servers, getMcpServerLogosForOwner(ownerKey)))
+}
+
+/** Trigger an immediate background sweep when the gateway is open (e.g. after MCP reload). */
+export function refreshMcpHealth(): void {
+  if ($gatewayState.get() === 'open') {
+    queueSweep()
   }
 }
 

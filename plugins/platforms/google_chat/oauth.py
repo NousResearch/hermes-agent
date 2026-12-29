@@ -13,6 +13,7 @@ in ``google_chat_user_oauth_pending[/<email>].json``; ``google_chat_user_client_
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -34,6 +35,7 @@ logger = logging.getLogger("gateway.platforms.google_chat_user_oauth")
 # Filesystem-safe key: lowercase, keep ``[a-z0-9._-@]`` so token files stay
 # human-readable under ``ls ~/.hermes/google_chat_user_tokens/``.
 _EMAIL_FS_RE = re.compile(r"[^a-z0-9._@-]+")
+_RESOURCE_NAME_RE = re.compile(r"users/[a-z0-9_-]+")
 
 # Least privilege: chat.messages.create covers BOTH media.upload and the
 # subsequent messages.create; no drive.file or other scopes.
@@ -58,7 +60,13 @@ _REDIRECT_URI = "http://localhost:1"
 
 
 def _sanitize_email(email: str) -> str:
-    cleaned = _EMAIL_FS_RE.sub("_", (email or "").strip().lower())
+    key = (email or "").strip().lower()
+    cleaned = _EMAIL_FS_RE.sub("_", key)
+    # A replaced character makes the name ambiguous (``o'brien@`` and ``o_brien@`` both
+    # give ``o_brien@``): a digest of the full key keeps two users out of one token file.
+    # ``users/<id>`` (what ``/setup-files`` stores under) has one reading and keeps its name.
+    if cleaned != key and not _RESOURCE_NAME_RE.fullmatch(key):
+        cleaned += "-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
     return cleaned or "_unknown_"
 
 

@@ -1154,11 +1154,12 @@ class TestUserOAuthHelper:
         path-traversal characters must NOT escape into the filename."""
         from plugins.platforms.google_chat.oauth import _sanitize_email
         assert _sanitize_email("Ramon@NTTData.com") == "ramon@nttdata.com"
-        assert _sanitize_email("user+tag@x.io") == "user_tag@x.io"
+        assert _sanitize_email("user+tag@x.io").startswith("user_tag@x.io-")
         # Slashes are stripped (path separator); dots inside names are
         # preserved for the .com / .json suffix UX. The resulting filename
         # is harmless when joined onto a directory.
-        assert _sanitize_email("../etc/passwd") == ".._etc_passwd"
+        cleaned = _sanitize_email("../etc/passwd")
+        assert cleaned.startswith(".._etc_passwd-") and "/" not in cleaned
         assert _sanitize_email("") == "_unknown_"
 
 

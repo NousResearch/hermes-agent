@@ -314,6 +314,9 @@ Each user runs the flow once, in their own DM with the bot:
    refresh token.
 
 The token lands at `~/.hermes/google_chat_user_tokens/<sanitized_email>.json`.
+An address with characters outside `a-z 0-9 . _ @ -` (an apostrophe or `+`, for
+example) gets a short hash appended to the file name, so it does not end up in
+the file of a similar address.
 Subsequent file requests in that user's DM use *their* token, so the bot
 uploads as them and the message lands in their space.
 

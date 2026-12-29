@@ -35,5 +35,8 @@ def test_get_asset_serves_only_the_profiles_own_named_assets(profile_dir, tmp_pa
 
     (tmp_path / "elsewhere.png").write_bytes(_PNG)
     escaped = Path("..", "..", "..", "..", "elsewhere").as_posix()
-    resp = server._methods["profiles.get_asset"](3, {"name": "bot", "asset": escaped})
-    assert "result" not in resp or resp["result"].get("found") is not True
+    for other in (escaped, "banner"):
+        resp = server._methods["profiles.get_asset"](3, {"name": "bot", "asset": other})
+        assert resp["error"]["code"] == 4066
+    for unnamed in ({}, {"asset": ""}):
+        assert server._methods["profiles.get_asset"](4, {"name": "bot", **unnamed})["result"] == avatar

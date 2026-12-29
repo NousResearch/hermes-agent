@@ -14,7 +14,7 @@ import pytest
 from hermes_cli import gui_uninstall, uninstall
 from hermes_cli.runtime_state import lease_generation
 from pm.environments import install_key
-from pm.filesystem import lock_fd
+from pm.filesystem import lock_fd, long_root
 
 GENERATION = "gen-" + "0a" * 16
 SHARED = ("tools", "cache/uv", "cache/pnpm", "cache/partials", "installs/test-environments", "environments/documents")
@@ -231,6 +231,14 @@ def test_files_the_uninstaller_itself_has_open_do_not_keep_the_tools(install, mo
     _run()
     assert install.state.exists() and _present(install.home) == []
     assert f"{install.state}: a few files were still open" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("windows")
+def test_a_checkout_with_paths_past_max_path_goes(install):
+    deep = install.checkout / "node_modules" / ("a" * 100) / ("b" * 100) / ("c" * 100)
+    _write(long_root(deep) / "index.js")
+    _run()
+    assert not install.checkout.exists()
 
 
 def test_uninstall_from_a_named_profile_takes_the_shared_runtime(install, monkeypatch):

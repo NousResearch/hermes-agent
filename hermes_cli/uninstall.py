@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
-from pm.filesystem import is_junction
+from pm.filesystem import is_junction, long_root
 from pm.uninstall import RuntimeRemoval, plan_removal, remove as remove_runtime
 
 from hermes_cli._launchers import _launcher_of_another_checkout
@@ -1029,7 +1029,7 @@ def _rmtree(path: Path) -> None:
     """
     if _is_windows():
         from hermes_cli.fs_utils import rmtree_force
-        rmtree_force(path)
+        rmtree_force(long_root(path))  # node_modules nests past MAX_PATH
     else:
         shutil.rmtree(path)
 

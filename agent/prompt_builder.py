@@ -38,7 +38,7 @@ from agent.skill_utils import (
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list, still_regular,
 )
-from agent.skills_walk import skill_tree
+from agent.skills_walk import forget_skills_walk, skill_tree
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tools.skill_revocation import list_version, revoked_skills, split_revoked
@@ -1053,6 +1053,7 @@ def _skills_prompt_snapshot_path() -> Path:
 
 def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
     """Drop the in-process skills prompt cache (and optionally the disk snapshot)."""
+    forget_skills_walk()
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE.clear()
         _BOOT_HEADERS.clear()
@@ -1647,6 +1648,7 @@ def _build_skills_system_prompt_inner(
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")
+        forget_skills_walk()
         return result
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated or used_fallback, tuple(verdicts.items()))

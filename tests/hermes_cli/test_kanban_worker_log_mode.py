@@ -57,10 +57,16 @@ def test_existing_world_readable_log_and_its_backup_are_tightened(log_path, monk
     assert _mode(log_path) & 0o007 == 0
 
 
+def _make_shared_folder(folder: Path, mode: int = 0o2775) -> None:
+    folder.mkdir(parents=True)
+    # The temp folder may pass on a group this account is not in (macOS); chmod would then drop setgid.
+    os.chown(folder, -1, os.getegid())
+    folder.chmod(mode)
+
+
 def test_the_log_folder_loses_world_access_and_keeps_group_access(log_path):
     """A finished card's 0644 log is never reopened, so the folder has to close it off."""
-    log_path.parent.mkdir(parents=True)
-    log_path.parent.chmod(0o2775)
+    _make_shared_folder(log_path.parent)
     finished = log_path.with_name("t_finished.log")
     finished.write_bytes(b"old output\n")
     finished.chmod(0o644)
@@ -70,6 +76,54 @@ def test_the_log_folder_loses_world_access_and_keeps_group_access(log_path):
 
     assert _mode(log_path.parent) == 0o2770
     assert finished.read_bytes() == b"old output\n"
+
+
+def test_a_folder_of_a_group_the_account_is_not_in_keeps_setgid(log_path, tmp_path, monkeypatch):
+    """Without setgid new logs get the writer's own group, and the shared group cannot read them."""
+    _make_shared_folder(log_path.parent)
+    finished = log_path.with_name("t_finished.log")
+    rotated = log_path.with_name("t_finished.log.2")
+    linked = tmp_path / "elsewhere.log"
+    for old in (finished, rotated, linked):
+        old.write_bytes(b"old output\n")
+        old.chmod(0o644)
+    log_path.with_name("t_linked.log").symlink_to(linked)
+    kept = log_path.with_name("kept.logs")
+    kept.mkdir()
+    kept.chmod(0o755)
+    shared, real_chmod = log_path.parent.stat().st_gid, os.chmod
+
+    def chmod_outside_the_group(path, mode, **kwargs):
+        real_chmod(path, mode & ~stat.S_ISGID, **kwargs)  # what the kernel does, without an error
+
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(os, "getegid", lambda: shared + 1)
+    monkeypatch.setattr(os, "getgroups", lambda: [shared + 1])
+    monkeypatch.setattr(os, "chmod", chmod_outside_the_group)
+
+    with kbd._open_worker_log(SimpleNamespace(id="t_mode"), None) as f:
+        f.write(b"x")
+
+    assert _mode(log_path.parent) == 0o2775
+    assert (_mode(finished), _mode(rotated), _mode(log_path) & 0o007) == (0o640, 0o640, 0)
+    assert (_mode(linked), _mode(kept)) == (0o644, 0o755)
+
+
+@pytest.mark.parametrize("uid, before, after", [
+    (1000, 0o755, 0o750),  # nothing to lose without setgid
+    (0, 0o2775, 0o2770),  # root's chmod keeps it
+])
+def test_a_folder_of_another_group_is_closed_when_chmod_keeps_its_group(log_path, monkeypatch, uid, before, after):
+    _make_shared_folder(log_path.parent, before)
+    shared = log_path.parent.stat().st_gid
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
+    monkeypatch.setattr(os, "getegid", lambda: shared + 1)
+    monkeypatch.setattr(os, "getgroups", lambda: [shared + 1])
+
+    with kbd._open_worker_log(SimpleNamespace(id="t_mode"), None) as f:
+        f.write(b"x")
+
+    assert _mode(log_path.parent) == after
 
 
 def test_a_linked_log_folder_keeps_the_mode_its_owner_chose(log_path, tmp_path):

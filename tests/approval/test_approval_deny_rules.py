@@ -80,6 +80,7 @@ def test_git_global_options_do_not_hide_the_denied_subcommand(deny_config, clean
         "git -C $(git rev-parse --show-toplevel) push --force origin main",
         "cd /srv && sudo -E /usr/bin/git -C repo push --force origin main; true",
         "bash -c 'git -C /srv/repo push --force'",
+        "GIT -C /srv/repo push --force",
         'git -C "$(dirname "/srv/my repo/x")" push --force origin main',
         "git \\\n-C /srv/repo push --force origin main",
     ):

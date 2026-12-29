@@ -96,6 +96,35 @@ def test_a_post_build_failure_closes_the_child_it_was_setting_up(monkeypatch, fa
     assert [child for child, _ in closed] == built
 
 
+def test_build_children_binds_the_board_home_at_dispatch_without_a_persistence_handle(monkeypatch, tmp_path):
+    """A supported no-store parent exposes no persistence handle, yet the board home must
+    still be captured at dispatch in the parent scope: never resolved later under a
+    routed child's own HERMES_HOME, which would split one batch across two boards."""
+    built = []
+
+    def build(*, task_index, **_kwargs):
+        child = SimpleNamespace(name=f"child-{task_index}")
+        built.append(child)
+        return child
+
+    monkeypatch.setattr(spawn, "_build_child_preserving_parent_tools", build)
+    monkeypatch.setattr(spawn, "pin_child_service_tier", lambda child, creds: None)
+    parent_home = tmp_path / "parent-profile"
+    monkeypatch.setenv("HERMES_HOME", str(parent_home))
+    parent = SimpleNamespace(session_id="parent")  # supported no-store shape: no persistence
+
+    children, error = spawn._build_children(
+        [{"goal": "first"}, {"goal": "second"}], [None, None], [_route(), _route()],
+        top_role="leaf", max_iterations=5, parent_agent=parent, live_deleg_id=None, live_writers=[],
+    )
+    assert error is None and [child for _, _, child in children] == built
+    assert {child._delegation_board_home for child in built} == {str(parent_home)}
+
+    # A routed child's profile scope changes ambient HERMES_HOME later; the stamp stands.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "child-profile"))
+    assert {child._delegation_board_home for child in built} == {str(parent_home)}
+
+
 def test_build_children_mints_a_shared_board_id_when_live_transcripts_are_missing(monkeypatch, tmp_path):
     """The board batch id must not depend on optional transcript recording, and the board
     home is the parent-owned profile home pinned on every child."""

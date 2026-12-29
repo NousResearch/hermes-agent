@@ -18,6 +18,7 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from hermes_constants import get_hermes_home
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,21 @@ def _parent_live_home(parent_agent: Any) -> Optional[Path]:
         "(transcripts may land in a different profile, #91996)"
     )
     return None
+
+
+def _dispatch_board_home(parent_agent: Any) -> Path:
+    """Storage home of the shared board, bound once at dispatch in the parent scope.
+
+    Prefer the parent-owned persistence handle (the same handle the live transcripts
+    pin). A supported no-store session has no handle; the board then captures the
+    parent's ambient profile home here, on the dispatching thread and before any
+    child's route scope is entered, so every routed child of the batch stamps the
+    same home instead of resolving its own at tool call time.
+    """
+    pinned = _parent_live_home(parent_agent)
+    if pinned is not None:
+        return pinned
+    return Path(get_hermes_home())
 
 
 # Nested delegation is granted by depth/role in _build_child_agent, never by the
@@ -599,10 +615,11 @@ def _build_children(
     children = []
     # The board batch id is minted at dispatch, independent of optional live-transcript
     # recording (which is best-effort): the live batch id when transcripts exist, else a
-    # fresh one. The shared board home is the parent-owned profile home, the same handle
-    # the live transcripts use, so a routed child's own HERMES_HOME does not split the board.
+    # fresh one. The shared board home is bound at dispatch to the parent's profile home
+    # (its persistence handle when it has one, else the ambient parent context captured
+    # here), so a routed child's own HERMES_HOME does not split the board.
     board_batch_id = live_deleg_id or f"deleg_{uuid.uuid4().hex[:8]}"
-    board_home = _parent_live_home(parent_agent)
+    board_home = _dispatch_board_home(parent_agent)
     base_prompts: dict[tuple, str] = {}  # this fan-out only: the next one reads the context files afresh
     for i, t in enumerate(task_list):
         route = routes[i]
@@ -645,8 +662,7 @@ def _build_children(
             if route.report() is not None:
                 child._delegate_route = route.report()
             child._delegation_board_id = board_batch_id
-            if board_home is not None:
-                child._delegation_board_home = str(board_home)
+            child._delegation_board_home = str(board_home)
             if live_deleg_id:
                 child._delegation_id = live_deleg_id
                 _ident_ref = getattr(child, "_progress_identity_ref", None)

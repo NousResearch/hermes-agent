@@ -132,17 +132,24 @@ def _write(path: Path, entries: list[dict[str, Any]]) -> None:
 
 
 def _read_claims(path: Path) -> list[dict[str, Any]]:
-    """The claim register: one record per active lease (author, subject, ts, ttl)."""
-    if not path.exists():
-        return []
+    """The claim register: one record per active lease (author, subject, ts, ttl).
+
+    Only genuine absence means "no active claims". An existing register that cannot
+    be read or parsed raises instead of projecting an empty occupancy, so a caller
+    never overwrites live leases it could not see.
+    """
     try:
         with open(path, encoding="utf-8-sig") as handle:
             data = json.load(handle)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise ValueError(f"delegate_board claim register is unreadable: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"delegate_board claim register is malformed: {exc}") from exc
     records = data.get("claims") if isinstance(data, dict) else None
     if not isinstance(records, list):
-        return []
+        raise ValueError("delegate_board claim register is malformed: no claims list")
     return [record for record in records if isinstance(record, dict)]
 
 

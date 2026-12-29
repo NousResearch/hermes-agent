@@ -182,3 +182,27 @@ def test_home_pins_the_board_file_outside_ambient_hermes_home(tmp_path):
     assert board.entries("b1", home=shared)[0]["text"] == "shared finding"
     assert board.entries("b1") == []  # ambient HERMES_HOME is another profile
     assert board.board_path("b1", home=shared).parent == shared / "delegation-boards"
+
+
+def test_an_unreadable_claim_register_fails_the_claim_instead_of_clearing_it():
+    """Only genuine absence means empty. An existing register that cannot be read
+    must fail the operation explicitly, preserving the live leases it could not see."""
+    board.claim("b1", "task", "alpha", ttl_minutes=1440)
+    register = board._claims_path("b1")
+    register.chmod(0)
+    try:
+        with pytest.raises(ValueError, match="unreadable"):
+            board.claim("b1", "task", "beta")
+        with pytest.raises(ValueError, match="unreadable"):
+            board.active_claims("b1")
+    finally:
+        register.chmod(0o644)
+    assert [claim["author"] for claim in board.active_claims("b1")] == ["alpha"]
+
+
+def test_a_malformed_claim_register_is_not_read_as_empty():
+    board.claim("b1", "task", "alpha", ttl_minutes=1440)
+    board._claims_path("b1").write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed"):
+        board.claim("b1", "other", "beta")
+    assert board._claims_path("b1").read_text(encoding="utf-8") == "{not json"

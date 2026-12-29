@@ -169,3 +169,21 @@ def test_the_dispatch_board_home_wins_over_the_child_ambient_home(tmp_path, monk
     assert _call(alpha, action="post", text="parent-home finding")["ok"] is True
     listed = _call(beta, action="list")
     assert listed["count"] == 1 and listed["entries"][0]["text"] == "parent-home finding"
+
+
+def test_an_unreadable_claim_register_returns_a_tool_error():
+    """The tool boundary turns a failed register read into an explicit error, not an
+    empty conflict list that would overwrite the live lease."""
+    from agent import delegation_board as board
+
+    alpha, beta = _child("sa-0-aaaa1111"), _child("sa-1-bbbb2222")
+    assert _call(alpha, action="claim", subject="sub", ttl_minutes=1440)["ok"] is True
+    register = board._claims_path(BATCH)
+    register.chmod(0)
+    try:
+        out = _call(beta, action="claim", subject="sub")
+    finally:
+        register.chmod(0o644)
+    assert "error" in out and "unreadable" in out["error"]
+    listed = _call(beta, action="claim", subject="sub")
+    assert [claim["author"] for claim in listed["conflicts"]] == ["sa-0-aaaa1111"]

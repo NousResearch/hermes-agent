@@ -375,6 +375,20 @@ class TestFollowThroughBlock:
         assert self._block("nvidia/nemotron-3.5-super-vl") is None
         assert self._block("openai/gpt-6.3-astra", valid_tool_names=()) is None
 
+    def test_gpt_is_told_to_answer_fully_and_send_updates_only_where_a_person_reads_them(self):
+        from agent.model_guidance.follow_through import GPT_REPLY_GUIDANCE
+
+        def told(model, **fields):
+            fields = {"valid_tool_names": ["terminal"], "_tool_use_enforcement": "auto", **fields}
+            return GPT_REPLY_GUIDANCE in _stable_prompt(_make_agent(model=model, **fields))
+
+        gpt = "openai/gpt-6.3-astra"
+        assert told(gpt) and told(gpt, platform="telegram")
+        assert not any(told(gpt, **off) for off in (
+            {"platform": "cron"}, {"platform": "subagent"}, {"valid_tool_names": []}, {"_tool_use_enforcement": False},
+            {"platform": "api_server"}, {"platform": "curator"}, {"platform": "homeassistant"}, {"_oneshot_session": True}))
+        assert not told("anthropic/claude-opus-5.6") and not told("google/gemini-4-hydrogen")
+
     def test_scripted_runs_count_as_unattended_and_stay_so(self, monkeypatch):
         from gateway.session_finite import finite_turn_scope
 

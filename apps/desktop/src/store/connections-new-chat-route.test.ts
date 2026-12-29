@@ -32,22 +32,27 @@ vi.mock('@/hermes', async importOriginal => {
 })
 
 import { $activeConnectionId, _resetConnectionsForTests, selectConnection, setConnectionsRegistry } from './connections'
+import { $defaultProfileRoute } from './default-profile'
 import {
   activeGatewayConnectionId,
   closeSecondaryGateways,
   configureGatewayRegistry,
+  ensureGatewayForProfile,
   setPrimaryGateway,
-  setPrimaryGatewayConnection
+  setPrimaryGatewayConnection,
+  setPrimaryGatewayConnectionId
 } from './gateway'
 import {
   $activeGatewayProfile,
+  $newChatConnectionId,
+  $newChatProfile,
   $newChatRoute,
   $showAllProfiles,
   ensureGatewayAgent,
   newSessionInAgent,
   resolveNewChatOwnerRoute
 } from './profile'
-import { setConnection } from './session'
+import { $gatewayState, setConnection, setGatewayState } from './session'
 
 const registry: DesktopConnectionsRegistry = {
   version: 2,
@@ -106,6 +111,8 @@ beforeEach(async () => {
 afterEach(() => {
   closeSecondaryGateways()
   $newChatRoute.set(null)
+  $defaultProfileRoute.set(null)
+  window.history.replaceState({}, '', '/')
 })
 
 it('re-homes an explicit draft with the selected source, including the return trip', async () => {
@@ -208,4 +215,138 @@ it('does not let a superseded dial clear a newer explicit draft', async () => {
   await first
   expect($newChatRoute.get()).toEqual(route)
   expect(resolveNewChatOwnerRoute()).toEqual(route)
+})
+
+it('keeps an already-connected unnamed legacy backend instead of the saved remote primary', () => {
+  // Main resolves a legacy backend itself (an explicit default with no
+  // connectionId, or a remote the registry cannot name) and startup restore
+  // keeps it. New chat belongs on that source, not on the saved registry primary.
+  const gatewayState = $gatewayState.get()
+
+  try {
+    setPrimaryGatewayConnection(null)
+    setConnection({ ...descriptor('local'), connectionId: undefined, mode: 'remote' } as never)
+    setGatewayState('open')
+    $newChatRoute.set(null)
+    $newChatProfile.set(null)
+    $newChatConnectionId.set(null)
+
+    expect(activeGatewayConnectionId()).toBeNull()
+    expect(resolveNewChatOwnerRoute()).toBeNull()
+  } finally {
+    setGatewayState(gatewayState)
+  }
+})
+
+it('keeps an established unnamed legacy backend through a socket drop', () => {
+  const gatewayState = $gatewayState.get()
+
+  try {
+    setPrimaryGatewayConnection(null)
+    setConnection({ ...descriptor('local'), connectionId: undefined, mode: 'remote' } as never)
+    setGatewayState('closed')
+    $newChatRoute.set(null)
+    $newChatProfile.set('work')
+    $newChatConnectionId.set(null)
+
+    expect(activeGatewayConnectionId()).toBeNull()
+    expect(resolveNewChatOwnerRoute()).toBeNull()
+  } finally {
+    setGatewayState(gatewayState)
+  }
+})
+
+it('routes a genuine startup to the saved default connection AND profile before a connection resolves', () => {
+  setPrimaryGatewayConnectionId(null, null)
+  setConnection(null)
+  $defaultProfileRoute.set({ connectionId: 'office', profile: 'work' })
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'office', profile: 'work' })
+})
+
+it('lets the restart-on-connection window resolve its own target instead of the saved default', () => {
+  setPrimaryGatewayConnectionId(null, null)
+  setConnection(null)
+  $defaultProfileRoute.set({ connectionId: 'office', profile: 'work' })
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+  window.history.replaceState({}, '', '/?restarted=1')
+
+  expect(resolveNewChatOwnerRoute()).toBeNull()
+})
+
+it('routes a genuine startup to the saved remote primary before a connection resolves', () => {
+  setPrimaryGatewayConnection(null)
+  setConnection(null)
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'homelab', profile: 'default' })
+})
+
+it('pins a fresh draft to the registry source while the window route has not settled', () => {
+  // A boot, a primary apply or an SSH reconnect reseeds the primary route; the
+  // window is still attached to the registry source, and a null owner here made
+  // session creation (and every prompt in it) fall through the LEGACY profile
+  // door onto THIS machine's pool (HADESK-1362).
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+  setPrimaryGatewayConnectionId(null, null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'homelab', profile: 'default' })
+})
+
+it('keeps the legacy door on a legacy local secondary window instead of the remote primary', async () => {
+  // A local pooled profile socket has no registry connectionId. Pinning the
+  // remote registry primary there would move that profile's chat to 'homelab'.
+  Object.assign(window.hermesDesktop!, {
+    getConnection: vi.fn(async (profile?: string) => ({ ...descriptor('local', profile ?? 'default'), connectionId: undefined }))
+  })
+  getConnectionFor.mockImplementation(async ({ connectionId, profile }) =>
+    connectionId
+      ? descriptor(connectionId, profile)
+      : ({ ...descriptor('local', profile), connectionId: undefined } as never)
+  )
+  await ensureGatewayForProfile('work')
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toBeNull()
+})
+
+it('keeps the legacy door in an un-relayed Webapp tab', () => {
+  document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+  try {
+    setPrimaryGatewayConnectionId(null, null)
+    $newChatRoute.set(null)
+    $newChatProfile.set(null)
+    $newChatConnectionId.set(null)
+
+    expect(resolveNewChatOwnerRoute()).toBeNull()
+  } finally {
+    delete document.documentElement.dataset.hermesDesktopHost
+  }
+})
+
+it('keeps the legacy profile door while a This-device registry primary is attached', () => {
+  setConnectionsRegistry({ ...registry, primary: 'local' })
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+  setPrimaryGatewayConnectionId(null, null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toBeNull()
 })

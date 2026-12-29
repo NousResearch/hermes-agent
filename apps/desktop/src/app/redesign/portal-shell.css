@@ -40,11 +40,36 @@
   overflow: clip;
 }
 
-/* A zone's header is the 48px chat bar or a tab row; the zone itself paints the panel surface. */
+/* A zone header is the 48px chat bar or a tab row; the zone itself paints the surface. `container`
+   makes the header the inline-size query container for its own drag square: the content box already
+   excludes the wide trailing padding reserved for Windows/Linux window controls, so a narrow side
+   panel or split pane can hide the reserve instead of overflowing it (HADESK-1367). */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
+  container: portal-panel-header / inline-size;
   gap: 0.25rem;
   padding-inline: 0.5rem;
   background-color: transparent;
+}
+
+/* The header's reserved drag square: the width lives here, not in an inline style, so the container
+   query below can drop it when the bar is too narrow. */
+:root[data-shell='portal'] .portal-header-drag-handle {
+  min-inline-size: 3rem;
+}
+
+/* An inline-size under 18rem is a 280px side panel or a narrow right split once the WCO padding is
+   booked: no room left for the 48px square beside the tablist. */
+@container portal-panel-header (max-width: 18rem) {
+  .portal-header-drag-handle {
+    display: none;
+  }
+}
+
+/* The header's reserved window-drag square (HeaderDragReserve, HADESK-1367) keeps the window
+   grabbable when tabs fill the strip. A browser host has no titlebar to drag, so there it would only
+   open a 48px hole in the bar. */
+html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-drag-handle {
+  display: none;
 }
 
 /* 1px tab-bar bottom divider (Figma 2366:20737). */
@@ -1110,22 +1135,37 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 /* ── Zone tab strips ──────────────────────────────────────────────────────────────────────── */
 
-/* Multi-tab titlebar strip: speaks the same chrome tile family as the single-tab pill
-   (.portal-session-tab-title, Figma 16292:15297) — crisp r3 corners, quiet transparent inactive
-   tabs over the band, and a calm filled tile (--portal-surface-chrome + hairline rim) for the
-   active tab with no accent underline bar. */
+/* Multi-tab strip: quiet transparent inactive tabs over the header band, and a lifted active pill
+   that stays lighter than the surrounding band in both modes (HADESK-1364). In dark mode, 10%
+   light ink lifts cleanly over the stage, side panes, artwork, and Window Glass without punching
+   an opaque cutout. In light mode, --portal-surface-elevated (#ffffff) lifts above both the
+   #f9f9f9 conversation veil and the #fcfcfc new-chat landing veil instead of darkening like an
+   ink-10 chip. */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
   --pane-tab-strip-bg: transparent;
-  --pane-tab-active-bg: transparent;
+  --pane-tab-active-bg: var(--portal-nav-fill-selected);
   align-items: center;
   gap: 0.25rem;
   padding-inline: 0;
   background-color: transparent;
 }
 
+:root[data-shell='portal']:not(.dark) [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
+  --pane-tab-active-bg: var(--portal-surface-elevated);
+}
+
+:root[data-shell='portal']:not(.dark)[data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+  [data-tree-group]
+  > [data-panel-header]
+  [data-zone-tabstrip] {
+  --pane-tab-active-bg: color-mix(in srgb, var(--portal-surface-elevated) 82%, transparent);
+}
+
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tablist'] {
   align-items: center;
   gap: 0.25rem;
+  padding-block: 0.1875rem;
+  margin-block: -0.1875rem;
 }
 
 /* Feather overflowing tab edges smoothly into the scroll buttons instead of hard-clipping text. */
@@ -1254,15 +1294,25 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink-active);
 }
 
+/* Lifted active tab pill: crisp perimeter hairline and soft elevation shadow keep the selected
+   tab unmistakably elevated above transparent inactive tabs without clipping an underline inside
+   the rounded pill. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true'] {
-  background-color: var(--portal-nav-fill-selected);
-  box-shadow: none;
+  background-color: var(--pane-tab-active-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--portal-stroke-floating-menu),
+    0 1px 2px var(--portal-raw-shadow-8);
   color: var(--portal-nav-ink-active);
   font-weight: var(--portal-weight-medium);
 }
 
+/* Hovering the active tab keeps its lifted state without adding a darkening hover wash. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
-  background-color: var(--portal-nav-fill-selected);
+  background-color: var(--pane-tab-active-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--portal-stroke-floating-menu),
+    0 1px 2px var(--portal-raw-shadow-8);
+  color: var(--portal-nav-ink-active);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] :is([data-slot='pane-tab-scroll-left'], [data-slot='pane-tab-scroll-right']) {

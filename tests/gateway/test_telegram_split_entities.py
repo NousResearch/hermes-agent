@@ -89,6 +89,19 @@ async def test_overflow_edit_split_leaves_literal_markers_and_a_final_backslash_
     assert shown.count("*") == 1 and shown.endswith("C:\\"), shown[-30:]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unit", UNITS)
+async def test_overflow_edit_keeps_emphasis_styled_after_a_table_that_repeats_its_header(unit):
+    """The repeated header is not in the reply, so the split lost its place there and every entity cut
+    later in the message showed its literal markers."""
+    table = "| key | value |\n|---|---|\n" + "".join(f"| row{i} | value {i} |\n" for i in range(300))
+    for pad in range(0, 60, 3):
+        bot = _BotApi()
+        content = table + "\n" + "x" * pad + unit * (9000 // len(unit))
+        assert (await _adapter(bot).edit_message("4242", "99", content, finalize=True)).success
+        assert len(bot.calls) > 3 and _styled_everywhere(bot.calls), (pad, [text[-40:] for _, text in bot.calls])
+
+
 def _scanned_chars(monkeypatch, content: str) -> tuple[int, list[str], list[str]]:
     """Characters the raw split's emphasis tokenizer reads to split *content* (work done, not time)."""
     from gateway.platforms.base import BasePlatformAdapter, utf16_len

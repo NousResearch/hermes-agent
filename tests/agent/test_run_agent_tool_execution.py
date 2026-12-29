@@ -951,7 +951,7 @@ class TestHandleMaxIterations:
             worker.join(12)
 
     def test_interrupted_summary_ends_turn_interrupted_and_keeps_pending_message(self, agent, monkeypatch):
-        from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+        from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
         from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
         agent._cached_system_prompt = "You are helpful."

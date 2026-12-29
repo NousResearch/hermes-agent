@@ -60,7 +60,7 @@ import {
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
-import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { $activeGatewayProfile, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
@@ -130,7 +130,6 @@ import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
 import { checkLiveTurn } from './session-turn-probe'
 import { ackSessionWithOwnerHints, beginBotChatTurn, lightUnreadCompletion, rotateBotChatUnread } from './session-unread'
-import { $sessionListSpansProfiles } from './shell-policy'
 import { $portalShell } from './shell-variant'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
@@ -1719,10 +1718,10 @@ export function isBotChatSession(sessionId: null | string | undefined): boolean 
 }
 
 /** Pane/runtime caches use bare stored IDs: never retarget an open surface to another gateway's
- * same-ID session. Only the redesign's cross-profile list asks; classic opens as main does. A
- * verdict only: the internal open paths refuse quietly, the user's open says why. */
+ * same-ID session. Only a cross-profile list asks (the redesign, or classic's All Profiles); one
+ * profile's list opens as main does. A verdict only: internal opens refuse quietly, the user's says why. */
 export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionProfileRoute): boolean {
-  if (!owner?.connectionId || !$sessionListSpansProfiles.get()) {
+  if (!owner?.connectionId || $sessionListProfileScope.get() !== ALL_PROFILES) {
     return true
   }
 

@@ -489,7 +489,7 @@ class TestBridgeDispatch:
         })
         assert err is not None
 
-    @pytest.mark.parametrize("raw_args", ["", "  \n", None])
+    @pytest.mark.parametrize("raw_args", ["", "  \n", None, "null"])
     def test_resolve_underlying_call_treats_blank_arguments_as_no_arguments(self, raw_args):
         """An OpenAI-compatible gateway emitting ``arguments: ""`` for a parameterless deferred tool
         must execute with {} instead of looping on a JSON parse error (#83937); malformed
@@ -1053,3 +1053,38 @@ class TestDeferredCallSchemaProbe:
         }, calls)
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
+
+
+class TestRegression_OpenClaw143729_FlatArgumentsBesideEmptyWrapper:
+    """Local models sometimes emit an empty ``arguments`` wrapper while flattening the real
+    parameters to the top level; those parameters must reach the tool instead of ``{}``."""
+
+    def test_flat_parameters_survive_empty_or_missing_wrapper(self):
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        for shape in (
+            {"name": "read_file", "arguments": {}, "path": "/tmp/x"},
+            {"name": "read_file", "path": "/tmp/x"},
+            {"calls": [{"name": "read_file", "arguments": "{}", "path": "/tmp/x"}]},
+        ):
+            entries, err = normalize_tool_call_entries(shape)
+            assert err is None
+            assert entries == [{"name": "read_file", "arguments": {"path": "/tmp/x"}}]
+
+    def test_nested_wrapper_keeps_precedence_and_empty_call_stays_empty(self):
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        entries, _ = normalize_tool_call_entries({"name": "read_file", "arguments": {"path": "/a"}, "path": "/b"})
+        assert entries[0]["arguments"] == {"path": "/a"}
+        entries, _ = normalize_tool_call_entries({"name": "list_dir"})
+        assert entries[0]["arguments"] == {}
+
+    @pytest.mark.parametrize("beside", [
+        {"id": "call_1", "type": "function"}, {"index": 0}, {"parameters": {"path": "/a"}}, {"calls": [], "path": "/a"},
+    ], ids=["call_id", "index", "other_wrapper", "calls"])
+    def test_wrapper_fields_beside_an_empty_wrapper_are_not_parameters(self, beside):
+        """Reading these as parameters would break a call that takes none, or guess at what was meant."""
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        entries, err = normalize_tool_call_entries({"calls": [{"name": "list_dir", "arguments": {}, **beside}]})
+        assert err is None and entries == [{"name": "list_dir", "arguments": {}}]

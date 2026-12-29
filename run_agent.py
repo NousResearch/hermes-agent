@@ -120,6 +120,7 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
 from agent.turn_surface_tools import TurnSurfaceToolsMixin
@@ -184,6 +185,12 @@ def _review_queue_key(agent: Any) -> str:
     return str(getattr(agent, "session_id", None) or id(agent))
 
 
+def _flush_memory_manager_session(agent: Any, messages: Optional[list]) -> None:
+    """End-of-segment memory extraction for the memory providers only; the context engine is not told."""
+    if agent._memory_manager:
+        _quietly(lambda: agent._memory_manager.on_session_end(messages or []))
+
+
 def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> None:
     """Tell the context engine the session ended (flush DAG, close DBs) at the same lifecycle moment as the
     memory manager, so per-session engine state never leaks into the next session."""
@@ -223,12 +230,14 @@ class _StreamErrorEvent(Exception):
 class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
-    SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
-    TurnSurfaceToolsMixin,
+    SessionPersistenceMixin, CompressionFacadeMixin, CompactionHostDefaults, TurnFacadeMixin, VisionMessagePrepMixin,
+    ReasoningParamsMixin, TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
+    _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "
@@ -881,6 +890,10 @@ class AIAgent(
         review_run = prepare_background_review_run(self)
         if review_run is None:
             return
+        if focus is None and not explicit:
+            self._owed_background_review = (False, False)  # this automatic review pays any owed one
+            if not _review_should_defer(self, task_cfg):  # the idle queue keeps a deferred one itself
+                review_run.owed_scope = (review_memory, review_skills)
         try:
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,
@@ -920,7 +933,7 @@ class AIAgent(
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
                 return
             if not _review_should_defer(self, kwargs.get("task_cfg")):
-                return
+                return  # already owed to the turn that superseded it (finish_background_review_run)
             from agent.review_idle_queue import QUEUE
             # kwargs carries the incremented _requeue_attempts through the queue so the cap survives.
             QUEUE.enqueue(self, _review_queue_key(self), dict(kwargs))
@@ -961,11 +974,18 @@ class AIAgent(
         _notify_context_engine_session_end(self, messages)
 
     def commit_memory_session(self, messages: list | None = None) -> None:
-        """Flush end-of-session extraction on session_id rotation (/new, compression) without tearing providers
-        down."""
-        if self._memory_manager:
-            _quietly(lambda: self._memory_manager.on_session_end(messages or []))
+        """End the session for memory and the context engine at a real boundary (/new, session switch,
+        eviction) without tearing providers down."""
+        self.flush_memory_session(messages)
         _notify_context_engine_session_end(self, messages)
+
+    def flush_memory_session(self, messages: list | None = None) -> None:
+        """Flush end-of-segment memory extraction while the session continues (an in-place compaction).
+
+        The context engine is not told the session ended: its per-session state (the anti-thrash and
+        rapid-refill latches among it) must survive a compaction, or every commit erases the evidence
+        the next decision needs (#175334)."""
+        _flush_memory_manager_session(self, messages)
 
     def _sync_external_memory_for_turn(self, *, original_user_message: Any, final_response: Any, interrupted: bool,
                                        messages: list | None = None) -> None:
@@ -1455,6 +1475,8 @@ class AIAgent(
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
             request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
+            # Unadvertised: sent anyway, a route the tasks would not take is refused, never silently dropped.
+            model=function_args.get("model"), provider=function_args.get("provider"),
         )
 
     _invoke_tool = _forward("agent.agent_runtime_helpers", "invoke_tool")

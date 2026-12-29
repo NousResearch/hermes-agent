@@ -21,7 +21,7 @@ import pytest
 from hypothesis import HealthCheck, Phase, given, settings, strategies as st
 
 from agent.compaction.modes import prepared
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from persistence.conversation.messages import NewMessage, ReplaceMode
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation

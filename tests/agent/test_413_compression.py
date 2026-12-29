@@ -16,7 +16,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 
-from agent.context_compressor import SUMMARY_PREFIX, _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import SUMMARY_PREFIX, _DB_PERSISTED_MARKER
 from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent

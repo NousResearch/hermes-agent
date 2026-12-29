@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from agent.compaction.route_plan import RouteCompactionPlan
@@ -64,16 +64,24 @@ def _route_identity() -> tuple:
     return route + named + (str(pin or ""),)
 
 
+@runtime_checkable
+class _AuxCeilingHolder(Protocol):
+    """An engine carrying the summariser ceiling ``_lower_threshold_to_aux_context`` installed."""
+
+    _aux_context_ceiling: Optional[int]
+
+
 def _drop_stale_ceiling(agent: Any) -> None:
     """A warm agent met a compression route other than the one it probed: the ceiling it installed and
     any failure cooldown belong to the old summariser, so the trigger returns to the main window and the
     cooldown is cleared (in memory and in the session row) before the new probe."""
     agent._compression_feasibility_checked = False
+    from agent.compaction.protocols import CooldownEngine
     compressor = agent.context_compressor
-    clear_cooldown = getattr(compressor, "_clear_compression_failure_cooldown", None)
-    if callable(clear_cooldown):
-        clear_cooldown()
-    if getattr(compressor, "_aux_context_ceiling", None) is not None:
+    if isinstance(compressor, CooldownEngine):
+        compressor._clear_compression_failure_cooldown()
+    # ``_lower_threshold_to_aux_context`` installs the ceiling on any engine, so any engine holding one drops it.
+    if isinstance(compressor, _AuxCeilingHolder) and compressor._aux_context_ceiling is not None:
         compressor._aux_context_ceiling = None
         compressor.update_model(compressor.model, compressor.context_length, base_url=compressor.base_url,
                                 api_key=compressor.api_key, provider=compressor.provider,
@@ -86,7 +94,7 @@ def revalidate_compression_feasibility(agent: Any) -> None:
     before the first compaction on the new window rather than after it (#114707). A probe failure leaves the
     latch unset so the lazy probe at the next compaction re-raises hard rejections."""
     agent._compression_feasibility_checked = False
-    if not getattr(agent, "context_compressor", None):
+    if not agent.context_compressor:
         return
     route = compression_route_identity()
     try:
@@ -104,11 +112,11 @@ def ensure_compression_feasibility_checked(agent: Any, estimated_tokens: int) ->
     short sessions keep the probe-free cold start (#28957). A probe failure leaves the latch unset for the
     lazy probe in ``compress_context`` to re-raise hard rejections. A warm agent whose compression route moved
     since its last probe (side tasks follow the profile's config.yaml) probes again."""
-    if not getattr(agent, "context_compressor", None):
+    if not agent.context_compressor:
         return
     route = compression_route_identity()
-    if getattr(agent, "_compression_feasibility_checked", False):
-        probed = getattr(agent, "_compression_feasibility_route", None)
+    if agent._compression_feasibility_checked:
+        probed = agent._compression_feasibility_route
         if probed is None or route == probed:
             return
         _drop_stale_ceiling(agent)
@@ -128,8 +136,8 @@ def lazy_compression_feasibility_check(agent: Any) -> None:
     that recorded one; a hard rejection propagates to the caller. A latch with no recorded route (set
     before route tracking, or by a caller marking the agent checked) is trusted as it always was."""
     route = compression_route_identity()
-    if getattr(agent, "_compression_feasibility_checked", False):
-        probed = getattr(agent, "_compression_feasibility_route", None)
+    if agent._compression_feasibility_checked:
+        probed = agent._compression_feasibility_route
         if probed is None or route == probed:
             return
         _drop_stale_ceiling(agent)
@@ -142,7 +150,7 @@ def _direct_messages_for_pre_compress_memory(messages: Any) -> list[dict[str, An
     Summaries, tool rows and system messages are omitted; assistant prose is kept with ``tool_calls``
     stripped, and pure tool-call wrappers are dropped."""
     # Deferred import: context_compressor → turn_context → this module would form an import cycle.
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+    from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
     direct_messages: list[dict[str, Any]] = []
     for message in messages or []:
         if not isinstance(message, dict):
@@ -163,7 +171,7 @@ def _direct_messages_for_pre_compress_memory(messages: Any) -> list[dict[str, An
 def _emit_feasibility_notice(agent: Any, msg: str) -> None:
     """Store + emit a feasibility verdict once per distinct text: every main-runtime change re-probes, and an
     unchanged verdict must not re-warn on each `/model --once` restore or fallback cycle (#114707)."""
-    if getattr(agent, "_last_feasibility_notice", None) == msg:
+    if agent._last_feasibility_notice == msg:
         return
     agent._last_feasibility_notice = msg
     agent._compression_warning = msg
@@ -183,12 +191,14 @@ def _lower_threshold_to_aux_context(
     # Durable ceiling: update_model() recomputes threshold_tokens from the main model on every window
     # correction and re-applies this through _apply_threshold_tokens_cap() (#114707).
     compressor._aux_context_ceiling = aux_context
-    summary_target_ratio = getattr(compressor, "summary_target_ratio", None)
-    if getattr(compressor, "tail_mode", None) == "lean":
-        # Keep the window-relative policy owned by the compressor property.
-        compressor._tail_token_budget = None
-    elif isinstance(summary_target_ratio, (int, float)):
-        compressor.tail_token_budget = int(new_threshold * summary_target_ratio)
+    from agent.compaction.context_compressor import ContextCompressor as _CC
+    # Tail retention is a built-in policy: an external engine owns its own.
+    if isinstance(compressor, _CC):
+        if compressor.tail_mode == "lean":
+            # Keep the window-relative policy owned by the compressor property.
+            compressor._tail_token_budget = None
+        elif isinstance(compressor.summary_target_ratio, (int, float)):
+            compressor.tail_token_budget = int(new_threshold * compressor.summary_target_ratio)
     main_ctx = compressor.context_length
     if main_ctx:
         compressor.threshold_percent = new_threshold / main_ctx
@@ -201,17 +211,16 @@ def _lower_threshold_to_aux_context(
     # degenerate-window guard. Recommending a value those would override is silently ignored and this
     # warning would reappear every session — so mirror the compressor's own math and only offer the option
     # when the recomputed trigger actually fits the auxiliary model's context.
-    from agent.context_compressor import ContextCompressor as _CC
     recomputed_threshold = None
     if main_ctx and isinstance(compressor, _CC):
         recomputed_threshold = _CC._compute_threshold_tokens(
             main_ctx, _CC._effective_threshold_percent(main_ctx, safe_pct / 100),
-            getattr(compressor, "max_tokens", None),
+            compressor.max_tokens,
         )
     threshold_suggestion_viable = recomputed_threshold is None or recomputed_threshold <= aux_context
     # "model (provider)" labels for both sides; empty/"auto" provider falls back to the client's base_url hostname.
-    _main_model = getattr(agent, "model", "") or "?"
-    _main_provider = getattr(agent, "provider", "") or ""
+    _main_model = agent.model or "?"
+    _main_provider = agent.provider or ""
     _aux_provider_label = aux_provider if aux_provider and aux_provider != "auto" else ""
     if not _aux_provider_label:
         try:
@@ -251,9 +260,9 @@ def _lower_threshold_to_aux_context(
 def _aux_inherits_main_route(agent: Any, aux_model: str, aux_base_url: str) -> bool:
     """True when the auxiliary compression client is the main model on the main endpoint."""
     from hermes_cli.route_identity import normalize_route_base_url
-    if str(aux_model or "").strip().lower() != str(getattr(agent, "model", "") or "").strip().lower():
+    if str(aux_model or "").strip().lower() != str(agent.model or "").strip().lower():
         return False
-    main_base = normalize_route_base_url(str(getattr(agent, "base_url", "") or ""))
+    main_base = normalize_route_base_url(str(agent.base_url or ""))
     return not main_base or normalize_route_base_url(aux_base_url) == main_base
 
 
@@ -265,7 +274,7 @@ def _configured_compression_context_length(agent: Any) -> Optional[int]:
         raw = _get_auxiliary_task_config("compression").get("context_length")
     except Exception:
         logger.debug("Compression context_length unreadable; using the value from agent start", exc_info=True)
-        return getattr(agent, "_aux_compression_context_length_config", None)
+        return agent._aux_compression_context_length_config
     try:
         return int(raw) if raw is not None else None
     except (TypeError, ValueError):
@@ -278,13 +287,13 @@ def _configured_custom_providers(agent: Any) -> Optional[list]:
     never read the profile) or when config cannot be read."""
     from agent.auxiliary_task_config import _SESSION_AUXILIARY
     if _SESSION_AUXILIARY.get() is not None:
-        return getattr(agent, "_custom_providers", None)
+        return agent._custom_providers
     try:
         from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
         return get_compatible_custom_providers(load_config_readonly())
     except Exception:
         logger.debug("Provider entries unreadable; using the ones from agent start", exc_info=True)
-        return getattr(agent, "_custom_providers", None)
+        return agent._custom_providers
 
 
 def aux_window_below_trigger(agent: Any, aux_context: int, *, plan: Optional[RouteCompactionPlan] = None) -> bool:
@@ -349,15 +358,15 @@ def check_compression_model_feasibility(agent: Any) -> None:
             _emit_feasibility_notice(agent, msg)
             logger.warning("No auxiliary LLM provider for compression — summaries will be unavailable.")
             return
-        aux_base_url = str(getattr(client, "base_url", ""))
+        aux_base_url = str(client.base_url)
         # client.api_key may be a callable (Entra bearer); the resolver only needs a key
         # for live catalogue probes, so pass "" rather than mint a JWT for a lookup.
-        _raw_aux_key = getattr(client, "api_key", "")
+        _raw_aux_key = client.api_key
         aux_api_key = "" if (callable(_raw_aux_key) and not isinstance(_raw_aux_key, str)) else str(_raw_aux_key or "")
         # Resolve each model with its own provider so provider-specific paths (Bedrock table, OpenRouter API)
         # hit the correct client, not the main model's.
         _aux_provider = (
-            _aux_cfg_provider if _aux_cfg_provider and _aux_cfg_provider != "auto" else getattr(agent, "provider", "")
+            _aux_cfg_provider if _aux_cfg_provider and _aux_cfg_provider != "auto" else agent.provider
         )
         _aux_cfg_ctx = _configured_compression_context_length(agent)
         if _aux_cfg_ctx is None and _aux_inherits_main_route(agent, aux_model, aux_base_url):
@@ -387,7 +396,7 @@ def check_compression_model_feasibility(agent: Any) -> None:
                 agent, aux_model=aux_model, aux_context=aux_context, aux_provider=_aux_cfg_provider,
                 aux_base_url=aux_base_url,
             )
-        elif getattr(agent, "_last_feasibility_notice", None) is not None:
+        elif agent._last_feasibility_notice is not None:
             # Symmetric un-clamp: the summariser fits again, so the stale "auto-lowered" notice must not be
             # replayed (``replay_compression_warning``) for a session that is no longer clamped (#114707).
             agent._last_feasibility_notice = None
@@ -403,7 +412,7 @@ def replay_compression_warning(agent: Any) -> None:
     """Re-send the stored compression warning through ``status_callback``.
     Called once at the start of the first ``run_conversation()``, when the gateway callback (absent during
     ``__init__``) is finally wired."""
-    msg = getattr(agent, "_compression_warning", None)
+    msg = agent._compression_warning
     if msg and agent.status_callback:
         # Replayed as a classified diagnostic so every sink applies its own policy snapshot.
         from gateway.warning_notifications import DiagnosticText

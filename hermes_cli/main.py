@@ -45,6 +45,7 @@ _bootstrap_root = os.path.realpath(os.path.join(os.path.dirname(__file__), os.pa
 if _bootstrap_root not in sys.path:
     sys.path.insert(0, _bootstrap_root)
 from hermes_cli import _startup_fast
+from hermes_cli.stdio import tolerate_closed_stdout
 import itertools
 
 # A literal ``~``/``$VAR`` in HERMES_HOME (fish, or any quoted value) must become absolute
@@ -1352,15 +1353,14 @@ def _start_chat_background_prefetch() -> None:
         ).start()
 
 
-def _first_run_setup_guard(args) -> None:
-    """No provider configured: offer `hermes setup` (TTY) or exit 1 with guidance. A named profile is told
+def _first_run_setup_guard(args) -> bool:
+    """Offer setup and return provider readiness, or exit 1 on decline/non-TTY. A named profile is told
     its own fix: provider selection is per profile, and a bare `hermes config set` edits another home."""
     from agent.auxiliary_unavailable import no_provider_message_for_profile
     from hermes_cli.setup import is_interactive_stdin, print_noninteractive_setup_guidance
     profile_message = no_provider_message_for_profile()
-    print()
-    print(profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found.")
-    print()
+    msg = profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found."
+    print(f"\n{msg}\n")
     if profile_message is None:
         print("  Run:  hermes setup\n")
     if not is_interactive_stdin():
@@ -1374,9 +1374,10 @@ def _first_run_setup_guard(args) -> None:
         reply = "n"
     if reply in {"", "y", "yes"}:
         cmd_setup(args)
-        return
-    print()
-    print("You can run 'hermes setup' at any time to configure.")
+        if configured := _has_any_provider_configured():
+            print("Starting Hermes...")
+        return configured
+    print("\nYou can run 'hermes setup' at any time to configure.")
     sys.exit(1)
 
 
@@ -1411,8 +1412,7 @@ def cmd_chat(args):
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.
     # The classic prompt only fronts the classic CLI.
     provider_configured = _has_any_provider_configured()
-    if not use_tui and not provider_configured and not user_config_ignored():  # setup is refused under the flag
-        _first_run_setup_guard(args)
+    if not use_tui and not provider_configured and not user_config_ignored() and not _first_run_setup_guard(args):
         return
 
     _start_chat_background_prefetch()
@@ -1437,9 +1437,10 @@ def cmd_chat(args):
     _pin_kanban_board_env()
     from hermes_cli.observability.shared_metrics_consent import offer_consent_before_chat
 
-    # Not before setup: a blank install meets "Setup Required" first. The offer stays
-    # undecided, so it is asked on the first launch with a provider.
+    # Not before setup: a blank install meets "Setup Required" first and is asked on its next launch.
     if provider_configured:
+        from hermes_cli.key_only_route import adopt_and_tell
+        adopt_and_tell(args)
         offer_consent_before_chat(args)
     _confirm_startup_expensive_model_override(args)
 
@@ -3015,6 +3016,7 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+@tolerate_closed_stdout
 @survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
@@ -3038,7 +3040,6 @@ def main():
     # One TLS authority: trust the OS store before any outbound call resolves a
     # CA bundle (agent/ssl_verify.py). Never raises; False just means OpenSSL's paths.
     from agent.ssl_verify import install_truststore
-
     install_truststore()
 
     # Sweep stale ``hermes.exe.old.*`` quarantine files from previous Windows
@@ -3069,7 +3070,6 @@ def main():
             print(f"⚠ {problem}", file=sys.stderr)
     except Exception:
         import logging
-
         logging.getLogger(__name__).debug("pm startup check failed", exc_info=True)
 
     # NixOS container mode routes ALL invocations into the managed container. MUST run before

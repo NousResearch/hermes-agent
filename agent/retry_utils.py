@@ -498,6 +498,15 @@ def retry_error_source(error: Any) -> Any:
     return source if _status_of(source) == 429 else error
 
 
+def provider_forbids_retry(headers: Any, status_code: Optional[int], code: str, message: str) -> bool:
+    """Honor the SDK retry header and the gateway's explicit empty-answer replay warning."""
+    if headers and str(headers.get("x-should-retry") or "").strip().lower() == "false":
+        return True
+    return status_code is not None and 500 <= status_code < 600 and (
+        code == "empty_answer" or "the same request to the same model will likely end the same way" in message
+    )
+
+
 def unwrap_error_list(body: Any) -> Any:
     """``[{"error": {...}}]`` -> ``{"error": {...}}``: Google's OpenAI-compatible endpoints list-wrap every error."""
     if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict) and "error" in body[0]:

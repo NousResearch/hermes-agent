@@ -19,13 +19,19 @@ import itertools
 import os
 import re
 import shlex
+from pathlib import PurePath
 from typing import Iterable
 
-from agent.skill_utils import get_all_skills_dirs, iter_installed_skill_mds
+from agent.skill_utils import get_all_skills_dirs
+
+try:
+    from agent.skill_utils import iter_skill_index_entries
+except ImportError:  # agent.skill_utils was loaded before an update: guard with the walk it has
+    from agent.skill_utils import iter_skill_index_files as iter_skill_index_entries
 
 # Verbs whose every path operand is written (or removed/renamed).
 _WRITES_EVERY_OPERAND = frozenset({
-    "rm", "rmdir", "unlink", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
+    "rm", "rmdir", "truncate", "shred", "touch", "chmod", "chown", "chgrp", "chattr",
     "setfacl", "mkdir", "mv", "patch", "dos2unix", "unix2dos", "xattr", "ed", "ex", "vi", "vim",
     "nvim", "nano", "emacs"})
 # Verbs that write only to their LAST operand (the destination).
@@ -56,23 +62,26 @@ def _skill_usage():
 
 
 def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
-    """``(name, realpath)`` of skills in the active profile from ONE walk of the skills dirs; *names*
-    limits the result to them (None = every skill). Locks are keyed by directory name, so no
-    frontmatter is read."""
+    """``(name, path)`` of skills in the active profile from ONE walk of the skills dirs; *names*
+    limits the result to them (None = every skill). A name carried by several distinct real
+    directories yields one entry per directory, and a skill met through a link yields its real
+    directory and the place it is linked in. Locks are keyed by directory name, so no
+    frontmatter is read and a skill whose SKILL.md link lost its target stays guarded."""
     if names is not None and not names:
         return []
-    found: dict[str, str] = {}
+    found: set[tuple[str, str]] = set()
     for base in get_all_skills_dirs():
         if not base.is_dir():
             continue
-        for skill_md in iter_installed_skill_mds(base):
+        real_base = os.path.realpath(base)
+        for skill_md in iter_skill_index_entries(base, "SKILL.md"):
             name = skill_md.parent.name
             if names is not None and name not in names:
                 continue
-            if name in found:
-                continue
-            found[name] = os.path.realpath(skill_md.parent)
-    return sorted(found.items())
+            found.add((name, os.path.realpath(skill_md.parent)))
+            # A command can name a linked skill by its place under the skills dir instead.
+            found.add((name, os.path.normpath(os.path.join(real_base, os.path.relpath(skill_md.parent, base)))))
+    return sorted(found)
 
 
 def _guard_state() -> tuple[list[tuple[str, str]], str | None]:
@@ -136,13 +145,49 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
     real = os.path.realpath(path)
     if real == record or (ancestor == "any" and real != os.sep and _inside(record, real)):
         return RECORD_REFUSAL
+    # A link INSIDE a locked skill resolves elsewhere, yet writing through it changes the skill:
+    # judge the path as written and the entry's own place (parent resolved, last component kept) too.
+    plain = os.path.abspath(path)
+    spots = (real, plain, os.path.join(os.path.realpath(os.path.dirname(plain)), os.path.basename(plain)))
+    # Named through another way into the skill, such a link sits further up the path: every folder
+    # the path passes counts.
+    passed = [os.path.realpath(parent) for parent in PurePath(plain).parents]
     for name, root in locked:
-        if _inside(real, root):
+        if any(_inside(spot, root) for spot in (*spots, *passed)):
             return skill_refusal(name)
         if ancestor and real != os.sep and _inside(root, real) and (
-                ancestor == "any" or any(_inside(real, r) for r in _skills_roots())):
+                ancestor == "any" or any(_inside(spot, r) for r in _skills_roots() for spot in spots)):
             return skill_refusal(name)
     return None
+
+
+def _entries_on_the_way(path: str) -> set[str]:
+    """Every directory entry the system passes to reach *path*, each by its own place (parent
+    resolved, name kept): the folders above it, the links among them and what those pass in turn."""
+    entries: set[str] = set()
+    todo = [os.path.abspath(path)]
+    while todo:
+        step = PurePath(todo.pop())
+        for part in (step, *step.parents):
+            entry = os.path.join(os.path.realpath(part.parent), part.name)
+            if entry not in entries:
+                entries.add(entry)
+                if os.path.islink(entry):
+                    todo.append(os.path.join(os.path.dirname(entry), os.readlink(entry)))
+    return entries
+
+
+def _unlink_refusal(path: str, locked: list[tuple[str, str]], record: str) -> str | None:
+    """`unlink` takes away one directory entry and never what it points to, so above a locked skill
+    only an entry on the way to it (or to the lock record) counts, not a shortcut from elsewhere."""
+    entry = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    if os.path.islink(entry):  # it cannot take away a real folder
+        if entry in _entries_on_the_way(str(_skill_usage()._usage_file())):
+            return RECORD_REFUSAL
+        for name, root in locked:
+            if entry in _entries_on_the_way(root):
+                return skill_refusal(name)
+    return _hit(path, locked, record)
 
 
 def path_refusal(paths: Iterable[str]) -> str | None:
@@ -298,6 +343,9 @@ _RECURSIVE_COPY_FLAGS = re.compile(r"^(?:-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--
 
 
 def _check_file_verbs(verb: str, args: list[str], scope: _Scope) -> str | None:
+    if verb == "unlink":
+        return next((r for word in _operands(args) for path in _expand(word, scope.cwd, scope.env)
+                     if (r := _unlink_refusal(path, scope.locked, scope.record))), None)
     if verb in _WRITES_EVERY_OPERAND or verb == "tee":
         return scope.first_hit(_operands(args), ancestor="any" if verb in _RECURSIVE else "")
     if verb not in _WRITES_LAST_OPERAND:
@@ -417,9 +465,16 @@ def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
     skills_root = os.path.realpath(_skill_usage()._skills_dir())
     if ".usage.json" in text:
         return RECORD_REFUSAL
+
+    def named(path: str) -> bool:  # the path or something below it, not a neighbour that starts the same
+        return re.search(re.escape(path) + r"(?![\w.-])", text) is not None
+
     for name, root in locked:
         rel = os.path.relpath(root, skills_root) if skills_root and _inside(root, skills_root) else ""
-        if root in text or (rel and f"skills/{rel}" in text) or f"skills/{os.path.basename(root)}" in text:
+        # A linked skill's real directory may carry another name: under skills/ it goes by the
+        # skill's own, and by the directory's only where that one sits in a skills/ directory too.
+        own = {name, os.path.basename(root)} if os.path.basename(os.path.dirname(root)) == "skills" else {name}
+        if named(root) or (rel and named(f"skills/{rel}")) or any(named(f"skills/{n}") for n in own):
             return skill_refusal(name)
     return None
 

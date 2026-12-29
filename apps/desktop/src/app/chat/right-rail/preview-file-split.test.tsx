@@ -193,6 +193,25 @@ describe('Markdown links in classic splits', () => {
     expect(button.ownerDocument.activeElement).toBe(button)
   })
 
+  it.each(['background', 'unopened'])('cancels the link when the source is minimized (%s target)', async mode => {
+    const { finish, other } = await start('ab', mode === 'background' ? 'hidden' : 'other')
+    const target = tabFor('target.md')?.id
+    act(() => setTreeGroupMinimized('a', true))
+    const focused = press('b')
+    await finish()
+
+    expect(findGroup($layoutTree.get()!, 'a')?.minimized).toBe(true)
+    expect(active('a')).toBe(pane('source.md'))
+    expect(active('b')).toBe(other)
+    expect(tabFor('target.md')?.id).toBe(target)
+    if (mode === 'background') {
+      expect(findGroupOfPane($layoutTree.get()!, pane('target.md'))?.id).toBe('b')
+    }
+    expect($activeTreeGroup.get()).toBe('b')
+    expect(focused.ownerDocument.activeElement).toBe(focused)
+    expect(scroll).not.toHaveBeenCalled()
+  })
+
   it.each(['before', 'during'])('reuses a tab from a group minimized %s lookup in the source group', async timing => {
     const { finish, other } = await start('ab', timing === 'before' ? 'minimized' : 'target')
     const target = pane('target.md')

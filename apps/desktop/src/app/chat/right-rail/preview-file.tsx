@@ -509,7 +509,9 @@ async function openLinkedNote(target: string, groupId: string, filePath?: string
   const stopTab = origin ? undefined : $rightRailActiveTabId.listen(cancel)
   const stopSession = $focusedStoredSessionId.listen(cancel)
   const stopPane = $layoutTree.listen(next => {
-    if (sourcePane && (!next || findGroup(next, groupId)?.active !== sourcePane)) {
+    // Minimizing keeps the active tab, but a late reveal would reopen its group.
+    const source = next && findGroup(next, groupId)
+    if (sourcePane && (source?.active !== sourcePane || source.minimized)) {
       cancel()
     }
   })

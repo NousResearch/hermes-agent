@@ -207,27 +207,35 @@ def carried_compression_count(live, agent=None) -> int:
     return max(carried if isinstance(carried, int) else 0, own if isinstance(own, int) else 0)
 
 
-def note_compression(authority, ref, live, agent=None) -> None:
+def note_compression(authority, ref, live, agent=None, *, committed_target=None) -> None:
     """A committed (never an exact-retried) compress: one more compaction than the evicted agent saw
     (``agent``: the session's agent when the caller already holds it, e.g. one an eviction released)."""
     if agent is None:
         with contextlib.suppress(AttributeError, KeyError):  # a runner without an agent cache has none
             agent = authority.agent(ref)
     live.compression_count = carried_compression_count(live, agent) + 1
-    _store_compression_count(authority, ref, live.compression_count)
+    _store_compression_count(authority, ref, live, committed_target)
 
 
-def _store_compression_count(authority, ref, count: int) -> None:
-    """Keep the conversation's row at least at ``count`` (#146153): a compaction no local agent committed (the
-    gateway's own compress, whose compressor was never bound to the row) would otherwise be lost on restart,
-    when the live count is gone and the next agent restores the row's. Best-effort: the live count stands."""
+def _store_compression_count(authority, ref, live, committed_target) -> None:
+    """Keep the active transcript's row at least at the live count (#146153): a compaction no local agent committed
+    (the gateway's own compress, whose compressor was never bound to the row) would otherwise be lost on restart,
+    when the live count is gone and the next agent restores the row's. ``committed_target`` is the transcript a
+    canonical compress receipt names (after a reset it is not the logical id's tip); that commit counts from the
+    stored value when it leads a live count a restart left cold. Best-effort: the live count stands."""
     from gateway.session_persistence import authority_persistence
 
     with contextlib.suppress(Exception):  # health: allow BLE001 -- display bookkeeping never fails the commit
         lineage = authority_persistence(authority).lineage
-        target = lineage.tip(ref.session_id)
-        if count > lineage.compression_count(target):
-            lineage.set_compression_count(target, count)
+        from gateway.session_tui_reads import _context_id
+        target = committed_target or _context_id(authority, ref)
+        stored = lineage.compression_count(target)
+        # Only a new canonical receipt uses an unbound compressor. A background agent
+        # may already have counted its own commit before publishing the live frame.
+        if committed_target:
+            live.compression_count = max(live.compression_count, stored + 1)
+        if live.compression_count > stored:
+            lineage.set_compression_count(target, live.compression_count)
 
 
 def _transcript_mark(authority, ref) -> tuple:

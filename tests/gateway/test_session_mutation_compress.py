@@ -139,6 +139,9 @@ def run_compress_case(tmp_path, mode, in_place):
             assert await call('session.mutate', **params) == result
             assert len(peer.requests) == count
             assert (await call('session.stats', session_id=sid))['compression_count'] == 1  # retry: no recount
+            if mode == 'normal':
+                for i in range(5):
+                    await turn('NEXT_' + str(i))
             # Later mutations must target the current transcript, not a closed ancestor.
             after = await call('session.resume', session_id=sid)
             branch = await call('session.mutate', session_id=sid, request_id='branch-after-compress',
@@ -171,6 +174,16 @@ def run_compress_case(tmp_path, mode, in_place):
         async def retry(desc):
             async with websocket(home, desc) as ws:
                 assert (await rpc(ws, 'session.mutate', **params)).get('result') == result
+                if mode != 'normal':
+                    return
+                sid = params['session_id']
+                current = (await rpc(ws, 'session.resume', session_id=sid))['result']
+                second = await rpc(ws, 'session.mutate', **dict(params, request_id='second',
+                    expected_revision=current['revision'], expected_generation=current['execution_generation']))
+                assert second['result']['summary']['noop'] is False, second
+                with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
+                    assert db.execute('SELECT compression_count FROM sessions WHERE id=?',
+                                      (second['result']['target_session_id'],)).fetchone() == (2,)
         with daemon(root, home, env, barrier=False) as (_, desc):
             asyncio.run(retry(desc))
     finally:

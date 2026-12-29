@@ -1408,12 +1408,9 @@ def _browser_exec_in_sandbox(code: str, session: str, timeout_s: Any, task_id: O
         record_session_created_targets(cache_key, ran["created_targets"], cdp_url=ran["cdp_url"])
     if ran.get("timed_out"):
         return tool_error(_sandbox_timeout_message(timeout))
-    screenshot = None
-    for path in reversed(_IMAGE_PATH_RE.findall(ran["stdout"] or "")):
-        screenshot = harness_sandbox.copy_screenshot(
-            path, time.time() - started, Path(get_hermes_home()) / "cache" / "browser-use" / "sandbox-shots")
-        if screenshot:
-            break
+    screenshot = harness_sandbox.copy_screenshot(
+        list(reversed(_IMAGE_PATH_RE.findall(ran["stdout"] or ""))), time.time() - started,
+        Path(get_hermes_home()) / "cache" / "browser-use" / "sandbox-shots")
     return _exec_result(ran["stdout"], ran["stderr"], ran["returncode"], workspace=ran["workspace"],
                         session=session, extra={"harness": "sandbox"}, screenshot=screenshot)
 

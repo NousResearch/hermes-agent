@@ -237,21 +237,43 @@ def test_wrapper_reports_timeouts_out_of_band(tmp_path, body, timeout_s, expect_
 
 def test_screenshot_is_copied_out_by_bytes(sandbox, tmp_path):
     png = b"\x89PNG\r\n\x1a\nfake"
-    sandbox.reply = (0, base64.b64encode(png), b"")
-    out = hs.copy_screenshot("/home/pn/.config/browser-harness/tmp/shot.png", 12.0, tmp_path / "shots")
+    sandbox.reply = (0, b"2\n" + base64.b64encode(png), b"")
+    shot = "/home/pn/.config/browser-harness/tmp/shot.jpg"
+    out = hs.copy_screenshot(["/img/logo.png", shot, "/etc/passwd", shot], 12.0, tmp_path / "shots")
     assert out and Path(out).read_bytes() == png and Path(out).parent == tmp_path / "shots"
+    assert out.endswith(".jpg")  # the suffix of the path the sandbox picked
+    call, = sandbox.calls  # one exec, whatever the number of paths; non-images and repeats never reach it
+    assert call.argv[3:] == ["hermes-shot", "14", str(hs._SHOT_MAX_BYTES), "/img/logo.png", shot]
+
+
+def test_screenshot_copy_looks_at_a_bounded_number_of_paths(sandbox, tmp_path):
+    """Printed page HTML names hundreds of image paths: still one exec, of the paths printed last."""
+    sandbox.reply = (3, b"", b"")
+    paths = [f"/img/{n}.png" for n in range(500)]
+    assert hs.copy_screenshot(paths, 5.0, tmp_path) is None
     call, = sandbox.calls
-    assert call.argv[3:] == ["hermes-shot", "/home/pn/.config/browser-harness/tmp/shot.png", "14",
-                             str(hs._SHOT_MAX_BYTES)]
+    assert call.argv[6:] == paths[:hs._SHOT_CANDIDATES]
+
+
+def test_screenshot_copies_on_the_host_are_pruned(sandbox, tmp_path):
+    sandbox.reply = (0, b"1\n" + base64.b64encode(b"img"), b"")
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    for n in range(hs._SHOT_COPIES_KEPT + 5):
+        (shots / f"sandbox-{1000 + n}-old.png").write_bytes(b"old")
+    out = hs.copy_screenshot(["/tmp/shot.png"], 5.0, shots)
+    kept = sorted(p.name for p in shots.iterdir())
+    assert len(kept) == hs._SHOT_COPIES_KEPT and Path(out).name in kept
+    assert "sandbox-1000-old.png" not in kept and f"sandbox-{1000 + hs._SHOT_COPIES_KEPT + 4}-old.png" in kept
 
 
 def test_screenshot_copy_refuses_more_than_the_limit(sandbox, tmp_path, monkeypatch):
     monkeypatch.setattr(hs, "_SHOT_MAX_BYTES", 8)
-    sandbox.reply = (0, base64.b64encode(b"\x89PNG" + b"x" * 20), b"")
-    assert hs.copy_screenshot("/tmp/big.png", 5.0, tmp_path) is None
+    sandbox.reply = (0, b"1\n" + base64.b64encode(b"\x89PNG" + b"x" * 20), b"")
+    assert hs.copy_screenshot(["/tmp/big.png"], 5.0, tmp_path) is None
 
 
-@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("stat"), reason="POSIX shell script")
+@pytest.mark.platforms("linux")  # the scripts run in the Linux sandbox: GNU timeout, stat -c, base64
 def test_shot_script_refuses_symlinks_and_bounds_its_read(tmp_path):
     """A fresh symlink to a large old file must not pass the age/size checks (they would read the link)."""
     big = tmp_path / "old.png"
@@ -260,21 +282,27 @@ def test_shot_script_refuses_symlinks_and_bounds_its_read(tmp_path):
     link = tmp_path / "x.png"
     link.symlink_to(big)
 
-    def shot(path, max_bytes):
-        return subprocess.run(["bash", "-c", hs._SHOT_SCRIPT, "hermes-shot", str(path), "60", str(max_bytes)],
+    def shot(max_bytes, *paths):
+        return subprocess.run(["bash", "-c", hs._SHOT_SCRIPT, "hermes-shot", "60", str(max_bytes), *map(str, paths)],
                               capture_output=True, timeout=30, check=False)
-    assert shot(link, 100_000).returncode == 3
+    assert shot(100_000, link).returncode == 3
+    assert shot(100_000, big).returncode == 3  # old
     fresh = tmp_path / "fresh.png"
     fresh.write_bytes(b"y" * 50)
-    ok = shot(fresh, 100)
-    assert ok.returncode == 0 and base64.b64decode(ok.stdout) == b"y" * 50
-    assert shot(fresh, 10).returncode == 3
+    # The first usable path of several wins, and the script says which one it was.
+    ok = shot(100, tmp_path / "missing.png", link, big, fresh, tmp_path / "later.png")
+    position, _, encoded = ok.stdout.partition(b"\n")
+    assert ok.returncode == 0 and position == b"4" and base64.b64decode(encoded) == b"y" * 50
+    assert shot(10, fresh).returncode == 3
+    alias = tmp_path / "alias.png"
+    alias.symlink_to(fresh)
+    assert shot(100, alias).returncode == 3  # a link is never followed, whatever it points at
 
 
 def test_screenshot_copy_skips_stale_and_non_images(sandbox, tmp_path):
     sandbox.reply = (3, b"", b"")
-    assert hs.copy_screenshot("/tmp/old.png", 5.0, tmp_path) is None
-    assert hs.copy_screenshot("/etc/passwd", 5.0, tmp_path) is None
+    assert hs.copy_screenshot(["/tmp/old.png"], 5.0, tmp_path) is None
+    assert hs.copy_screenshot(["/etc/passwd"], 5.0, tmp_path) is None
     assert len(sandbox.calls) == 1  # the non-image path never reaches the sandbox
 
 
@@ -300,7 +328,7 @@ def test_browser_exec_runs_in_sandbox_and_never_on_host(no_host_harness, monkeyp
     recorded = []
     monkeypatch.setattr(hs, "route_refusal", lambda local, cdp_env_set: None)
     monkeypatch.setattr(hs, "run", fake_run)
-    monkeypatch.setattr(hs, "copy_screenshot", lambda path, age, dest: None)
+    monkeypatch.setattr(hs, "copy_screenshot", lambda paths, age, dest: None)
     monkeypatch.setattr(bu_cli, "record_session_created_targets",
                         lambda key, targets, cdp_url: recorded.append((key, targets, cdp_url)))
     out = json.loads(bu_cli.browser_exec("print('hi')", session="r7k2", task_id="t"))

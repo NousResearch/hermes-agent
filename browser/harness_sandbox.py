@@ -22,7 +22,6 @@ from __future__ import annotations
 import base64
 import logging
 import re
-import shlex
 import subprocess
 import time
 import uuid
@@ -64,14 +63,21 @@ _WRAPPER = (
     'printf "%s\\n" "' + _TARGETS_MARKER + '" >&2; cat "$t" >&2 2>/dev/null; rm -f "$t"; exit $rc'
 )
 
-# $1 path, $2 max age seconds, $3 max bytes: base64 of the file when it is a fresh, bounded regular file.
-# A symlink is refused outright (its own mtime/size are not the target's), and at most max+1 bytes are read,
-# so a file grown or swapped after the checks is still bounded; the host rejects anything over the limit.
+# $1 max age seconds, $2 max bytes, then candidate paths: the position of the first one that is a fresh, bounded
+# regular file, a newline, and its base64; exit 3 when none is. One exec for all of them: printed page text can
+# name hundreds of image paths. A symlink is skipped outright (its own mtime/size are not the target's), and at
+# most max+1 bytes are read, so a file grown or swapped after the checks is still bounded; the host rejects
+# anything over the limit.
 _SHOT_SCRIPT = (
-    '[ -L "$1" ] && exit 3; [ -f "$1" ] || exit 3; now=$(date +%s); m=$(stat -L -c %Y "$1") || exit 3; '
-    '[ $((now - m)) -le "$2" ] || exit 3; s=$(stat -L -c %s "$1") || exit 3; [ "$s" -le "$3" ] || exit 3; '
-    'head -c $(( $3 + 1 )) "$1" | base64 | tr -d "\\n"'
+    'age=$1; max=$2; shift 2; now=$(date +%s); i=0; for p in "$@"; do i=$((i + 1)); '
+    '[ -L "$p" ] && continue; [ -f "$p" ] || continue; m=$(stat -L -c %Y "$p") || continue; '
+    '[ $((now - m)) -le "$age" ] || continue; s=$(stat -L -c %s "$p") || continue; [ "$s" -le "$max" ] || continue; '
+    'echo "$i"; head -c $((max + 1)) "$p" | base64 | tr -d "\\n"; exit 0; done; exit 3'
 )
+# Paths of one call's output that are looked at (the last ones printed), and host copies kept per profile.
+_SHOT_CANDIDATES = 40
+_SHOT_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+_SHOT_COPIES_KEPT = 20
 
 
 class SandboxHarnessError(RuntimeError):
@@ -194,27 +200,37 @@ def _split_status(stderr: str) -> tuple[str, Optional[str]]:
     return head.rstrip("\n") + rest, status.strip() or None
 
 
-def copy_screenshot(path: str, max_age_s: float, dest_dir: Path) -> Optional[str]:
-    """Copy a screenshot the sandbox harness wrote (fresh, bounded) to ``dest_dir`` on the host; its host path
-    or None. Only the bytes cross: the host never opens a sandbox path."""
+def copy_screenshot(paths: list[str], max_age_s: float, dest_dir: Path) -> Optional[str]:
+    """Copy the first of ``paths`` that is a screenshot the sandbox harness just wrote (fresh, bounded) to
+    ``dest_dir`` on the host; its host path or None. Only the bytes cross: the host never opens a sandbox path."""
     from browser.session_sandbox import exec_target
     from terminal_backends import streams
-    suffix = Path(path).suffix.lower()
-    if suffix not in (".png", ".jpg", ".jpeg", ".webp"):
+    paths = [p for p in dict.fromkeys(paths) if Path(p).suffix.lower() in _SHOT_SUFFIXES][:_SHOT_CANDIDATES]
+    if not paths:
         return None
     try:
         env, user = exec_target()
-        proc = streams.run_in(env, ["bash", "-c", _SHOT_SCRIPT, "hermes-shot", path,
-                                    str(int(max_age_s) + 2), str(_SHOT_MAX_BYTES)], user=user, timeout=30)
+        proc = streams.run_in(env, ["bash", "-c", _SHOT_SCRIPT, "hermes-shot", str(int(max_age_s) + 2),
+                                    str(_SHOT_MAX_BYTES), *paths], user=user, timeout=30)
         if proc.returncode != 0:
             return None
-        data = base64.b64decode(proc.stdout, validate=True)
+        position, _, encoded = proc.stdout.partition(b"\n")
+        suffix = Path(paths[int(position) - 1]).suffix.lower()
+        data = base64.b64decode(encoded, validate=True)
         if len(data) > _SHOT_MAX_BYTES:  # grew or was swapped after the in-sandbox size check
             return None
         dest_dir.mkdir(parents=True, exist_ok=True)
         out = dest_dir / f"sandbox-{int(time.time())}-{uuid.uuid4().hex[:8]}{suffix}"
         out.write_bytes(data)
+        _prune_copies(dest_dir)
         return str(out)
     except Exception as exc:  # a lost screenshot must not fail the call
-        logger.debug("harness_sandbox: screenshot copy of %s failed: %s", shlex.quote(path), exc, exc_info=True)
+        logger.debug("harness_sandbox: screenshot copy failed: %s", exc, exc_info=True)
         return None
+
+
+def _prune_copies(dest_dir: Path) -> None:
+    """Keep the newest copies only: on the host the harness overwrites one file, here every call adds one.
+    The names start with the copy time, so they sort by age."""
+    for old in sorted(dest_dir.glob("sandbox-*"), reverse=True)[_SHOT_COPIES_KEPT:]:
+        old.unlink(missing_ok=True)

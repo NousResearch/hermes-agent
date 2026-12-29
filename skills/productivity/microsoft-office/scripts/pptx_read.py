@@ -14,6 +14,7 @@ import sys
 
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.shapes.picture import Picture
 from pptx.util import Emu
 
 
@@ -52,7 +53,8 @@ def slide_record(index, slide):
             rec["tables"].append(
                 [[cell.text for cell in row.cells]
                  for row in shape.table.rows])
-        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+        # Not shape_type: a picture in a placeholder reports PLACEHOLDER.
+        if isinstance(shape, Picture):
             try:
                 img = shape.image
                 rec["images"].append({"filename": img.filename,
@@ -74,7 +76,7 @@ def export_images(prs, out_dir):
     written = []
     for i, slide in enumerate(prs.slides):
         for j, shape in enumerate(iter_shapes(slide.shapes)):
-            if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
+            if not isinstance(shape, Picture):
                 continue
             try:
                 img = shape.image

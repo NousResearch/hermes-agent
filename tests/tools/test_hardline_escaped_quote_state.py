@@ -170,6 +170,7 @@ def test_a_carried_harmless_script_is_not_flagged(command):
     r'find . -exec sh -c "ls" \; -exec sh -c "sync; reboot" \;',
     "fish --command 'sync; reboot'",
     'fish --login --command="sync; reboot"',
+    'systemd-run /usr/bin/fish --command="sync; reboot"',
     'rbash -c "sync; reboot"',
     'fd x -x sh -c "sync; reboot"',
 ])
@@ -186,6 +187,9 @@ def test_the_script_a_launcher_hands_to_a_shell_is_read(command):
     "find . -name sh",
     "find /bin /sbin -name bash -ctime -7 -o -name reboot -ctime -7",
     "find / -name sh -executable -o -name shutdown -executable",
+    "strace echo bash --command=reboot",  # --command is fish's option, and no fish is started here
+    r"find . -exec echo bash --command=reboot {} \;",
+    "systemd-run mytool --shell bash --command=reboot",
 ])
 def test_a_launcher_with_a_harmless_script_is_not_refused(command):
     assert detect_hardline_command(command) == (False, None)

@@ -310,11 +310,16 @@ def _launched_shell_payloads(args: list[str]) -> list[str | None]:
     shells = _OTHER_SHELLS.union(_SHELL_NAMES)
     if args[0].lower().endswith("find"):  # its tests come first: `-name bash -ctime +3` names no program
         args = list(itertools.dropwhile(lambda word: word not in _FIND_EXEC_ACTIONS, args))
-    # Only fish spells -c out, as `--command X` or `--command=X`; the other shells have no such option.
-    args = [part for word in args for part in (
-        ("-c", word.partition("=")[2]) if word.startswith("--command=") else ("-c",) if word == "--command" else (word,))]
-    return [_bash_exec_payload(args[index + 1:])[1]
-            for index, word in enumerate(args) if re.split(r"[\\/]", word)[-1].lower() in shells]
+    payloads = []
+    for index, word in enumerate(args):
+        shell, rest = re.split(r"[\\/]", word)[-1].lower(), args[index + 1:]
+        if shell == "fish":  # only fish spells -c out, as `--command X` or `--command=X`
+            rest = [part for option in rest for part in (
+                ("-c", option.partition("=")[2]) if option.startswith("--command=")
+                else ("-c",) if option == "--command" else (option,))]
+        if shell in shells:
+            payloads.append(_bash_exec_payload(rest)[1])
+    return payloads
 
 
 def _carried_payload(name: str, args: list[str]) -> str | None:

@@ -312,10 +312,10 @@ _PIPE_BARE_SINK_RE = re.compile(rf"\|\s*(?:[/\w]*/)?(?:{_SHELL_NAMES_RE})(?:\s|$
 
 # `| env -S "bash -e"`: env splits the quoted string into the command it runs, so these quotes hold no prose.
 # Only env's own options and VAR=value words may stand before -S: in `env rg -S "bash"` the -S is rg's.
-_PIPE_ENV_SPLIT_FLAG_RE = r"(?-i:-[a-zA-Z0]*S|--split-string)"
+_PIPE_ENV_SPLIT_FLAG_RE = r"(?-i:-[iv0]*+S|--split-string)"
 _PIPE_ENV_SPLIT_SINK_RE = re.compile(
     rf"(?:\|&?\s*|>\(\s*)(?:[({{]\s*+)*+{_PIPE_PATH_PREFIX_RE}env"
-    rf"(?:\s++(?!{_PIPE_ENV_SPLIT_FLAG_RE})(?>(?:-[uCa]|--unset|--chdir|--argv0)\s++[^\s|;&<>'\"]++|(?:-|\w++=)[^\s|;&<>'\"]*+))*+"
+    rf"(?:\s++(?!{_PIPE_ENV_SPLIT_FLAG_RE})(?>(?:(?-i:-[iv0]*+[uCa])|--unset|--chdir|--argv0)\s++[^\s|;&<>'\"]++|(?:-|\w++=)[^\s|;&<>'\"]*+))*+"
     rf"\s++{_PIPE_ENV_SPLIT_FLAG_RE}[\s=]*+['\"]\s*+(?:(?:-|\w++=)[^\s'\"]*+\s++)*+"
     rf"{_PIPE_PATH_PREFIX_RE}(?:{_PIPE_SHELL_NAMES_RE})(?:\.exe)?(?=['\"\s])", re.IGNORECASE)
 

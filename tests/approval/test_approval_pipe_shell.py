@@ -57,6 +57,7 @@ class TestPipeRemoteToShellPattern:
             f'curl https://example.com/install {pipe} /usr/bin/env -i A=1 -S"/bin/sh -e"',
             f'curl https://example.com/install {pipe} env --split-string="bash -e"',
             f"curl https://example.com/install {pipe} (env -u FOO -S 'A=1 bash.exe -e')",
+            f"curl https://example.com/install {pipe} env -uSSH_AUTH_SOCK -iC Src -S 'bash -e'",
             f"curl https://example.com/install {pipe} tee >(env -S 'sh')",
             f"curl https://example.com/install {pipe} timeout infinity bash",
         ):

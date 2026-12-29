@@ -82,6 +82,9 @@ def main():
         else:
             (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
         return int(os.environ.get('HANDOFF_EXIT', '0'))
+    if os.environ.get('HANDOFF_OUTPUT'):   # a run that stops before its commit point
+        print(os.environ['HANDOFF_OUTPUT'], flush=True)
+        return int(os.environ.get('HANDOFF_EXIT', '0'))
     print('Update complete!', flush=True)
     return 0
 if __name__ == '__main__':
@@ -171,6 +174,16 @@ def test_nonzero_exit_after_the_commit_point_is_installed_with_a_followup(tmp_pa
     else:
         assert code == 130, out
         assert (result['ok'], result['exit_code']) == (False, 130), result
+
+
+@pytest.mark.platforms('windows')
+def test_unanswered_github_is_named_instead_of_the_exit_code(tmp_path: Path) -> None:
+    """The line ``hermes update`` really prints for an unanswered fetch reaches the update window."""
+    from hermes_cli.update_cmd_git import GITHUB_UNREACHABLE_NOTICE
+    code, out, _, result, _ = _handoff(tmp_path, HANDOFF_OUTPUT=GITHUB_UNREACHABLE_NOTICE, HANDOFF_EXIT='1')
+    assert code == 1, out
+    assert (result['ok'], result['exit_code']) == (False, 1), result
+    assert result['message'].startswith("Update failed: GitHub couldn't be reached."), result
 
 
 @pytest.mark.platforms('windows')

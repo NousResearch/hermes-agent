@@ -382,34 +382,31 @@ class GatewaySessionCommandsMixin:
 
         _old_sid = old_entry.session_id if old_entry else None
         from gateway.session_automation import move_route_wakes, route_owner_lock
-        async with route_owner_lock(self, _old_sid):
-            new_entry = await self.async_session_store.reset_session(session_key)
-            await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
-            paused_count = await paused_followers(self, _old_sid)
+        # Telegram DM topic lane: the binding follows the route at once, inside the publication, so a message
+        # arriving meanwhile does not switch the topic back. The guarded bind is serialized with a handoff's:
+        # one that checked its route before this switch cannot write after it (#156538).
+        with self._telegram_topic_publication(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            async with route_owner_lock(self, _old_sid):
+                new_entry = await self.async_session_store.reset_session(session_key)
+                await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
+                paused_count = await paused_followers(self, _old_sid)
+            had_session = new_entry is not None
+            if new_entry is None:  # no existing session: create one
+                new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
+            await self._bind_topic_after_reset(source, new_entry)
         await self._fire_session_reset_hooks(source, session_key, _old_sid,
-                                             new_entry.session_id if new_entry else None)
+                                             new_entry.session_id if had_session else None)
         # Scoped to the profile serving this source so a multiplexed /new banner reports the
         # profile's model, not the base config's.
         try:
             session_info = await asyncio.to_thread(self._reset_notice_session_info, source)
         except Exception:
             session_info = ""
-        if new_entry:
-            default_header = t("gateway.reset.header_default")
-        else:  # no existing session: create one
-            new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
-            default_header = t("gateway.reset.header_new")
+        default_header = t("gateway.reset.header_default" if had_session else "gateway.reset.header_new")
         header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
         _title_arg = event.get_command_args().strip()
         if _title_arg and self.persistence is not None and new_entry:
             header = await self._reset_titled_header(header, new_entry.session_id, _title_arg)
-        # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses
-        # the fresh session instead of switching back to the old one.
-        if await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:
-            try:
-                await asyncio.to_thread(self._record_telegram_topic_binding, source, new_entry)
-            except Exception:
-                logger.debug("Failed to rebind Telegram topic after /new", exc_info=True)
         _new_sid = new_entry.session_id if new_entry else None
         # Plugin on_session_reset hook (new session guaranteed to exist); best-effort.
         await self._fire_plugin_session_reset(source, session_key, _old_sid, _new_sid)
@@ -424,6 +421,15 @@ class GatewaySessionCommandsMixin:
             body += t("gateway.reset.paused_left", count=paused_count, discard=discard_command_for(source),
                       session_id=active_authority(self).logical_owner(_old_sid))
         return EphemeralReply(f"{body}{_tip_line}")
+
+    async def _bind_topic_after_reset(self, source: SessionSource, new_entry) -> None:
+        """/new's topic-binding write; best-effort, and nothing when a newer switch already took the topic."""
+        try:
+            await asyncio.to_thread(
+                self._bind_telegram_topic_if_route_holds,  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source, new_entry, reason="/new")
+        except Exception:
+            logger.warning("Failed to rebind Telegram topic after /new", exc_info=True)
 
     async def _reset_titled_header(self, header: str, session_id: str, title_arg: str) -> str:
         """``/new <title>``: titled header on success, else the header plus a rejection note."""

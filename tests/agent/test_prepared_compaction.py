@@ -101,7 +101,11 @@ def _grow(msgs: list, n: int, size: int = 1200, tag: str = "new") -> list:
 
 def _agent(cc, tokens: int = 19500):
     cc.last_prompt_tokens = tokens
-    return SimpleNamespace(context_compressor=cc, compression_enabled=True, api_mode="chat_completions")
+    # platform / _delegate_depth / _persist_disabled / _native_compaction_rejected: defaults the real AIAgent
+    # always carries (init, or ``CompactionHostDefaults``).
+    return SimpleNamespace(context_compressor=cc, compression_enabled=True, api_mode="chat_completions",
+                           platform=None, _delegate_depth=0, _persist_disabled=False,
+                           _native_compaction_rejected=False)
 
 
 def _prepare(cc, msgs, tokens: int = 19500):

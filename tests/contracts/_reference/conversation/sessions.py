@@ -290,6 +290,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             compression_ineffective_count=row.get("compression_ineffective_count", 0),
             compression_recovery_deadline=row.get("compression_recovery_deadline"),
             compression_overload_streak=row.get("compression_overload_streak", 0),
+            compression_count=row.get("compression_count", 0),
             profile_name=row.get("profile_name"),
             transport_profile=row.get("transport_profile"),
             archived=bool(row["archived"]),

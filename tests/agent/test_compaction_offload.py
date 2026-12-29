@@ -156,7 +156,9 @@ def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
 
     c._generate_summary = _summary
     c.last_prompt_tokens = c.threshold_tokens - 1
-    agent = SimpleNamespace(context_compressor=c, compression_enabled=True, api_mode="chat_completions")
+    # platform / _delegate_depth / _persist_disabled: init defaults the real AIAgent always carries.
+    agent = SimpleNamespace(context_compressor=c, compression_enabled=True, api_mode="chat_completions", tools=None,
+                            platform=None, _delegate_depth=0, _persist_disabled=False)
     thread = pc.maybe_prepare(agent, msgs, origin="tool-batch")
     assert thread is not None
     thread.join(5.0)
@@ -205,7 +207,7 @@ def test_manual_and_automatic_compression_preserve_commit_and_force_contracts(tr
     summary = {"headline": "Compressed", **({flag: True} if flag else {})}
     compress = MagicMock(return_value=(history[-2:], None))
     agent = SimpleNamespace(_compress_context=compress, compression_summary=summary,
-                            _compression_skipped_due_to_lock=False)
+                            _compression_skipped_due_to_lock=False, context_compressor=None, tools=None)
 
     result = compress_now(agent, history, CompressRequest(), trigger=trigger)
 

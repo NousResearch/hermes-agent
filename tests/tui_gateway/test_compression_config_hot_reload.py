@@ -25,12 +25,17 @@ def _session_with_compressor(**compression_ctor):
         **compression_ctor,
     )
     agent = SimpleNamespace(
+        api_mode=None,
+        base_url=None,
         model="gpt-5.6-sol",
         provider="openai-codex",
         context_compressor=compressor,
         compression_enabled=True,
         compression_idle_compact_after_seconds=0,
         codex_responses_native_compaction=False,
+        _native_compaction_rejected=False,
+        runtime_capabilities=None,
+        capabilities={},
         codex_responses_compact_threshold=200_000,
     )
     return {
@@ -159,12 +164,17 @@ def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):
         quiet_mode=True,
     )
     agent = SimpleNamespace(
+        api_mode=None,
+        base_url=None,
         model="unset-test-model",
         provider="",
         context_compressor=compressor,
         compression_enabled=True,
         compression_idle_compact_after_seconds=0,
         codex_responses_native_compaction=False,
+        _native_compaction_rejected=False,
+        runtime_capabilities=None,
+        capabilities={},
         codex_responses_compact_threshold=200_000,
     )
     session = {"agent": agent, "session_key": "session-unset"}
@@ -204,6 +214,7 @@ def _neutral_session(**compression_ctor):
         **compression_ctor,
     )
     agent = SimpleNamespace(
+        api_mode=None,
         model="unset-test-model",
         provider="",
         base_url="",
@@ -211,6 +222,9 @@ def _neutral_session(**compression_ctor):
         compression_enabled=True,
         compression_idle_compact_after_seconds=0,
         codex_responses_native_compaction=False,
+        _native_compaction_rejected=False,
+        runtime_capabilities=None,
+        capabilities={},
         codex_responses_compact_threshold=200_000,
     )
     return {"agent": agent, "session_key": "session-unset"}, compressor
@@ -399,12 +413,17 @@ def test_apply_live_compression_config_is_self_contained():
     from tui_gateway.session_compression import _apply_live_compression_config
 
     agent = SimpleNamespace(
+        api_mode=None,
+        base_url=None,
         model="unset-test-model",
         provider="",
         context_compressor=None,
         compression_enabled=True,
         compression_idle_compact_after_seconds=0,
         codex_responses_native_compaction=False,
+        _native_compaction_rejected=False,
+        runtime_capabilities=None,
+        capabilities={},
         codex_responses_compact_threshold=200_000,
     )
     _apply_live_compression_config(agent, {"compression": {"enabled": True}})

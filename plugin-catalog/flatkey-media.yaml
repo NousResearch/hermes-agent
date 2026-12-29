@@ -1,10 +1,10 @@
 name: flatkey-media
 title: Flatkey pictures and videos
 repo: https://github.com/flatkey-ai/hermes-flatkey
-sha: "95e72424e5e2c1958cf5f7e6883fe21daf6a2550"
+sha: "41a33b4097d7097c894b44654eb383e48959957e"
 subdir: media
-version: "1.0.0"
-description: "Make and change pictures and make short videos from a Hermes chat with a Flatkey account: Seedance, Kling, Wan, HappyWan and MiniMax H3 for videos, Seedream and Gemini image models for pictures. The skill looks up the price before anything is made. Portable package with Flatkey's hosted MCP server, a sign-in in the browser and one skill; settings and text only, no code. Submitted by Flatkey, the operator of the service. Disclosure: Prompts, settings and the links you pass go to console.flatkey.ai and from there to the service that runs the model. Every picture and clip spends the account's prepaid balance; Hermes asks before each tool call unless you remember the approval or bypass approvals. The hosted tools can change outside this commit. Hermes stores the browser sign-in. This package adds no telemetry."
+version: "1.0.1"
+description: "Make and change pictures and make short videos from a Hermes chat with one account at Flatkey, an AI infrastructure platform: Nano Banana 3, GPT Image and Seedream for pictures, Seedance, Kling, Wan, HappyWan and MiniMax H3 for videos. The skill looks up the price before anything is made. Portable package with Flatkey's hosted MCP server, a sign-in in the browser and one skill; settings and text only, no code. Submitted by Flatkey, the operator of the service. Disclosure: Prompts, settings and the links you pass go to console.flatkey.ai and from there to the service that runs the model. Every picture and clip spends the account's prepaid balance; Hermes asks before each tool call unless you remember the approval or bypass approvals. The hosted tools can change outside this commit. Hermes stores the browser sign-in. This package adds no telemetry."
 maintainer: Flatkey (flatkey-ai)
 tier: community
 category: tools

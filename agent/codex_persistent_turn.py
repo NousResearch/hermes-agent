@@ -31,7 +31,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 PERSISTENT_OPEN, PERSISTENT_CLOSE = "<persistent_mode>", "</persistent_mode>"
 REPLACEMENT_NOTICE = "These persistent-mode instructions replace all previously provided persistent-mode instructions."
@@ -41,6 +41,10 @@ STATE_ATTR = "_codex_persistent_turn_state"
 SAVED_ATTR = "_codex_persistent_turn_saved"
 # The saved state from before the updates of a request the endpoint has not answered yet.
 UNSENT_ATTR = "_codex_persistent_turn_unsent"
+# How many ledger updates the request built last carries (a Responses request; other modes never pass here).
+_BUILT_ATTR = "_codex_persistent_turn_built"
+# The session whose saved row this agent looked for and did not find.
+_NO_ROW_ATTR = "_codex_persistent_turn_no_row"
 META_PREFIX = "codex.persistent_turn.v1."
 # True on the agent while it builds its iteration-limit summary request.
 SUMMARY_ATTR = "_iteration_summary_request"
@@ -96,6 +100,15 @@ class PersistentTurnState:
     renewal: Optional[float] = None
     catalog: Optional[tuple] = None     # last resolved (instructions, budget) for unread-catalog requests
     ledger: list[_Ledger] = field(default_factory=list)
+    measured: int = 0                   # leading ledger entries the provider's current usage reading includes
+    # ``(the reading before it, entries carried)`` of an answered request: ``measured`` once its reading is in
+    pending: Optional[tuple[Optional[list[int]], int]] = None
+
+
+class ProjectedRequest(NamedTuple):
+    """A request dispatch may build, and its updates that the token pressure leaves out."""
+    body: dict[str, Any]
+    unmeasured: list[dict[str, Any]]
 
 
 def _hash(value: Any) -> str:
@@ -202,17 +215,21 @@ def ordinary_reasoning(model: Any) -> Optional[dict]:
         return None
 
 
-def _side_request(agent: Any) -> bool:
-    """Not the chat's own turn on its own route: a delegated subagent, a fork of the chat (the background
-    review, a ``/btw`` side question, a plugin's fork or side question: every fork names its origin on its
-    agent), a request on a fallback provider, the iteration-limit summary. A turn Hermes starts in the chat
-    itself (a finished delegation, a notification, a wake-up) names no origin on the agent: the chat's own."""
+def _side_agent(agent: Any) -> bool:
+    """Not the chat's own agent: a delegated subagent, a fork of the chat (the background review, a ``/btw`` side
+    question, a plugin's fork or side question: every fork names its origin on its agent). A turn Hermes starts in
+    the chat itself (a finished delegation, a notification, a wake-up) names no origin on the agent."""
     depth, origin = getattr(agent, "_delegate_depth", 0), getattr(agent, "_turn_origin", None)
     return ((isinstance(depth, int) and depth > 0) or (isinstance(origin, str) and bool(origin))
             or getattr(agent, "side_agent", False) is True  # /bg and the other background agents
-            or getattr(agent, "_memory_write_origin", None) == "background_review"  # the skill curator
-            or any(getattr(agent, flag, False) is True
-                   for flag in (SUMMARY_ATTR, "_provider_fallback_active", "_pre_agent_fallback")))
+            or getattr(agent, "_memory_write_origin", None) == "background_review")  # the skill curator
+
+
+def _side_request(agent: Any) -> bool:
+    """Not the chat's own turn on its own route: any request of a :func:`_side_agent`, a request on a fallback
+    provider, the iteration-limit summary."""
+    return _side_agent(agent) or any(getattr(agent, flag, False) is True
+                                     for flag in (SUMMARY_ATTR, "_provider_fallback_active", "_pre_agent_fallback"))
 
 
 @contextlib.contextmanager
@@ -273,6 +290,7 @@ def _validate_ledger(state: PersistentTurnState, items: list[Any]) -> None:
         if entry.span > len(items) or _hash(items[:entry.span]) != entry.prefix_hash:
             # History before this update changed (compaction/edit): the model no longer sees it.
             del state.ledger[index:]
+            state.measured = min(state.measured, index)
             state.mode_known = state.budget_known = False
             state.mode_hash = state.budget_instr_hash = state.budget_deadline_hash = None
             return
@@ -330,7 +348,7 @@ def _generated_text(text: Any) -> bool:
 def _state_to_json(state: PersistentTurnState) -> str:
     data = {k: getattr(state, k) for k in ("session_id", "mode_known", "mode_hash", "budget_known",
                                            "budget_instr_hash", "budget_deadline_hash", "turn_id",
-                                           "turn_start", "renewal")}
+                                           "turn_start", "renewal", "measured", "pending")}
     data["catalog"] = list(state.catalog) if state.catalog is not None else None
     data["ledger"] = [{"anchor": e.anchor, "prefix_hash": e.prefix_hash, "span": e.span,
                        "texts": [i["content"][0]["text"] for i in e.items]} for e in state.ledger]
@@ -351,12 +369,20 @@ def _state_from_json(raw: Optional[str], session_id: Any) -> Optional[Persistent
                 return None
             ledger.append(_Ledger(e["anchor"], e["prefix_hash"], [_developer(t) for t in texts], e["span"]))
         catalog = data.get("catalog")
+        measured = data.get("measured", len(ledger))  # a row saved before this was kept: all included
+        pending = data.get("pending")
+        if pending is not None:
+            before, carried = pending
+            if not isinstance(carried, int) or not (before is None or [type(n) for n in before] == [int, int]):
+                return None
+            pending = (before, carried)
         state = PersistentTurnState(
             session_id=session_id, mode_known=bool(data.get("mode_known")), mode_hash=data.get("mode_hash"),
             budget_known=bool(data.get("budget_known")), budget_instr_hash=data.get("budget_instr_hash"),
             budget_deadline_hash=data.get("budget_deadline_hash"), turn_id=data.get("turn_id"),
             turn_start=data.get("turn_start"), renewal=data.get("renewal"),
-            catalog=tuple(catalog) if isinstance(catalog, list) and len(catalog) == 2 else None, ledger=ledger)
+            catalog=tuple(catalog) if isinstance(catalog, list) and len(catalog) == 2 else None, ledger=ledger,
+            measured=max(0, min(int(measured), len(ledger))), pending=pending)
         for name in ("mode_hash", "budget_instr_hash", "budget_deadline_hash", "turn_id"):
             if getattr(state, name) is not None and not isinstance(getattr(state, name), str):
                 return None
@@ -382,11 +408,32 @@ def _read_state(agent: Any, session_id: Any) -> tuple[Optional[PersistentTurnSta
     return state, raw if state is not None else None
 
 
+def _session_state(agent: Any, *, load: bool = True) -> Optional[PersistentTurnState]:
+    """This session's live state. A rebuilt agent (eviction after a reasoning change, resume) picks it up from the
+    saved row, with the undo record of updates not answered yet; ``load=False`` leaves the agent as it is."""
+    session_id = getattr(agent, "session_id", None)
+    state = getattr(agent, STATE_ATTR, None)
+    if isinstance(state, PersistentTurnState) and state.session_id == session_id:
+        return state
+    state, raw = _read_state(agent, session_id)
+    if state is None or not load:
+        return state
+    setattr(agent, STATE_ATTR, state)
+    setattr(agent, SAVED_ATTR, raw)
+    unsent = json.loads(raw).get("unsent") if raw else None
+    if isinstance(unsent, str):
+        setattr(agent, UNSENT_ATTR, unsent)
+    return state
+
+
 def _save_state(agent: Any, state: PersistentTurnState) -> None:
     store = _meta_store(agent)
     if store is None or not isinstance(state.session_id, str) or not state.session_id:
         return
     raw = _state_to_json(state)
+    unsent = getattr(agent, "__dict__", {}).get(UNSENT_ATTR)
+    if unsent is not None:  # a rebuilt agent can still take the updates back
+        raw = json.dumps({**json.loads(raw), "unsent": unsent}, sort_keys=True, separators=(",", ":"))
     if getattr(agent, SAVED_ATTR, None) == raw:
         return
     try:
@@ -394,6 +441,44 @@ def _save_state(agent: Any, state: PersistentTurnState) -> None:
         setattr(agent, SAVED_ATTR, raw)
     except Exception:  # keep the in-memory ledger; the next request retries the write
         logging.getLogger(__name__).debug("Could not save Persistent turn state", exc_info=True)
+
+
+def _reading(agent: Any) -> Optional[list[int]]:
+    """The provider usage reading the agent holds: the transcript length it priced and its prompt count. None
+    without one. Unlike the anchor object, this survives a rebuilt agent."""
+    anchor = getattr(agent, "_usage_anchor", None)
+    return [int(anchor.get(key) or 0) for key in ("base_count", "prompt_tokens")] if isinstance(anchor, dict) else None
+
+
+def _measured(agent: Any, state: PersistentTurnState) -> int:
+    """How many leading ledger entries the current usage reading includes: those the request it answered carried,
+    however old they are. After an answer the reading is a new one if it prices another transcript length or more
+    tokens. Otherwise the answer may have given none (refused, truncated, no usage): repricing the old reading (a
+    pruned body, a discarded reply) only lowers its count. The smaller number holds in both cases."""
+    if state.pending is None:
+        return state.measured
+    before, carried = state.pending
+    current = _reading(agent)
+    is_new = current is not None and (before is None or current[0] != before[0] or current[1] > before[1])
+    return min(carried if is_new else min(state.measured, carried), len(state.ledger))
+
+
+def _settle_measured(agent: Any, state: PersistentTurnState) -> None:
+    state.measured, state.pending = _measured(agent, state), None
+
+
+def unmeasured_updates(agent: Any, items: Any, *, measured: bool,
+                       state: Optional[PersistentTurnState] = None) -> list[dict[str, Any]]:
+    """The ledger updates among the request's ``items`` that its token pressure leaves out. A provider reading
+    (``measured``) includes those the request it answered carried (:func:`_measured`). A rough figure counts
+    transcript rows only."""
+    state = state or getattr(agent, STATE_ATTR, None)
+    if state is None or not isinstance(items, list):
+        return []
+    sent = {part["text"] for item in items if _role(item) == "developer" and isinstance(item.get("content"), list)
+            for part in item["content"] if isinstance(part, dict) and isinstance(part.get("text"), str)}
+    return [item for entry in state.ledger[_measured(agent, state) if measured else 0:]
+            for item in entry.items if item["content"][0]["text"] in sent]
 
 
 def _advance(state: PersistentTurnState, base: list[Any], api_kwargs: dict[str, Any], agent: Any,
@@ -436,28 +521,68 @@ def _with_ledger(state: PersistentTurnState, base: list[Any]) -> list[Any]:
     return rebuilt
 
 
-def project_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *,
-                                  now: Optional[float] = None) -> Optional[dict[str, Any]]:
-    """The request :func:`apply_codex_persistent_turn` would make of ``api_kwargs``, for pricing it before it is
-    built: the agent, its ledger and the saved row stay as they are, and the account catalog is not fetched.
-    None when the added context is unknown: no catalog has been read yet. Every update of the ledger is priced as
-    replayed: dispatch still normalises rows (whitespace, merged users), so these are not the bytes its history
-    check reads. A caller skips it for a request that :func:`request_reasoning` sets aside."""
-    items, session_id = api_kwargs.get("input"), getattr(agent, "session_id", None)
-    if not isinstance(items, list) or not persistent_turn_eligible(agent, api_kwargs.get("model")):
-        return api_kwargs
-    state: Optional[PersistentTurnState] = getattr(agent, STATE_ATTR, None)
-    if state is not None and state.session_id == session_id:
-        state = copy.deepcopy(state)
-    else:
-        state, _raw = _read_state(agent, session_id)
+def _cached_catalog(agent: Any, model: str) -> tuple[bool, Optional[tuple]]:
+    """``(fresh, what _resolve_catalog will find)``, without a fetch. Not fresh: dispatch has to read the catalog
+    again. A fresh catalog that does not list the model finds None, and dispatch keeps the last texts."""
+    from agent import codex_service_tiers as tiers
+    from agent.model_metadata import _codex_oauth_token_fingerprint
+    token, base_url = getattr(agent, "api_key", None), str(getattr(agent, "base_url", "") or "")
+    if not isinstance(token, str) or not token:
+        return False, None
+    record = tiers._catalogs.get(_codex_oauth_token_fingerprint(token, base_url))
+    if record is None or time.time() - record.fetched_at >= tiers._TTL:
+        return False, None
+    return True, tiers.persistent_messages_for_model(token, base_url, model)
+
+
+def project_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, measured: bool = True,
+                                  now: Optional[float] = None) -> Optional[list[ProjectedRequest]]:
+    """The requests :func:`apply_codex_persistent_turn` may make of ``api_kwargs``, for pricing them before one is
+    built; all of them have to fit. The agent, its ledger and the saved row stay as they are, and the account
+    catalog is not fetched. Usually there is one. Two things only dispatch learns can make it send the full
+    instructions again, so each adds the largest request it can lead to:
+
+    * the ledger's history check fails here. Dispatch still normalises rows (whitespace, merged users), so that
+      does not prove a rewrite; if it is one, at least the last update goes.
+    * the cached catalog has expired: its texts may come back changed (priced at their known size).
+
+    None when the added context is unknown: no catalog has been read yet. ``measured`` as in
+    :func:`unmeasured_updates`. A caller skips it for a request that :func:`request_reasoning` sets aside."""
+    items = api_kwargs.get("input")
+    model = str(api_kwargs.get("model") or "")
+    if not isinstance(items, list) or not persistent_turn_eligible(agent, model):
+        return [ProjectedRequest(api_kwargs, [])]
+    state = _session_state(agent, load=False)
     active = _persistent_requested(api_kwargs)
-    if state is None:
-        return None if active else api_kwargs
+    if state is None and not active:
+        return [ProjectedRequest(api_kwargs, [])]
+    state = copy.deepcopy(state) if state is not None else PersistentTurnState(
+        session_id=getattr(agent, "session_id", None))
+    _settle_measured(agent, state)
+    fresh, found = _cached_catalog(agent, model) if active else (True, None)
+    if found is not None:
+        state.catalog = found
     if active and state.catalog is None:
         return None
-    _advance(state, items, api_kwargs, agent, time.time() if now is None else float(now))
-    return {**api_kwargs, "input": _with_ledger(state, items)}
+    states = [state]
+    rewritten = copy.deepcopy(state)
+    _validate_ledger(rewritten, items)
+    if len(rewritten.ledger) < len(state.ledger):
+        rewritten.ledger = copy.deepcopy(state.ledger[:-1])
+        rewritten.measured = min(state.measured, len(rewritten.ledger))
+        states.append(rewritten)
+    if not fresh:
+        changed = copy.deepcopy(state)
+        changed.mode_hash, changed.budget_instr_hash = "", ""  # no text has this hash: both are sent again
+        states.append(changed)
+    now = time.time() if now is None else float(now)
+    projected = []
+    for possible in states:
+        _advance(possible, items, api_kwargs, agent, now)
+        body = {**api_kwargs, "input": _with_ledger(possible, items)}
+        projected.append(ProjectedRequest(
+            body, unmeasured_updates(agent, body["input"], measured=measured, state=possible)))
+    return projected
 
 
 def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model: Any = None,
@@ -475,22 +600,21 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
     state: Optional[PersistentTurnState] = getattr(agent, STATE_ATTR, None)
     effective_model = str(model or api_kwargs.get("model") or getattr(agent, "model", "") or "")
     session_id = getattr(agent, "session_id", None)
+    setattr(agent, _BUILT_ATTR, 0)
     if state is not None and state.session_id != session_id:
         reset_codex_persistent_turn(agent)
-        state = None
     if not persistent_turn_eligible(agent, effective_model) or getattr(agent, "_persistent_set_aside", False) is True:
         return api_kwargs  # a side request: no Persistent items, and the chat's ledger stays as it is
     active = _persistent_requested(api_kwargs)
     if not isinstance(items, list):
         return api_kwargs
-    if state is None:  # a rebuilt agent (eviction after a reasoning change, resume) picks up the session's ledger
-        state, raw = _read_state(agent, session_id)
-        if state is None and not active:
+    state = _session_state(agent)
+    if state is None:
+        if not active:
             return api_kwargs
-        if state is not None:
-            setattr(agent, SAVED_ATTR, raw)
-        state = state or PersistentTurnState(session_id=session_id)
+        state = PersistentTurnState(session_id=session_id)
         setattr(agent, STATE_ATTR, state)
+    _settle_measured(agent, state)  # before the history check below can trim the ledger
     now = time.time() if now is None else float(now)
     base = list(items)
     unsent = None if not active or UNSENT_ATTR in getattr(agent, "__dict__", {}) else _state_to_json(state)
@@ -503,24 +627,42 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
     _save_state(agent, state)
     if state.ledger:
         api_kwargs["input"] = _with_ledger(state, base)
+        setattr(agent, _BUILT_ATTR, len(state.ledger))
     return api_kwargs
 
 
 def reset_codex_persistent_turn(agent: Any) -> None:
     """Forget the ledger (new session / ``/new``); the next Persistent request sends full context."""
-    for attr in (STATE_ATTR, SAVED_ATTR, UNSENT_ATTR):
+    for attr in (STATE_ATTR, SAVED_ATTR, UNSENT_ATTR, _BUILT_ATTR, _NO_ROW_ATTR):
         if hasattr(agent, attr):
             delattr(agent, attr)
 
 
 def request_accepted(agent: Any) -> None:
     """The endpoint answered the request: the updates it first carried are part of the conversation. An
-    answer to a request that was set aside, or from a fallback provider, says nothing about them: they
-    stay unanswered."""
-    if getattr(agent, "_persistent_set_aside", False) is True or any(
-            getattr(agent, flag, False) is True for flag in ("_provider_fallback_active", "_pre_agent_fallback")):
+    answer to a request without them (set aside, on another model or route, from a fallback provider) says
+    nothing about them: they stay unanswered. Called on every route before the answer's usage is read: the
+    usage reading it may give includes the updates this request carried and no others."""
+    own = getattr(agent, "__dict__", {})
+    carried = own.pop(_BUILT_ATTR, 0)
+    if (getattr(agent, "api_mode", None) != "codex_responses" or getattr(agent, "_persistent_set_aside", False) is True
+            or any(getattr(agent, flag, False) is True for flag in ("_provider_fallback_active", "_pre_agent_fallback"))):
+        carried = 0  # the count, if any, is a lost request's
+    session_id = getattr(agent, "session_id", None)
+    if STATE_ATTR in own and own[STATE_ATTR].session_id != session_id:
+        reset_codex_persistent_turn(agent)
+    if STATE_ATTR not in own and (_side_agent(agent) or own.get(_NO_ROW_ATTR, own) == session_id):
+        return  # a fork's reading is not the chat's, and most chats never had a ledger
+    state = _session_state(agent)
+    if state is None:
+        setattr(agent, _NO_ROW_ATTR, session_id)
         return
-    getattr(agent, "__dict__", {}).pop(UNSENT_ATTR, None)
+    if carried:
+        own.pop(UNSENT_ATTR, None)
+    _settle_measured(agent, state)
+    if carried != state.measured:
+        state.pending = (_reading(agent), carried)
+    _save_state(agent, state)
 
 
 def _persistent_request(api_kwargs: Any) -> bool:
@@ -553,6 +695,9 @@ def _take_back_unsent(agent: Any) -> None:
     unsent = getattr(agent, "__dict__", {}).pop(UNSENT_ATTR, None)
     state = _state_from_json(unsent, getattr(agent, "session_id", None)) if isinstance(unsent, str) else None
     if state is not None:
+        current = _session_state(agent)
+        if current is not None:  # the usage reading may have changed since the record was made
+            state.measured, state.pending = min(_measured(agent, current), len(state.ledger)), None
         setattr(agent, STATE_ATTR, state)
         _save_state(agent, state)
 

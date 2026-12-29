@@ -16,7 +16,7 @@ import re
 import shlex
 import subprocess
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from hermes_cli import agent_files
@@ -167,6 +167,10 @@ def _check_names(report: ValidationReport, files: list[str]) -> None:
         folded.setdefault(rel.casefold(), []).append(rel)
     if same := [" and ".join(names) for names in folded.values() if len(names) > 1]:
         problems.append(f"rename, one file on macOS and Windows: {_listed(same)}")
+    # Those systems cannot hold a file and a folder of one name either.
+    folders = dict.fromkeys(parent.as_posix() for rel in files for parent in PurePosixPath(rel).parents)
+    if clash := [f"{name} and {folder}/" for folder in folders for name in folded.get(folder.casefold(), [])]:
+        problems.append(f"rename, a file and a folder with one name on macOS and Windows: {_listed(clash)}")
     miscased = [
         rel for rel in files if re.findall(_FIXED_NAME, rel) != re.findall(_FIXED_NAME, rel, re.IGNORECASE)
     ]

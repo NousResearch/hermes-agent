@@ -91,6 +91,11 @@ def test_evolver_renders_model_written_templates_in_a_sandbox(monkeypatch):
     assert organism(prompt_template=reaching).run("x").startswith("Error rendering prompt:")
     create.assert_not_called()
 
+    # A single such read gives the template nothing: it renders as empty text, like a missing name.
+    reply("echo")
+    assert organism(prompt_template="[{{ phrase.__class__ }}{{ phrase['__class__'] }}]").run("x") == "echo"
+    assert sent_prompt() == "[]"
+
     # The same template arriving the real way: as the last fenced block of the model's reply.
     reply(f"Improved:\n```\n{reaching}\n```")
     failure = SimpleNamespace(phrase="bla", response="nope")

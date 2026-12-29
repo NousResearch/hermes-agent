@@ -18,7 +18,7 @@ import hermes_yaml as yaml
 
 from agent import bedrock_adapter as ba
 from agent import model_metadata as mm
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture(autouse=True)
@@ -67,7 +67,7 @@ def test_bedrock_resolution_migrates_ambiguous_cache_and_preserves_probe(
         script = '''
 import json, sys
 from agent import bedrock_adapter as ba
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 ba.probe_bedrock_context_length = lambda *a, **k: (_ for _ in ()).throw(AssertionError("reprobed persisted success"))
 c = ContextCompressor(sys.argv[1], provider="bedrock", base_url=sys.argv[2], quiet_mode=True)
 print(json.dumps([c.context_length, c.threshold_tokens]))

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router'
 
@@ -62,7 +62,8 @@ export function FindBar() {
   // Focus the input when the bar opens, and again when ⌘F repeats while it is
   // already visible. focusRequest is the only thing that changes on a repeat
   // open; active stays true, so it cannot be the sole dependency.
-  useEffect(() => {
+  // A layout effect: the next key can follow the shortcut at once (see openForTyping).
+  useLayoutEffect(() => {
     if (active) {
       // A repeat open must keep the typed query. Clearing here would wipe the
       // input the store just preserved.
@@ -70,21 +71,14 @@ export function FindBar() {
         setLocalQuery('')
       }
 
-      // Small delay so the DOM paints the input before we focus.
-      const id = requestAnimationFrame(() => {
-        inputRef.current?.focus()
+      inputRef.current?.focus()
 
-        // Select the existing query so the next keystroke replaces it, matching
-        // Chrome / Safari / VS Code. A first open has nothing to select.
-        if (focusRequest > 0) {
-          inputRef.current?.select()
-        }
-      })
-
-      return () => cancelAnimationFrame(id)
+      // Select the existing query so the next keystroke replaces it, matching
+      // Chrome / Safari / VS Code. A first open has nothing to select.
+      if (focusRequest > 0) {
+        inputRef.current?.select()
+      }
     }
-
-    return undefined
   }, [active, focusRequest])
 
   // The files pane (right sidebar, `aside[aria-label="Right sidebar"]`) is a

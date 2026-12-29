@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.context_engine import CompactionEnded, CompactionStarted, ContextEngine, ContextOwner, EngineHost, OwnerRole, TurnSnapshot
-from agent.conversation_compression import finalize_context_engine_compression_notification
+from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
 from agent.conversation_loop import _notify_context_engine_turn_complete
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -76,7 +76,7 @@ def _agent(engine: _ProbeEngine, *, home: Path | None = None, platform: str = "c
         patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.context_engine.load_context_engine", return_value=engine),
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("agent.context_compressor.get_model_context_length", return_value=204_800),
+        patch("agent.compaction.context_compressor.get_model_context_length", return_value=204_800),
     ):
         from run_agent import AIAgent
 

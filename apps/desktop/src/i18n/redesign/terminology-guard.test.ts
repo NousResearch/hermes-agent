@@ -82,6 +82,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.tokenTitle',
     'settings.gateway.tokenDesc',
     'settings.gateway.pasteSessionToken',
+    'settings.gateway.useTokenInstead',
     'settings.gateway.incompleteToken',
     'settings.gateway.incompleteTokenTest',
     'settings.gateway.signedOutMessage',

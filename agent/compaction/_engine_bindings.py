@@ -1,9 +1,9 @@
-"""Context-engine bindings for ``agent.conversation_compression``.
+"""Context-engine bindings for ``agent.compaction.conversation_compression``.
 
 The ``session_db`` / ``persistence`` a context engine hook binds, and the compaction-boundary notification
 (immediate, or deferred for an outer host transaction). Split from the facade (FILE_LINES cap), which
 re-exports every name, including the pinned ``finalize_context_engine_compression_notification``. Names tests
-patch on ``agent.conversation_compression`` are read through :func:`_facade` at call time.
+patch on ``agent.compaction.conversation_compression`` are read through :func:`_facade` at call time.
 
 Kept in its own module, re-exported by ``agent.compaction.session``: a process updated in place may
 already hold its pre-update ``session`` in ``sys.modules``, without these names, so every caller imports
@@ -17,12 +17,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-logger = logging.getLogger("agent.conversation_compression")
+logger = logging.getLogger("agent.compaction.conversation_compression")
 
 
 def _facade():
     """The facade module, imported lazily: it imports this module at load time."""
-    import agent.conversation_compression as facade
+    import agent.compaction.conversation_compression as facade
     return facade
 
 
@@ -37,7 +37,7 @@ def context_engine_session_db(agent, session_db):
     """The ``session_db`` the agent's context engine binds. The built-in compressor takes the agent's store; a plugin
     engine is outside code written against ``SessionDB``, so over a storage interface handle it takes the deprecated
     ``hermes_state.SessionDB`` on the same profile's store, one per agent (``close_context_engine_session_db``)."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from persistence_assembly import Persistence
 
     if type(agent.context_compressor) is ContextCompressor or not isinstance(session_db, Persistence):

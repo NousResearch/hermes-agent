@@ -225,3 +225,27 @@ test('a cancel that could not withdraw the update marker is retried before the a
   assert.equal(restored, true)
   assert.match(verdict, /Restart Hermes/)
 })
+
+test('names what the package gateways are doing without pausing or stopping anything', async (): Promise<void> => {
+  const calls: { args?: readonly string[]; timeoutMs?: number; home?: string }[] = []
+  let stdout = JSON.stringify({ active_work: [{ kind: 'chat' }] })
+
+  const run = (async (_python: string, _module: string, options: Parameters<typeof runAppInstallerChecker>[2]) => {
+    calls.push({ args: options?.args, timeoutMs: options?.timeoutMs, home: options?.env?.HERMES_HOME })
+
+    return { code: 0, stdout }
+  }) as unknown as typeof runAppInstallerChecker
+
+  const { activeWork } = packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77, log: () => {}, run, record: 'pause.json',
+    teardown: () => assert.fail('nothing stops for a question'), restore: async () => {}
+  })
+
+  assert.deepEqual(await activeWork(), [{ kind: 'chat' }])
+  assert.deepEqual(calls, [{ args: ['active-work'], timeoutMs: 5_000, home: 'home' }])
+
+  // The deadline, a crash and a runtime without the command all answer without a list.
+  for (stdout of [JSON.stringify({ available: null, error: 'checker timed out after 5000ms' }), '', 'null']) {
+    assert.deepEqual(await activeWork(), [])
+  }
+})

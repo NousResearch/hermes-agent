@@ -49,7 +49,7 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace,
+    _resolve_managed_path, _session_workspace, save_in_place,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -531,6 +531,30 @@ def _remote_fs_backend(path: str, profile: Optional[str]):
     return _fs_backend(profile)
 
 
+def _is_sent_copy(path: str, profile: Optional[str]) -> bool:
+    """Whether *path* is this host's stored copy of something sent in chat: a file directly in the
+    profile's ``attachments/`` (``file.attach``), or a retained native input
+    (``<native_inputs_root>/<sha256>/<name>``), after resolving symlinks and ``..``. It says only
+    which machine a read goes to: it lifts no locked files root, and writes never ask it."""
+    from gateway.session_ingress_media import native_inputs_root
+
+    try:
+        target = Path(_file_url_path(path) if path.lower().startswith("file:") else path).resolve(strict=True)
+        with _config_profile_scope(profile):
+            attachments, native_inputs = get_hermes_home() / "attachments", native_inputs_root()
+        # Same identity rule as agent.image_replay._retained_data_url.
+        if target.parent.parent == native_inputs and re.fullmatch(r"[0-9a-f]{64}", target.parent.name):
+            return True
+        return target.parent == attachments.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _remote_read_backend(path: str, profile: Optional[str]):
+    """``_remote_fs_backend`` for reads, which also finds the copies of sent files on this host."""
+    return None if _is_sent_copy(path, profile) else _remote_fs_backend(path, profile)
+
+
 def _raise_fs_backend_error(exc: Exception) -> None:
     from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
 
@@ -838,15 +862,18 @@ def list_managed_files(request: Request, path: Optional[str] = None):
 
 
 def _managed_readable_file(
-    request: Request, path: str, *, create_root: bool = True,
+    request: Request, path: str, *, create_root: bool = True, profile_home: Path | None = None,
+    workspace_key: str = "", workspace_cwd: str = "",
 ) -> tuple[Any, Path, str, int, str]:
     """Resolve + guard a managed file for reading: existence, regular file,
     sensitive-path denylist. Returns (policy, target, display_path, max_bytes,
     mime_type). Callers own the live-SQLite 409 (held through the read for
-    /api/files/read, point-in-time for streamed responses)."""
+    /api/files/read, point-in-time for streamed responses). *profile_home* and
+    the session workspace scope the container-path translation."""
     from hermes_cli.web_server import _MANAGED_FILE_MAX_BYTES
     policy, target, display_path = _resolve_managed_path(
         path, request, create_root=create_root, for_agent_read=True,
+        profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
     )
     if not target.exists():
         raise HTTPException(status_code=404, detail="File not found")
@@ -869,8 +896,13 @@ def _managed_file_size(target: Path, max_bytes: int) -> int:
 
 
 @router.get("/api/files/read")
-def read_managed_file(request: Request, path: str):
-    policy, target, display_path, max_bytes, mime_type = _managed_readable_file(request, path)
+def read_managed_file(request: Request, path: str, profile: Optional[str] = None):
+    """A managed file as a data URL. *profile* scopes an agent container path to
+    the profile that owns it (#85238); a session-scoped read is
+    /api/fs/read-data-url."""
+    policy, target, display_path, max_bytes, mime_type = _managed_readable_file(
+        request, path, profile_home=_fs_profile_home(profile),
+    )
     size = _managed_file_size(target, max_bytes)
     with _io_errors("File is not readable", "Could not read file"):
         encoded = _read_base64_file(target)
@@ -885,12 +917,33 @@ def read_managed_file(request: Request, path: str):
     })
 
 
+async def _managed_read_scope(
+    profile: Optional[str], session_id: Optional[str], session: Optional[dict] = None,
+) -> tuple[Optional[Path], str, str]:
+    """The scope a managed read resolves an agent container path in: the requested
+    profile's home, and the session's own workspace when the request names one.
+    A profile a request does not name stays on the backend's own home."""
+    profile_home = _fs_profile_home(profile)
+    if session_id is None:
+        return profile_home, "", ""
+    if session is None:
+        session = await _fs_owned_session(session_id, profile)
+    cwd = (session or {}).get("cwd") or ""
+    # The profile's scope qualifies the key its turns registered the session's workspace under.
+    with _agent_path_scope(profile_home):
+        workspace_key, workspace_cwd = _session_workspace(session_id, cwd)
+    return profile_home, workspace_key, workspace_cwd
+
+
 async def _managed_file_response(
     request: Request,
     path: str,
     *,
     content_disposition_type: str,
     media_only: bool = False,
+    profile_home: Path | None = None,
+    workspace_key: str = "",
+    workspace_cwd: str = "",
 ) -> FileResponse:
     """Range-aware response after applying managed-file policy. A player source
     (``media_only``) has no size cap: it is served from disk one Range at a
@@ -907,7 +960,10 @@ async def _managed_file_response(
             content_disposition_type=content_disposition_type,
             headers={"X-Content-Type-Options": "nosniff"} if media_only else None,
         )
-    _policy, target, _display_path, max_bytes, mime_type = await asyncio.to_thread(_managed_readable_file, request, path)
+    _policy, target, _display_path, max_bytes, mime_type = await asyncio.to_thread(
+        _managed_readable_file, request, path,
+        profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+    )
     if media_only and target.suffix.lower() not in _STREAMABLE_MEDIA_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Unsupported media type")
     if not media_only:
@@ -971,7 +1027,11 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
         return Path(_history_profile_home(payload.profile))
 
     def capture():
-        _policy, target, _display, _max, _mime = _managed_readable_file(request, path, create_root=False)
+        # The ticket pins the file it names: an agent container path resolves in the
+        # profile the ticket names, not in the backend's own (#85238).
+        _policy, target, _display, _max, _mime = _managed_readable_file(
+            request, path, create_root=False, profile_home=_fs_profile_home(payload.profile),
+        )
         homes = [owner]
         target_home = named_profile_home(target)
         if target_home is not None and target_home not in homes:
@@ -1009,7 +1069,9 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
 
 
 @router.get("/api/files/download")
-async def download_managed_file(request: Request, path: str):
+async def download_managed_file(
+    request: Request, path: str, profile: Optional[str] = None, session_id: Optional[str] = None,
+):
     """Stream a managed file as an attachment download.
 
     ``auth_middleware`` also accepts the session token as ``?token=`` here so a
@@ -1017,14 +1079,21 @@ async def download_managed_file(request: Request, path: str):
     Chromium marks ``<audio>``/``<video>`` subresource requests via
     ``Sec-Fetch-Dest``; those are served inline for Desktop builds that still
     use this route as their player source, attachment semantics otherwise.
+    *profile*/*session_id* scope an agent container path to the profile that owns
+    the session: a file that lives in another profile's sandbox is not read from
+    the backend's own (#85238).
     """
     fetch_destination = request.headers.get("sec-fetch-dest", "").lower()
     is_media_subresource = fetch_destination in {"audio", "video"}
+    profile_home, workspace_key, workspace_cwd = await _managed_read_scope(profile, session_id)
     return await _managed_file_response(
         request,
         path,
         content_disposition_type="inline" if is_media_subresource else "attachment",
         media_only=is_media_subresource,
+        profile_home=profile_home,
+        workspace_key=workspace_key,
+        workspace_cwd=workspace_cwd,
     )
 
 
@@ -1040,7 +1109,7 @@ async def stream_managed_file(
     No size cap (Range-served); sensitive guard and MIME detection as download. A
     ``session_id`` resolves ``/workspace`` in that session's own sandbox, as the
     ticket route does. An SSH profile's clip streams from its SSH machine
-    (``_remote_fs_backend``, the rule download uses), one Range at a time.
+    (``_remote_read_backend``, the rule download uses), one Range at a time.
     Every request checks its ``session_id`` first, a ticketed one included."""
     session = await _fs_owned_session(session_id, profile)
     authority = getattr(request.state, "file_ticket_authority", None)
@@ -1048,13 +1117,17 @@ async def stream_managed_file(
         target, size = await _ticketed_remote_target(authority, _remote_stream_target)
         return remote_media_response(request, authority.workspace, target, size, _fs_mime_type(Path(target)))
     if authority is None:
-        backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+        backend = await asyncio.to_thread(_remote_read_backend, path, profile)
         if backend is not None:
             target, size = await asyncio.to_thread(_remote_stream_target, backend, path)
             return remote_media_response(request, backend, target, size, _fs_mime_type(Path(target)))
         if session_id is not None or path.lower().startswith("file:"):
             path = str(await _fs_download_path(path, profile, session_id, session=session))
-    return await _managed_file_response(request, path, content_disposition_type="inline", media_only=True)
+    profile_home, workspace_key, workspace_cwd = await _managed_read_scope(profile, session_id, session)
+    return await _managed_file_response(
+        request, path, content_disposition_type="inline", media_only=True,
+        profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+    )
 
 
 def _managed_write_target(path: str, request: Request, overwrite: bool):
@@ -1217,6 +1290,14 @@ def _fs_list_entries(target: Path) -> list[dict[str, Any]]:
     return entries
 
 
+def _windows_drives() -> list[str]:
+    """The drive roots (``C:\\``) of a Windows host, none elsewhere. Only their letters are read: opening
+    a mapped drive whose server is gone can stall for a minute."""
+    if sys.platform == "win32":
+        return os.listdrives()
+    return []
+
+
 @router.get("/api/fs/list")
 async def fs_list(path: str, request: Request, profile: Optional[str] = None):
     backend = await asyncio.to_thread(_fs_backend, profile)
@@ -1230,6 +1311,9 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
         return listing
     target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
     await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+    # Windows has no folder above its drives, so ``/`` lists them (``Path("/")`` is the current drive's root).
+    if path.strip() == "/" and (drives := await asyncio.to_thread(_windows_drives)):
+        return {"entries": [{"name": drive, "path": drive, "isDirectory": True} for drive in drives]}
     try:
         # The scan stats every entry (a network share answers in seconds): off the event loop.
         return {"entries": await asyncio.to_thread(_fs_list_entries, target)}
@@ -1256,7 +1340,7 @@ async def fs_read_text(
     )
     session = await _fs_owned_session(session_id, profile)
     # A staged paste or pick previews from this host, as read-data-url reads it back to send.
-    backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
     if backend is not None:
         try:
             data, size, target = await asyncio.to_thread(
@@ -1416,7 +1500,7 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     with _io_errors("File is not writable", "Could not write file"):
         # A Desktop that does not send "exact" dropped the file's CRs: end lines as text mode does on this host.
         data = (text if payload.exact else text.replace("\n", os.linesep)).encode("utf-8")
-        atomic_write_bytes(target, data, preserve_owner=True)
+        save_in_place(target, data)
     return {"ok": True, "path": str(target), "byteSize": len(data)}
 
 
@@ -1558,7 +1642,7 @@ async def fs_read_data_url(
 ):
     from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
     session = await _fs_owned_session(session_id, profile)
-    backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
     if backend is not None:
         try:
             target, _size = await asyncio.to_thread(_remote_download_target, backend, path)
@@ -1660,6 +1744,26 @@ def _fs_stat_stamp(target: Path, st: os.stat_result) -> str:
     return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32]
 
 
+def _is_previewed_chat_image(target: Path, profile: Optional[str]) -> bool:
+    """Whether read-data-url shows *target* as a chat image under a locked files root: a file
+    ``_is_host_file`` lets it read, of an image type and within its size cap."""
+    from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
+
+    try:
+        return (target.suffix.lower() in _MEDIA_CONTENT_TYPES and _is_host_file(str(target), profile)
+                and target.stat().st_size <= _FS_DATA_URL_MAX_BYTES)
+    except OSError:
+        return False
+
+
+def _fs_download_file(target: Path, request: Optional[Request], profile: Optional[str]) -> Path:
+    """The host file a download serves. Under a locked files root that is a file inside it, or a
+    chat image the preview already shows: no other file kept in the profile's caches."""
+    if not _is_previewed_chat_image(target, profile):
+        _hosted_fs_read_guard(target, request)
+    return _fs_regular_file(target, _fs_profile_home(profile))[0]
+
+
 def _fs_regular_file_with_stamp(
     target: Path, profile_home: Optional[Path] = None,
 ) -> tuple[Path, os.stat_result, str]:
@@ -1696,7 +1800,7 @@ async def fs_stat(
 ):
     """Return lightweight change metadata for a readable file without reading its bytes."""
     session = await _fs_owned_session(session_id, profile)
-    backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
     if backend is not None:
         target, size, stamp = await asyncio.to_thread(_remote_stat_target, backend, path)
         return JSONResponse(
@@ -1756,7 +1860,7 @@ async def _remote_file_authority(
 ) -> Optional[file_tickets.FileAuthority]:
     """A ticket's authority for *path* on the profile's SSH workspace, checked by *inspect*
     (download's or the stream's rules), or None when this host owns the path."""
-    backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
     if backend is None:
         return None
     target, _size = await asyncio.to_thread(inspect, backend, path)
@@ -1802,8 +1906,7 @@ async def _fs_download_authority(
     local = await _fs_download_path(path, profile, session_id, session=session)
 
     def capture():
-        _hosted_fs_read_guard(local, request)
-        target, _st = _fs_regular_file(local, _fs_profile_home(profile))
+        target = _fs_download_file(local, request, profile)
         homes = [owner]
         target_home = named_profile_home(target)
         if target_home is not None and target_home not in homes:
@@ -1826,9 +1929,7 @@ async def _ticketed_fs_download(
     from hermes_cli.web_server_file_response import OpenedFileResponse
 
     def checked():
-        _hosted_fs_read_guard(authority.target, request)
-        target, _st = _fs_regular_file(authority.target, _fs_profile_home(profile))
-        return target, None
+        return _fs_download_file(Path(authority.target), request, profile), None
 
     return OpenedFileResponse(
         path=str(authority.target),
@@ -1850,13 +1951,12 @@ async def fs_download(
     authority = getattr(getattr(request, "state", None), "file_ticket_authority", None)
     if authority is not None:
         return await _ticketed_fs_download(request, authority, profile)
-    backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
     if backend is not None:
         target, size = await asyncio.to_thread(_remote_download_target, backend, path)
         return _remote_download_response(request, backend, target, size)
     target = await _fs_download_path(path, profile, session_id, session=session)
-    await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, _st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
+    target = await asyncio.to_thread(_fs_download_file, target, request, profile)
     await asyncio.to_thread(_refuse_live_database, target)
     return FileResponse(
         path=str(target),

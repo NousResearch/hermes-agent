@@ -400,6 +400,24 @@ def _park_attempt(home, name="linear", session_key="s1", profile_key="stamped"):
     return attempt
 
 
+def test_a_failed_sign_in_says_the_earlier_one_is_still_saved_and_how_to_sign_out(tmp_path):
+    from tools.mcp.auth import HermesTokenStorage
+
+    home = _profile_home(tmp_path, "home")
+
+    def failure() -> str:
+        with _as_home(home):
+            return json.dumps(_off_desktop({"action": "authorize", "connectors": [_linear()]},
+                                           mcp_backend=FakeBackend(oauth_error="the server refused")))
+
+    first = failure()
+    assert "the server refused" in first and "previous sign-in" not in first
+    tokens = HermesTokenStorage("linear", hermes_home=home)._tokens_path()
+    tokens.parent.mkdir(parents=True)
+    tokens.write_text(json.dumps({"access_token": "a", "token_type": "Bearer"}), encoding="utf-8")
+    assert "the server refused. Your previous sign-in to linear is still saved. To sign out, run `hermes " in failure()
+
+
 def _adopt_as(home, agent=None, session_id="s1"):
     """adopt_late_connections as it runs inside a turn bound to ``home``."""
     from tools.connectors import mcp

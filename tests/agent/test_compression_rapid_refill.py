@@ -6,8 +6,8 @@ of calls. Three such marginal, immediate refills pause elective compaction with 
 warning; provider-proven overflow recovery still runs, and a refill driven by one large
 new input (an attachment) never trips the guard.
 """
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
-from agent.context_compressor import ContextCompressor
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+from agent.compaction.context_compressor import ContextCompressor
 from agent.status_output import StatusOutputMixin
 
 THRESHOLD = 10_000
@@ -81,7 +81,7 @@ def test_update_model_resets_rapid_refill_pause():
 
 def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
     from types import SimpleNamespace
-    from agent.compaction.turn.preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
 
     cc = _compressor()
     for _ in range(3):
@@ -164,7 +164,7 @@ def test_prepared_compaction_blocked_while_rapid_refill_tripped():
     """Prepare-ahead must not launch background summaries while rapid_refill pause is active, and
     resumes once genuine headroom clears the watch."""
     from types import SimpleNamespace
-    from agent.compaction.prepared_compaction import PreparedCompaction
+    from agent.compaction.modes.prepared import PreparedCompaction
 
     cc = _compressor()
     for _ in range(3):

@@ -74,6 +74,16 @@ def _count_pmb_frames() -> int:
         f = f.f_back
     return n
 
+async def _wait_for_session_tasks(adapter, sk):
+    """Follow the session's owner tasks, hand-offs included, until none is running.
+
+    Waits on the tasks themselves: a turn's final reply creates the delivery ledger's database,
+    which takes seconds on a busy machine. A finished owner still registered ends the wait too,
+    so a leaked entry reaches the caller's assertions.
+    """
+    while (task := adapter._session_tasks.get(sk)) is not None and not task.done():
+        await asyncio.wait({task})
+
 @pytest.mark.asyncio
 async def test_in_band_drain_does_not_grow_stack():
     """Issue #17758: chained pending-message drains must not recurse.
@@ -102,16 +112,8 @@ async def test_in_band_drain_does_not_grow_stack():
 
     await adapter.handle_message(_make_event(text="M0"))
 
-    # Drain the chain.  Each turn schedules the next via the in-band
-    # drain block, so we wait until N handler runs have completed and
-    # the session has been released.
-    # 2000 * 0.01s = 20s budget: the old 4s budget flaked on loaded CI
-    # runners (11/12 turns completed; main run 33455779041).
-    for _ in range(2000):
-        if len(depths) >= N and sk not in adapter._active_sessions:
-            break
-        await asyncio.sleep(0.01)
-
+    # Each turn hands the session to the next one's task via the in-band drain block.
+    await _wait_for_session_tasks(adapter, sk)
     await adapter.cancel_background_tasks()
 
     assert len(depths) == N, (
@@ -153,14 +155,8 @@ async def test_normal_path_releases_session_guard():
 
     await adapter.handle_message(_make_event(text="solo"))
 
-    # Wait for the single-shot handler to fully unwind.
-    for _ in range(200):
-        if sk not in adapter._active_sessions and sk not in adapter._session_tasks:
-            break
-        await asyncio.sleep(0.01)
-
-    await adapter.cancel_background_tasks()
-
+    # Checked before cancel_background_tasks(), which empties both registries itself.
+    await _wait_for_session_tasks(adapter, sk)
     assert sk not in adapter._active_sessions, (
         "normal-path unwind left _active_sessions[sk] populated — future "
         "messages would take the busy-handler path forever"
@@ -169,6 +165,7 @@ async def test_normal_path_releases_session_guard():
         "normal-path unwind left _session_tasks[sk] populated — "
         "stale-lock detection will treat a dead task as alive"
     )
+    await adapter.cancel_background_tasks()
 
 @pytest.mark.asyncio
 async def test_drain_task_cancellation_releases_session():
@@ -185,43 +182,39 @@ async def test_drain_task_cancellation_releases_session():
     adapter = _make_adapter()
     sk = _sk()
 
-    turn_started = asyncio.Event()
     drain_hit_handler = asyncio.Event()
 
     async def handler(event):
         if event.text == "M0":
             # Queue a pending follow-up so an in-band drain task gets spawned.
             adapter._pending_messages[sk] = _make_event(text="M1")
-            turn_started.set()
             return "ok"
         # M1 is the drained follow-up — hang so we can cancel the drain task.
         drain_hit_handler.set()
-        try:
-            await asyncio.sleep(0.2)
-        except asyncio.CancelledError:
-            raise
+        await asyncio.Event().wait()
 
     adapter._message_handler = handler
 
     await adapter.handle_message(_make_event(text="M0"))
 
-    # Wait for the drain task to actually start running M1.
-    await asyncio.wait_for(drain_hit_handler.wait(), timeout=2)
-
-    # Cancel the drain task mid-handler.
+    # M1 reaches the handler, or M0's task ends without a hand-off and the assertions below say so.
+    first_task = adapter._session_tasks[sk]
+    hit = asyncio.create_task(drain_hit_handler.wait())
+    await asyncio.wait({hit, first_task}, return_when=asyncio.FIRST_COMPLETED)
     drain_task = adapter._session_tasks.get(sk)
     assert drain_task is not None, "in-band drain did not install a drain task"
+    assert drain_task is not first_task, "M0 did not hand the session to a separate drain task"
+
+    # Cancel the drain task mid-handler (a drain that never reaches the handler ends the wait too).
+    await asyncio.wait({hit, drain_task}, return_when=asyncio.FIRST_COMPLETED)
+    hit.cancel()
     assert not drain_task.done(), "drain task finished before we could cancel"
     drain_task.cancel()
+    await asyncio.wait({drain_task})
 
-    # Drain task's finally must release both registries.
-    for _ in range(200):
-        if sk not in adapter._active_sessions and sk not in adapter._session_tasks:
-            break
-        await asyncio.sleep(0.01)
-
-    await adapter.cancel_background_tasks()
-
+    # The drain task's own finally must have released both registries. Checked before
+    # cancel_background_tasks(), which empties them itself and would hide a leak.
+    assert drain_task.cancelled()
     assert sk not in adapter._active_sessions, (
         "cancelled drain task did not release _active_sessions[sk] — "
         "the session stays permanently pinned as busy after a /stop mid-drain"
@@ -230,3 +223,4 @@ async def test_drain_task_cancellation_releases_session():
         "cancelled drain task did not release _session_tasks[sk] — "
         "stale-lock detection will treat the dead task as alive"
     )
+    await adapter.cancel_background_tasks()

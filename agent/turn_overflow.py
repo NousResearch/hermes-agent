@@ -15,10 +15,9 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
-    COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, compression_blocked_transiently,
-    compression_skipped_due_to_lock, context_compression_timed_out,
+    COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, context_compression_timed_out,
 )
 from agent.compaction.media import (
     apply_cached_image_shrinks, compute_payload_image_target_bytes,
@@ -36,6 +35,7 @@ from agent.turn_interrupt_exit import (
     end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression,
 )
 from agent.turn_retry_state import TurnRetryState
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -203,7 +203,8 @@ class _Recovery(OverflowVerdict):
         ``fail_on_timeout`` a host timeout (recovery spent its wait budget with no
         committed summary) ends the turn failed, since re-sending would hit the same
         overflow. A Stop that arrived during the pass wins over every verdict here."""
-        from agent.conversation_compression import conversation_history_after_compression
+        from agent.compaction.conversation_compression import conversation_history_after_compression
+        from agent.compaction.turn.preflight_flow import _pass_noop_signal, overflow_noop_deferral_reason
         from agent.conversation_loop import _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _compression_deferred_result
 
         agent = self.agent
@@ -220,11 +221,11 @@ class _Recovery(OverflowVerdict):
             return self.stopped(_retry)
         # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
         same, deferred = self.messages is before, None
-        if same and compression_skipped_due_to_lock(agent):
-            deferred = _compression_deferred_result(agent, self.messages, self.api_call_count)
-        elif (same and compression_blocked_transiently(agent)) or _summary_server_failure_aborted(
-            agent, correlated_only=not same,
-        ):
+        # A held lock or a lapsing guard defers; the shared verdict bounds blocks re-armed every turn.
+        noop_reason = overflow_noop_deferral_reason(agent, request_tokens, _pass_noop_signal(agent, unchanged=same))
+        if noop_reason is not None:
+            deferred = _compression_deferred_result(agent, self.messages, self.api_call_count, reason=noop_reason)
+        elif _summary_server_failure_aborted(agent, correlated_only=not same):
             deferred = _compression_deferred_result(
                 agent, self.messages, self.api_call_count, reason="transient_block",
             )
@@ -277,7 +278,7 @@ class _Recovery(OverflowVerdict):
         recovery arms on the TRUE request, not the tool-blind message count."""
         from agent.model_metadata import estimate_request_tokens_rough
 
-        return estimate_request_tokens_rough(self.api_messages, tools=self.agent.tools or None)
+        return estimate_request_tokens_rough(self.api_messages, tools=request_tools(self.agent, self.agent.tools) or None)
 
 
 _MAX_413_IMAGE_SHRINK_ATTEMPTS = 2
@@ -499,11 +500,20 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
     The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
     clamps (never grows) the session policy; the engine then adopts the clamped window."""
-    from agent.compaction.turn.session_host import agent_compaction_session
-    from agent.model_metadata import save_provider_context_length
+    from agent.compaction.policy import stated_window
+    from agent.compaction.turn.runtime_bridge import agent_compaction_session
+    from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, save_provider_context_length
 
     agent = st.agent
     compressor = agent.context_compressor
+    stated = stated_window(error_msg)
+    if stated is not None and stated < MINIMUM_CONTEXT_LENGTH <= old_ctx:  # LM Studio may be pinned below it on purpose
+        # Adopting it would raise mid-turn, and saving it would refuse the model even after a reload with more context.
+        agent._buffer_vprint(
+            f"⚠️  The server's context window for {agent.model} is {stated:,} tokens; Hermes needs at least "
+            f"{MINIMUM_CONTEXT_LENGTH:,}. Load the model with a larger context length."
+        )
+        return None
     policy, decision = agent_compaction_session(agent).on_overflow(
         error_msg, st.approx_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
     )
@@ -518,13 +528,16 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
         )
         # Persist the provider-reported limit BEFORE compression/retry: rate limit,
         # missing usage, or restart must not lose confirmed metadata. Probe flags
-        # remain a fallback if this write fails.
-        save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
+        # remain a fallback if this write fails. A window under the minimum (LM Studio pinned below it) serves this
+        # session only: saved, it would refuse the model once the pin is gone.
+        usable = new_ctx >= MINIMUM_CONTEXT_LENGTH
+        if usable:
+            save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
         # Probe flags only on the built-in compressor (plugin engines manage their
         # own); provider-sourced value, so safe to cache.
         if hasattr(compressor, "_context_probed"):
             compressor._context_probed = True
-            compressor._context_probe_persistable = True
+            compressor._context_probe_persistable = usable
         agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
         return new_ctx
 
@@ -577,7 +590,13 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             reason=FailoverReason.format_error.value,
         )
 
+    from agent.compaction.turn.preflight_flow import cooldown_resend_deferral
+
     new_ctx = _adopt_provider_context_limit(st, error_msg, old_ctx)
+    # Rejected again after a resend on a local fit estimate during a summary cooldown, with no smaller
+    # window stated: wait out the cooldown rather than buy summaries through it or exhaust the turn.
+    if (deferred := cooldown_resend_deferral(agent, st.messages, st.conversation_history, st.api_call_count)):
+        return st.done("return", deferred)
 
     # A rejection the transcript cannot explain (#114644): the request sits far below the window
     # Hermes knows for this model (after adopting any limit the server reported), so compressing

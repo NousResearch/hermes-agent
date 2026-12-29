@@ -110,7 +110,7 @@ class TestCompressionBoundaryHook:
                 )
             )
             agent.context_compressor = compressor
-            import agent.compaction.conversation_compression_archive as archive
+            import agent.compaction.persistence.store as archive
             original_commit = archive.commit_compaction
 
             def _record_commit(*args, **kwargs):

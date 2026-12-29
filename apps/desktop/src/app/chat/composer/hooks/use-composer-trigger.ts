@@ -6,6 +6,7 @@ import { desktopSlashCommandArgumentMode, desktopSlashCommandPicksArgument } fro
 
 import {
   COMPLETION_ACTIONS,
+  followTriggerPick,
   isEmptySlashArgumentStage,
   isSkillItem,
   slashArgStage,
@@ -201,7 +202,7 @@ export function useComposerTrigger({
   // The list highlights its first row on open, which is a suggestion rather
   // than a choice. This records that the user moved the highlight themselves,
   // which is what lets Enter accept a completion in a free-text argument stage
-  // without stealing prose from everyone who never touched the arrows.
+  // without stealing prose from everyone who never chose a row.
   const [triggerActiveExplicit, setTriggerActiveExplicit] = useState(false)
   const [triggerItems, setTriggerItems] = useState<readonly Unstable_TriggerItem[]>([])
   // Set synchronously in keydown when the open trigger popover consumes a
@@ -327,9 +328,27 @@ export function useComposerTrigger({
     setTriggerActive(idx => (idx + delta + triggerItems.length) % triggerItems.length)
   }
 
-  useEffect(() => {
-    setTriggerActive(idx => Math.min(idx, Math.max(0, triggerItems.length - 1)))
-  }, [triggerItems.length])
+  /** A row under the pointer. Only a pointer the user moved there picks it, as an arrow key would: a list that
+   *  opens or scrolls under a resting pointer lights a row nobody chose. */
+  const hoverTriggerActive = (index: number, moved = false) => {
+    setTriggerActive(index)
+
+    if (moved) {
+      setTriggerActiveExplicit(true)
+    }
+  }
+
+  // A replaced list (more commands finished loading) must not move Enter/Tab
+  // onto a row the user never chose: see followTriggerPick.
+  const [seenItems, setSeenItems] = useState(triggerItems)
+
+  if (seenItems !== triggerItems) {
+    const next = followTriggerPick(seenItems, triggerItems, triggerActive, triggerActiveExplicit)
+
+    setSeenItems(triggerItems)
+    setTriggerActive(next.activeIndex)
+    setTriggerActiveExplicit(next.activeExplicit)
+  }
 
   // Commit the literally-typed `/command arg` as a directive chip — used when
   // the completion list is empty because the arg is already fully typed (the
@@ -538,10 +557,10 @@ export function useComposerTrigger({
     ascendTriggerPath,
     closeTrigger,
     commitTypedSlashDirective,
+    hoverTriggerActive,
     moveTriggerActive,
     refreshTrigger,
     replaceTriggerWithChip,
-    setTriggerActive,
     slashFreeTextArgStage,
     trigger,
     triggerActive,

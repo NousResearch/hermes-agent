@@ -4,8 +4,8 @@ classify as a summary row instead of being published as an ordinary assistant re
 import pytest
 
 from acp_adapter.history import _history_summary_meta
-from agent.compaction.compaction_display import project_compaction_message_for_display
-from agent.context_compressor import (
+from agent.compaction.ui.display import project_compaction_message_for_display
+from agent.compaction.context_compressor import (
     _HANDOFF_MARKER_PREFIX,
     _MERGED_SUMMARY_DELIMITER,
     SUMMARY_PREFIX,

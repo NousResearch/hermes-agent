@@ -158,7 +158,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
     """Replace the entire ``mcp_servers`` map (the mcp.json editor's save) —
     the deep-merging ``/api/config`` can never delete a key or drop an
     ``enabled: false``, so removals wouldn't persist through it."""
-    from hermes_cli.mcp_config import _replace_mcp_servers
+    from hermes_cli.mcp_config import _replace_mcp_servers, changed_mcp_servers
 
     def _run():
         with config_write_scope(body.profile or profile):
@@ -166,7 +166,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
             _servers, plugins = server_configs_with_sources({})
-            for name in body.servers:
+            for name in changed_mcp_servers(body.servers):
                 if plugin := plugins.get(name):
                     return False, [f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified"]
             return _replace_mcp_servers(body.servers)
@@ -177,7 +177,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
     return {"ok": True}
 
 
-@router.delete("/api/mcp/servers/{name}")
+@router.delete("/api/mcp/servers/{name:path}")
 async def remove_mcp_server(name: str, profile: Optional[str] = None):
     from hermes_cli.mcp_config import _get_mcp_servers, _remove_mcp_server
 
@@ -199,7 +199,7 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
     return {"ok": True}
 
 
-@router.post("/api/mcp/servers/{name}/test")
+@router.post("/api/mcp/servers/{name:path}/test")
 async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: bool = False):
     """Return cached tools from a live server when available, else connect, list tools, disconnect."""
     from hermes_cli.mcp_config import _get_mcp_servers, probe_or_live_mcp_server
@@ -222,7 +222,9 @@ async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: boo
     except Exception as exc:
         from hermes_cli.mcp_config import redact_mcp_probe_text
 
-        return {"ok": False, "error": redact_mcp_probe_text(exc), "tools": []}
+        error = redact_mcp_probe_text(exc)
+        _log.warning("MCP server '%s': test connection failed: %s", name, error or type(exc).__name__)
+        return {"ok": False, "error": error, "tools": []}
     if not result["ok"]:
         return {"ok": False, "error": result.get("error", ""), "tools": []}
     payload: dict[str, Any] = {"ok": True, "tools": result["tools"]}
@@ -301,6 +303,25 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     return flow.snapshot()
 
 
+@router.get("/api/mcp/servers/{name:path}/auth")
+async def mcp_server_sign_in(name: str, request: Request, profile: Optional[str] = None):
+    """Whether *name* has a stored sign-in: after a failed new one, that is the one still in use."""
+    from hermes_cli.mcp_config import stored_sign_in  # health: allow PLC0415 -- as the other MCP routes
+
+    _require_token(request)
+    return {"stored": await asyncio.to_thread(_secret_scoped(profile, lambda: stored_sign_in(name)))}
+
+
+@router.post("/api/mcp/servers/{name:path}/sign-out")
+async def sign_out_mcp_server(name: str, request: Request, profile: Optional[str] = None):
+    """Delete the stored sign-in of *name*, as ``hermes mcp logout`` does. Its configuration stays."""
+    from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- loads the MCP SDK
+
+    _require_token(request)
+    await asyncio.to_thread(_secret_scoped(profile, lambda: get_manager().remove(name)))
+    return {"ok": True}
+
+
 def _lookup_mcp_oauth_flow(flow_id: str, profile: Optional[str]):
     """Return ``flow_id`` only when it belongs to the caller's resolved profile scope. No ``profile``
     is the request's own home (as on the start route), so the comparison always runs."""
@@ -354,11 +375,7 @@ async def mcp_oauth_callback(
             flow for flow in _mcp_oauth_flows.values()
             if flow.server_name == server_name and flow.status == "authorization_required"
         ]
-    flow = next(
-        (c for c in candidates
-         if c.expected_state is not None and state is not None and secrets.compare_digest(c.expected_state, state)),
-        None,
-    )
+    flow = next((c for c in candidates if c.state_matches(state)), None)
     if flow is None:
         return HTMLResponse(
             render_oauth_callback_page(
@@ -406,7 +423,7 @@ async def mcp_oauth_callback(
     )
 
 
-@router.put("/api/mcp/servers/{name}/enabled")
+@router.put("/api/mcp/servers/{name:path}/enabled")
 async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Optional[str] = None):
     """Toggle ``enabled`` for config or plugin MCP servers."""
     from hermes_cli.mcp_config import save_mcp_server_enabled
@@ -426,7 +443,7 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
     return await asyncio.to_thread(_run)
 
 
-@router.put("/api/mcp/servers/{name}/tools")
+@router.put("/api/mcp/servers/{name:path}/tools")
 async def set_mcp_server_tools(name: str, body: MCPServerToolsUpdate, profile: Optional[str] = None):
     """Persist per-server include/exclude tool filters for both config and plugin MCP servers."""
     from hermes_cli.mcp_config import save_mcp_server_tools_filter

@@ -4,6 +4,7 @@ export const ruClarify: Partial<ClarifyCopy> = {
   notReady: 'Запрос уточнения ещё не готов',
   gatewayDisconnected: 'Шлюз Hermes не подключён',
   sendFailed: 'Не удалось отправить ответ на уточнение',
+  alreadyClosed: 'Этот вопрос уже был закрыт, и Hermes мог не использовать ваш ответ. Если он ещё важен, отправьте его сообщением.',
   loadingQuestion: 'Загрузка вопроса…',
   other: 'Другое (введите ответ)',
   placeholder: 'Введите ваш ответ…',

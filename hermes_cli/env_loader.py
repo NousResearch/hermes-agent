@@ -319,7 +319,7 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
         # home is not a retry (an unawaited entry still waits for that pull as main did, #152902).
         with _SECRET_SOURCE_RECORD_LOCK:
             retry = home_key in _ATTEMPTED_HOMES and home_key not in _APPLIED_HOMES
-        _begin_hydration_ownership(home_key, retry=retry)
+            _increment_hydration_ownership_locked(home_key, retry=retry)
         try:
             result: object = _STALE
             for _attempt in range(_STALE_RETRIES):
@@ -409,14 +409,26 @@ def _generation(home_key: str) -> tuple[int, int]:
     return _GLOBAL_GENERATION[0], _HOME_GENERATIONS.get(home_key, 0)
 
 
-def _begin_hydration_ownership(home_key: str, *, retry: bool = False) -> None:
-    """Register one running secret-source operation for *home_key* under the record lock (#170910
-    F1). *retry* marks an operation that retries an attempted-but-unloaded (#166299) home: only
-    those keep ``secret_sources_scope_state`` reporting retry-pending while they run."""
+def _increment_hydration_ownership_locked(home_key: str, *, retry: bool = False) -> None:
+    """Count one running secret-source operation; the caller holds ``_SECRET_SOURCE_RECORD_LOCK``
+    (#170910 P1 delta). The record lock is non-reentrant, so every state transition that must be
+    published together uses this lock-held primitive inside ONE acquisition."""
+    _HYDRATING_HOMES[home_key] = _HYDRATING_HOMES.get(home_key, 0) + 1
+    if retry:
+        _RETRYING_HOMES[home_key] = _RETRYING_HOMES.get(home_key, 0) + 1
+
+
+def _retire_attempted_marker_for_retry(home_key: str) -> bool:
+    """Retire the completed-attempt marker AND publish this pass's retry ownership in ONE record-lock
+    acquisition (#170910 P1 delta). Two separate acquisitions left a window where
+    ``secret_sources_scope_state`` saw neither marker, treated the retryable home as ordinary pending
+    policy and let the loop-side fallback hydrate it inline. Returns whether this pass retries an
+    attempted home."""
     with _SECRET_SOURCE_RECORD_LOCK:
-        _HYDRATING_HOMES[home_key] = _HYDRATING_HOMES.get(home_key, 0) + 1
-        if retry:
-            _RETRYING_HOMES[home_key] = _RETRYING_HOMES.get(home_key, 0) + 1
+        retry = home_key in _ATTEMPTED_HOMES
+        _ATTEMPTED_HOMES.discard(home_key)
+        _increment_hydration_ownership_locked(home_key, retry=retry)
+    return retry
 
 
 def _end_hydration_ownership(home_key: str, *, retry: bool = False) -> None:
@@ -1524,10 +1536,10 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # returns and failing reports cannot leave secret_sources_ready() true from a stale marker.
     # An apply that starts on an attempted home is a retry: its ownership reports retry_pending
     # for as long as it runs (#170910 F1).
-    with _SECRET_SOURCE_RECORD_LOCK:
-        retry = home_key in _ATTEMPTED_HOMES
-        _ATTEMPTED_HOMES.discard(home_key)
-    _begin_hydration_ownership(home_key, retry=retry)
+    # ... and the retry ownership is published in the SAME record-lock acquisition that retires the
+    # marker (#170910 P1 delta): a loop-side scope read between two acquisitions saw neither marker
+    # and hydrated the retryable home inline on the loop.
+    retry = _retire_attempted_marker_for_retry(home_key)
     try:
         _apply_external_secret_sources_attempt(home_path, home_key)
     finally:

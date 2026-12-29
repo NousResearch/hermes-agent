@@ -255,6 +255,154 @@ async def test_inflight_retry_never_hydrates_on_loop_and_recovers(tmp_path, monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hydrate_secrets", [False, True])
+async def test_global_apply_retires_attempted_marker_with_retry_owner_atomically(
+    tmp_path, monkeypatch, hydrate_secrets
+):
+    """#170910 P1 delta: the process-global apply entry publishes its retry ownership in the SAME
+    record-lock transaction that retires the completed-attempt marker. If the lock is released in
+    between, the atomic scope reader sees neither marker, treats the retryable home as ordinary
+    pending policy, and the loop-side deny path hydrates inline on the event loop. The observing
+    lock parks the apply worker whenever that unowned window opens, so both the transition and the
+    loop-side behaviour are deterministic (both hydrate flags)."""
+    import asyncio
+    import time
+
+    # Warm the lazy import authorization_scope does on the loop: a fresh process pays ~3s for
+    # gateway.run, which would otherwise land inside the timing window below.
+    import gateway.run
+    from agent.secret_sources import registry
+    from gateway import profile_scope_prefetch as psp
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+    from tests.waiting import async_wait_until
+
+    root = tmp_path / "hermes_home"
+    root.mkdir(parents=True)
+    payload1 = root / "out1.txt"
+    payload1.write_text("NOT a KEY=VALUE map yet\n", encoding="utf-8")
+    payload2 = root / "out2.txt"
+    payload2.write_text("AFTER_BARRIER_TOKEN=applied\n", encoding="utf-8")
+    release = root / "release"
+    blocked_once = root / "blocked_once"
+    helper = root / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {payload1}\n", encoding="utf-8")
+    helper.chmod(0o755)
+    (root / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
+    (root / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        env_loader._apply_external_secret_sources(root)  # warning-only: attempted, not applied
+        key = hermes_home_key(root)
+        assert key in env_loader._ATTEMPTED_HOMES and key not in env_loader._APPLIED_HOMES
+
+        helper.write_text(
+            "#!/bin/sh\n"
+            f"touch {blocked_once}\n"
+            f"while [ ! -f {release} ]; do sleep 0.01; done\n"
+            f"cat {payload2}\n",
+            encoding="utf-8",
+        )
+        helper.chmod(0o755)
+
+        real_lock = env_loader._SECRET_SOURCE_RECORD_LOCK
+        main_ident = threading.get_ident()
+        gaps: list[int] = []
+        gap_open = threading.Event()
+        gap_release = threading.Event()
+
+        class ObservingLock:
+            """Delegates to the real record lock; after every release made by the apply worker it
+            records whether the attempted marker was retired without any published owner, and parks
+            that worker inside the window so the loop-side decision is observed there."""
+
+            def __enter__(self):
+                real_lock.acquire()
+                return self
+
+            def __exit__(self, *exc):
+                real_lock.release()
+                if threading.get_ident() == main_ident or gap_release.is_set():
+                    return False
+                unowned = (
+                    key not in env_loader._APPLIED_HOMES
+                    and key not in env_loader._ATTEMPTED_HOMES
+                    and key not in env_loader._RETRYING_HOMES
+                    and key not in env_loader._HYDRATING_HOMES
+                )
+                if unowned:
+                    gaps.append(threading.get_ident())
+                    gap_open.set()
+                    gap_release.wait(timeout=10)
+                return False
+
+        monkeypatch.setattr(env_loader, "_SECRET_SOURCE_RECORD_LOCK", ObservingLock())
+        calls: list[int] = []
+        real_hydrate = env_loader.hydrate_profile_secret_sources
+
+        def spy(h):
+            calls.append(threading.get_ident())
+            return real_hydrate(h)
+
+        monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", spy)
+
+        worker = threading.Thread(target=env_loader._apply_external_secret_sources, args=(root,),
+                                  daemon=True)
+        worker.start()
+        await async_wait_until(
+            lambda: key in env_loader._RETRYING_HOMES or gap_open.is_set(), timeout=5,
+            what="global apply retry to publish ownership or open the unowned window")
+        if not gap_open.is_set():
+            await async_wait_until(lambda: blocked_once.exists(), timeout=5,
+                                   what="retry helper to enter its barrier")
+
+        safety = threading.Timer(2.0, lambda: release.write_text("go", encoding="utf-8"))
+        safety.start()
+        calls.clear()
+        loop_thread = threading.get_ident()
+        ticks = 0
+        stop = False
+
+        async def heartbeat():
+            nonlocal ticks
+            while not stop:
+                ticks += 1
+                await asyncio.sleep(0)
+
+        beat = asyncio.create_task(heartbeat())
+        t0 = time.monotonic()
+        verdicts = [psp.authorize_under(root, lambda: False, hydrate_secrets=hydrate_secrets)]
+        elapsed = time.monotonic() - t0
+        for _ in range(50):
+            await asyncio.sleep(0)
+        stop = True
+        await beat
+        gap_release.set()
+        release.write_text("go", encoding="utf-8")
+        worker.join(timeout=15)
+        assert not worker.is_alive()
+        assert gaps == [], (
+            "the attempted marker was retired without a published retry owner: the record lock was "
+            f"released in that unowned window {len(gaps)} time(s)")
+        assert verdicts == [False]
+        assert ticks > 0, "event loop did not heartbeat while the retry was in flight"
+        assert elapsed < 0.5, f"deny path blocked the loop for {elapsed:.3f}s"
+        assert [tid for tid in calls if tid == loop_thread] == [], calls
+        assert key in env_loader._APPLIED_HOMES
+        assert env_loader.get_secret_source_values(root).get("AFTER_BARRIER_TOKEN") == "applied"
+        assert env_loader.secret_sources_scope_state(root) == (True, False)
+        await async_wait_until(lambda: not psp._REFRESHING, timeout=5, what="off-loop refresh to settle")
+        assert key not in env_loader._HYDRATING_HOMES and key not in env_loader._RETRYING_HOMES
+    finally:
+        release.write_text("go", encoding="utf-8")
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hydrate_secrets", [False, True])
 async def test_mixed_report_after_prepared_deny_does_not_hydrate_on_loop(
     tmp_path, monkeypatch, hydrate_secrets
 ):

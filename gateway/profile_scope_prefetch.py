@@ -172,7 +172,15 @@ async def await_authorization_ready(profile_home: Any) -> None:
 
 def with_authorization_prepare(check: Any, profile_home: Any) -> Any:
     """Give an adapter authorization predicate its ``prepare()`` coroutine: the off-loop wait for
-    *profile_home*'s policy that async adapter entries await first (``helpers.authorization_ready``)."""
+    *profile_home*'s policy that async adapter entries await first (``helpers.authorization_ready``).
+
+    Fresh-prepare contract (#170910 F2): the preparation awaited here is recorded as a receipt for
+    THIS task and its scope generation, and the synchronous checks that follow in the same task bind
+    it without pulling again. A receipt belongs to the task, not to one logical action: an adapter
+    that handles an independent request for the same profile in the same task must await
+    ``prepare()`` again for it, so the new request re-pulls instead of reusing the earlier answer
+    (a task that did not await for a new request keeps its existing receipt until the scope
+    generation moves)."""
     async def prepare() -> None:
         await await_authorization_ready(profile_home)
     check.prepare = prepare

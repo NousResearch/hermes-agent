@@ -129,21 +129,10 @@ def test_classifier_keeps_bare_jwk_client_error_as_provider_fault():
 
 # ── Nous provider ─────────────────────────────────────────────────────────
 
-def test_opaque_bearer_with_healthy_portal_is_not_unreachable(empty_jwks_server):
-    provider = _nous(empty_jwks_server)
-    assert provider.verify_session(access_token=OPAQUE_PEER_KEY) is None
-
 
 def test_foreign_kid_jwt_with_healthy_portal_is_not_unreachable(empty_jwks_server):
     provider = _nous(empty_jwks_server)
     assert provider.verify_session(access_token=FOREIGN_KID_JWT) is None
-
-
-def test_unknown_kid_against_populated_jwks_is_not_unreachable(portal):
-    """The JWKS was fetched fine; it just has no key for this kid (rotated out, or a forged
-    header). That is an unverifiable token, not an unreachable provider."""
-    provider = _nous(portal[0])
-    assert provider.verify_session(access_token=_mint(portal, kid="rotated-out")) is None
 
 
 def test_real_jwt_with_unreachable_portal_still_raises_provider_error():

@@ -24,6 +24,7 @@ from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
     _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
 )
+from hermes_cli.web_server_sessions import drop_dead_turn_clock
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
 from hermes_time import get_timezone as _get_timezone
@@ -571,6 +572,7 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
         inflight = _live_inflight_execution(canonical)
         for s in session_runs:
             s["is_active"] = s.get("ended_at") is None and (now - s.get("last_active", s.get("started_at", 0))) < 300
+            drop_dead_turn_clock(s)
             s["scheduler_owned"] = _run_owned_by(s, inflight)
             s["archived"] = bool(s.get("archived"))
             if selected:
@@ -779,14 +781,21 @@ def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None):
     return {**result, "job_id": job["id"]}
 
 
-def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None):
+def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None):
     selected = _job_profile(job_id, profile)
+    existing = _call_cron_for_profile(selected, "get_job", job_id) if undo_session else None
     try:
         removed = _mutate_cron_for_profile(selected, "remove_job", job_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not removed:
         raise _job_not_found()
+    if undo_session and existing:  # Desktop's Undo: the chat that saved the job hears it at its next turn
+        from cron.session_notes import add_session_note
+        from hermes_cli.web_server_cron import _cron_store_scope
+        with _cron_store_scope(_cron_profile_home(selected)[1]):
+            add_session_note(undo_session, f'[Schedule] The user removed "{existing.get("name") or job_id}" '
+                                           "with Undo; it is no longer scheduled.")
     return {"ok": True}
 
 
@@ -903,8 +912,8 @@ async def cancel_cron_job(job_id: str, profile: Optional[str] = None):
 
 
 @router.delete("/api/cron/jobs/{job_id}")
-async def delete_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile)
+async def delete_cron_job(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None):
+    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile, undo_session)
 
 
 @router.post("/api/cron/fire")

@@ -4,6 +4,8 @@ import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
+from gateway.session_worker_return import clear_worker_returned
+from persistence.authority.admissions import SteerTransfers
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 from storage_errors import is_disk_full_error
 
@@ -17,7 +19,7 @@ def _mark_unknown(authority, row):
         epoch=authority.epoch, admission_id=row['admission_id'], generation=row['generation'], transfers=transfers)
 
 
-def _transfers(authority, live, row):
+def _transfers(authority, live, row) -> SteerTransfers | None:
     """The steers handed to this claim (``prompt.steer_queued``), read once its execution returned."""
     if live is None:
         return None
@@ -65,6 +67,17 @@ def _local_viewer_streamed_final(response, captured_result):
     return None if is_intentional_silence_agent_result(captured_result, final) else final
 
 
+def _add_runtime_footer(complete, captured_result):
+    """Name the runtime footer the reply's stored row keeps. ``text`` ends with it too, streamed or not:
+    the CLI, the TUI and an app that predates the field show it from there."""
+    footer, text = captured_result.get('runtime_footer'), complete.get('text')
+    if not isinstance(footer, str) or not footer or not isinstance(text, str) or not text:
+        return
+    if not text.endswith(f'\n\n{footer}'):
+        complete['text'] = complete['content'] = f'{text}\n\n{footer}'
+    complete['runtime_footer'] = footer
+
+
 def completion_payload(row, settled, response, captured):
     # ``status`` is the message.complete contract's TurnStatus: the Desktop
     # extends a Stopped bubble to the persisted partial only on 'interrupted'.
@@ -78,6 +91,7 @@ def completion_payload(row, settled, response, captured):
     captured_result = (captured or {}).get('result') or {}
     if captured_result.get('silenced') is True:
         complete['text'] = complete['content'] = ''
+        complete['silent'] = True
     # A gateway-owned refusal brings its own descriptor (``session_cron.execute``); every other failed
     # turn gets the one the TUI path builds from the same result, so the viewer shows the right card.
     surface = captured_result.get('error_surface')
@@ -105,13 +119,17 @@ def completion_payload(row, settled, response, captured):
             complete['failure_reason'] = captured_result['failure_reason']
         if isinstance(captured_result.get('last_reasoning'), str) and captured_result['last_reasoning'].strip():
             complete['reasoning'] = captured_result['last_reasoning'].strip()
+        _add_runtime_footer(complete, captured_result)
+    if complete.get('text') and complete['text'] == captured_result.get('stored_notice'):
+        # The chat already holds this line as its own row; as the turn's reply it would show twice.
+        complete['text'] = complete['content'] = ''
     if complete.get('text') and captured_result.get('response_reused'):
         complete['response_reused'] = True
     # The committed row addresses of the turn: a viewer binds the streamed reply to
     # its stored row, so a transcript read racing this frame never paints it twice.
     # ``submission_id`` names whose turn it is: the sending viewer binds its optimistic
     # prompt (``user-<submission_id>``), which the queued admission ack could not name.
-    # A local viewer's turn end recorded the session-cumulative stats (``session_usage.publish_usage``):
+    # The turn end recorded the session-cumulative stats (``session_usage.publish_usage``):
     # main's TUI read ``message.complete.usage`` for its status bar and ``/usage`` totals.
     if isinstance((captured or {}).get('session_usage'), dict):
         from gateway.session_usage import tui_usage
@@ -423,6 +441,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 live.event_stream.execution = {}
                 live.event_stream.settled_turn = live.event_stream.turn_segments if settled is not None and not discarded else None
                 live.event_stream.turn_segments = None
+                clear_worker_returned(authority, ref.session_id, row['generation'])
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)
             authority.pending_steers.pop(ref.session_id, None)
@@ -490,3 +509,47 @@ def release_media_after_delivery(authority, row):
 async def _collect_queued_media(authority, queue):
     while queue:
         await asyncio.to_thread(_release_media, authority, queue.pop(0))
+
+
+async def run_claimed_admission(authority, ref, live, row, *, resume=None):
+    """Execute and settle one claimed admission; False when the drain must stop after it."""
+    from gateway.run_plugin_injection import admission_turn_scope
+    from gateway.session_claim_return import ClaimReturned, release_returned
+    from gateway.session_managed_worker import ManagedExecutionUnknown, ManagedWorkerHandedOff
+    from gateway.session_runtime_workers import track_mutation
+    admission_id = row['admission_id']
+    try:
+        with admission_turn_scope(authority, ref, live, row):
+            response, outcome = await authority._execute_claimed(ref, live, row, resume=resume)
+        if outcome == 'settled_unknown':
+            authority.deferred_resets.pop(live.route, None)  # no settlement follows, as below
+            return True
+    except BaseException as exc:
+        # No settlement follows (a lost managed worker, a cancelled drain): the turn is never
+        # replayed, so its deferred reset is dropped (the next turn re-detects the overflow),
+        # never left to fire after a later settled turn with a stale entry.
+        authority.deferred_resets.pop(live.route, None)
+        if isinstance(exc, ManagedWorkerHandedOff):
+            raise  # The next owner will settle and deliver it.
+        from gateway.session_ingress import fire_post_delivery
+        await fire_post_delivery(authority, admission_id)  # cancelled mid-turn: as an adapter task's finally
+        if isinstance(exc, ClaimReturned):
+            release_returned(authority, ref, live)
+            return False
+        if isinstance(exc, ManagedExecutionUnknown):
+            return live.rescan  # a wake since the pause (a /discard) found this drain still running
+        raise
+    finally:
+        authority.take_admission_raw(admission_id)  # also a claim that failed before execute_admission
+    delivery = track_mutation(authority, settle_and_deliver(authority, live, ref, row, response, outcome))
+    try:
+        advance = await asyncio.shield(delivery)
+    except asyncio.CancelledError:
+        # Keep this FIFO's drain live until the committed reply has been handed off.
+        # Cleanup itself is separately tracked and must not delay the next turn.
+        try:
+            await asyncio.shield(delivery)
+        except Exception:  # health: allow BLE001 -- preserve the caller's cancellation
+            logger.exception('Delivery of admission %s failed after its drain was cancelled', row['admission_id'])
+        raise
+    return advance

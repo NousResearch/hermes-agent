@@ -62,6 +62,12 @@
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 70%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 64%, transparent);
   --portal-text-quaternary: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  /* Notifications tray badges (HADESK-1076): unread is violet ink on a violet tile, read is neutral
+     ink on a neutral tile. Both pairs clear 4.5:1 against the card in each mode. */
+  --portal-tray-unread-icon: var(--portal-raw-violet-ink-dark);
+  --portal-tray-unread-bg: color-mix(in srgb, var(--portal-raw-violet) 26%, transparent);
+  --portal-tray-read-icon: var(--portal-text-tertiary);
+  --portal-tray-read-bg: color-mix(in srgb, var(--ui-base) 8%, transparent);
   /* A page's breadcrumb trail (HADESK-387): 60% ink at rest, its parent steps 90% ink and underlined
      under the pointer, the current page plain text at the trail's own ink. */
   --portal-breadcrumb-ink: color-mix(in srgb, var(--ui-base) 60%, transparent);
@@ -395,6 +401,10 @@
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 80%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 72%, transparent);
   --portal-text-quaternary: color-mix(in srgb, var(--ui-base) 64%, transparent);
+  --portal-tray-unread-icon: var(--portal-raw-violet);
+  --portal-tray-unread-bg: color-mix(in srgb, var(--portal-raw-violet) 12%, transparent);
+  --portal-tray-read-icon: var(--portal-text-tertiary);
+  --portal-tray-read-bg: color-mix(in srgb, var(--ui-base) 6%, transparent);
   --portal-text-quiet-opacity: 0.64;
   /* A skin without its own canvas gets chrome with 5% ink. */
   --portal-surface-canvas: var(--portal-skin-window, color-mix(in srgb, var(--ui-base) 5%, var(--ui-bg-chrome)));

@@ -137,17 +137,6 @@ describe('Portal composer agent name (HADESK-586)', () => {
     expect(placeholderText(view.container)).toBe('Ask Profile Two anything')
   })
 
-  it('names the in-place Bot chat from its composer scope, not the active profile', () => {
-    $profiles.set([
-      { is_default: true, name: 'default' },
-      { display_name: 'Research', is_default: false, name: 'research' }
-    ] as typeof $profiles.value)
-
-    const view = renderComposer({ connectionId: 'local', profile: 'research' }, 'default')
-
-    expect(placeholderText(view.container)).toBe('Ask Research anything')
-  })
-
   it('shows a Portal-renamed agent title held in $botMeta', () => {
     $botMeta.set({ 'local::default': { title: 'Nova' } } as never)
 

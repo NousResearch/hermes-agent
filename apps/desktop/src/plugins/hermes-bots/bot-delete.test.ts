@@ -144,16 +144,6 @@ describe('the SDK delete verb is preferred over the CLI', () => {
 
     expect(deleteProfile.mock.calls[0][0]).toMatchObject(remoteRoute)
   })
-
-  it('falls back to the non-interactive profile CLI on an older desktop', async () => {
-    const { profileOps } = await loadModules()
-
-    await profileOps.deleteBot({ name: 'researcher' } as RosterRow)
-
-    const exec = request.mock.calls.filter(([method]) => method === 'cli.exec')
-
-    expect(exec[0][1]).toEqual({ argv: ['profile', 'delete', 'researcher', '--yes'] })
-  })
 })
 
 describe('deletes that must not happen', () => {

@@ -18,7 +18,7 @@ from pathlib import Path
 from scripts.releases import r2
 
 FEEDS = ("model-catalog.json", "plugin-catalog.json", "skills-index.json", "plugins.json",
-         "plugin-stars.json")
+         "plugin-stars.json", "revoked-skills.json")
 
 
 def feed_keys() -> list[str]:

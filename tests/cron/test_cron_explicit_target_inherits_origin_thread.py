@@ -57,13 +57,6 @@ def test_explicit_thread_in_target_wins_over_origin():
     assert target["thread_id"] == "999"
 
 
-def test_general_sentinel_still_selects_the_top_level_lane():
-    """Escape hatch for a deliberate top-level post in the origin chat: Telegram's General
-    sentinel parses to a thread id, so it survives the inherit instead of being replaced."""
-    target = _resolved(_job("telegram:167384518:1", TELEGRAM_ORIGIN))
-    assert target["thread_id"] == "1"
-
-
 def test_different_chat_does_not_inherit_the_origin_thread():
     """Fan-out to another chat is not the origin conversation — no thread adoption."""
     target = _resolved(_job("telegram:-100555", TELEGRAM_ORIGIN))

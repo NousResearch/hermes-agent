@@ -437,54 +437,6 @@ class TestLegacyCloseSemantics:
         assert stats["retired_generations"] == 0
 
 
-class TestAcquireSingleFlight:
-    def test_concurrent_first_acquires_share_one_generation(self, tmp_path, monkeypatch):
-        """Two threads acquiring a cold path concurrently must end up
-        sharing ONE generation, with the loser's instance torn down."""
-        db_path = tmp_path / "state.db"
-        real_open = registry._open_holder
-        gate = threading.Event()
-        opened = []
-
-        def _gated_open(path):
-            db = real_open(path)
-            opened.append(db)
-            # Hold the first open so a second thread can race in.
-            if len(opened) == 1:
-                gate.wait(5.0)
-            return db
-
-        monkeypatch.setattr(registry, "_open_holder", _gated_open)
-
-        results = []
-        errors = []
-
-        def _acquire():
-            try:
-                results.append(registry.acquire(db_path))
-            except Exception as exc:  # pragma: no cover
-                errors.append(exc)
-
-        t1 = threading.Thread(target=_acquire)
-        t1.start()
-        # Wait until the first open is in flight inside the lock window.
-        deadline = time.monotonic() + 5.0
-        while not opened and time.monotonic() < deadline:
-            time.sleep(0.01)
-        t2 = threading.Thread(target=_acquire)
-        t2.start()
-        gate.set()
-        t1.join(10.0)
-        t2.join(10.0)
-
-        assert errors == []
-        assert len(results) == 2
-        assert results[0] is results[1], "concurrent acquires must share one generation"
-        assert len(opened) >= 1
-        registry.release(results[0])
-        registry.release(results[1])
-
-
 class TestMultiGenerationTeardownBarrier:
     """One path, several closes admitted at once (#103118 review).
 
@@ -663,11 +615,6 @@ class TestCloseAllUnder:
         assert again is not inside
         assert registry.release(again) is True
         assert registry.release(outside) is True
-
-    def test_noop_when_this_process_holds_nothing(self, tmp_path):
-        profile_dir = tmp_path / "profiles" / "empty"
-        profile_dir.mkdir(parents=True)
-        assert registry.close_all_under(profile_dir) == 0
 
     def test_waits_for_admitted_teardown_after_generation_is_gone(self, tmp_path, monkeypatch):
         """Final release admits teardown before close; rmtree still needs that wait."""

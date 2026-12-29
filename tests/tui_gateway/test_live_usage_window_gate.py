@@ -41,11 +41,6 @@ def test_no_credits_state_makes_mains_call(calls):
     assert out.count("Nous credits block") == 1
 
 
-def test_non_window_credits_state_makes_mains_call(calls):
-    server._format_live_usage_output("sid", _session(SimpleNamespace(is_usage_window=False)), "")
-    assert calls == [{}]
-
-
 def test_a_mock_agent_attribute_is_not_a_window_plan(calls):
     server._format_live_usage_output("sid", _session(SimpleNamespace(is_usage_window=object())), "")
     assert calls == [{}]

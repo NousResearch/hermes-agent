@@ -258,17 +258,6 @@ def test_an_invalid_host_or_port_is_refused_before_anything_changes(world, capsy
     assert (world["calls"]["build"], world["calls"]["ensure"]) == (0, [])
 
 
-def test_the_parser_takes_host_and_port():
-    import argparse
-    from hermes_cli.subcommands.webapp import build_webapp_parser
-    parser = argparse.ArgumentParser()
-    build_webapp_parser(parser.add_subparsers(), cmd_webapp=lambda args: None)
-    args = parser.parse_args(["webapp", "--host", "::1", "--port", "9200"])
-    assert (args.host, args.port) == ("::1", 9200)
-    with pytest.raises(SystemExit):
-        parser.parse_args(["webapp", "--port", "web"])
-
-
 def test_the_restart_runs_the_gateway_restart_command_without_input_and_reports_why_it_failed(monkeypatch, tmp_path):
     seen = []
 

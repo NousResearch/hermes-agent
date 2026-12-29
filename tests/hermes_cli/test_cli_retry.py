@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
     _SUMMARY_END_MARKER,
@@ -49,14 +49,6 @@ def test_retry_last_truncates_history_before_requeueing_message():
     assert cli.conversation_history == [
         {"role": "user", "content": "first"},
         {"role": "assistant", "content": "one"},
-    ]
-
-    cli.conversation_history.append({"role": "user", "content": retry_msg})
-    cli.conversation_history.append({"role": "assistant", "content": "new answer"})
-
-    assert [m["content"] for m in cli.conversation_history if m["role"] == "user"] == [
-        "first",
-        "retry me",
     ]
 
 

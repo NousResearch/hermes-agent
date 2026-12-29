@@ -9,11 +9,14 @@ Token and header values never leave the server: the registry is :func:`public_re
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from hermes_cli import gateway_connections as store
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -39,7 +42,15 @@ def _answer(registry: dict, **extra: Any) -> dict:
 
 
 @router.get("/api/gateway-connections")
-def list_connections() -> dict:
+def list_connections(request: Request) -> dict:
+    # The Webapp reads this list on every landing, before any Machines page exists. A first or
+    # stale Cloud listing is reconciled here (single-flight, signed-out no-op) so every host the
+    # user lands on saves the same Cloud machines without Settings ▸ Machines being opened.
+    from hermes_cli.cloud_agents import machines
+    try:
+        machines.list_if_stale(app_state=request.app.state)
+    except Exception:  # a Cloud refresh never breaks the saved connections it feeds
+        logger.warning("Hermes Cloud machines were not reconciled for the connections read", exc_info=True)
     return store.public_registry(_call(store.read_registry))
 
 

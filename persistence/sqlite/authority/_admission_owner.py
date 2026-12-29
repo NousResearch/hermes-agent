@@ -7,13 +7,15 @@ settlement, and the gateway's admission reads.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 
-from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused
+from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused, SteerTransfers
 from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
-from session_rules.automation import folded_payload
+from session_rules.automation import admits_identity, folded_payload
 
+from ..conversation._store.turn_clock import sync_turn_clock
 from ._runtime import (
     _execution_rows,
     ADMISSION_PREFIX,
@@ -47,6 +49,32 @@ __all__ = [
     "unfinalized_webhook_admissions",
     "webhook_ingress_payloads",
 ]
+
+logger = logging.getLogger("hermes_state")
+
+
+def _stored_payload(raw, admission_id=None):
+    """One stored ``payload_json`` as the dict every admission write stores, or None for a corrupt row.
+
+    The readers below skip a corrupt row instead of failing every other row of the same read: a decode error
+    never leaves these reads. The SQL beside each caller keeps such rows out of its ``json_*`` filters too
+    (``_valid``), so SQLite's own JSON parser cannot fail the whole statement either; a row SQLite judges valid
+    can still fail here (SQLite stops reading text at a NUL, Python does not)."""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):  # JSONDecodeError is a ValueError
+        value = None
+    if isinstance(value, dict):
+        return value
+    logger.warning("skipping corrupt admission payload (admission=%s)", admission_id or "?")
+    return None
+
+
+# Guards every ``json_extract`` / ``json_type`` over ``payload_json``: SQLite raises ``malformed JSON`` for the
+# whole statement on one undecodable row, and accepts JSON5 text Python's decoder refuses. CASE evaluates its
+# branches lazily, so no ``json_*`` call ever sees a row that is not strict JSON.
+def _valid(predicate, column='payload_json'):
+    return f"(CASE WHEN json_valid({column}) THEN ({predicate}) ELSE 0 END)"
 
 
 def authorize_admission(holder, conn, *, epoch, principal_id, session_id, request_id, replaces=None, supersedes=None,
@@ -123,7 +151,8 @@ def _one_target(session_id, request_id, conn, *, client_key=True):
 
 def _retry_rewrite(holder, conn, rewrite):
     """The ``/retry`` rewrite inside the re-send's admission write: the carrier-aware rewind or the active-transcript
-    replacement, each refusing when the transcript changed since the plan was read."""
+    replacement, each refusing when the transcript changed since the plan was read. Both mark the replaced rows
+    removed, as ``/undo`` does: a deleted row would let its archived or parent copy show again."""
     try:
         if isinstance(rewrite, CarrierRewind):
             from ..conversation._store.mutation_transcript import rewind_in_transaction
@@ -134,7 +163,7 @@ def _retry_rewrite(holder, conn, rewrite):
         elif isinstance(rewrite, ActiveReplace):
             from ..conversation._store.messages import replace_messages_in_transaction
             replace_messages_in_transaction(holder, conn, rewrite.session_id, [dict(m) for m in rewrite.messages],
-                                            active_only=True, reject_active_turn_lease=True,
+                                            archive_dropped=True, reject_active_turn_lease=True,
                                             expected_active_ids=list(rewrite.expected_active_ids))
     except (AuthorityRefusal, sqlite3.OperationalError):
         raise  # gate refusals and writer contention keep their own handling
@@ -181,7 +210,7 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
     ``display_metadata`` (``{error, error_surface}``) rides the boundary so a reopened chat redraws
     the turn's error card from history (``agent.conversation_loop._failed_turn_display_metadata``)."""
     import time
-    from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
+    from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE, needs_discard_boundary
     from ..conversation._store.messages import _append_messages_in_transaction, _encode_display_metadata
     from ._admission_store import _canonical_chain
     from ._local import local_physical_target
@@ -193,8 +222,8 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
         conn.execute("UPDATE messages SET content=?, display_metadata=? WHERE id=?",
                      (notice, _encode_display_metadata(display_metadata), tail[2]))
         return True
-    if notice is None and (tail is None or not (
-            tail[0] == 'user' or (tail[0] == 'assistant' and tail[1] not in (None, '', '[]')))):
+    if notice is None and (tail is None or not needs_discard_boundary(
+            tail[0], tail[2], row['transcript_mark'], has_tool_calls=tail[1] not in (None, '', '[]'))):
         return False
     boundary = {'role': 'assistant', 'content': notice or PARTIAL_FAILED_TURN_NOTICE, 'timestamp': time.time(),
                 'display_kind': FAILED_TURN_DISPLAY_KIND}
@@ -205,7 +234,7 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
 
 
 # A failed settlement: this owner's started claim becomes ``unknown``; a terminal or unknown row keeps its status.
-def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
+def _mark_unknown(holder, *, epoch, admission_id, generation, transfers: SteerTransfers | None = None):
     def write(conn):
         _epoch(conn, epoch)
         current = _admission(conn, admission_id)
@@ -219,6 +248,7 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
         for member in _execution_rows(conn, current):
             conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
                          (member['admission_id'],))
+        sync_turn_clock(conn, current['target_session_id'])
         # A steer it carried is never replayed: interrupted if delivered, else queued again.
         settle_steer_transfers(conn, epoch=epoch, generation=generation,
                                transfers=transfers, outcome='unknown')
@@ -254,6 +284,13 @@ def admission_result(holder, admission_id):
         return (_row(row), load_result(saved[0])) if saved else None
 
 
+def _status_in(statuses) -> str:
+    """``status IN (...)`` with one ``?`` each. Repeating the partial index's own predicate when it holds is what lets
+    SQLite use ``idx_session_admissions_open``; it does not derive it from the list."""
+    listed = f"status IN ({','.join('?' * len(statuses))})"
+    return listed if 'terminal' in statuses else f"status!='terminal' AND {listed}"
+
+
 def match_admissions(holder, *, request_id=None, admission_id=None, principal_id=None, session_id=None,
                      include_retired=False):
     """Live rows matching every given filter in ``seq`` order, then (``include_retired`` with a request id) the
@@ -262,7 +299,9 @@ def match_admissions(holder, *, request_id=None, admission_id=None, principal_id
     given = [(column, value) for column, value in (('principal_id', principal_id), ('target_session_id', session_id),
                                                    ('request_id', request_id), ('admission_id', admission_id))
              if value is not None]
-    where = ' AND '.join(f'{column}=?' for column, _ in given)
+    # The unary ``+`` sends a request id to its own index: by target the planner would walk the whole conversation.
+    where = ' AND '.join(f"{'+' if column == 'target_session_id' and request_id is not None else ''}{column}=?"
+                         for column, _ in given)
     with holder._read_ctx() as conn:
         rows = [_row(row) for row in conn.execute(
             'SELECT * FROM session_admissions' + (' WHERE ' + where if where else '') + ' ORDER BY seq',
@@ -273,13 +312,33 @@ def match_admissions(holder, *, request_id=None, admission_id=None, principal_id
     return rows
 
 
+def _stored_spellings(text):
+    """How ``text`` can stand inside a stored payload (``_sqlite_payload_json``): as is, or, in a payload holding a
+    surrogate, with every non-ASCII character escaped. SQLite cannot bind a surrogate, so only the latter then."""
+    spellings = {json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+    return sorted(s for s in spellings if s.isascii() or not any('\ud800' <= c <= '\udfff' for c in s))
+
+
+def admitting(holder, *, session_id, identity):
+    """The first row of ``session_id`` whose automation descriptor admits ``identity``. SQLite looks for the identity's
+    text in the producers' own rows and returns only those holding it; the descriptor decides. The unary ``+`` keeps
+    the planner on the unique (principal, target, request) index: by target it would fetch every input of the
+    conversation from the table to read its principal."""
+    spellings = _stored_spellings(identity)
+    with holder._read_ctx() as conn:
+        rows = conn.execute(
+            "SELECT * FROM session_admissions WHERE principal_id>='automation:' AND principal_id<'automation;' "
+            f"AND +target_session_id=? AND ({' OR '.join(['instr(payload_json,?)'] * len(spellings))}) ORDER BY seq",
+            (session_id, *spellings)).fetchall()
+    return next((row for row in map(_row, rows) if admits_identity(row['payload'], identity)), None)
+
+
 def pending_targets(holder, *, statuses, principal_id=None):
     """The distinct targets of admissions in ``statuses`` (of ``principal_id`` when given), as the gateway runtime
     and the API turn path read them."""
     statuses = sorted(statuses)
     sql = ("SELECT DISTINCT target_session_id FROM session_admissions WHERE "
-           + ("principal_id=? AND " if principal_id is not None else "")
-           + f"status IN ({','.join('?' * len(statuses))})")
+           + ("principal_id=? AND " if principal_id is not None else "") + _status_in(statuses))
     params = ((principal_id,) if principal_id is not None else ()) + tuple(statuses)
     return frozenset(row[0] for row in holder._read_all(sql, params))
 
@@ -288,7 +347,7 @@ def pending_targets(holder, *, statuses, principal_id=None):
 def list_unknown(holder):
     with holder._read_ctx() as conn:
         return [_row(r) for r in conn.execute(
-            "SELECT * FROM session_admissions WHERE status='unknown' ORDER BY seq").fetchall()]
+            "SELECT * FROM session_admissions WHERE status!='terminal' AND status='unknown' ORDER BY seq").fetchall()]
 
 
 def has_pending(holder, *, session_ids=(), statuses=None):
@@ -301,7 +360,7 @@ def has_pending(holder, *, session_ids=(), statuses=None):
         params.extend(session_ids)
     if statuses is not None:
         statuses = sorted(statuses)
-        clauses.append(f"status IN ({','.join('?' * len(statuses))})")
+        clauses.append(_status_in(statuses))
         params.extend(statuses)
     sql = "SELECT 1 FROM session_admissions" + (" WHERE " + " AND ".join(clauses) if clauses else "") + " LIMIT 1"
     return bool(holder._read_all(sql, params))
@@ -321,24 +380,26 @@ def _busy(holder, session_id, target):
 def webhook_ingress_payloads(holder, chat_id):
     # Only the signed ingress admission carries the destination; later automation rows
     # (process/watch completions) on the same chat share its source but never compete.
-    query = """SELECT payload_json FROM session_admissions
-        WHERE json_extract(payload_json, '$.native_text_v1.source.chat_id')=?
-          AND json_extract(payload_json, '$.native_text_v1.source.platform')='webhook'
-          AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL"""
-    return [json.loads(row['payload_json']) for row in holder._read_all(query, (chat_id,))]
+    query = "SELECT admission_id, payload_json FROM session_admissions WHERE " + _valid(
+        "json_extract(payload_json, '$.native_text_v1.source.chat_id')=?"
+        " AND json_extract(payload_json, '$.native_text_v1.source.platform')='webhook'"
+        " AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL")
+    decoded = (_stored_payload(row['payload_json'], row['admission_id']) for row in holder._read_all(query, (chat_id,)))
+    return [payload for payload in decoded if payload is not None]
 
 
-# Settled webhook ingress admissions whose session is still open.
+# Settled webhook ingress admissions whose session is still open. Only rows whose payload decodes: recovery
+# reads each id back through ``admissions.get``, so one row SQLite accepts and Python refuses (a NUL tail)
+# would otherwise stop every later recovery.
 def unfinalized_webhook_admissions(holder):
     rows = holder._read_all("""
-        SELECT a.admission_id FROM sessions AS s
+        SELECT a.admission_id, a.payload_json FROM sessions AS s
         JOIN session_admissions AS a ON a.target_session_id=s.id
         WHERE s.source='webhook' AND s.ended_at IS NULL
           AND a.status='terminal' AND a.generation IS NOT NULL
-          AND json_extract(a.payload_json, '$.native_text_v1.source.platform')='webhook'
-          AND json_extract(a.payload_json, '$.native_text_v1.automation') IS NULL
-        """)
-    return [row['admission_id'] for row in rows]
+          AND """ + _valid("json_extract(a.payload_json, '$.native_text_v1.source.platform')='webhook'"
+                          " AND json_extract(a.payload_json, '$.native_text_v1.automation') IS NULL", 'a.payload_json'))
+    return [row['admission_id'] for row in rows if _stored_payload(row['payload_json'], row['admission_id']) is not None]
 
 
 # Which of the given admissions are settled: a terminal ledger row or a retired admission's record, 500 ids a read.
@@ -362,11 +423,11 @@ def terminal_ids(holder, admission_ids):
 # Responses included), or a stored history outside the Responses API.
 # LIKE, not instr(): SQLite LIKE is ASCII case-insensitive, as ``_data_url_bytes`` is. ``"input_audio"``
 # with its quotes matches only a JSON key/value: typed text keeps its quotes escaped.
-_CANDIDATES = ("SELECT admission_id FROM session_admissions WHERE status='terminal' AND principal_id='api' "
-               "AND ((json_type(payload_json, '$.api_turn_v1.media') IS NOT NULL "
+_CANDIDATES = ("SELECT admission_id FROM session_admissions WHERE status='terminal' AND principal_id='api' AND "
+               + _valid("(json_type(payload_json, '$.api_turn_v1.media') IS NOT NULL "
                "AND payload_json LIKE '%data:image/%') OR (json_type(payload_json, '$.api_turn_v1.history')='array' "
                "AND request_id NOT LIKE 'responses:%') OR (json_type(payload_json, '$.api_turn_v1') IS NOT NULL "
-               "AND payload_json LIKE '%\"input_audio\"%'))")
+               "AND payload_json LIKE '%\"input_audio\"%')"))
 
 
 def api_compaction_candidates(holder):
@@ -388,7 +449,8 @@ def compact_api_payloads(holder, ids):
                                + ' AND admission_id=?', (row_id,)).fetchone()
             if row is None:
                 continue
-            payload = compacted_api_payload(json.loads(row[0]), row[1])
+            stored = _stored_payload(row[0], row_id)
+            payload = None if stored is None else compacted_api_payload(stored, row[1])
             if payload is not None:
                 conn.execute('UPDATE session_admissions SET payload_json=? WHERE admission_id=?',
                              (_sqlite_payload_json(payload), row_id))

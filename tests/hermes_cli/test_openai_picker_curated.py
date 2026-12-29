@@ -42,8 +42,6 @@ def test_default_openai_endpoint_filters_to_curated(monkeypatch):
 
     # Only curated models survive, in curated order, no junk.
     assert result == list(curated)
-    for m in result:
-        assert m in curated
 
 
 def test_default_openai_endpoint_intersects_account_access(monkeypatch):

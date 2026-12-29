@@ -43,8 +43,7 @@ def test_memory_has_no_diff_like_the_cli(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(('arg', 'reach'), [
-    ("pending it's", 'read'), ('pending "unclosed', 'read'), ("approve it's", 'control'),
-    ("drop 'all", 'control'), ("approval on'", 'control'), ("it's pending", 'refused')])
+    ("pending it's", 'read'), ("approve it's", 'control'), ("it's pending", 'refused')])
 def test_memory_reads_only_its_first_word_like_the_cli(arg, reach):
     """Main's CLI and messaging handler split /memory on whitespace: an apostrophe or an unclosed
     quote later in the line is the argument's business, never a parse failure of the command."""

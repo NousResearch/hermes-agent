@@ -1,7 +1,7 @@
 """Plugin discovery: directory scanning, entry-point manifests, and the enable/disable gate.
 
-Split out of :mod:`hermes_cli.plugins`. Names that tests patch on the origin
-(``get_bundled_plugins_dir``, ``_env_enabled``) are looked up lazily through it.
+Split out of :mod:`hermes_cli.plugins`. ``get_bundled_plugins_dir``, which tests patch on the origin, is
+looked up lazily through it.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from hermes_cli.plugins_manifest import (
 )
 from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, keyed_identity, plugin_listed
 from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
+from utils import env_var_enabled
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -184,6 +185,11 @@ def scan_directory(
     return manifests
 
 
+def project_plugins_dir() -> Optional[Path]:
+    """``./.hermes/plugins`` of the current folder when ``HERMES_ENABLE_PROJECT_PLUGINS`` opts in, else None."""
+    return Path.cwd() / ".hermes" / "plugins" if env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS") else None
+
+
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
     """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
     project) without loading or mutating anything, so startup probes share the exact precedence/containment
@@ -206,8 +212,7 @@ def collect_directory_manifests(user_home: Optional[Path] = None) -> list[Plugin
     user_dir = (user_home or get_hermes_home()) / "plugins"
     logger.debug("Scanning user plugins: %s", user_dir)
     _scan("user", user_dir, "user")
-    if _origin._env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
-        project_dir = Path.cwd() / ".hermes" / "plugins"
+    if (project_dir := project_plugins_dir()) is not None:
         logger.debug("Scanning project plugins: %s", project_dir)
         _scan("project", project_dir, "project")
     else:
@@ -239,6 +244,20 @@ def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, Plugi
                         manifest.source, shadowed.path)
         winners[key] = manifest
     return winners
+
+
+def shadowed_bundled_manifests(
+    manifests: list[PluginManifest], winners: Optional[dict[str, PluginManifest]] = None,
+) -> dict[str, tuple[PluginManifest, PluginManifest]]:
+    """``{key: (winning user/project copy, bundled copy it overrides)}``; *winners* defaults to
+    :func:`resolve_manifest_winners` of *manifests*."""
+    bundled: dict[str, PluginManifest] = {}
+    for manifest in manifests:
+        if manifest.source == "bundled":
+            bundled.setdefault(manifest_key(manifest), manifest)
+    resolved = resolve_manifest_winners(manifests) if winners is None else winners
+    return {key: (winner, bundled[key]) for key, winner in resolved.items()
+            if winner.source in {"user", "project"} and key in bundled}
 
 
 @dataclass(frozen=True)

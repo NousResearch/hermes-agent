@@ -9,10 +9,17 @@ import type {
   ImageAttachResponse,
   InputDetectDropResponse
 } from '@hermes/shared/gateway-types'
+import { hasInterpolation } from '@hermes/shared/interpolation'
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
+import {
+  COMMAND_PASTE_COLLAPSE_CHARS,
+  COMMAND_PASTE_COLLAPSE_LINES,
+  DEFAULT_PASTE_COLLAPSE_CHARS,
+  DEFAULT_PASTE_COLLAPSE_LINES
+} from '../config/limits.js'
 import { droppedTokens, imageToken, mediaToken, nextImageIndex } from '../domain/attachments.js'
 import { collapsePasteSpan, expandPasteChip, insideSpan, type PasteSpan, shiftSpan } from '../domain/pasteExpand.js'
 import { useCompletion } from '../hooks/useCompletion.js'
@@ -39,7 +46,7 @@ import type {
   UseComposerStateOptions,
   UseComposerStateResult
 } from './interfaces.js'
-import { $isBlocked } from './overlayStore.js'
+import { $composing, $isBlocked } from './overlayStore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 
@@ -77,10 +84,35 @@ function insertAtCursor(value: string, cursor: number, text: string): { cursor: 
   }
 }
 
+/**
+ * The text a paste inserts, '' when there is none. A terminal without bracketed paste delivers a paste
+ * as raw reads (`partial`) that can end at any line break: more of it may follow, so that break is
+ * content, not a trailing newline to drop.
+ */
+function pasteContent(text: string, partial = false): string {
+  if (partial) {
+    return text
+  }
+
+  return /[^\n]/.test(text) ? stripTrailingPasteNewlines(text) : ''
+}
+
 /** Whether a paste crosses the configured line or character collapse threshold. */
-function shouldCollapsePaste(cleanedText: string, lineCount: number): boolean {
-  const pasteCollapseLines = getUiState().pasteCollapseLines
-  const pasteCollapseChars = getUiState().pasteCollapseChars
+function shouldCollapsePaste(cleanedText: string, lineCount: number, partial = false): boolean {
+  let { pasteCollapseChars, pasteCollapseLines } = getUiState()
+
+  // Left as text, Enter would run it: a slash or shell command first, or `{!…}` anywhere (JSX has it),
+  // which a `partial` read can end inside.
+  if (/^\s*[/!]/.test(cleanedText) || (partial ? cleanedText.includes('{!') : hasInterpolation(cleanedText))) {
+    if (pasteCollapseLines === DEFAULT_PASTE_COLLAPSE_LINES) {
+      pasteCollapseLines = COMMAND_PASTE_COLLAPSE_LINES
+    }
+
+    if (pasteCollapseChars === DEFAULT_PASTE_COLLAPSE_CHARS) {
+      pasteCollapseChars = COMMAND_PASTE_COLLAPSE_CHARS
+    }
+  }
+
   const linesHit = pasteCollapseLines > 0 && lineCount >= pasteCollapseLines
   const charsHit = pasteCollapseChars > 0 && cleanedText.length >= pasteCollapseChars
 
@@ -232,6 +264,10 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     tokensRef.current = typeof next === 'function' ? next(tokensRef.current) : next
     setTokens(tokensRef.current)
   }, [])
+
+  useEffect(() => {
+    $composing.set(Boolean(input || inputBuf.length))
+  }, [input, inputBuf])
 
   const isBlocked = useStore($isBlocked)
   const { querier } = useStdin() as { querier: Parameters<typeof readOsc52Clipboard>[0] }
@@ -587,13 +623,19 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
   )
 
   const handleResolvedPaste = useCallback(
-    async ({ bracketed, cursor, text, value }: Omit<PasteEvent, 'hotkey'>): Promise<ComposerPasteResult | null> => {
+    async ({
+      bracketed,
+      cursor,
+      partial,
+      text,
+      value
+    }: Omit<PasteEvent, 'hotkey'> & { partial?: boolean }): Promise<ComposerPasteResult | null> => {
       const destination = captureDestination()
       const draft = captureDraft(value)
       const current = () => isCurrentDestination(destination) && isFresh(draft)
-      const cleanedText = stripTrailingPasteNewlines(text)
+      const cleanedText = pasteContent(text, partial)
 
-      if (!cleanedText || !/[^\n]/.test(cleanedText)) {
+      if (!cleanedText) {
         return bracketed ? pasteClipboardImage(value, cursor, true) : null
       }
 
@@ -661,14 +703,14 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
 
       // Inside an expanded paste the text joins it: a chip there would fold
       // into the outer paste as its label, not its content.
-      if (insideSpan(pasteSpanRef.current, cursor) || !shouldCollapsePaste(cleanedText, lineCount)) {
+      if (insideSpan(pasteSpanRef.current, cursor) || !shouldCollapsePaste(cleanedText, lineCount, partial)) {
         return insertLanding(draft, value, cursor, cleanedText, false)
       }
 
       const label = pasteTokenLabel(cleanedText, lineCount)
       const token: ComposerToken = { kind: 'paste', label, text: cleanedText }
       setComposerTokens(prev => trimTokens([...prev, token]))
-      const inserted = insertLanding(draft, value, cursor, label, true, token)
+      const inserted = insertLanding(draft, value, cursor, label, !partial, token)
 
       void gw
         .request<{ path?: string }>('paste.collapse', { text: cleanedText })
@@ -737,7 +779,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
         })
       }
 
-      return handleResolvedPaste({ bracketed: !!bracketed, cursor, text, value })
+      return handleResolvedPaste({ bracketed: !!bracketed, cursor, partial: !bracketed, text, value })
     },
     [captureDraft, handleResolvedPaste, isFresh, pasteClipboardImage, querier]
   )

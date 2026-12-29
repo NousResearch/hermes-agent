@@ -67,6 +67,33 @@ def test_judge_decision_comes_from_the_gateway(cli, monkeypatch):
     assert mgr.state.status == 'done'
 
 
+def test_cli_queue_answers_only_the_question_that_was_already_pending(cli, monkeypatch):
+    import queue
+    from hermes_cli.goals import manager as goals
+
+    viewer = cli.cli
+    viewer._pending_input, viewer._agent_running = queue.Queue(), False
+    viewer._expand_paste_references = str
+    viewer._last_assistant_response_text = lambda: "OK"
+    mgr = viewer._get_goal_manager()
+    mgr.set("publish")
+    viewer._queue_enqueue("yes")
+    old = viewer._pending_input.get_nowait()
+    # The CLI mirror can still say active: a different viewer paused the goal.
+    goals.GoalManager(viewer.session_id)._pause_state(goals.NEEDS_USER_PAUSE_PREFIX + "publish?")
+    evidence = []
+
+    def judge(goal, reply):
+        evidence.append(reply)
+        return "continue", "wait", False, None, False
+
+    monkeypatch.setattr(goals, "judge_goal", judge)
+    viewer._maybe_continue_goal_after_turn(user_message=old)
+    viewer._queue_enqueue("not yet")
+    viewer._maybe_continue_goal_after_turn(user_message=viewer._pending_input.get_nowait())
+    assert evidence == ["User's reply:\nnot yet"]
+
+
 def test_cli_queued_goal_respects_pause_and_does_not_swallow_matching_user_text(cli, monkeypatch):
     import queue
     from hermes_cli.goals import manager as goals

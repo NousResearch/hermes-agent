@@ -46,6 +46,11 @@ _TARGETS_MARKER = "\x1ehermes-created-targets\x1e"
 _SHOT_MAX_BYTES = 20 * 1024 * 1024
 _DAEMON_IDLE_EXIT_S = "1800"
 _TASK_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_TARGET_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")  # a DevTools target id; teardown closes what is recorded
+
+# Found, never imported: importing the harness runs the workspace's agent_helpers.py, whose own error would read
+# as "not installed", outside the timeout below.
+_HARNESS_INSTALLED = "import importlib.util, sys; sys.exit(importlib.util.find_spec('browser_harness') is None)"
 
 # $1 workspace leaf, $2 timeout seconds, $3 launcher source; env carries BU_* for the harness. The harness
 # runs as a child (not exec) so the created-tabs log is reported after it exits, whatever its status, a
@@ -56,7 +61,7 @@ _WRAPPER = (
     'ws="${HOME:-/tmp}/.hermes/browser-use/workspace/$1"; '
     'mkdir -p "$ws" || { st ' + _STATUS_WORKSPACE + '; exit 1; }; '
     'export BH_AGENT_WORKSPACE="$ws"; '
-    'command -v python3 >/dev/null 2>&1 && python3 -c "import browser_harness.run" >/dev/null 2>&1 '
+    'command -v python3 >/dev/null 2>&1 && python3 -c "' + _HARNESS_INSTALLED + '" >/dev/null 2>&1 '
     '|| { st ' + _STATUS_HARNESS_MISSING + '; exit 1; }; '
     't="$ws/.created-targets-$$"; : > "$t"; export HERMES_BROWSER_CREATED_TARGETS_FILE="$t"; '
     's=$(date +%s); timeout -k 10 "$2" python3 -c "$3"; rc=$?; '
@@ -96,7 +101,8 @@ def placement(browser_cfg: dict) -> str:
 
 def route_refusal(local: bool, *, cdp_env_set: bool) -> Optional[str]:
     """Why this call cannot run sandboxed, or None. Checked before any browser is created. ``cdp_env_set``:
-    the harness environment already carries a BU_CDP_* endpoint (an operator override)."""
+    the harness environment already carries a BU_CDP_* endpoint (an operator override). A lookup that raises is
+    the caller's refusal too: an unknown route is never read as "none configured"."""
     if local:
         return ("browser_exec's `local` (the user's real browser profile) is not available with "
                 "browser.harness_placement: sandbox: the harness runs inside the terminal sandbox and drives "
@@ -116,10 +122,10 @@ def route_refusal(local: bool, *, cdp_env_set: bool) -> Optional[str]:
     if using_lightpanda_engine():
         return ("browser.harness_placement: sandbox drives the sandbox's own browser, but browser.engine is "
                 "lightpanda, which runs on this host. Set browser.engine: auto, or harness_placement: host.")
-    if _quiet(get_cdp_override, ""):
+    if get_cdp_override():
         return ("browser.harness_placement: sandbox drives the sandbox's own browser, but browser.cdp_url "
                 "(/browser connect) points elsewhere. Disconnect it, or set harness_placement: host.")
-    if _quiet(get_cloud_provider, None) is not None:
+    if get_cloud_provider() is not None:
         return ("browser.harness_placement: sandbox drives the sandbox's own browser, but a cloud browser "
                 "provider is configured. Remove it, or set harness_placement: host.")
     from bots.desktop import placement as bd_placement
@@ -131,22 +137,14 @@ def route_refusal(local: bool, *, cdp_env_set: bool) -> Optional[str]:
     return None
 
 
-def _quiet(fn, default):
-    try:
-        return fn()
-    except Exception as exc:  # a lookup failure must not open a route; callers treat default as "none"
-        logger.debug("harness_sandbox: %s failed: %s", getattr(fn, "__name__", fn), exc, exc_info=True)
-        return default
-
-
 def _is_sandbox_session(info: dict[str, Any]) -> bool:
     return bool((info.get("features") or {}).get("sandbox") and info.get("sandbox_cdp_url"))
 
 
-def _session(cache_key: str) -> dict[str, Any]:
-    """The sandbox browser session for ``cache_key``. A session cached under the key by another route (made
-    before harness_placement changed, say) is closed once and replaced, so a retry can recover; never a host
-    browser."""
+def browser_session(cache_key: str) -> dict[str, Any]:
+    """The sandbox browser session for ``cache_key``, starting the sandbox's screen and browser when needed. A
+    session cached under the key by another route (made before harness_placement changed, say) is closed once
+    and replaced, so a retry can recover; never a host browser."""
     from browser.session import get_session_info
     from browser.session_lifecycle import cleanup_single_session
     info = get_session_info(cache_key) or {}
@@ -160,15 +158,14 @@ def _session(cache_key: str) -> dict[str, Any]:
     return info
 
 
-def run(code: str, *, cache_key: str, session: str, task_id: Optional[str], timeout: int,
+def run(code: str, info: dict[str, Any], *, session: str, task_id: Optional[str], timeout: int,
         launcher_source: str, owner: str = "") -> dict[str, Any]:
-    """Run ``code`` in the sandbox harness. Returns ``stdout``/``stderr``/``returncode``/``workspace``/
+    """Run ``code`` in the sandbox harness, against the browser of ``info`` (:func:`browser_session`). Returns
     ``created_targets``/``cdp_url`` (the session's host-side endpoint, for teardown bookkeeping) and
     ``timed_out``: a timed-out call still reports the tabs it created, so the caller can record them. ``owner``
     (BH_OWNER) keeps a call without ``session`` on its conversation's own tab of the shared daemon."""
     from browser.session_sandbox import exec_target
     from terminal_backends import streams
-    info = _session(cache_key)
     env, user = exec_target()
     leaf = _TASK_SAFE_RE.sub("_", str(task_id or "default"))[:80] or "default"
     # BH_UPDATE_CHECK=0: the image pins the harness; its "run --update" hint would have the agent unpin it.
@@ -189,7 +186,10 @@ def run(code: str, *, cache_key: str, session: str, task_id: Optional[str], time
     except (OSError, RuntimeError) as exc:
         raise SandboxHarnessError(f"browser_exec could not run in the terminal sandbox: {exc}") from exc
     stdout = proc.stdout.decode("utf-8", "replace")
-    stderr, _, targets = proc.stderr.decode("utf-8", "replace").partition(_TARGETS_MARKER)
+    # The wrapper prints its list last: a marker the script printed itself is part of the script's stderr.
+    stderr, marker, targets = proc.stderr.decode("utf-8", "replace").rpartition(_TARGETS_MARKER)
+    if not marker:  # the wrapper stopped before the harness ran
+        stderr, targets = targets, ""
     stderr, status = _split_status(stderr)
     if status == _STATUS_HARNESS_MISSING:
         raise SandboxHarnessError(
@@ -202,7 +202,8 @@ def run(code: str, *, cache_key: str, session: str, task_id: Optional[str], time
         "timed_out": status == _STATUS_TIMEOUT,
         "stdout": stdout, "stderr": stderr.rstrip("\n"), "returncode": proc.returncode,
         "workspace": f"~/.hermes/browser-use/workspace/{leaf}",
-        "created_targets": list(dict.fromkeys(t.strip() for t in targets.splitlines() if t.strip())),
+        "created_targets": list(dict.fromkeys(t.strip() for t in targets.splitlines()
+                                              if _TARGET_ID_RE.fullmatch(t.strip()))),
         "cdp_url": info.get("cdp_url") or "",
     }
 

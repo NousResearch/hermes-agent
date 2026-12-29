@@ -287,17 +287,14 @@ def _placement_cfg() -> dict:
 
 
 def _config_may_set_placement() -> bool:
-    """Whether the config.yaml that failed to load names ``harness_placement`` (anywhere, comments included);
-    one that cannot be read at all, or is not a file (a remote config backend), may."""
+    """Whether the config.yaml that failed to load sets ``harness_placement`` somewhere outside a comment (the
+    config template every install starts from names it in one); a file that cannot be read at all may."""
     from hermes_cli.config import get_config_path  # health: allow PLC0415 -- needed only after a failed config read
-    from hermes_cli.config_backend import supports_file_tooling  # health: allow PLC0415 -- as above
-    if not supports_file_tooling():
-        return True
     try:
         text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — the text of a file that did not parse: only whether it names the key
     except OSError:
         return True
-    return "harness_placement" in text
+    return any("harness_placement" in line.partition("#")[0] for line in text.splitlines())
 
 
 def _terminal_backend() -> str:
@@ -1407,15 +1404,19 @@ def _browser_exec_in_sandbox(code: str, verdict: _CodeUrlVerdict, session: str, 
     started = time.time()
 
     def dispatch() -> dict[str, Any]:
-        ran = harness_sandbox.run(code, cache_key=cache_key, session=session, task_id=task_id, timeout=timeout,
+        if hard_stop_pending():  # the sandbox, its screen and its browser can take a while to start
+            return {"error_result": tool_error(_STOPPED_BEFORE_START)}
+        ran = harness_sandbox.run(code, info, session=session, task_id=task_id, timeout=timeout,
                                   launcher_source=inline_launcher(ACTIVATE_NEVER), owner=owner.get("BH_OWNER", ""))
         if ran["created_targets"]:  # a timed-out or fenced-off call's tabs still need teardown
             record_session_created_targets(cache_key, ran["created_targets"], cdp_url=ran["cdp_url"])
         return {"ran": ran}
 
     try:
-        # The sandbox's browser is the one on the bot's screen: a person who took the screen over fences it.
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
+        # The session first: it starts the screen, and the fence only sees a screen that is up. The sandbox's
+        # browser is the one on that screen, so a person who took it over fences every call.
+        info = harness_sandbox.browser_session(cache_key)
+        dispatched = run_fenced(info, dispatch)
     except TimeoutError:
         return tool_error(_timeout_message(timeout))
     except Exception as exc:  # health: allow BLE001 -- tool boundary: report, never crash the agent loop
@@ -1423,7 +1424,7 @@ def _browser_exec_in_sandbox(code: str, verdict: _CodeUrlVerdict, session: str, 
             logger.warning("browser_exec: sandbox harness failed", exc_info=True)
         return tool_error(str(exc))
     if "ran" not in dispatched:
-        return tool_result(dispatched)
+        return dispatched.get("error_result") or tool_result(dispatched)
     ran = dispatched["ran"]
     if ran.get("timed_out"):
         return tool_error(_timeout_message(timeout))

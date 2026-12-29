@@ -155,6 +155,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         # API-server runs still live when the adapters were released; the adapter map is empty by the
         # time the SessionDB close gate runs, so the count has to be taken before ``adapters.clear()``.
         api_live: int = 0
+        plugin_shutdown_unresolved: int = 0
 
         def elapsed(self) -> float:
             return 0.0 if self.started_at is None else time.monotonic() - self.started_at
@@ -1800,13 +1801,11 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         logger.info("Shutdown phase: final-cleanup tool kill done at +%.2fs", ctx.elapsed())
         # Unload plugins (fires ctx.on_unload) and stop plugin hosts before os._exit skips atexit.
         from hermes_cli.plugins import ashutdown_all_plugins
-        await ashutdown_all_plugins()
+        _plugin_budget = max(0.0, min(10.0, _effective_watchdog_leash(self) - ctx.elapsed() - 2.0))
+        ctx.plugin_shutdown_unresolved = (await ashutdown_all_plugins(timeout=_plugin_budget)).unresolved_count
         # Reap the process-global auxiliary-client cache (cron/worker httpx transports; #14210).
-        def _reap_aux_clients() -> None:
-            from agent.auxiliary_client import shutdown_cached_clients
-            shutdown_cached_clients()
-
-        GatewayShutdownMixin._quiet_step("shutdown_cached_clients error", _reap_aux_clients)
+        from agent.auxiliary_client import shutdown_cached_clients
+        GatewayShutdownMixin._quiet_step("shutdown_cached_clients error", shutdown_cached_clients)
 
     def _stop_quiesce_and_close_session_dbs(self, timeout: float, ctx: GatewayShutdownMixin._StopContext) -> None:
         """Quiesce the executor, then close SessionDB handles only if no worker is still live."""
@@ -1850,7 +1849,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         _cron_live = self._active_cron_job_count()
         _api_live = ctx.api_live
         _api_worker_live = self._active_api_worker_count()
-        _deferred_live = ctx.deferred_count() + managed_turn_count(self) + GatewayRunner._delegation_ledger_ops_live(resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0)  # + authority turns/mutations, ledger writes
+        _deferred_live = ctx.deferred_count() + managed_turn_count(self) + ctx.plugin_shutdown_unresolved + GatewayRunner._delegation_ledger_ops_live(resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0)  # + authority/plugin/ledger writers
         if _cron_live or _api_live or _api_worker_live or _deferred_live:
             logger.warning(
                 "Shutdown phase: %d cron job(s) / %d API-server run(s) / %d API-server worker(s) / "

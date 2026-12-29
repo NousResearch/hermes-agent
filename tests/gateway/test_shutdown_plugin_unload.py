@@ -8,6 +8,7 @@ got graceful teardown on ``hermes gateway stop`` / ``hermes gateway restart``.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 from pathlib import Path
@@ -18,7 +19,24 @@ import pytest
 
 from gateway.run_shutdown import GatewayShutdownMixin
 import hermes_cli.plugins as plugins_mod
+from hermes_cli.plugins import PluginContext, PluginManifest
+from hermes_cli.plugins_loader import _plugin_home_scope
 from tests.gateway.restart_test_helpers import make_restart_runner
+
+
+def _make_profile_ctx(tmp_path: Path, name: str) -> tuple[plugins_mod.PluginManager, PluginContext]:
+    home = tmp_path / name
+    home.mkdir(parents=True, exist_ok=True)
+    with _plugin_home_scope(home):
+        manager = plugins_mod.get_plugin_manager()
+    ctx = PluginContext(PluginManifest(name=name, version="1.0", description="", source="user"), manager)
+    return manager, ctx
+
+
+def _make_stop_ctx() -> GatewayShutdownMixin._StopContext:
+    ctx = GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    ctx.started_at = time.monotonic()
+    return ctx
 
 
 @pytest.mark.asyncio
@@ -41,6 +59,9 @@ async def test_gateway_shutdown_runs_plugin_on_unload_off_event_loop(
         encoding="utf-8",
     )
     (home / "config.yaml").write_text("plugins:\n  enabled:\n    - shutdown-probe\n", encoding="utf-8")
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
 
     monkeypatch.setenv("HERMES_HOME", str(home))
     plugins_mod._reset_plugin_managers_for_tests()
@@ -60,11 +81,11 @@ async def test_gateway_shutdown_runs_plugin_on_unload_off_event_loop(
         )
         monkeypatch.setattr("agent.auxiliary_client.shutdown_cached_clients", lambda: None)
 
-        ctx = GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
-        ctx.started_at = time.monotonic()
+        ctx = _make_stop_ctx()
         loop_thread_id = threading.get_ident()
         await runner._stop_release_runtime_state(ctx)
 
+        assert ctx.plugin_shutdown_unresolved == 0
         assert marker.exists(), "ctx.on_unload callback did not run during gateway shutdown"
         recorded_home, recorded_tid = marker.read_text(encoding="utf-8").splitlines()
         assert Path(recorded_home).resolve() == home.resolve()
@@ -76,43 +97,285 @@ async def test_gateway_shutdown_runs_plugin_on_unload_off_event_loop(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("slow_first", [True, False], ids=["stalled_before_host", "host_before_stalled"])
+@pytest.mark.parametrize("stall_callback", [True, False], ids=["stalled", "prompt"])
+async def test_gateway_shutdown_isolates_stalled_profile_from_real_hosted_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    slow_first: bool,
+    stall_callback: bool,
+) -> None:
+    """A stalled callback in profile A must not starve profile B's hosted plugin teardown or DB guard."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "a"))
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
+
+    started = threading.Event()
+    release = threading.Event()
+    parent_b_unloaded = threading.Event()
+    a_calls = 0
+
+    def _setup_slow() -> plugins_mod.PluginManager:
+        mgr_a, ctx_a = _make_profile_ctx(tmp_path, "a")
+
+        def _slow_cleanup() -> None:
+            nonlocal a_calls
+            a_calls += 1
+            started.set()
+            if stall_callback:
+                release.wait(timeout=30.0)
+
+        ctx_a.on_unload(_slow_cleanup)
+        return mgr_a
+
+    def _setup_hosted() -> tuple[plugins_mod.PluginManager, Path, object]:
+        b_home = tmp_path / "b"
+        b_home.mkdir(parents=True, exist_ok=True)
+        marker = tmp_path / "host-unloaded.txt"
+        plug = b_home / "plugins" / "host-probe"
+        plug.mkdir(parents=True)
+        (plug / "plugin.yaml").write_text("name: host-probe\n", encoding="utf-8")
+        (plug / "__init__.py").write_text(
+            "from pathlib import Path\n"
+            "def register(ctx):\n"
+            f"    ctx.on_unload(lambda: Path({str(marker)!r}).write_text('done', encoding='utf-8'))\n",
+            encoding="utf-8",
+        )
+        (b_home / "config.yaml").write_text(
+            "plugins:\n  enabled: [host-probe]\n  isolation: host\n", encoding="utf-8"
+        )
+        with _plugin_home_scope(b_home):
+            mgr_b = plugins_mod.get_plugin_manager()
+            mgr_b.discover_and_load()
+        assert mgr_b._plugins["host-probe"].enabled, mgr_b._plugins["host-probe"].error
+        host = mgr_b._plugin_host()
+        proc = host._proc
+        assert proc is not None and proc.poll() is None
+        PluginContext(
+            PluginManifest(name="b-marker", version="1.0", description="", source="user"), mgr_b
+        ).on_unload(parent_b_unloaded.set)
+        return mgr_b, marker, proc
+
+    if slow_first:
+        mgr_a = _setup_slow()
+        mgr_b, marker, proc = _setup_hosted()
+        assert plugins_mod._known_plugin_managers() == [mgr_a, mgr_b]
+    else:
+        mgr_b, marker, proc = _setup_hosted()
+        mgr_a = _setup_slow()
+        assert plugins_mod._known_plugin_managers() == [mgr_b, mgr_a]
+
+    runner, _ = make_restart_runner()
+    # Clamp total watchdog leash so the real production release phase has a fast ~3s plugin budget
+    # (1.5s per profile) while exercising the actual leash clamping code path.
+    runner._restart_drain_timeout = 0.0
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda _r: 5.0)
+    monkeypatch.setattr(
+        GatewayShutdownMixin,
+        "_stop_kill_tool_subprocesses_off_loop",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr("agent.auxiliary_client.shutdown_cached_clients", lambda: None)
+
+    ctx = _make_stop_ctx()
+    try:
+        await runner._stop_release_runtime_state(ctx)
+
+        assert started.is_set()
+        assert parent_b_unloaded.is_set(), "healthy profile B parent on_unload did not run"
+        assert marker.exists(), "healthy profile B hosted plugin on_unload marker was not written"
+        assert proc.poll() is not None, "healthy profile B plugin host process was not reaped"
+
+        if stall_callback:
+            assert ctx.plugin_shutdown_unresolved >= 1
+            # Re-invoking shutdown while A is still stuck must not start a duplicate unload on A.
+            second = await plugins_mod.ashutdown_all_plugins(timeout=0.05)
+            assert a_calls == 1
+            assert mgr_a.scope_key in second.timed_out
+
+            # Unresolved plugin teardown must prevent destructive SessionDB close.
+            from gateway.run import GatewayRunner
+
+            fake_db = MagicMock()
+            runner._session_db = fake_db
+            runner.session_store = SimpleNamespace(_db=None)
+            monkeypatch.setattr(GatewayRunner, "_shutdown_executor", lambda _self, drain_timeout=0.0: 0)
+            monkeypatch.setattr(runner, "_active_cron_job_count", lambda: 0)
+            monkeypatch.setattr(runner, "_active_api_worker_count", lambda: 0)
+            monkeypatch.setattr(
+                GatewayRunner, "_delegation_ledger_ops_live", staticmethod(lambda _b: 0)
+            )
+            runner._stop_quiesce_and_close_session_dbs(0.0, ctx)
+            fake_db.close.assert_not_called()
+        else:
+            assert ctx.plugin_shutdown_unresolved == 0
+    finally:
+        release.set()
+        if proc.poll() is None:
+            mgr_b._plugin_host().shutdown()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.asyncio
 async def test_ashutdown_all_plugins_finalizes_all_managers_and_isolates_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One failing manager must not prevent remaining managers from finalizing."""
-    finalized: list[str] = []
+    """One failing manager must not prevent its host or remaining managers from finalizing."""
+    events: list[str] = []
+    host_a = MagicMock()
+    host_a.pid = 4242
+    host_a.shutdown.side_effect = lambda: events.append("host_a.shutdown")
+
     mgr_a = SimpleNamespace(
         scope_key="profile-a",
+        _plugin_host_instance=host_a,
         finalize=MagicMock(side_effect=RuntimeError("boom")),
     )
     mgr_b = SimpleNamespace(
         scope_key="profile-b",
-        finalize=lambda: finalized.append("profile-b"),
+        _plugin_host_instance=None,
+        finalize=lambda: events.append("profile-b.finalize"),
     )
     monkeypatch.setattr(plugins_mod, "_known_plugin_managers", lambda: [mgr_a, mgr_b])
 
-    await plugins_mod.ashutdown_all_plugins()
+    result = await plugins_mod.ashutdown_all_plugins(timeout=2.0)
 
-    assert finalized == ["profile-b"]
+    assert result.failed == ("profile-a",)
+    assert result.settled == ("profile-b",)
+    assert result.unresolved_count == 0
+    assert events == ["host_a.shutdown", "profile-b.finalize"]
+
+
+@pytest.mark.parametrize("mode", ["same-loop", "worker-normal", "worker-debug", "reload-off-loop"])
+def test_supervised_task_settles_without_thread_error(
+    tmp_path: Path, mode: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """ctx.spawn_task cancels thread-safely on off-loop unload/shutdown, including asyncio debug mode."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager, ctx = _make_profile_ctx(tmp_path, f"task-{mode}")
+    loop = asyncio.new_event_loop()
+    loop.set_debug(mode == "worker-debug")
+    task: asyncio.Task[object] | None = None
+    cancelled: list[str] = []
+
+    async def _scenario() -> tuple[bool, list[str], int, int]:
+        nonlocal task
+        blocker = asyncio.Event()
+
+        async def _parked() -> None:
+            try:
+                await blocker.wait()
+            except asyncio.CancelledError:
+                cancelled.append("settled")
+                raise
+
+        task = ctx.spawn_task(_parked(), name="review-parked")
+        await asyncio.sleep(0)
+
+        unresolved = 0
+        if mode == "same-loop":
+            manager.finalize()
+            await asyncio.wait([task], timeout=2.0)
+        elif mode == "reload-off-loop":
+            await asyncio.to_thread(manager.unload)
+            await asyncio.wait([task], timeout=2.0)
+        else:
+            res = await plugins_mod.ashutdown_all_plugins(timeout=2.0)
+            unresolved = res.unresolved_count
+        return task.done(), cancelled[:], len(manager._registration_order), unresolved
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            done, markers, remaining_regs, unresolved = loop.run_until_complete(_scenario())
+    finally:
+        if task is not None and not task.done():
+            loop.set_debug(False)
+            task.get_coro().close()
+            task._log_destroy_pending = False
+        loop.close()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+    assert (done, markers, remaining_regs, unresolved) == (True, ["settled"], 0, 0)
+    assert "Non-thread-safe" not in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_ashutdown_all_plugins_bounds_wedged_callback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A blocking finalize/on_unload must not wedge gateway shutdown past the timeout."""
-    started = threading.Event()
-    release = threading.Event()
+async def test_supervised_task_on_foreign_loop_settles_on_shutdown(tmp_path: Path) -> None:
+    """A supervised task owned by a second running event loop is marshalled and settled on shutdown."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    _manager, ctx = _make_profile_ctx(tmp_path, "foreign-loop-profile")
+    other_loop = asyncio.new_event_loop()
+    other_loop.set_debug(True)
+    ready = threading.Event()
+    settled_marker = threading.Event()
+    task_holder: list[asyncio.Task[object]] = []
 
-    def _wedged_finalize() -> None:
-        started.set()
-        release.wait(timeout=5.0)
+    def _run_other_loop() -> None:
+        asyncio.set_event_loop(other_loop)
 
-    mgr = SimpleNamespace(scope_key="wedged-profile", finalize=_wedged_finalize)
-    monkeypatch.setattr(plugins_mod, "_known_plugin_managers", lambda: [mgr])
+        async def _spawn() -> None:
+            blocker = asyncio.Event()
 
+            async def _parked() -> None:
+                try:
+                    await blocker.wait()
+                except asyncio.CancelledError:
+                    settled_marker.set()
+                    raise
+
+            task_holder.append(ctx.spawn_task(_parked(), name="foreign-parked"))
+            await asyncio.sleep(0)
+            ready.set()
+
+        other_loop.create_task(_spawn())
+        other_loop.run_forever()
+
+    thread = threading.Thread(target=_run_other_loop, daemon=True)
+    thread.start()
     try:
-        await asyncio.wait_for(plugins_mod.ashutdown_all_plugins(timeout=0.05), timeout=2.0)
-        assert started.is_set()
+        assert await asyncio.to_thread(ready.wait, 5.0)
+        result = await plugins_mod.ashutdown_all_plugins(timeout=2.0)
+        assert result.unresolved_count == 0
+        assert settled_marker.is_set()
+        assert task_holder[0].done()
+    finally:
+        other_loop.call_soon_threadsafe(other_loop.stop)
+        await asyncio.to_thread(thread.join, 5.0)
+        other_loop.close()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_unsettled_supervised_task_remains_visible_on_timeout(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A task that ignores cancellation beyond the budget is reported as unresolved."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    _manager, ctx = _make_profile_ctx(tmp_path, "stubborn-task-profile")
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def _stubborn() -> None:
+        entered.set()
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+
+    task = ctx.spawn_task(_stubborn(), name="stubborn-task")
+    await entered.wait()
+    try:
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            result = await plugins_mod.ashutdown_all_plugins(timeout=0.05)
+        assert result.unresolved_tasks == 1
+        assert result.unresolved_count == 1
+        assert not task.done()
+        assert "did not settle" in caplog.text
     finally:
         release.set()
+        await asyncio.wait([task], timeout=2.0)
+        plugins_mod._reset_plugin_managers_for_tests()

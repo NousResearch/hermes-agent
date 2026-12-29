@@ -43,14 +43,14 @@ def test_validator_follows_override_switch(tmp_path):
         reset_hermes_home_override(token)
 
 
-async def _event_for(monkeypatch, media_type, urls):
+async def _event_for(monkeypatch, media_type, urls, **extra):
     from tests.gateway.test_whatsapp_formatting import _make_adapter
 
     monkeypatch.setenv("WHATSAPP_ALLOW_ALL_USERS", "true")
     return await _make_adapter()._build_message_event({
         "messageId": "m1", "chatId": "15551234567@s.whatsapp.net", "senderId": "15551234567@s.whatsapp.net",
         "senderName": "Ananya", "isGroup": False, "body": "hi", "hasMedia": True,
-        "mediaUrls": urls, "mediaType": media_type,
+        "mediaUrls": urls, "mediaType": media_type, **extra,
     })
 
 
@@ -70,6 +70,28 @@ async def test_only_files_in_the_cache_are_taken_from_the_bridge(tmp_path, monke
 
     assert (event.media_urls, event.media_types) == ([str(cached)], [mime])
     assert "private" not in event.text
+
+
+@pytest.mark.parametrize("media_type", ["image", "video", "document", "sticker"])
+@pytest.mark.asyncio
+async def test_relative_home_keeps_the_bridges_own_files(tmp_path, monkeypatch, media_type):
+    """The bridge builds its paths from the cache dirs we hand it, so a relative home makes them relative."""
+    from gateway.platforms.base import get_image_cache_dir
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", "data")
+    _make_profile(Path("data"))
+    cache = get_image_cache_dir()
+    assert not cache.is_absolute()
+    direct, quoted = cache / "direct.bin", cache / "quoted.bin"
+    for path in (direct, quoted, Path("private.bin")):
+        path.write_bytes(b"x")
+    escape = str(cache / ".." / ".." / ".." / "private.bin")
+
+    event = await _event_for(monkeypatch, media_type, [str(direct), escape], hasQuotedMessage=True, quotedMediaType="image",
+                             quotedMediaUrls=[str(quoted), escape])
+
+    assert event.media_urls == [str(direct), str(quoted)]
 
 
 @pytest.mark.asyncio

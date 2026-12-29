@@ -386,7 +386,8 @@ def _cache_dirs() -> tuple:
 
 
 def _is_allowed_bridge_path(url: str) -> bool:
-    """Absolute bridge path resolves (symlinks included) inside a Hermes cache dir — a rogue bridge could hand back /etc/passwd."""
+    """Bridge path resolves (symlinks included) inside a Hermes cache dir — a rogue bridge could hand back /etc/passwd.
+    A relative path is fine: under a relative ``HERMES_HOME`` the bridge, which shares our cwd, returns its own files that way."""
     try:
         resolved = Path(url).resolve()
     except (OSError, ValueError):
@@ -1501,7 +1502,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return next((kind for needle, kind in _MEDIA_NEEDLES if needle in media_type), MessageType.DOCUMENT)
 
     async def _collect_bridge_media(self, data: dict[str, Any], msg_type: MessageType) -> tuple[list, list]:
-        """``mediaUrls`` → ``(cached_urls, media_types)``: remote image/audio cached locally; absolute paths only inside a cache dir."""
+        """``mediaUrls`` → ``(cached_urls, media_types)``: remote image/audio cached locally; file paths only inside a cache dir."""
         accepted: list[tuple] = []  # (url_or_path, mime)
         label, default_mime = _MEDIA_INFO.get(msg_type, (None, ""))
         bridge_mime = str(data.get("mime") or "").strip()
@@ -1518,7 +1519,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 accepted.append((url, mime))
             elif url.startswith(("http://", "https://")):
                 accepted.append((url, "unknown"))
-            elif os.path.isabs(url) and _is_allowed_bridge_path(url):
+            elif _is_allowed_bridge_path(url):
                 accepted.append((url, mime if label else "unknown"))
                 print(f"[{self.name}] Using bridge-cached {label or 'media'}: {url}", flush=True)
             else:
@@ -1559,7 +1560,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         quoted_type = str(data.get("quotedMediaType") or "").strip()
         accepted: list[tuple[str, str]] = []
         for path in data.get("quotedMediaUrls") or []:
-            if not (isinstance(path, str) and os.path.isabs(path) and _is_allowed_bridge_path(path)):
+            if not (isinstance(path, str) and _is_allowed_bridge_path(path)):
                 print(f"[{self.name}] Rejected quoted-media path outside cache dir: {path}", flush=True)
                 continue
             accepted.append((path, _QUOTED_MIME_BY_BRIDGE_KIND.get(quoted_type, "application/octet-stream")))

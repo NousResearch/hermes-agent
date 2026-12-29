@@ -49,8 +49,7 @@ export const deMemoryLayers: MemoryLayersTranslations = {
     unpinned: 'Nicht prüfbar',
     staleWhy:
       'Der Eintrag hat sich geändert, nachdem dies vorgeschlagen wurde, daher kann die Änderung nicht so übernommen werden. Verwirf sie und bitte Hermes erneut.',
-    unpinnedWhy:
-      'Hermes findet den Eintrag nicht, auf dem diese Änderung beruht. Verwirf sie und bitte Hermes erneut.',
+    unpinnedWhy: 'Hermes findet den Eintrag nicht, auf dem diese Änderung beruht. Verwirf sie und bitte Hermes erneut.',
     approve: 'Übernehmen',
     discard: 'Verwerfen',
     approveAll: 'Alle übernehmen',
@@ -66,7 +65,8 @@ export const deMemoryLayers: MemoryLayersTranslations = {
       count === 1
         ? '1 Änderung konnte nicht übernommen werden und bleibt in der Liste.'
         : `${count} Änderungen konnten nicht übernommen werden und bleiben in der Liste.`,
-    pendingRowDesc: count => (count === 1 ? '1 Änderung wartet auf Prüfung.' : `${count} Änderungen warten auf Prüfung.`),
+    pendingRowDesc: count =>
+      count === 1 ? '1 Änderung wartet auf Prüfung.' : `${count} Änderungen warten auf Prüfung.`,
     pendingRowAction: 'Prüfen',
     reviewChanges: 'Änderungen prüfen'
   }

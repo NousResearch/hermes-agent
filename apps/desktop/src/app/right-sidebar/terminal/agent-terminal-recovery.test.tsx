@@ -17,13 +17,7 @@ import {
   syncAgentTerminalSnapshot,
   writeAgentTerminalChunk
 } from './agent-terminal-stream'
-import {
-  $activeTerminalId,
-  $terminals,
-  closeAgentTerminalByProc,
-  closeTerminal,
-  openAgentTerminal
-} from './terminals'
+import { $activeTerminalId, $terminals, closeAgentTerminalByProc, closeTerminal, openAgentTerminal } from './terminals'
 import { useAgentTerminal } from './use-agent-terminal'
 import { TerminalWorkspace } from './workspace'
 

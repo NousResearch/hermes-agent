@@ -87,6 +87,33 @@ export function settingPlace(key: string): SettingPlace | null {
   return page ? { section: page } : null
 }
 
+/**
+ * What a reply's own spelling of a key means. Small models sometimes write a key they half remember: one
+ * without its group (`auto_tts`) is that key when only one fits, and an unknown name inside a group that
+ * sits on a single page (`voice.short_replies`) is a link to that page. Only a real key ever comes back as
+ * one, so `chatMayChangeSetting` still decides every control.
+ */
+export function settingFromReply(name: string): { key: string; place: SettingPlace | null } {
+  const place = settingPlace(name)
+
+  if (place) {
+    return { key: name, place }
+  }
+
+  const keys = SECTIONS.flatMap(section => section.keys)
+  const [group, rest] = name.split('.', 2)
+
+  if (rest === undefined) {
+    const meant = keys.filter(key => key.includes('.') && (key.endsWith(`.${name}`) || key.replaceAll('.', '_') === name))
+
+    return meant.length === 1 ? { key: meant[0]!, place: settingPlace(meant[0]!) } : { key: name, place: null }
+  }
+
+  const pages = SECTIONS.filter(section => section.keys.some(key => key.startsWith(`${group}.`)))
+
+  return { key: name, place: rest && pages.length === 1 ? { section: pages[0]!.id } : null }
+}
+
 /** Whether a key may be a live control in a chat reply at all (`fitsChat` still has a say). */
 export function chatMayChangeSetting(key: string): boolean {
   return CONTROL_KEYS.has(key)

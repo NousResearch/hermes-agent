@@ -9,9 +9,9 @@ import { PageCard } from '@/app/redesign/page-section'
 import {
   chatMayChangeSetting,
   fitsChat,
+  settingFromReply,
   settingHref,
-  type SettingPlace,
-  settingPlace
+  type SettingPlace
 } from '@/app/settings/chat-setting-policy'
 import { ConfigField } from '@/app/settings/config-field'
 import { ENUM_OPTIONS, FIELD_LABELS } from '@/app/settings/constants'
@@ -40,11 +40,10 @@ import { useSettingSave } from './use-setting-save'
  * `chat-setting-policy.ts` decides which keys may be a control; the rest link to Settings.
  */
 export function SettingDirective({ attrs }: { attrs: Readonly<Record<string, string>> }) {
-  const key = (attrs.key ?? '').trim()
+  const { key, place } = settingFromReply((attrs.key ?? '').trim())
   const owner = useTranscriptOwner()
   // The live row belongs to the redesigned shell; classic gets the link, never the raw directive.
   const portal = usePortalShell()
-  const place = settingPlace(key)
 
   if (!place) {
     // Settings has no such row: a config-shaped name stays readable text, anything else draws nothing.

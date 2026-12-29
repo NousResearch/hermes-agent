@@ -7,6 +7,7 @@ another thread used to find the empty tables in between and ran past a guard tha
 import asyncio
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -138,3 +139,85 @@ def test_a_lookup_overtaken_by_a_reload_still_finds_the_guard(home, monkeypatch,
     call.start()
     assert paused.wait(timeout=30)
     assert _reload_and_look(monkeypatch, let_it_finish) == [verdict]
+
+
+@pytest.mark.parametrize("step", ["unload", "_discover_and_load_inner"])
+def test_a_message_hook_needs_no_helper_thread_while_plugins_reload(home, monkeypatch, step):
+    """The gateway's loop delivers from the kept callbacks itself: its executor may have no free thread."""
+    class NoHelperThreads(ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            raise AssertionError("the delivery left the event loop")
+
+    async def deliver():
+        asyncio.get_running_loop().set_default_executor(NoHelperThreads())
+        return [r["action"] for r in await plugins_mod.ainvoke_hook("pre_gateway_dispatch")]
+
+    assert _reload_and_look(monkeypatch, lambda: asyncio.run(deliver()), step) == ["skip"]
+
+
+@pytest.mark.parametrize("step", ["unload", "_discover_and_load_inner"])
+def test_a_call_that_a_reload_overtakes_before_its_lookup_does_not_wait_for_it(home, monkeypatch, step):
+    """The call has seen that no reload runs, is descheduled, and resumes once the reload has unloaded everything."""
+    monkeypatch.setattr(plugins_mod, "_delivery_join_abandoned", False)
+    monkeypatch.setattr(plugins_mod, "_DELIVERY_SWEEP_WAIT_SECONDS", 60)
+    paused, resume = threading.Event(), threading.Event()
+
+    def descheduled():
+        if threading.current_thread() is call and not paused.is_set():
+            paused.set()
+            assert resume.wait(timeout=30)
+        return False
+
+    monkeypatch.setattr(plugins_mod, "_join_background_discovery", descheduled)
+    results = []
+    call = threading.Thread(target=lambda: results.append(plugins_mod.resolve_pre_tool_block("terminal", {})),
+                            daemon=True)
+
+    def let_it_finish():
+        resume.set()
+        call.join(timeout=20)
+        return list(results)
+
+    call.start()
+    assert paused.wait(timeout=30)
+    assert _reload_and_look(monkeypatch, let_it_finish, step) == ["guard says no"]
+
+
+def _scan_fails(self):
+    raise RuntimeError("scan failed")
+
+
+@pytest.mark.parametrize("next_load_forced", [False, True])
+@pytest.mark.parametrize("emptied_by", [
+    lambda patch: patch.setattr(PluginManager, "_discover_and_load_inner", _scan_fails) or True,
+    lambda patch: plugins_mod.get_plugin_manager().unload() and False,
+], ids=["failed scan", "unload"])
+def test_a_call_waits_for_the_load_that_follows_emptied_tables(home, monkeypatch, emptied_by, next_load_forced):
+    """Nothing is left to keep once a reload failed or everything was unloaded: a call during the next load has
+    to wait for it, as during the first one, and not read the tables while they are still empty."""
+    monkeypatch.setattr(plugins_mod, "_DELIVERY_SWEEP_WAIT_SECONDS", 60)
+    with monkeypatch.context() as patch:
+        if emptied_by(patch):
+            with pytest.raises(RuntimeError, match="scan failed"):
+                plugins_mod.discover_plugins(force=True)
+    assert not plugins_mod.get_plugin_manager().hook_callbacks("pre_tool_call")
+    seen, started = [], threading.Event()
+    scan = PluginManager._discover_and_load_inner
+
+    def look():
+        started.set()
+        seen.append(_verdicts())
+
+    call = threading.Thread(target=look, daemon=True)
+
+    def paused(self):
+        call.start()
+        assert started.wait(timeout=30)
+        call.join(timeout=2)  # a call that does not wait has answered by now, from the empty tables
+        scan(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PluginManager, "_discover_and_load_inner", paused)
+        plugins_mod.discover_plugins(force=next_load_forced)
+    call.join(timeout=30)
+    assert seen == [_GUARDED]

@@ -24,6 +24,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.cli_flags import is_flag_placeholder
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.gates import (
     BASIC_PAIR_NAME_LITERALS, CLI_FLAG_LITERALS, CONNSTR_LITERALS, CONTAINER_CLI_LITERALS, COOKIE_LITERALS,
@@ -939,7 +940,7 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
         return match.group(0)  # ``--token 60`` is a timeout, not a credential
     if match.re is _CLI_SECRET_FLAG_RE or match.re is _CLI_SECRET_ARGV_RE:
         word = stripped if match.re is _CLI_SECRET_ARGV_RE else value
-        if "=" not in match.group("sep") and _is_flag_placeholder(word):
+        if "=" not in match.group("sep") and is_flag_placeholder(word):
             return match.group(0)
         if _is_flag_path_reference(match.group("flag"), stripped):
             return match.group(0)
@@ -947,27 +948,6 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
     start = match.start("value") - match.start(0)
     end = match.end("value") - match.start(0)
     return match.group(0)[:start] + masked + match.group(0)[end:]
-
-
-# A space-separated flag is followed by whatever comes next, which in ``--help`` output and
-# prose is a placeholder or a word (``--token TOKEN``, ``[--password PASSWORD]``, ``use
-# --token to pass…``), the next flag (``psql --password -h db``) or a sub-option spec
-# (``docker build --secret id=npmrc``). None of those is the credential.
-# A metavar is upper case (``TOKEN``, ``DB_PASSWORD``), two short snake-case words
-# (``db_name``) or a one-hump camelCase type name (cobra's ``stringArray``); a prose word
-# is short and lower case. A passphrase is longer than that: a long lower-case word
-# (``correcthorsebatterystaple``), three or more words (``correct_horse_battery_staple``,
-# ``correctHorseBatteryStaple``) or anything carrying a digit or symbol is still masked.
-_FLAG_PLACEHOLDER_RE = re.compile(
-    r"(?:[A-Z][A-Z_]*|[a-z]{1,8}|[a-z]{1,8}_[a-z]{1,8}|[a-z]{1,8}[A-Z][a-z]{1,8})[\]).,:;]*"
-    r"|[-\[(<].*|[a-z][\w-]*=.*"
-    r"|\S*(?:xxx|XXX|\.\.\.)"  # a docs sample: ``--api-key sk-or-v1-xxx``
-)
-
-
-def _is_flag_placeholder(value: str) -> bool:
-    """True for an unquoted space-separated flag value that is a word, not a credential."""
-    return value[0] not in "'\"" and _FLAG_PLACEHOLDER_RE.fullmatch(value) is not None
 
 
 def _is_flag_path_reference(flag: str, value: str) -> bool:

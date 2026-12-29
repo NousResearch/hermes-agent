@@ -75,9 +75,12 @@ def backup_config(config_path: Path, reason: str, *, keep: int = DEFAULT_KEEP) -
         dest = root / f"{config_path.name}.{reason}.{time.strftime('%Y%m%d-%H%M%S')}"
         if dest.is_symlink() or dest.exists():  # never write through a planted link
             return None
-        shutil.copy2(config_path, dest)  # config-reader: ok — file tooling, gated above
-        # copy2 carries the source mode over, so a config.yaml left 0644 by an editor would yield a
-        # world-readable copy of the user's credentials. Apply the same owner-only policy as config.yaml.
+        # Bytes and mode, not copy2: copystat also copies BSD file flags, and a config.yaml locked with
+        # `chflags schg` (macOS) carries one only root may set, so the copy fails after it is written.
+        # Not copyfile either: it leaves the copy at the umask default, and in a container nothing
+        # tightens it afterwards, so a 0600 .env would get a world-readable backup.
+        shutil.copy(config_path, dest)  # config-reader: ok — file tooling, gated above
+        # The source may itself be looser than owner-only. Apply the same policy as config.yaml.
         from hermes_cli.config import _secure_file
         _secure_file(dest)
         _prune_backups([dest, *existing], reason, keep)

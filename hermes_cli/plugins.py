@@ -1237,11 +1237,14 @@ def _delivery_manager() -> PluginManager:
     # running after one full join is hung (a plugin's register() blocked): later hooks stop waiting.
     if not _delivery_join_abandoned:
         _delivery_join_abandoned = _join_background_discovery()
+    # Both flags are read before the last look at the kept copy: a forced sweep that starts after that look
+    # clears them, and this call would wait for a reload whose kept callbacks serve it.
+    discovered, finished = getattr(manager, "_discovered", True), getattr(manager, "_sweep_finished", True)
     if _kept_callbacks_serve(manager):
         return manager  # that sweep started during the join above
-    if not getattr(manager, "_discovered", True):
+    if not discovered:
         manager.discover_and_load()
-    elif not (getattr(manager, "_sweep_finished", True) or manager._sweep_wait_abandoned or in_plugin_load_worker()):
+    elif not (finished or manager._sweep_wait_abandoned or in_plugin_load_worker()):
         # A sweep another thread's hook started is still in flight: wait for its lock instead of reading the
         # half-loaded registry and dropping this delivery. Bounded, and given up for good on THIS manager after
         # one miss (each profile has its own): a register() that never returns costs one wait, not every hook.

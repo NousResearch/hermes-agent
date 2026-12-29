@@ -183,6 +183,39 @@ def test_a_call_that_a_reload_overtakes_before_its_lookup_does_not_wait_for_it(h
     assert _reload_and_look(monkeypatch, let_it_finish, step) == ["guard says no"]
 
 
+@pytest.mark.parametrize("step", ["unload", "_discover_and_load_inner"])
+def test_a_call_that_a_reload_overtakes_after_its_last_look_does_not_wait_for_it(home, monkeypatch, step):
+    """The call has just seen, a second time, that no reload runs; the reload then unloads everything. A call
+    that waited here and gave up would also turn off the wait for every later load of this manager."""
+    monkeypatch.setattr(plugins_mod, "_DELIVERY_SWEEP_WAIT_SECONDS", 0.5)
+    manager = plugins_mod.get_plugin_manager()
+    paused, resume, looks = threading.Event(), threading.Event(), []
+    serve = plugins_mod._kept_callbacks_serve
+
+    def descheduled(*args):
+        kept = serve(*args)
+        if threading.current_thread() is call:
+            looks.append(kept)
+            if len(looks) == 2:
+                paused.set()
+                assert resume.wait(timeout=30)
+        return kept
+
+    monkeypatch.setattr(plugins_mod, "_kept_callbacks_serve", descheduled)
+    results = []
+    call = threading.Thread(target=lambda: results.append(plugins_mod.resolve_pre_tool_block("terminal", {})),
+                            daemon=True)
+
+    def let_it_finish():
+        resume.set()
+        call.join(timeout=20)
+        return list(results), manager._sweep_wait_abandoned
+
+    call.start()
+    assert paused.wait(timeout=30)
+    assert _reload_and_look(monkeypatch, let_it_finish, step) == (["guard says no"], False)
+
+
 def _scan_fails(self):
     raise RuntimeError("scan failed")
 

@@ -30,7 +30,7 @@ from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
 from gateway.platforms.event import MessageEvent, abandon_processing, closing_turn
 from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
-from gateway.run_turn_deferred_followup import defers_to_admission, finish_without_recursion
+from gateway.run_turn_deferred_followup import defers_to_admission, finish_without_recursion, pending_wake
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
 from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply
 from gateway.response_filters import (
@@ -1387,9 +1387,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str],
         *, run_generation: Optional[int] = None,
     ) -> tuple[Any, Optional[str]]:
-        """Dequeue the adapter's pending / interrupt / leftover-steer follow-up as ``(pending_event, pending)``.
-
-        Keyed by session_key (not source.chat_id) to match the adapter's storage keys."""
+        """Dequeue a follow-up by session key, leaving user input for shutdown recovery during a drain."""
         from gateway.run import _build_media_placeholder, _dequeue_pending_event, _is_control_interrupt_message
         from gateway.session_ingress import executing_admission
         pending_event = None
@@ -1398,10 +1396,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if not owns_queue():
             return None, None
         if self._draining:
-            # The adapter's shutdown flush owns pending user turns. A wake with a receipt
-            # was already admitted and must run even if a human follow-up is ahead of it.
-            wake = self._take_wake_admitted_before_drain(session_key, adapter) if result and adapter and session_key else None
-            return (wake, wake.text or _build_media_placeholder(wake)) if wake is not None else (None, None)
+            return pending_wake(self, result, adapter, session_key, _build_media_placeholder)
         if result and adapter and session_key:
             pending_event = _dequeue_pending_event(adapter, session_key)
             if self._defer_past_failed_settlement(result, adapter, source, session_key, pending_event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -1444,9 +1439,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             # A drain can start while voice transcription above is awaiting its result.
             if pending_event is not None and session_key:
                 self._requeue_event_at_front(session_key, pending_event, adapter)
-            # Without a result the caller runs nothing next: leave the queue to the adapter.
-            pending_event = self._take_wake_admitted_before_drain(session_key, adapter) if result and adapter and session_key else None
-            pending = (pending_event.text or _build_media_placeholder(pending_event)) if pending_event is not None else None
+            return pending_wake(self, result, adapter, session_key, _build_media_placeholder)
         return pending_event, pending
 
     async def _run_agent_deliver_first_response(

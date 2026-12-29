@@ -48,3 +48,11 @@ def finish_without_recursion(
     else:
         runner._requeue_at_depth_cap(session_key, source, pending_event, pending)
     return True
+
+
+def pending_wake(runner, result, adapter, session_key, media_placeholder):
+    """Run only receipted wakes during shutdown. The spool owns the queued user messages."""
+    if not (result and adapter and session_key):
+        return None, None
+    wake = runner._take_wake_admitted_before_drain(session_key, adapter)
+    return (wake, wake.text or media_placeholder(wake)) if wake is not None else (None, None)

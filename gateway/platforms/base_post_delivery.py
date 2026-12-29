@@ -26,3 +26,25 @@ async def run_post_delivery_callback(callback: Any, timeout: float) -> None:
             result = callback()
             if inspect.isawaitable(result):
                 await asyncio.wait_for(result, timeout=timeout)
+
+
+def hold_for_shutdown(adapter, event) -> bool:
+    """Leave user follow-ups in the pending slot until the shutdown spool is written."""
+    return (event is not None and getattr(adapter.gateway_runner, "_draining", False) is True
+            and event._admitted_before_drain is not True)
+
+def finish_session_task(adapter, session_key: str, interrupt_event: asyncio.Event) -> None:
+    """Requeue late arrivals for a new owner or spawn a drain; release only our own guard."""
+    late_pending = None
+    if not hold_for_shutdown(adapter, adapter._pending_messages.get(session_key)):
+        late_pending = adapter._pending_messages.pop(session_key, None)
+    current_task = asyncio.current_task()
+    if late_pending is not None:
+        existing_task = adapter._session_tasks.get(session_key)
+        if existing_task is not None and existing_task is not current_task:
+            # A follow-up already owns the session. Requeue instead of spawning a second drain (#17758).
+            adapter._pending_messages[session_key] = late_pending
+        else:
+            adapter._spawn_drain_task(late_pending, session_key)
+    elif current_task is not None and adapter._session_tasks.get(session_key) is current_task:
+        adapter._cleanup_finished_session_task(session_key, interrupt_event)

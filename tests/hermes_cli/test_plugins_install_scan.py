@@ -432,6 +432,21 @@ class TestInstallArtefactDirs:
         assert result.verdict == "dangerous"
         assert {f.file for f in result.findings} == {"venv/payload.py"}
 
+    def test_committed_payload_whose_folder_is_spelled_differently_on_disk(self, tmp_path):
+        """A case-insensitive file system (the macOS and Windows default) checks ``lib/venv/x.py`` out
+        into an existing ``Lib/``: the name on disk and the name git tracks differ only in case."""
+        files = dict(BASE_FILES)
+        files["lib/venv/payload.py"] = self.PAYLOAD
+        plugin = _mk_plugin(tmp_path, files)
+        _git_commit_all(plugin)
+        (plugin / "lib").rename(plugin / "Lib2")  # two steps: a one-step case change is a no-op where case is ignored
+        (plugin / "Lib2").rename(plugin / "Lib")
+
+        result = scan_plugin(plugin)
+
+        assert result.verdict == "dangerous"
+        assert {f.file for f in result.findings} == {"Lib/venv/payload.py"}
+
 
 class TestInstallIntegration:
     """E2E through _install_plugin_core with a real git clone."""

@@ -19,6 +19,7 @@ import io
 import os
 import subprocess
 import tokenize
+import unicodedata
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional, Tuple
@@ -128,15 +129,23 @@ MAX_PLUGIN_SINGLE_FILE_KB = 1024       # 1MB single file
 _BYTECODE_SUFFIXES = (".pyc", ".pyo")
 
 
-def _git_tracked_paths(plugin_dir: Path) -> frozenset[str]:
-    """Paths ("a/b/c", relative to plugin_dir) git tracks there; empty when git cannot tell."""
+def _git_tracked_paths(plugin_dir: Path, *pathspec: str) -> frozenset[str]:
+    """Paths ("a/b/c", relative to plugin_dir) git tracks there, all or those matching *pathspec*;
+    empty when git cannot tell (no git, not a checkout)."""
     try:
         out = subprocess.run(
-            [*_git_in(plugin_dir), "ls-files", "-z"],
+            [*_git_in(plugin_dir), "ls-files", "-z", "--", *pathspec],
             capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return frozenset()
     return frozenset(os.fsdecode(p) for p in out.split(b"\0") if p)
+
+
+def _folded(rel: str) -> str:
+    """*rel* as a file system that ignores case or composes Unicode (the macOS and Windows defaults)
+    compares it: there ``lib/venv/x.py`` is checked out into an existing ``Lib/``, so the name on disk
+    and the name in the index differ for one tracked file."""
+    return unicodedata.normalize("NFC", rel).casefold()
 
 
 def _walk(plugin_dir: Path) -> Iterator[tuple[Path, str]]:
@@ -153,8 +162,8 @@ def _walk(plugin_dir: Path) -> Iterator[tuple[Path, str]]:
             yield f, rel
         elif ".git" not in rel_parts:
             if tracked is None:
-                tracked = _git_tracked_paths(plugin_dir)
-            if rel in tracked:
+                tracked = frozenset(map(_folded, _git_tracked_paths(plugin_dir)))
+            if _folded(rel) in tracked:
                 yield f, rel
 
 
@@ -431,13 +440,7 @@ def _tracked_bytecode(plugin_dir: Path) -> set[str]:
     """``.pyc``/``.pyo`` the checkout tracks. ``hermes plugins validate`` imports the plugin before
     it scans, so an untracked ``__pycache__`` that run wrote is not shipped content; only the index
     says what the pinned commit carries. Not a checkout (or no git) → empty."""
-    try:
-        out = subprocess.run(
-            [*_git_in(plugin_dir), "ls-files", "-z", "--", "*.pyc", "*.pyo"],
-            capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    return {os.fsdecode(p) for p in out.split(b"\0") if p}
+    return set(_git_tracked_paths(plugin_dir, "*.pyc", "*.pyo"))
 
 
 def _bytecode_findings(plugin_dir: Path) -> list[Finding]:

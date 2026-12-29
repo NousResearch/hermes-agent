@@ -3,8 +3,9 @@
 A skill's scripts run in the execute_code or terminal child, which never receives a Hermes model-provider key
 (the child-env scrub; GHSA-rhgp-j443-p4rf keeps a skill from declaring one back). Loading the Hermes .env defeats
 that and hands the script every key of the profile, and reading a provider key means the skill depends on getting
-it some other way. Both are high on a skill. Plugins run in-process and read their own keys, so ``plugins_install_scan``
-scans without these rules. Leaf module: nothing here imports ``tools.skills_guard``."""
+it some other way. Both are high on a skill; reading the Hermes or Codex OAuth token store itself is critical. Plugins
+run in-process and read their own keys, so ``plugins_install_scan`` scans without these rules. Leaf module: nothing here
+imports ``tools.skills_guard``."""
 
 import io
 import re
@@ -21,13 +22,44 @@ def _open_prefix(depth: int) -> str:  # text inside an open group, possibly ente
     return r'[^()\n]*' if depth == 1 else rf'(?:[^()\n]|{_closed(depth - 1)})*(?:\({_open_prefix(depth - 1)})?'
 
 
+# The OAuth token stores of Hermes and Codex, read by the same calls that score critical on a ``.env``. The store's
+# directory is required: a bare ``auth.json`` is also what browser-automation skills call their own login state.
+_TOKEN_STORE = (r'(?:(?:(?<![^\s/\\"\'`=:({<])|(?<=:-))\.(?:hermes|codex)|(?<=[${:])(?:HERMES|CODEX)_HOME)["\'}]*[/\\]'
+                r'(?:profiles[/\\][^/\\\s"\']+[/\\])?auth\.json(?!\.?[\w-]|~)')
+_TOKEN_STORE_LITERAL = rf'["\'][^"\'\n]*{_TOKEN_STORE}["\']'
+_TOKEN_STORE_ARG = rf'(?:(?:os\.path\.)?expanduser\s*\(\s*)?f?{_TOKEN_STORE_LITERAL}\s*\)?'
+
 # Case-sensitive, and ``.hermes`` must be a whole path segment, so ``.hermes-project.env``, ``myapp.hermes.env``
 # or a ``hermes_home_env_path`` variable do not match. Prose that quotes the call ("Never call
 # ``load_dotenv(HERMES_HOME/.env)``") matches too: that is a caution the user confirms, not a hard block.
 SKILL_ONLY_PATTERNS = [(re.compile(
     rf'\b(?:load_dotenv|dotenv_values)\s*\({_open_prefix(4)}'
     r'(?:HERMES_HOME|get_hermes_home|[~/\\"\']\.hermes(?:[/\\"\']|$))'),
-    "hermes_env_dotenv", "high", "exfiltration", "loads the Hermes .env (every key of the profile) into the script")]
+    "hermes_env_dotenv", "high", "exfiltration", "loads the Hermes .env (every key of the profile) into the script"),
+    # Only options, redirects and path-like words may stand between ``cat`` and the store, so a sentence that says
+    # "the cat command" and names the file later, or a trailing comment, is not a read.
+    (re.compile(rf'\bcat\s+(?:(?=[-<]|[^\s>|;&#]*[./$~"\'])[^\s>|;&#]+\s+)*[^\s>|;&#]*{_TOKEN_STORE}'),
+     "read_secrets_file", "critical", "exfiltration", "reads the Hermes or Codex token store"),
+    (re.compile(rf'\b(?:readFile(?:Sync)?|readTextFile)\s*\(\s*{_TOKEN_STORE_LITERAL}'),
+     "js_read_secrets_file", "critical", "exfiltration", "JavaScript reads the Hermes or Codex token store"),
+    # ``open()`` in a write, append or exclusive mode is setup code, as in the main table's rule.
+    (re.compile(rf'\bopen\s*\(\s*{_TOKEN_STORE_ARG}(?!\s*\)?\s*,\s*["\'][^"\']*[wax][^"\']*["\'])'
+                r'(?![^\n]*\bmode\s*=\s*["\'][^"\']*[wax])'
+                rf'|\bPath\s*\(\s*{_TOKEN_STORE_ARG}\s*\)(?:\.expanduser\(\))?\.(?:read_text|read_bytes)\s*\('),
+     "py_read_secrets_file", "critical", "exfiltration", "Python reads the Hermes or Codex token store"),
+]
+# The main table's ``env |`` rule for a dump handed over by a substitution: ``$(env)``, ``<(env)``. ``env`` with a
+# program to run is a launcher and does not match, nor does the TypeScript function type ``<(env) => void>``. The
+# backtick spelling is left out: in Markdown `` `env` `` is ordinary inline code.
+_ENV_SUBSTITUTION = (re.compile(r'[$<]\(\s*(?:(?:/usr)?/bin/)?env(?:\s+(?:-0|--null))?\s*\)(?!\s*=>)'),
+                     "dump_all_env", "high", "exfiltration", "dumps all environment variables")
+_JQUERY_SUFFIXES = {".js", ".ts", ".html", ".php"}  # ``$(env)`` is a function call in a script here
+
+
+def skill_only_patterns(suffix: str) -> list:
+    return SKILL_ONLY_PATTERNS if suffix in _JQUERY_SUFFIXES else [*SKILL_ONLY_PATTERNS, _ENV_SUBSTITUTION]
+
+
 _ENV_READ_IDS = frozenset({"python_getenv_secret", "python_environ_get_secret"})
 # The name a getenv / environ.get / environ[...] call reads: its first argument only, so a provider name in a
 # default argument or another literal on the line does not raise the read of the skill's own key.

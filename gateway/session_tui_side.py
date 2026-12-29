@@ -157,7 +157,7 @@ def _side_agent(authority, policy, live, task_id, **overrides):
         skip_memory_prompt=policy.ignore_rules,
         side_agent=True)
     kwargs.update(overrides)
-    return AIAgent(**kwargs)
+    return AIAgent(**kwargs)  # ty: ignore[invalid-argument-type] -- a mixed-value dict
 
 
 def _abandoned(holder):

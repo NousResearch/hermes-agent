@@ -10,6 +10,7 @@ reader threads feed queues that this adapter polls, like the chat_completions lo
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import threading
@@ -246,7 +247,7 @@ class CodexAppServerSession:
         self._developer_instructions = developer_instructions
         # Hermes' prior transcript, appended to developerInstructions ONLY when a thread is started from
         # scratch: a resumed thread already holds the conversation (agent/codex_runtime_history_seed.py).
-        self._history_seed = history_seed
+        self.history_seed = history_seed
         self._permission_profile = permission_profile or _HERMES_TO_CODEX_PERMISSION_PROFILE.get(
             os.environ.get("HERMES_TERMINAL_SECURITY_MODE", "auto"), "workspace-write"
         )
@@ -269,10 +270,16 @@ class CodexAppServerSession:
         """Spawn, handshake, and ``thread/start`` (or ``thread/resume`` for a stored id); idempotent, returns
         the codex thread id. A failed resume raises :class:`CodexThreadResumeError` once; the next call
         starts a fresh thread on the same handshaken client."""
+        if self._client is not None and not self._client.is_alive():
+            self._drop_exited_client()
         if self._thread_id is not None:
             return self._thread_id
         if self._client is None:
-            self._client = self._client_factory(codex_bin=self._codex_bin, codex_home=self._codex_home)
+            # codex 0.166+ checks turn/start against the provider the app-server was LAUNCHED with, so
+            # thread/start.modelProvider alone fails every turn with "This chat uses <id>, but your
+            # current provider is openai" (paradigmxyz/centaur#2236). The launch override carries it too.
+            extra = ["-c", f"model_provider={json.dumps(self._model_provider)}"] if self._model_provider else None
+            self._client = self._client_factory(codex_bin=self._codex_bin, codex_home=self._codex_home, extra_args=extra)
             self._client.initialize(client_name="hermes", client_title="Hermes Agent", client_version=_get_hermes_version())
         # Permissions are NOT sent on thread/start: codex gates ``thread/start.permissions``
         # behind experimentalApi + a matching ``[permissions]`` table in ~/.codex/config.toml.
@@ -293,9 +300,9 @@ class CodexAppServerSession:
             self._service_tier_sent = _TIER_UNKNOWN
             logger.info("codex app-server thread resumed: id=%s cwd=%s", thread_id[:8], self._cwd)
         else:
-            if self._history_seed:
+            if self.history_seed:
                 params["developerInstructions"] = "\n\n".join(
-                    part for part in (params.get("developerInstructions"), self._history_seed) if part)
+                    part for part in (params.get("developerInstructions"), self.history_seed) if part)
             result = self._client.request("thread/start", params, timeout=15)
             thread_id = _extract_thread_id(result)
             if not thread_id:
@@ -306,6 +313,20 @@ class CodexAppServerSession:
             logger.info("codex app-server thread started: id=%s profile=%s cwd=%s", thread_id[:8], self._permission_profile, self._cwd)
         self._thread_id = thread_id
         return thread_id
+
+    def _drop_exited_client(self) -> None:
+        """Codex exited between turns (idle exit, OOM, killed): its stdin is a broken pipe, so the next
+        ``turn/start`` would fail the user's turn. Drop it so ``ensure_started`` respawns and resumes the
+        same thread. Its stderr does not decide: old MCP auth errors and token refresh notes look like a
+        broken codex login, and a login that is broken fails the new process with the re-auth hint."""
+        logger.warning("codex app-server exited between turns; respawning and resuming thread %s: %s",
+                       (self._thread_id or "")[:8], redact_sensitive_text(self._stderr_blob(40)[-500:], force=True))
+        client, self._client = self._client, None
+        if client is not None:
+            with contextlib.suppress(Exception):
+                client.close()
+        self._resume_thread_id = self._thread_id or self._resume_thread_id
+        self._thread_id = None
 
     def _resume_thread(self, wanted: str, params: dict[str, Any]) -> str:
         """``thread/resume`` for the stored id; the same thread/start params ride along so the resumed thread
@@ -401,7 +422,8 @@ class CodexAppServerSession:
         try:
             self.ensure_started()
         except (CodexAppServerError, TimeoutError) as exc:
-            self._retire(result, self._format_error_with_stderr("codex app-server startup failed", exc))
+            hint = _classify_oauth_failure(stderr=self._stderr_blob(40))
+            self._retire(result, hint or self._format_error_with_stderr("codex app-server startup failed", exc))
             return False
         assert self._client is not None and self._thread_id is not None
         result.thread_id = self._thread_id

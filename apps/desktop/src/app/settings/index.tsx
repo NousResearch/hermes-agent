@@ -66,6 +66,7 @@ import { SECTIONS } from './constants'
 import { GatewaySettings } from './gateway-settings'
 import { KeybindSettings } from './keybind-settings'
 import { KEYS_VIEWS, KeysSettings, type KeysView } from './keys-settings'
+import { rememberSettingsPage } from './last-page'
 import { movedSettingsTabRedirect } from './moved-tabs'
 import { NotificationsSettings } from './notifications-settings'
 import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
@@ -83,6 +84,7 @@ import { redesignNavigationCopy } from './redesign-navigation-copy'
 import { SessionsSettings } from './sessions-settings'
 import { globalSettingsPage } from './settings-back'
 import { SettingsHome } from './settings-home'
+import { SETTINGS_VIEWS } from './settings-views'
 import { SettingsSubpageHeader } from './subpage-navigation'
 import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
 import { SystemSettings } from './system'
@@ -91,27 +93,6 @@ import type { SettingsPageProps, SettingsView as SettingsViewId } from './types'
 import { UsageSettings } from './usage'
 import { vaultOwnerKey, VaultSettings } from './vault-settings'
 import { useWebAccessAvailable, WebAccessSettings } from './web-access-settings'
-
-const SETTINGS_VIEWS: readonly SettingsViewId[] = [
-  ...SECTIONS.map(s => `config:${s.id}` as SettingsViewId),
-  'providers',
-  'gateway',
-  'web-access',
-  // Legacy alias: the Connections page merged into Gateways. Kept in the enum
-  // so saved `?tab=connections` deep links still resolve (redirected below).
-  'connections',
-  'keybinds',
-  'keys',
-  'vault',
-  'notifications',
-  'billing',
-  'usage',
-  'system',
-  'sessions',
-  'backup',
-  'plugins',
-  'about'
-]
 
 // Pages that take nothing but the resolved sub-page.
 const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: string }>>> = {
@@ -360,6 +341,20 @@ function useSettingsNavigation(simplified: boolean, search: string) {
   }
 }
 
+function buildSubpageSearch(search: string, activeView: SettingsViewId, subpage: string | null, simplified: boolean) {
+  const next = new URLSearchParams(search)
+
+  if (subpage) {
+    if (!simplified && !next.get('tab')) {
+      next.set('tab', activeView)
+    }
+
+    next.set('page', subpage)
+  }
+
+  return next
+}
+
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
@@ -401,15 +396,15 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   )
 
   useEffect(() => recordSettingsUse(showsHome, activeView), [activeView, showsHome])
+
+  // Remember where in Settings the user is so a plain "open Settings" press from a chat returns
+  // here (last-page.ts). The home and agent pages leave the memory alone.
+  useEffect(() => rememberSettingsPage(search), [search])
   const params = new URLSearchParams(search)
   const requestedSubpage = params.get('page')
   const subpage = resolveSettingsSubpage(activeView, params)
   const needsSubpageRedirect = Boolean(subpage && subpage !== requestedSubpage)
-  const subpageSearch = new URLSearchParams(search)
-
-  if (subpage) {
-    subpageSearch.set('page', subpage)
-  }
+  const subpageSearch = buildSubpageSearch(search, activeView, subpage ?? null, simplified)
 
   const pageDescription = settingsPageDescription(t, activeView, subpage)
 

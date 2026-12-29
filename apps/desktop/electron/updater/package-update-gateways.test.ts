@@ -10,6 +10,7 @@ import { closeGatewayTicketBridges, mintGatewayTicketWithPython } from '../local
 
 import { packageUpdateGateways } from './package-update-gateways'
 import { packageGatewayPauseRecord } from './relaunch-waiter'
+import { updateFailureClass } from './update-failure'
 
 const ticketHelpers = vi.hoisted((): ChildProcessAPI.ChildProcess[] => [])
 
@@ -155,7 +156,11 @@ test('a Store update installs only once the helper confirms the package released
       log: () => {}, run, record: 'pause.json', waitForExitSeconds: 60, teardown: () => {}, restore: async () => {}
     }).teardown()
 
-    const verdict = await teardown.then(() => 'installs', (error: Error) => error.message)
+    const verdict = await teardown.then(
+      () => 'installs',
+      (error: Error) => `${updateFailureClass(error)}: ${error.message}`
+    )
+
     assert.deepEqual(calls, [{ args: ['pause', '--owner-pid', '91', '--wait-seconds', '60', '--record', 'pause.json'], timeoutMs: 80_000 }])
 
     return verdict
@@ -163,10 +168,22 @@ test('a Store update installs only once the helper confirms the package released
 
   assert.equal(await outcome('{"all_exited": true, "remaining": []}'), 'installs')
   const busy = await outcome('{"all_exited": false, "remaining": [{"pid": 41, "exe": "python.exe"}]}')
-  assert.match(busy, /still finishing background work/)
+  assert.match(busy, /^background_work_running: .*still finishing background work/)
+
+  const unidentified = await outcome('{"package": null, "gateways": [], "all_exited": false}')
+  assert.match(unidentified, /^gateway_pause_failed: .*still finishing background work/)
+  const gateway = (pid: number, paused: boolean): string => JSON.stringify({ pid, paused })
+  const left = (pid: number, ...gateways: string[]): string =>
+    `{"package": "p", "gateways": [${gateways.join()}], "remaining": [{"pid": ${pid}}], "all_exited": false}`
+
+  // Still running without confirming the pause, against one that confirmed it and is finishing its work.
+  assert.match(await outcome(left(7, gateway(7, false))), /^gateway_pause_failed: .*still finishing background work/)
+  assert.match(await outcome(left(7, gateway(7, true), gateway(8, false))), /^background_work_running: /)
+  const unmarked = await outcome('{"package": "p", "gateways": [], "all_exited": false, "error": "update_marker_unavailable"}')
+  assert.match(unmarked, /^gateway_pause_failed: .*Another Hermes update/)
 
   for (const failed of [await outcome('', 1), await outcome('not json'), await outcome('{"package": null, "gateways": []}')]) {
-    assert.match(failed, /could not confirm/)
+    assert.match(failed, /^gateway_pause_failed: .*could not confirm/)
   }
 
   for (const message of [busy, await outcome('', 1)]) {
@@ -224,4 +241,28 @@ test('a cancel that could not withdraw the update marker is retried before the a
   }).restore().then(() => 'resumed', (error: Error) => error.message)
   assert.equal(restored, true)
   assert.match(verdict, /Restart Hermes/)
+})
+
+test('names what the package gateways are doing without pausing or stopping anything', async (): Promise<void> => {
+  const calls: { args?: readonly string[]; timeoutMs?: number; home?: string }[] = []
+  let stdout = JSON.stringify({ active_work: [{ kind: 'chat' }] })
+
+  const run = (async (_python: string, _module: string, options: Parameters<typeof runAppInstallerChecker>[2]) => {
+    calls.push({ args: options?.args, timeoutMs: options?.timeoutMs, home: options?.env?.HERMES_HOME })
+
+    return { code: 0, stdout }
+  }) as unknown as typeof runAppInstallerChecker
+
+  const { activeWork } = packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77, log: () => {}, run, record: 'pause.json',
+    teardown: () => assert.fail('nothing stops for a question'), restore: async () => {}
+  })
+
+  assert.deepEqual(await activeWork(), [{ kind: 'chat' }])
+  assert.deepEqual(calls, [{ args: ['active-work'], timeoutMs: 5_000, home: 'home' }])
+
+  // The deadline, a crash and a runtime without the command all answer without a list.
+  for (stdout of [JSON.stringify({ available: null, error: 'checker timed out after 5000ms' }), '', 'null']) {
+    assert.deepEqual(await activeWork(), [])
+  }
 })

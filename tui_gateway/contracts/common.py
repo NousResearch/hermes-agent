@@ -69,7 +69,7 @@ class PromptCacheMiss(Result):
 
 
 class Usage(OpenModel):
-    """``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``."""
+    """``tui_gateway/server.py::_get_usage`` + ``agent/compaction/ui/display.py::context_usage_fields``."""
 
     model: str = ""
     input: int = 0
@@ -179,6 +179,7 @@ class StoredSessionRow(OpenModel):
     parent_session_id: str | None = None
     pinned: bool | None = None
     unread: bool | None = None
+    last_read_at: float | None = None
     archived: bool | None = None
     actual_cost_usd: float | None = None
     estimated_cost_usd: float | None = None
@@ -293,6 +294,15 @@ class RuleProposal(Params):
     pattern_keys: list[str]
 
 
+class ApprovalFileDiff(Result):
+    """A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a
+    unified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out."""
+
+    path: str
+    diff: str
+    partial: bool = False
+
+
 class PendingApproval(OpenModel):
     """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
@@ -312,6 +322,7 @@ class PendingApproval(OpenModel):
     runs_on: str | None = None  # the terminal backend it runs under; ``device`` = the user's own computer
     boundary: ApprovalBoundary | None = None  # approval/boundary.py facts for that backend
     why: str | None = None
+    file_diff: ApprovalFileDiff | None = None
     rule_proposal: RuleProposal | None = None
 
 
@@ -362,8 +373,8 @@ ConnectorOwner = Annotated[SessionOwner | AccountOwner, Field(discriminator="typ
 
 class CanonicalClientIdentity(Params):
     """A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64
-    printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and
-    ``mobile`` are known; another is kept off the label, not refused). Attribution only: on
+    printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``,
+    ``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on
     ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello
     (``client.capabilities`` ``client``)."""
 

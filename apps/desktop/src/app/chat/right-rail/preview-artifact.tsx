@@ -1,10 +1,10 @@
 import { pathToFileUrl } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import DOMPurify from 'dompurify'
 import { useEffect, useMemo, useState } from 'react'
 
 import { CopyButton } from '@/components/ui/copy-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
+import { SvgImage } from '@/components/ui/svg-image'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
@@ -78,19 +78,14 @@ async function openHtmlInBrowser(content: string): Promise<void> {
  *
  * HTML runs in an `<iframe sandbox="allow-scripts">` — scripts execute in an
  * opaque origin with no same-origin access, no top navigation, no popups, no
- * form submission out of the frame. The parent app is unreachable. SVG is
- * DOMPurify-sanitized with the same profile as the inline ```svg embed.
+ * form submission out of the frame. The parent app is unreachable. SVG is an
+ * <img>, like the inline ```svg embed (see SvgImage).
  */
 function ArtifactLiveView({ content, kind, title }: { content: string; kind: ArtifactKind; title: string }) {
-  const svgClean = useMemo(
-    () => (kind === 'svg' ? DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true } }) : ''),
-    [content, kind]
-  )
-
   if (kind === 'svg') {
     return (
-      <div className="grid h-full place-items-center overflow-auto bg-background p-4 [&_svg]:h-auto [&_svg]:max-h-full [&_svg]:w-auto [&_svg]:max-w-full">
-        <div dangerouslySetInnerHTML={{ __html: svgClean }} />
+      <div className="grid h-full grid-rows-[minmax(0,1fr)] place-items-center overflow-auto bg-background p-4">
+        <SvgImage alt={title} className="h-auto max-h-full w-auto max-w-full" svg={content} />
       </div>
     )
   }

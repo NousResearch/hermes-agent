@@ -21,7 +21,7 @@ def _agent(fallback):
         patch("tools.schemas.get_tool_definitions", return_value=[]),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
-        patch("agent.context_compressor.get_model_context_length", return_value=200_000),
+        patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000),
     ):
         agent = AIAgent(
             api_key="sk-test-primary", provider="custom", base_url=_PRIMARY_URL, model="primary-model",

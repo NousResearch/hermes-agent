@@ -90,6 +90,12 @@ def _stamp_primary_verdicts(agent: Any, rt: Any) -> Any:
     """Record the live verdicts in ``rt`` when the agent is on its primary right now."""
     if isinstance(rt, dict) and not getattr(agent, "_fallback_activated", False):
         rt[PRIMARY_VERDICTS_KEY] = {"base_url": route_endpoint(agent), "values": snapshot_route_verdicts(agent)}
+        # Both a one-turn override and the first fallback hop leave the current primary.
+        # A live settings edit may have replaced or removed its startup pin.
+        pin = getattr(agent, "_config_context_length", None)
+        if "config_context_length" in rt and pin != rt["config_context_length"]:
+            rt["config_context_length"] = pin
+            rt["compressor_context_length"] = agent.context_compressor.context_length
     return rt
 
 

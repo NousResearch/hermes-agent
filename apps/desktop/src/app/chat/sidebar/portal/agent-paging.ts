@@ -1,6 +1,7 @@
 import type { SessionInfo } from '@/hermes'
 import { normalizeSessionSource } from '@/lib/session-source'
 import { messagingTotalsKey } from '@/store/profile'
+import { distinctChatCount } from '@/store/session-messaging-pages'
 
 /** Which agents' lists page in a messaging platform's unloaded chats (HADESK-268). `owners` are the
  *  profiles known to hold some; `maybe` the profiles a platform whose split is unknown was loaded
@@ -49,7 +50,7 @@ export function messagingPageOwners(params: {
     }
 
     for (const [profile, total] of shares) {
-      if (rows.filter(row => rowProfile(row) === profile).length < total) {
+      if (distinctChatCount(rows.filter(row => rowProfile(row) === profile)) < total) {
         owners.add(profile)
       }
     }

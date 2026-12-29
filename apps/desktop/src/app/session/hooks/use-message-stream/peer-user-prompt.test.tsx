@@ -434,6 +434,40 @@ describe('peer client user messages on an open Desktop session', () => {
     expect(hydrate).toHaveBeenCalledWith(3, STORED, SID)
   })
 
+  it('draws messages queued behind a turn above their own reply while it runs, then reads the stored row', () => {
+    const hydrate = vi.fn(async () => undefined)
+    const h = renderMessageStream(SID, {
+      hydrateFromStoredSession: hydrate,
+      states: seededState([
+        { id: 'user-first', role: 'user', rowId: 1, parts: [textPart('First')] },
+        { id: 'assistant-first', role: 'assistant', rowId: 2, parts: [textPart('First answer.')] }
+      ])
+    })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: {
+        turn_id: 'turn-queued',
+        user_submission_id: 'desk-queued-1',
+        user_text: 'Second\n\nThird',
+        user_prompt_deferred: true,
+        user_prompt_batch: true
+      }
+    })
+    h.handleEvent({ session_id: SID, type: 'message.interim', payload: { text: 'Looking.' } })
+
+    expect(h.state().messages.map(message => [message.role, chatMessageText(message)])).toEqual([
+      ['user', 'First'],
+      ['assistant', 'First answer.'],
+      ['user', 'Second\n\nThird'],
+      ['assistant', 'Looking.']
+    ])
+
+    h.handleEvent({ session_id: SID, type: 'message.complete', payload: { text: 'Second answer.' } })
+    expect(hydrate).toHaveBeenCalledWith(3, STORED, SID)
+  })
+
   it('shows the next peer prompt when an older unbound user bubble from a different submission sits at the tail', () => {
     const states = seededState([
       { id: 'user-old-sub', role: 'user', parts: [textPart('Earlier heartbeat-settled prompt')] }

@@ -181,9 +181,7 @@ def rejoin_compressed_head_and_tail(
     if last_role == first_role and last_role in ("user", "assistant"):
         last_content = last.get("content")
         first_content = first.get("content")
-        # A retained attachment may temporarily be a text marker while the child is written.
-        # Folding it into the summary would erase the identity needed to restore it on return.
-        if isinstance(last_content, str) and isinstance(first_content, str) and not getattr(tail, "starts_with_media", False):
+        if isinstance(last_content, str) and isinstance(first_content, str):
             head[-1] = {**last, "content": f"{last_content}\n\n{first_content}"}
             stamp_data_use(head[-1], sorted(data_use_requirement((last, first))))
             rest = rest[1:]

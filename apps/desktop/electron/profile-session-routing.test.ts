@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import {
-  applyRegistrySessionTotals,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
   fetchAllProfilesAggregatePerProfile,
@@ -17,14 +16,12 @@ import {
   isAllProfilesSessionListRequest,
   isRemoteSessionRequestPath,
   mergeProfileSessionWindow,
-  mergeRegistrySessionRows,
   pathWithRemoteOwnerScope,
   primaryAggregateConnectionId,
   remoteOwnerRoutePath,
   remoteProfileQueryScope,
   settleRemoteProfileSessions,
   shouldIncludeLocalRegistrySessionSource,
-  spliceRegistrySessionRows,
   tagPrimaryAggregateRows,
   tagPrimarySessionRows,
   tagRegistrySessionResponse,
@@ -32,6 +29,11 @@ import {
   uncoveredRegistryConnections,
   withUncoveredConnections
 } from './profile-session-routing'
+import {
+  applyRegistrySessionTotals,
+  mergeRegistrySessionRows,
+  spliceRegistrySessionRows
+} from './registry-session-merge'
 import { assembleSidebarSessionSlices } from './session-slice-assembly'
 
 test('remote session routing includes the mutation snapshot and session reads, no other child route', () => {

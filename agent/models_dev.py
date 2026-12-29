@@ -616,6 +616,20 @@ def _catalog_lookup_aliases(provider: str, model: str) -> list[str]:
     return candidates
 
 
+# One version separator between single digits: ``qwen2.5`` / ``qwen2-5``, ``deepseek-v3.1`` / ``-v3-1``.
+# A multi-digit right side (``glm-4-32b``, ``qwen3-235b``, ``-20241022``) is a size or date, never a minor.
+_VERSION_DOT = re.compile(r"(?<=\d)\.(?=\d(?!\d))")
+_VERSION_DASH = re.compile(r"(?<=\d)-(?=\d(?!\d))")
+
+
+def _version_spelling_alias(model: str) -> Optional[str]:
+    """The other spelling of *model*'s version (dotted <-> dashed), or None when it has none.
+    models.dev keys ONE spelling per provider (alibaba: ``qwen2-5-vl-72b-instruct``, zai:
+    ``glm-5.3-flash``) while the vendor API and its docs accept the other."""
+    alias = _VERSION_DOT.sub("-", model) if "." in model else _VERSION_DASH.sub(".", model)
+    return alias if alias != model else None
+
+
 def _iter_model_entries(
     models: dict[str, Any], model: str, *, suffix_fallback: bool = True, provider: str = ""
 ):
@@ -624,19 +638,23 @@ def _iter_model_entries(
     ``kimi-k2.6:cloud`` while the live API returns the bare name; without it context lookup falls to
     stale OpenRouter metadata and trips the 64k minimum-context guard. Every consumer shares this
     order so a suffix-keyed catalog model counts as KNOWN for ``model_overrides`` fill-gap ``_default``.
+    The same passes then run on the other version spelling (``_version_spelling_alias``), so the
+    spelling the catalog actually lists always wins over the alias.
 
     ``provider`` enables provider-scoped alias retries as a LAST resort — after
     exact, case-insensitive, and ``:cloud`` matching — so a real catalog SKU
     always wins over its normalized base.
     """
-    for name in ([model] + [model + suffix for suffix in (":cloud", "-cloud")] if suffix_fallback else [model]):
-        entry = models.get(name)
-        if isinstance(entry, dict):
-            yield name, entry
-        name_lower = name.lower()
-        for mid, mdata in models.items():
-            if mid.lower() == name_lower and isinstance(mdata, dict):
-                yield mid, mdata
+    spelled = _version_spelling_alias(model)
+    for base in (model, spelled) if spelled else (model,):
+        for name in ([base] + [base + suffix for suffix in (":cloud", "-cloud")] if suffix_fallback else [base]):
+            entry = models.get(name)
+            if isinstance(entry, dict):
+                yield name, entry
+            name_lower = name.lower()
+            for mid, mdata in models.items():
+                if mid.lower() == name_lower and isinstance(mdata, dict):
+                    yield mid, mdata
     for alias in _catalog_lookup_aliases(provider, model):
         # Recursion is bounded: provider is cleared so the retry cannot loop.
         yield from _iter_model_entries(
@@ -924,11 +942,24 @@ def _merge_catalog_entry_with_override(raw: dict[str, Any], override: dict[str, 
     return merged
 
 
+@dataclass(frozen=True)
+class ProviderFacts:
+    """What capability lookups need to know about a provider and is the same for all of its models."""
+    models_dev_id: Optional[str]
+    declared: dict[str, Any]  # ``ProviderProfile.model_capabilities``
+
+
+def provider_facts(provider: str, *, config: Optional[dict[str, Any]] = None) -> ProviderFacts:
+    """Resolve *provider* once for a loop over its models (:func:`get_model_capabilities` ``facts``)."""
+    return ProviderFacts(_models_dev_id(provider, config=config), _declared_capabilities(provider))
+
+
 def _builtin_model_metadata(
-    provider: str, model: str, *, config: Optional[dict[str, Any]] = None,
+    provider: str, model: str, *, config: Optional[dict[str, Any]] = None, facts: Optional[ProviderFacts] = None,
 ) -> Optional[dict[str, Any]]:
     """Built-in metadata for a provider/model pair, if Hermes has a vendor-specific entry."""
-    provider_key = _models_dev_id(provider, config=config) or (provider or "").strip()
+    mdev_id = facts.models_dev_id if facts is not None else _models_dev_id(provider, config=config)
+    provider_key = mdev_id or (provider or "").strip()
     return _BUILTIN_MODEL_METADATA.get((provider_key, (model or "").strip().lower()))
 
 
@@ -945,14 +976,19 @@ def _relay_vision_marker_metadata(provider: str, model: str) -> Optional[dict[st
     return {**_UNKNOWN_MODEL_BASE, "modalities": {"input": ["text", "image"], "output": ["text"]}}
 
 
-def _provider_model_capabilities(provider: str, model: str) -> dict[str, Any]:
-    """Exact-model declaration from the registered ``ProviderProfile.model_capabilities`` (canonical
+def _declared_capabilities(provider: str) -> dict[str, Any]:
+    """Every exact-model declaration of the registered ``ProviderProfile.model_capabilities`` (canonical
     ``model_overrides`` schema). The ONE plugin seam: every consumer that reads models.dev through this
     module (picker badges, image routing, ``/api/model/info``, context lookup) sees it (#102115)."""
     from providers import get_provider_profile
 
     profile = get_provider_profile(provider)
-    return profile.model_capabilities.get(model, {}) if profile is not None else {}
+    return profile.model_capabilities if profile is not None else {}
+
+
+def _provider_model_capabilities(provider: str, model: str) -> dict[str, Any]:
+    """*model*'s own declaration from :func:`_declared_capabilities`."""
+    return _declared_capabilities(provider).get(model, {})
 
 
 # Providers whose native/bare or vendor-prefixed Claude 3+ slugs support image input.
@@ -976,15 +1012,13 @@ _CLAUDE_MULTIMODAL_SLUG_RE = re.compile(
 )
 
 
-def _is_claude_vision_fill_gap(
-    provider: str, model: str, *, config: Optional[dict[str, Any]] = None,
-) -> bool:
+def _is_claude_vision_fill_gap(provider: str, model: str, *, facts: ProviderFacts) -> bool:
     """True when *provider* + *model* names a modern Claude 3+ multimodal slug for capability
     fill-gap on a catalog miss (cold/offline cache, dated snapshots, ``-fast``/``:thinking`` SKUs,
     Bedrock named ARNs, or newly launched releases; HADESK-6 / #128928). Applied only to
     ``get_model_capabilities`` so ``get_model_info`` never fabricates a synthetic model record."""
     raw_provider = (provider or "").strip().lower()
-    mdev_provider = (_models_dev_id(provider, config=config) or "").strip().lower()
+    mdev_provider = (facts.models_dev_id or "").strip().lower()
     slug = (model or "").strip().lower()
     if not slug:
         return False
@@ -1006,14 +1040,15 @@ def _is_claude_vision_fill_gap(
 
 def _apply_overrides(
     provider: str, model: str, entry: Optional[dict[str, Any]], *, config: Optional[dict[str, Any]] = None,
-    override_provider: Optional[str] = None,
+    override_provider: Optional[str] = None, facts: Optional[ProviderFacts] = None,
 ) -> Optional[dict[str, Any]]:
     """Catalog/builtin metadata, patched by the plugin's declaration, then by the explicit user override.
     ``_UNKNOWN_MODEL_BASE`` is the base on a catalog miss; a fill-gap ``_default`` applies only when no
     source knows the model. None when nothing knows it."""
-    builtin = _builtin_model_metadata(provider, model, config=config)
+    facts = facts if facts is not None else provider_facts(provider, config=config)
+    builtin = _builtin_model_metadata(provider, model, facts=facts)
     base = entry if entry is not None else builtin
-    declared = _provider_model_capabilities(provider, model)
+    declared = facts.declared.get(model, {})
     if declared:
         base = _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, declared)
     override = _override_for(
@@ -1033,7 +1068,7 @@ def _entry_supports_vision(entry: dict[str, Any]) -> bool:
 
 def get_model_capabilities(
     provider: str, model: str, *, allow_network: bool = False, config: Optional[dict[str, Any]] = None,
-    override_provider: Optional[str] = None,
+    override_provider: Optional[str] = None, facts: Optional[ProviderFacts] = None,
 ) -> Optional[ModelCapabilities]:
     """Capability metadata from the models.dev cache, or None if unresolvable. EXPLICIT ``model_overrides``
     patch catalog fields; ``_default`` fills the gap only for models the catalog does not know. Unspecified
@@ -1043,16 +1078,19 @@ def get_model_capabilities(
     set. ``_default`` entries fill the gap only for models the catalog does not know — the supported
     self-unblock path for custom/local models (#8731) and for models with wrong metadata in models.dev
     (#84482).
+
+    *facts*: :func:`provider_facts` of this provider, from a caller that asks for many of its models.
     """
-    models = _get_provider_models(provider, allow_network=allow_network, config=config)
+    facts = facts if facts is not None else provider_facts(provider, config=config)
+    models = _registry_models(facts.models_dev_id, allow_network=allow_network) if facts.models_dev_id else None
     entry = _find_model_entry(models, model, provider) if models is not None else None
     unknown_base = (
         entry is None
-        and _builtin_model_metadata(provider, model, config=config) is None
+        and _builtin_model_metadata(provider, model, facts=facts) is None
     )
-    raw = _apply_overrides(provider, model, entry, config=config, override_provider=override_provider)
+    raw = _apply_overrides(provider, model, entry, config=config, override_provider=override_provider, facts=facts)
     if raw is None:
-        if _is_claude_vision_fill_gap(provider, model, config=config):
+        if _is_claude_vision_fill_gap(provider, model, facts=facts):
             return ModelCapabilities(
                 supports_tools=bool(_UNKNOWN_MODEL_BASE.get("tool_call", False)),
                 supports_vision=True,
@@ -1067,7 +1105,7 @@ def get_model_capabilities(
         if unknown_base and "attachment" not in raw and "modalities" not in raw
         else _entry_supports_vision(raw)
     )
-    if supports_vision is None and _is_claude_vision_fill_gap(provider, model, config=config):
+    if supports_vision is None and _is_claude_vision_fill_gap(provider, model, facts=facts):
         supports_vision = True
     return ModelCapabilities(
         supports_tools=bool(raw.get("tool_call", False)),

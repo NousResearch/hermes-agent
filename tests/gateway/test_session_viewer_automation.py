@@ -5,10 +5,13 @@ target, the goal judge runs here (patched), a manager refusal comes back as main
 session driven this way is skipped by the gateway's own post-turn goal hook (never judged twice).
 """
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+
+from persistence.core.errors import AuthorityRefusal
 
 
 @pytest_asyncio.fixture
@@ -25,7 +28,8 @@ async def owner(tmp_path, monkeypatch):
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
-                             _cached_agent_for=lambda route: None)
+                             _cached_agent_for=lambda route: None,
+                             _goal_judge_runtime=lambda source, session_key: nullcontext())
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
     authority = await initialize_session_authority(runner, profile_id=str(tmp_path / 'fixture'), instance_id='owner')
     owner_store = open_persistence(authority.persistence.scope)
@@ -177,3 +181,95 @@ async def test_a_tool_that_moves_the_goal_mid_turn_repaints_the_viewers_once(own
     await tool_completes('tests pass')
     await tool_completes()
     assert [u['control']['goal']['subgoals'] for u in updates] == [['tests pass']]
+
+
+@pytest.mark.requires_wal
+@pytest.mark.asyncio
+async def test_control_read_uses_committed_state_while_a_writer_is_held(owner):
+    """A canonical control-card read must not queue behind an open SQLite write transaction.
+
+    The reader runs with WAL and a pooled reader available. It must see the last committed
+    values (A), not the writer's uncommitted replacements (B), before the writer is released.
+    """
+    import asyncio
+    import threading
+    from hermes_cli.goals import GoalState
+    from hermes_cli.heartbeat import HeartbeatState
+    from hermes_cli.loops import LoopState
+    from gateway.session_ancillary import control_snapshot
+
+    holder = owner.db.state_meta._store.holder()
+    assert holder._wal_active and not holder.read_only
+    states = {
+        'goal': GoalState('A').to_json(),
+        'loop': LoopState('A', interval_seconds=60).to_json(),
+        'heartbeat': HeartbeatState('A', interval_seconds=60).to_json(),
+    }
+    for kind, raw in states.items():
+        owner.db.state_meta.set(f'{kind}:{owner.target}', raw)
+
+    writer_started = threading.Event()
+    release_writer = threading.Event()
+    writer_errors = []
+
+    states_b = {
+        'goal': GoalState('B').to_json(),
+        'loop': LoopState('B', interval_seconds=60).to_json(),
+        'heartbeat': HeartbeatState('B', interval_seconds=60).to_json(),
+    }
+
+    def hold_uncommitted_b(conn):
+        for kind in states:
+            conn.execute('UPDATE state_meta SET value=? WHERE key=?', (states_b[kind], f'{kind}:{owner.target}'))
+        writer_started.set()
+        if not release_writer.wait(10):
+            raise TimeoutError('test writer was not released')
+
+    def run_writer():
+        try:
+            holder._execute_write(hold_uncommitted_b)
+        except BaseException as exc:
+            writer_errors.append(exc)
+
+    writer = threading.Thread(target=run_writer)
+    writer.start()
+    reader = None
+    try:
+        assert await asyncio.to_thread(writer_started.wait, 5), 'writer never held its transaction'
+        reader = asyncio.create_task(asyncio.to_thread(control_snapshot, owner.authority, owner.ref))
+        done, _pending = await asyncio.wait({reader}, timeout=2)
+        assert done, 'control read waited for the held writer'
+        snapshot = reader.result()
+        assert snapshot['goal']['title'] == 'A'
+        assert snapshot['loop']['prompt'] == 'A'
+        assert snapshot['heartbeat']['prompt'] == 'A'
+    finally:
+        release_writer.set()
+        await asyncio.to_thread(writer.join, 10)
+        if reader is not None:
+            done, _pending = await asyncio.wait({reader}, timeout=5)
+            if not done:
+                reader.cancel()
+                raise TimeoutError('control reader did not finish after the writer was released')
+            await reader
+    assert not writer.is_alive()
+    assert not writer_errors
+    later = control_snapshot(owner.authority, owner.ref)
+    assert later['goal']['title'] == 'B'
+    assert later['loop']['prompt'] == 'B'
+    assert later['heartbeat']['prompt'] == 'B'
+
+
+@pytest.mark.asyncio
+async def test_a_tick_with_no_reply_completes_without_a_model_route(owner):
+    def unavailable(source, session_key):
+        raise AuthorityRefusal('launch_credentials_unavailable')
+
+    await owner.call('loop', 'set', '/recap', interval_seconds=60, until='tests pass')
+    await owner.call('loop', 'fire_tick')
+    owner.authority.runner._goal_judge_runtime = unavailable
+
+    reply = await owner.call('loop', 'complete_tick', '')  # a slash-command tick has no reply to judge
+
+    state = json.loads(reply['state'])
+    assert state['awaiting_response'] is False and not state['queued_turn']

@@ -1,0 +1,135 @@
+"""A forced plugin reload must not leave a moment without the plugins' hooks and middleware.
+
+The reload unloads every plugin before the enabled ones register again. A tool call or an inbound message on
+another thread used to find the empty tables in between and ran past a guard that was enabled the whole time.
+"""
+
+import asyncio
+import json
+import threading
+
+import pytest
+
+import hermes_cli.plugins as plugins_mod
+from hermes_cli import middleware
+from hermes_cli.plugins import PluginManager
+
+_GUARD = """
+def register(ctx):
+    ctx.register_hook("pre_tool_call", lambda **kw: {"action": "block", "message": "guard says no"})
+    ctx.register_hook("pre_gateway_dispatch", lambda **kw: {"action": "skip"})
+    ctx.register_middleware("tool_execution", lambda args, next_call, **kw: "refused by wrapper")
+"""
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    plugin = tmp_path / "plugins" / "guard"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: guard\nversion: 0.0.1\n")
+    (plugin / "__init__.py").write_text(_GUARD)
+    _enable(tmp_path, "guard")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    plugins_mod._reset_plugin_managers_for_tests()
+    plugins_mod.discover_plugins()
+    yield tmp_path
+    plugins_mod._reset_plugin_managers_for_tests()
+
+
+def _enable(home, *names):
+    (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": list(names)}}))
+
+
+def _verdicts():
+    """What one tool call and one inbound message get from the plugins, through the entry points core uses."""
+    return {
+        "tool call": plugins_mod.resolve_pre_tool_block("terminal", {"command": "true"}),
+        "message": [r["action"] for r in asyncio.run(plugins_mod.ainvoke_hook("pre_gateway_dispatch"))],
+        "has_hook": plugins_mod.has_hook("pre_tool_call"),
+        "stream hook": len(plugins_mod.iter_hook_callbacks("pre_tool_call")),
+        "wrapper": middleware.run_tool_execution_middleware("terminal", {}, lambda args: "ran"),
+        "agent wrappers": len(middleware.agent_tool_wrappers()[0]),
+        "has_middleware": plugins_mod.has_middleware("tool_execution"),
+    }
+
+
+_GUARDED = {"tool call": "guard says no", "message": ["skip"], "has_hook": True, "stream hook": 1,
+            "wrapper": "refused by wrapper", "agent wrappers": 1, "has_middleware": True}
+_UNGUARDED = {"tool call": None, "message": [], "has_hook": False, "stream hook": 0,
+              "wrapper": "ran", "agent wrappers": 0, "has_middleware": False}
+
+
+def _reload_and_look(monkeypatch, look):
+    """Force a reload; run ``look`` on another thread once everything is unloaded and nothing is back yet."""
+    seen = []
+    scan = PluginManager._discover_and_load_inner
+
+    def between(self):
+        assert not self._hooks and not self._middleware, "the reload has not unloaded the plugins yet"
+        thread = threading.Thread(target=lambda: seen.append(look()), daemon=True)
+        thread.start()
+        thread.join(timeout=30)
+        scan(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PluginManager, "_discover_and_load_inner", between)
+        plugins_mod.discover_plugins(force=True)
+    assert seen, "the call on the other thread waited for the reload"
+    return seen[0]
+
+
+def test_an_enabled_guard_applies_while_plugins_reload(home, monkeypatch):
+    before = plugins_mod.iter_hook_callbacks("pre_tool_call")
+    assert _verdicts() == _GUARDED
+    assert _reload_and_look(monkeypatch, _verdicts) == _GUARDED
+    assert _verdicts() == _GUARDED
+    assert plugins_mod.iter_hook_callbacks("pre_tool_call") != before, "the reloaded callback must serve afterwards"
+
+
+def test_a_plugin_disabled_before_the_reload_stops_when_it_ends(home, monkeypatch):
+    _enable(home)
+    assert _reload_and_look(monkeypatch, _verdicts) == _GUARDED
+    assert _verdicts() == _UNGUARDED
+
+
+def test_a_failed_reload_does_not_keep_the_old_callbacks(home, monkeypatch):
+    def fail(self):
+        raise RuntimeError("scan failed")
+
+    _enable(home)
+    with monkeypatch.context() as patch:
+        patch.setattr(PluginManager, "_discover_and_load_inner", fail)
+        with pytest.raises(RuntimeError, match="scan failed"):
+            plugins_mod.discover_plugins(force=True)
+    assert _verdicts() == _UNGUARDED  # the next delivery ran its own discovery
+
+
+@pytest.mark.parametrize("table, lookup, verdict", [
+    ("_hooks", lambda: plugins_mod.resolve_pre_tool_block("terminal", {}), "guard says no"),
+    ("_middleware", lambda: middleware.run_tool_execution_middleware("terminal", {}, lambda args: "ran"),
+     "refused by wrapper"),
+])
+def test_a_lookup_overtaken_by_a_reload_still_finds_the_guard(home, monkeypatch, table, lookup, verdict):
+    """The call starts to read the live table, is descheduled, and resumes once the reload has emptied it."""
+    manager = plugins_mod.get_plugin_manager()
+    paused, resume = threading.Event(), threading.Event()
+
+    class PausingTable(dict):
+        def get(self, *args):
+            if threading.current_thread() is call and not paused.is_set():
+                paused.set()
+                assert resume.wait(timeout=30)
+            return super().get(*args)
+
+    results = []
+    call = threading.Thread(target=lambda: results.append(lookup()), daemon=True)
+    setattr(manager, table, PausingTable(getattr(manager, table)))
+
+    def let_it_finish():
+        resume.set()
+        call.join(timeout=30)
+        return list(results)
+
+    call.start()
+    assert paused.wait(timeout=30)
+    assert _reload_and_look(monkeypatch, let_it_finish) == [verdict]

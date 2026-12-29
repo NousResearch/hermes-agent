@@ -158,6 +158,48 @@ def test_a_key_from_an_administrators_or_a_projects_env_file_is_not_reported(hom
     assert "Ingested DEEPSEEK_API_KEY" not in caplog.text
 
 
+def _stored(store, session_id, source, surface="", prompt=""):
+    """A session row as its surface writes it; the gateway relabels its own chats ``local`` and keeps the *surface*."""
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    store.sessions.create(NewSession(session_id=session_id, source=surface or source))
+    if surface:
+        store.routing.record_session_peer(session_id, source=source, session_key=session_id)
+        row = store.sessions.get(session_id)
+        assert (row.source, row.created_source) == (source, surface)
+    for role in ("user", "assistant") if prompt else ():
+        store.messages.append(session_id, NewMessage(role=role, content=prompt))
+
+
+@pytest.mark.parametrize("source,surface,prompt,told", [
+    ("tui", None, "", True),  # a titled draft, or a remote workspace that was only opened
+    ("oneshot", None, "hi", True), ("cron", None, "hi", True), ("telegram", None, "hi", True),
+    ("api_server", None, "hi", True), ("local", "acp", "hi", True),  # an editor shows no notices
+    ("tui", None, "hi", False), ("cli", None, "hi", False), ("local", "desktop", "hi", False)])
+def test_only_an_earlier_chat_that_could_show_the_notice_uses_it_up(
+        home, store, monkeypatch, source, surface, prompt, told):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    _stored(store, "earlier", source, surface, prompt)
+    assert bool(_chat(store)) is told
+    assert _chat(store, session_id="second") == []
+
+
+@pytest.mark.parametrize("source,surface,kind", [
+    ("tui", None, "model_switch"), ("local", "tui", "model_switch"), ("tui", None, "personality_switch")])
+def test_a_switch_before_the_first_message_is_not_a_conversation(home, store, monkeypatch, source, surface, kind):
+    from persistence.conversation.messages import NewMessage
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    marker = {"role": "user", "content": "[System: switched]", "display_kind": kind}
+    _stored(store, "abandoned", source, surface)
+    store.messages.append("abandoned", NewMessage(role="user", content=marker["content"], display_kind=kind))
+    _stored(store, "first", source, surface)
+    for _ in range(2):  # each model switch writes a row and only hides the one before
+        store.messages.append("first", NewMessage(role="user", content=marker["content"], display_kind=kind))
+    assert len(_chat(store, history=[marker])) == 1
+    talk = [marker, {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    assert _chat(store, history=talk) == []
+
+
 def test_a_conversation_carried_in_from_elsewhere_is_not_a_first_chat(home, store, monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
     history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]

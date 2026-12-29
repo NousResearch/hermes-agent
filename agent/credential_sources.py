@@ -122,14 +122,25 @@ def found_credential_notice(agent) -> str:
 def tell_found_credential(agent, conversation_history) -> None:
     """On the first turn of the home's first chat, show :func:`found_credential_notice` to the person reading it.
     Later chats, messaging chats, one-shot runs, cron and subagents show nothing."""
-    from agent.session_source import is_attended
+    from agent.session_source import UI_TRANSPORT_SOURCES, is_attended
     from agent.side_question_lease import is_unattended_turn
-    if (conversation_history or getattr(agent, "suppress_status_output", False) or is_unattended_turn(agent)
+    from persistence.conversation.sessions import SessionCountQuery
+    # A model or personality picked before the first message leaves a marker in the history.
+    talked = any(m.get("display_kind") not in ("model_switch", "personality_switch") for m in conversation_history or ())
+    if (talked or getattr(agent, "suppress_status_output", False) or is_unattended_turn(agent)
             or not is_attended(agent) or (persistence := getattr(agent, "persistence", None)) is None):
         return
     try:
         row = persistence.sessions.get(agent.session_id)  # may not be written yet, or hold only this input
-        if (row and row.message_count > 1) or persistence.sessions.count_at_least(2 if row else 1):
+        if row and row.message_count > 1 and not conversation_history:
+            return
+        # Only an answered chat on a surface that shows the notice uses it up: a draft can hold one switch marker.
+        # The gateway stores its own chats as ``local``.
+        shown_on = (*UI_TRANSPORT_SOURCES, "cli")
+        chats = persistence.sessions.count_sessions(SessionCountQuery(
+            sources=(*shown_on, "local"), local_created_sources=shown_on, min_message_count=2, include_archived=True))
+        own = row and row.message_count > 1 and (row.created_source if row.source == "local" else row.source) in shown_on
+        if chats > bool(own):
             return
         if notice := found_credential_notice(agent):
             agent._emit_startup_warning(notice)

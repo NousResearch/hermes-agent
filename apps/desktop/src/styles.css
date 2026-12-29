@@ -78,7 +78,9 @@
 
 /* Pause continuous animations only when the window is hidden/minimized, not
    merely unfocused. main.tsx owns this attribute for the primary window;
-   wake/pet overlays retain their purpose-built visibility behavior. */
+   wake/pet overlays retain their purpose-built visibility behavior.
+   Every rule on this attribute must end in a class: one ending in [data-slot]
+   restyles every slotted element in the window on each minimize and restore. */
 :root[data-renderer-animations-paused]
   :is(
     .shimmer,
@@ -95,11 +97,11 @@
 :root[data-renderer-animations-paused]
   [data-slot='aui_assistant-message-content']
   .aui-md
-  [data-slot='code-card'][data-streaming='true'],
+  .aui-code-card[data-streaming='true'],
 :root[data-renderer-animations-paused]
   [data-slot='aui_assistant-message-content']
   .aui-md
-  [data-slot='code-card'][data-streaming='true']::after {
+  .aui-code-card[data-streaming='true']::after {
   animation-play-state: paused !important;
 }
 
@@ -1792,7 +1794,10 @@ body.guest-pointer-lock :is(webview, iframe) {
     scrollbar-color: transparent transparent;
   }
 
-  *:hover {
+  /* Never the page root or body: neither scrolls, and scrollbar-color changing on
+     the root restyles every element in the window. The pointer re-enters the
+     window on each return to the app, so that was a freeze of a second or more. */
+  *:not(:where(:root, body)):hover {
     scrollbar-color: color-mix(in srgb, var(--dt-scrollbar-thumb) 28%, transparent) transparent;
   }
 

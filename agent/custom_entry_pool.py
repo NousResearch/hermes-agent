@@ -49,8 +49,8 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
 
     Ownership: a pool the entry shares with a same-named built-in yields only the entry's rows when
     the entry declares a credential. Origin binding: a row is kept only when it is one the entry
-    re-seeds from its current config (``env:<its key_env>``, ``config:<its name>``,
-    ``model_config``) or it recorded the same origin (scheme/host/port) as ``base_url``, so no key
+    re-seeds from its current config (``env:<its key_env>``, ``config:<its name>``)
+    or it recorded the same origin (scheme/host/port) as ``base_url``, so no key
     entered for one host, nor a built-in's seeded account, follows the entry to another host. A
     manual row that recorded no address is bound to the entry's current one first when the pool is
     the entry's alone (see ``bind_unrecorded_rows``); in a built-in's pool it keeps the built-in's
@@ -60,19 +60,22 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
     (persisting it merges into the stored pool under its lock), None when nothing is left.
     """
     from agent.credential_pool import CUSTOM_POOL_PREFIX, CredentialPool
-    from agent.credential_pool.providers import _custom_pool_owner
+    from agent.credential_pool.providers import _custom_pool_owner, _norm_url
     if pool is None or not isinstance(entry, dict):
         return pool
     target = str(base_url or entry.get("base_url") or "").strip()
     bind_unrecorded_rows(pool, str(entry.get("base_url") or "").strip())
     whole = str(pool_key or "").startswith(CUSTOM_POOL_PREFIX) or not entry_declares_credential(entry)
     own = _own_seeded_sources(entry)
-    owner = _custom_pool_owner(str(pool.provider or ""))
+    owner, lent = _custom_pool_owner(str(pool.provider or "")), {"model_config"}  # the ``model:`` block's key
     if owner is not None and owner.get("provider_key") != entry.get("provider_key"):
-        own.discard(f"config:{str(entry.get('name') or '').strip()}")  # seeded from the owner's config, for its address
+        lent.add(f"config:{str(owner.get('name') or '').strip()}")  # seeded from the owner's config, for its address
+    own -= lent
     rows = pool.entries()
     kept = [row for row in rows if (whole or row_owned_by_entry(row, entry))
-            and _row_serves(row, own, target, pool.provider)]
+            and _row_serves(row, own, target, pool.provider)
+            # An entry naming its own credential is another account, also on another path of one host.
+            and not (row.source in lent and entry_declares_credential(entry) and _norm_url(row.base_url) != _norm_url(target))]
     if len(kept) == len(rows):
         return pool
     if not kept:
@@ -120,7 +123,7 @@ def _own_seeded_sources(entry: dict[str, Any]) -> set[str]:
     """Sources ``load_pool`` re-seeds from the entry's current config: they carry whatever key the
     entry holds now (an origin move strips it), never one recorded for an earlier address."""
     envs = {f"env:{name}" for name in (str(entry.get(k) or "").strip() for k in ("key_env", "api_key_env")) if name}
-    return envs | {f"config:{str(entry.get('name') or '').strip()}", "model_config"}
+    return envs | {f"config:{str(entry.get('name') or '').strip()}"}
 
 
 def _row_serves(row: Any, own_sources: set[str], target: str, pool_key: str) -> bool:

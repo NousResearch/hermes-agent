@@ -638,10 +638,15 @@ def test_two_accounts_on_one_endpoint_with_one_label_keep_their_own_keys(keys, p
 @pytest.mark.parametrize("keys", [("one", "two"), ("shared", "shared-1")])
 def test_entries_of_one_account_under_one_label_share_its_pool(keys, extra, prefixed_first):
     """The v12 migration writes ``shared`` and ``shared-1`` for a legacy endpoint listed once per model."""
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
     rows = [(key, {"name": "Shared", "api": A_URL, "default_model": key, **extra}) for key in keys]
     _write(rows[::-1] if prefixed_first else rows)
     _store({"custom:shared": [_row("manual", "tok-test-shared") | {"base_url": A_URL}]})
     assert [_resolved(key) for key in keys] == [(A_URL, "tok-test-shared")] * 2
+    for key in keys:  # the configured key stays in the rotation of both
+        rows = resolve_runtime_provider(requested=key)["credential_pool"].entries()
+        assert {row.access_token for row in rows} == {"tok-test-shared", *extra.values()}
 
 
 @ORDERS
@@ -749,3 +754,34 @@ def test_a_picked_entrys_model_is_the_cached_agents_baseline():
     runner = SimpleNamespace(_session_model_override=lambda _key: {"model": "picked", "provider": "relay"})
     agent = SimpleNamespace(_primary_runtime={"provider": "custom", "requested_provider": "relay", "base_url": B_URL})
     assert GatewayAgentCacheMixin._fallback_baseline_model(runner, "s", None, agent, policy_model="default") == "picked"
+
+
+@ORDERS
+@pytest.mark.parametrize("own,sent", [({"api_key": KEYS[B_URL]}, KEYS[B_URL]), ({"key_env": "UNSET_TEST_KEY"}, "no-key-required")])
+def test_a_label_pool_never_replaces_a_declared_key_on_another_path(own, sent, prefixed_first):
+    a_url, b_url = "https://proxy.example.test/team-a/v1", "https://proxy.example.test/team-b/v1"
+    rows = [("one", {"name": "Shared", "api": a_url, "api_key": KEYS[A_URL]}), ("two", {"name": "Shared", "api": b_url, **own})]
+    _write(rows[::-1] if prefixed_first else rows)
+    assert (_resolved("one"), _resolved("two")) == ((a_url, KEYS[A_URL]), (b_url, sent))
+
+
+@pytest.mark.parametrize("own,sent", [({}, "no-key-required"), ({"api_key": KEYS[B_URL]}, KEYS[B_URL])])
+def test_a_label_pool_never_lends_the_model_blocks_key_to_another_host(own, sent):
+    _write([("two", {"name": "Shared", "api": B_URL, **own}), ("one", {"name": "Shared", "api": A_URL})], prefixed_first=False,
+           model={"provider": "custom", "base_url": A_URL, "api_key": KEYS[A_URL], "default": "m"})
+    assert _resolved("one") == (A_URL, KEYS[A_URL])
+    assert _resolved("two") == (B_URL, sent)
+
+
+@pytest.mark.parametrize("url", [B_URL, A_URL.replace("/v1", "/team-b/v1")], ids=["another-host", "another-path"])
+def test_the_model_blocks_key_never_joins_the_pool_owners_rotation(url):
+    _write([("one", {"name": "Shared", "api": A_URL, "api_key": KEYS[A_URL]}), ("two", {"name": "Shared", "api": url})],
+           model={"provider": "custom", "base_url": url, "api_key": KEYS[B_URL], "default": "m"})
+    from agent.credential_pool import load_pool
+    from agent.custom_entry_pool import entry_scoped_pool
+    from hermes_cli.config import get_compatible_custom_providers, load_config
+
+    pool = load_pool("custom:shared")
+    assert {row.source for row in pool.entries()} == {"config:Shared", "model_config"}
+    entry = next(e for e in get_compatible_custom_providers(load_config()) if e["provider_key"] == "one")
+    assert [row.access_token for row in entry_scoped_pool(pool, "custom:shared", entry).entries()] == [KEYS[A_URL]]

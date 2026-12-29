@@ -7,7 +7,7 @@ older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topi
 - ``cdp_path``: masks the session token a Chrome DevTools URL carries in its path.
 - ``field_dumps``: masks ``field password = "…"`` style labelled dumps and YAML config fields.
 - ``file_reads``: finds the files a shell command's readers (``cat``, ``grep``, ...) print.
-- ``process_env``: tells commands that print a running process's environment (``ps e``, ``/proc/<pid>/environ``).
+- ``process_env``: tells commands that print the environment of a process (``ps e``, ``/proc/<pid>/environ``), unit or container.
 - ``exact_stream``: masks registered exact secret values (vault, secret sources, the sudo
   password) in output as it streams, before any output cap can cut a value in two.
 - ``prefix_matcher``: compiles the key-prefix patterns.

@@ -33,7 +33,7 @@ from agent.redaction.gates import (
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
-from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
+from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_configured_environment, prints_process_environment
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1720,7 +1720,12 @@ def is_env_dump_command(command: str | None) -> bool:
     # Those commands are looked for per ``| ; &`` segment only: a later line of a script that starts with
     # ``set -e`` or ``export NAME=value`` prints nothing. A process's environment is looked for in every line.
     return any(tokens[0] in _ENV_DUMP_COMMANDS for _, tokens in _segment_tokens(command, lines=False)) or any(
-        prints_process_environment(seg, tokens) for seg, tokens in _segment_tokens(command, lines=True))
+        prints_process_environment(seg, tokens) for seg, tokens in _segment_tokens(command, lines=True)
+    ) or _prints_configured_environment(command)
+
+
+def _prints_configured_environment(command: str | None) -> bool:
+    return isinstance(command, str) and any(prints_configured_environment(tokens) for _, tokens in _segment_tokens(command, lines=True))
 
 
 REDACTION_UNAVAILABLE = "[redaction-unavailable]"
@@ -1771,6 +1776,9 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
         return output
     secret_file = _command_reads_secret_file(command)
     code_file = not (secret_file or is_env_dump_command(command))
+    configured_env = (force or _redact_enabled()) and _prints_configured_environment(command)
+    if configured_env:  # an assignment's value is read up to the next space: keep compact JSON entries apart
+        output = output.replace('","', '", "')
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
@@ -1779,7 +1787,7 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
         redacted = _redact_python_diagnostic_repr_fields(redacted)
     # Whole-line NAME=value is the env-dump shape whatever program printed it (#163227). A file a reader
     # prints is judged by its name above, so ``cat .env.example`` and source reads stay readable.
-    if code_file and "=" in redacted and (force or _redact_enabled()) and not prints_a_file(command):
+    if (code_file or configured_env) and "=" in redacted and (force or _redact_enabled()) and not prints_a_file(command):
         redacted = _redact_env_dump_lines(redacted)
     return redacted
 

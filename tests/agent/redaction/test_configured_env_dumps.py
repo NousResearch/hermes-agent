@@ -1,0 +1,73 @@
+"""``systemctl show`` and ``docker`` / ``podman inspect`` print a unit's or container's environment (#163227).
+
+They print it as several assignments on one line or as a JSON array, so the whole-line pass for program output
+does not see the secret-named ones.
+"""
+
+import json
+
+import pytest
+
+from agent.redact import redact_terminal_output
+
+PASSWORD = "Zq9xFAKEfakeFAKE1234abcd"
+SECRET = "Hw3kFAKEfakeFAKE9876wxyz"
+INLINE = f"Id=web.service\nEnvironment=MAX_TOKENS=100 MY_DB_PASSWORD={PASSWORD} APP_SECRET={SECRET} PORT=80\nTasksMax=100\n"
+ENTRIES = ["MAX_TOKENS=100", f"MY_DB_PASSWORD={PASSWORD}", "PORT=80", f"APP_SECRET={SECRET}", "LANG=C"]
+
+
+def _assert_only_secrets_masked(out):
+    assert PASSWORD not in out and SECRET not in out
+    for kept in ("MAX_TOKENS=100", "MY_DB_PASSWORD=", "PORT=80", "APP_SECRET="):
+        assert kept in out
+
+
+@pytest.mark.parametrize("command", [
+    "systemctl show web.service",
+    "systemctl --user show -p Environment web.service",
+    "systemctl -p Environment show web.service",
+    "sudo systemctl show web.service",
+    "cd /srv/app\nsystemctl show web.service | grep Environment",
+])
+def test_assignments_on_one_line_are_masked(command):
+    out = redact_terminal_output(INLINE, command, force=True)
+    _assert_only_secrets_masked(out)
+    assert "Id=web.service" in out and "TasksMax=100" in out
+
+
+@pytest.mark.parametrize("command", [
+    "docker inspect web",
+    "docker inspect web | jq '.[0].Config.Env'",
+    "docker inspect $(docker ps -q | head -1)",
+    "docker container inspect web",
+    "docker --context prod container inspect web",
+    "sudo -u app podman inspect web",
+    "/usr/bin/docker inspect web",
+    "if true; then docker inspect web; fi",
+])
+@pytest.mark.parametrize("layout", [{"indent": 4}, {"separators": (",", ":")}], ids=["pretty", "compact"])
+def test_entries_of_a_json_array_are_masked(command, layout):
+    text = json.dumps([{"Image": "web", "Config": {"Env": ENTRIES}}], **layout)
+    _assert_only_secrets_masked(redact_terminal_output(text, command, force=True))
+
+
+def test_value_with_spaces_on_its_own_line_is_masked_whole():
+    command = "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' web"
+    out = redact_terminal_output(f"PORT=80\nMY_DB_PASSWORD={PASSWORD} second\n", command, force=True)
+    assert PASSWORD not in out and "second" not in out and "PORT=80" in out
+
+
+@pytest.mark.parametrize("command", [
+    "systemctl status web.service", "docker ps", "docker logs web | grep inspect",
+    "docker exec web grep inspect app.js", "docker exec web grep show app.js", "grep inspect docker.md",
+])
+def test_other_commands_keep_source_preserving_policy(command):
+    text = '{"apiKey":"test","b":["x","y"]}\n    API_KEY=placeholder\n'
+    assert redact_terminal_output(text, command, force=True) == text
+    assert redact_terminal_output(text, "docker inspect web", force=True) != text
+
+
+def test_output_is_unchanged_with_redaction_off(monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    text = json.dumps(ENTRIES, separators=(",", ":"))
+    assert redact_terminal_output(text, "docker inspect web") == text

@@ -7,11 +7,7 @@ import type { ContextSuggestion } from '@/app/types'
 import type { HermesConnection } from '@/global'
 import { browserFolderBasePath, readBrowserDefaultProjectDir } from '@/lib/browser-settings'
 import type { ChatMessage } from '@/lib/chat-messages'
-import {
-  activeConnectionScopeSuffix,
-  connectionScopeSuffix,
-  rescopeConnectionScopedStores
-} from '@/lib/connection-scoped'
+import { activeConnectionScopeSuffix, rescopeConnectionScopedStores } from '@/lib/connection-scoped'
 import { hostHas } from '@/lib/host-capabilities'
 import { carrySessionBranchMeta, touchBranchSessionPreview } from '@/lib/session-branch-tree'
 import { isMessagingSource } from '@/lib/session-source'
@@ -27,30 +23,25 @@ import {
 } from '@/lib/storage'
 import type { SessionInfo, UsageStats } from '@/types/hermes'
 
+import {
+  COMPOSER_MODEL_KEY,
+  COMPOSER_MODEL_SOURCE_KEY,
+  COMPOSER_PROVIDER_KEY,
+  type ComposerModelSelection,
+  type ComposerModelSource,
+  composerScopeForConnection,
+  composerScopeForOwner,
+  composerStorageScope,
+  savedComposerSelection,
+  settleLegacyLocalPick
+} from './composer-scope'
+import { rememberedWorkspaceCwd, rememberWorkspaceCwd } from './remembered-workspace'
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
-import { clearUnreadOnOpen } from './session-unread-remote'
+import { readOpenedChat } from './session-unread-remote'
 
 type Updater<T> = T | ((current: T) => T)
-export type ComposerModelSource = '' | 'default' | 'manual'
 
-export interface ComposerModelSelection {
-  model: string
-  provider: string
-  source: ComposerModelSource
-}
-
-const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
-
-// The composer's model/effort/fast is sticky UI state, NOT the profile default
-// (that lives in Settings → Model). Persisting it in localStorage makes a pick
-// follow across Cmd+N and app restarts instead of snapping back to the default.
-// Model/provider/source are scoped to the remote (connection, profile) owner so
-// a provider authenticated on one profile cannot contaminate another profile's
-// session.create. Local/single-backend users retain the historical bare keys.
-const COMPOSER_MODEL_KEY = 'hermes.desktop.composer.model'
-const COMPOSER_PROVIDER_KEY = 'hermes.desktop.composer.provider'
-const COMPOSER_MODEL_SOURCE_KEY = 'hermes.desktop.composer.model-source'
 const COMPOSER_EFFORT_KEY = 'hermes.desktop.composer.reasoning-effort'
 const COMPOSER_FAST_KEY = 'hermes.desktop.composer.fast'
 const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
@@ -61,31 +52,12 @@ const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
 // paint, but must not be written through the previous backend's storage key.
 let composerSelectionScope: string | null = ''
 
-function composerScopeForConnection(connection: HermesConnection | null): string | null {
-  if (!connection) {
-    return null
-  }
-
-  // Electron may infer the sole `local` registry id onto the ordinary primary
-  // descriptor. That remains the legacy single-backend path: only an explicit
-  // registry-scoped route earns a new namespace.
-  if (connection.mode !== 'remote' && !connection.registryScoped) {
-    return ''
-  }
-
-  if (connection.connectionId) {
-    return `.registry.${encodeURIComponent(connection.connectionId)}.${encodeURIComponent(connection.profile || 'default')}`
-  }
-
-  return connectionScopeSuffix(connection)
-}
+// The pick this window's new-chat composer shows. Another window can save a newer one under an open draft;
+// the draft keeps sending what it shows, and the next draft takes the newer one (#176120).
+let shownComposerSelection = savedComposerSelection(composerSelectionScope)
 
 function composerSelectionKey(base: string): string | null {
-  return composerSelectionScope === null ? null : `${base}${composerSelectionScope}`
-}
-
-function storedComposerString(base: string, scope = composerSelectionScope): string | null {
-  return scope === null ? null : storedString(`${base}${scope}`)
+  return composerSelectionScope === null ? null : `${base}${composerStorageScope(composerSelectionScope)}`
 }
 
 // The last chat the user had open, so a relaunch lands back on it instead of an
@@ -343,21 +315,17 @@ export function setRememberedRoute(path: null | string, profile: string): void {
 
 let configuredDefaultProjectDir = ''
 
-function workspaceCwdKey(connection: HermesConnection | null = $connection.get()): string {
-  const profile = connection?.profile?.trim() || 'default'
+// The agent shown on a republished descriptor, when that names another one: a reconnect publishes the
+// primary's own, also while a second agent rides its socket. What is saved per agent follows the agent shown.
+let shownProfile: string | undefined
 
-  if (connection?.mode !== 'remote') {
-    // One desktop runs several local profiles, and one shared key let the last
-    // profile's project leak into every other profile's new chats (#96834).
-    // The default profile keeps the bare key — byte-identical for
-    // single-profile users, the connection-scoped.ts contract.
-    return profile === 'default' ? WORKSPACE_CWD_KEY : `${WORKSPACE_CWD_KEY}.profile.${encodeURIComponent(profile)}`
-  }
+function shownConnection(): HermesConnection | null {
+  const connection = $connection.get()
 
-  return `${WORKSPACE_CWD_KEY}${connectionScopeSuffix(connection)}`
+  return connection?.profile && shownProfile ? { ...connection, profile: shownProfile } : connection
 }
 
-export const getRememberedWorkspaceCwd = (): string => storedString(workspaceCwdKey())?.trim() || ''
+export const getRememberedWorkspaceCwd = (): string => rememberedWorkspaceCwd(shownConnection())
 export type NewChatWorkspaceTarget = null | string | undefined
 
 export const getConfiguredDefaultProjectDir = (): string => configuredDefaultProjectDir
@@ -1429,8 +1397,8 @@ export function getSessionOwnerHint(
 // clears it and resets the retry counter. Null whenever the active route has a
 // healthy, in-flight, or still-auto-retrying resume.
 export const $resumeExhaustedSessionId = atom<string | null>(null)
-export const $currentModel = atom(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
-export const $currentProvider = atom(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
+export const $currentModel = atom(shownComposerSelection.model)
+export const $currentProvider = atom(shownComposerSelection.provider)
 export const $currentReasoningEffort = atom(storedString(COMPOSER_EFFORT_KEY) ?? '')
 export const $currentServiceTier = atom(storedString(COMPOSER_SERVICE_TIER_KEY) ?? '')
 export const $currentFastMode = atom(storedBoolean(COMPOSER_FAST_KEY, false))
@@ -1489,24 +1457,26 @@ export const $contextSuggestions = atom<ContextSuggestion[]>([])
 export const $modelPickerOpen = atom(false)
 export const $sessionPickerOpen = atom(false)
 
-function rescopeComposerSelection(nextScope: string | null): void {
-  if (nextScope === composerSelectionScope) {
-    return
-  }
+function showSavedComposerSelection(): void {
+  shownComposerSelection = savedComposerSelection(composerSelectionScope)
+  $currentModel.set(shownComposerSelection.model)
+  $currentProvider.set(shownComposerSelection.provider)
+  $currentModelSource.set(shownComposerSelection.source)
+}
 
+function rescopeComposerSelection(nextScope: string | null, settled = false): void {
+  // The same saved pick under its other name is the same owner: an open draft keeps what it shows.
+  const [next, current] = [nextScope, composerSelectionScope].map(scope => scope && composerStorageScope(scope))
   composerSelectionScope = nextScope
-  $currentModel.set(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
-  $currentProvider.set(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
-  $currentModelSource.set(getCurrentModelSource())
+
+  if (next !== current || settled) {
+    showSavedComposerSelection()
+  }
 }
 
 /** Publish an exact registry route before active-profile effects can persist a
  * forced default. A registry id is authority even while its descriptive
  * HermesConnection lookup is unavailable. */
-/** The composer storage scope of the (connection, profile) owner. */
-export const composerScopeForOwner = (connectionId: string, profile: string): string =>
-  `.registry.${encodeURIComponent(connectionId)}.${encodeURIComponent(profile.trim() || 'default')}`
-
 export function setComposerSelectionOwner(connectionId: string, profile: string): void {
   rescopeComposerSelection(composerScopeForOwner(connectionId, profile))
 }
@@ -1516,13 +1486,15 @@ export function clearComposerSelectionOwner(): void {
   rescopeComposerSelection(null)
 }
 
-export const setConnection = (next: Updater<HermesConnection | null>) => {
+/** `shown`: the agent this window keeps showing when `next` only republishes the socket it rides. */
+export const setConnection = (next: Updater<HermesConnection | null>, shown?: string) => {
   updateAtom($connection, next)
+  shownProfile = shown
   // Repoint connection-scoped persistence (pins, manual session order,
   // remembered navigation) at the new backend's storage scope before any
   // consumer reconciles against it. A null descriptor (reconnect blip)
   // keeps the current scope.
-  rescopeConnectionScopedStores($connection.get())
+  rescopeConnectionScopedStores(shownConnection())
 
   // Null descriptor = reconnect blip; keep the last resolved mode (same
   // contract as rescopeConnectionScopedStores above).
@@ -1532,7 +1504,8 @@ export const setConnection = (next: Updater<HermesConnection | null>) => {
     setApiRequestLocalMode(mode === 'local')
   }
 
-  rescopeComposerSelection(composerScopeForConnection($connection.get()))
+  const settled = settleLegacyLocalPick($connection.get())
+  rescopeComposerSelection(composerScopeForConnection(shownConnection()), settled)
 }
 
 export const setGatewayState = (next: Updater<ConnectionState>) => updateAtom($gatewayState, next)
@@ -1630,7 +1603,7 @@ export const setSelectedStoredSessionId = (next: Updater<string | null>) => {
 
   // ...and the persisted watermark flag, when the row carried one.
   if (id) {
-    void clearUnreadOnOpen(id)
+    readOpenedChat(id)
   }
 }
 
@@ -1671,6 +1644,7 @@ export const setFreshDraftReady = (next: Updater<boolean>) => updateAtom($freshD
 // keys; re-exported here because session.ts is where new-chat lifecycles rotate
 // it (startFreshSessionDraft) and where most call sites already import from.
 export { $freshDraftKey, rotateFreshDraftKey } from './composer'
+export { type ComposerModelSelection, type ComposerModelSource, composerScopeForOwner } from './composer-scope'
 
 export const setResumeFailedSessionId = (next: Updater<string | null>) => updateAtom($resumeFailedSessionId, next)
 export const setResumeReattachSessionId = (next: Updater<string | null>) => updateAtom($resumeReattachSessionId, next)
@@ -1728,6 +1702,7 @@ export const setCurrentModel = (next: Updater<string>) => {
 
   if (key !== null) {
     persistString(key, $currentModel.get() || null)
+    shownComposerSelection = { ...shownComposerSelection, model: $currentModel.get() }
   }
 }
 
@@ -1743,6 +1718,7 @@ export const setCurrentProvider = (next: Updater<string>) => {
 
   if (key !== null) {
     persistString(key, $currentProvider.get() || null)
+    shownComposerSelection = { ...shownComposerSelection, provider: $currentProvider.get() }
   }
 }
 
@@ -1759,18 +1735,15 @@ export const setCurrentProvider = (next: Updater<string>) => {
 export const setCurrentModelTransient = (next: Updater<string>) => updateAtom($currentModel, next)
 export const setCurrentProviderTransient = (next: Updater<string>) => updateAtom($currentProvider, next)
 
-const parseComposerModelSource = (source: string | null): ComposerModelSource =>
-  source === 'default' || source === 'manual' ? source : ''
-
-export const getCurrentModelSource = (): ComposerModelSource =>
-  parseComposerModelSource(storedComposerString(COMPOSER_MODEL_SOURCE_KEY))
+export const getCurrentModelSource = (): ComposerModelSource => savedComposerSelection(composerSelectionScope).source
 
 /** The owner's sticky choice, not the runtime/fallback currently painted in the pill. */
-export const getComposerModelSelection = (scope = composerSelectionScope): ComposerModelSelection => ({
-  model: storedComposerString(COMPOSER_MODEL_KEY, scope) ?? '',
-  provider: storedComposerString(COMPOSER_PROVIDER_KEY, scope) ?? '',
-  source: parseComposerModelSource(storedComposerString(COMPOSER_MODEL_SOURCE_KEY, scope))
-})
+export const getComposerModelSelection = (scope = composerSelectionScope): ComposerModelSelection =>
+  savedComposerSelection(scope)
+
+/** The pick a new chat in this window starts with: the open draft's own, or beside an open chat the latest. */
+export const getNewChatModelSelection = (): ComposerModelSelection =>
+  $activeSessionId.get() ? getComposerModelSelection() : shownComposerSelection
 
 /** Which owner's saved pick the composer reads now; fences a write that outlives an await. */
 export const getComposerSelectionScope = (): null | string => composerSelectionScope
@@ -1783,27 +1756,23 @@ export const restoreComposerModelSelection = (): void => {
     $currentReasoningEffortWire.set('')
   }
 
-  setCurrentModelTransient(selection.model)
-  setCurrentProviderTransient(selection.provider)
+  showSavedComposerSelection()
 }
 
 /** A saved pick that turned out not to apply hands new chats back to the Settings default, rather than
  *  guess which earlier pick to restore. In the storage of the owner `scope` that saved it, which the answer
  *  can outlive, and only while that exact route is still its saved pick. */
 export const releaseComposerModelSelection = (route: { model: string; provider: string }, scope: null | string) => {
-  if (
-    scope === null ||
-    storedString(`${COMPOSER_MODEL_SOURCE_KEY}${scope}`) !== 'manual' ||
-    storedString(`${COMPOSER_MODEL_KEY}${scope}`) !== route.model ||
-    (storedString(`${COMPOSER_PROVIDER_KEY}${scope}`) ?? '') !== route.provider
-  ) {
+  const saved = getComposerModelSelection(scope)
+
+  if (scope === null || saved.source !== 'manual' || saved.model !== route.model || saved.provider !== route.provider) {
     return
   }
 
-  if (scope === composerSelectionScope) {
+  if (composerSelectionScope !== null && composerStorageScope(scope) === composerStorageScope(composerSelectionScope)) {
     setCurrentModelSource('default')
   } else {
-    persistString(`${COMPOSER_MODEL_SOURCE_KEY}${scope}`, 'default')
+    persistString(`${COMPOSER_MODEL_SOURCE_KEY}${composerStorageScope(scope)}`, 'default')
   }
 }
 
@@ -1818,9 +1787,10 @@ export const setCurrentModelSource = (source: ComposerModelSource) => {
 
   if (key !== null) {
     persistString(key, source || null)
+    shownComposerSelection = { ...shownComposerSelection, source }
   }
 
-  if (composerSelectionScope === '') { $bareComposerWriteSeq.set($bareComposerWriteSeq.get() + 1) }
+  if (key === COMPOSER_MODEL_SOURCE_KEY) { $bareComposerWriteSeq.set($bareComposerWriteSeq.get() + 1) }
   $currentModelSource.set(source)
 }
 
@@ -1885,7 +1855,7 @@ export const setYoloActive = (next: Updater<boolean>) => updateAtom($yoloActive,
  */
 export const setCurrentCwd = (next: Updater<string>) => {
   updateAtom($currentCwd, next)
-  persistString(workspaceCwdKey(), $currentCwd.get().trim() || null)
+  rememberWorkspaceCwd(shownConnection(), $currentCwd.get())
 }
 
 export const setTerminalBackend = (next: Updater<string>) => updateAtom($terminalBackend, next)
@@ -1957,6 +1927,11 @@ export const $currentCwdExplicit = atom(false)
 
 export const setCurrentCwdExplicit = (next: Updater<boolean>) => updateAtom($currentCwdExplicit, next)
 
+/** `cwd` as `session.create` carries it, with that provenance. An unsent chat's file suggestions
+ *  send the same fields, so both land in one folder. */
+export const createFolderParams = (cwd: string): { cwd?: string; cwd_explicit?: boolean } =>
+  cwd ? { cwd, cwd_explicit: $currentCwdExplicit.get() } : {}
+
 export const workspaceCwdForNewSession = (profile?: string): string => {
   // A bare new chat starts DETACHED — no inherited cwd, so the composer's coding
   // rail (which keys off $currentCwd) shows no branch and the first message runs
@@ -1966,7 +1941,7 @@ export const workspaceCwdForNewSession = (profile?: string): string => {
   // "remember where I was when I'm in a project" case is unaffected.
   //
   // This must behave identically in local and remote mode: the remembered CWD
-  // under the remote-keyed workspaceCwdKey() can be from a *different* project
+  // under the remote-keyed memory (remembered-workspace.ts) can be from a *different* project
   // than the one the user is currently scoped into, and bare-new-session in
   // the wrong workspace was the #57911 symptom. Resume/restore still reads
   // the remembered cwd via ensureDefaultWorkspaceCwd (where it remains

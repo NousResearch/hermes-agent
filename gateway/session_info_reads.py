@@ -32,6 +32,13 @@ def current_pinned_session_entry():
     return _PINNED_SESSION_ENTRY.get()
 
 
+def read_session_key(runner, source):
+    """The key of the agent a read reports on: the pinned entry's own, never one recomputed from a
+    grouping setting changed since the session started."""
+    pinned = _PINNED_SESSION_ENTRY.get()
+    return pinned.session_key if pinned is not None else runner._session_key_for_source(source)
+
+
 async def read_session_entry(async_store, source):
     """The session a read reports on: the viewer's pinned route entry, else the chat's own."""
     pinned = _PINNED_SESSION_ENTRY.get()

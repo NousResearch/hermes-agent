@@ -66,8 +66,9 @@ function settledOutcome(result: UpdaterApplyResultWire): UpdateRunOutcome | null
     return null
   }
 
-  // ok:false is the discontinued-build refusal and manual means "install it
-  // yourself": neither attempted an install, so neither is a failure.
+  // ok:false is a refusal (a discontinued build, or work that started during the
+  // download) and manual means "install it yourself": none attempted an install,
+  // so none is a failure.
   return !result.ok || result.manual === true ? 'refused' : 'noop'
 }
 

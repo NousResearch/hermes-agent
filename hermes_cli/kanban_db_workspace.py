@@ -385,9 +385,13 @@ def _anchor_relative_artifacts(
     return {**metadata, "artifacts": list(anchored.values())}
 
 
-def _artifact_event_fields(metadata: Any) -> dict[str, list[str]]:
+def _artifact_event_fields(metadata: Any, deliver_files: bool = True) -> dict[str, Any]:
     """Handoff event fields for the declared files; ``missing_artifacts`` names those that cannot be
-    delivered because no such file was found, so the notifier and ``kanban show`` can say so."""
+    delivered because no such file was found, so the notifier and ``kanban show`` can say so.
+    ``deliver_files=False`` (a chat member who may not name host files wrote the handoff) declares none
+    and marks the event, so the notifier attaches nothing its text names either."""
+    if not deliver_files:
+        return {"deliver_files": False}
     declared = _kb._cleaned_artifact_paths(metadata)
     missing = [
         item for item in declared

@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 from collections import Counter
 from itertools import chain
 from pathlib import Path
@@ -38,6 +39,7 @@ from agent.skill_utils import (
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools import skill_ledger, skill_provenance, skill_usage
+from tools.builtin.files.lint import LINTERS_INPROC
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
@@ -531,6 +533,19 @@ def _attach_lint_findings(result: dict[str, Any], skill_md: Path, before: Option
         "— fix them with skill_manage(action='patch') to match Hermes skill standards.")
 
 
+def _attach_syntax_error(result: dict[str, Any], file_path: str, content: str) -> None:
+    """Tell the author when the ``scripts/*.py`` helper just saved does not compile. Advisory: the write
+    stands and the script is never run. Only ``scripts/``: a ``templates/`` file may hold placeholders."""
+    path = Path(file_path)
+    if path.parts[0] != "scripts" or path.suffix.lower() != ".py":
+        return
+    ok, error = LINTERS_INPROC[".py"](content)
+    if not ok:
+        result["syntax_error"] = (
+            f"{file_path} was saved, but Python {sys.version_info.major}.{sys.version_info.minor} cannot compile "
+            f"it: {error}. Fix it with skill_manage(action='patch') before relying on this script.")
+
+
 def _clip(text: str, n: int, ellipsis: str) -> str:
     return text[:n] + (ellipsis if len(text) > n else "")
 
@@ -653,6 +668,8 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     # (oversized-body, incident-log-shape) — a clean patch attaches nothing and stays quiet.
     if not file_path:
         _attach_lint_findings(result, target, before=content)
+    else:
+        _attach_syntax_error(result, file_path, new_content)
     return result
 
 
@@ -730,6 +747,7 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     # that crosses the line so the review fork sees it in the same turn.
     if file_path.startswith("references/") and (skill_dir / "SKILL.md").exists():
         _attach_lint_findings(result, skill_dir / "SKILL.md")
+    _attach_syntax_error(result, file_path, file_content)
     return result
 
 

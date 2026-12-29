@@ -1875,6 +1875,7 @@ export const esOverrides = {
       updateAllConfirmDesc:
         'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
+      updateSkippedRunningWork: 'Aún no se actualizó: todavía hay trabajo en curso aquí',
       updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
       updateUpToDate: 'Al día',
       updateAvailableShort: 'Actualización disponible',
@@ -3106,7 +3107,7 @@ export const esOverrides = {
       },
       usage: {
         title: 'Panel de uso',
-        detail: 'Actividad de tokens, coste y skills'
+        detail: 'Actividad de tokens y skills'
       }
     },
     providerNavigate: 'Navegar',
@@ -3144,8 +3145,6 @@ export const esOverrides = {
     statSessions: 'Sesiones',
     statApiCalls: 'Llamadas API',
     statTokens: 'Tokens entrada/salida',
-    statCost: 'Coste est.',
-    actualCost: cost => `real ${cost}`,
     loadingUsage: 'Cargando uso...',
     noUsage: period => `Sin uso en los últimos ${period} días.`,
     retry: 'Reintentar',
@@ -3981,7 +3980,6 @@ export const esOverrides = {
       updated: 'Actualizado',
       created: 'Creado',
       tokens: 'Tokens',
-      cost: 'Coste',
       manual: 'Manual',
       preview: 'Vista previa',
       pr: 'PR',
@@ -4063,6 +4061,8 @@ export const esOverrides = {
     row: {
       pin: 'Fijar',
       unpin: 'Desfijar',
+      pinFailed: 'No se pudo fijar la sesión',
+      unpinFailed: 'No se pudo desfijar la sesión',
       markUnread: 'Marcar como no leído',
       markRead: 'Marcar como leído',
       unreadFailed: 'No se pudo actualizar el estado de no leído',
@@ -4435,6 +4435,7 @@ export const esOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Actualizaciones de subagentes retrasadas · ${seconds} s`,
     hideStack: 'Ocultar la pila de estado',
     showStack: 'Mostrar la pila de estado',
     agents: 'Agentes',
@@ -5437,7 +5438,6 @@ export const esOverrides = {
       processingPrompt: 'Procesando el prompt',
       waitingForModel: model => `Esperando a ${model}`,
       waitingForResponse: 'Esperando respuesta',
-      waitingFirstToken: model => `Esperando a ${model} · primer token`,
       waitingSlowModel: model => `Esperando a ${model} · tarda más de lo habitual`,
       waitingSlowResponse: 'Tarda más de lo habitual',
       stillThinking: 'Sigue pensando',
@@ -5661,6 +5661,11 @@ export const esOverrides = {
       errorRetryScheduledCancel: 'Cancelar',
       errorStartNewSession: 'Iniciar sesión nueva',
       errorSwitchProvider: 'Cambiar proveedor',
+      errorProviderMissing: {
+        title: 'Aún no hay ningún proveedor de IA conectado',
+        body: 'Conecta uno y vuelve a enviar el mensaje.',
+        action: 'Conectar un proveedor'
+      },
       errorConnectProvider: 'Usar otro proveedor',
       errorChooseModel: 'Elegir un modelo',
       errorCompressConversation: 'Comprimir conversación',
@@ -5839,7 +5844,8 @@ export const esOverrides = {
         ran: 'Ejecutó',
         running: 'Ejecutando',
         ranCode: 'Ejecutó código',
-        runningCode: 'Ejecutando código'
+        runningCode: 'Ejecutando código',
+        blocked: 'Bloqueado'
       },
       prefixes: {
         browser: 'Navegador',

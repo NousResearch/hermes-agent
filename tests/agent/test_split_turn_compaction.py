@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
     _ACTIVE_TASK_MAX_CHARS,
@@ -40,7 +40,7 @@ def _make_compressor(**overrides) -> ContextCompressor:
     }
     kwargs.update(overrides)
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         instance = ContextCompressor(**kwargs)
@@ -270,7 +270,7 @@ def test_active_request_survives_repeated_compaction_and_restart(tmp_path) -> No
 
     # Only a replay after the LAST end marker is live: a carrier merged into a
     # newer summary's prior context is history, and a leftover flag is not content.
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         SUMMARY_PREFIX,
         _MERGED_PRIOR_CONTEXT_HEADER,
         _MERGED_SUMMARY_DELIMITER,

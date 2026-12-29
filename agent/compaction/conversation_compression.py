@@ -123,7 +123,7 @@ def _strip_marker_for_comparison(msgs: Any) -> Any:
     """Copy ``msgs`` with the ``_db_persisted`` marker removed for no-op comparison.
     Live dicts carry the marker while ``compress()`` output is swept, so a raw ``==`` would misclassify an
     identical no-op copy as progress. Non-list inputs and non-dict entries pass through unchanged."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     if not isinstance(msgs, list):
         return msgs
     return [{k: v for k, v in m.items() if k != _DB_PERSISTED_MARKER} if isinstance(m, dict) else m for m in msgs]
@@ -348,11 +348,14 @@ def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, inc
         return None
     reason, reason_fn = None, getattr(compressor, "_compression_block_reason", None)
     if callable(reason_fn):  # engines predating it name no reason
+        reason = "unknown"
         with _swallow('compression block-reason read failed', exc_info=True):
             reason = (
                 reason_fn(ignore_cooldown=True) if ignore and accepts_keyword_argument(reason_fn, "ignore_cooldown")
                 else reason_fn()
             )
+        if reason is None:
+            return None  # the latch lapsed after the verdict read: nothing blocks the pass now
     reason = reason if isinstance(reason, str) and reason else "unknown"
     _mark_compression_blocked_transient(agent, compressor, reason)
     return reason
@@ -463,23 +466,51 @@ def _try_acquire_durable_lock(lease: _CompressionLease, try_acquire: Any, commit
         return False
 
 
+def _lock_holder_on_record(lease: _CompressionLease) -> Any:
+    """The session's recorded compression-lock holder, or None (also when the lookup raises)."""
+    with contextlib.suppress(Exception):
+        return (lease.store.coordination.get_compression_lock_holder(session_id=lease.sid)
+                if lease.store is not None else lease.db.get_compression_lock_holder(lease.sid))
+    return None
+
+
+def _contention_after_lost_claim(lease: _CompressionLease, try_acquire: Any) -> Any:
+    """Tell a healthy race from a broken lock table after a claim that returned False with no holder on record.
+
+    The store reports a write error as "not acquired", so the lost claim alone proves nothing. One re-claim
+    decides: it succeeds when the winner released between our claim and the lookup (released again at once:
+    this pass still sits out, as contention), or another holder shows up. Returns ``True`` / that holder for
+    contention, None for a lock table that cannot be claimed."""
+    with contextlib.suppress(Exception):
+        if try_acquire(lease.sid, lease.holder, ttl_seconds=lease.ttl):
+            with _swallow("compression lock re-claim release failed: %s"):
+                _release_compression_lock(lease)
+            return True
+    return _lock_holder_on_record(lease)
+
+
 def _sit_out_lock_contention(
     agent: Any, lease: _CompressionLease, lifecycle: CompactionLifecycle, system_message: str,
-    approx_tokens: Optional[int], attempt: _Attempt,
+    approx_tokens: Optional[int], attempt: _Attempt, try_acquire: Any = None,
 ) -> tuple[None, str]:
-    """Another path holds the lock: publish the lock-skip signal, warn once, sit out."""
-    existing = None
-    with contextlib.suppress(Exception):
-        existing = (lease.store.coordination.get_compression_lock_holder(session_id=lease.sid)
-                    if lease.store is not None else lease.db.get_compression_lock_holder(lease.sid))
+    """The lock was not won: sit out (fail closed). Publish the lock-skip signal and warn once only for real
+    contention (a holder on record, or a winner that released just before our lookup): a lookup or acquire that
+    raised, or a lock table that cannot be claimed, is a storage error, and consumers defer an overflow turn on
+    contention without limit."""
+    existing = _lock_holder_on_record(lease)
+    if not existing and lease.holder is not None and try_acquire is not None:  # a None holder: the claim raised
+        existing = _contention_after_lost_claim(lease, try_acquire)
+    lease.holder = None  # don't release a lock we don't own
+    if not existing:  # a storage error, not contention (the failing call logged why)
+        return _abort_lease(agent, lifecycle, system_message, attempt, "lock_unavailable", _existing_system_prompt(
+            agent, system_message))
     logger.warning(
         "compression skipped: another path is compressing session=%s "
         "(holder=%s) — returning messages unchanged to avoid session fork", lease.sid, existing,
     )
-    lease.holder = None  # don't release a lock we don't own
     # Distinguish lock-contention no-op from "nothing to compress" so manual
     # /compress can show a clear status instead of "No changes".
-    agent._compression_skipped_due_to_lock = existing or True
+    agent._compression_skipped_due_to_lock = existing
     # Surface to the user once — quiet for downstream auto-compress loops
     if getattr(agent, "_last_compression_lock_warning_sid", None) != lease.sid:
         agent._last_compression_lock_warning_sid = lease.sid
@@ -542,7 +573,7 @@ def _acquire_compression_lease(
         if not _lock_acquired:
             lease.finish_lock_setup()
             return _sit_out_lock_contention(
-                agent, lease, lifecycle, system_message, approx_tokens, attempt
+                agent, lease, lifecycle, system_message, approx_tokens, attempt, _try_acquire_lock,
             )
     if lease.holder is not None:
         agent._active_compression_lock_acquired_at, agent._active_compression_lock_holder = time.monotonic(), lease.holder  # stamped first: a reader of this holder gets a time no earlier than its acquire
@@ -676,6 +707,19 @@ def _run_summary_dispatch(
     return compressed
 
 
+def _rewrite_todo_row(message: dict, content: Any, snapshot: str = "") -> None:
+    """Rewrite a row the todo fold strips (or folds ``snapshot`` into). The rewrite drops ``api_content`` so stale
+    text cannot replay, but an in-flight restatement there is fresh and holds requests ``content`` lacks: give it
+    the same strip and fold instead (#178090)."""
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER
+
+    restated = message.get("api_content")
+    _replace_message_content(message, content)
+    if isinstance(restated, str) and _INFLIGHT_TASK_REPLAY_HEADER in restated:
+        restated = _strip_stale_todo_snapshot(restated)
+        message["api_content"] = f"{restated}\n\n{snapshot}" if restated and snapshot else restated or snapshot
+
+
 def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
     """Strip stale todo snapshots from ``compressed`` and fold the live one in (in place)."""
     todo_snapshot = agent._todo_store.format_for_injection()
@@ -706,7 +750,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                     agent._repair_message_sequence(compressed)
             else:
                 strip_stale_todo_snapshot_from_merge_prefix(_todo_message)
-                _replace_message_content(_todo_message, _todo_stripped)
+                _rewrite_todo_row(_todo_message, _todo_stripped)
                 # No longer todo-only scaffolding; other synthetic flags stay authoritative and
                 # _is_real_user_message() recomputes provenance from content + flags.
                 _todo_message.pop("_todo_snapshot_synthetic", None)
@@ -730,7 +774,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
         # handoff, a bare stale snapshot row) must never absorb the snapshot: merging would upgrade them to
         # "real user" evidence and break zero-user provenance (#69292), so those keep the flagged standalone
         # append and the real-user preservation pass continues to see todo scaffolding, not human intent.
-        from agent.context_compressor import _append_text_to_content
+        from agent.compaction.context_compressor import _append_text_to_content
         merged = False
         _tail = compressed[-1] if compressed and isinstance(compressed[-1], dict) else None
         if _tail is not None and _tail.get("role") == "user":
@@ -739,14 +783,14 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             _probe["content"] = _stripped
             if _is_real_user_message(_probe):
                 _snapshot_text = f"\n\n{todo_snapshot}" if isinstance(_stripped, str) and _stripped else todo_snapshot
-                _replace_message_content(_tail, _append_text_to_content(_stripped, _snapshot_text))
+                _rewrite_todo_row(_tail, _append_text_to_content(_stripped, _snapshot_text), todo_snapshot)
                 merged = True
             elif (
                 _stripped != _tail.get("content") and not _message_text({"role": "user", "content": _stripped}).strip()
             ):
                 # The tail was nothing but an earlier snapshot row —
                 # refresh it in place instead of stacking a duplicate.
-                _replace_message_content(_tail, todo_snapshot)
+                _rewrite_todo_row(_tail, todo_snapshot, todo_snapshot)
                 _tail["_todo_snapshot_synthetic"] = True
                 merged = True
         if not merged:
@@ -834,7 +878,7 @@ def _salvage_or_refuse_grown_transcript(
             if not agent._session_db and _rough_out < agent.context_compressor.threshold_tokens:
                 return compressed, tail_tagged_ids  # nothing is stored, and no chat this small is lost to growth
             # Todo refresh and user-turn anchoring can tip a break-even result after the compressor checks it.
-            from agent.context_compressor import salvage_grown_transcript
+            from agent.compaction.context_compressor import salvage_grown_transcript
             _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
             if _salvaged is not None:
                 _salv_est = estimate_messages_tokens_rough(_salvaged)
@@ -1072,18 +1116,6 @@ _ATTEMPT_TELEMETRY_FIELDS = (
 )
 
 
-@contextlib.contextmanager
-def _hold_attempt_telemetry(compressor: Any):
-    """Restore the live attempt's telemetry after a call that may reset it (the memory flush)."""
-    held = tuple(getattr(compressor, name, None) for name in _ATTEMPT_TELEMETRY_FIELDS)
-    try:
-        yield
-    finally:
-        for name, value in zip(_ATTEMPT_TELEMETRY_FIELDS, held):
-            with contextlib.suppress(Exception):
-                setattr(compressor, name, value)
-
-
 def _commit_compaction(
     agent: Any, messages: list, compressed: list, *, lease: _CompressionLease,
     new_system_prompt: str, tail_tagged_ids: set[int],
@@ -1105,11 +1137,15 @@ def _commit_compaction(
         try:
             original_messages = messages_before_compression if messages_before_compression is not None else messages
             # Publish memory only after every refusal gate, from the immutable pre-compression snapshot.
-            # The engine's session-end reset nulls the in-flight attempt telemetry the success emit
-            # still needs (#118580), so hold it across the call.
-            with _hold_attempt_telemetry(agent.context_compressor):
-                agent.commit_memory_session(original_messages)
-            from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
+            # The session continues on the same id, so this is a memory flush, never the engine's
+            # session end: that reset would erase the guard latches and attempt telemetry (#175334).
+            agent.flush_memory_session(original_messages)
+            from agent.compaction.context_compressor import (
+                PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, ContextCompressor, stamp_db_persisted_markers,
+            )
+            if isinstance(agent.context_compressor, ContextCompressor):
+                # The transcript, not this compressor, owns the newest handoff: re-read it next pass.
+                agent.context_compressor.forget_transcript_summary()
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
             # In-place compaction: same session_id; soft-archive old turns (active=0, still
             # searchable) + insert `compressed` atomically; no pre-flush (tail already in).
@@ -1125,7 +1161,7 @@ def _commit_compaction(
             _turn_idx = getattr(agent, "_persist_user_message_idx", None)
             if (getattr(agent, "_active_session_turn_lease_holder", None) is not None
                     and isinstance(_turn_idx, int) and 0 <= _turn_idx < len(messages)):
-                from agent.context_compressor import _DB_PERSISTED_MARKER
+                from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
                 tail_count -= sum(
                     1 for m in messages[max(_turn_idx, len(messages) - tail_count):]
                     if isinstance(m, dict) and not m.get(_DB_PERSISTED_MARKER)
@@ -1521,6 +1557,8 @@ def compress_context(
     _adopted = current and _adopt_if_parent_rotated(
         agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
+        if _adopted[0] is not messages:  # the adopted chat was compacted elsewhere: earlier reads may be gone
+            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=_adopted[0])
         return _adopted
     # A contender queued behind a committed compaction holds pre-commit history (#134239).
     if not (current and _rows_known) or held_history_predates_commit(
@@ -1612,7 +1650,7 @@ def compress_context(
         # fold, not the just-delivered one (which lives in the verbatim tail), so the guard
         # must not undo the compression it was asked for.
         reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
-            messages, compressed, session_id=agent.session_id,
+            messages, compressed, session_id=agent.session_id, agent=agent, system_message=system_message,
         )
         if reinserted_reply is not None:
             logger.info(
@@ -1664,6 +1702,9 @@ def compress_context(
         agent._last_compression_outcome = (
             committed_outcome if lifecycle.history_kept else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
+            from agent.compaction.turn.preflight_flow import note_overflow_progress
+
+            note_overflow_progress(agent)  # every committed compaction, whichever path asked for it
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
             with contextlib.suppress(Exception):
                 from tools.vision_tools_history_budget import forget_compacted_attachments

@@ -183,7 +183,7 @@ export function ResizableMarkdownTh({ children, className, ...props }: Component
   return (
     <th
       className={cn(
-        'relative px-2.5 py-1.5 text-left align-middle text-[length:var(--conversation-caption-font-size)] font-medium text-muted-foreground',
+        'relative px-2.5 py-1.5 text-start align-middle text-[length:var(--conversation-caption-font-size)] font-medium text-muted-foreground',
         // The trailing column has no seam: its right edge is the table's edge,
         // and there is nothing on the far side to trade width with.
         '[&:last-child_[data-md-col-handle]]:hidden',
@@ -200,7 +200,11 @@ export function ResizableMarkdownTh({ children, className, ...props }: Component
           exists while you are reaching for it. */}
       <span
         aria-hidden
-        className="group/mdcol absolute inset-y-0 -end-1 z-10 w-2 cursor-col-resize select-none"
+        // Physical sides on purpose: the cell carries dir="auto" for its own
+        // text, so a logical `-end-1` would resolve against the header's
+        // language instead of the table. The table owns reading direction for
+        // chrome, hence the `[table:dir(rtl)_&]` override.
+        className="group/mdcol absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize select-none [table:dir(rtl)_&]:right-auto [table:dir(rtl)_&]:-left-1"
         data-md-col-handle
       >
         <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-(--ui-stroke-secondary) opacity-0 transition-opacity duration-100 group-hover/mdcol:opacity-100 [[data-md-col-active]_&]:opacity-100" />

@@ -83,6 +83,7 @@ vi.mock('@/store/session-states', async () => {
     $sessionStates: atom({}),
     $stalledSessionIds: atom([]),
     $workingSessionIds: atom([]),
+    closeSessionTile: vi.fn(),
     dropTilesForProfile: vi.fn(),
     sessionTileDelegate: vi.fn(() => null)
   }
@@ -118,6 +119,7 @@ vi.mock('@/store/profile', async () => {
     newSessionInProfile: vi.fn(),
     normalizeProfileKey: (value: null | string | undefined) => (value ?? '').trim() || 'default',
     refreshProfiles: vi.fn(async () => profiles.get()),
+    requestFreshSession: vi.fn(),
     resolveNewChatOwnerRoute: vi.fn(() => null),
     selectProfile: vi.fn(),
     setActiveProfile: vi.fn(),
@@ -174,11 +176,18 @@ const {
   $profiles,
   ensureGatewayProfile,
   refreshProfiles,
+  requestFreshSession,
   setShowAllProfiles
 } = await import('@/store/profile')
 
-const { $focusedRuntimeId, $focusedSessionState, $sessionStates, $sessionTiles, sessionTileDelegate } =
-  await import('@/store/session-states')
+const {
+  $focusedRuntimeId,
+  $focusedSessionState,
+  $sessionStates,
+  $sessionTiles,
+  closeSessionTile,
+  sessionTileDelegate
+} = await import('@/store/session-states')
 
 const { $focusedStoredSessionId } = await import('@/store/session-focus')
 
@@ -187,6 +196,8 @@ const { dropTilesForProfile } = await import('@/store/session-states')
 const { setWorkspaceScope } = await import('@/components/pane-shell/workspace-scope')
 
 const { $pinnedSessionIds, pinSession } = await import('@/store/layout')
+
+const { readPinIntents, updatePinIntent } = await import('@/store/pinned-sessions')
 
 const {
   $activeSessionId,
@@ -442,6 +453,70 @@ describe('connection-aware plugin host APIs', () => {
       expected_generation: 2,
       request_id: expect.any(String)
     })
+  })
+
+  it('closes the archived chat on screen: its tile, and the main chat drops to a fresh draft', async () => {
+    setMockAtom($sessionTiles, [{ storedSessionId: 'cold-chat' }, { storedSessionId: 'other-chat' }])
+    setMockAtom($selectedStoredSessionId, 'cold-chat')
+    vi.mocked(hermesApi)
+      .mockResolvedValueOnce({ exists: true, runtime_revision: 7, runtime_generation: 2 })
+      .mockResolvedValueOnce({ ok: true })
+
+    await host.setPersistedSessionArchived(null, { sessionId: 'cold-chat', profile: 'default', archived: true })
+
+    expect(closeSessionTile).toHaveBeenCalledTimes(1)
+    expect(closeSessionTile).toHaveBeenCalledWith('cold-chat')
+    expect(requestFreshSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the window alone when the archive fails or the chat is restored', async () => {
+    setMockAtom($sessionTiles, [{ storedSessionId: 'cold-chat' }])
+    setMockAtom($selectedStoredSessionId, 'cold-chat')
+    pinSession('cold-chat')
+    vi.mocked(hermesApi)
+      .mockResolvedValueOnce({ exists: true, runtime_revision: 7, runtime_generation: 2 })
+      .mockRejectedValueOnce(new Error('backend down'))
+      .mockResolvedValueOnce({ exists: true, runtime_revision: 7, runtime_generation: 2 })
+      .mockResolvedValueOnce({ ok: true })
+
+    await expect(
+      host.setPersistedSessionArchived(null, { sessionId: 'cold-chat', profile: 'default', archived: true })
+    ).rejects.toThrow('backend down')
+    await host.setPersistedSessionArchived(null, { sessionId: 'cold-chat', profile: 'default', archived: false })
+
+    expect(closeSessionTile).not.toHaveBeenCalled()
+    expect(requestFreshSession).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).toContain('cold-chat')
+    $pinnedSessionIds.set([])
+  })
+
+  it('settles a pin still journaled for the archived chat, but keeps one edited during the request', async () => {
+    const route = { connectionId: 'source-a', mode: 'remote' as const, profile: 'default', targetProfile: 'default' }
+    const owner = { connectionId: 'source-a', profile: 'default' }
+
+    updatePinIntent('cold-chat', { pinned: true, rev: 1, ...owner })
+    vi.mocked(hermesApi)
+      .mockResolvedValueOnce({ exists: true, runtime_revision: 7, runtime_generation: 2 })
+      .mockResolvedValueOnce({ ok: true })
+
+    await host.setPersistedSessionArchived(route, { sessionId: 'cold-chat', profile: 'default', archived: true })
+
+    expect(readPinIntents()['cold-chat']).toBeUndefined()
+
+    updatePinIntent('busy-chat', { pinned: true, rev: 1, ...owner })
+    vi.mocked(hermesApi)
+      .mockResolvedValueOnce({ exists: true, runtime_revision: 7, runtime_generation: 2 })
+      .mockImplementationOnce(async () => {
+        // A newer pin edit lands while the archive is in flight: it is not this archive's to drop.
+        updatePinIntent('busy-chat', { pinned: true, rev: 2, ...owner })
+
+        return { ok: true }
+      })
+
+    await host.setPersistedSessionArchived(route, { sessionId: 'busy-chat', profile: 'default', archived: true })
+
+    expect(readPinIntents()['busy-chat']).toMatchObject({ pinned: true, rev: 2 })
+    updatePinIntent('busy-chat', null)
   })
 
   it('refuses an archive without a session id before calling the API', async () => {

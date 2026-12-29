@@ -1,12 +1,17 @@
 import { getApiRequestConnection } from '@/api/client'
 import { mutateSessionFenced } from '@/api/sessions'
 import { hermesApi } from '@/hermes'
-import type { PaginatedSessions } from '@/types/hermes'
+import { $pinnedSessionIds } from '@/store/layout'
+import { readPinIntents, withoutPinIntent } from '@/store/pinned-sessions'
+import { requestFreshSession } from '@/store/profile'
+import { $selectedStoredSessionId, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
+import { capturePinEdits, forgetPinSyncState } from '@/store/session-pin-sync'
+import { $sessionTiles, closeSessionTile } from '@/store/session-states'
+import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
 import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
 
 import type { PluginProfileRoute } from './profile-request'
-import { sessionsHost } from './sessions'
 
 // The plugin SDK's stored-session doors: read and edit sessions in a profile's
 // state.db through the owning source's primary REST backend, so neither call
@@ -111,20 +116,65 @@ export const persistedSessionsHost = {
   },
 
   /** Archive or restore a stored session, the same write as the sidebar's own
-   *  Archive: archiving also unpins it. Works for sessions this window never
-   *  opened. */
+   *  Archive: archiving also unpins it and closes it in this window (its tile,
+   *  or the main chat drops to a fresh draft). Works for sessions this window
+   *  never opened. */
   setPersistedSessionArchived: async (
     route: PluginProfileRoute | null,
     options: { sessionId: string; profile: string; archived: boolean }
   ): Promise<{ ok: boolean }> => {
-    const flags: Record<string, boolean> = options.archived ? { archived: true, pinned: false } : { archived: false }
-    const result = await patchPersistedSession<{ ok: boolean }>(route, options.sessionId, options.profile, flags)
+    if (!options.archived) {
+      return patchPersistedSession<{ ok: boolean }>(route, options.sessionId, options.profile, { archived: false })
+    }
 
-    if (options.archived) {
-      // Pin sync only reads rows it can see, so a local pin left on a chat that
-      // is no longer listed would pin it again on restore (archive-actions.ts
-      // drops it for the same reason).
-      sessionsHost.pin(options.sessionId, false)
+    const sessionId = options.sessionId.trim()
+    const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, sessionId))
+    // Pins are keyed on the lineage-root id; the stored id may be the live tip.
+    const ids = [...new Set([sessionId, row?.id, row?._lineage_root_id, row && sessionPinId(row)])].filter(
+      (id): id is string => Boolean(id)
+    )
+
+    // Captured before the write, like archive-actions.ts: only a pin edit that
+    // was already journaled then is this archive's to settle.
+    const pinEdits = capturePinEdits({
+      ...row,
+      connection_id: route?.connectionId ?? row?.connection_id,
+      id: sessionId,
+      profile: options.profile.trim() || row?.profile
+    } as SessionInfo)
+
+    const result = await patchPersistedSession<{ ok: boolean }>(route, options.sessionId, options.profile, {
+      archived: true,
+      pinned: false
+    })
+
+    // The write carried pinned=false, so the server already agrees: drop the
+    // local pin without journaling an unpin. Pin sync only reads rows it can
+    // see, so a pin left on a chat that is no longer listed would pin it again
+    // on restore.
+    withoutPinIntent(() => $pinnedSessionIds.set($pinnedSessionIds.get().filter(id => !ids.includes(id))))
+    // An older pin still journaled for this chat is settled too, or its PATCH
+    // could land after the archive and bring the chat back pinned on restore.
+    // A newer edit, or a same-id chat of another profile, keeps its own.
+    const journaled = readPinIntents()
+    ids
+      .filter(id => {
+        const edit = journaled[id]
+
+        return !edit || (edit.rev === pinEdits.intents[id]?.rev && pinEdits.matches(edit))
+      })
+      .forEach(id => forgetPinSyncState(id, pinEdits))
+
+    // The sidebar follows through sessions.changed, but that never closes a
+    // chat on screen: close its tile, and drop the main chat to a fresh draft
+    // when it was the one archived (archive-actions.ts does both).
+    const tiled = new Set($sessionTiles.get().map(tile => tile.storedSessionId))
+    ids.filter(id => tiled.has(id)).forEach(id => closeSessionTile(id))
+
+    const selected = $selectedStoredSessionId.get()
+
+    if (selected && ids.includes(selected)) {
+      requestFreshSession()
     }
 
     return result

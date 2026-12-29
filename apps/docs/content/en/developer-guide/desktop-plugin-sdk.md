@@ -1673,7 +1673,9 @@ host.listPersistedSessions(route, { profile, limit?, archived? })  // a profile'
                                            //   'include' or 'only'
 host.setPersistedSessionArchived(route, { sessionId, profile, archived })  // archive or restore a stored
                                            //   session without opening it; the same write as the sidebar's
-                                           //   Archive (archiving also unpins). Chats and other devices follow.
+                                           //   Archive (archiving also unpins, closes its tile, and drops the
+                                           //   main chat to a fresh draft if it was on screen). Chats and
+                                           //   other devices follow.
 host.setPersistedSessionHidden(route, { sessionId, profile, hidden })  // hide or show a stored session
 host.skills.list(profile?)                 // every skill for the scope (Capabilities endpoints)
 host.skills.setEnabled(name, on, profile?)  // enable/disable a skill — the Capabilities toggle

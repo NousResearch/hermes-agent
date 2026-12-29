@@ -5,6 +5,7 @@ provider profile that claims the endpoint, see :func:`responses_endpoint_quirks`
 from __future__ import annotations
 
 import base64
+from bisect import bisect_left
 import hashlib
 import json
 import logging
@@ -282,10 +283,13 @@ _CITATION_RE = re.compile(rf"(?<=\S)[ \t]*{_CITATION_TOKEN}|{_CITATION_TOKEN}")
 _CITATION_OPENERS = (("\ue200", "\ue201"), ("\ue002", "\ue003"))
 
 
-def strip_citation_markers(text: str) -> str:
+def strip_citation_markers(text: str, *, removed_positions: Optional[list[int]] = None) -> str:
     """``text`` without ChatGPT's private-use citation tokens (unchanged when it has none)."""
     if not text or not any(ch in text for ch in "\ue200\ue201\ue202\ue002"):
         return text
+    if removed_positions is not None:
+        for match in _CITATION_RE.finditer(text):
+            removed_positions.extend(range(match.start(), match.end()))
     return _CITATION_RE.sub("", text)
 
 
@@ -365,7 +369,7 @@ def _coerce_arguments(arguments: Any) -> str:
     return arguments.strip() or "{}"
 
 
-def _neutralize_harmony_tokens(text: str) -> str:
+def _neutralize_harmony_tokens(text: str, *, removed_positions: Optional[list[int]] = None) -> str:
     """Keep Harmony source readable without emitting reserved wire tokens."""
     if not text or "<" not in text or "|" not in text:
         return text
@@ -382,9 +386,51 @@ def _neutralize_harmony_tokens(text: str) -> str:
     result, cursor = [], 0
     for match in _HARMONY_CONTROL_TOKEN_RE.finditer(visible_text):
         start, end = original_positions[match.start()], original_positions[match.end() - 1] + 1
+        if removed_positions is not None:
+            removed_positions.extend(i for i in range(start, end) if unicodedata.category(text[i]) == "Cf")
         result += [text[cursor:start], f"<{_FULLWIDTH_PIPE}{match.group(1)}{_FULLWIDTH_PIPE}>"]
         cursor = end
     return "".join(result) + text[cursor:]
+
+
+def _output_text_part(
+    part: Any, *, strip_markers: bool = False, sanitize_text: Optional[Callable[[str], str]] = None,
+) -> dict[str, Any]:
+    """Preserve Responses annotations, with offsets local to each Unicode text part.
+
+    Legacy text without annotations still needs the SDK's required empty array.
+    Opaque display markers and Harmony tokens are cleaned as before; only deleted
+    characters shift structured annotation boundaries.
+    """
+    text = _str_or_empty(_field(part, "text"))
+    annotations = []
+    for annotation in _as_list(_field(part, "annotations")):
+        if hasattr(annotation, "model_dump"):
+            annotation = annotation.model_dump(mode="json")
+        if not isinstance(annotation, dict):
+            raise ValueError("Responses output_text annotation must be an object")
+        annotations.append(dict(annotation))
+
+    def remap(removed: list[int]) -> None:
+        for annotation in annotations:
+            for key in ("start_index", "end_index", "index"):
+                value = annotation.get(key)
+                if type(value) is int:
+                    annotation[key] = value - bisect_left(removed, value)
+
+    if strip_markers:
+        removed: list[int] = []
+        text = strip_citation_markers(text, removed_positions=removed if annotations else None)
+        if removed:
+            remap(removed)
+    if sanitize_text is _neutralize_harmony_tokens:
+        removed = []
+        text = _neutralize_harmony_tokens(text, removed_positions=removed if annotations else None)
+        if removed:
+            remap(removed)
+    elif sanitize_text is not None:
+        text = sanitize_text(text)
+    return {"type": "output_text", "text": text, "annotations": annotations}
 
 
 def _neutralize_harmony_structure(value: Any) -> Any:
@@ -406,7 +452,7 @@ def _neutralize_harmony_structure(value: Any) -> Any:
 
 # --- Multimodal content helpers ---------------------------------------------
 
-def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
+def _iter_content_parts(content: list, *, preserve_text_parts: bool = False) -> Iterator[tuple[str, Any]]:
     """Yield ``("text", str)`` / ``("image", part)`` / ``("audio", part)`` for recognized chat parts."""
     for part in content:
         if isinstance(part, str) and part:
@@ -414,7 +460,7 @@ def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
         elif isinstance(part, dict):
             ptype = _part_type(part)
             if ptype in _TEXT_PART_TYPES and _nonempty_str(part.get("text")):
-                yield "text", part["text"]
+                yield "text", part if preserve_text_parts else part["text"]
             elif ptype in _IMAGE_PART_TYPES:
                 yield "image", part
             elif ptype in _AUDIO_PART_TYPES:
@@ -450,7 +496,7 @@ def _input_image_part(
     subtype the backend rejects (``rejected_types`` adds this backend's own refusals) is
     re-encoded to PNG; one that cannot be (SVG with no rasterizer, undecodable) → text placeholder."""
     if role == "assistant":
-        return {"type": "output_text", "text": _ASSISTANT_IMAGE_PLACEHOLDER}
+        return _output_text_part({"text": _ASSISTANT_IMAGE_PLACEHOLDER})
     url, detail = part.get("image_url"), part.get("detail")
     if isinstance(url, dict):
         url, detail = url.get("url"), url.get("detail", detail)
@@ -486,7 +532,8 @@ def _input_audio_part(part: dict[str, Any], role: str = "user") -> dict[str, Any
     an explicit ``[audio omitted: ...]`` text part instead of silently dropping or 400ing."""
     if role != "user":
         reason = _AUDIO_ROLE_OMISSIONS.get(role, "only user messages can carry audio")
-        return {"type": _text_type_for(role), "text": f"[audio omitted: {reason}]"}
+        placeholder = f"[audio omitted: {reason}]"
+        return _output_text_part({"text": placeholder}) if role == "assistant" else {"type": _text_type_for(role), "text": placeholder}
     sources = [
         k for k in ("file_id", "input_audio", "audio_url")
         if (bool(v.strip()) if isinstance(v := part.get(k), str) else bool(v))
@@ -538,9 +585,12 @@ def _chat_content_to_responses_parts(
             )
     text_type = _text_type_for(role)
     converted: list[dict[str, Any]] = []
-    for kind, payload in _iter_content_parts(_as_list(content)):
+    for kind, payload in _iter_content_parts(_as_list(content), preserve_text_parts=role == "assistant"):
         if kind == "text":
-            converted.append({"type": text_type, "text": payload})
+            if role == "assistant":
+                converted.append(_output_text_part(payload if isinstance(payload, dict) else {"text": payload}, strip_markers=True))
+            else:
+                converted.append({"type": text_type, "text": payload})
         elif kind == "audio":
             converted.append(_input_audio_part(payload, role))
         elif kind == "video_ref":
@@ -781,7 +831,7 @@ def _replay_message_items(
         if not (isinstance(raw_item, dict) and raw_item.get("type") == "message" and raw_item.get("role") == "assistant"):
             continue
         content = [
-            {"type": "output_text", "text": strip_citation_markers(_str_or_empty(part.get("text", "")))}
+            _output_text_part(part, strip_markers=True)
             for part in _as_list(raw_item.get("content"))
             if isinstance(part, dict) and str(part.get("type") or "").strip() in _OUTPUT_TEXT_TYPES
         ]
@@ -1031,7 +1081,7 @@ def _chat_messages_to_responses_input(
         if role == "assistant":  # history stored before the adapter stripped citation tokens
             content_text = strip_citation_markers(content_text)
         def wire_content(value: Any) -> Any:
-            return [{"type": text_type, "text": value}] if typed_text_only and isinstance(value, str) else value
+            return [(_output_text_part({"text": value}) if role == "assistant" else {"type": text_type, "text": value})] if typed_text_only and isinstance(value, str) else value
         if role == "user":
             active_variant_ids.clear()
             emit([_role_message_item(role, wire_content(content_parts or content_text))], msg)
@@ -1296,7 +1346,7 @@ def _preflight_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> di
             raise ValueError(
                 f"Codex Responses input[{idx}] message content[{part_idx}] has unsupported type {part_type!r}."
             )
-        normalized_content.append({"type": "output_text", "text": ctx.sanitize_text(_str_or_empty(part.get("text", "")))})
+        normalized_content.append(_output_text_part(part, sanitize_text=ctx.sanitize_text))
     if not normalized_content:
         raise ValueError(f"Codex Responses input[{idx}] message item must contain at least one text part.")
     return _assistant_message_item(item, normalized_content, drop_replay_item_ids=ctx.drop_replay_item_ids)
@@ -1319,13 +1369,13 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
     for part_idx, part in enumerate(content):
         if isinstance(part, str):
             if part:
-                validated.append({"type": text_type, "text": ctx.sanitize_text(part)})
+                validated.append(_output_text_part({"text": part}, sanitize_text=ctx.sanitize_text) if role == "assistant" else {"type": text_type, "text": ctx.sanitize_text(part)})
         elif not isinstance(part, dict):
             raise ValueError(f"Codex Responses input[{idx}].content[{part_idx}] must be an object or string.")
         elif (ptype := _part_type(part)) in _TEXT_PART_TYPES:
             text = part.get("text", "")
             text = text if isinstance(text, str) else str(text or "")
-            validated.append({"type": text_type, "text": ctx.sanitize_text(text)})
+            validated.append(_output_text_part(part, sanitize_text=ctx.sanitize_text) if role == "assistant" else {"type": text_type, "text": ctx.sanitize_text(text)})
         elif ptype in _IMAGE_PART_TYPES:
             validated.append(_input_image_part(part, role, keep_empty_url=True))
         elif ptype in _AUDIO_PART_TYPES:
@@ -1587,7 +1637,7 @@ def _text_chunks(parts: Any, types: Optional[set] = None) -> list[str]:
     return [text for text in (getattr(part, "text", None) for part in selected) if _nonempty_str(text)]
 
 
-def _responses_message_parts(item: Any) -> list[dict[str, str]]:
+def _responses_message_parts(item: Any) -> list[dict[str, Any]]:
     """Assistant text from a Responses message output item. A ``refusal`` part carries the
     model's explanation in ``refusal`` instead of ``text``; it is message text too, otherwise a
     refusal-only turn reads as an empty response (sibling of chat_completions ``message.refusal``)."""
@@ -1596,7 +1646,7 @@ def _responses_message_parts(item: Any) -> list[dict[str, str]]:
         ptype = _field(part, "type")
         text = _field(part, "refusal") if ptype == "refusal" else (_field(part, "text") if ptype in _OUTPUT_TEXT_TYPES else None)
         if isinstance(text, str):
-            parts.append({"type": "output_text", "text": strip_citation_markers(text)})
+            parts.append(_output_text_part({"text": text} if ptype == "refusal" else part, strip_markers=True))
     return parts
 
 

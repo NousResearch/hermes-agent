@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from gateway.platforms._shared import NONE, delivery_state
 from plugins.platforms.telegram import standalone
 
 SECRET = "pw-TEST-9f3k"
@@ -22,7 +23,6 @@ def bots(monkeypatch):
     """Every ``telegram.Bot(...)`` the sender builds, with no proxy in the environment."""
     import telegram
     import telegram.request
-
 
     for name in _PROXY_ENV:
         monkeypatch.delenv(name, raising=False)
@@ -46,6 +46,7 @@ def test_send_fails_when_the_selected_proxy_cannot_be_used(monkeypatch, caplog, 
     assert bots == [], "no client may be built that does not use the proxy"
     assert "success" not in result
     assert "proxy cannot be used" in result["error"]
+    assert delivery_state(result) == NONE and result["retryable"] is True  # cron may replay it once corrected
     assert "://127.0.0.1:1" in result["error"]  # the operator learns which proxy
     assert SECRET not in str(result)
     assert SECRET not in "\n".join(record.getMessage() for record in caplog.records)

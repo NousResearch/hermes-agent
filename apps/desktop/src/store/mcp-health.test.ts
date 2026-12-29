@@ -336,3 +336,61 @@ it('publishes sanitized config logos per owner even when mcp.servers.status fail
     edge_prod: { url: 'https://mcp.example.org/mcp' }
   })
 })
+
+it('keeps daily snooze intact across boot discovery retries and schedules retries for plugin-only servers', async () => {
+  vi.useFakeTimers()
+  try {
+    clearAllMcpServerLogos()
+    mocks.apiScope.set({ connectionId: null, profile: null })
+    mocks.activeProfile.set('default')
+    window.localStorage.clear()
+    // Pre-existing daily snooze for the broken native server.
+    window.localStorage.setItem('hermes:mcp-health-snooze-until:default::broken', String(Date.now() + 24 * 60 * 60 * 1000))
+
+    mocks.getHermesConfigRecord.mockResolvedValue({
+      mcp_servers: {
+        broken: { url: 'https://broken.example/mcp' }
+      }
+    })
+    mocks.mcpStatus
+      .mockResolvedValueOnce({
+        checked_at: 0,
+        servers: [
+          { connected: false, disabled: false, name: 'broken', needs_auth: false, source: 'config', status: 'connecting', tools: 0, transport: 'http' },
+          { connected: false, disabled: false, name: 'edge-plugin', needs_auth: false, source: 'plugin', status: 'connecting', tools: 0, transport: 'http' }
+        ]
+      })
+      .mockResolvedValueOnce({
+        checked_at: 0,
+        servers: [
+          { connected: false, disabled: false, name: 'broken', needs_auth: false, source: 'config', status: 'failed', tools: 0, transport: 'http' },
+          {
+            connected: true,
+            disabled: false,
+            icon_url: 'data:image/png;base64,iVBOR',
+            name: 'edge-plugin',
+            needs_auth: false,
+            source: 'plugin',
+            status: 'connected',
+            tools: 1,
+            transport: 'http'
+          }
+        ]
+      })
+
+    startMcpHealthChecker()
+    mocks.gatewayState.set('open')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.notify).not.toHaveBeenCalled()
+
+    // 3s settle retry picks up the failed native server (still snoozed) and the plugin icon (normalized key).
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(mocks.notify).not.toHaveBeenCalled()
+    expect(getMcpServerLogosForOwner('default')).toEqual({
+      broken: { url: 'https://broken.example/mcp' },
+      edge_plugin: { iconUrl: 'data:image/png;base64,iVBOR' }
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})

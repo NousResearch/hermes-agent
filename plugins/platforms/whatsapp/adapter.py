@@ -385,9 +385,15 @@ def _cache_dirs() -> tuple:
     return get_image_cache_dir(), get_audio_cache_dir(), get_video_cache_dir(), get_document_cache_dir()
 
 
+def _absolute(path: str) -> str:
+    """Under a relative ``HERMES_HOME`` the bridge, which shares our cwd, and our own cache return relative paths, and
+    admission drops those as failed downloads. Links are kept, so ``rehome_inbound_media`` still matches the home's spelling;
+    check the result, not the input: ``link/..`` can name another file afterwards."""
+    return os.path.abspath(path)
+
+
 def _is_allowed_bridge_path(url: str) -> bool:
-    """Bridge path resolves (symlinks included) inside a Hermes cache dir — a rogue bridge could hand back /etc/passwd.
-    A relative path is fine: under a relative ``HERMES_HOME`` the bridge, which shares our cwd, returns its own files that way."""
+    """Bridge path resolves (symlinks included) inside a Hermes cache dir — a rogue bridge could hand back /etc/passwd."""
     try:
         resolved = Path(url).resolve()
     except (OSError, ValueError):
@@ -1511,7 +1517,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             if url.startswith(("http://", "https://")) and msg_type in {MessageType.PHOTO, MessageType.VOICE, MessageType.AUDIO}:
                 cacher, ext = (cache_image_from_url, ".jpg") if msg_type == MessageType.PHOTO else (cache_audio_from_url, ".ogg")
                 try:
-                    url = await cacher(url, ext=ext)
+                    url = _absolute(await cacher(url, ext=ext))
                     print(f"[{self.name}] Cached user {label}: {url}", flush=True)
                 except Exception as e:
                     # The error text can hold the whole download URL, signature included.
@@ -1519,9 +1525,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 accepted.append((url, mime))
             elif url.startswith(("http://", "https://")):
                 accepted.append((url, "unknown"))
-            elif _is_allowed_bridge_path(url):
-                accepted.append((url, mime if label else "unknown"))
-                print(f"[{self.name}] Using bridge-cached {label or 'media'}: {url}", flush=True)
+            elif _is_allowed_bridge_path(path := _absolute(url)):
+                accepted.append((path, mime if label else "unknown"))
+                print(f"[{self.name}] Using bridge-cached {label or 'media'}: {path}", flush=True)
             else:
                 print(f"[{self.name}] Rejected bridge {label or 'media'} path outside cache dir: {url}", flush=True)
         return [u for u, _ in accepted], [m for _, m in accepted]
@@ -1560,7 +1566,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         quoted_type = str(data.get("quotedMediaType") or "").strip()
         accepted: list[tuple[str, str]] = []
         for path in data.get("quotedMediaUrls") or []:
-            if not (isinstance(path, str) and _is_allowed_bridge_path(path)):
+            if not (isinstance(path, str) and _is_allowed_bridge_path(path := _absolute(path))):
                 print(f"[{self.name}] Rejected quoted-media path outside cache dir: {path}", flush=True)
                 continue
             accepted.append((path, _QUOTED_MIME_BY_BRIDGE_KIND.get(quoted_type, "application/octet-stream")))
@@ -1581,7 +1587,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return []
         paths, _types = await self._collect_bridge_media(data, MessageType.VOICE)
         # A bridge-cached path stays referenced by the bridge's quotedMediaCache: never delete it.
-        bridge_owned = frozenset(u for u in data.get("mediaUrls") or () if isinstance(u, str) and os.path.isabs(u))
+        bridge_owned = frozenset(_absolute(u) for u in data.get("mediaUrls") or () if isinstance(u, str))
         return await spoken_mention_clips(
             [p for p in paths if os.path.isabs(p)], self._mention_patterns, adapter=self, keep=bridge_owned,
             source=self.build_source(chat_id=data.get("chatId", ""), chat_name=data.get("chatName"), chat_type="group",

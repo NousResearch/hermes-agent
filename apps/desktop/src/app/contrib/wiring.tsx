@@ -10,7 +10,16 @@
 
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { type ComponentProps, type CSSProperties, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
+import {
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef
+} from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
@@ -130,13 +139,7 @@ import { FileActionDialogs } from '../right-sidebar/file-actions'
 import { RemoteFolderPicker } from '../right-sidebar/files/remote-picker'
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
-import {
-  CRON_ROUTE,
-  routeSessionId,
-  sessionRoute,
-  SETTINGS_ROUTE,
-  syncWorkspaceRoute
-} from '../routes'
+import { CRON_ROUTE, sessionRoute, SETTINGS_ROUTE, syncWorkspaceRoute } from '../routes'
 import { SessionImportView } from '../session-import'
 import { SessionPickerOverlay } from '../session-picker-overlay'
 import { SessionSwitcher } from '../session-switcher'
@@ -434,11 +437,9 @@ function openStoredSessionFromWiring(
   if (sessionId && hasExplicitOwner && !alreadyWarm && !alreadyOpen && sessionOwnerOpenable(sessionId, ownerRoute)) {
     void Promise.resolve()
       .then(() =>
-        getLatestSessionMessages(
-          sessionId,
-          transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
-          { handoff: 'seed' }
-        )
+        getLatestSessionMessages(sessionId, transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()), {
+          handoff: 'seed'
+        })
       )
       .catch(() => undefined)
   }
@@ -470,6 +471,39 @@ function SharedWindowDialogs() {
       <FindBar />
     </>
   )
+}
+
+function useWorkspaceRouteSync(
+  pathname: string,
+  view: NonNullable<Parameters<typeof syncWorkspaceRoute>[1]>,
+  navigate: Parameters<typeof useSessionHistoryReplay>[0]
+) {
+  // Registration can turn this pathname into a page without navigating.
+  useEffect(() => {
+    syncWorkspaceRoute(pathname, view)
+  }, [pathname, view])
+  useSessionHistoryReplay(navigate)
+}
+
+function useTitlebarChromeChanged(left: number, top: number, right: string) {
+  // Native caption reservations can translate chrome without resizing it.
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent(TITLEBAR_CHROME_CHANGED_EVENT))
+  }, [left, top, right])
+}
+
+function useRoutedSessionIntent(routedSessionId: string | null, routeToken: string) {
+  const routedSessionIdRef = useRef(routedSessionId)
+  routedSessionIdRef.current = routedSessionId
+  const routeTokenRef = useRef(routeToken)
+  routeTokenRef.current = routeToken
+  const getRouteToken = useCallback(() => routeTokenRef.current, [])
+  const getRoutedStoredSessionId = useCallback(() => routedSessionIdRef.current, [])
+  const clearRoutedSessionIntent = useCallback(() => {
+    routedSessionIdRef.current = null
+  }, [])
+
+  return { getRouteToken, getRoutedStoredSessionId, clearRoutedSessionIntent }
 }
 
 export function ContribWiring({ children }: { children: ReactNode }) {
@@ -505,30 +539,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const sessionListProfileScope = useStore($sessionListProfileScope)
   const boot = useStore($desktopBoot)
 
-  const routedSessionId = routeSessionId(location.pathname)
-  const routedSessionIdRef = useRef(routedSessionId)
-
-  routedSessionIdRef.current = routedSessionId
-  const routeToken = `${location.pathname}:${location.search}:${location.hash}`
-  const routeTokenRef = useRef(routeToken)
-  routeTokenRef.current = routeToken
-  const getRouteToken = useCallback(() => routeTokenRef.current, [])
-
-  const getRoutedStoredSessionId = useCallback(() => routedSessionIdRef.current, [])
-
-  const clearRoutedSessionIntent = useCallback(() => {
-    routedSessionIdRef.current = null
-  }, [])
-
-  // Point the workspace at the route: the pane contribution re-registers
-  // headerVeto from $workspaceIsPage (so the main zone's tab bar stands down
-  // on pages), and a page route fronts the pane so it can't stay stuck behind
-  // a focused session tile.
-  useEffect(() => {
-    syncWorkspaceRoute(location.pathname)
-  }, [location.pathname])
-  useSessionHistoryReplay(navigate)
-
   const {
     agentsOpen,
     chatOpen,
@@ -542,11 +552,19 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     openStarmap,
     profilesOpen,
     resetOverlayReturnRoute,
+    routedSessionId,
     settingsOpen,
     starmapOpen,
     toggleCommandCenter,
     webhooksOpen
   } = useOverlayRouting()
+
+  const { getRouteToken, getRoutedStoredSessionId, clearRoutedSessionIntent } = useRoutedSessionIntent(
+    routedSessionId,
+    `${location.pathname}:${location.search}:${location.hash}`
+  )
+
+  useWorkspaceRouteSync(location.pathname, currentView, navigate)
 
   const {
     activeSessionIdRef,
@@ -1119,7 +1137,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // close GESTURE (⌘-click / middle-click) — the strip reads the closer, not
   // the `uncloseable` flag, so the pane stays undismissable either way.
   useEffect(() => {
-    registerPaneCloser('workspace', () => void closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner)))
+    registerPaneCloser(
+      'workspace',
+      () => void closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner))
+    )
 
     return () => registerPaneCloser('workspace')
   }, [navigate])
@@ -1249,7 +1270,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   const terminalNode = useMemo(() => <TerminalSurface />, [])
 
-  const { statusbarNode, systemStatusNode, globalNavNode } = useStatusbarSurfaces(actions, agentsOpen, chatOpen, commandCenterOpen)
+  const { statusbarNode, systemStatusNode, globalNavNode } = useStatusbarSurfaces(
+    actions,
+    agentsOpen,
+    chatOpen,
+    commandCenterOpen
+  )
 
   // The gateway instance + all chat reactivity are subscribed inside
   // ChatRoutesSurface / ChatView.
@@ -1302,10 +1328,13 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const titlebarToolsWidth =
     paneToolCount > 0 ? `calc(${systemToolsWidth} + ${titlebarToolsWidthCss(paneToolCount)})` : systemToolsWidth
 
-  // Native caption reservations can translate chrome without resizing it.
-  useEffect(() => {
-    window.dispatchEvent(new CustomEvent(TITLEBAR_CHROME_CHANGED_EVENT))
-  }, [controlsPos.left, controlsPos.top, titlebarToolsRight])
+  useTitlebarChromeChanged(controlsPos.left, controlsPos.top, titlebarToolsRight)
+
+  const refreshModelConfig = () => {
+    void refreshHermesConfig()
+    void refreshCurrentModel()
+    void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+  }
 
   return (
     <StableNavigateContext value={navigate}>
@@ -1348,11 +1377,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <RemoteDisplayBanner />
         <MainWindowOverlays
           enabled={gatewayState === 'open'}
-          onCompleted={() => {
-            void refreshHermesConfig()
-            void refreshCurrentModel()
-            void queryClient.invalidateQueries({ queryKey: ['model-options'] })
-          }}
+          onCompleted={refreshModelConfig}
           onSelectModel={selectModel}
           profile={activeGatewayProfile}
           requestGateway={requestGateway}
@@ -1384,11 +1409,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
             <SettingsView
               gateway={gateway}
               onClose={closeOverlayToPreviousRoute}
-              onConfigSaved={() => {
-                void refreshHermesConfig()
-                void refreshCurrentModel()
-                void queryClient.invalidateQueries({ queryKey: ['model-options'] })
-              }}
+              onConfigSaved={refreshModelConfig}
               onMainModelChanged={(provider, model) => {
                 applySavedMainModel(provider, model)
                 void refreshCurrentModel()

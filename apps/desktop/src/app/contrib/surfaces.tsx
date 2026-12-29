@@ -11,8 +11,10 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import type { Contribution } from '@/contrib/types'
 import { $hermesStarting } from '@/store/boot'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
@@ -39,6 +41,7 @@ import {
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
 import {
+  appViewForPath,
   CAPABILITIES_ROUTE,
   CONNECTIONS_ROUTE,
   contributedRoutes,
@@ -60,6 +63,22 @@ import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
 import { useStatusRequester } from './status-requester'
 import type { SidebarActions, WiringActions } from './types'
 
+function ClassicWorkspaceRoutes({
+  children,
+  routeSnapshot
+}: {
+  children: ReactNode
+  routeSnapshot: readonly Contribution[]
+}) {
+  const { pathname } = useLocation()
+  const diskPluginsScanPending = useStore($diskPluginsScanPending)
+
+  if (diskPluginsScanPending && appViewForPath(pathname, routeSnapshot, true) === 'unresolved') {
+    return null
+  }
+
+  return <Routes>{children}</Routes>
+}
 
 export function LegacySessionRedirect() {
   const { sessionId } = useParams()
@@ -360,9 +379,9 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { 
   }
 
   return (
-    <Routes>
+    <ClassicWorkspaceRoutes routeSnapshot={routeSnapshot}>
       {chatRoutes}
       {pageRoutes}
-    </Routes>
+    </ClassicWorkspaceRoutes>
   )
 })

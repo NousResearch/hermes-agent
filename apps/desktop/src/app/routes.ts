@@ -53,6 +53,7 @@ export type AppView =
   | 'profiles'
   | 'settings'
   | 'starmap'
+  | 'unresolved'
   | 'webhooks'
 
 export type AppRouteId =
@@ -120,24 +121,37 @@ export interface RouteContribution {
 export const $routesVersion = atom(0)
 onMount($routesVersion, () => registry.subscribeArea(ROUTES_AREA, () => $routesVersion.set($routesVersion.get() + 1)))
 
-// React consumers must pass their `useContributions(ROUTES_AREA)` snapshot in:
-// with React Compiler enabled, an independently-called `contributedRoutes()`
-// can stay memoized across a late registration the subscription DID deliver.
+function contributedRoutePath(contribution: Contribution): string | null {
+  const path = (contribution.data as RouteContribution | undefined)?.path
+
+  return path?.startsWith('/') && contribution.render && !RESERVED_PATHS.has(path) ? path : null
+}
+
+// React consumers pass their useContributions(ROUTES_AREA) snapshot so the
+// compiler sees the dependency on late registration.
 export function contributedRoutes(
   contributions: readonly Contribution[] = registry.getArea(ROUTES_AREA)
 ): Array<{ key: string; path: string; title?: string; render: () => ReactNode }> {
-  return contributions
-    .map(c => ({
-      key: `${c.source ?? 'core'}:${c.id}`,
-      path: (c.data as RouteContribution | undefined)?.path ?? '',
-      title: c.title,
-      render: c.render!
-    }))
-    .filter(route => Boolean(route.path.startsWith('/') && route.render) && !RESERVED_PATHS.has(route.path))
+  const routes: Array<{ key: string; path: string; title?: string; render: () => ReactNode }> = []
+
+  for (const contribution of contributions) {
+    const path = contributedRoutePath(contribution)
+
+    if (path && contribution.render) {
+      routes.push({
+        key: `${contribution.source ?? 'core'}:${contribution.id}`,
+        path,
+        title: contribution.title,
+        render: contribution.render
+      })
+    }
+  }
+
+  return routes
 }
 
-function isContributedPath(pathname: string): boolean {
-  return contributedRoutes().some(route => route.path === pathname)
+function isContributedPath(pathname: string, contributions = registry.getArea(ROUTES_AREA)): boolean {
+  return contributions.some(contribution => contributedRoutePath(contribution) === pathname)
 }
 
 // ── Contributed sidebar nav — the `sidebar.nav` registry area ────────────────
@@ -209,10 +223,19 @@ export function isNewChatRoute(pathname: string): boolean {
   return routePathname(pathname) === NEW_CHAT_ROUTE
 }
 
-export function routeSessionId(pathname: string): string | null {
+function isLegacyRedirectPath(path: string): boolean {
+  return /^\/(?:new|move-to-cloud|sessions\/[^/]+)\/*$/i.test(path)
+}
+
+export function routeSessionId(pathname: string, contributions?: readonly Contribution[]): string | null {
   const path = routePathname(pathname)
 
-  if (!path.startsWith(SESSION_ROUTE_PREFIX) || RESERVED_PATHS.has(path) || isContributedPath(path)) {
+  if (
+    !path.startsWith(SESSION_ROUTE_PREFIX) ||
+    RESERVED_PATHS.has(path) ||
+    isLegacyRedirectPath(path) ||
+    isContributedPath(path, contributions)
+  ) {
     return null
   }
 
@@ -275,27 +298,34 @@ export function routeSessionOwnerFromHash(
   return queryIndex === -1 ? null : sessionRouteOwner(raw.slice(queryIndex))
 }
 
-export function appViewForPath(pathname: string): AppView {
+export function appViewForPath(
+  pathname: string,
+  contributions?: readonly Contribution[],
+  diskPluginsScanPending = false
+): AppView {
   const path = routePathname(pathname)
+  const builtInView = APP_VIEW_BY_PATH.get(path)
 
-  if (isNewChatRoute(path) || routeSessionId(path)) {
-    return 'chat'
+  if (builtInView) {
+    return builtInView
   }
 
-  if (isContributedPath(path)) {
+  if (isContributedPath(path, contributions)) {
     return 'extension'
   }
 
-  return APP_VIEW_BY_PATH.get(path) ?? 'chat'
+  return diskPluginsScanPending && !isLegacyRedirectPath(path) ? 'unresolved' : 'chat'
+}
+
+function isWorkspacePageView(view: AppView): boolean {
+  return view !== 'chat' && view !== 'unresolved' && !isOverlayView(view)
 }
 
 /** Does `to` land on a full page rendered INSIDE the workspace pane
  *  (skills/messaging/artifacts/contributed routes)? Overlays don't count —
  *  they float over whatever the workspace is already showing. */
 export function isWorkspacePageRoute(to: string): boolean {
-  const view = appViewForPath(to)
-
-  return view !== 'chat' && !isOverlayView(view)
+  return isWorkspacePageView(appViewForPath(to))
 }
 
 /** True while the workspace pane shows a FULL PAGE (skills/messaging/
@@ -332,14 +362,14 @@ function revealWorkspacePane(): void {
  * in: sidebar, keybinds, command palette, Command Center, contributed
  * statusbar/titlebar `to` targets, back/forward, and cold-start restore.
  */
-export function syncWorkspaceRoute(pathname: string): void {
-  const isPage = isWorkspacePageRoute(pathname)
+export function syncWorkspaceRoute(pathname: string, view = appViewForPath(pathname)): void {
+  const isPage = isWorkspacePageView(view)
 
   if (isPage !== $workspaceIsPage.get()) {
     $workspaceIsPage.set(isPage)
   }
 
-  $routeOverlayOpen.set(isOverlayView(appViewForPath(pathname)))
+  $routeOverlayOpen.set(isOverlayView(view))
 
   if (isPage) {
     revealWorkspacePane()

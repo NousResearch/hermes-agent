@@ -633,7 +633,13 @@ export function useRememberedNavigation({
         const row = routedOwnerRow(sessions, routedSessionId)
 
         if (row && row.source !== 'subagent' && sessionOwnerRouteFromRow(row)?.profile === activeProfile) {
-          rememberNavigation({ activeProfile, locationPathname, resumeExhaustedSessionId, routedSessionId, sessions: [row] })
+          rememberNavigation({
+            activeProfile,
+            locationPathname,
+            resumeExhaustedSessionId,
+            routedSessionId,
+            sessions: [row]
+          })
         }
       }
 
@@ -665,7 +671,9 @@ export function useRememberedNavigation({
       }
     }
 
-    rememberNavigation({ activeProfile, locationPathname, resumeExhaustedSessionId, routedSessionId, sessions })
+    if (!diskPluginsScanPending || appViewForPath(locationPathname, undefined, true) !== 'unresolved') {
+      rememberNavigation({ activeProfile, locationPathname, resumeExhaustedSessionId, routedSessionId, sessions })
+    }
   }, [
     activeProfile,
     creatingSessionRef,

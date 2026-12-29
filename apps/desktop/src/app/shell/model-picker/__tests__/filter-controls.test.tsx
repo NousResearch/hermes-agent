@@ -236,9 +236,13 @@ describe('the portal model picker filter row', () => {
     })
 
     try {
-      const { unmount } = render(<Harness initialState={{ ...DEFAULT_MODEL_PICKER_FILTER_STATE, favoritesOnly: true }} />)
+      const { unmount } = render(
+        <Harness initialState={{ ...DEFAULT_MODEL_PICKER_FILTER_STATE, favoritesOnly: true }} />
+      )
 
-      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const bar = screen
+        .getByRole('textbox', { name: 'Search models' })
+        .closest('[data-slot="model-picker-filter-bar"]')!
       const searchInput = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement
       const filterButton = screen.getByRole('button', { name: 'Filter models' })
       const providerButton = screen.getByRole('button', { name: 'All providers' })
@@ -299,7 +303,9 @@ describe('the portal model picker filter row', () => {
         )
       })
 
-      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const bar = screen
+        .getByRole('textbox', { name: 'Search models' })
+        .closest('[data-slot="model-picker-filter-bar"]')!
       const searchInput = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement
       const filterButton = screen.getByRole('button', { name: 'Filter models' })
       const providerButton = screen.getByRole('button', { name: 'All providers' })
@@ -352,7 +358,9 @@ describe('the portal model picker filter row', () => {
     try {
       render(<Harness />)
 
-      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const bar = screen
+        .getByRole('textbox', { name: 'Search models' })
+        .closest('[data-slot="model-picker-filter-bar"]')!
 
       expect(bar.getAttribute('data-compact')).toBe('true')
       expect(screen.getByRole('button', { name: 'Filter models' })).toBeTruthy()

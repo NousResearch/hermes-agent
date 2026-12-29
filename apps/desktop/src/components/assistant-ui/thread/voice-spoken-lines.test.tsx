@@ -5,12 +5,7 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
-import {
-  $voiceSpokenLines,
-  recordVoiceSpokenLine,
-  VOICE_CALL_TURN,
-  voiceTurnKey
-} from '@/store/voice-spoken-lines'
+import { $voiceSpokenLines, recordVoiceSpokenLine, VOICE_CALL_TURN, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { VoiceCallLines } from './voice-spoken-lines'
 
@@ -29,11 +24,14 @@ const showing = (chat: null | string) =>
   )
 
 describe('VoiceCallLines', () => {
-  it("shows the call's lines live, in the order said, the user's as \"You said\"", () => {
+  it('shows the call\'s lines live, in the order said, the user\'s as "You said"', () => {
     showing('talk')
 
     act(() => {
-      recordVoiceSpokenLine(voiceTurnKey('talk', VOICE_CALL_TURN), 'Tell me about owls.', 'work', { at: 1, speaker: 'user' })
+      recordVoiceSpokenLine(voiceTurnKey('talk', VOICE_CALL_TURN), 'Tell me about owls.', 'work', {
+        at: 1,
+        speaker: 'user'
+      })
       recordVoiceSpokenLine(voiceTurnKey('talk', VOICE_CALL_TURN), 'Owls hunt at night.', 'work', { at: 2 })
     })
 

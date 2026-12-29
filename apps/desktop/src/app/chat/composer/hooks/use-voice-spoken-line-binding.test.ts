@@ -126,7 +126,9 @@ describe('a call the voice answers itself', () => {
   it('keeps its lines in the chat after the call ends, even when the chat landed as it ended', async () => {
     const $chat = atom<null | string>(null)
     let open: () => void = () => undefined
-    const startChat = vi.fn(() => new Promise<string>(resolve => (open = () => resolve(voiceChatOpened($chat, 'late')))))
+    const startChat = vi.fn(
+      () => new Promise<string>(resolve => (open = () => resolve(voiceChatOpened($chat, 'late'))))
+    )
     const { result } = renderHook(() => useVoiceSpokenLineBinding($chat, startChat))
 
     result.current.beginSpokenLine()('What time is it in Tokyo?', 'user')
@@ -166,7 +168,7 @@ describe('a call the voice answers itself', () => {
     expect(linesOf('one::s1')).toEqual(["Sure, I'll look that up."])
   })
 
-  it('a request waiting for the call\'s chat is dropped when the user opened another chat meanwhile', async () => {
+  it("a request waiting for the call's chat is dropped when the user opened another chat meanwhile", async () => {
     const $chat = atom<null | string>(null)
     let settle: (created: null | string) => void = () => undefined
     const startChat = vi.fn(() => new Promise<null | string>(resolve => (settle = resolve)))

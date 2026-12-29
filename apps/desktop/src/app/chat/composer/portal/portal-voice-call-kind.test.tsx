@@ -41,7 +41,9 @@ describe('CallKindStatus (voice options tray)', () => {
 
     const note = screen.getByTestId('voice-call-kind')
     expect(note.textContent).toContain('Calls use Voice Chat (not live)')
-    expect(note.textContent).toContain('Live voice needs a Nous account with paid access, a ChatGPT sign-in, or an OpenAI, xAI or Gemini key')
+    expect(note.textContent).toContain(
+      'Live voice needs a Nous account with paid access, a ChatGPT sign-in, or an OpenAI, xAI or Gemini key'
+    )
   })
 
   it('names the live engine the call button starts', () => {

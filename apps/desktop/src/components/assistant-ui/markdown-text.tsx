@@ -962,7 +962,11 @@ function MarkdownTextSurface({
         // plaintext rule in styles.css.
         li: function ListItem({ children, className, ...props }: ComponentProps<'li'>) {
           return (
-            <li className={cn('leading-(--dt-line-height)', className)} dir={boxDir === 'auto' ? undefined : boxDir} {...props}>
+            <li
+              className={cn('leading-(--dt-line-height)', className)}
+              dir={boxDir === 'auto' ? undefined : boxDir}
+              {...props}
+            >
               {decorateText ? decorateText(children) : children}
             </li>
           )

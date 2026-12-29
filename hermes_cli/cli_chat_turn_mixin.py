@@ -21,7 +21,7 @@ from rich.panel import Panel
 from typing import Optional
 
 from agent.i18n import t
-from agent.turn_failure_copy import classify_turn_outcome
+from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
 
 from hermes_cli.cli_abandoned_turn import (
     AbandonedTurn, adopt_turn_state, defer_message, deliver_leftover_steer, stamp_settled_session,
@@ -42,11 +42,7 @@ def _program_outcome(result):
     if outcome == "interrupted":
         return ("idle", "")
     if outcome == "unfinished":
-        error = str(result.get("error") or "")
-        text = result.get("final_response")
-        kept = bool((result.get("partial") or not result.get("failed")) and isinstance(text, str) and text.strip()
-                    and text.strip() != error.strip())
-        return ("done", "") if kept else ("error", error)
+        return ("done", "") if kept_answer_text(result) else ("error", str(result.get("error") or ""))
     return ("done", "")
 
 

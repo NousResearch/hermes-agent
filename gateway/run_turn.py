@@ -530,7 +530,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
     @staticmethod
     def _proxy_error_result(text: str) -> dict[str, Any]:
-        return {"final_response": text, "messages": [], "api_calls": 0, "tools": []}
+        return {"final_response": text, "messages": [], "api_calls": 0, "tools": [], "completed": False, "failed": True, "error": text}
 
     def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current):
         """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
@@ -636,7 +636,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         full_response = ""
         _start = time.time()
-        saw_done = False
+        saw_done, cut_off = False, ""  # cut_off: notice when the stream ends early (EOF w/o [DONE]) after text
 
         def _consume_sse_line(line: str) -> bool:
             """Parse one SSE line into full_response; True when the terminal ``[DONE]`` was seen.
@@ -694,19 +694,18 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     if not saw_done and buffer:
                         saw_done = _consume_sse_line(buffer)
                     if not saw_done:
-                        # Clean EOF without [DONE]: the upstream dropped the response mid-stream. Keep any
-                        # partial text but say so instead of presenting it as a complete answer.
                         logger.warning("Proxy SSE stream from %s ended without [DONE] — response may be truncated "
                                        "(%d chars received)", safe_proxy_url_for_log(proxy_url), len(full_response))
+                        cut_off = t("gateway.proxy.closed_early")
                         if not full_response:
-                            return self._proxy_error_result(t("gateway.proxy.closed_early"))
+                            return self._proxy_error_result(cut_off)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.error("Proxy connection error to %s: %s", safe_proxy_url_for_log(proxy_url), describe_proxy_error(e, proxy_url) or e)
+            cut_off = t("gateway.proxy.connection_error", error=describe_proxy_error(e, proxy_url) or e)
             if not full_response:
-                return self._proxy_error_result(t("gateway.proxy.connection_error", error=describe_proxy_error(e, proxy_url) or e))
-            # Partial response — return what we got
+                return self._proxy_error_result(cut_off)
         finally:
             if _stream_consumer:
                 _stream_consumer.finish()
@@ -734,6 +733,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             "history_offset": len(history),
             "session_id": session_id,
             "response_previewed": _stream_consumer is not None and bool(full_response),
+            **({"completed": False, "partial": True, "error": cut_off, "answer_kept": True} if cut_off else {}),
         }
 
     async def _run_agent(

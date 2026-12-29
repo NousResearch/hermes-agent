@@ -20,7 +20,7 @@ def unknown_subkey_refusal(key: str, suggestion: Optional[str]) -> str:
 
 
 # The settings the Desktop app draws as a live control in a reply: ``CONTROL_KEYS`` in
-# apps/desktop/src/app/settings/chat-setting-policy.ts (test_chat_setting_notice.py keeps the two equal).
+# apps/desktop/src/app/settings/chat-setting-policy.ts. That list decides what is drawn; a key only listed here shows as a link.
 CHAT_CONTROL_KEYS = frozenset({
     "auxiliary.compression.timeout",
     "checkpoints.max_snapshots",

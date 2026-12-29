@@ -66,6 +66,7 @@ from cron.job_args import (
     _validate_context_from_refs,
     _validate_cron_base_url,
     _validate_cron_script_path)
+from cron.target_probe import unreachable_target_error
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
 from cron import scheduler_preflight, scheduler_provider
@@ -753,7 +754,10 @@ def _action_create(a: dict[str, Any]) -> str:
         or _validate_bot_chat_deliver(_normalize_deliver_param(a["failure_deliver"]))
         or _inbox_script_job_error(_no_agent, deliver, _normalize_deliver_param(a["failure_deliver"]))
         or (a["context_from"] and _validate_context_from_refs(
-            [a["context_from"]] if isinstance(a["context_from"], str) else a["context_from"])))
+            [a["context_from"]] if isinstance(a["context_from"], str) else a["context_from"]))
+        # Last: the only check that asks the platform.
+        or unreachable_target_error(deliver)
+        or unreachable_target_error(_normalize_deliver_param(a["failure_deliver"])))
     if error:
         return tool_error(error, success=False)
 
@@ -945,19 +949,20 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         # type-default empties must not wipe untouched fields.
         updates["name"] = a["name"]
     if deliver is not None:
-        bot_chat_error = _validate_bot_chat_deliver(_normalize_deliver_param(deliver))
-        if bot_chat_error:
-            return bot_chat_error
-        updates["deliver"] = _resolve_update_deliver(job, _normalize_deliver_param(deliver))
+        _norm_deliver = _normalize_deliver_param(deliver)
+        target_error = _validate_bot_chat_deliver(_norm_deliver) or unreachable_target_error(_norm_deliver)
+        if target_error:
+            return target_error
+        updates["deliver"] = _resolve_update_deliver(job, _norm_deliver)
     if a["failure_deliver"] is not None:
         # '' clears the override (failures fall back to deliver); non-empty values share
         # deliver's validation AND its update-path origin resolution (an origin-less job edited
         # from inside a cron run still resolves the running job's ephemeral origin).
         _norm_fd = _normalize_deliver_param(a["failure_deliver"])
         if _norm_fd:
-            bot_chat_error = _validate_bot_chat_deliver(_norm_fd)
-            if bot_chat_error:
-                return bot_chat_error
+            target_error = _validate_bot_chat_deliver(_norm_fd) or unreachable_target_error(_norm_fd)
+            if target_error:
+                return target_error
             _norm_fd = _resolve_update_deliver(job, _norm_fd)
         updates["failure_deliver"] = _norm_fd
     if a["catch_up"] is not None:

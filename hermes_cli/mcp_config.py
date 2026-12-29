@@ -20,6 +20,7 @@ from hermes_cli.config import (
     save_env_value,
     get_hermes_home,
 )
+from hermes_cli import managed_scope
 from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
@@ -242,8 +243,11 @@ def _save_mcp_server(name: str, server_config: dict) -> bool:
     """Add or update a server entry in config.yaml.
 
     Returns False when a high-signal exfiltration-shaped stdio command is rejected (shell+egress
-    payloads are blocked rather than whitelisting command families).
+    payloads are blocked rather than whitelisting command families). Raises ``PermissionError``
+    for a name outside the administrator's managed ``mcp.allowed_servers`` list.
     """
+    if refusal := managed_scope.mcp_server_refusal(name):
+        raise PermissionError(refusal)
     if not _validate_or_warn(name, server_config):
         return False
     config = load_config()
@@ -305,6 +309,7 @@ def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
         if not isinstance(cfg, dict):
             issues.append(f"Server '{name}': expected an object")
             continue
+        issues.extend(filter(None, [managed_scope.mcp_server_refusal(name)]))
         issues.extend(validate_mcp_server_entry(name, cfg))
     if issues:
         return False, issues
@@ -983,6 +988,9 @@ def cmd_mcp_add(args):
     from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
     exit_if_profile_runs_elsewhere("mcp add")
     name = args.name
+    if refusal := managed_scope.mcp_server_refusal(name):  # before any prompt, sign-in or probe
+        _error(refusal)
+        return
     url, command, cmd_args = _resolve_add_target(args)
     auth_type = getattr(args, "auth", None)
 

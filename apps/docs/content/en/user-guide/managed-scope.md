@@ -145,6 +145,42 @@ Cannot set 'model.default': it is managed by your administrator
 The same applies to managed secrets — `hermes config set` / setup will not write
 a user value for an env key pinned by the managed `.env`.
 
+## Restricting MCP servers
+
+An administrator can name the MCP servers that may run. Unlike the other managed
+keys, `mcp.allowed_servers` is read from the managed `config.yaml` only: the same
+key in a user's own `config.yaml` neither restricts nor widens anything.
+
+```yaml
+# /etc/hermes/config.yaml
+mcp:
+  allowed_servers: [github, internal-docs]
+```
+
+With the list set, Hermes does not start, test or sign in to a server whose name is
+not on it. That covers servers in a user's `mcp_servers`, servers an enabled plugin
+provides and servers an editor attaches to its own session. `hermes mcp add`, the
+Webapp and the TUI refuse to add one and name the managed file. An entry a user
+wrote earlier stays in their `config.yaml` and is skipped, with one line in the
+log. An empty list allows no server, and so does a value that is not a list.
+Without the key nothing changes. A running Hermes keeps the list it last read if
+the managed file later disappears or stops parsing.
+
+The list checks **names only**. A user can still define a server under an allowed
+name, so pin the definition next to the list when what the name runs matters:
+
+```yaml
+mcp:
+  allowed_servers: [github]
+mcp_servers:
+  github:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+```
+
+Merging is leaf-level here too: keys you do not pin (`env`, `headers`, `tools`)
+stay the user's.
+
 ## Setting up a managed scope (administrators)
 
 ```bash

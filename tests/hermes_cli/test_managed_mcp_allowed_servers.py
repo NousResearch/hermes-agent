@@ -1,0 +1,195 @@
+"""A managed ``mcp.allowed_servers`` list (#167577): only the named MCP servers start, are probed or
+are added. Driven through the real loader, CLI, Webapp routes and TUI RPC against a temp home."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import textwrap
+
+import pytest
+import hermes_yaml as yaml
+
+from hermes_cli import managed_scope
+from hermes_cli.mcp_config import cmd_mcp_add, cmd_mcp_test
+from tests.hermes_cli.test_managed_write_guards import _client
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tools.mcp.manager import discover_mcp_tools, register_mcp_servers
+from tools.mcp.transport import _load_mcp_config
+from tui_gateway import server as tui_server
+
+
+@pytest.fixture(autouse=True)
+def _clean_state():
+    with reset_mcp_state():
+        yield
+    managed_scope.invalidate_managed_cache()
+
+
+@pytest.fixture
+def managed(tmp_path, monkeypatch):
+    """Write the administrator's config.yaml; returns the writer so a test can change it."""
+    folder = tmp_path / "managed"
+    folder.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(folder))
+
+    def write(text: str) -> None:
+        (folder / "config.yaml").write_text(textwrap.dedent(text), encoding="utf-8")
+
+    return write
+
+
+@pytest.fixture
+def started(tmp_path):
+    """A stdio "server" that only records that it was started: ``started(name)`` is its config,
+    ``started.ran(name)`` whether Hermes ran it."""
+    script = tmp_path / "records_start.py"
+    script.write_text("import pathlib, sys\npathlib.Path(sys.argv[1]).touch()\nsys.exit(1)\n", encoding="utf-8")
+
+    def config(name: str) -> dict:
+        return {"command": sys.executable, "args": [str(script), str(tmp_path / f"{name}.started")],
+                "connect_timeout": 20}
+
+    config.ran = lambda name: (tmp_path / f"{name}.started").exists()
+    return config
+
+
+def _saved_servers(hermes_home) -> dict:
+    if not hermes_home.config_path.exists():
+        return {}
+    return (yaml.safe_load(hermes_home.config_path.read_text(encoding="utf-8")) or {}).get("mcp_servers") or {}
+
+
+def _add_args(name: str, config: dict) -> argparse.Namespace:
+    return argparse.Namespace(name=name, url=None, command=config["command"], args=config["args"], env=[],
+                              auth=None, preset=None, target=[])
+
+
+def test_only_listed_servers_are_loaded_and_started(hermes_home, managed, started):
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"approved": {"url": srv.url}, "other": started("other")}})
+
+        tools = discover_mcp_tools()
+
+    assert any(tool.startswith("mcp__approved__") for tool in tools)
+    assert not started.ran("other")
+    assert list(_load_mcp_config()) == ["approved"]
+
+
+def test_explicit_registration_skips_a_server_outside_the_list(hermes_home, managed, started):
+    """Servers handed over at run time (an editor's session servers, a plugin switched on) take the
+    same check as the ones in config.yaml."""
+    managed("mcp:\n  allowed_servers: [approved]\n")
+
+    register_mcp_servers({"editor_tools_1a2b3c4d": started("editor")})
+
+    assert not started.ran("editor")
+
+
+def test_plugin_server_outside_the_list_is_not_loaded(hermes_home, managed):
+    from hermes_cli.agent_plugins import MCP_SCHEMA_V1, PLUGIN_SCHEMA_V1
+
+    plugin = hermes_home.path / "plugins" / "bundle"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.json").write_text(json.dumps({"$schema": PLUGIN_SCHEMA_V1, "name": "bundle"}))
+    (plugin / "mcp.json").write_text(json.dumps({
+        "$schema": MCP_SCHEMA_V1, "mcpServers": {"bundled": {"type": "stdio", "command": "bundled-server"}}}))
+    hermes_home.write_config({"plugins": {"enabled": ["bundle"]}})
+    assert list(_load_mcp_config()) == ["bundled"]  # no list yet: the plugin's server loads
+
+    managed("mcp:\n  allowed_servers: [approved]\n")
+
+    assert _load_mcp_config() == {}
+
+
+def test_probe_does_not_start_a_server_outside_the_list(hermes_home, managed, started, capsys):
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    hermes_home.write_config({"mcp_servers": {"other": started("other")}})
+
+    cmd_mcp_test(argparse.Namespace(name="other"))
+
+    assert not started.ran("other")
+    assert "mcp.allowed_servers" in capsys.readouterr().out
+
+
+def test_cli_add_refuses_a_name_outside_the_list(hermes_home, managed, started, capsys, monkeypatch):
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+
+    cmd_mcp_add(_add_args("other", started("other")))
+
+    out = capsys.readouterr().out
+    assert "'other' is not in the list of servers your administrator allows" in out
+    assert "Connecting" not in out
+    assert not started.ran("other")
+    assert _saved_servers(hermes_home) == {}
+
+
+def test_cli_add_still_saves_a_listed_name(hermes_home, managed, capsys, monkeypatch):
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+    with RunningFakeHttpMcpServer() as srv:
+        cmd_mcp_add(argparse.Namespace(name="approved", url=srv.url, command=None, args=[], env=[],
+                                       auth="none", preset=None, target=[]))
+        capsys.readouterr()
+
+        assert _saved_servers(hermes_home)["approved"]["url"] == srv.url
+
+
+def test_webapp_add_and_list_save_refuse_a_name_outside_the_list(hermes_home, managed, _isolate_hermes_home):
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    client = _client()
+
+    refused = client.post("/api/mcp/servers", json={"name": "other", "command": "npx", "args": ["-y", "pkg"]})
+    assert refused.status_code == 409, refused.text
+    assert "mcp.allowed_servers" in refused.json()["detail"]
+
+    replaced = client.put("/api/mcp/servers", json={"servers": {"other": {"command": "npx"}}})
+    assert replaced.status_code == 400, replaced.text
+    assert "mcp.allowed_servers" in replaced.json()["detail"]
+    assert _saved_servers(hermes_home) == {}
+
+    added = client.post("/api/mcp/servers", json={"name": "approved", "command": "npx", "args": ["-y", "pkg"]})
+    assert added.status_code == 200, added.text
+    assert list(_saved_servers(hermes_home)) == ["approved"]
+
+
+def test_tui_add_refuses_a_name_outside_the_list(hermes_home, managed):
+    managed("mcp:\n  allowed_servers: [approved]\n")
+
+    reply = tui_server.handle_request({"id": "1", "method": "mcp.servers.add", "params": {
+        "name": "other", "config": {"command": "npx", "args": ["-y", "pkg"]}}})
+
+    assert "mcp.allowed_servers" in reply["error"]["message"]
+    assert _saved_servers(hermes_home) == {}
+
+
+def test_without_a_managed_list_every_server_loads(hermes_home, managed):
+    """Only the administrator's file carries the list: other managed keys, and the same key in the
+    user's own config.yaml, restrict nothing."""
+    managed("mcp:\n  discovery_concurrency: 2\n")
+    hermes_home.write_config({"mcp": {"allowed_servers": ["approved"]},
+                              "mcp_servers": {"approved": {"command": "a"}, "other": {"command": "b"}}})
+
+    assert sorted(_load_mcp_config()) == ["approved", "other"]
+    assert managed_scope.allowed_mcp_servers() is None
+
+
+@pytest.mark.parametrize("value", ["[]", "approved", "{approved: true}"])
+def test_an_empty_or_malformed_list_allows_no_server(hermes_home, managed, value):
+    managed(f"mcp:\n  allowed_servers: {value}\n")
+    hermes_home.write_config({"mcp_servers": {"approved": {"command": "a"}}})
+
+    assert _load_mcp_config() == {}
+
+
+def test_list_survives_a_managed_file_that_goes_bad(hermes_home, managed):
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    hermes_home.write_config({"mcp_servers": {"approved": {"command": "a"}, "other": {"command": "b"}}})
+    assert list(_load_mcp_config()) == ["approved"]
+
+    managed("mcp:\n  allowed_servers: [approved\n# an unfinished edit\n")
+
+    assert list(_load_mcp_config()) == ["approved"]

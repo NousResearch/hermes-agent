@@ -147,6 +147,8 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
         await asyncio.to_thread(_run)
     except HTTPException:
         raise
+    except PermissionError as exc:  # outside the administrator's mcp.allowed_servers list
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         _log.exception("POST /api/mcp/servers failed")
         raise HTTPException(status_code=400, detail=str(exc)) from exc

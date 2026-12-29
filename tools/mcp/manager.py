@@ -19,6 +19,7 @@ from agent.i18n import t
 from agent.redact import redact_sensitive_text
 from agent.runtime_scope import bind_profile_scope
 from hermes_cli import mcp_startup
+from hermes_cli.managed_scope import mcp_server_refusal
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp import connection as _conn
 from tools.mcp import errors as _errors
@@ -197,6 +198,9 @@ async def _connect_server(name: str, config: dict) -> _conn.MCPServerTask:
         config = _config._require_rendered_remote(name, _config._interpolate_env_vars(config))
         if issues := _config._suspicious_mcp_issues(name, config):
             raise ValueError(f"Refusing suspicious MCP server '{name}': {'; '.join(issues)}")
+        # The last step before a start: probes and reconnects do not pass the load-time filter.
+        if refusal := mcp_server_refusal(name):
+            raise PermissionError(refusal)
         await server.start(config)
     except asyncio.CancelledError:
         raise

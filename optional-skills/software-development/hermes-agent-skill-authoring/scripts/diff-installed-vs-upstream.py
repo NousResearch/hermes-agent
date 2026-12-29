@@ -36,9 +36,13 @@ _FM_RE = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
 _DIFF_CAP = 14
 
 
+_TIMEOUT = 60.0  # seconds; a hung child must not wedge the run
+
+
 def _git(repo, *args):
     proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, check=False, timeout=_TIMEOUT,
     )
     return proc.stdout
 
@@ -170,16 +174,21 @@ def _self_test():
         )
         (pkg / "references" / "a.md").write_text("alpha\n", encoding="utf-8")
         git_env = ["-c", "user.email=t@example.com", "-c", "user.name=t"]
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=_TIMEOUT)
         subprocess.run(
-            ["git", "-C", str(repo), *git_env, "commit", "-q", "-m", "init"], check=True
+            ["git", "-C", str(repo), "add", "-A"], check=True, timeout=_TIMEOUT
         )
         subprocess.run(
-            ["git", "-C", str(repo), "rm", "-rq", "optional-skills/demo"], check=True
+            ["git", "-C", str(repo), *git_env, "commit", "-q", "-m", "init"],
+            check=True, timeout=_TIMEOUT,
         )
         subprocess.run(
-            ["git", "-C", str(repo), *git_env, "commit", "-q", "-m", "drop"], check=True
+            ["git", "-C", str(repo), "rm", "-rq", "optional-skills/demo"],
+            check=True, timeout=_TIMEOUT,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), *git_env, "commit", "-q", "-m", "drop"],
+            check=True, timeout=_TIMEOUT,
         )
         drop = _git(repo, "rev-parse", "HEAD").strip()
 

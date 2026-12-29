@@ -68,6 +68,9 @@ FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.DOTALL)
 # Discovery
 # --------------------------------------------------------------------------
 
+_TIMEOUT = 60.0  # seconds; a hung child must not wedge the run
+
+
 def profile_root(name, home):
     """Skills root for a profile. `default` lives directly under ~/.hermes.
 
@@ -179,7 +182,7 @@ def newer_interpreter(home):
             try:
                 proc = subprocess.run(
                     [c, "-c", "import sys;print(sys.version_info[0])"],
-                    capture_output=True, text=True, check=False,
+                    capture_output=True, text=True, check=False, timeout=_TIMEOUT,
                 )
                 out = (proc.stdout or "").strip()
             except (OSError, subprocess.SubprocessError):
@@ -401,14 +404,14 @@ def load_skill_view(profile_home, name):
         try:
             importlib.import_module("tools")
             skills_tool = importlib.import_module("tools.skills_tool")
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- diagnostic boundary: the loader is third-party code, so ANY import-time failure means it is unusable here and the probe reports it rather than crashing
             return (False, f"loader import failed: {exc}")
         fn = getattr(skills_tool, "skill_view", None)
         if fn is None:
             return (False, "loader exposes no skill_view")
         try:
             raw = fn(name)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- diagnostic boundary: skill_view is the loader under test, so any exception it raises is the finding, not a defect in this probe
             return (False, f"skill_view raised: {exc}")
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8", "replace")
@@ -590,6 +593,98 @@ def self_test():
 # Main
 # --------------------------------------------------------------------------
 
+def _resolve_roots(names, hermes_home):
+    """The (profile, skills-root) pairs to check, or None if a root is missing."""
+    roots = []
+    for n in names:
+        r = profile_root(n, hermes_home)
+        if not os.path.isdir(r):
+            print(f"profile {n:<14} NO SKILLS ROOT at {r}")
+            return None
+        roots.append((n, r))
+    return roots
+
+
+def _resolve_targets(base_root, skills):
+    """The selected packages under the first profile, or None if one is missing."""
+    targets = []
+    for s in skills:
+        cand = os.path.join(base_root, s)
+        if os.path.isdir(cand):
+            targets.append(cand)
+        else:
+            print(f"skip {s} (not found under {base_root})")
+            return None
+    return targets
+
+
+def _size_cap_findings(pdir, char_cap, byte_cap):
+    """(messages, failures) for the size caps that bind on this package.
+
+    The char cap binds on the SKILL.md CONTENT; the byte cap binds on each
+    SUPPORTING file. Applying either cap to the wrong object manufactures
+    failures the loader does not have.
+    """
+    messages = []
+    failures = 0
+    sk_md = os.path.join(pdir, "SKILL.md")
+    if char_cap and os.path.isfile(sk_md):
+        try:
+            nchars = len(open(sk_md, encoding="utf-8",
+                              errors="replace").read())
+        except OSError:
+            nchars = 0
+        if nchars > char_cap:
+            messages.append(f"       over cap: SKILL.md ({nchars:d} chars > {char_cap:d})")
+            failures += 1
+    if byte_cap:
+        over = []
+        for relf in supporting_files(pdir):
+            fp = os.path.join(pdir, relf)
+            try:
+                nbytes = os.path.getsize(fp)
+            except OSError:
+                continue
+            if nbytes > byte_cap:
+                over.append(f"{relf} ({nbytes:d} bytes > {byte_cap:d})")
+        if over:
+            messages.append("       over cap: {}".format("; ".join(over)))
+            failures += 1
+    return messages, failures
+
+
+def _check_profile_copy(pname, pdir, name, hermes_home, repo_root,
+                         estate_index, char_cap, byte_cap):
+    """Check one package copy in one profile.
+
+    Returns (failures, review, size_skipped).
+    """
+    failures = 0
+    review = 0
+    ok, detail = load_skill_view(profile_home_for(hermes_home, pname), name)
+    print(f'  {pname:<14} {"ok  " if ok else "FAIL"}  loader: {detail}')
+    if not ok:
+        failures += 1
+
+    links = named_links(pdir)
+    missing = []
+    for rel_link in sorted(links):
+        status = prose_path_status(pdir, rel_link, repo_root, estate_index)
+        if status == "unresolved":
+            missing.append(rel_link)
+    if missing:
+        print("       unresolved linked file(s) -- REVIEW: {}".format(", ".join(missing)))
+        review += 1
+
+    messages, cap_failures = _size_cap_findings(pdir, char_cap, byte_cap)
+    for message in messages:
+        print(message)
+    failures += cap_failures
+
+    size_skipped = 0 if (char_cap and byte_cap) else 1
+    return failures, review, size_skipped
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description=__doc__,
@@ -612,13 +707,9 @@ def main(argv=None):
     reexec_if_too_old(args.hermes_home)
 
     names = args.profile or ["default"]
-    roots = []
-    for n in names:
-        r = profile_root(n, args.hermes_home)
-        if not os.path.isdir(r):
-            print(f"profile {n:<14} NO SKILLS ROOT at {r}")
-            return 1
-        roots.append((n, r))
+    roots = _resolve_roots(names, args.hermes_home)
+    if roots is None:
+        return 1
 
     payload_root, _ = prepare_sys_path(args.hermes_home, args.payload)
     if payload_root is None:
@@ -653,14 +744,9 @@ def main(argv=None):
     # Resolve the selected packages against the FIRST profile, then verify
     # the same package by name in every profile.
     base_root = roots[0][1]
-    targets = []
-    for s in args.skill:
-        cand = os.path.join(base_root, s)
-        if os.path.isdir(cand):
-            targets.append(cand)
-        else:
-            print(f"skip {s} (not found under {base_root})")
-            return 1
+    targets = _resolve_targets(base_root, args.skill)
+    if targets is None:
+        return 1
 
     for cand in targets:
         name = read_frontmatter_name(cand)
@@ -680,51 +766,12 @@ def main(argv=None):
                 failures += 1
                 continue
             dirs.append((pname, pdir))
-            ok, detail = load_skill_view(
-                profile_home_for(args.hermes_home, pname), name)
-            print(f'  {pname:<14} {"ok  " if ok else "FAIL"}  loader: {detail}')
-            if not ok:
-                failures += 1
-
-            links = named_links(pdir)
-            missing = []
-            for rel_link in sorted(links):
-                status = prose_path_status(pdir, rel_link, repo_root,
-                                           estate_index)
-                if status == "unresolved":
-                    missing.append(rel_link)
-            if missing:
-                print("       unresolved linked file(s) -- REVIEW: {}".format(", ".join(missing)))
-                review += 1
-
-            # The char cap binds on the SKILL.md CONTENT; the byte cap binds
-            # on each SUPPORTING file. Applying either cap to the wrong object
-            # manufactures failures the loader does not have.
-            sk_md = os.path.join(pdir, "SKILL.md")
-            if char_cap and os.path.isfile(sk_md):
-                try:
-                    nchars = len(open(sk_md, encoding="utf-8",
-                                      errors="replace").read())
-                except OSError:
-                    nchars = 0
-                if nchars > char_cap:
-                    print(f"       over cap: SKILL.md ({nchars:d} chars > {char_cap:d})")
-                    failures += 1
-            if byte_cap:
-                over = []
-                for relf in supporting_files(pdir):
-                    fp = os.path.join(pdir, relf)
-                    try:
-                        nbytes = os.path.getsize(fp)
-                    except OSError:
-                        continue
-                    if nbytes > byte_cap:
-                        over.append(f"{relf} ({nbytes:d} bytes > {byte_cap:d})")
-                if over:
-                    print("       over cap: {}".format("; ".join(over)))
-                    failures += 1
-            if not (char_cap and byte_cap):
-                size_skipped += 1
+            pf, pr, ps = _check_profile_copy(
+                pname, pdir, name, args.hermes_home, repo_root,
+                estate_index, char_cap, byte_cap)
+            failures += pf
+            review += pr
+            size_skipped += ps
 
         if len(dirs) > 1:
             div = compare_bytes(dirs)

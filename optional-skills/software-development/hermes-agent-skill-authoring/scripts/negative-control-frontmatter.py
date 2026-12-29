@@ -56,6 +56,9 @@ INLINE_RE = re.compile(r"^(?P<ind>[ \t]*)related_skills:[ \t]*\[(?P<items>[^\]]*
 BLOCK_RE = re.compile(r"^(?P<ind>[ \t]*)related_skills:[ \t]*$", re.MULTILINE)
 
 
+_TIMEOUT = 60.0  # seconds; a hung child must not wedge the run
+
+
 def sha(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -76,7 +79,7 @@ def run_auditor(script, roots, out, repo=None):
     for _label, path in roots:
         cmd += ["--root", str(path)]
     cmd += ["--json", "--out", str(out)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=_TIMEOUT)
     if not out.exists():
         raise SystemExit(
             "auditor produced no output (rc={})\ncmd: {}\n{}".format(proc.returncode, " ".join(cmd), (proc.stderr or "")[-2000:]))
@@ -153,7 +156,8 @@ def inject(path, ghost):
             last = j
             j += 1
         if last > start:
-            indent = re.match(r"^([ \t]*)-", lines[last]).group(1)
+            head = re.match(r"^([ \t]*)-", lines[last])
+            indent = head.group(1) if head else ""
         else:
             indent = m.group("ind") + "  "
         lines.insert(last + 1, f"{indent}- {ghost}\n")

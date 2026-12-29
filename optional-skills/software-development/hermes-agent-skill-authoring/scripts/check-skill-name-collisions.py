@@ -108,7 +108,7 @@ def flat_rivals(root, names):
     try:
         from tools.skills_tool import _iter_legacy_flat_md, _is_package_owned_markdown
         exact = True
-    except Exception:
+    except Exception:  # health: allow BLE001 -- the loader may be absent, older, or raise at import time; every one of those means the exact filters are unavailable, which is what this fallback reports
         exact = False
 
     hits = []

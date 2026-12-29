@@ -178,6 +178,94 @@ def group_for(pkg, roots, groups):
     return [(label, lookup[label]) for label in labels if label in lookup]
 
 
+def _audit_description(name, skill_file, raw_desc):
+    """Findings about the frontmatter description."""
+    findings = []
+    desc = as_str(raw_desc)
+    quoted = len(raw_desc) >= 2 and raw_desc[0] in "\"'" and raw_desc[-1] == raw_desc[0]
+    if not desc:
+        findings.append(_finding(name, skill_file, "ERROR", "DESC_MISSING",
+                                 "frontmatter has no description"))
+        return findings
+    if len(desc) > DESC_MAX:
+        findings.append(_finding(name, skill_file, "ERROR", "DESC_LONG",
+                                 f"description is {len(desc):d} chars (limit {DESC_MAX:d}): {desc!r}"))
+    if not desc.endswith("."):
+        findings.append(_finding(name, skill_file, "ERROR", "DESC_NO_PERIOD",
+                                 f"description does not end with a period: {desc!r}"))
+    if re.search(r"\.\s+[A-Z]", desc):
+        findings.append(_finding(name, skill_file, "WARN", "DESC_MULTI_SENTENCE",
+                                 f"description reads as more than one sentence: {desc!r}"))
+    if ":" in desc and not quoted:
+        level = "ERROR" if ": " in desc else "WARN"
+        findings.append(_finding(name, skill_file, level, "DESC_UNQUOTED_COLON",
+                                 f"description contains ':' and is not quoted: {desc!r}"))
+    low = desc.lower()
+    hits = [w for w in MARKETING if w in low]
+    if hits:
+        findings.append(_finding(name, skill_file, "ERROR", "DESC_MARKETING",
+                                 "description uses marketing wording: {}".format(", ".join(hits))))
+    return findings
+
+
+def _audit_related(name, skill_file, data, nested, group, repo_index):
+    """Findings about the related_skills entry."""
+    findings = []
+    flat = data.get("related_skills")
+    house = nested.get("metadata.hermes.related_skills")
+    if flat is not None:
+        findings.append(_finding(name, skill_file, "ERROR", "RELATED_SHAPE_FLAT",
+                                 "related_skills is top-level; the house form is "
+                                 "metadata.hermes.related_skills"))
+    entries = as_list(house) if house is not None else as_list(flat)
+    for entry in entries:
+        missing = [label for label, idx in group if entry not in idx]
+        if missing:
+            findings.append(_finding(name, skill_file, "ERROR", "RELATED_DEAD_ENTRY",
+                                     "related_skills entry {!r} is not live in: {}".format(entry, ", ".join(missing))))
+        if repo_index and entry not in repo_index:
+            findings.append(_finding(name, skill_file, "WARN", "RELATED_REPO_MISSING",
+                                     f"related_skills entry {entry!r} does not resolve in the repo"))
+    return findings
+
+
+def _audit_platforms(pkg, name, skill_file, body, platforms):
+    """Findings about the declared platforms."""
+    findings = []
+    if not platforms:
+        findings.append(_finding(name, skill_file, "INFO", "PLATFORMS_UNDECLARED",
+                                 "platforms absent -> the loader treats the package "
+                                 "as applying to every platform"))
+        return findings
+    declared = {p.strip().lower() for p in platforms}
+    chunks, total = [body], len(body)
+    for md in sorted(pkg.rglob("*.md")):
+        if md.name == "SKILL.md":
+            continue
+        try:
+            chunk = md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if total + len(chunk) > SCAN_CAP:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    scan = "\n".join(chunks)
+    evidence = set()
+    for plat, patterns in PLATFORM_MARKERS.items():
+        for pattern in patterns:
+            if re.search(pattern, scan):
+                evidence.add(plat)
+                break
+    uncovered = sorted(evidence - declared)
+    if uncovered:
+        findings.append(_finding(name, skill_file, "WARN",
+                                 "PLATFORMS_UNDECLARED_EVIDENCE",
+                                 "package body carries {} instructions but "
+                                 "platforms declares: {}".format(", ".join(uncovered), ", ".join(sorted(declared)))))
+    return findings
+
+
 def audit_package(pkg, repo_index, group):
     """group: (label, index) pairs for every profile holding an IDENTICAL
     copy of this package. The copy ships to all of them, so every entry must
@@ -197,85 +285,11 @@ def audit_package(pkg, repo_index, group):
                                       "file does not open with a --- frontmatter block")]}
     data, nested = parse_frontmatter(fm)
     name = as_str(data.get("name")) or pkg.name
-    findings = []
 
-    # --- description -----------------------------------------------------
-    raw_desc = data.get("description", "")
-    desc = as_str(raw_desc)
-    quoted = len(raw_desc) >= 2 and raw_desc[0] in "\"'" and raw_desc[-1] == raw_desc[0]
-    if not desc:
-        findings.append(_finding(name, skill_file, "ERROR", "DESC_MISSING",
-                                 "frontmatter has no description"))
-    else:
-        if len(desc) > DESC_MAX:
-            findings.append(_finding(name, skill_file, "ERROR", "DESC_LONG",
-                                     f"description is {len(desc):d} chars (limit {DESC_MAX:d}): {desc!r}"))
-        if not desc.endswith("."):
-            findings.append(_finding(name, skill_file, "ERROR", "DESC_NO_PERIOD",
-                                     f"description does not end with a period: {desc!r}"))
-        if re.search(r"\.\s+[A-Z]", desc):
-            findings.append(_finding(name, skill_file, "WARN", "DESC_MULTI_SENTENCE",
-                                     f"description reads as more than one sentence: {desc!r}"))
-        if ":" in desc and not quoted:
-            level = "ERROR" if ": " in desc else "WARN"
-            findings.append(_finding(name, skill_file, level, "DESC_UNQUOTED_COLON",
-                                     f"description contains ':' and is not quoted: {desc!r}"))
-        low = desc.lower()
-        hits = [w for w in MARKETING if w in low]
-        if hits:
-            findings.append(_finding(name, skill_file, "ERROR", "DESC_MARKETING",
-                                     "description uses marketing wording: {}".format(", ".join(hits))))
-
-    # --- related_skills --------------------------------------------------
-    flat = data.get("related_skills")
-    house = nested.get("metadata.hermes.related_skills")
-    if flat is not None:
-        findings.append(_finding(name, skill_file, "ERROR", "RELATED_SHAPE_FLAT",
-                                 "related_skills is top-level; the house form is "
-                                 "metadata.hermes.related_skills"))
-    entries = as_list(house) if house is not None else as_list(flat)
-    for entry in entries:
-        missing = [label for label, idx in group if entry not in idx]
-        if missing:
-            findings.append(_finding(name, skill_file, "ERROR", "RELATED_DEAD_ENTRY",
-                                     "related_skills entry {!r} is not live in: {}".format(entry, ", ".join(missing))))
-        if repo_index and entry not in repo_index:
-            findings.append(_finding(name, skill_file, "WARN", "RELATED_REPO_MISSING",
-                                     f"related_skills entry {entry!r} does not resolve in the repo"))
-
-    # --- platforms -------------------------------------------------------
+    findings = _audit_description(name, skill_file, data.get("description", ""))
+    findings += _audit_related(name, skill_file, data, nested, group, repo_index)
     platforms = as_list(data.get("platforms"))
-    if not platforms:
-        findings.append(_finding(name, skill_file, "INFO", "PLATFORMS_UNDECLARED",
-                                 "platforms absent -> the loader treats the package "
-                                 "as applying to every platform"))
-    else:
-        declared = {p.strip().lower() for p in platforms}
-        chunks, total = [body], len(body)
-        for md in sorted(pkg.rglob("*.md")):
-            if md.name == "SKILL.md":
-                continue
-            try:
-                chunk = md.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if total + len(chunk) > SCAN_CAP:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-        scan = "\n".join(chunks)
-        evidence = set()
-        for plat, patterns in PLATFORM_MARKERS.items():
-            for pattern in patterns:
-                if re.search(pattern, scan):
-                    evidence.add(plat)
-                    break
-        uncovered = sorted(evidence - declared)
-        if uncovered:
-            findings.append(_finding(name, skill_file, "WARN",
-                                     "PLATFORMS_UNDECLARED_EVIDENCE",
-                                     "package body carries {} instructions but "
-                                     "platforms declares: {}".format(", ".join(uncovered), ", ".join(sorted(declared)))))
+    findings += _audit_platforms(pkg, name, skill_file, body, platforms)
 
     return {"name": name, "path": str(pkg),
             "platforms": platforms, "findings": findings}
@@ -336,7 +350,7 @@ def _self_test():
                "everything you need to know.\n"
                "platforms: [linux]\n"
                "related_skills: [ghost]\n"
-               "---\n\n# bad\n\nInstall with choco install thing. Use d:/tmp.\n")
+               "---\n\n# bad\n\nInstall with choco install thing. Use d:/tmp.\n")  # no-tmp: ok — fixture body for the negative-control audit, not a real scratch path
         (r1 / "bad-skill").mkdir(parents=True)
         (r1 / "bad-skill" / "SKILL.md").write_text(bad, encoding="utf-8")
 

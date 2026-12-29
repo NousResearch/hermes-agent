@@ -258,6 +258,39 @@ def _load_context(text, start, end):
     return has_verb and has_context
 
 
+def _classify_token(token, ctx):
+    """The shape of one candidate token, or None when it names nothing.
+
+    ctx carries the per-line context the ladder needs: the package's own
+    name, the section subject, the names named by load calls, and the names
+    named by install calls.
+    """
+    if "/" in token:
+        return FILE
+    if token == ctx["package_name"]:
+        return SELF
+    if FILE_EXT.search(token):
+        return FILE
+    if DOTTED_PATH.match(token) or token in FRONTMATTER_FIELDS:
+        return SCHEMA
+    if token in ctx["load_calls"]:
+        return POINTER
+    if token in ctx["install_targets"]:
+        return INSTALL
+    if _historical_near(ctx["line"], ctx["start"], ctx["end"]):
+        return HISTORICAL
+    if _has_tool_noun(ctx["line"], ctx["end"]):
+        return PRODUCT
+    if token in LOAD_VERBS:
+        # The token is the load verb itself ("`apply` a box blur"), not a name.
+        return INCIDENTAL
+    if token == ctx["subject"]:
+        return POINTER
+    if _load_context(ctx["line"], ctx["start"], ctx["end"]):
+        return POINTER
+    return INCIDENTAL
+
+
 def line_shapes(line, package_name):
     """({token: shape}, {explicit tokens}) for one line of a pointer section.
 
@@ -305,41 +338,12 @@ def line_shapes(line, package_name):
             token = match.group(1).strip()
             if not token or " " in token:
                 continue
-            if "/" in token:
-                record(token, FILE)
-                continue
-            if token == package_name:
-                record(token, SELF)
-                continue
-            if FILE_EXT.search(token):
-                record(token, FILE)
-                continue
-            if DOTTED_PATH.match(token) or token in FRONTMATTER_FIELDS:
-                record(token, SCHEMA)
-                continue
-            if token in load_calls:
-                record(token, POINTER)
-                continue
-            if token in install_targets:
-                record(token, INSTALL)
-                continue
-            if _historical_near(line, match.start(), match.end()):
-                record(token, HISTORICAL)
-                continue
-            if _has_tool_noun(line, match.end()):
-                record(token, PRODUCT)
-                continue
-            if token in LOAD_VERBS:
-                # The token is the load verb itself ("`apply` a box blur"), not a name.
-                record(token, INCIDENTAL)
-                continue
-            if token == subject:
-                record(token, POINTER)
-                continue
-            if _load_context(line, match.start(), match.end()):
-                record(token, POINTER)
-                continue
-            record(token, INCIDENTAL)
+            ctx = {"line": line, "start": match.start(), "end": match.end(),
+                   "package_name": package_name, "subject": subject,
+                   "load_calls": load_calls, "install_targets": install_targets}
+            shape = _classify_token(token, ctx)
+            if shape is not None:
+                record(token, shape)
 
     for token in load_calls:
         record(token, POINTER)

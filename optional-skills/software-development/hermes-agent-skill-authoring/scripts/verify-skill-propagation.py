@@ -117,7 +117,7 @@ def frontmatter_ok(path):
         return True, ""
     try:
         data = yaml.safe_load(block) or {}
-    except Exception as exc:
+    except yaml.YAMLError as exc:
         return False, f"frontmatter does not parse: {exc}"
     if not isinstance(data, dict):
         return False, "frontmatter is not a mapping"
@@ -196,6 +196,63 @@ def profile_for(path, roots):
     return None
 
 
+def _collect_targets(name, root, skills, explicit, roots):
+    """The files to check in one profile, plus any skip notices."""
+    targets = []
+    notices = []
+    for s in skills:
+        cand = os.path.join(root, s)
+        if os.path.isdir(cand):
+            targets.extend(walk_md(cand))
+        else:
+            notices.append(f"profile {name:<14} skip {s} (not found)")
+    for f in explicit:
+        if profile_for(f, roots) == name:
+            targets.append(f)
+    return sorted(set(targets)), notices
+
+
+def _check_file(f, inventory):
+    """(problems, conditional pointers) for one file."""
+    problems = []
+    text = open(f, encoding="utf-8", errors="replace").read()
+
+    balanced, opener, swallowed = fence_report(text)
+    if not balanced:
+        detail = f"unclosed fence opened at line {opener:d}"
+        if swallowed:
+            detail += " swallows: " + "; ".join(
+                f"L{i:d} {t}" for i, t in swallowed[:5])
+        problems.append(detail)
+
+    if os.path.basename(f) == "SKILL.md":
+        ok, why = frontmatter_ok(f)
+        if not ok:
+            problems.append(why)
+
+    unresolved, optional = check_links(f, inventory)
+    if unresolved:
+        problems.append("unresolved path(s): " + ", ".join(unresolved))
+
+    dups = duplicate_h2(text)
+    if dups:
+        problems.append("duplicate ## heading(s): " + "; ".join(dups))
+
+    return problems, optional
+
+
+def _report_file(rel, problems, verbose):
+    """Print one file's verdict; returns the number of failures it counts."""
+    if problems:
+        print(f"  FAIL {rel}")
+        for p in problems:
+            print(f"       {p}")
+        return 1
+    if verbose:
+        print(f"  ok   {rel}")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description=__doc__,
@@ -235,17 +292,9 @@ def main(argv=None):
 
     for name, root in roots:
         inventory = skill_inventory(root)
-        targets = []
-        for s in args.skill:
-            cand = os.path.join(root, s)
-            if os.path.isdir(cand):
-                targets.extend(walk_md(cand))
-            else:
-                print(f"profile {name:<14} skip {s} (not found)")
-        for f in explicit:
-            if profile_for(f, roots) == name:
-                targets.append(f)
-        targets = sorted(set(targets))
+        targets, notices = _collect_targets(name, root, args.skill, explicit, roots)
+        for notice in notices:
+            print(notice)
 
         print()
         print(f"profile {name}  (skills root: {root}, {len(inventory):d} live skills)")
@@ -255,39 +304,11 @@ def main(argv=None):
 
         for f in targets:
             checked += 1
-            problems = []
-            text = open(f, encoding="utf-8", errors="replace").read()
-
-            balanced, opener, swallowed = fence_report(text)
-            if not balanced:
-                detail = f"unclosed fence opened at line {opener:d}"
-                if swallowed:
-                    detail += " swallows: " + "; ".join(
-                        f"L{i:d} {t}" for i, t in swallowed[:5])
-                problems.append(detail)
-
-            if os.path.basename(f) == "SKILL.md":
-                ok, why = frontmatter_ok(f)
-                if not ok:
-                    problems.append(why)
-
-            unresolved, optional = check_links(f, inventory)
+            problems, optional = _check_file(f, inventory)
             optional_total += len(optional)
-            if unresolved:
-                problems.append("unresolved path(s): " + ", ".join(unresolved))
-
-            dups = duplicate_h2(text)
-            if dups:
-                problems.append("duplicate ## heading(s): " + "; ".join(dups))
 
             rel = os.path.relpath(f, root)
-            if problems:
-                failures += 1
-                print(f"  FAIL {rel}")
-                for p in problems:
-                    print(f"       {p}")
-            elif args.verbose:
-                print(f"  ok   {rel}")
+            failures += _report_file(rel, problems, args.verbose)
             if optional:
                 print("  note {}: conditional pointer(s) {}".format(rel, ", ".join(optional)))
 

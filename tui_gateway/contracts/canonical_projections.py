@@ -5,15 +5,18 @@ from .base import JsonValue, Params, Result
 from .common import ProfileParams
 from .canonical_sessions import CanonicalSessionParams
 from .config_free_tier_control import ConfigGetParams, ConfigGetResult, ConfigSetResult
-from .groups_bot_relay import GroupsApproveResult, GroupsCreateResult, GroupsRetryResult, RoomMemberInput, RoomParams
+from .groups_bot_relay import (
+    BotRelayDeliverResult, GroupsApproveResult, GroupsCreateResult, GroupsRetryResult, RoomMemberInput, RoomParams,
+)
 from .prompt_voice import AttachedImageResult, ImageAttachBytesParams
 from .profiles_vault_complete_foreign_subagents import ProfileCanonicalSession, ProfileRow, ProfilesListResult
-from .registry import canonical_method
+from .registry import canonical_method, method
 
 
 class CanonicalConfigGetResult(ConfigGetResult):
     key: str | None = None
     scope: str | None = None
+    options: list[Literal['normal', 'fast', 'auto', 'cold', 'ultrafast']] | None = None
 
 
 class CanonicalConfigSetParams(ProfileParams):
@@ -52,6 +55,19 @@ class CanonicalRoomCreateParams(RoomParams):
     members: list[RoomMemberInput]
 
 
+class CanonicalRoomWorkspaceParams(RoomParams):
+    event_id: str
+    cwd: str
+
+
+class CanonicalRoomWorkspaceResult(Result):
+    workspace: str
+
+
+method('groups.workspace.set', params=CanonicalRoomWorkspaceParams, result=CanonicalRoomWorkspaceResult,
+       doc='Forward a working directory change to the gateway that owns the group chat.')
+
+
 class CanonicalRoomAttemptParams(RoomParams):
     member_id: str
     task_id: str
@@ -70,19 +86,23 @@ class CanonicalBotDeliverParams(Params):
     session_id: str | None = None
     author: dict[str, JsonValue] | None = None
     notification_category: str | None = None
+    presentation: str | None = None  # 'notice': a producer's (cron's) delivery; none: a person's words
 
 
-class CanonicalBotDeliverResult(Result):
-    status: str
+class CanonicalBotCancelParams(Params):
+    profile: str | None = None
+    id: str
+    author_id: str | None = None
+
+
+class CanonicalBotCancelResult(Result):
+    """``gateway/session_bot_cancel.py``: ``cancelled`` (withdrawn before it ran, or its pending
+    automatic retry withdrawn), ``stopping`` (its running turn was told to stop), or ``finished``
+    (nothing left to cancel); ``receipt_status`` is the delivery receipt's status after it."""
+
     delivery_id: str
-    profile_home: str
-    session_id: str
-    admission_id: str
-    message: str
-    reply: str | None = None
-    retry_admission_id: str | None = None
-    error: str | None = None
-    reason: str | None = None
+    status: Literal['cancelled', 'stopping', 'finished']
+    receipt_status: str
 
 
 for _name, _params, _result in (
@@ -92,7 +112,13 @@ for _name, _params, _result in (
     ('image.attach_bytes', ImageAttachBytesParams, CanonicalAttachedImageResult),
     ('groups.retry', CanonicalRoomAttemptParams, GroupsRetryResult),
     ('groups.create', CanonicalRoomCreateParams, GroupsCreateResult),
+    ('groups.workspace.set', CanonicalRoomWorkspaceParams, CanonicalRoomWorkspaceResult),
     ('groups.approve', CanonicalRoomApproveParams, GroupsApproveResult),
-    ('bot_relay.deliver', CanonicalBotDeliverParams, CanonicalBotDeliverResult),
+    ('bot_relay.deliver', CanonicalBotDeliverParams, BotRelayDeliverResult),
+    # The sender's finalize of a refusal marked ``admitted: false``: the same identity, answered
+    # with the id's terminal not-sent receipt or its existing admission (``gateway/session_bot.py``).
+    ('bot_relay.settle', CanonicalBotDeliverParams, BotRelayDeliverResult),
+    # The sender's own cancel by delivery id, decided on the owner beside its one retry.
+    ('bot_relay.cancel', CanonicalBotCancelParams, CanonicalBotCancelResult),
 ):
     canonical_method(_name, params=_params, result=_result)

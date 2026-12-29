@@ -10,6 +10,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from tests.computer_use_fakes import NoopBackend, reset_backend
+
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools.computer_use import tool as cu
 from tools.computer_use_tool import registry
@@ -51,7 +53,7 @@ def runtime(tmp_path, monkeypatch):
         (home / "config.yaml").write_text("computer_use:\n  target: auto\n  permission_mode: standard\n")
     created = []
 
-    class Backend(cu._NoopBackend):
+    class Backend(NoopBackend):
         def __init__(self, mode):
             super().__init__()
             self.mode = mode
@@ -70,10 +72,10 @@ def runtime(tmp_path, monkeypatch):
             assert not self.stopped, "teardown ran during dispatch"
             return [{"name": str(created.index(self))}]
 
-    cu.reset_backend_for_tests()
+    reset_backend()
     monkeypatch.setattr(cu, "_new_backend", Backend)
     yield homes, created
-    cu.reset_backend_for_tests()
+    reset_backend()
 
 
 @pytest.mark.parametrize("pause_at", ["after_lookup", "before_acquire"])

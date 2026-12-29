@@ -4,6 +4,8 @@ import type { TranslationOverrides } from './define-locale'
 export const ruBoot = {
   boot: {
     ready: 'Hermes Desktop готов',
+    loadingDesktopHeadline: 'Загрузка десктопного приложения…',
+    loadingSubtitle: 'Оно откроется здесь, как только ваш агент будет готов. Это может занять некоторое время.',
     desktopBootFailedWithMessage: message => `Не удалось запустить приложение: ${message}`,
     steps: {
       connectingGateway: 'Подключение к шлюзу',
@@ -13,14 +15,29 @@ export const ruBoot = {
       startingDesktopConnection: 'Запуск подключения приложения',
       startingHermesDesktop: 'Запуск Hermes Desktop…'
     },
+    // Тексты запуска Webapp: вкладка браузера не называет десктопное приложение (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes готов',
+      loadingHeadline: 'Загрузка веб-приложения…',
+      steps: {
+        startingConnection: 'Запуск подключения',
+        startingHermes: 'Запускаем Hermes…'
+      }
+    },
     errors: {
       backgroundExited: 'Фоновый процесс Hermes завершён.',
       backgroundExitedDuringStartup: 'Фоновый процесс Hermes завершился при запуске.',
       backendStopped: 'Бэкенд остановлен',
       desktopBootFailed: 'Не удалось запустить приложение',
       gatewayConnectionLost: 'Соединение с шлюзом потеряно',
+      machineUpdating: machine => `Hermes на ${machine} обновляется`,
+      machineUpdatingDetail: 'Чаты снова откроются, когда обновление закончится. Hermes переподключится сам.',
       gatewaySignInRequired: 'Требуется вход в шлюз',
+      machineSignedOut: machine => `Вы вышли из системы на ${machine}`,
       ipcBridgeUnavailable: 'IPC-мост приложения недоступен.'
+    },
+    causes: {
+      savedState: 'Эта версия Hermes не может прочитать часть сохранённой работы, поэтому не запустилась.'
     },
     failure: {
       title: 'Hermes не удалось запустить',
@@ -36,6 +53,9 @@ export const ruBoot = {
       back: 'Назад',
       openLogs: 'Открыть журналы',
       repairHint: 'Восстановление перезапускает установщик — на чистой машине это может занять несколько минут.',
+      savedStateGuide: 'Открыть руководство по восстановлению',
+      savedStateHint:
+        'Если вы недавно перешли на более старую версию Hermes, снова установите более новую. В противном случае восстановите чаты из копии, сделанной до обновления, следуя руководству.',
       remoteSignInHint: signInLabel =>
         `Выход из сохранённой сессии удалённого браузера, затем открытие ${signInLabel}. Чтобы перейти на встроенный бэкенд, используйте локальный шлюз.`,
       signOutAndSignIn: 'Выйти и войти',

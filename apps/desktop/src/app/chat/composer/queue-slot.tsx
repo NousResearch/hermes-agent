@@ -2,12 +2,17 @@ import type { ReactNode } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import type { Translations } from '@/i18n'
-import { type QueuedPromptEntry, removeQueuedPrompt, unparkQueuedPrompts } from '@/store/composer-queue'
+import { useStoresSelector } from '@/lib/use-session-slice'
+import { type QueuedPromptEntry, removeQueuedPrompt } from '@/store/composer-queue'
 import { notifyError } from '@/store/notifications'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import type { QueueEditState } from './composer-utils'
-import { cancelQueuedPrompt, discardLostPrompt } from './discard-lost-prompt'
+import { DetachedWorkerPause } from './detached-worker-pause'
+import { cancelQueuedPrompt, discardLostPrompt, resumeParkedQueue } from './discard-lost-prompt'
 import { QueuePanel } from './queue-panel'
+import { steerServerQueued } from './steer-server-queued'
 
 export interface ComposerQueueSlotInputs {
   activeQueueSessionKey: null | string
@@ -21,14 +26,51 @@ export interface ComposerQueueSlotInputs {
   queuedPrompts: QueuedPromptEntry[]
   sendQueuedNow: (id: string) => unknown
   sessionId: null | string | undefined
+  sessionLoading?: boolean
   steerQueuedNow: (id: string) => unknown
   t: Translations
 }
 
 /**
- * The queue node handed to the status stack: a QueuePanel wired to the
- * composer's queue engine, or null when there is nothing queued (the stack
- * drops the section entirely on a falsy node).
+ * The composer's draft/queue scope. A routed chat uses its durable key. Without
+ * one (a new-chat route) the runtime id stands in only while no stored session
+ * claims it: a claimed runtime there is the chat just left, still active for a
+ * frame after the switch, and its queue is not this chat's (#139190).
+ */
+function composerQueueScopeKey(
+  queueSessionKey: null | string | undefined,
+  sessionId: null | string | undefined,
+  freshDraftKey: null | string | undefined
+): null | string {
+  if (queueSessionKey) {
+    return queueSessionKey
+  }
+
+  if (sessionId && !storedSessionIdForRuntimeId(sessionId)) {
+    return sessionId
+  }
+
+  return freshDraftKey || null
+}
+
+/** `composerQueueScopeKey` subscribed to every store the runtime-claim lookup
+ *  reads: session.create publishes the runtime before its mirror, so a claim
+ *  can land while `sessionId` and the route stay put. */
+export function useComposerQueueScopeKey(
+  queueSessionKey: null | string | undefined,
+  sessionId: null | string | undefined,
+  freshDraftKey: null | string | undefined
+): null | string {
+  return useStoresSelector([$sessionTiles, $sessionStates, $activeSessionId, $selectedStoredSessionId], () =>
+    composerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
+  )
+}
+
+/**
+ * The queue node handed to the status stack: a DetachedWorkerPause while a
+ * detached turn is unverified, a QueuePanel for the remaining queued turns,
+ * or null when neither is present (the stack drops the section entirely on a
+ * falsy node).
  */
 export function renderComposerQueueSlot({
   activeQueueSessionKey,
@@ -42,14 +84,35 @@ export function renderComposerQueueSlot({
   queuedPrompts,
   sendQueuedNow,
   sessionId,
+  sessionLoading = false,
   steerQueuedNow,
   t
 }: ComposerQueueSlotInputs): ReactNode {
-  return activeQueueSessionKey && queuedPrompts.length > 0 ? (
+  if (!activeQueueSessionKey) {
+    return null
+  }
+
+  const held = queuedPrompts.find(entry => entry.detachedHold)
+  // Delete also acknowledges lost turns. Replace the held batch's controls,
+  // including its collapsed preview, until the owner publishes a new verdict,
+  // while leaving unrelated queued entries visible and cancellable.
+  const pause = held?.detachedHold ? (
+    <DetachedWorkerPause
+      admissionId={held.id}
+      gateway={sessionLoading ? null : gateway}
+      hold={held.detachedHold}
+      key={`${activeQueueSessionKey}:${held.id}:${held.detachedHold.firstDetectedAt}`}
+      queueKey={activeQueueSessionKey}
+      sessionId={sessionId ?? activeQueueSessionKey}
+    />
+  ) : null
+  const visible = queuedPrompts.filter(entry => !entry.detachedHold)
+
+  const panel = visible.length > 0 ? (
     <QueuePanel
       busy={busy}
       editingId={queueEdit?.entryId ?? null}
-      entries={queuedPrompts}
+      entries={visible}
       onDelete={id => {
         const serverStatus = queuedPrompts.find(entry => entry.id === id)?.serverStatus
 
@@ -57,6 +120,10 @@ export function renderComposerQueueSlot({
         // withdraws it there (a lost `unknown` turn is acknowledged, exactly like Discard). The
         // pending fanout then retires the card; a local removal here would only hide live work.
         if (serverStatus && gateway) {
+          if (sessionLoading) {
+            return
+          }
+
           const withdraw = serverStatus === 'unknown' ? discardLostPrompt : cancelQueuedPrompt
 
           withdraw(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch((error: unknown) =>
@@ -71,7 +138,7 @@ export function renderComposerQueueSlot({
         }
       }}
       onDiscardLost={
-        gateway
+        gateway && !sessionLoading
           ? id => {
               // Server-owned row: the authority's pending fanout retires it
               // from the queue once the acknowledgement commits. Canonical
@@ -85,17 +152,57 @@ export function renderComposerQueueSlot({
       }
       onEdit={beginQueuedEdit}
       onResume={() => {
-        unparkQueuedPrompts(activeQueueSessionKey)
+        if (sessionLoading) {
+          return
+        }
 
-        // Idle → kick the head immediately; busy → the settle drain
-        // takes over now that the park is lifted.
-        if (!busy) {
-          void drainNextQueued()
+        // The owner holds its own queue after a Stop: it releases it there first, or it never runs.
+        resumeParkedQueue(sessionId, activeQueueSessionKey, gateway?.request.bind(gateway)).then(
+          () => {
+            // Idle → kick the head immediately; busy → the settle drain
+            // takes over now that the park is lifted.
+            if (!busy) {
+              void drainNextQueued()
+            }
+          },
+          (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
+        )
+      }}
+      onSendNow={id => {
+        if (!sessionLoading) {
+          void sendQueuedNow(id)
         }
       }}
-      onSendNow={id => void sendQueuedNow(id)}
-      onSteerNow={id => void steerQueuedNow(id)}
+      onSteerNow={id => {
+        if (sessionLoading) {
+          return
+        }
+
+        if (queuedPrompts.find(entry => entry.id === id)?.serverStatus) {
+          if (gateway) {
+            void steerServerQueued(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway), t)
+          }
+
+          return
+        }
+
+        void steerQueuedNow(id)
+      }}
       parked={queueParked}
     />
   ) : null
+
+  if (!pause && !panel) {
+    return null
+  }
+
+  // Keep both slots at fixed positions in one fragment so QueuePanel stays mounted
+  // when a hold appears or clears, and DetachedWorkerPause stays mounted if a
+  // caller renders siblings alongside this slot.
+  return (
+    <>
+      {pause}
+      {panel}
+    </>
+  )
 }

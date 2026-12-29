@@ -1,24 +1,30 @@
+import type { ShellExecResponse } from '@hermes/shared/gateway-types'
+import { hasInterpolation, INTERPOLATION_RE } from '@hermes/shared/interpolation'
 import { looksLikeSlashCommand, parseSlashCommand } from '@hermes/shared/slash'
+import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
 import { expandTokens, imageAttachments } from '../domain/attachments.js'
-import { completionToApplyOnSubmit } from '../domain/slash.js'
 import type { GatewayClient } from '../gatewayClient.js'
-import type { ShellExecResponse } from '../gatewayTypes.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
-import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
-import { hasInterpolation, INTERPOLATION_RE } from '../protocol/interpolation.js'
+import { asRpcResult } from '../lib/rpc.js'
 import type { Msg } from '../types.js'
 
+import { cancelPendingRewind, sendPendingRewind } from './backtrackStore.js'
 import { reportSlashCommand } from './createSlashHandler.js'
 import type { BusyInputMode, ComposerActions, ComposerRefs, ComposerState, ComposerToken, SlashHandler } from './interfaces.js'
+import { stagePastes } from './pasteStore.js'
+import { applyQueuePlan, planQueueSlash } from './queueSlash.js'
 import { findSlashCommand } from './slash/registry.js'
+import { $slashCatalog } from './slashCatalog.js'
+import { isRegistrySlashCommand } from './slashOffer.js'
 import { submitPrompt } from './submissionCore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
 import { getUiState, patchUiState } from './uiStore.js'
+import { describeShellExecError } from './userMessages.js'
 
 const DOUBLE_ENTER_MS = 450
 
@@ -158,7 +164,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
   const shellExec = useCallback(
     (cmd: string, destination = captureDestination(), item?: QueueItem) => {
       const focused = () => isCurrentDestination(destination)
-      appendMessage({ role: 'user', text: `!${cmd}` })
+      appendMessage({ role: 'user', text: `!${cmd}`, userSource: 'shell' })
       patchUiState({ busy: true, status: 'running…' })
 
       gw.request<ShellExecResponse>('shell.exec', { command: cmd, session_id: destination.sid })
@@ -188,7 +194,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
           item?.settle?.(false)
 
           if (focused()) {
-            sys(`error: ${e.message}`)
+            sys(`error: ${describeShellExecError(e)}`)
           }
         })
         .finally(() => {
@@ -228,7 +234,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
           item?.settle?.(false)
 
           if (isCurrentDestination(destination)) {
-            sys(t('session.common.interpolationFailed', rpcErrorMessage(error)))
+            sys(t('session.common.interpolationFailed', describeShellExecError(error)))
             patchUiState({ busy: false, status: 'ready' })
           }
         }
@@ -339,15 +345,29 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return
       }
 
+      // An armed backtrack edit: a plain message rewinds to before the picked prompt and sends;
+      // a slash or shell command disarms it (nothing cut) and runs as usual.
       // History stores resolved content, not `[[…]]` labels: tokens are cleared
       // on submit, so recall must be self-contained. Image tokens resolve to
       // nothing — a detached image can't be re-attached by recalling the text.
       // Idempotent on token-free text, so re-submitting a recalled entry is
       // stable.
-      const destination = captureDestination()
       const submissionTokens = [...composerRefs.tokensRef.current]
       const submission = prepareSubmission(full, submissionTokens)
       const toHistory = submission.text
+
+      // Expanded here, before clearIn() empties the tokens the async rewind would expand against;
+      // the tokens ride along so a rewind that cuts nothing restores the draft whole.
+      if (sendPendingRewind({ ...submission, tokens: submissionTokens }, getUiState().sid)) {
+        // The sent row shows each chip and expands it from these bodies, as an ordinary submit's does.
+        stagePastes(full, submission.text, submissionTokens)
+        composerActions.pushHistory(toHistory)
+        composerActions.clearIn()
+
+        return
+      }
+
+      const destination = captureDestination()
 
       // The composer is the only copy of a draft until the pending-input
       // journal holds it, so it is cleared after that first durable write and
@@ -374,16 +394,33 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
         const parsed = parseSlashCommand(full)
 
-        const queued =
-          parsed.name === 'queue' || parsed.name === 'q' ? queueItemFromSlash(slash.display, slash.command) : undefined
-
-        if (queued) {
-          // Handled here, before the slash handler, so it is counted here.
+        if (parsed.name === 'queue' || parsed.name === 'q') {
+          // The catalog advertises list/edit/rm/move/clear. Enqueueing those words
+          // is what sent them to the model. Handle them before the slash handler.
           reportSlashCommand(gw, parsed.name, getUiState().sid)
+          const plan = planQueueSlash(slash.display, slash.command)
 
-          const saved = journaled(() => composerActions.enqueue(queued.text, queued.display, destination, submission.attachments))
+          if (plan.kind === 'enqueue') {
+            const preview = plan.display.slice(0, 50)
 
-          if (saved) { sys(`queued: "${queued.display.slice(0, 50)}${queued.display.length > 50 ? '…' : ''}"`) }
+            const saved = journaled(() =>
+              composerActions.enqueue(plan.text, plan.display, destination, submission.attachments)
+            )
+
+            if (saved) {
+              sys(`queued: "${preview}${plan.display.length > 50 ? '…' : ''}"`)
+            }
+          } else {
+            composerActions.clearIn()
+            sys(
+              applyQueuePlan(plan, {
+                items: composerRefs.queueRef.current,
+                refresh: () => composerActions.setQueueEdit(null),
+                removeAt: index => composerActions.removeQueue(index),
+                rows: composerState.queuedDisplay
+              })
+            )
+          }
         } else {
           // Attachment commands capture the cleared composer's revision.
           composerActions.clearIn()
@@ -400,6 +437,9 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
         return shellExec(full.slice(1).trim())
       }
+
+      // The user row shows each chip and expands it from these payloads.
+      stagePastes(full, submission.text, submissionTokens)
 
       const live = getUiState()
 
@@ -484,6 +524,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       appendMessage,
       composerActions,
       composerRefs,
+      composerState.queuedDisplay,
       gw,
       handleBusyInput,
       interpolate,
@@ -500,8 +541,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
       if (composerState.completions.length) {
         const row = composerState.completions[composerState.compIdx]
 
-        const next = completionToApplyOnSubmit(value, row?.text, composerState.compReplace, name =>
-          Boolean(findSlashCommand(name))
+        // A command typed in full (Ink's own, or any registry name, messaging-only ones too) runs as
+        // typed: Enter must not swap it for the completer's top row (`/platform` -> `/platforms`).
+        const next = completionToApplyOnSubmit(
+          value,
+          row?.text,
+          composerState.compReplace,
+          name => Boolean(findSlashCommand(name)) || isRegistrySlashCommand(name, $slashCatalog.get())
         )
 
         if (next !== null) {
@@ -510,6 +556,12 @@ export function useSubmission(opts: UseSubmissionOptions) {
       }
 
       if (!value.trim() && !composerState.inputBuf.length) {
+        // An image-only rewind has no text until its first chip lands.
+        if (composerRefs.deferRestoreSubmit?.current?.(value)) {
+          return
+        }
+
+        cancelPendingRewind(sys)
         const live = getUiState()
         const now = Date.now()
         const doubleTap = now - lastEmptyAt.current < DOUBLE_ENTER_MS
@@ -519,8 +571,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
           // Force-send: keep busy when a message is queued so the settle edge
           // drains it once (no race). Empty queue = plain Stop → 'ready'.
           const hasQueued = composerRefs.queueRef.current.length > 0
+          // A confirmed admission has already left the local queue. Double Enter still
+          // advances the owner's FIFO in that case, rather than stopping automation.
+          const userStop = !hasQueued && !live.info?.pending_submissions?.some(row => row.status === 'queued')
 
-          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued })
+          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued, userStop })
         }
 
         if (doubleTap && live.sid && composerRefs.queueRef.current.length) {
@@ -536,6 +591,9 @@ export function useSubmission(opts: UseSubmissionOptions) {
       }
 
       lastEmptyAt.current = 0
+      // An expanded paste goes out as a chip again: the transcript shows the
+      // chip, the model gets the text as edited.
+      value = composerActions.collapsePaste(value)
 
       if (value.endsWith('\\')) {
         composerActions.setInputBuf(prev => [...prev, value.slice(0, -1)])
@@ -543,7 +601,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return composerActions.setInput('')
       }
 
-      dispatchSubmission([...composerState.inputBuf, value].join('\n'))
+      const full = [...composerState.inputBuf, value].join('\n')
+
+      if (!/^[/!]/.test(full.trimStart()) && composerRefs.deferRestoreSubmit?.current?.(value)) {
+        return
+      }
+
+      dispatchSubmission(full)
     },
     [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
   )

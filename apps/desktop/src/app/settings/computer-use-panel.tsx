@@ -23,6 +23,7 @@ interface ComputerUsePanelProps {
   onConfiguredChange?: () => void
   /** Invalidate the sibling provider matrix after a target write succeeds. */
   onTargetChange?: () => void
+  setupRevision?: number
   /** The exact Capabilities (connection, profile) scope this panel edits. */
   profile?: ProfileScope
 }
@@ -88,7 +89,12 @@ function PermissionRow({ granted, label, hint }: { granted: boolean | null; labe
  * Binary install/upgrade stays in the cua-driver provider's post-setup runner
  * below this card (the generic ToolsetConfigPanel).
  */
-export function ComputerUsePanel({ onConfiguredChange, onTargetChange, profile }: ComputerUsePanelProps) {
+export function ComputerUsePanel({
+  onConfiguredChange,
+  onTargetChange,
+  profile,
+  setupRevision
+}: ComputerUsePanelProps) {
   const { t } = useI18n()
   const [status, setStatus] = useState<ComputerUseStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -118,7 +124,7 @@ export function ComputerUsePanel({ onConfiguredChange, onTargetChange, profile }
     }
   }, [profile])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     scopeGenerationRef.current += 1
     activeRef.current = true
@@ -126,13 +132,16 @@ export function ComputerUsePanel({ onConfiguredChange, onTargetChange, profile }
     setStatus(null)
     setGranting(false)
     setSavingTarget(false)
-    void refresh()
 
     return () => {
       activeRef.current = false
       requestGenerationRef.current += 1
     }
   }, [refresh])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh, setupRevision])
 
   const selectTarget = useCallback(
     async (target: ComputerUseTarget) => {
@@ -197,7 +206,7 @@ export function ComputerUsePanel({ onConfiguredChange, onTargetChange, profile }
       for (let attempt = 0; attempt < 150 && activeRef.current; attempt += 1) {
         await new Promise(resolve => window.setTimeout(resolve, 1500))
 
-        if (!activeRef.current) {
+        if (!activeRef.current || scopeGeneration !== scopeGenerationRef.current) {
           break
         }
 
@@ -216,7 +225,7 @@ export function ComputerUsePanel({ onConfiguredChange, onTargetChange, profile }
 
       if (activeRef.current && scopeGeneration === scopeGenerationRef.current) {
         await refresh()
-        onConfiguredChange?.()
+        if (activeRef.current && scopeGeneration === scopeGenerationRef.current) onConfiguredChange?.()
       }
     } catch (err) {
       if (activeRef.current && scopeGeneration === scopeGenerationRef.current) {
@@ -324,7 +333,7 @@ export function ComputerUsePanel({ onConfiguredChange, onTargetChange, profile }
               attributed to the process that drives your Mac.
             </p>
           ) : (
-            <p className="text-[0.72rem] text-muted-foreground">{PLATFORM_NOTE[status.platform] ?? ''}</p>
+            <p className="text-[0.72rem] text-muted-foreground">{PLATFORM_NOTE[status.driver_platform === 'windows' ? 'win32' : status.platform] ?? ''}</p>
           )}
           {status.version && <p className="text-[0.68rem] text-muted-foreground/80">{status.version}</p>}
         </div>

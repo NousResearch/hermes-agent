@@ -1,0 +1,23 @@
+name: school-feeds-mcp
+title: School Feeds MCP
+repo: https://github.com/ishank26/school-feeds-mcp
+sha: "2b1cced0502357f167f3d2039e8c84c35803f6c9"
+version: "0.1.0"
+description: >-
+  Summarize locally exported Brightwheel and ParentSquare school emails and calendar events.
+  Disclosure — this portable plugin launches a stdio server via uv, which may download Python and
+  locked PyPI dependencies on first start. The server reads only user-supplied EML and ICS exports
+  in its profile data directory. It never contacts the school apps, reads credentials, writes exports,
+  or sends telemetry. No live sync or recurring-event expansion. Returned content goes to the
+  configured Hermes model.
+maintainer: ishank26
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/ishank26/school-feeds-mcp/blob/2b1cced0502357f167f3d2039e8c84c35803f6c9/README.md
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

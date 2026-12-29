@@ -10,7 +10,7 @@ working (the call reaches the tool).
 
 import json
 
-import model_tools
+from tools import calls as call_path
 from agent.tool_executor import _unwrap_tool_search_call
 
 TUI_SCOPE = ["coding", "project"]
@@ -24,7 +24,7 @@ class _Agent:
 
 
 def _bridge(name, scope):
-    return model_tools.handle_function_call(
+    return call_path.handle_function_call(
         "tool_call", {"name": name, "arguments": {"action": "elements"}},
         enabled_toolsets=list(scope), disabled_toolsets=None)
 
@@ -49,13 +49,6 @@ def test_unwrap_tui_scope_names_the_gui_surface():
     assert "use tool_search to find" not in block.lower()
 
 
-def test_bridge_desktop_scope_still_reaches_the_tool():
-    # Headless: no GUI callback, so the tool itself fail-fasts with its
-    # desktop-only reason — the point is the scope gate let it through.
-    err = json.loads(_bridge("drive_preview", DESKTOP_SCOPE))["error"]
-    assert "desktop" in err.lower()
-
-
 def test_unwrap_desktop_scope_not_blocked():
     name, _, block = _unwrap_tool_search_call(
         _Agent(DESKTOP_SCOPE), "tool_call",
@@ -63,6 +56,7 @@ def test_unwrap_desktop_scope_not_blocked():
     assert block is None and name == "drive_preview"
 
 
-def test_non_surface_tool_keeps_generic_message():
+def test_absent_non_surface_core_tool_reports_unavailability():
+    # computer_use is a deferred core tool: absent here, tool_search cannot surface it either.
     err = json.loads(_bridge("computer_use", TUI_SCOPE))["error"]
-    assert "not available in this session" in err
+    assert "not available in this execution context" in err

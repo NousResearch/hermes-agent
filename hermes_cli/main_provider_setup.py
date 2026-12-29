@@ -60,15 +60,15 @@ _AUX_TASKS: list[tuple[str, str, str]] = [
     ("memory_query_rewrite", "Memory query rewrite", "memory retrieval queries"),
     ("tts_audio_tags", "TTS audio tags", "Gemini TTS tag insertion"),
     ("voice_chat", "Voice chat", "spoken voice-mode replies"),
-    ("skills_hub", "Skills hub", "skills search/install"),
     ("triage_specifier", "Triage specifier", "kanban spec fleshing"),
     ("kanban_decomposer", "Kanban decomposer", "task decomposition"),
     ("profile_describer", "Profile describer", "auto profile descriptions"),
-    ("curator", "Curator", "skill-usage review pass")]
+    ("curator", "Curator", "skill-usage review pass"),
+    ("group_router", "Group router", "who answers in auto-routed Group Chats")]
 
 # Special non-auxiliary task surfaced in the same picker: subagent delegation. Routing lives
 # under top-level `delegation.*` (NOT `auxiliary.delegation`) because delegate_task spawns full
-# child agents via tools/delegate_tool.py::_resolve_delegation_credentials(), which reads that
+# child agents via agent/subagents/config.py::_resolve_delegation_credentials(), which reads that
 # section directly. "auto" means "inherit the parent agent" and is stored as empty strings —
 # never persist the literal "auto", or it would be resolved as a provider name.
 _DELEGATION_TASK_KEY = "delegation"
@@ -164,10 +164,13 @@ def _save_aux_choice(task: str, *, provider: str, model: str = "", base_url: str
         provider = "" if provider == "auto" else provider
     else:
         entry = _ensure_dict_section(_ensure_dict_section(cfg, "auxiliary"), task)
+    from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
+    clear_aux_credentials_on_route_change(entry, provider, base_url)
     entry["provider"] = provider
     entry["model"] = model or ""
     entry["base_url"] = base_url or ""
-    entry["api_key"] = api_key or ""
+    from hermes_cli.config_secret_refs import aux_api_key_env, secret_ref_for
+    entry["api_key"] = secret_ref_for(aux_api_key_env(task), api_key or "")
     if reasoning_effort is not None and _aux_task_takes_reasoning(task):
         entry["reasoning_effort"] = reasoning_effort
     save_config(cfg)
@@ -192,8 +195,9 @@ def _prompt_aux_reasoning_effort(task: str, current: str) -> Optional[str]:
     effort; wording from #105431 by @fangliquanflq) and "Provider default" for aux tasks."""
     from hermes_constants import VALID_REASONING_EFFORTS
     label = "Inherit parent" if task == _DELEGATION_TASK_KEY else "Provider default"
+    # No route here to vouch for GPT-6.3 Astra's ``persistent``: it is offered with a model pick only.
     return _prompt_reasoning_effort_selection(
-        list(VALID_REASONING_EFFORTS), current_effort=current, default_label=label)
+        [lv for lv in VALID_REASONING_EFFORTS if lv != "persistent"], current_effort=current, default_label=label)
 
 
 def _reset_aux_to_auto() -> int:
@@ -210,6 +214,11 @@ def _reset_aux_to_auto() -> int:
         if entry.get("provider") not in {None, "", auto}:
             entry["provider"] = auto
             changed = True
+        # The reset route's key pointers must not wait in the block for the next provider pick,
+        # which would hand them to that provider (#141832). api_key is reset with the fields below.
+        for field in ("key_env", "api_key_env", "api_mode"):
+            if entry.pop(field, None):
+                changed = True
         for field in ("model", "base_url", "api_key", "reasoning_effort"):
             # Reset = the shipped default: "" everywhere except a slot that ships one (voice_chat: none).
             default = str((defaults.get(task) or {}).get(field) or "") if isinstance(defaults.get(task), dict) else ""
@@ -234,7 +243,7 @@ def _aux_config_menu() -> None:
     while True:
         cfg = load_config()
         _say("", "  Auxiliary models — side-task routing", "",
-             "  Side tasks (vision, compression, web extraction, etc.) default",
+             "  Side tasks (vision, compression, title generation, etc.) default",
              '  to your main chat model.  "auto" means "use my main model" —',
              "  Hermes only falls back to a lightweight backend (OpenRouter,",
              "  Nous Portal) if the main model is unavailable.  Override a",
@@ -372,7 +381,12 @@ def _aux_flow_custom_endpoint(task: str, task_cfg: dict) -> None:
     effort = (_prompt_aux_reasoning_effort(task, _aux_effort_word(task_cfg))
               if _aux_task_takes_reasoning(task) else None)
 
-    _save_aux_choice(task, provider="custom", model=model, base_url=url, api_key=api_key, reasoning_effort=effort)
+    try:
+        _save_aux_choice(task, provider="custom", model=model, base_url=url, api_key=api_key,
+                         reasoning_effort=effort)
+    except ValueError as exc:  # .env write-locked: the refusal names the variable, never the key
+        print(f"  ✗ {exc}")
+        return
     print(f"{display_name}: custom ({_short_url(url)})" + (f" · {model}" if model else "")
           + (f" · reasoning {effort}" if effort else ""))
 
@@ -492,7 +506,10 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
                           key_env=""):
     """Save a custom endpoint to ``custom_providers`` in config.yaml, deduplicated by base_url (an
     existing entry gets model / context_length / api_mode updated). *key_env* set means the caller
-    already wrote the key to ``.env``; the entry references it instead of inlining the secret.
+    already wrote the key to ``.env``; the entry references it instead of inlining the secret. A
+    literal *api_key* for a NEW entry is written to ``.env`` under the endpoint's name and the entry
+    gets ``key_env`` (#77471); a ``${VAR}`` reference is kept as given and existing entries are
+    never migrated.
 
     See #69449.
     """
@@ -529,6 +546,9 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
 
     name = name or _auto_provider_name(base_url)
     entry = {"name": name, "base_url": base_url}
+    if api_key and not key_env:
+        from hermes_cli.config_secret_refs import endpoint_api_key_env, secret_key_env_for
+        key_env = secret_key_env_for(endpoint_api_key_env(base_url), api_key, base_url)
     if key_env:
         entry["key_env"] = key_env
     elif api_key:
@@ -591,7 +611,7 @@ def _prompt_reasoning_effort_selection(efforts, current_effort="", *, default_la
     """Prompt for a reasoning effort. Returns a level, 'none', "" (only with *default_label*: the
     "use the provider default" row), or None to keep current."""
     deduped = list(dict.fromkeys(str(effort).strip().lower() for effort in efforts if str(effort).strip()))
-    canonical_order = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+    canonical_order = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
     ordered = [effort for effort in canonical_order if effort in deduped]
     ordered.extend(effort for effort in deduped if effort not in canonical_order)
     if not ordered:
@@ -663,8 +683,8 @@ def _offer_reasoning_after_pick(model_before: str, saves_before: int) -> None:
 
 def _prompt_main_reasoning_effort(model: str, provider: str) -> None:
     """The effort step every ``hermes model`` flow shares: after a main-model pick, offer the
-    model's supported levels (Copilot publishes a per-model set; everything else gets the full
-    ladder) and persist ``agent.reasoning_effort``. Skipped when the catalog says the route has
+    model's supported levels (a profile may declare a per-model set via ``setup_reasoning_efforts``;
+    everything else gets the full ladder) and persist ``agent.reasoning_effort``. Skipped when the catalog says the route has
     no reasoning control; "Skip" leaves the current value alone."""
     from hermes_cli.config import load_config, save_config
     from hermes_cli.setup import _current_reasoning_effort, _set_reasoning_effort
@@ -684,9 +704,11 @@ def _main_model_reasoning_efforts(model: str, provider: str) -> Optional[list[st
     """Levels to offer for *model* on *provider*: None when the route has no reasoning control."""
     from hermes_constants import VALID_REASONING_EFFORTS
     slug = (provider or "").strip().lower()
-    if slug == "copilot":
-        from hermes_cli.models import github_model_reasoning_efforts
-        return github_model_reasoning_efforts(model) or None
+    from providers import get_provider_profile
+    profile = get_provider_profile(slug) if slug else None
+    declared = profile.setup_reasoning_efforts(model) if profile and profile.setup_reasoning_efforts else None
+    if declared is not None:
+        return list(declared) or None
     try:
         from agent.models_dev import get_model_capabilities
         meta = get_model_capabilities(slug, model)
@@ -694,7 +716,8 @@ def _main_model_reasoning_efforts(model: str, provider: str) -> Optional[list[st
         meta = None
     if meta is not None and meta.supports_reasoning is False:
         return None
-    return list(VALID_REASONING_EFFORTS)
+    from hermes_cli.reasoning_persistent import filter_persistent
+    return list(filter_persistent(VALID_REASONING_EFFORTS, provider, model))
 
 
 def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "", existing_source: str = "") -> tuple:
@@ -733,7 +756,7 @@ def _prompt_api_key(pconfig, existing_key: str, provider_id: str = "", existing_
     # Already configured — offer K / R / C
     from hermes_cli.env_loader import format_secret_source_suffix
     source_suffix = format_secret_source_suffix(key_env) if key_env else ""
-    print(f"  {pconfig.name} API key: {existing_key[:8]}... ✓{source_suffix}")
+    print(f"  {pconfig.name} API key: configured ✓{source_suffix}")
     if not key_env:
         # Nothing we can rewrite; just acknowledge and move on.
         print()

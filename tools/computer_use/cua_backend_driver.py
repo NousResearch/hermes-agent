@@ -58,109 +58,75 @@ def _valid_mcp_args(invocation: Any) -> Optional[list[str]]:
 def _has_path_separator(value: str) -> bool:
     return os.sep in value or (os.altsep is not None and os.altsep in value)
 
-def _runtime_host() -> Tuple[str, bool]:
-    """Python host platform and whether its Linux kernel is WSL."""
-    try:
-        from hermes_constants import is_wsl
-        wsl = bool(is_wsl())
-    except Exception:
-        wsl = False
-    return sys.platform, wsl
-
 def computer_use_target() -> str:
-    """Profile-scoped ``computer_use.target`` (``auto`` when absent)."""
-    try:
-        from hermes_cli.config import load_config
-        raw = ((load_config() or {}).get("computer_use") or {}).get("target", "auto")
-    except Exception:
-        raw = "auto"
-    return str(raw or "auto").strip().lower()
+    """Profile-scoped target; auto keeps legacy resolution. Changes require a backend restart."""
+    from hermes_constants import is_wsl
+    target = str(_cb()._computer_use_cfg().get("target", "auto") or "auto").strip().lower()
+    if target not in _COMPUTER_USE_TARGETS:
+        raise ValueError("computer_use.target must be auto, windows, or linux")
+    if target == "windows" and sys.platform != "win32" and not (sys.platform == "linux" and is_wsl()):
+        raise ValueError("The Windows Computer Use target requires native Windows or WSL interop")
+    if target == "linux" and sys.platform != "linux":
+        raise ValueError("The Linux Computer Use target requires Linux or WSL")
+    return target
 
-def resolved_cua_driver_platform(driver_cmd: Optional[str], *, host_platform: Optional[str] = None) -> Optional[str]:
-    """Platform of the executable actually reached by *driver_cmd*; follows PATH entries and symlinks."""
-    if not driver_cmd:
-        return None
-    platform = host_platform or _runtime_host()[0]
-    resolved = shutil.which(driver_cmd) or driver_cmd
-    actual = os.path.realpath(resolved)
-    if platform == "win32" or actual.lower().endswith(".exe"):
-        return "windows"
-    return "macos" if platform == "darwin" else "linux"
+def is_windows_driver(command: Optional[str]) -> bool:
+    """Use the executable's platform, including a POSIX symlink to a Windows executable."""
+    return bool(command) and (sys.platform == "win32" or
+        os.path.realpath(command if _has_path_separator(command) else shutil.which(command) or command).lower().endswith(".exe"))
+
+def computer_use_selection_identity() -> tuple[str, str, str]:
+    """Read routing inputs only. Never run discovery under the session cache lock."""
+    cfg = _cb()._computer_use_cfg()
+    return (str(cfg.get("target") or "auto").strip().lower(),
+            os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip(), str(cfg.get("capability_manifest") or ""))
+
+
+def targets_windows_host() -> bool:
+    """Check routing without probing PM or launching a process on each tool call."""
+    target = computer_use_target()
+    return sys.platform == "linux" and (target == "windows" or (
+        target == "auto" and is_windows_driver(os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip())))
+
 
 def _wsl_windows_path_to_posix(path: str) -> str:
-    """Translate a Windows absolute manifest command to its DrvFS ``/mnt/<drive>/...`` form when Hermes runs in WSL
-    (a Windows cua-driver manifest can report ``C:\\...`` while Hermes spawns via POSIX). Non-Windows paths and
-    non-WSL hosts are returned unchanged."""
-    if not re.match(r"^[A-Za-z]:[\\/]", path):
+    """Translate Windows manifest/install paths; wslpath respects custom automount roots."""
+    from hermes_constants import is_wsl
+    if not re.match(r"^[A-Za-z]:[\\/]", path) or not is_wsl():
         return path
-    _, wsl = _runtime_host()
-    win = PureWindowsPath(path)
-    drive = (win.drive or "").rstrip(":").lower()
-    if not wsl or not drive:
-        return path
-    # ``wslpath`` honors nonstandard automount roots; fall back to the historical /mnt mapping.
-    wslpath = shutil.which("wslpath")
-    if wslpath:
+    if wslpath := shutil.which("wslpath"):
         try:
-            proc = subprocess.run([wslpath, "-u", path], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                  timeout=3.0, encoding="utf-8", errors="replace")
+            proc = _cb()._run_quiet([wslpath, "-u", path], timeout=3.0)
             converted = (proc.stdout or "").strip()
             if proc.returncode == 0 and converted.startswith("/") and "\n" not in converted:
                 return converted
         except (OSError, subprocess.SubprocessError):
             pass
-    return os.path.join("/mnt", drive, *(str(part) for part in win.parts[1:]))
-
-class _WslDiscoveryUnavailable(RuntimeError):
-    """A transient or incomplete Windows install-location probe."""
+    win = PureWindowsPath(path)
+    return os.path.join("/mnt", win.drive.rstrip(":").lower(), *win.parts[1:])
 
 @functools.lru_cache(maxsize=1)
-def _cached_wsl_windows_install_paths() -> Tuple[str, ...]:
-    """Official Windows install paths for the current Windows user, translated into WSL paths.
+def _wsl_windows_install_paths() -> Tuple[str, ...]:
+    """Cache successful Windows-root discovery only; exceptions remain retryable.
 
-    The PowerShell program is fixed and noninteractive; output is JSON and every returned value is
-    bounded and validated as an absolute drive path before it is used.
+    Keep Windows paths in the cache so a transient wslpath failure cannot freeze
+    an incorrect /mnt mapping on hosts with a custom automount root.
     """
     powershell = shutil.which("powershell.exe")
     if not powershell:
-        raise _WslDiscoveryUnavailable("PowerShell is unavailable through WSL interop")
+        raise OSError("Windows PowerShell is unavailable through WSL interop")
     script = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
-              "@{LocalAppData=[Environment]::GetFolderPath('LocalApplicationData');"
-              "UserProfile=[Environment]::GetFolderPath('UserProfile')}|ConvertTo-Json -Compress")
-    try:
-        proc = subprocess.run(
-            [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=5.0,
-            encoding="utf-8", errors="replace", env=_cb().sanitized_cua_driver_env())
-        data = json.loads((proc.stdout or "").lstrip("\ufeff").strip()) if proc.returncode == 0 else {}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
-        raise _WslDiscoveryUnavailable("Windows install-location probe failed") from exc
-
-    def clean(key: str) -> Optional[str]:
-        value = data.get(key) if isinstance(data, dict) else None
-        if not isinstance(value, str) or len(value) > 1024 or not re.fullmatch(r"[A-Za-z]:[\\/][^\x00-\x1f]*", value):
-            return None
-        return value.rstrip("\\/")
-
-    local, profile = clean("LocalAppData"), clean("UserProfile")
-    if not local or not profile:
-        raise _WslDiscoveryUnavailable("Windows install-location probe returned incomplete paths")
-    windows_paths = [
-        str(PureWindowsPath(local) / "Programs" / "Cua" / "cua-driver" / "bin" / "cua-driver.exe"),
-        str(PureWindowsPath(profile) / ".local" / "bin" / "cua-driver.exe"),
-    ]
-    return tuple(_wsl_windows_path_to_posix(path) for path in windows_paths)
-
-def _wsl_windows_install_paths() -> List[str]:
-    """Cache successful discovery only; a failed interop probe remains retryable."""
-    try:
-        return list(_cached_wsl_windows_install_paths())
-    except _WslDiscoveryUnavailable:
-        return []
-
-
-def is_windows_driver(command: Optional[str]) -> bool:
-    return resolved_cua_driver_platform(command) == "windows"
+              "@([Environment]::GetFolderPath('LocalApplicationData'),"
+              "[Environment]::GetFolderPath('UserProfile'))|ConvertTo-Json -Compress")
+    proc = _cb()._run_quiet([powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                          timeout=5.0, env=_cb().sanitized_cua_driver_env())
+    roots = json.loads((proc.stdout or "").lstrip("\ufeff")) if proc.returncode == 0 else None
+    if (not isinstance(roots, list) or len(roots) != 2 or any(
+            not isinstance(p, str) or len(p) > 1024 or not re.fullmatch(r"[A-Za-z]:[\\/][^\x00-\x1f]*", p)
+            for p in roots)):
+        raise ValueError("Windows install-directory discovery failed")
+    return (str(PureWindowsPath(roots[0]) / "Programs" / "Cua" / "cua-driver" / "bin" / "cua-driver.exe"),
+            str(PureWindowsPath(roots[1]) / ".local" / "bin" / "cua-driver.exe"))
 
 
 def _wsl_windows_pm_target() -> str:
@@ -168,79 +134,48 @@ def _wsl_windows_pm_target() -> str:
     return "win32-" + {"amd64": "x64", "arm64": "arm64"}[native_arch()]
 
 
-def _candidate_cua_driver_commands(override: Optional[str] = None, *, target: Optional[str] = None,
-                                   runtime_host: Optional[Tuple[str, bool]] = None) -> List[str]:
+def resolve_cua_driver_cmd(override: Optional[str] = None) -> Optional[str]:
+    """Read the selected pin or explicit Windows host without acquiring packages."""
     from pm import installed_package, staged_package
 
+    target = computer_use_target()
     configured = (override if override is not None else os.environ.get(_CUA_DRIVER_CMD_ENV, "")).strip()
     if configured:
-        return [configured]
-    target = computer_use_target() if target is None else target
-    platform, wsl = runtime_host or _runtime_host()
-    if target == "windows" and platform == "linux" and wsl:
+        candidates = [configured]
+    elif target == "windows" and sys.platform == "linux":
         staged = staged_package("cua-driver", _wsl_windows_pm_target())
         if staged and staged.binary:
-            return [str(staged.binary)]
-        if shutil.which("cua-driver.exe"):
-            return ["cua-driver.exe"]
-        return ["cua-driver.exe", *_wsl_windows_install_paths()]
-    installed = installed_package("cua-driver")
-    return [str(installed.binary)] if installed and installed.binary else []
-
-def _resolve_cua_driver_selection(override: Optional[str] = None, *,
-                                  runtime_host: Optional[Tuple[str, bool]] = None) -> Tuple[str, Optional[str], Optional[str], Optional[str]]:
-    """Return ``(target, driver_platform, command, error)`` for the active profile."""
-    target = computer_use_target()
-    platform, wsl = runtime_host or _runtime_host()
-    configured = (override if override is not None else os.environ.get(_CUA_DRIVER_CMD_ENV, "")).strip()
-    if target not in _COMPUTER_USE_TARGETS:
-        return target, None, None, f"invalid computer_use.target {target!r}; expected auto, windows, or linux"
-    if target == "windows" and not (platform == "win32" or (platform == "linux" and wsl)):
-        return target, None, None, "computer_use.target 'windows' requires native Windows or WSL"
-    if target == "linux" and platform != "linux":
-        return target, None, None, "computer_use.target 'linux' requires a Linux or WSL guest"
-
-    mismatch: Optional[str] = None
-    mismatch_platform: Optional[str] = None
-    mismatch_command: Optional[str] = None
-    candidates = _candidate_cua_driver_commands(override, target=target, runtime_host=(platform, wsl))
-    for expanded in map(os.path.expanduser, candidates):
-        if wsl:
-            expanded = _wsl_windows_path_to_posix(expanded)
+            candidates = [str(staged.binary)]
+        elif shutil.which("cua-driver.exe"):
+            candidates = ["cua-driver.exe"]
+        else:
+            try:
+                candidates = ["cua-driver.exe", *_wsl_windows_install_paths()]
+            except (OSError, subprocess.SubprocessError, ValueError):
+                candidates = ["cua-driver.exe"]
+    else:
+        installed = installed_package("cua-driver")
+        # PM already selected the native binary. Preserve its path for doctor
+        # even if the installation needs repair and PATH lookup would fail.
+        binary = str(installed.binary) if installed and installed.binary else None
+        if target != "auto" and binary and is_windows_driver(binary) != (target == "windows"):
+            return None
+        return binary
+    for candidate in candidates:
+        expanded = _wsl_windows_path_to_posix(os.path.expanduser(candidate))
         resolved = shutil.which(expanded)
-        if resolved:
-            command = expanded if _has_path_separator(expanded) else resolved
-            driver_platform = resolved_cua_driver_platform(command, host_platform=platform)
-            if target != "auto" and driver_platform != target:
-                mismatch_platform, mismatch_command = driver_platform, command
-                mismatch = (f"selected executable {command!r} is a {driver_platform or 'unknown-platform'} driver, "
-                            f"but computer_use.target is {target!r}")
-                continue
-            if driver_platform == "windows" and platform == "linux":
-                from tools.bot_desktop.runtime import published_env
-                if published_env():
-                    return target, driver_platform, command, ("This profile has an active Linux Bot Screen; "
-                                                              "stop it or use a separate profile for Windows-host Computer Use")
-            return target, driver_platform, command, None
-    if configured:
-        prefix = f"{_CUA_DRIVER_CMD_ENV}={configured!r}"
-        return (target, mismatch_platform, mismatch_command,
-                f"{prefix} conflicts with computer_use.target {target!r}: {mismatch}" if mismatch else f"{prefix} was not found")
-    label = "Windows" if target == "windows" else "Linux" if target == "linux" else "compatible"
-    return target, mismatch_platform, mismatch_command, mismatch or f"{label} cua-driver was not found"
-
-def computer_use_selection_identity() -> Tuple[str, Optional[str], Optional[str], Optional[str]]:
-    """Stable identity used by status and live backend-cache invalidation."""
-    return _resolve_cua_driver_selection()
-
-def computer_use_target_error() -> Optional[str]:
-    """Actionable target-selection failure, or ``None`` when a compatible driver resolves."""
-    return computer_use_selection_identity()[3]
-
-def resolve_cua_driver_cmd(override: Optional[str] = None) -> Optional[str]:
-    """Resolve the target-compatible cua-driver; an override is authoritative and fails closed on conflict."""
-    _, _, command, error = _resolve_cua_driver_selection(override)
-    return None if error else command
+        if not resolved:
+            continue
+        windows = is_windows_driver(resolved)
+        if target != "auto" and windows != (target == "windows"):
+            continue
+        if windows and sys.platform == "linux":
+            from bots.desktop.runtime import published_env
+            if published_env():
+                raise ValueError("This profile has an active Linux Bot Screen; stop it or use a separate "
+                                 "profile for Windows-host Computer Use")
+        return expanded if _has_path_separator(expanded) else resolved
+    return None
 
 def cua_driver_binary_available() -> bool:
     """True if PM or an explicit override selects a local driver."""
@@ -319,7 +254,7 @@ def cua_driver_runtime_contract_status(binary: Optional[str] = None) -> dict[str
     """Report whether a local driver can host Hermes' 0.20 integration."""
     resolved = binary or resolve_cua_driver_cmd()
     version: Optional[str] = None
-    reason = (computer_use_target_error() if binary is None else None) or "cua-driver is not installed"
+    reason = "cua-driver is not installed"
     if resolved:
         try:
             result = _cb()._run_driver(resolved, "manifest", timeout=15.0 if sys.platform == "win32" else 5.0)

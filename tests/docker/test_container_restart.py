@@ -1,6 +1,6 @@
 """Container-restart survives per-profile gateway registrations.
 
-The s6 dynamic scandir at /run/service/ lives on tmpfs and is wiped
+The s6 gateway scandir at /run/hermes-service/ lives on tmpfs and is wiped
 on every container restart. Phase 4 Task 4.0's container_boot module
 + cont-init.d/02-reconcile-profiles regenerate the service slots from
 $HERMES_HOME/profiles/<name>/gateway_state.json on every boot and
@@ -54,7 +54,7 @@ def restart_container(request, built_image: str):
     safe = request.node.name.replace("[", "_").replace("]", "_")
     name = f"hermes-restart-{safe}"
     volume = f"hermes-restart-vol-{safe}"
-    _docker("rm", "-f", name)
+    _docker("rm", "-f", "-v", name)
     _docker("volume", "rm", "-f", volume)
     _docker("volume", "create", volume, timeout=10).check_returncode()
     r = _docker(
@@ -71,7 +71,7 @@ def restart_container(request, built_image: str):
     # readiness signal.
     wait_for_log(name, "/opt/data/logs/container-boot.log", "profile=default")
     yield name
-    _docker("rm", "-f", name)
+    _docker("rm", "-f", "-v", name)
     _docker("volume", "rm", "-f", volume)
 
 
@@ -96,11 +96,11 @@ def test_stopped_gateway_stays_stopped_after_restart(restart_container: str) -> 
 
     # Slot exists.
     assert wait_for_path(
-        container, "/run/service/gateway-writer", kind="d", deadline_s=10.0,
+        container, "/run/hermes-service/gateway-writer", kind="d", deadline_s=10.0,
     )
 
     # Down marker present.
-    r = docker_exec_sh(container, "test -f /run/service/gateway-writer/down")
+    r = docker_exec_sh(container, "test -f /run/hermes-service/gateway-writer/down")
     assert r.returncode == 0, "down marker missing despite prior_state=stopped"
 
 

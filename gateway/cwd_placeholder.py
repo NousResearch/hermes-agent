@@ -9,7 +9,7 @@ Docker with workspace mounting still needs an explicit host path signal
 
 from __future__ import annotations
 
-CWD_PLACEHOLDERS = frozenset({".", "auto", "cwd"})
+from hermes_cli.terminal_env import TERMINAL_CWD_PLACEHOLDERS as CWD_PLACEHOLDERS
 
 
 def resolve_placeholder_terminal_cwd(

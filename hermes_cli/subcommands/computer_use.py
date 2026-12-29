@@ -35,13 +35,14 @@ def _cu_status(args) -> int:
     _exit_if_plugin_backend()
     import os as _os
     from hermes_cli.tools_config_cua import _cua_driver_contract_status, _cua_version_summary
-    from tools.computer_use.cua_backend_driver import computer_use_selection_identity, is_windows_driver, resolve_cua_driver_cmd
+    from tools.computer_use.cua_backend_driver import is_windows_driver, resolve_cua_driver_cmd
 
-    target, driver_platform, _selected, target_error = computer_use_selection_identity()
-    print(f"Computer Use target: {target}; driver platform: {driver_platform or 'unresolved'}")
-    if target_error:
-        print(f"  {target_error}")
-    path = resolve_cua_driver_cmd()
+    try:
+        path = resolve_cua_driver_cmd()
+    except ValueError as exc:
+        print(f"cua-driver target error: {exc}", file=sys.stderr)
+        return 1
+
     override = _os.environ.get("HERMES_CUA_DRIVER_CMD", "").strip()
     if not path:
         print("cua-driver: not installed")
@@ -100,7 +101,8 @@ def _cu_perms_status(args) -> None:
         print(f"Computer Use is not supported on {st['platform']}.")
         sys.exit(1)
     if not st["installed"]:
-        print("cua-driver: not installed. Run: hermes computer-use install")
+        print(f"cua-driver: {st['error']}" if st["error"] else
+              "cua-driver: not installed. Run: hermes computer-use install")
         sys.exit(1)
     glyph = lambda v: "✅" if v is True else ("❌" if v is False else "•")
     print(f"cua-driver: {st['version'] or 'installed'} ({st['platform']})")

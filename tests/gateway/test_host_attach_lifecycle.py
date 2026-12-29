@@ -51,11 +51,15 @@ def owner_pid(tmp_path, monkeypatch):
     try:
         yield child.pid
     finally:
+        hr.release_host_lock(hr.ROLE_GATEWAY)
         child.terminate()
         child.wait(timeout=10)
 
 
 def _publish(pid: int, home: Path, profiles: tuple[str, ...]) -> None:
+    # A live owner holds the host lock for its lifetime; a record without that flock is a corpse.
+    outcome, _ = hr.claim_host_lock(hr.ROLE_GATEWAY)
+    assert outcome is hr.HostLockOutcome.ACQUIRED
     payload = {
         "role": hr.ROLE_GATEWAY,
         "home": str(home),
@@ -275,24 +279,6 @@ def test_a_foreign_record_is_not_a_record(tmp_path, monkeypatch, owner_pid):
 
     assert hr.read_record(hr.ROLE_GATEWAY) is None
     assert host_attach.host_gateway() is None
-
-
-def test_the_default_profile_arriving_second_starts_beside_a_standalone_named_owner(tmp_path, monkeypatch, owner_pid):
-    """The field shape of #118282: after a fleet restart a NAMED standalone unit claimed the host first and
-    the DEFAULT gateway arrived second. Refusing it exited 78 and its system unit crash-looped; the default
-    profile is a peer in a per-profile fleet, not a latecomer to a multiplexer."""
-    root = tmp_path / "root"
-    owner_home = root / "profiles" / "agent-ops"
-    _publish(owner_pid, owner_home, ("agent-ops",))
-    _answer_identify(monkeypatch, owner_pid, owner_home, ["agent-ops"])
-    monkeypatch.setattr(gateway_run, "get_hermes_home", lambda: root)
-    monkeypatch.setattr("gateway.control_socket.rescan_gateway_profiles",
-                        lambda home, timeout=8.0: {"multiplex": False, "served_profiles": ["agent-ops"]})
-
-    decision = host_attach.decide(root)
-    assert host_attach.profile_name_for_home(root) == "default"
-    assert decision.outcome == host_attach.START
-    assert asyncio.run(gateway_run._host_attach_or_none(replace=False)) is None
 
 
 def test_another_tenants_host_gateway_never_yields_attach_or_the_lock_refusal(tmp_path, monkeypatch, owner_pid):

@@ -72,13 +72,22 @@ def test_dispatch_inline_rpc_does_not_block_under_gil_pressure(server):
         released.wait(timeout=5)
         return server._ok(rid, {"sessions": []})
 
+    def slow_catalog(rid, params):
+        released.wait(timeout=5)
+        return server._ok(rid, {
+            "pairs": [], "sub": {}, "canon": {}, "commands": {}, "categories": [],
+            "skills": {}, "skill_count": 0, "warning": "", "plugin_discovery_error": "",
+            "plugin_commands": {}, "plugin_busy_commands": [], "retired": {},
+        })
+
     server._methods["session.list"] = server._methods["session.save"] = slow_session_list
+    server._methods["commands.catalog"] = slow_catalog
     server._methods["fast.check"] = lambda rid, params: server._ok(rid, {"ok": True})
 
     t0 = time.monotonic()
-    # session.list / session.save (a full stored-session read) are in _LONG_HANDLERS → dispatch returns None immediately
+    # session.list / session.save / commands.catalog are in _LONG_HANDLERS → dispatch returns None immediately
     assert [server.dispatch({"id": m, "method": m, "params": p})
-            for m, p in (("session.list", {}), ("session.save", {"session_id": "s"}))] == [None] * 2
+            for m, p in (("session.list", {}), ("session.save", {"session_id": "s"}), ("commands.catalog", {}))] == [None] * 3
 
     # fast.check is inline → dispatch runs it synchronously and returns the result
     fast_resp = server.dispatch({"id": "fast", "method": "fast.check", "params": {}})

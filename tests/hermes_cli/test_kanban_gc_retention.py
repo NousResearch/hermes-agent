@@ -132,6 +132,29 @@ def test_cmd_gc_never_removes_the_workspaces_root_itself(board):
     assert (sibling / "work.txt").exists()
 
 
+def test_shared_workspace_resolved_once_per_check(board, monkeypatch):
+    from hermes_cli import kanban_db_workspace as kbw
+
+    shared = kb.workspaces_root() / "shared"
+    shared.mkdir(parents=True)
+    with kbc.connect_closing() as conn:
+        for i in range(5):
+            kb.create_task(conn, title=str(i), workspace_kind="dir", workspace_path=str(shared))
+        seen, resolve = [], Path.resolve
+
+        def counted(path, *args, **kwargs):
+            if path == shared:
+                seen.append(path)
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", counted)
+        for exclude in (True, False):
+            seen.clear()
+            assert not kbw._conn_uses_path(conn, "old", str(shared.parent / "free"), exclude_task_id=exclude)
+            assert seen == [shared]
+            assert kbw._conn_uses_path(conn, "old", kbw._path_key(shared.resolve()), exclude_task_id=exclude)
+
+
 def _shared_scratch(conn) -> tuple[str, str, Path]:
     archived = kb.create_task(conn, title="archived sharer")
     live = kb.create_task(conn, title="live sharer")
@@ -158,6 +181,36 @@ def _deferred_reasons(conn, task_id: str) -> list:
         (task_id, "workspace_cleanup_deferred_shared"),
     ).fetchall()
     return [json.loads(r["payload"])["reason"] for r in rows]
+
+
+def test_gc_keeps_nested_live_workspace_until_last_user_finishes(board):
+    with kbc.connect_closing() as conn:
+        archived, live, parent = _shared_scratch(conn)
+        child = parent / "build" / "worker"
+        child.mkdir(parents=True)
+        note = child / "draft.txt"
+        note.write_text("live work", encoding="utf-8")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET workspace_path=? WHERE id=?", (str(child), live))
+    assert kanban_ops._cmd_gc(_args()) == 0
+    assert note.read_text(encoding="utf-8") == "live work"
+    with kbc.connect_closing() as conn:
+        assert _deferred_reasons(conn, archived) == ["shared"]
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (live,))
+    assert kanban_ops._cmd_gc(_args()) == 0
+    assert not parent.exists()
+
+
+def test_gc_does_not_confuse_a_common_prefix_with_a_child(board):
+    with kbc.connect_closing() as conn:
+        _, live, parent = _shared_scratch(conn)
+        sibling = parent.with_name(parent.name + "-other")
+        sibling.mkdir()
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET workspace_path=? WHERE id=?", (str(sibling), live))
+    assert kanban_ops._cmd_gc(_args()) == 0
+    assert sibling.exists() and not parent.exists()
 
 
 def test_cmd_gc_keeps_a_scratch_dir_a_live_task_still_uses(board):

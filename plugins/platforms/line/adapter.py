@@ -35,16 +35,18 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote as _urlquote
 
+from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms._shared import (
-    get_scoped_secret as _get_scoped_secret, seed_extra_from_env as _seed_extra_from_env, send_error
+    get_scoped_secret as _get_scoped_secret, secrets_match, seed_extra_from_env as _seed_extra_from_env, send_error
 )
 from gateway.platforms.base import (
-    gateway_trust_env, BasePlatformAdapter, SendResult,
+    gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
     cache_video_from_bytes_async,
 )
-from gateway.platforms.helpers import MessageDeduplicator, cancel_task
+from gateway.platforms.helpers import (
+    MD_LINK_LABEL, STAR_EMPHASIS_RULES, MessageDeduplicator, cancel_task, link_label_and_url, strip_prose_markdown)
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -89,13 +91,10 @@ _FALLBACK_PNG_PREVIEW = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
     "890000000d49444154789c63000100000005000100377a7ff20000000049454e"
     "44ae426082")
-# Markdown LINE can't render, applied in order (code blocks first so their content survives).
+# Markdown LINE can't render, applied in order to the prose around code.
 _MD_STRIP_RULES: tuple[tuple[re.Pattern, Any], ...] = (
-    (re.compile(r"```[a-zA-Z0-9_+-]*\n?(.*?)```", re.DOTALL), lambda m: m.group(1).rstrip("\n")),
-    (re.compile(r"`([^`]+)`"), r"\1"),
-    (re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)"), lambda m: f"{m.group(1)} ({m.group(2)})"),
-    (re.compile(r"\*\*(.+?)\*\*"), r"\1"),
-    (re.compile(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)"), r"\1"),
+    (re.compile(r"\[(" + MD_LINK_LABEL + r")\]\((https?://[^\s)]+)\)"), link_label_and_url),
+    *STAR_EMPHASIS_RULES,
     (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
     (re.compile(r"^[\s]*[-*+]\s+", re.MULTILINE), "• "))
 
@@ -109,9 +108,13 @@ def strip_markdown_preserving_urls(text: str) -> str:
     """
     if not text:
         return text
-    for pattern, repl in _MD_STRIP_RULES:
-        text = pattern.sub(repl, text)
-    return text
+
+    def strip(prose: str) -> str:
+        for pattern, repl in _MD_STRIP_RULES:
+            prose = pattern.sub(repl, prose)
+        return prose
+
+    return strip_prose_markdown(text, strip)
 
 
 def split_for_line(text: str, max_chars: int = LINE_SAFE_BUBBLE_CHARS) -> list[str]:
@@ -144,8 +147,7 @@ def verify_line_signature(body: bytes, signature: str, channel_secret: str) -> b
         expected = base64.b64encode(digest).decode("utf-8")
     except Exception:
         return False
-    # Bytes: compare_digest raises TypeError on non-ASCII str, and the header is raw.
-    return hmac.compare_digest(expected.encode(), signature.encode())
+    return secrets_match(signature, expected)
 
 
 class State(enum.Enum):
@@ -160,6 +162,7 @@ class State(enum.Enum):
 @dataclass
 class _CacheEntry:
     state: State
+    chat_id: str
     payload: Any = None
 
 
@@ -174,7 +177,7 @@ class RequestCache:
 
     def register_pending(self, chat_id: str) -> str:
         rid = str(uuid.uuid4())
-        self._entries[rid] = _CacheEntry(state=State.PENDING)
+        self._entries[rid] = _CacheEntry(state=State.PENDING, chat_id=chat_id)
         return rid
 
     def get(self, request_id: str) -> Optional[_CacheEntry]:
@@ -260,8 +263,12 @@ class _LineClient:
             logger.debug("LINE loading indicator failed: %s", exc)
 
     async def fetch_content(self, message_id: str) -> bytes:
+        # LINE message ids are numeric; anything else would rewrite the authenticated URL path.
+        if not (isinstance(message_id, str) and message_id.isascii() and message_id.isdigit()
+                and str(int(message_id)) == message_id):
+            raise ValueError("LINE content: invalid message id")
         async with self._session(30.0) as session:
-            url = LINE_CONTENT_URL_FMT.format(message_id=message_id)
+            url = LINE_CONTENT_URL_FMT.format(message_id=int(message_id))
             async with session.get(url, headers={"Authorization": f"Bearer {self._token}"}) as resp:
                 if resp.status >= 400:
                     raise RuntimeError(f"LINE content {resp.status}")
@@ -559,10 +566,10 @@ class LineAdapter(BasePlatformAdapter):
             if local_path:
                 media_urls, media_types = [local_path], [media_type]
             text = f"[{msg_type}]"
-        elif msg_type == "sticker":
-            text = f"[sticker: {', '.join(msg['keywords'])}]" if msg.get("keywords") else "[sticker]"
+        elif msg_type == "sticker":  # sticker keywords and a place's title/address are not the sender's words
+            text = inert_references(f"[sticker: {', '.join(msg['keywords'])}]") if msg.get("keywords") else "[sticker]"
         elif msg_type == "location":
-            text = f"[location: {msg.get('title', '')} {msg.get('address', '')}]".strip()
+            text = inert_references(f"[location: {msg.get('title', '')} {msg.get('address', '')}]".strip())
         else:
             text = f"[unsupported message type: {msg_type}]"
         if chat_type == "dm" and self._client:  # best-effort typing indicator (DM only)
@@ -574,17 +581,46 @@ class LineAdapter(BasePlatformAdapter):
             text=text, message_type=_LINE_MESSAGE_TYPES.get(msg_type, MessageType.TEXT), source=source_obj,
             raw_message=event, message_id=message_id, media_urls=media_urls, media_types=media_types))
 
+    async def _may_answer_postback(self, source: dict[str, Any]) -> bool:
+        """The gateway's current verdict for the tapping sender. Postbacks are answered here, not by the
+        gateway's message handler, so this asks for the verdict a message from *source* would get: same
+        user-id fallback, configured bot flag and profile route. No runner, no answer."""
+        runner: Any = self.gateway_runner
+        if runner is None:
+            return False
+        chat_id, chat_type = _resolve_chat(source)
+        sender = self.build_source(chat_id=chat_id, chat_type=chat_type, user_id=source.get("userId", "") or chat_id)
+        identity = self._canonicalize(sender)
+        if sender.profile_route_rejected:
+            return False
+        # Under multiplexing the check prepares the receiving bot's profile itself, and still answers when a
+        # reload invalidates it meanwhile. Only a standalone gateway's check needs a scope (read off the loop).
+        multiplexed = identity is not None and identity.multiplexed
+        try:
+            async with contextlib.nullcontext() if multiplexed else runner._async_profile_scope_for_source(sender):
+                return bool(await runner._authorize_source_prepared(sender))
+        except SystemExit:  # ConfigBackendUnavailable: this tap only, not the webhook's later events or the gateway
+            logger.warning("LINE: cannot check access for a postback; ignoring it", exc_info=True)
+            return False
+
     async def _handle_postback_event(self, event: dict[str, Any]) -> None:
         """User tapped the slow-LLM postback button — deliver the cached payload. READY replies (push
         fallback) and ERROR replies settle the entry; DELIVERED / PENDING just re-issue their notice."""
         reply_token = event.get("replyToken", "")
         chat_id, _ = _resolve_chat(event.get("source") or {})
+        if not await self._may_answer_postback(event.get("source") or {}):
+            logger.info("LINE: ignoring postback from unauthorized source %s", event.get("source"))
+            return
         try:
             parsed = json.loads((event.get("postback") or {}).get("data", "") or "")
         except (TypeError, json.JSONDecodeError):
             return
         request_id = parsed.get("request_id", "") if parsed.get("action") == "show_response" else ""
         entry = self._cache.get(request_id) if request_id else None
+        if entry is not None and entry.chat_id != chat_id:
+            # A request id is a routing handle, not a capability: another chat
+            # holding it gets the same answer as for an unknown id (SECURITY.md §2.6).
+            entry = None
         if not self._client or not reply_token:
             return
         if entry is None:
@@ -738,9 +774,7 @@ class LineAdapter(BasePlatformAdapter):
         for token, (path, exp) in list(self._media_tokens.items()):
             if now > exp:
                 self._media_tokens.pop(token, None)
-                if path in self._media_temp_paths:
-                    self._media_temp_paths.discard(path)
-                    _unlink_quietly(path)
+                self._expire_link(path)
         resolved = str(Path(file_path).resolve())
         token = secrets.token_urlsafe(32)
         self._media_tokens[token] = (resolved, now + self._media_ttl)
@@ -761,7 +795,21 @@ class LineAdapter(BasePlatformAdapter):
         return f"{base}{DEFAULT_MEDIA_PATH_PREFIX}/{token}/{_urlquote(filename, safe='')}"
 
     def _serve_file(self, path: Path) -> str:
-        return self._media_url(self._register_media(str(path.resolve())), path.name)
+        resolved = path.resolve()
+        # LINE fetches after send returns, when the gateway drops its private staging
+        # directory. Keep an independent link for this URL, not a second media copy.
+        if str(resolved) in self.staged_media_paths.get():
+            link = Path(tempfile.gettempdir()).resolve() / f"line-{secrets.token_hex(16)}{resolved.suffix}"
+            os.link(resolved, link)
+            token = self._register_media(str(link), cleanup=True)
+            asyncio.get_running_loop().call_later(self._media_ttl, self._expire_link, str(link))
+            return self._media_url(token, path.name)
+        return self._media_url(self._register_media(str(resolved)), path.name)
+
+    def _expire_link(self, path: str) -> None:
+        if path in self._media_temp_paths:
+            self._media_temp_paths.discard(path)
+            _unlink_quietly(path)
 
     def _missing_public_url(self) -> bool:
         """True when no LINE_PUBLIC_URL is set and the bind host is wildcard/dual-stack ``None``."""
@@ -885,11 +933,10 @@ class LineAdapter(BasePlatformAdapter):
             try:
                 await self._client.push(chat_id, batches[i])
             except Exception as exc:
-                if i > 0:
-                    logger.warning("LINE: push for follow-up batch failed: %s", exc)
-                elif text:
-                    logger.error("LINE: push send failed: %s", exc)
-                return SendResult(success=False, error=str(exc))
+                shown = describe_proxy_error(exc, env_proxy_for_redaction(LINE_PUSH_URL, trust_env=gateway_trust_env())) or str(exc)  # the text may echo the proxy URL
+                if i > 0 or text:
+                    logger.log(logging.WARNING if i > 0 else logging.ERROR, "LINE: push %s failed: %s", "for follow-up batch" if i > 0 else "send", shown)
+                return SendResult(success=False, error=shown)
         return SendResult(success=True, message_id=None)
 
 
@@ -947,8 +994,8 @@ async def _standalone_send(
     try:
         await _LineClient(token).push(chat_id, messages)
         return {"success": True, "message_id": None}
-    except Exception as exc:
-        return send_error(str(exc))
+    except Exception as exc:  # the text may echo the proxy URL: it reaches the model
+        return send_error(describe_proxy_error(exc, env_proxy_for_redaction(LINE_PUSH_URL, trust_env=gateway_trust_env())) or str(exc))
 
 
 _SETUP_PROMPTS = (  # (env var, prompt, masked)
@@ -978,6 +1025,8 @@ def interactive_setup() -> None:
 def register(ctx) -> None:
     ctx.register_platform(
         name="line", label="LINE", adapter_factory=lambda cfg: LineAdapter(cfg), check_fn=check_requirements,
+        dashboard_description="Use Hermes from LINE via the LINE Messaging API webhook.",
+        docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/line",
         validate_config=validate_config, is_connected=is_connected,
         required_env=["LINE_CHANNEL_ACCESS_TOKEN", "LINE_CHANNEL_SECRET"], install_hint="pip install aiohttp",
         setup_fn=interactive_setup, env_enablement_fn=_env_enablement, cron_deliver_env_var="LINE_HOME_CHANNEL",

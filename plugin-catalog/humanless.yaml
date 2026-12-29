@@ -1,0 +1,16 @@
+name: humanless
+repo: https://github.com/usehumanless/integrations
+subdir: hermes
+sha: f95e179c8586bb866f39f98dcc6f85b5a4b7bc0a
+title: Humanless
+description: "Check whether a staging email arrived. Disclosure — sends the inbox ID, a start time and your Humanless API key to api.usehumanless.com each time the agent checks for an email, and runs without asking first. The service can return the full message to the plugin, but only the delivery status and time reach the agent, and the plugin saves nothing. It does not create inboxes or send email. Humanless plan limits apply."
+maintainer: Humanless
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+version: "1.0.0"
+capabilities:
+  provides_tools: [humanless_email_delivery]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [HUMANLESS_API_KEY]

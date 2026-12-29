@@ -35,7 +35,7 @@ SUGGESTIONS_FILE: Optional[Path] = None
 _suggestions_lock = threading.Lock()
 
 # Cap pending suggestions so the list never becomes a nag wall; when full, new ones are dropped.
-MAX_PENDING = 5
+MAX_PENDING = 6
 
 VALID_SOURCES = frozenset({"catalog", "blueprint", "usage", "integration"})
 _STATUS_PENDING = "pending"

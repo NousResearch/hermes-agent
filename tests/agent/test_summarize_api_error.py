@@ -185,3 +185,25 @@ def test_key_quoted_in_a_provider_error_is_masked_on_every_path(monkeypatch, wra
         err.response = SimpleNamespace(text=text)
         summary = AIAgent._summarize_api_error(err)
         assert summary.startswith("HTTP 403") and key[:16] not in summary
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Registration failed: 403 <!doctype html><html><title>403 Forbidden</title></html>", "403 Forbidden"),
+        ("502 Bad Gateway: <!doctype html><html><body>raw markup</body></html>", ""),
+        ("HTTP 502 Bad Gateway: <html><title>502</title></html>", "502"),
+        ("Error code: 502 - {'error': '<!doctype html><html><title>502</title></html>'}", "502"),
+        ("\ufeff<!doctype html>", ""),
+        ("<!-- proxy note -->\n<!doctype html>", ""),
+        ("HTTP 502: <!doctype html>", ""),
+        ("Model output contained invalid <html tag in JSON", None),
+        ("Invalid prompt: expected <html> tag to be closed", None),
+        ("Parser error: expected <!doctype declaration at byte 0", None),
+        ("<!-- unclosed comment <!doctype html>", None),
+    ],
+)
+def test_html_page_title_handles_wrapped_pages_and_rejects_prose(text, expected):
+    from agent.api_error_summary import html_page_title
+
+    assert html_page_title(text) == expected

@@ -149,10 +149,8 @@ def test_exhausted_plan_quota_429_names_the_reset_window_not_wait_a_minute():
     assert "Wait a minute" in plain["final_response"] and "resets in" not in plain["final_response"]
 
 
-def test_invalid_response_stamps_reason_from_embedded_provider_code():
-    """An HTTP-200 body carrying a 429 is rate limiting for the UI, not 'unknown'."""
+def _exhaust_invalid_response(response):
     agent = _Agent()
-    response = SimpleNamespace(error=SimpleNamespace(code=429, metadata={"provider_name": "Acme"}), choices=[])
     verdict = retry_invalid_response(
         agent, response=response, error_details=["no choices"],
         _retry=SimpleNamespace(restart_with_redirected_messages=False), thinking_spinner=None,
@@ -161,9 +159,350 @@ def test_invalid_response_stamps_reason_from_embedded_provider_code():
         api_start_time=0.0, api_duration=0.4, effective_task_id="t", turn_id="turn",
     )
     assert verdict.action == "return"
-    result = verdict.result
+    return agent, verdict.result
+
+
+def test_invalid_response_stamps_reason_from_embedded_provider_code():
+    """An HTTP-200 body carrying a 429 is rate limiting for the UI, not 'unknown'."""
+    response = SimpleNamespace(error=SimpleNamespace(code=429, metadata={"provider_name": "Acme"}), choices=[])
+    _agent, result = _exhaust_invalid_response(response)
     assert result["failure_reason"] == "rate_limit"
     assert "Acme" in result["final_response"]
+    assert "Provider said:" not in result["final_response"]
+    assert "namespace(" not in result["final_response"]
+
+
+_HTML_SUMMARY = "Service temporarily unavailable (HTML error page returned)"
+_SYNTHETIC_SECRET_TAIL = "FAKESECRET1234567890abcdefghijklmnop"
+_SYNTHETIC_KEY = f"sk-proj-{_SYNTHETIC_SECRET_TAIL}"
+
+
+@pytest.mark.parametrize(
+    "response, expected_hint, expected_text, expected_suffix, forbidden, check_cli_copy",
+    [
+        pytest.param(
+            SimpleNamespace(
+                error=SimpleNamespace(code=429, message="Provider account quota exceeded", metadata={"provider_name": "Acme"}),
+                choices=[],
+            ),
+            "rate limited by upstream provider (429)",
+            "Provider account quota exceeded",
+            None,
+            (),
+            True,
+            id="namespace_error_message",
+        ),
+        pytest.param(
+            SimpleNamespace(
+                error={"code": 429, "message": "Provider account quota exceeded", "metadata": {"provider_name": "Acme"}},
+                choices=[],
+            ),
+            "rate limited by upstream provider (429)",
+            "Provider account quota exceeded",
+            None,
+            (),
+            True,
+            id="dict_error_message",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=502, message="<!doctype html><html><body>502</body></html>"), choices=[]),
+            "upstream server error (502, 0s)",
+            _HTML_SUMMARY,
+            None,
+            ("<!doctype", "<html", "<body>"),
+            False,
+            id="html_lowercase_doctype",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=502, message="<HTML><BODY>502</BODY></HTML>"), choices=[]),
+            "upstream server error (502, 0s)",
+            _HTML_SUMMARY,
+            None,
+            ("<HTML", "<html", "<BODY"),
+            False,
+            id="html_uppercase_no_title",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=502, message="<!DOCTYPE html><html><title>502 Bad Gateway</title></html>"), choices=[]),
+            "upstream server error (502, 0s)",
+            _HTML_SUMMARY,
+            None,
+            ("<!DOCTYPE", "<html", "<title>"),
+            False,
+            id="html_with_title",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=400, message="Model output contained invalid <html tag in JSON"), choices=[]),
+            "upstream error (code 400, 0s)",
+            "Model output contained invalid <html tag in JSON",
+            None,
+            (_HTML_SUMMARY,),
+            False,
+            id="prose_html_tag_preserved",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=400, message="Invalid prompt: expected <html> tag to be closed"), choices=[]),
+            "upstream error (code 400, 0s)",
+            "Invalid prompt: expected <html> tag to be closed",
+            None,
+            (_HTML_SUMMARY,),
+            False,
+            id="prose_expected_html_preserved",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=502, message="502 Bad Gateway: <!doctype html><html><body>raw markup</body></html>"), choices=[]),
+            "upstream server error (502, 0s)",
+            _HTML_SUMMARY,
+            None,
+            ("<!doctype", "<html", "<body>", "raw markup"),
+            False,
+            id="html_prefixed_502",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=502, message="\ufeff<!doctype html>"), choices=[]),
+            "upstream server error (502, 0s)",
+            _HTML_SUMMARY,
+            None,
+            ("<!doctype", "\ufeff"),
+            False,
+            id="html_bom_prefix",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=500, message="line1\n  line2 " + "x" * 200), choices=[]),
+            "upstream server error (500, 0s)",
+            "line1 line2",
+            "...",
+            (),
+            False,
+            id="multiline_and_long_truncated",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=500, message="word " * 40), choices=[]),
+            "upstream server error (500, 0s)",
+            "word",
+            "word...",
+            (" ...",),
+            False,
+            id="trailing_whitespace_trimmed_before_ellipsis",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=500, message="a" * 145 + " " * 10), choices=[]),
+            "upstream server error (500, 0s)",
+            "a" * 145,
+            "a" * 145,
+            ("...",),
+            False,
+            id="trailing_spaces_only_no_ellipsis",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=401, message=f"Invalid key {_SYNTHETIC_KEY}"), choices=[]),
+            "upstream error (code 401, 0s)",
+            "Invalid key sk-pro",
+            None,
+            (_SYNTHETIC_KEY, "FAKESECRET1234567890"),
+            False,
+            id="synthetic_api_key_redacted",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=401, message=f"Invalid sk-proj-\n{_SYNTHETIC_SECRET_TAIL}"), choices=[]),
+            "upstream error (code 401, 0s)",
+            "Invalid sk-pro",
+            None,
+            ("FAKESECRET1234567890",),
+            False,
+            id="whitespace_split_key_newline_redacted",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=401, message=f"Invalid sk-proj-\t{_SYNTHETIC_SECRET_TAIL}"), choices=[]),
+            "upstream error (code 401, 0s)",
+            "Invalid sk-pro",
+            None,
+            ("FAKESECRET1234567890",),
+            False,
+            id="whitespace_split_key_tab_redacted",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=401, message="a" * 140 + f" {_SYNTHETIC_KEY}"), choices=[]),
+            "upstream error (code 401, 0s)",
+            "...",
+            "a...",
+            ("sk-proj", "FAKESECRET", "mnop", " ..."),
+            False,
+            id="synthetic_key_straddling_limit_space",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=401, message="Failed: https://api.example.test/v1?api_key=fake_query_secret_9876543210"), choices=[]),
+            "upstream error (code 401, 0s)",
+            "api_key=***",
+            None,
+            ("fake_query_secret_9876543210",),
+            False,
+            id="url_query_secret_redacted",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=401, message="Bad Cookie:\nsession=fake_cookie_val_1234567890"), choices=[]),
+            "upstream error (code 401, 0s)",
+            "Cookie: ***",
+            None,
+            ("fake_cookie_val_1234567890",),
+            False,
+            id="multiline_cookie_header_redacted",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=500, message="\x1b]0;spoofed title\x07real error"), choices=[]),
+            "upstream server error (500, 0s)",
+            "real error",
+            None,
+            ("\x1b", "\x07"),
+            False,
+            id="ansi_osc_stripped",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=500, message="error \u202etxet desrever"), choices=[]),
+            "upstream server error (500, 0s)",
+            "error txet desrever",
+            None,
+            ("\u202e",),
+            False,
+            id="bidi_override_stripped",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=500, message="err\U000e0069\U000e0067msg"), choices=[]),
+            "upstream server error (500, 0s)",
+            "errmsg",
+            None,
+            ("\U000e0069", "\U000e0067"),
+            False,
+            id="unicode_tag_stripped",
+        ),
+    ],
+)
+def test_invalid_response_surfaces_cleaned_provider_message(
+    response, expected_hint, expected_text, expected_suffix, forbidden, check_cli_copy,
+):
+    """Terminal invalid-response output surfaces sanitized, single-line, redacted provider text (#135637)."""
+    from hermes_cli.cli_chat_error_copy import chat_error_response
+
+    agent, result = _exhaust_invalid_response(response)
+    first_line = result["error"].splitlines()[0]
+    for surface in (result["final_response"], result["error"]):
+        assert expected_hint in surface
+        assert "Provider said:" in surface
+        assert expected_text in surface
+        assert "\n" not in surface.split("Provider said: ", 1)[1]
+        for bad in forbidden:
+            assert bad not in surface
+    assert "\n" not in result["error"]
+    assert expected_text in first_line
+    if expected_suffix is not None:
+        snippet = result["error"].split("Provider said: ", 1)[1]
+        assert snippet.endswith(expected_suffix)
+        assert len(snippet) <= 153
+    if check_cli_copy:
+        assert result["failure_reason"] == "rate_limit"
+        panel = chat_error_response(
+            result["error"], provider=agent.provider, model=agent.model, failure_reason=result["failure_reason"],
+        )
+        assert expected_text in panel
+
+
+@pytest.mark.parametrize(
+    "response, patched_msg, expected_hint, expected_reason, forbidden",
+    [
+        pytest.param(
+            SimpleNamespace(choices=[]), None, "fast response (0.4s) — likely rate limited", "invalid_response", (),
+            id="missing_error_unknown",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=429, metadata={"provider_name": "Acme"}), choices=[]),
+            None, "rate limited by upstream provider (429)", "rate_limit", ("namespace(",),
+            id="namespace_missing_message",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=429, message=""), choices=[]),
+            None, "rate limited by upstream provider (429)", "rate_limit", ("namespace(",),
+            id="empty_message",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=429, message="   \n\t  "), choices=[]),
+            None, "rate limited by upstream provider (429)", "rate_limit", ("namespace(",),
+            id="whitespace_only_message",
+        ),
+        pytest.param(
+            SimpleNamespace(error={"code": 429, "metadata": {"provider_name": "Acme"}}, choices=[]),
+            None, "rate limited by upstream provider (429)", "rate_limit", ("{'code':",),
+            id="dict_missing_message",
+        ),
+        pytest.param(
+            SimpleNamespace(error={"code": 429, "message": "   "}, choices=[]),
+            None, "rate limited by upstream provider (429)", "rate_limit", ("{'code':",),
+            id="dict_whitespace_only_message",
+        ),
+        pytest.param(
+            SimpleNamespace(choices=[]), "Unknown", "rate limited by upstream provider (429)", "invalid_response", (),
+            id="sentinel_unknown",
+        ),
+        pytest.param(
+            SimpleNamespace(choices=[]), "Unknown error", "rate limited by upstream provider (429)", "invalid_response", (),
+            id="sentinel_unknown_error",
+        ),
+        pytest.param(
+            SimpleNamespace(choices=[]), "rate limited by upstream provider (429)",
+            "rate limited by upstream provider (429)", "invalid_response", (),
+            id="exact_hint_duplicate",
+        ),
+        pytest.param(
+            SimpleNamespace(choices=[]), "RATE LIMITED BY UPSTREAM PROVIDER (429)",
+            "rate limited by upstream provider (429)", "invalid_response", (),
+            id="case_variant_hint_duplicate",
+        ),
+        pytest.param(
+            SimpleNamespace(error=SimpleNamespace(code=401, message="a" * 140 + f":{_SYNTHETIC_KEY}"), choices=[]),
+            None,
+            "upstream error (code 401, 0s)",
+            "invalid_response",
+            ("sk-proj", "FAKESECRET", "mnop"),
+            id="secret_straddling_limit_colon_omitted_cleanly",
+        ),
+        pytest.param(
+            SimpleNamespace(
+                error=SimpleNamespace(
+                    code=401,
+                    message=(
+                        "err -----BEGIN RSA PRIVATE KEY-----\n"
+                        "MIIEowIBAAKCAQEA0FAKEBASE64BODY1234567890abcdefghijklmnopqrstuv\n"
+                        "wxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+/1234567890abcdefghijkl"
+                    ),
+                ),
+                choices=[],
+            ),
+            None,
+            "upstream error (code 401, 0s)",
+            "invalid_response",
+            ("0FAKEBASE64BODY", "PRIVATE KEY"),
+            id="partial_pem_omitted_cleanly",
+        ),
+    ],
+)
+def test_invalid_response_omits_empty_or_duplicate_provider_message(
+    response, patched_msg, expected_hint, expected_reason, forbidden, monkeypatch,
+):
+    """Uninformative, duplicate, or wholly redacted-away provider text never adds noise (#135637)."""
+    if patched_msg is not None:
+        monkeypatch.setattr(
+            "agent.turn_recovery.describe_invalid_response",
+            lambda _agent, _resp, _dur: (patched_msg, "Acme", expected_hint),
+        )
+    _agent, result = _exhaust_invalid_response(response)
+    for surface in (result["final_response"], result["error"]):
+        assert expected_hint in surface
+        assert "Provider said:" not in surface
+        assert "Unknown" not in surface
+        for bad in forbidden:
+            assert bad not in surface
+    assert result["failure_reason"] == expected_reason
+    assert result["failure_retryable"] is True
+    assert build_error_surface_from_result(result)["layer"] == LAYER_PROVIDER
 
 
 def test_outer_loop_error_copy_has_no_apology_and_routes_to_gateway_layer():

@@ -55,9 +55,32 @@ def is_provider_stream_parse_error(error: BaseException) -> bool:
 def html_page_title(text: str) -> Optional[str]:
     """The ``<title>`` of an HTML page found in *text*, ``""`` when the page has none; None when *text*
     carries no HTML page."""
-    if not re.search(r"<!doctype|<html", text, re.IGNORECASE):
+    # Match an HTML document marker anywhere (MCP/HTTP/SDK wrappers prefix the body),
+    # while requiring start-of-body placement (past BOM, optional HTTP/SDK prefix, and
+    # comments) or a real document tag so prose mentioning ``<html>`` is not misclassified.
+    marker = re.search(r"<!doctype\s+html\b|<html(?=[\s>/]|$)", text, re.IGNORECASE)
+    if not marker:
         return None
-    m = re.search(r"<title[^>]*>([^<]+)</title>", text, re.IGNORECASE)
+    lead = re.match(
+        r"[\s\ufeff]*(?:(?:HTTP(?:/\d(?:\.\d)?)?\s+\d{3}|Error code:\s*\d{3})\s*[-:]\s*)?",
+        text,
+        re.IGNORECASE,
+    )
+    pos = lead.end() if lead else 0
+    while text.startswith("<!--", pos):
+        end = text.find("-->", pos + 4)
+        if end == -1:
+            return None
+        pos = end + 3
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    if marker.start() != pos and not re.search(
+        r"</?(?:head|body|title|meta|link|script|style)\b|</html>",
+        text[marker.end():],
+        re.IGNORECASE,
+    ):
+        return None
+    m = re.search(r"<title[^>]*>([^<]+)</title>", text[marker.start():], re.IGNORECASE)
     return " ".join(m.group(1).split()) if m else ""
 
 

@@ -334,6 +334,44 @@ class InvalidResponseVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+_INVALID_RESPONSE_HTML_SUMMARY = "Service temporarily unavailable (HTML error page returned)"
+_INVALID_RESPONSE_MSG_LIMIT = 150
+_INVALID_RESPONSE_PLACEHOLDERS = frozenset({"unknown", "unknown error"})
+
+
+def _invalid_response_detail(error_msg: str, failure_hint: str) -> str:
+    """Append a redacted, single-line, bounded provider message to ``failure_hint`` when useful."""
+    if not error_msg:
+        return failure_hint
+    from functools import partial
+
+    from agent.api_error_summary import html_page_title
+    from agent.redact import redact_sensitive_text
+    from agent.redaction.cut import hidden_head
+    from utils.text import sanitize_display_text, strip_tool_metadata_text
+
+    if html_page_title(error_msg) is not None:
+        cleaned = _INVALID_RESPONSE_HTML_SUMMARY
+    else:
+        raw = error_msg.strip()
+        if not raw:
+            return failure_hint
+        # Redact raw text before collapsing whitespace so control-split tokens and partial PEM
+        # blocks stay intact for redact_sensitive_text; strip controls before joining lines.
+        hide = partial(redact_sensitive_text, redact_url_credentials=True)
+        head = hidden_head(raw, _INVALID_RESPONSE_MSG_LIMIT, hide)
+        cleaned = " ".join(strip_tool_metadata_text(sanitize_display_text(head)).split())
+        if cleaned:
+            # Second cheap pass catches multiline headers (Cookie:/X-API-Key:) once collapsed.
+            cleaned = hide(cleaned)
+            if len(raw) > _INVALID_RESPONSE_MSG_LIMIT:
+                cleaned += "..."
+    lowered = cleaned.strip().lower()
+    if not lowered or lowered in _INVALID_RESPONSE_PLACEHOLDERS or lowered in failure_hint.lower():
+        return failure_hint
+    return f"{failure_hint}. Provider said: {cleaned}"
+
+
 def retry_invalid_response(
     agent: Any, *, response: Any, error_details: Any, _retry: Any, thinking_spinner: Any,
     messages: Any, api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
@@ -423,15 +461,16 @@ def retry_invalid_response(
             if provider_name in ("Unknown", "") or provider_name.startswith("model=")
             else provider_name
         )
+        _detail = _invalid_response_detail(error_msg, _failure_hint)
         _final_response = site_copy(
-            "invalid_response", label=_label, attempts=max_retries, detail=_failure_hint,
+            "invalid_response", label=_label, attempts=max_retries, detail=_detail,
         )
         return _verdict("return", stamp_failure({
             "final_response": _final_response,
             "messages": messages,
             "completed": False,
             "api_calls": api_call_count,
-            "error": f"Invalid API response after {max_retries} retries: {_failure_hint}",
+            "error": f"Invalid API response after {max_retries} retries: {_detail}",
             "failed": True,
         }, invalid_response_failure_reason(response), True))
 

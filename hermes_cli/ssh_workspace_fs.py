@@ -336,9 +336,21 @@ parent={q_parent}
 tmp={q_temp}
 if [ ! -d "$parent" ]; then printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; fi
 if [ -e "$target" ] && [ ! -f "$target" ]; then printf '__HERMES_FS_ERROR__:ENOTREG\\n'; exit 45; fi
+# The new file takes the old one's mode and, where the account may set it, its owner, as a local save does
+# (GNU, then BSD stat; a link gives its file's). Until then only this account can read the staged copy.
+mode= owner=
+if [ -f "$target" ]; then
+  umask 077
+  mode=$(stat -L -c %a "$target" 2>/dev/null || stat -L -f %Mp%Lp "$target" 2>/dev/null)
+  owner=$(stat -L -c %u:%g "$target" 2>/dev/null || stat -L -f %u:%g "$target" 2>/dev/null)
+fi
 trap 'rm -f "$tmp"' EXIT HUP INT TERM
 # A dropped connection looks like the end of the content to cat: swap only the whole of it.
-cat > "$tmp" && [ "$(wc -c < "$tmp")" -eq {encoded_size} ] && mv -f "$tmp" "$target"
+cat > "$tmp" && [ "$(wc -c < "$tmp")" -eq {encoded_size} ] || exit 1
+# Mode last: a change of owner clears set-id bits.
+[ -z "$owner" ] || chown "$owner" "$tmp" 2>/dev/null
+[ -z "$mode" ] || chmod "$mode" "$tmp" 2>/dev/null
+mv -f "$tmp" "$target"
 """
         result = self._execute(command, stdin_data=content)
         if result.get("returncode") != 0 or result.get("stdin_error"):

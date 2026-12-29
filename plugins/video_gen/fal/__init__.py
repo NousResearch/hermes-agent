@@ -192,6 +192,13 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                             "xai/grok-imagine-video/text-to-video", "xai/grok-imagine-video/image-to-video", duration_int=True,
                             image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"),
                             resolutions=("480p", "720p"), durations=(1, 15)),
+    # Lite (Sep 30 2026) shares the 1.5 schema byte for byte (int duration 1-15, 480p-1080p, aspect on t2v only, no seed) at
+    # roughly a fifth of the per-second price (720p $0.03/s vs $0.14/s). Lives one path segment under v1.5, so the truncated-stem
+    # rule keeps "xai/grok-imagine-video/v1.5" on the full-quality family.
+    "grok-imagine-1.5-lite": _family("Grok Imagine 1.5 Lite (via FAL)", "~20-60s", "cheap", "xAI budget tier. Same 1-15s audio-native clips as 1.5 at ~1/5 the price.",
+                                     "xai/grok-imagine-video/v1.5/lite/text-to-video", "xai/grok-imagine-video/v1.5/lite/image-to-video", duration_int=True,
+                                     image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"),
+                                     resolutions=("480p", "720p", "1080p"), durations=(1, 15), audio_native=True),
     # LTX: integer duration enums. 2.3 Fast runs past 10s only at 1080p; 2.5 Pro stops at 10s.
     "ltx-2.3-fast": _family("LTX 2.3 Fast", "~30-90s", "cheap", "Lightricks. Native audio, 6-20s, 1080p-4K.", "fal-ai/ltx-2.3/text-to-video/fast",
                             "fal-ai/ltx-2.3/image-to-video/fast", duration_int=True, aspect_ratios=("16:9", "9:16"), resolutions=("1080p", "1440p", "2160p"),

@@ -54,9 +54,26 @@ def model_chosen(config: dict) -> bool:
     return bool(model.get("default") or model.get("model") if isinstance(model, dict) else model)
 
 
+def model_route_configured(config: dict) -> bool:
+    """A model is chosen and something can serve it: a detected key, a named provider, or an endpoint or
+    key of its own. The old starter config (``auto`` at OpenRouter's address) with no key is not that."""
+    if not model_chosen(config):
+        return False
+    model = config.get("model")
+    model = model if isinstance(model, dict) else {}
+    endpoint = str(model.get("base_url") or "").rstrip("/")
+    return bool(model.get("provider") not in (None, "", "auto") or model.get("api_key")
+                or endpoint not in ("", "https://openrouter.ai/api/v1") or detected_key_route()[0])
+
+
 def set_model(config: dict, provider: str, model: str) -> None:
+    """Save the detected key's route without another route's endpoint: a leftover ``base_url`` would
+    send this provider's key to that address."""
+    from hermes_cli.config import clear_model_endpoint_credentials
     current = config.get("model")
-    config["model"] = {**(current if isinstance(current, dict) else {}), "provider": provider, "default": model}
+    section = dict(current) if isinstance(current, dict) else {}
+    clear_model_endpoint_credentials(section, clear_base_url=True)
+    config["model"] = {**section, "provider": provider, "default": model}
 
 
 def unset_model_route(config: dict) -> tuple[str, str]:
@@ -69,12 +86,15 @@ def unset_model_route(config: dict) -> tuple[str, str]:
     return detected_key_route()
 
 
-def unpicked_model(config: dict) -> str:
-    """The model to run when nobody chose one: the claimed welcome trial's, else the set API key's default."""
+def unpicked_model(config: dict, pinned_provider: str = "", pinned_url: str = "") -> str:
+    """The model to run when nobody chose one: the claimed welcome trial's, else the set API key's default.
+    ``""`` for a job pinned to an endpoint, or to another provider than that key's: it may not serve it."""
     from hermes_cli.anon_auth import trial_model
     if trial := trial_model():
         return trial
     provider, model = unset_model_route(config)
+    if pinned_url or (pinned_provider and pinned_provider != provider):
+        return ""
     return model or (detected_key_model()[1] if provider else "")
 
 
@@ -85,6 +105,7 @@ def adopt_key_only_model() -> str:
     picks the provider. Returns the line to tell the user, or ``""``. Never raises: an install with
     nothing recorded keeps resolving the key per turn."""
     try:
+        from agent.secret_scope import get_secret_str
         from hermes_cli.config import is_managed, load_config, save_config, supports_file_tooling, user_config_ignored
         from hermes_cli.models import provider_label
         from hermes_cli.runtime_provider import resolve_requested_provider
@@ -93,9 +114,11 @@ def adopt_key_only_model() -> str:
             return ""
         if not unset_model_route(load_config())[0] or resolve_requested_provider() != "auto":
             return ""
+        if any(get_secret_str(name).strip() for name in ("HERMES_MODEL", "HERMES_INFERENCE_MODEL")):
+            return ""  # chosen there; cron would prefer the saved one
         provider, model = detected_key_model()  # may ask the provider for its list
         config = load_config()
-        if not model or model_chosen(config):  # chosen meanwhile, from another window
+        if not model or not unset_model_route(config)[0]:  # chosen meanwhile, from another window
             return ""
         set_model(config, provider, model)
         save_config(config)

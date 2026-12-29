@@ -116,3 +116,45 @@ def test_a_launch_that_names_a_provider_saves_nothing(seeded_home, monkeypatch):
     assert not load_config()["model"].get("default")
     adopt_and_tell(Namespace(model=None, provider=None))
     assert load_config()["model"]["default"]
+
+
+def test_a_detected_key_is_never_paired_with_another_routes_endpoint(seeded_home, monkeypatch):
+    """The key would be sent to that address."""
+    from hermes_cli.key_only_route import set_model
+    from hermes_cli.setup_quick import first_run_power_rows
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "placeholder-not-a-real-key")
+    assert "detected" in dict(first_run_power_rows({"model": {"default": ""}}))
+    own_server = {"model": {"provider": "auto", "base_url": "http://127.0.0.1:9/v1"}}
+    assert "detected" not in dict(first_run_power_rows(own_server))
+    stale = {"model": {"base_url": "https://openrouter.ai/api/v1", "api_key": "x", "api_mode": "codex_responses"}}
+    set_model(stale, "deepseek", "deepseek-flash")
+    assert stale["model"] == {"provider": "deepseek", "default": "deepseek-flash"}
+
+
+@pytest.mark.parametrize("model, configured", [
+    ({"provider": "custom", "base_url": "http://127.0.0.1:9/v1", "default": "m"}, True),
+    ({"provider": "bedrock", "default": "m"}, True),
+    ({"provider": "auto", "base_url": "https://openrouter.ai/api/v1", "default": "anthropic/claude-opus-4.6"}, False),
+])
+def test_setup_recognises_a_configured_route_without_an_environment_key(seeded_home, model, configured):
+    from hermes_cli.key_only_route import model_route_configured
+
+    assert model_route_configured({"model": model}) is configured
+
+
+def test_a_job_pinned_to_another_provider_gets_no_foreign_model(seeded_home, monkeypatch):
+    from cron.scheduler import _load_cron_job_config
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "placeholder-not-a-real-key")
+    assert _load_cron_job_config({"provider": "deepseek"}, "j", "job").model
+    with pytest.raises(RuntimeError, match="no model configured"):
+        _load_cron_job_config({"provider": "xai"}, "j", "job")
+
+
+def test_a_model_named_in_the_environment_is_not_saved_over(seeded_home, monkeypatch):
+    from hermes_cli.key_only_route import adopt_key_only_model
+
+    monkeypatch.setenv("OPENAI_API_KEY", "placeholder-not-a-real-key")
+    monkeypatch.setenv("HERMES_MODEL", "gpt-4.1-mini")
+    assert adopt_key_only_model() == ""

@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { getMessagingPlatforms } = vi.hoisted(() => ({ getMessagingPlatforms: vi.fn() }))
+
+vi.mock('@/api/messaging', () => ({ getMessagingPlatforms }))
+
+import { en } from '@/i18n/en'
+import type { GatewayRequest } from '@/store/agent-plugins'
+import { $notifications, clearNotifications } from '@/store/notifications'
+
+import { type InstallPlan, runPluginInstall } from './plugin-install-run'
+
+const requestGateway = vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({
+  plugins: []
+}))
+const navigate = vi.fn()
+
+const catalog = (...entries: Array<[id: string, key: string]>) => ({
+  platforms: entries.map(([id, key]) => ({ env_vars: [{ key }], id }))
+})
+
+const plan = (repo: string): InstallPlan => ({
+  enable: true,
+  force: false,
+  probe: { agent: true, desktop: false, ok: true, warnings: [] },
+  profile: 'default',
+  remote: false,
+  request: { catalogName: 'homeassistant', repo }
+})
+
+/** Install `repo` with `missingEnv` still unset, then click the "Set it up" notice it leaves behind. */
+async function setItUp(repo: string, missingEnv: string[]): Promise<void> {
+  requestGateway.mockImplementation(async (_method: string, params?: Record<string, unknown>) =>
+    params?.action === 'install'
+      ? { missing_env: missingEnv, ok: true, plugin_name: 'homeassistant' }
+      : { plugins: [] }
+  )
+
+  expect(
+    await runPluginInstall(plan(repo), {
+      copy: en.settings.plugins.installModal,
+      navigate,
+      onMachine: () => true,
+      requestGateway: requestGateway as unknown as GatewayRequest
+    })
+  ).toEqual({ status: 'done' })
+
+  const notice = $notifications.get().find(note => note.action?.label === 'Set it up')
+  expect(notice?.message).toContain(missingEnv[0])
+
+  notice!.action!.onClick()
+  await vi.waitFor(() => expect(navigate).toHaveBeenCalled())
+}
+
+describe('a notice for a plugin that still needs a key', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearNotifications()
+  })
+
+  afterEach(() => {
+    clearNotifications()
+  })
+
+  it('opens the messaging platform panel when a platform in this profile owns the key', async () => {
+    getMessagingPlatforms.mockResolvedValue(catalog(['homeassistant', 'HASS_TOKEN']))
+
+    await setItUp('https://github.com/NousResearch/hermes-official-plugins#homeassistant', ['HASS_TOKEN'])
+
+    expect(getMessagingPlatforms).toHaveBeenCalledWith('default')
+    expect(navigate).toHaveBeenCalledWith('/connections?tab=messaging&platform=homeassistant')
+  })
+
+  it('keeps the tool key card for a key no messaging platform owns', async () => {
+    getMessagingPlatforms.mockResolvedValue(catalog(['homeassistant', 'HASS_TOKEN']))
+
+    await setItUp('https://github.com/x/tavily', ['TAVILY_API_KEY'])
+
+    expect(navigate).toHaveBeenCalledWith('/settings?tab=keys&key=TAVILY_API_KEY')
+  })
+
+  it('falls back to the keys page when the messaging catalog cannot be read', async () => {
+    getMessagingPlatforms.mockRejectedValue(new Error('offline'))
+
+    await setItUp('https://github.com/NousResearch/hermes-official-plugins#homeassistant', ['HASS_TOKEN'])
+
+    expect(navigate).toHaveBeenCalledWith('/settings?tab=keys&key=HASS_TOKEN')
+  })
+})

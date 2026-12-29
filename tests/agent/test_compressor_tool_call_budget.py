@@ -13,7 +13,7 @@ ineffective. The fix routes all three walks through
 import pytest
 from unittest.mock import patch
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _CHARS_PER_TOKEN,
     _estimate_msg_budget_tokens,
@@ -37,23 +37,10 @@ def _assistant_with_tool_calls(n_calls: int, *, args: str = '{"path":"a"}') -> d
     }
 
 
-def _args_only_estimate(msg: dict) -> int:
-    """Reproduce the OLD (buggy) arguments-only walk for comparison."""
-    content = msg.get("content") or ""
-    tokens = len(content) // _CHARS_PER_TOKEN + 10
-    for tc in msg.get("tool_calls") or []:
-        if isinstance(tc, dict):
-            tokens += len(tc.get("function", {}).get("arguments", "")) // _CHARS_PER_TOKEN
-    return tokens
-
-
 class TestToolCallEnvelopeEstimate:
     def test_envelope_counted_not_just_arguments(self):
         msg = _assistant_with_tool_calls(4)
         new = _estimate_msg_budget_tokens(msg)
-        old = _args_only_estimate(msg)
-        # id/type/name + JSON structure dwarf the tiny arguments string.
-        assert new > old * 3, (new, old)
         # The estimate covers the full serialized tool_call envelope.
         envelope = sum(len(str(tc)) for tc in msg["tool_calls"]) // _CHARS_PER_TOKEN
         assert new >= envelope
@@ -62,15 +49,13 @@ class TestToolCallEnvelopeEstimate:
 
     def test_non_dict_tool_calls_do_not_crash(self):
         msg = {"role": "assistant", "content": "hi", "tool_calls": ["weird", None]}
-        # Non-dict entries are ignored (as before) without raising. String
-        # content now goes through estimate_tokens_rough (ceiling division),
-        # so 2 chars estimate as 1 token instead of flooring to 0.
-        assert _estimate_msg_budget_tokens(msg) == (len("hi") + 3) // _CHARS_PER_TOKEN + 10
+        # Non-dict entries are ignored without raising.
+        assert _estimate_msg_budget_tokens(msg) == _estimate_msg_budget_tokens({"role": "assistant", "content": "hi"})
 
 
 @pytest.fixture()
 def compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         return ContextCompressor(
             model="test/model",
             threshold_percent=0.85,

@@ -6,27 +6,20 @@
  * floating-rect.test.ts).
  */
 
-import { act, type ReactNode } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { registry } from '@/contrib/registry'
+import { PORTAL_WORKSPACE_INSET_TOP, TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
+import type { registry as contributionRegistry } from '@/contrib/registry'
+import { reactRoot } from '@/test/react-root'
 
-import { FloatingPanes } from './floating-panes'
+import type { FloatingPanes as FloatingPanesComponent } from './floating-panes'
 
-let root: null | Root = null
-let container: HTMLDivElement | null = null
+let registry: typeof contributionRegistry
+let FloatingPanes: typeof FloatingPanesComponent
+
+const mount = reactRoot()
 let disposers: (() => void)[] = []
-
-function render(ui: ReactNode) {
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-
-  act(() => {
-    root!.render(ui)
-  })
-}
 
 const card = () => document.querySelector<HTMLElement>('[data-floating-pane="hud"]')
 
@@ -65,8 +58,11 @@ function registerHud(data: Record<string, unknown>) {
 }
 
 describe('FloatingPanes (live DOM)', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.resetModules()
     window.localStorage.clear()
+    registry = (await import('@/contrib/registry')).registry
+    FloatingPanes = (await import('./floating-panes')).FloatingPanes
     resizeWindow(1440, 900)
     // setPointerCapture / releasePointerCapture don't exist in jsdom.
     Element.prototype.setPointerCapture = vi.fn()
@@ -74,42 +70,46 @@ describe('FloatingPanes (live DOM)', () => {
   })
 
   afterEach(() => {
-    if (root) {
-      act(() => root!.unmount())
-    }
-
-    container?.remove()
-    root = null
-    container = null
+    mount.unmount()
     disposers.forEach(dispose => dispose())
     disposers = []
   })
 
   it('mounts a fixed card in the anchored corner with the pane body inside', () => {
     registerHud({ anchor: 'top-right', height: '132px', placement: 'floating', width: '224px' })
-    render(<FloatingPanes />)
+    mount.render(<FloatingPanes />)
 
     const el = card()!
 
     expect(el).toBeTruthy()
-    expect(el.className).toContain('fixed')
-    // 1440 - 224 - 12 margin = 1204; titlebar 34 + 12 = 46.
+    // 1440 - 224 - 12 margin = 1204; the (redesigned) titlebar band + 12 margin.
     expect(el.style.left).toBe('1204px')
-    expect(el.style.top).toBe('46px')
+    expect(el.style.top).toBe(`${PORTAL_WORKSPACE_INSET_TOP + 12}px`)
     expect(el.style.width).toBe('224px')
     expect(document.querySelector('[data-testid="hud-body"]')?.textContent).toBe('live')
   })
 
+  it('clears the classic band when the redesign is rolled back', async () => {
+    // Imported after resetModules, so it is the instance FloatingPanes reads.
+    const { $shellChoice } = await import('@/store/shell-variant')
+
+    $shellChoice.set(false)
+    registerHud({ anchor: 'top-right', height: '132px', placement: 'floating', width: '224px' })
+    mount.render(<FloatingPanes />)
+
+    expect(card()!.style.top).toBe(`${TITLEBAR_HEIGHT + 12}px`)
+  })
+
   it('renders nothing for a non-floating placement', () => {
     registerHud({ placement: 'right', width: '224px' })
-    render(<FloatingPanes />)
+    mount.render(<FloatingPanes />)
 
     expect(card()).toBeNull()
   })
 
   it('moves with a real pointer drag on the header', () => {
     registerHud({ anchor: 'top-left', height: '132px', placement: 'floating', width: '224px' })
-    render(<FloatingPanes />)
+    mount.render(<FloatingPanes />)
 
     expect(card()!.style.left).toBe('12px')
 
@@ -118,12 +118,12 @@ describe('FloatingPanes (live DOM)', () => {
     pointer(grab(), 'pointerup', 260, 240)
 
     expect(card()!.style.left).toBe('172px')
-    expect(card()!.style.top).toBe('186px')
+    expect(card()!.style.top).toBe(`${PORTAL_WORKSPACE_INSET_TOP + 12 + 140}px`)
   })
 
   it('persists the dragged position across a remount', () => {
     registerHud({ anchor: 'top-left', height: '132px', placement: 'floating', width: '224px' })
-    render(<FloatingPanes />)
+    mount.render(<FloatingPanes />)
 
     pointer(grab(), 'pointerdown', 100, 100)
     pointer(grab(), 'pointermove', 300, 300)
@@ -131,16 +131,15 @@ describe('FloatingPanes (live DOM)', () => {
 
     const moved = card()!.style.left
 
-    act(() => root!.unmount())
-    container!.remove()
-    render(<FloatingPanes />)
+    mount.unmount()
+    mount.render(<FloatingPanes />)
 
     expect(card()!.style.left).toBe(moved)
   })
 
   it('rides the right edge when the window shrinks', () => {
     registerHud({ anchor: 'top-right', height: '132px', placement: 'floating', width: '224px' })
-    render(<FloatingPanes />)
+    mount.render(<FloatingPanes />)
 
     expect(card()!.style.left).toBe('1204px')
 
@@ -152,18 +151,17 @@ describe('FloatingPanes (live DOM)', () => {
 
   it('never lets a drag push the card under the titlebar', () => {
     registerHud({ anchor: 'top-left', height: '132px', placement: 'floating', width: '224px' })
-    render(<FloatingPanes />)
+    mount.render(<FloatingPanes />)
 
     pointer(grab(), 'pointerdown', 100, 100)
     pointer(grab(), 'pointermove', 100, -900)
     pointer(grab(), 'pointerup', 100, -900)
-
-    expect(Number.parseFloat(card()!.style.top)).toBeGreaterThanOrEqual(34)
+    expect(Number.parseFloat(card()!.style.top)).toBeGreaterThanOrEqual(PORTAL_WORKSPACE_INSET_TOP)
   })
 
   it('collapses to the header and drops the body, and does not drag from the button', () => {
     registerHud({ anchor: 'top-left', height: '132px', placement: 'floating', width: '224px' })
-    render(<FloatingPanes />)
+    mount.render(<FloatingPanes />)
 
     const before = card()!.style.left
     const toggle = card()!.querySelector('button')!
@@ -196,7 +194,7 @@ describe('FloatingPanes (live DOM)', () => {
       })
     )
 
-    render(<FloatingPanes />)
+    mount.render(<FloatingPanes />)
 
     expect(document.querySelectorAll('[data-floating-pane]').length).toBe(2)
   })

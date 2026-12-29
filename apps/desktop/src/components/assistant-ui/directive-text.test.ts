@@ -3,6 +3,18 @@ import { describe, expect, it } from 'vitest'
 import { formatRefValue, hermesDirectiveFormatter } from './directive-text'
 
 describe('formatRefValue', () => {
+  it('distinguishes generated paths from prose and persisted image spellings', () => {
+    for (const name of ['notes!', 'notes,', 'notes.', 'notes;', 'notes?', 'notes?!']) {
+      for (const type of ['file', 'folder']) {
+        const token = hermesDirectiveFormatter.serialize({ type, id: name, label: name })
+        expect(hermesDirectiveFormatter.parse(token)).toMatchObject([{ type, id: name }])
+      }
+      expect(formatRefValue(name, 'image')).toBe(name)
+      expect(formatRefValue(name)).toBe(name)
+    }
+    expect(hermesDirectiveFormatter.parse('see @file:notes.')[1]).toMatchObject({ id: 'notes' })
+  })
+
   it('leaves simple paths untouched', () => {
     expect(formatRefValue('src/index.ts')).toBe('src/index.ts')
     expect(formatRefValue('https://example.com/post')).toBe('https://example.com/post')
@@ -31,9 +43,27 @@ describe('hermesDirectiveFormatter.parse', () => {
   it('still parses unquoted paths', () => {
     const segments = hermesDirectiveFormatter.parse('@file:src/main.tsx the entry point')
 
+    // The label keeps its directory: it's the same string the `@` popover row
+    // showed, and a bare `main.tsx` can't tell two files apart.
     expect(segments).toEqual([
-      { kind: 'mention', type: 'file', label: 'main.tsx', id: 'src/main.tsx' },
+      { kind: 'mention', type: 'file', label: 'src/main.tsx', id: 'src/main.tsx' },
       { kind: 'text', text: ' the entry point' }
+    ])
+  })
+
+  it('preserves punctuation inside quoted values but trims bare sentence punctuation', () => {
+    const quoted = hermesDirectiveFormatter.parse('see @file:`report!` now')
+    const bare = hermesDirectiveFormatter.parse('see @file:report! now')
+
+    expect(quoted).toEqual([
+      { kind: 'text', text: 'see ' },
+      { kind: 'mention', type: 'file', label: 'report!', id: 'report!' },
+      { kind: 'text', text: ' now' }
+    ])
+    expect(bare).toEqual([
+      { kind: 'text', text: 'see ' },
+      { kind: 'mention', type: 'file', label: 'report', id: 'report' },
+      { kind: 'text', text: ' now' }
     ])
   })
 

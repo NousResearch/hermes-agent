@@ -1346,9 +1346,16 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
 _ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
 
 
+def _skill_loading_policy() -> str:
+    skills = _config_readonly("skills.loading_policy").get("skills")
+    policy = skills.get("loading_policy") if isinstance(skills, dict) else None
+    return "selective" if policy == "selective" else "eager"
+
+
 def _render_skills_index(
     skills_by_category: dict[str, list[tuple[str, str]]],
     compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
+    *, loading_policy: str = "eager",
 ) -> str:
     """Render the ## Skills block; "" when there is nothing to list. *unloadable* names (different skills
     sharing a name AND relative path within one tier — one root or several) get a rename note instead of a row skill_view would refuse."""
@@ -1390,8 +1397,7 @@ def _render_skills_index(
             + "\n<available_skills>\n" + "\n".join(index_lines) + "\n</available_skills>"
             + hidden_note
         )
-    return (
-        "## Skills\n"
+    guidance = (
         "Before replying, scan the skills below. If a skill matches or is even partially relevant to your "
         "task, you MUST load it with skill_view(name) and follow its instructions. Err on the side of "
         "loading — it is always better to have context you don't need than to miss critical steps, pitfalls, "
@@ -1401,14 +1407,27 @@ def _render_skills_index(
         "Skills also encode the user's preferred approach, conventions, and quality standards for tasks like "
         "code review, planning, and testing — load them even for tasks you already know how to do, because "
         "the skill defines how it should be done here.\n"
-        "If a skill has issues, fix it with skill_manage(action='patch').\n"
+    )
+    reminder = "\n\nOnly proceed without loading a skill if genuinely none are relevant to the task."
+    if loading_policy == "selective":
+        guidance = (
+            "Respect explicit exclusions in skill descriptions when choosing skills. "
+            "Use skill_view(name) when a skill materially improves accuracy, safety or execution. "
+            "Prefer the most specific skill and reuse current instructions already in context. "
+            "Follow loaded skills and all mandatory workflows, safety rules and approval requirements.\n"
+        )
+        reminder = ""
+    return (
+        "## Skills\n"
+        + guidance
+        + "If a skill has issues, fix it with skill_manage(action='patch').\n"
         "After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, "
         "had wrong commands, or needed pitfalls you discovered, update it before finishing.\n"
         "\n"
         "<available_skills>\n"
         + "\n".join(index_lines) + "\n"
-        "</available_skills>\n\n"
-        "Only proceed without loading a skill if genuinely none are relevant to the task."
+        "</available_skills>"
+        + reminder
         + hidden_note
     )
 
@@ -1436,13 +1455,14 @@ def _build_skills_system_prompt_inner(
     # config alone served the pre-change index to every running session until restart (#92313).
     manifest = _build_skills_manifest(skills_dir)
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
+    loading_policy = _skill_loading_policy()
     extra_manifests = [(t, d, _build_skills_manifest(d)) for t, d in extra_roots]
     files |= {(str(d), rel, *sig) for _, d, m in extra_manifests for rel, sig in m.items()}
     notices = revoked_skills(
         (d / rel for d, m in [(skills_dir, manifest), *((d, m) for _, d, m in extra_manifests)]
          for rel in m if rel.endswith("SKILL.md")), skills_dir.parent)
     cache_key = (
-        str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
+        loading_policy, str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
@@ -1549,7 +1569,9 @@ def _build_skills_system_prompt_inner(
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
-    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    result = _render_skills_index(
+        skills_by_category, compact_categories, available_tools, unloadable, loading_policy=loading_policy,
+    )
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")

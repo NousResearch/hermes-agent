@@ -72,7 +72,7 @@ from agent.compaction.stubs import (
 )
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
-from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
+from agent.compaction.summary_input import TYPED_TURNS_POINTER, fit_call_arguments, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_messages_tokens_rough
@@ -1297,19 +1297,22 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Oversized input is bounded, never split into a second request: lean mode even-samples it, legacy mode
         # keeps its head and tail.
+        lean = self.tail_mode == "lean"
         records = self._serialize_records_for_summary(turns_to_summarize)
         slices: list = []
         searchable = self._session_search_available()
         _, coverage = self._sample_summary_records(
             records, slices, max_chars=self._turns_input_cap(), recovery_hint=searchable,
-            max_slices=None if self.tail_mode == "lean" else 2)
+            max_slices=None if lean else 2)
         self._record_summary_input_coverage(coverage)
         # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
         # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
         typed_turns = typed_summary_messages(
             turns_to_summarize, records, slices,
             lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-            self._render_tool_args_for_summary, recovery_hint=searchable,
+            self._render_tool_args_for_summary if lean
+            else lambda args: fit_call_arguments(self._render_tool_args_for_summary(args)),
+            recovery_hint=searchable,
         )
         content_to_summarize = TYPED_TURNS_POINTER
         content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""

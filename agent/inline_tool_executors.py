@@ -370,7 +370,10 @@ def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
             and _is_openai_api_origin(getattr(agent, "base_url", None))
             and model_reads_video(getattr(agent, "model", None))):
         return "Unknown video_id."
-    return serve(args, ctx.messages)
+    # A turn rebuilt from the session DB holds its video as text; the request carried these parts instead.
+    clips: dict = getattr(agent, "_clip_replay", None) or {}
+    replayed = [{"role": "user", "content": parts} for parts in clips.get("parts", {}).values() if parts]
+    return serve(args, [*(ctx.messages or ()), *replayed])
 
 
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.

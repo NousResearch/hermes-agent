@@ -35,6 +35,50 @@ export const $virtualKeyboardOpen = atom(false)
 /** True while the unzoomed visible viewport height is at or below 30rem. */
 export const $browserShortViewport = atom(false)
 
+/** Quiet time after the last visible-viewport resize before the keyboard counts as gone. */
+const KEYBOARD_CLOSE_SETTLE_MS = 80
+
+/** Longest wait when closing the keyboard moves nothing (a floating or hardware keyboard). */
+const KEYBOARD_CLOSE_MAX_WAIT_MS = 500
+
+/** Close the software keyboard and run `callback` once the visible area has stopped growing, or at
+ *  once when no keyboard is up. For a surface that takes focus from the text field and is anchored
+ *  to something the keyboard pushed up: opened first, it moves away from under the finger as the
+ *  keyboard leaves. Returns a cancel. */
+export function afterVirtualKeyboardCloses(callback: () => void): () => void {
+  const viewport = window.visualViewport
+  const field = document.activeElement
+
+  if (!$virtualKeyboardOpen.get() || !viewport || !(field instanceof HTMLElement)) {
+    callback()
+
+    return () => {}
+  }
+
+  let timer = 0
+
+  const cancel = () => {
+    window.clearTimeout(timer)
+    viewport.removeEventListener('resize', onResize)
+  }
+
+  const settleIn = (ms: number) => {
+    window.clearTimeout(timer)
+    timer = window.setTimeout(() => {
+      cancel()
+      callback()
+    }, ms)
+  }
+
+  const onResize = () => settleIn(KEYBOARD_CLOSE_SETTLE_MS)
+
+  viewport.addEventListener('resize', onResize)
+  settleIn(KEYBOARD_CLOSE_MAX_WAIT_MS)
+  field.blur()
+
+  return cancel
+}
+
 interface BaselineState {
   height: number
   width: number

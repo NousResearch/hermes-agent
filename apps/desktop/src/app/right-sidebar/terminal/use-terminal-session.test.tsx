@@ -37,7 +37,7 @@ vi.mock('@xterm/xterm', () => ({
     unicode = { activeVersion: '11' }
     modes = { mouseTrackingMode: 'none' }
     buffer = { active: { type: 'normal' } }
-    parser = { registerOscHandler: () => ({ dispose() {} }) }
+    parser = { registerCsiHandler: () => ({ dispose() {} }), registerOscHandler: () => ({ dispose() {} }) }
     constructor(options: Record<string, unknown>) {
       this.options = options
     }

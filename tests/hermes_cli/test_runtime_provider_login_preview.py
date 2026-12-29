@@ -81,6 +81,79 @@ def test_z_ai_aliases_follow_the_cached_endpoint_once_the_env_url_is_gone(home, 
     assert resolve_runtime_provider(requested="glm", target_model="glm-5")["base_url"].rstrip("/") == CODING
 
 
+CHINA = "https://open.bigmodel.cn/api/paas/v4"
+
+
+def _key_hash(key):
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+@pytest.mark.parametrize("case, cached, saved, startup", [
+    # GLM_API_KEY replaced: the trusted endpoint belongs to the old key, so the next start probes and falls back
+    ("rotated key", {"base_url": CODING, "endpoint_id": "coding-global", "key_hash": _key_hash("old-glm-key")},
+     CHINA, GENERIC),
+    # an official GLM_BASE_URL removed with nothing cached: the saved row still holds the removed URL
+    ("removed env URL", None, CHINA, GENERIC),
+    # the current key's generic pick is due for a re-probe; a failed one keeps that pick
+    ("expired cache", {"base_url": CHINA, "endpoint_id": "cn", "recheck_after": 1.0, "key_hash": _key_hash("glm-key")},
+     CODING, CHINA),
+])
+def test_z_ai_aliases_follow_startups_no_probe_fallback_not_the_saved_row(home, monkeypatch, case, cached, saved, startup):
+    """Where the next start probes and detection finds nothing, it uses the fallback ``_zai_cached_endpoint`` gives."""
+    from unittest.mock import Mock
+
+    from hermes_cli import auth_zai_kimi
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    before = _write(home, {"model": {"provider": "zai", "default": "glm-5"}},
+                    {**({"providers": {"zai": {"detected_endpoint": cached}}} if cached else {}),
+                     "credential_pool": {"zai": [{**_row(0, saved, source="env:GLM_API_KEY"), "access_token": ""}]}})
+    monkeypatch.setenv("GLM_API_KEY", "glm-key")
+    assert _identity("glm", startup) == ("builtin", "zai")
+    assert {_identity("glm", url) for url in {CODING, GENERIC, CHINA} - {startup}} == {None}
+    assert (home / "auth.json").read_bytes() == before
+
+    failed_probe = Mock(return_value=None)  # the preview's no-probe guard (fixture) stays separate
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", failed_probe)
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_outcomes", {})
+    assert resolve_runtime_provider(requested="glm", target_model="glm-5")["base_url"].rstrip("/") == startup
+    failed_probe.assert_called()  # startup really took its probe-and-fallback path
+
+
+def _jwt(exp):
+    import base64
+
+    def part(value):
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+    return f"{part({'alg': 'none'})}.{part({'exp': exp, 'sub': 'u'})}.sig"
+
+
+def _oauth_row(i, url, provider, *, expired):
+    import time
+
+    row = {**_row(i, url), "auth_type": "oauth"}
+    if provider == "anthropic":
+        return {**row, "access_token": f"sk-ant-oat01-{i}", "expires_at_ms": int((time.time() + (-3600 if expired else 86400)) * 1000)}
+    return {**row, "access_token": _jwt(int(time.time()) + (-3600 if expired else 86400))}
+
+
+@pytest.mark.parametrize("name, provider", [("chatgpt", "openai-codex"), ("grok-oauth", "xai-oauth"), ("claude", "anthropic")])
+@pytest.mark.parametrize("expired", [True, False])
+def test_an_expired_login_startup_cannot_refresh_yields_to_the_next_one(home, name, provider, expired):
+    """``fill_first`` skips a due OAuth login without a refresh token, as ``_available_entries`` does, refreshing nothing."""
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    before = _write(home, {"model": {"provider": provider, "default": "m"}},
+                    {"credential_pool": {provider: [_oauth_row(0, MOVED, provider, expired=expired),
+                                                    _oauth_row(1, LOCAL, provider, expired=False)]}})
+    runs_at, not_at = (LOCAL, MOVED) if expired else (MOVED, LOCAL)
+    assert _identity(name, runs_at) == ("builtin", provider)
+    assert _identity(name, not_at) is None
+    assert (home / "auth.json").read_bytes() == before
+    assert resolve_runtime_provider(requested=name, target_model="m")["base_url"].rstrip("/") == runs_at
+
+
 def _minimax(home, state, *rows):
     return _write(home, {"model": {"provider": "minimax-oauth", "default": "MiniMax-M2"}},
                   {**({"providers": {"minimax-oauth": state}} if state else {}),

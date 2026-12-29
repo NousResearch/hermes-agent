@@ -462,21 +462,15 @@ def market_owner(skill_dir: Path) -> Optional[Path]:
 
 
 def _baseline_skill_dirs(owner: Path) -> list[Path]:
-    """Skill directories shipped by *owner*'s Marketplace agent baseline, never user-created skills. An
-    edited skill keeps its hash there; a deleted one has none, so a skill created in its place is the user's."""
+    """Skill directories shipped by *owner*'s Marketplace agent, never user-created skills. An edited or
+    retired skill stays listed; a deleted one does not, so a skill created in its place is the user's."""
     from hermes_cli.marketplace import ownership  # health: allow PLC0415 -- only Marketplace profiles have a baseline
 
     try:
         baseline = ownership.read_baseline(owner)
     except (OSError, ownership.LifecycleError):
         return []
-    if not baseline:
-        return []
-    return sorted({
-        owner / rel.removesuffix("/SKILL.md")
-        for rel, digest in baseline.files.items()
-        if digest is not None and rel.startswith("skills/") and rel.endswith("/SKILL.md")
-    })
+    return [owner / folder for folder in baseline.shipped_skills] if baseline else []
 
 
 def _market_installs(tree: str, home: Path) -> list[_Install]:

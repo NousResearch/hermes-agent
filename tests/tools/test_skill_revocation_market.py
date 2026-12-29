@@ -358,8 +358,9 @@ def test_a_skill_created_in_place_of_a_deleted_shipped_one_survives_a_recall(iso
     assert json.loads(skill_manage("edit", "planner", content=edited))["success"] is True
 
     assert json.loads(skill_manage("delete", "notes"))["success"] is True
-    files = json.loads(receipt.read_text(encoding="utf-8"))["files"]
-    assert files == {**shipped, "skills/notes/SKILL.md": None}
+    recorded = json.loads(receipt.read_text(encoding="utf-8"))
+    assert recorded["files"] == {**shipped, "skills/notes/SKILL.md": None}
+    assert recorded["shipped_skills"] == ["skills/notes-extra", "skills/planner"]
     assert json.loads(skill_manage("create", "notes", content=BODY.format(name="notes")))["success"] is True
 
     _revoke(isolated_home, {"repo": "evil/agent", "reason": REASON, "date": "2026-12-28"})

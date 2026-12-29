@@ -2,7 +2,8 @@
 
 Only the reviewed distribution supplies receipt keys and hashes. In particular,
 never seed an update from a scan of a live skills directory or live job store.
-``None`` records an item the package must not reclaim on the next update.
+``None`` records an item the package must not reclaim on the next update. What the
+package put here is recorded apart from that, because a recall still covers it.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -158,6 +159,19 @@ def _prints(value: Any) -> bool:
     )
 
 
+def skill_dirs(files: Prints) -> tuple[str, ...]:
+    """The skill folders among *files* that the package still owns."""
+    return tuple(
+        sorted(
+            key.removesuffix("/SKILL.md")
+            for key, stamp in files.items()
+            if stamp is not None
+            and key.startswith("skills/")
+            and key.endswith("/SKILL.md")
+        )
+    )
+
+
 @dataclass(frozen=True)
 class Baseline:
     catalog_id: str
@@ -165,6 +179,8 @@ class Baseline:
     files: Prints
     routines: dict[str, Prints | None]
     plugins: tuple[str, ...]
+    # Every skill folder the package put here, also once edited or retired, until it is deleted.
+    shipped_skills: tuple[str, ...]
     schema: int = 1
 
     def serialize(self) -> bytes:
@@ -192,6 +208,11 @@ class Baseline:
             ):
                 raise ValueError
             raw["plugins"] = tuple(raw["plugins"])
+            # Older receipts name only what the package may still overwrite.
+            shipped = raw.setdefault("shipped_skills", skill_dirs(raw["files"]))
+            if not all(_asset(f"{folder}/SKILL.md") for folder in shipped):
+                raise ValueError
+            raw["shipped_skills"] = tuple(shipped)
             return cls(**raw)
         except (KeyError, AttributeError, TypeError, ValueError):
             raise LifecycleError(
@@ -225,17 +246,42 @@ def release_skill(home: Path, skill_dir: Path) -> None:
     """Record that the user deleted *skill_dir*. The caller holds :func:`writer_lock`.
 
     A null entry still keeps updates from restoring the skill or writing into one made in its place."""
-    # A retry recognizes an unfinished update by this receipt, and records the deletion itself.
-    if read_bytes(home, _PENDING) is not None:
+    folder = skill_dir.resolve().relative_to(home.resolve()).as_posix()
+    # A retry recognizes an unfinished update by this receipt, so leave the deletion in its marker.
+    marker = read_bytes(home, _PENDING)
+    if marker is not None:
+        pending = json.loads(marker)
+        pending["released"] = sorted({*released_skills(marker), folder})
+        atomic_write_bytes(home / _PENDING, encoded(pending), fsync_dir=True)
         return
     baseline = read_baseline(home)
     if baseline is None:
         return
-    prefix = f"{skill_dir.resolve().relative_to(home.resolve()).as_posix()}/"
-    files = {k: None if k.startswith(prefix) else v for k, v in baseline.files.items()}
-    if files != baseline.files:
-        data = replace(baseline, files=files).serialize()
-        atomic_write_bytes(home / RECEIPT, data, fsync_dir=True)
+    prefix = f"{folder}/"
+    updated = replace(
+        baseline,
+        files={
+            k: None if k.startswith(prefix) else v for k, v in baseline.files.items()
+        },
+        shipped_skills=unreleased(baseline.shipped_skills, {folder}),
+    )
+    if updated != baseline:
+        atomic_write_bytes(home / RECEIPT, updated.serialize(), fsync_dir=True)
+
+
+def released_skills(marker: bytes | None) -> set[str]:
+    """The skill folders the user deleted while the update that left *marker* was unfinished."""
+    pending = json.loads(marker) if marker is not None else {}
+    released = pending.get("released", []) if isinstance(pending, dict) else None
+    if not isinstance(released, list) or not all(isinstance(k, str) for k in released):
+        raise LifecycleError("Invalid Marketplace update marker")
+    return set(released)
+
+
+def unreleased(folders: Iterable[str], released: Collection[str]) -> tuple[str, ...]:
+    """*folders* without those the user deleted, or that were inside one."""
+    gone = tuple(f"{folder}/" for folder in released)
+    return tuple(sorted(k for k in folders if not f"{k}/".startswith(gone)))
 
 
 def job_rows(data: bytes | None) -> dict[str, Job]:
@@ -367,12 +413,14 @@ def load_stage(stage: Path, catalog_id: str) -> Stage:
     store = dist._shipped_cron_store(entries)
     routines = _paused_records(read_bytes(stage, STORE) if store else None)
     plugins = tuple(sorted(p.name for p in manifest.plugins))
+    prints: Prints = {k: file_print(k, v) for k, v in files.items()}
     baseline = Baseline(
         catalog_id,
         manifest.version,
-        {k: file_print(k, v) for k, v in files.items()},
+        prints,
         {k: job_prints(v) for k, v in routines.items()},
         plugins,
+        skill_dirs(prints),
     )
     return Stage(
         baseline,

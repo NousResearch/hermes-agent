@@ -9,6 +9,7 @@ import http.client
 import json
 import logging
 import re
+import shlex
 import tempfile
 import threading
 import time
@@ -24,7 +25,7 @@ import anyio
 
 from agent.redaction.cut import hidden_head
 from hermes_cli.version_info import hermes_user_agent
-from hermes_constants import get_hermes_home, mkdir_under_hermes_home, secure_parent_dir
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home, profile_cli_selector, secure_parent_dir
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
@@ -554,6 +555,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         hermes_home: str = "",
         configured_client_id: str | None = None,
         configured_client_secret: str | None = None,
+        scope_filled_in: bool = False,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -565,6 +567,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # it is not presented again.
         self._hermes_refresh_wait: tuple[str | None, float] = (None, 0.0)
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
+        # That scope is a default of Hermes (Figma), not the user's oauth.scope.
+        self._hermes_scope_filled_in = scope_filled_in
         self._hermes_challenge_scope: str | None = None
         self._hermes_server_name = server_name
         self._hermes_home = hermes_home
@@ -589,8 +593,26 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     def _log_nonfatal(self, what: str, exc: BaseException) -> None:
         logger.debug("MCP OAuth '%s': %s failed (non-fatal): %s", self._hermes_server_name, what, exc)
 
+    def _hermes_warn_broader_grant(self) -> None:
+        """A stored grant keeps its scopes when ``oauth.scope`` is narrowed afterwards (a refresh keeps them
+        too), and an authorization server may grant more than was asked for: say so rather than let the
+        config suggest the access is limited. ``offline_access`` is left out: the SDK asks for it itself.
+        Commas separate scopes here too: GitHub's OAuth Apps report the granted ones that way."""
+        tokens, pinned = self.context.current_tokens, self._hermes_configured_scope
+        if tokens is None or not tokens.scope or not pinned or self._hermes_scope_filled_in:
+            return
+        granted, asked = (set(scope.replace(",", " ").split()) for scope in (tokens.scope, pinned))
+        extra = sorted(granted - asked - {"offline_access"})
+        if extra:
+            self._hermes_logger.warning(
+                "MCP OAuth '%s': the stored sign-in also carries (%s), beyond the oauth.scope requested for this server "
+                "(%s), and stays in use. To sign in again with only the requested scopes, run: hermes %smcp login %s",
+                self._hermes_server_name, " ".join(extra), pinned,
+                profile_cli_selector(), shlex.quote(self._hermes_server_name))
+
     async def _initialize(self) -> None:
         await super()._initialize()
+        self._hermes_warn_broader_grant()
         storage = self._hermes_storage()
         # The SDK re-reads the record whenever the provider re-initializes (the disk watch, a failed
         # refresh), so another provider's registration at another server can arrive here too.
@@ -1553,6 +1575,7 @@ class MCPOAuthManager:
             server_name=server_name,
             preregistered=bool(cfg.get("client_id")),
             hermes_home=home_key,
+            scope_filled_in=not (entry.oauth_config or {}).get("scope"),
             server_url=entry.server_url,
             **build_provider_kwargs(cfg, storage, ssh_proxy_hint=False),
         )

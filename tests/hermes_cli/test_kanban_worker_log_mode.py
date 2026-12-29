@@ -133,6 +133,26 @@ def test_an_account_that_cannot_close_the_folder_closes_its_own_logs(log_path, m
     assert (_mode(log_path.parent), _mode(own), _mode(others)) == (mode, 0o640, 0o644)
 
 
+def test_a_linked_log_the_account_cannot_reach_does_not_stop_the_worker(log_path, tmp_path, monkeypatch):
+    """The folder stays open here, so the logs in it are looked at one by one."""
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: True)
+    _make_shared_folder(log_path.parent)
+    log_path.with_name("t_linked.log").symlink_to(tmp_path / "private" / "t_linked.log")
+    real_is_file = Path.is_file
+
+    def is_file_before_python_314(path, **kwargs):
+        if path.name == "t_linked.log":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_is_file(path, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file_before_python_314)
+
+    with kbd._open_worker_log(SimpleNamespace(id="t_mode"), None) as f:
+        f.write(b"x")
+
+    assert log_path.read_bytes() == b"x"
+
+
 @pytest.mark.parametrize("uid, before, after", [
     (1000, 0o755, 0o750),  # nothing to lose without setgid
     (0, 0o2775, 0o2770),  # root's chmod keeps it

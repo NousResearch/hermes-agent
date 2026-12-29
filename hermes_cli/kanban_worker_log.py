@@ -112,7 +112,7 @@ def _close_log_folder(log_dir: Path) -> None:
             return
         # Only its owner can close the folder. Another account of a shared home still closes the logs it wrote.
     for log in log_dir.glob("*.log*"):
-        if log.is_file() and not log.is_symlink():
+        if not log.is_symlink() and log.is_file():
             drop_other_access(log)
 
 

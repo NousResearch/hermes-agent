@@ -225,3 +225,40 @@ async def test_shutdown_owns_a_pending_followup_when_the_turn_finishes(monkeypat
                         lambda pending, reason: writes.append((dict(pending), reason)))
     await adapter.cancel_background_tasks()
     assert writes == [({key: queued}, "adapter_shutdown")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["typing", "before_successor_starts"])
+async def test_shutdown_keeps_the_queued_event_during_transfer(phase, monkeypatch):
+    from gateway.platforms.base_post_delivery import finish_session_task
+    from tests.gateway.restart_test_helpers import make_restart_runner
+
+    runner, adapter = make_restart_runner()
+    adapter.gateway_runner = runner
+    first, waiting = _make_event("first"), _make_event("queued exactly once")
+    key = adapter._event_session_key(first)
+    entered = asyncio.Event()
+    if phase == "typing":
+        async def handler(event):
+            assert event is first
+            runner._enqueue_fifo(key, waiting, adapter)
+
+        async def pause(*args, **kwargs):
+            if key in adapter._pending_messages and not entered.is_set():
+                entered.set()
+                await asyncio.Event().wait()
+
+        adapter.set_message_handler(handler)
+        adapter._stop_typing_refresh = pause
+        await adapter.handle_message(first)
+        await asyncio.wait_for(entered.wait(), timeout=5)
+    else:
+        guard = adapter._active_sessions[key] = asyncio.Event()
+        runner._enqueue_fifo(key, waiting, adapter)
+        finish_session_task(adapter, key, guard)
+    runner._draining = True
+    written = []
+    monkeypatch.setattr("gateway.shutdown_flush.flush_pending_to_file",
+                        lambda pending, reason: written.append(dict(pending)))
+    await adapter.cancel_background_tasks()
+    assert written == [{key: waiting}]

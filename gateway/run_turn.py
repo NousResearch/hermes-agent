@@ -1396,7 +1396,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if not owns_queue():
             return None, None
         if self._draining:
-            return pending_wake(self, result, adapter, session_key, _build_media_placeholder)
+            return pending_wake(self, result, adapter, source, session_key, _build_media_placeholder)
         if result and adapter and session_key:
             pending_event = _dequeue_pending_event(adapter, session_key)
             if self._defer_past_failed_settlement(result, adapter, source, session_key, pending_event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -1439,7 +1439,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             # A drain can start while voice transcription above is awaiting its result.
             if pending_event is not None and session_key:
                 self._requeue_event_at_front(session_key, pending_event, adapter)
-            return pending_wake(self, result, adapter, session_key, _build_media_placeholder)
+            return pending_wake(self, result, adapter, source, session_key, _build_media_placeholder)
         return pending_event, pending
 
     async def _run_agent_deliver_first_response(

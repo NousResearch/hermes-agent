@@ -28,23 +28,32 @@ async def run_post_delivery_callback(callback: Any, timeout: float) -> None:
                 await asyncio.wait_for(result, timeout=timeout)
 
 
-def hold_for_shutdown(adapter, event) -> bool:
-    """Leave user follow-ups in the pending slot until the shutdown spool is written."""
-    return (event is not None and getattr(adapter.gateway_runner, "_draining", False) is True
-            and event._admitted_before_drain is not True)
+def pending_for_delivery(adapter, session_key: str):
+    """Peek without taking custody from the shutdown spool or the queue's current generation."""
+    head = adapter._pending_messages.get(session_key)
+    runner = adapter.gateway_runner
+    if getattr(runner, "_draining", False) is not True or getattr(head, "_admitted_before_drain", False) is True:
+        return head
+    overflow = runner._overflow_queue(session_key) or ()
+    return next((event for event in overflow if event._admitted_before_drain is True), None)
+
+
+def claim_pending(adapter, session_key: str):
+    """Only the running successor dequeues. A cancelled, never-started task leaves no gap."""
+    runner = adapter.gateway_runner
+    if getattr(runner, "_draining", False) is True:
+        return runner._take_wake_admitted_before_drain(session_key, adapter)
+    return adapter._pending_messages.pop(session_key, None)
+
 
 def finish_session_task(adapter, session_key: str, interrupt_event: asyncio.Event) -> None:
-    """Requeue late arrivals for a new owner or spawn a drain; release only our own guard."""
-    late_pending = None
-    if not hold_for_shutdown(adapter, adapter._pending_messages.get(session_key)):
-        late_pending = adapter._pending_messages.pop(session_key, None)
-    current_task = asyncio.current_task()
-    if late_pending is not None:
-        existing_task = adapter._session_tasks.get(session_key)
-        if existing_task is not None and existing_task is not current_task:
-            # A follow-up already owns the session. Requeue instead of spawning a second drain (#17758).
-            adapter._pending_messages[session_key] = late_pending
-        else:
-            adapter._spawn_drain_task(late_pending, session_key)
-    elif current_task is not None and adapter._session_tasks.get(session_key) is current_task:
+    """Hand late arrivals to a successor without disturbing an existing owner."""
+    owner = adapter._session_tasks.get(session_key)
+    if owner is not None and owner is not asyncio.current_task():
+        return
+    if adapter._active_sessions.get(session_key) is not interrupt_event:
+        return
+    if pending_for_delivery(adapter, session_key) is not None:
+        adapter._spawn_drain_task(session_key)
+    elif owner is not None:
         adapter._cleanup_finished_session_task(session_key, interrupt_event)

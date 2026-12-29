@@ -430,7 +430,8 @@ from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
     typing_refresh_wanted, hash_for_log)
-from gateway.platforms.base_post_delivery import finish_session_task, hold_for_shutdown, run_post_delivery_callback, turn_run_generation
+from gateway.platforms.base_post_delivery import (claim_pending, finish_session_task, pending_for_delivery,
+                                                  run_post_delivery_callback, turn_run_generation)
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, is_peer_wait, ledger_attempted, ledger_bracket, record_final_obligation, redeliver_after_peer_wrote, send_ledgered_final)
 from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is_schedule_kind / ea_key / ea_t / code_fence: published to adapters
@@ -4283,16 +4284,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 "on_processing_complete", event,
                 ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
             await self._flush_text_debounce_now(session_key)
-            pending_event = self._pending_messages.get(session_key)
-            if pending_event is not None and not hold_for_shutdown(self, pending_event):
+            pending_event = pending_for_delivery(self, session_key)
+            if pending_event is not None:
                 delay = self._requeue_backoff_delay(session_key, pending_event, event)
-                if not delay:  # a backed-off event stays queued until the drain task wakes
-                    self._pending_messages.pop(session_key)
                 logger.debug("[%s] Processing queued follow-up message", self.name)
                 self._clear_session_guard(session_key)
                 await self._stop_typing_refresh(event.source.chat_id, typing_task, metadata=_typing_metadata, event=event)
                 await self._fire_post_delivery_callback(session_key, generation)  # done before the follow-up starts
-                self._spawn_drain_task(pending_event, session_key, delay=delay)
+                if self._active_sessions.get(session_key) is interrupt_event:
+                    self._spawn_drain_task(session_key, delay=delay)
                 return  # Drain task owns the session now.
         except asyncio.CancelledError:
             expected = asyncio.current_task() in self._expected_cancelled_tasks
@@ -4370,37 +4370,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             "backing off %.2fs", self.name, session_key, delay)
         return delay
 
-    def _spawn_drain_task(self, pending_event: MessageEvent, session_key: str,
-                          delay: float = 0.0) -> None:
-        """Hand the session to a fresh task for a queued follow-up — never recurse (chained
-        follow-ups grew the C stack to SIGSEGV). Clearing (not deleting) the Event keeps the guard
-        live for concurrent inbound; ownership moves so stale-lock detection works. With ``delay``
-        the event stays in ``_pending_messages`` and the new owner task pops the slot only after
-        sleeping, so a cancel/discard during the back-off needs no put-back and can't drop a
-        newer message."""
+    def _spawn_drain_task(self, session_key: str, delay: float = 0.0) -> None:
+        """Transfer the guard now, but leave the event queued until its successor runs."""
         self._clear_session_guard(session_key)
-        # Capture the guard this drain owns now: a /stop//new guard swapped in during the
-        # back-off must survive the slot-empty exit (#48300).
         guard = self._active_sessions.get(session_key)
-        self._track_session_task(
-            session_key,
-            asyncio.create_task(self._drain_after(pending_event, session_key, delay, guard)))
+        self._track_session_task(session_key, asyncio.create_task(self._drain_after(session_key, delay, guard)))
 
-    async def _drain_after(self, pending_event: MessageEvent, session_key: str, delay: float,
-                           guard: Optional[asyncio.Event]) -> None:
+    async def _drain_after(self, session_key: str, delay: float, guard: Optional[asyncio.Event]) -> None:
         if delay > 0:
             await asyncio.sleep(delay)
-            await self._flush_text_debounce_now(session_key)  # as every other task exit does
-            if hold_for_shutdown(self, self._pending_messages.get(session_key)):
-                self._cleanup_finished_session_task(session_key, guard)
-                return
-            if (popped := self._pending_messages.pop(session_key, None)) is None:  # consumed elsewhere during the back-off
-                self._cleanup_finished_session_task(session_key, guard)
-                return
-            pending_event = popped
-        elif hold_for_shutdown(self, pending_event):
-            # Shutdown started after the slot was claimed but before this task could run.
-            self.gateway_runner._requeue_event_at_front(session_key, pending_event, self)
+            await self._flush_text_debounce_now(session_key)
+        if self._active_sessions.get(session_key) is not guard:
+            return
+        pending_event = claim_pending(self, session_key)
+        if pending_event is None:
             self._cleanup_finished_session_task(session_key, guard)
             return
         await self._process_message_background(pending_event, session_key)

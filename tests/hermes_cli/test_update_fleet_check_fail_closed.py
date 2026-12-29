@@ -254,6 +254,108 @@ def test_same_sha_retry_adds_newly_stopped_unmapped_debt_to_an_existing_inventor
     assert fleet._marker_only_restart_obsolete() is True
 
 
+def test_stopped_mapped_gateway_is_not_recorded_twice_as_an_unmapped_debt(monkeypatch, tmp_path):
+    # The stale-survivor sweep stops a gateway the pre-update plan already names by profile and
+    # reports its PID in stopped_unmapped_pids. Recording that PID AGAIN as an unmapped row owed a
+    # second, identity-less gateway beside the mapped one: on a single-profile host no local gateway
+    # is left unexplained (covered - owed is empty), so the debt could never discharge and every CLI
+    # start warned forever.
+    from hermes_cli import update_cmd_fleet as fleet, update_cmd_fleet_verify as fleet_verify
+    from hermes_cli import update_host_obligation as host, update_receipt
+    from hermes_cli.update_inventory import RuntimeRecord, UpdatePlan
+
+    monkeypatch.setattr(host, "host_obligation_path", lambda: tmp_path / "host-update-restart.json")
+    monkeypatch.setattr(fleet, "_current_checkout_sha", lambda: "head")
+    fleet._write_fleet_restart_pending_marker(expected_sha="head")
+    plan = UpdatePlan(runtimes=[RuntimeRecord(kind="gateway", profile="default", pid=7)])
+    fleet_verify._record_owed_gateway_inventory(plan, stopped_unmapped_pids=[7])
+
+    rows = json.loads(fleet._obligation_fields()["inventory"])["runtimes"]
+    assert [(r["kind"], r["profile"], r["pid"]) for r in rows] == [("gateway", "default", 7)]
+    # The mapped default gateway's own successor still settles the debt.
+    fleet_rows = [{"profile": "default", "state": "current", "code_sha": "head", "pid": 8}]
+    monkeypatch.setattr(update_receipt, "collect_fleet_versions", lambda **kw: list(fleet_rows))
+    assert fleet._marker_only_restart_obsolete() is True
+    assert not fleet._fleet_restart_obligation_armed()
+
+
+def test_marker_owed_gateways_dedupes_a_stopped_pid_its_mapped_row_already_names():
+    # A record already stuck on disk (written before write-time dedupe) carried the same PID as
+    # both a mapped gateway row and a stopped_unmapped row. The unmapped copy owes a second
+    # identity only when it names a distinct PID; the same process's mapped row already covers it.
+    from hermes_cli import update_cmd_fleet as fleet
+
+    def owed(*runtimes):
+        return fleet._marker_owed_gateways({"version": 1, "runtimes": list(runtimes)})
+
+    mapped = {"kind": "gateway", "profile": "default", "pid": 7}
+    same_pid = {"kind": "gateway", "profile": None, "pid": 7, "stopped_unmapped": True}
+    assert owed(mapped, same_pid) == {("gateway", "default")}
+    assert owed({"kind": "gateway", "profile": None, "pid": 999, "stopped_unmapped": True}) == {
+        ("gateway", ""),
+    }
+    # A distinct unmapped PID stays owed beside the mapped gateway.
+    assert owed(mapped, same_pid, {"kind": "gateway", "profile": None, "pid": 999, "stopped_unmapped": True}) == {
+        ("gateway", "default"), ("gateway", ""),
+    }
+    # No PID on the mapped row: nothing proves the unmapped row is the same process (fail closed).
+    assert owed({"kind": "gateway", "profile": "default"}, same_pid) == {
+        ("gateway", "default"), ("gateway", ""),
+    }
+
+
+@pytest.mark.parametrize(
+    ("stopped_pids", "still_owed"),
+    [({101}, False), ({101, 999}, True)],
+    ids=["mapped-pid-only", "separate-unmapped-pid"],
+)
+def test_verified_mapped_pid_is_not_a_second_unmapped_restart_debt(
+    monkeypatch, tmp_path, stopped_pids, still_owed,
+):
+    """One current mapped successor settles the duplicated stop, but not a distinct orphan."""
+    from hermes_cli import main, update_cmd, update_cmd_fleet as fleet
+    from hermes_cli import update_cmd_fleet_verify as fleet_verify, update_host_obligation as host, update_receipt
+    from hermes_cli.update_inventory import RuntimeRecord, UpdatePlan
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(host, "host_obligation_path", lambda: tmp_path / "host-update-restart.json")
+    monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(fleet, "_current_checkout_sha", lambda: "head")
+    monkeypatch.setattr(update_cmd, "_current_checkout_sha", lambda: "head")
+    monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: None)
+    monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
+    monkeypatch.setattr(fleet_verify, "_FLEET_PROBE_SETTLE_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(update_receipt, "collect_fleet_versions", lambda **kw: [
+        {"kind": "gateway", "profile": "default", "pid": 202, "state": "current", "code_sha": "head"},
+    ])
+
+    fleet._write_fleet_restart_pending_marker(expected_sha="head", runtimes=[
+        {"kind": "gateway", "profile": "default", "pid": 101},
+    ])
+    outcome = fleet._GatewayRestartOutcome(
+        incomplete=False, phase_errors=[], pre_restart_gateway_pids=[101],
+        restarted_services=[], failed_or_stale_units=[], relaunched_profiles=[],
+        externally_supervised_profiles=[], killed_pids=set(stopped_pids),
+        stopped_unmapped_pids=set(stopped_pids),
+    )
+    update_receipt.begin_update_receipt()
+    fleet_verify._verify_fleet_after_update(
+        outcome,
+        _pre_update_plan=UpdatePlan(runtimes=[RuntimeRecord(kind="gateway", profile="default", pid=101)]),
+        _windows_gateway_resume=None, update_complete=True,
+    )
+
+    receipt = json.loads((update_cmd.get_hermes_home() / "logs/update_receipts/latest.json").read_text())
+    assert outcome.incomplete is still_owed
+    assert [row["step"] for row in receipt.get("followups", [])] == (
+        ["gateway_restart"] if still_owed else []
+    )
+    assert fleet._fleet_restart_obligation_armed() is still_owed
+    if still_owed:
+        assert "999" in receipt["followups"][0]["reason"]
+
+
 _ON_DEMAND = ["python", "-m", "hermes_cli.main", "--profile", "default", "gateway", "run", "--quiet", "--idle-exit"]
 
 

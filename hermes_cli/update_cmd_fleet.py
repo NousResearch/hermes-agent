@@ -304,6 +304,7 @@ def _marker_owed_gateways(inventory: object) -> set[tuple[str, str]] | None:
     """The ``("gateway", profile)`` set a marker's inventory owes; None when it recorded none.
 
     Raises ValueError for a malformed or unsupported inventory, which keeps the marker.
+    A ``stopped_unmapped`` row whose PID a mapped gateway row names is that same gateway (#147873).
     """
     from hermes_cli.update_cmd_fleet_gatewayless import runtime_outside_gateway_evidence
 
@@ -321,12 +322,20 @@ def _marker_owed_gateways(inventory: object) -> set[tuple[str, str]] | None:
         if runtime_outside_gateway_evidence(runtime):
             continue
         if runtime.get("kind") == "gateway" and runtime.get("stopped_unmapped"):
-            owed.add(_UNMAPPED_GATEWAY)
             continue
         profile = runtime.get("profile")
         if runtime.get("kind") != "gateway" or not isinstance(profile, str) or not profile.strip() or profile == "unknown":
             raise ValueError("fleet-restart inventory row is not an identified gateway")
         owed.add(("gateway", profile))
+    mapped_pids = {r.get("pid") for r in runtimes if isinstance(r, dict)
+                   and not runtime_outside_gateway_evidence(r) and r.get("kind") == "gateway"
+                   and not r.get("stopped_unmapped") and isinstance(r.get("profile"), str)
+                   and r["profile"].strip() and r["profile"] != "unknown"
+                   and isinstance(r.get("pid"), int) and not isinstance(r.get("pid"), bool)}
+    if any(isinstance(r, dict) and not runtime_outside_gateway_evidence(r) and r.get("kind") == "gateway"
+           and r.get("stopped_unmapped") and (not isinstance(r.get("pid"), int)
+           or isinstance(r.get("pid"), bool) or r.get("pid") not in mapped_pids) for r in runtimes):
+        owed.add(_UNMAPPED_GATEWAY)
     return owed
 
 

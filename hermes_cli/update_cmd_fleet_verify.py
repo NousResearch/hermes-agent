@@ -229,6 +229,11 @@ def _record_owed_gateway_inventory(plan, stopped_unmapped_pids=()) -> None:
     has no ``gateway_state.json`` the gateway-less probe could see, so absence would settle it.
     A readable inventory (a same-SHA catch-up keeps the standing record) only GROWS: rows this run
     newly owes are appended, so a mapped successor cannot discharge a newly stopped unmapped one.
+    A stopped PID already named by an identified mapped gateway row (in this plan or the standing
+    inventory) is not recorded again as an unmapped row: the mapped row already owes it, and an
+    extra identity-less row would owe a second gateway no single-profile host can ever produce
+    (``covered - owed`` is empty), so the debt could never discharge and every CLI start would
+    warn (#147873).
     """
     from hermes_cli import update_cmd_fleet as fleet
     armed = fleet._fleet_restart_obligation_armed()
@@ -244,13 +249,26 @@ def _record_owed_gateway_inventory(plan, stopped_unmapped_pids=()) -> None:
             return
         recorded = inventory["runtimes"]
     from dataclasses import asdict
-    rows = [
+    mapped = [
         asdict(runtime) for runtime in getattr(plan, "runtimes", ()) or ()
         if getattr(runtime, "kind", None) == "gateway"
         and isinstance(getattr(runtime, "profile", None), str)
         and runtime.profile.strip() and runtime.profile != "unknown"
-    ] + [{"kind": "gateway", "profile": None, "pid": pid, "stopped_unmapped": True}
-         for pid in sorted(stopped_unmapped_pids)]
+    ]
+    mapped_pids = {
+        row.get("pid") for row in (recorded + mapped)
+        if row.get("kind") == "gateway"
+        and isinstance(row.get("profile"), str)
+        and row["profile"].strip()
+        and row["profile"] != "unknown"
+        and isinstance(row.get("pid"), int)
+        and not isinstance(row.get("pid"), bool)
+    }
+    rows = mapped + [
+        {"kind": "gateway", "profile": None, "pid": pid, "stopped_unmapped": True}
+        for pid in sorted(stopped_unmapped_pids)
+        if pid not in mapped_pids
+    ]
     rows = [row for row in rows if row not in recorded]
     if rows:
         # Not armed any more (a pre-restart probe settled an inventory-less record): re-arm, the
@@ -333,6 +351,40 @@ def _owed_restart_reason(restart, stopped, *, gateway_owed: bool, stale_serves: 
             " pre-update code; restart them as advised above")
     # Nothing classified (an unknown incompleteness): keep the historical, conservative wording.
     return "; ".join(parts) or (_GATEWAY_OWED_REASON + _GATEWAY_RECOVERY)
+
+
+def _settle_verified_stopped_pids(stopped: set, plan, fleet_snapshot: list) -> set:
+    """Stopped PIDs whose mapped gateway has a verified current successor are settled (#147873).
+
+    A PID the pre-update plan names as a mapped gateway is not a second unmapped obligation once
+    every profile it maps has a single pre-update PID and a local current fleet row covers it.
+    A genuinely unmapped PID or an unverified/ambiguous successor stays owed.
+    """
+    if not stopped or plan is None:
+        return set(stopped)
+    from hermes_cli import update_cmd_fleet as fleet
+    from hermes_cli.update_receipt import row_is_external
+    settled: set = set()
+    with _best_effort('Stopped gateway identity check failed: %s'):
+        sha = fleet._current_checkout_sha()
+        covered = fleet._fleet_covered_gateways([
+            row for row in fleet_snapshot if sha and not row_is_external(row)
+            and row.get("state") == "current" and row.get("code_sha") == sha
+        ]) or set()
+        by_pid: dict[int, set[tuple[str, str]]] = {}
+        by_profile: dict[str, set[int]] = {}
+        for runtime in getattr(plan, "runtimes", ()) or ():
+            pid, profile = getattr(runtime, "pid", None), getattr(runtime, "profile", None)
+            if (getattr(runtime, "kind", None) == "gateway" and isinstance(pid, int)
+                    and not isinstance(pid, bool) and isinstance(profile, str)
+                    and profile.strip() and profile != "unknown"):
+                by_pid.setdefault(pid, set()).add(("gateway", profile))
+                by_profile.setdefault(profile, set()).add(pid)
+        settled = {
+            pid for pid in stopped if pid in by_pid and by_pid[pid] <= covered
+            and all(len(by_profile[profile]) == 1 for _, profile in by_pid[pid])
+        }
+    return set(stopped) - settled
 
 
 def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_resume, update_complete):
@@ -497,16 +549,17 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
                 # live to restart this time): keep owing it rather than clearing the obligation.
                 print("  ⚠ A gateway owed a restart by a previous update is still not serving this checkout.")
                 restart.incomplete = _gateway_owed = True
-    if getattr(restart, "stopped_unmapped_pids", None):
-        # A gateway stopped with no successor is owed a restart, not "accounted for": keep the
-        # fleet obligation armed so the startup warning names it until someone restarts it.
+    stopped = _settle_verified_stopped_pids(
+        set(getattr(restart, "stopped_unmapped_pids", None) or ()), _pre_update_plan, _fleet_snapshot)
+    if stopped:
+        # An unverified stop still owes a successor; never clear on an empty fleet.
         restart.incomplete = _gateway_owed = True
     if restart.incomplete:
         # Code is committed (contract C3): a gateway that may still run stale modules is a
         # follow-up, never a failed update. The fleet obligation stays armed, every CLI start
         # warns about it, and the next `hermes update` retries the restart.
         from hermes_cli.update_receipt import record_followup
-        stopped = sorted(getattr(restart, "stopped_unmapped_pids", None) or ())
+        stopped = sorted(stopped)
         record_followup("gateway_restart", _owed_restart_reason(
             restart, stopped, gateway_owed=_gateway_owed, stale_serves=_stale_serves_owed,
             down_serves=set(_dashboards_down or ())))

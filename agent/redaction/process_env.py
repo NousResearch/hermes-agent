@@ -10,6 +10,7 @@ given, several assignments on one line or as a JSON array.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from agent.redaction.file_reads import read_in
 
@@ -21,6 +22,10 @@ _WRAPPER_VALUE_OPTIONS = {"sudo": "ughpCDRTUrt", "doas": "uC"}
 _PS_VALUE_OPTIONS = "opuUCgGtOkq"
 # These print a unit's or container's configured environment, given this verb.
 _CONFIGURED_ENV_VERBS = {"systemctl": "show", "docker": "inspect", "podman": "inspect"}
+# ``docker container inspect``: the kinds of object with an environment.
+_INSPECTED_KINDS = ("container", "image", "service", "pod")
+# A ``"NAME=value"`` element of a JSON array (no field: a ``:`` stands on neither side), and what precedes it.
+_JSON_ENTRY_RE = re.compile(r'([\[,]\s*")([\w.-]+=(?:[^"\\]|\\.)*+)(?="\s*[,\]])')
 # ``/proc/$(pgrep -f app | head -1)/environ``: the pipe splits the path over two pipeline segments.
 _PIPED_LOOKUP_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\$\([^()]*[|;&][^()]*\)|`[^`]*[|;&][^`]*`)/environ(?![\w./-])")
 
@@ -51,19 +56,35 @@ def _ps_prints_environment(args: list[str]) -> bool:
 
 
 def _behind_sudo(tokens: list[str]) -> tuple[str, list[str]]:
-    """The command ``tokens`` run and its arguments, past ``sudo`` / ``doas`` and their options."""
+    """The command ``tokens`` run and its arguments, past ``sudo`` / ``doas``, their options and assignments."""
     values = _WRAPPER_VALUE_OPTIONS.get(tokens[0].rsplit("/", 1)[-1])
     at = 0 if values is None else 1
-    while values is not None and at < len(tokens) and tokens[at].startswith("-"):
-        at += 2 if _value_is_next_word(tokens[at], values) else 1
+    while values is not None and at < len(tokens) and (tokens[at].startswith("-") or "=" in tokens[at]):
+        at += 2 if tokens[at][0] == "-" and _value_is_next_word(tokens[at], values) else 1
     return (tokens[at].rsplit("/", 1)[-1] if tokens[at:] else ""), tokens[at + 1:]
 
 
 def prints_configured_environment(tokens: list[str]) -> bool:
     """True for ``systemctl show`` and ``docker`` / ``podman inspect``."""
     name, args = _behind_sudo(tokens)
-    # Up to two words may stand before the verb: ``docker --context prod container inspect web``.
-    return name in _CONFIGURED_ENV_VERBS and _CONFIGURED_ENV_VERBS[name] in [a for a in args if not a.startswith("-")][:3]
+    verb = _CONFIGURED_ENV_VERBS.get(name.removesuffix(".exe"))
+    after_option = False
+    for arg in args:
+        if arg == verb:
+            return True
+        # Another verb ends the search; the word after an option may be its value (``--context prod``).
+        if not (arg.startswith("-") or after_option or arg in _INSPECTED_KINDS):
+            return False
+        after_option = arg.startswith("-")
+    return False
+
+
+def redact_env_entries(output: str, redact: Callable[[str], str]) -> str:
+    """*output* with *redact* applied to each ``"NAME=value"`` array element and to the text between them.
+
+    The assignment pass reads a value up to the next space. In JSON that is past the closing quote, and in
+    compact JSON past the rest of the document."""
+    return "".join(map(redact, _JSON_ENTRY_RE.split(output)))
 
 
 def prints_process_environment(segment: str, tokens: list[str]) -> bool:

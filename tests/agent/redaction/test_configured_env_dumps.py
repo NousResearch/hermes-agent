@@ -26,6 +26,7 @@ def _assert_only_secrets_masked(out):
     "systemctl show web.service",
     "systemctl --user show -p Environment web.service",
     "systemctl -p Environment show web.service",
+    "systemctl -p Id -p Environment -p User show web.service",
     "sudo systemctl show web.service",
     "cd /srv/app\nsystemctl show web.service | grep Environment",
 ])
@@ -41,14 +42,33 @@ def test_assignments_on_one_line_are_masked(command):
     "docker inspect $(docker ps -q | head -1)",
     "docker container inspect web",
     "docker --context prod container inspect web",
+    "docker --config conf --context prod inspect web",
+    "docker image inspect web",
+    "docker.exe inspect web",
+    "sudo DOCKER_HOST=ssh://prod docker inspect web",
+    "sudo ENV=p docker inspect web",
     "sudo -u app podman inspect web",
     "/usr/bin/docker inspect web",
     "if true; then docker inspect web; fi",
 ])
 @pytest.mark.parametrize("layout", [{"indent": 4}, {"separators": (",", ":")}], ids=["pretty", "compact"])
 def test_entries_of_a_json_array_are_masked(command, layout):
-    text = json.dumps([{"Image": "web", "Config": {"Env": ENTRIES}}], **layout)
-    _assert_only_secrets_masked(redact_terminal_output(text, command, force=True))
+    text = json.dumps([{"Config": {"Env": ENTRIES}}], **layout)
+    out = redact_terminal_output(text, command, force=True)
+    _assert_only_secrets_masked(out)
+    names = [entry.split("=")[0] for entry in json.loads(out)[0]["Config"]["Env"]]
+    assert names == [entry.split("=")[0] for entry in ENTRIES]
+
+
+@pytest.mark.parametrize("last", [f"MY_DB_PASSWORD={PASSWORD}", f"MY_DB_PASSWORD={PASSWORD} second", "MY_DB_PASSWORD="])
+def test_fields_around_the_entries_are_kept(last):
+    config = {"Env": ["URL=https://example.com/x", f"app_db_password={SECRET}", last], "Cmd": ["run", "--port=80"], "Image": "web"}
+    text = json.dumps([config, {"token": f"{PASSWORD}==", "Env": ["PORT=80"]}], separators=(",", ":"))
+    out = redact_terminal_output(text, "docker inspect web api", force=True)
+    assert PASSWORD not in out and SECRET not in out and "second" not in out
+    first, second = json.loads(out)
+    assert first["Env"][0] == config["Env"][0] and first["Cmd"] == config["Cmd"] and first["Image"] == "web"
+    assert second["Env"] == ["PORT=80"]
 
 
 def test_value_with_spaces_on_its_own_line_is_masked_whole():
@@ -59,7 +79,8 @@ def test_value_with_spaces_on_its_own_line_is_masked_whole():
 
 @pytest.mark.parametrize("command", [
     "systemctl status web.service", "docker ps", "docker logs web | grep inspect",
-    "docker exec web grep inspect app.js", "docker exec web grep show app.js", "grep inspect docker.md",
+    "docker exec web grep inspect app.js", "docker logs inspect", "systemctl status show", "grep inspect docker.md",
+    "docker show web", "systemctl inspect web.service",
 ])
 def test_other_commands_keep_source_preserving_policy(command):
     text = '{"apiKey":"test","b":["x","y"]}\n    API_KEY=placeholder\n'

@@ -146,4 +146,5 @@ def test_list_courses_keeps_the_token_on_the_configured_server(canvas_api, monke
     assert [course["id"] for course in json.loads(out)] == [1, 2]
     assert [auth for _path, auth in canvas_seen] == ["Bearer tok-TEST"] * 2
     assert other_seen == []
-    assert "Results are incomplete" in err and "127.0.0.1" in err
+    assert "Results are incomplete" in err
+    assert f"http://127.0.0.1:{other.server_address[1]}," in err and "tok-TEST" not in err

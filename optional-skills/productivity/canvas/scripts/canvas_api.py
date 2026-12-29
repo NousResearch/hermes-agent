@@ -83,8 +83,9 @@ def _paginated_get(url, params=None, max_items=200):
                     url = candidate
                 else:
                     # Say so: a silently shorter list reads as "that is everything".
+                    other = _origin(candidate) or ("", urlsplit(candidate).hostname, None)
                     print(
-                        f"Stopped paging: the next page is on {urlsplit(candidate).hostname!r}, "
+                        f"Stopped paging: the next page is on {other[0]}://{other[1]}:{other[2]}, "
                         f"not on {CANVAS_BASE_URL}. Results are incomplete; set CANVAS_BASE_URL "
                         "to the address Canvas itself uses.",
                         file=sys.stderr,

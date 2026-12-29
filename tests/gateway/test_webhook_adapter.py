@@ -349,48 +349,62 @@ class TestEventFilter:
                 "X-Hub-Signature-256": _github_signature(body, "secret")})
             assert resp.status == 202
 
+    @staticmethod
+    async def _post(pin, family, payload, event_headers, events):
+        """Send *payload*, validly signed for *family*, with *event_headers*; ``(status, answered event)``."""
+        adapter = _make_adapter(routes={"ci": {
+            "secret": "secret", "signature": pin, "events": events, "prompt": "Process it"}})
+        adapter.handle_message = AsyncMock()
+        body = json.dumps(payload).encode()
+        timestamp = str(int(time.time()))
+        signed = {
+            "v2": lambda: {"X-Webhook-Timestamp": timestamp,
+                           "X-Webhook-Signature-V2": _generic_v2_signature(body, "secret", timestamp)},
+            "standard": lambda: {"webhook-id": "msg_1", "webhook-timestamp": timestamp,
+                                 "webhook-signature": _svix_signature(body, "secret", "msg_1", timestamp)},
+            "linear": lambda: {"Linear-Signature": _generic_signature(body, "secret")},
+        }[family]()
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.post("/webhooks/ci", data=body, headers={
+                "Content-Type": "application/json", **signed, **event_headers})
+            return resp.status, (await resp.json()).get("event")
+
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pin", "family"), [("generic", "v2"), ("generic", "standard"), ("linear", "linear")])
     @pytest.mark.parametrize(("payload", "headers"), [
         ({"event_type": "comment"}, ("X-GitHub-Event", "X-GitLab-Event")),
         ({"type": "comment"}, ("X-GitHub-Event", "X-GitLab-Event")),
+        ({"event_type": {"id": 1}, "type": "comment"}, ("X-GitHub-Event",)),  # only text is an event name
         ({"object_kind": "note", "event_type": "comment"}, ("X-GitHub-Event",)),  # not GitLab's own header
     ])
-    async def test_an_unsigned_event_header_does_not_replace_the_signed_event_type(self, payload, headers):
-        """Generic V2 signs the timestamp and body only. A header naming another event is whatever a
-        replayer of that signed request adds to it, so the body's own ``event_type`` decides."""
-        adapter = _make_adapter(routes={"ci": {
-            "secret": "secret", "signature": "generic", "events": ["deploy"], "prompt": "{event_type}"}})
-        adapter.handle_message = AsyncMock()
-        body = json.dumps(payload).encode()
-        timestamp = str(int(time.time()))
-        signed = {"Content-Type": "application/json", "X-Webhook-Timestamp": timestamp,
-                  "X-Webhook-Signature-V2": _generic_v2_signature(body, "secret", timestamp)}
-
-        async with TestClient(TestServer(_create_app(adapter))) as cli:
-            for header in headers:
-                resp = await cli.post("/webhooks/ci", data=body, headers={**signed, header: "deploy"})
-                assert (resp.status, await resp.json()) == (200, {"status": "ignored", "event": "comment"})
+    async def test_an_unsigned_event_header_does_not_replace_the_signed_event_type(
+            self, pin, family, payload, headers):
+        """These signatures cover the body, not the event headers. A header naming another event is
+        whatever a replayer of that signed request adds to it, so the body's own event name decides."""
+        for header in headers:
+            assert await self._post(pin, family, payload, {header: "deploy"}, ["deploy"]) == (200, "comment")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("header", "event", "payload"), [
-        ("X-GitHub-Event", "push", {"action": "opened"}),
-        ("X-GitHub-Event", "issues", {"action": "typed", "type": {"id": 1, "name": "Bug"}}),
-        ("X-GitLab-Event", "Merge Request Hook", {"object_kind": "merge_request", "event_type": "merge_request"}),
+    @pytest.mark.parametrize(("pin", "family", "header", "event", "payload"), [
+        ("generic", "v2", "X-GitHub-Event", "push", {"action": "opened"}),
+        ("generic", "v2", "X-GitHub-Event", "issues", {"action": "typed", "type": {"id": 1, "name": "Bug"}}),
+        ("generic", "v2", "X-GitHub-Event", "push", {"event_type": True, "type": 1}),
+        ("generic", "v2", "X-GitLab-Event", "Merge Request Hook",
+         {"object_kind": "merge_request", "event_type": "merge_request"}),
+        # GitLab's own signing token: its default body, and a custom webhook template without object_kind.
+        ("generic", "standard", "X-GitLab-Event", "Merge Request Hook",
+         {"object_kind": "merge_request", "event_type": "merge_request"}),
+        ("gitlab", "standard", "X-GitLab-Event", "Push Hook", {"type": "push"}),
     ])
-    async def test_a_relayed_provider_delivery_still_takes_its_event_from_the_header(self, header, event, payload):
-        """A forwarder that re-signs GitHub or GitLab deliveries keeps working: GitHub's body names no
-        event (an object under ``type`` is not one), and GitLab's spells it differently from the header."""
-        adapter = _make_adapter(routes={"ci": {
-            "secret": "secret", "signature": "generic", "events": [event], "prompt": "{event_type}"}})
-        adapter.handle_message = AsyncMock()
-        body = json.dumps(payload).encode()
-        timestamp = str(int(time.time()))
+    async def test_a_provider_delivery_still_takes_its_event_from_the_header(
+            self, pin, family, header, event, payload):
+        """GitLab's signing token and a forwarder that re-signs GitHub or GitLab deliveries keep working:
+        GitHub's body names no event in text, and GitLab's spells it differently from the header."""
+        assert await self._post(pin, family, payload, {header: event}, [event]) == (202, event)
 
-        async with TestClient(TestServer(_create_app(adapter))) as cli:
-            resp = await cli.post("/webhooks/ci", data=body, headers={
-                "Content-Type": "application/json", "X-Webhook-Timestamp": timestamp, header: event,
-                "X-Webhook-Signature-V2": _generic_v2_signature(body, "secret", timestamp)})
-            assert resp.status == 202
+    @pytest.mark.asyncio
+    async def test_a_numeric_event_type_still_matches_a_route_that_lists_it(self):
+        assert await self._post("generic", "v2", {"type": 1}, {}, [1]) == (202, 1)
 
 
 # ===================================================================

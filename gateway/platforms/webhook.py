@@ -252,22 +252,29 @@ def _validate_svix_signature(body: bytes, secret: str, msg_id: str, timestamp: s
     return False
 
 
-def _event_type(family: Optional[str], headers, payload) -> str:
-    """The delivery's event name. GitHub and GitLab name it in a header (GitLab also under a Standard
-    Webhooks signature), so the header comes first. Generic V2 is this adapter's own scheme and signs
-    only the timestamp and body: there the body's ``event_type``/``type`` comes first, because a header
+# Families whose signature covers the body and whose senders name the event there, not in a GitHub or
+# GitLab header (a GitLab signing token is Standard Webhooks too: see ``_event_type``).
+_BODY_EVENT_FAMILIES = frozenset({"v2", "standard", "linear"})
+
+
+def _event_type(family: Optional[str], headers, payload, pin: Optional[str] = None) -> str:
+    """The delivery's event name. GitHub and GitLab name it in a header, so the header comes first. No
+    signature covers that header: where the body is signed and names the event itself (generic V2,
+    Standard Webhooks / Svix, Linear), the body's ``event_type``/``type`` comes first, because a header
     is what a replayer of that signed request can add to get past the route's ``events:``.
 
-    A relay may re-sign a provider's delivery with V2, and its route lists the provider's header names:
-    an object there is not an event name (``type`` in GitHub's ``issues``), and a GitLab body
-    (``object_kind``) spells its event differently (``merge_request`` for ``Merge Request Hook``)."""
+    GitLab signs with Standard Webhooks as well, and a relay may re-sign a provider's delivery; their
+    routes list the provider's header names. So only text is an event name there (GitHub's ``issues`` has
+    an object under ``type``), and a GitLab delivery (``object_kind`` in the body, or a route with the
+    ``gitlab`` *pin*) keeps its header: ``merge_request`` is spelled ``Merge Request Hook`` there."""
     gitlab = headers.get("X-GitLab-Event", "")
-    declared = headers.get("X-GitHub-Event", "") or gitlab
+    event = headers.get("X-GitHub-Event", "") or gitlab
     body = payload if isinstance(payload, dict) else {}
-    named = body.get("event_type", "") or body.get("type", "")
-    if family != "v2" or isinstance(named, (dict, list)):
-        return declared or named or "unknown"
-    return ("object_kind" in body and gitlab) or named or declared or "unknown"
+    named = [value for value in (body.get("event_type"), body.get("type")) if value]
+    if family in _BODY_EVENT_FAMILIES:
+        text = next((value for value in named if isinstance(value, str)), "")
+        event = ((pin == "gitlab" or "object_kind" in body) and gitlab) or text or event
+    return event or next(iter(named), "unknown")
 
 
 class WebhookAdapter(BasePlatformAdapter):
@@ -849,7 +856,8 @@ class WebhookAdapter(BasePlatformAdapter):
         # An MCP event's own id was its key on earlier builds too: no pre-upgrade lookup for it.
         pre_upgrade_id = None if mcp_delivery_id else _pre_upgrade_delivery_id(family, headers)
         delivery_id = mcp_delivery_id or delivery_id
-        event_type = _event_type(family, headers, payload)
+        pin = route_config.get("signature")  # ty: ignore[missing-union-attribute]
+        event_type = _event_type(family, headers, payload, pin)
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
@@ -1084,7 +1092,8 @@ class WebhookAdapter(BasePlatformAdapter):
                                "'X-Webhook-Signature-V2' (HMAC-SHA256 of '<timestamp>.<body>').", route_name)
             return None
         # V1, GitHub and Linear are the same body-only MAC under one secret, so an unpinned route
-        # accepts a captured V1 MAC relabelled as either; a pin is what closes that (#84265).
+        # accepts a captured V1 MAC relabelled as either; a pin is what closes that (#84265). The same
+        # goes for a V2 MAC, sent with "<timestamp>.<body>" as the body: no timestamp check, no event name.
         allowed = _UNPINNED_SIGNATURE_FAMILIES if scheme is None else _SIGNATURE_SCHEMES.get(scheme, frozenset())
         if family not in allowed:
             logger.warning("[webhook] Route '%s' is pinned to signature '%s'; rejecting a %s signature",

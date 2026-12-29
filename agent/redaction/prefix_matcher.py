@@ -58,10 +58,12 @@ def _trailing_guard(pattern: str) -> str:
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 _SEGMENTED_PREFIXES = ("GOCSPX-", "ya29.", "1//0", "glpat-")
 _ESCAPED_SEP = r"(?:[01][0-9a-fA-F]|2[0-9a-cA-CeEfF]|3[a-fA-F]|40|5[b-eB-E]|60|7[b-fB-F])"
-# An escaped ESC and its colour code (``\\u001b[32m``) are one boundary: the code ends in a letter.
-_ESCAPED_CSI = r"(?:\\u001[bB]|\\x1[bB]|\\U0000001[bB]|%1[bB])\[[0-?]*[ -/]*[@-~]"
-_ESCAPED_BOUNDARY = (rf"(?:{_ESCAPED_CSI}|\\[nrtbfv]|%{_ESCAPED_SEP}|\\x{_ESCAPED_SEP}"
-                     rf"|\\u(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F])"
+# An escaped ESC and its colour code (``\\u001b[32m``) are one boundary: the code ends in a letter. Every
+# branch starts with a literal ``\\`` or ``%`` (no group around the ESC forms), or the scan loses its
+# first-character skip and takes three times as long on text full of escapes.
+_CSI = r"\[[0-?]*[ -/]*[@-~]"
+_ESCAPED_BOUNDARY = (rf"(?:\\u001[bB]{_CSI}|\\x1[bB]{_CSI}|\\U0000001[bB]{_CSI}|%1[bB]{_CSI}"
+                     rf"|\\[nrtbfv]|%{_ESCAPED_SEP}|\\x{_ESCAPED_SEP}|\\u(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F])"
                      rf"|\\U0000(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F]))")
 _SUB_LEFT_EDGE = r"(?<![A-Za-z0-9])"
 

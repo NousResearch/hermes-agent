@@ -1,26 +1,8 @@
-# Catalog entry template for the publication card (t_e33aa489).
-#
-# Rule 21: the file in NousResearch/hermes-agent must be named
-# plugin-catalog/hermes-swarm.yaml (same as `name:`). Rule 2: `sha` must be the
-# 40-hex commit that qa judged — any byte change after the verdict voids it, so
-# this template lives inside the repo and the rendered entry is written by the
-# publication PR, NOT committed with a self-referential sha.
-#
-# Live schema re-checked 2026-12-29 against
-# https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/README.md
-# (blob sha f104159b1449cc7423c7769595512c66ce43d4d7): admission rules 1-21 and
-# the `## Entry schema` block are byte-identical to the 2026-12-27 check.
-#   - rule 14: requires_hermes floor ">=1.1.1" <= latest release v1.1.2 (ok)
-#   - rule 21: plugin-catalog/hermes-swarm.yaml (name == file stem)
-#   - collision check: no existing hermes-swarm.yaml and no hermes-swarm row in
-#     removed.yaml (swarm-board / myswarm / swarm-studio / swarm-for-hire are
-#     different keys); not a fork of any listed entry.
-#
-# NOTE (rule 7): the catalog scanner reports two `caution` findings on this
-# plugin — `role_hijack` at README.md:349 and hermes_swarm/commands.py:143 —
-# both the coordinator-turn text the plugin injects on `/swarm <task>`
-# ("You are now the …"). `caution` is a warning a maintainer reads, not a
-# failure; `reviewed_scan_findings` is maintainer-only and is NOT added here.
+# hermes-swarm catalog entry — rendered from
+# https://github.com/mtlam1028/hermes-swarm/blob/main/catalog/hermes-swarm.yaml.template
+# pinned at commit 8254956a4d7a4de5ef39f76cb7125d16ccb955cc (plugin version 0.5.0, requires_hermes >=1.1.1).
+# Rule 13 disclosure is embedded in `description`; rule 21 name == file stem.
+# Rule 7 caution: catalog scanner reports role_hijack at README.md:353 and hermes_swarm/tools.py:1077 (coordinator-turn text on `/swarm <task>`); reviewed_scan_findings is maintainer-only and NOT added here.
 name: hermes-swarm
 title: "hermes-swarm"
 repo: https://github.com/mtlam1028/hermes-swarm

@@ -73,6 +73,13 @@ def _set_cached_sudo_password(password: str) -> None:
             _sudo_password_cache.pop(scope, None)
 
 
+def forget_session_sudo_password(session_key: str) -> None:
+    """Drop the password typed in *session_key*'s conversation (``approval.gate.clear_session``): the
+    prompt promises it for the session only, and the process outlives the session."""
+    with _sudo_password_cache_lock:
+        _sudo_password_cache.pop(f"session:{session_key}", None)
+
+
 def _reset_cached_sudo_passwords() -> None:
     """Clear all cached sudo passwords (tests / process teardown)."""
     with _sudo_password_cache_lock:

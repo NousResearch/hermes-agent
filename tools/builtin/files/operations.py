@@ -1921,8 +1921,9 @@ class ShellFileOperations(FileOperations):
             return PatchResult(error=denied)
         data, failed = self._read_exact_bytes(path)
         if data is None:
-            return PatchResult(error=(failed.cwd_error or f"Failed to read file: {failed.stdout or path}")
-                               if failed is not None else f"Failed to read file: {path}")
+            # Any other failed read may carry the file's encoded bytes in stdout, so only this reason is shown.
+            shown = failed.stdout if failed is not None and failed.stdout == self._not_regular_error(path).error else path
+            return PatchResult(error=(failed.cwd_error if failed is not None else None) or f"Failed to read file: {shown}")
         # Every line the replacement does not touch is written back, so read the exact bytes;
         # surrogateescape lets write_file restore any byte UTF-8 cannot decode (#79178).
         # Match and diff on BOM-stripped content (a phantom U+FEFF defeats an exact

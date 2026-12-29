@@ -237,6 +237,15 @@ class TestReadFileNonTextPaths:
         assert not t.is_alive(), "patch_replace blocked on a writer-less FIFO"
         assert "not a regular file" in box["r"].error
 
+    def test_patch_error_never_carries_a_cut_off_transfer(self, shell, tmp_path, monkeypatch):
+        """A remote read stopped midway returns what arrived so far: the file itself, base64-encoded."""
+        ops, _calls = shell
+        target = _write(tmp_path, "a.txt", b"hello\n")
+        cut_off = ExecuteResult(stdout="__HERMES_RB_0__\naGVsbG8K\n[Command interrupted]", exit_code=130)
+        monkeypatch.setattr(ops, "_read_exact_bytes", lambda p: ops._read_exact_shell(p, None, None))
+        monkeypatch.setattr(ops, "_fenced_read", lambda *a: (None, None, cut_off))
+        assert ops.patch_replace(target, "hello", "bye").error == f"Failed to read file: {target}"
+
 class TestWriteFileRoundTrips:
     """write_file: one probe, one atomic write, one hash check (three calls)."""
 

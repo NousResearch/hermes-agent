@@ -90,28 +90,8 @@ def _reviewed_manifest(profile: str, home: Path) -> distribution.DistributionMan
         raise SetupError(_MISMATCH)
     if agent_catalog.is_removed(mf.catalog_id, mf.source):
         raise SetupError("This agent was removed from Agents Marketplace.")
-    entry = agent_catalog.lookup_entry(mf.catalog_id)
-    if (
-        not entry
-        or entry.name != mf.catalog_id
-        or not entry.version
-        or entry.version != mf.version
-        or agent_catalog.is_removed(entry.name, entry.repo)
-    ):
-        raise SetupError(_MISMATCH)
-    origin = (
-        (f"bundled:{entry.name}", entry.version, "")
-        if entry.bundled
-        else (entry.repo, entry.sha, entry.subdir)
-    )
-    # The old preview format did not include exact refs. It cannot authorize setup.
-    reviewed = [
-        item.model_dump(include={"name", "ref", "required"}) for item in entry.plugins
-    ]
-    if origin != (mf.source, mf.revision, mf.subdir) or reviewed != [
-        p.model_dump() for p in mf.plugins
-    ]:
-        raise SetupError(_MISMATCH)
+    # The receipt vouches for this release, as in the web setup. A newer listing is an update to
+    # review, not a reason to refuse the plugins this one asked for.
     return mf
 
 

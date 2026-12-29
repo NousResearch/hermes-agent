@@ -1011,9 +1011,9 @@ class _DeadWorker:
     protocol_violation: bool = False
     rate_limited: bool = False
     terminal_provider: bool = False
-    owner_gone: bool = False  # its owner died: one owner restart ends all its runs alike, never systemic
     """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
     credential/model — trips the breaker on this first occurrence."""
+    owner_exit_ended_run: bool = False
 
     @property
     def run_outcome(self) -> str:
@@ -1213,12 +1213,12 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
     Protocol violations get a BOUNDED violation-only budget independent of
     ``consecutive_failures`` (per-task ``max_retries`` takes precedence);
     systemic same-error crashes (>= 3 identical fingerprints this tick, not
-    counting runs whose owner process is gone) and
+    counting runs attributed to a shared owner exit) and
     terminal provider errors (credential revoked, model gone — a retry cannot
     heal them) trip immediately.
     """
     auto_blocked: list[str] = []
-    fp_counts = Counter(_error_fingerprint(d.error_text) for *_, d in crash_details if not d.owner_gone)
+    fp_counts = Counter(_error_fingerprint(d.error_text) for *_, d in crash_details if not d.owner_exit_ended_run)
     for tid, pid, claimer, dead in crash_details:
         error_text = dead.error_text
         if dead.protocol_violation:
@@ -1266,7 +1266,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 event_payload_extra={"pid": pid, "claimer": claimer, "terminal_provider": True},
             )
         else:
-            is_systemic = not dead.owner_gone and fp_counts.get(_error_fingerprint(error_text), 0) >= 3
+            is_systemic = not dead.owner_exit_ended_run and fp_counts.get(_error_fingerprint(error_text), 0) >= 3
             extra = {"pid": pid, "claimer": claimer}
             if is_systemic:
                 # Trips at 1, below any ``failure_limit``: hold it for an operator.

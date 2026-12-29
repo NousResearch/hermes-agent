@@ -14,9 +14,13 @@ lost attempt:
 
 from __future__ import annotations
 
+import asyncio
 import json
+import multiprocessing
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -25,6 +29,7 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_owner_recovery
+from hermes_cli.process_identity import worker_birth
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_admission, seed_session
 
@@ -48,9 +53,12 @@ def board(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     kb.init_db()
     conn = kbc.connect()
+    assert Path(conn.execute("PRAGMA database_list").fetchone()[2]).resolve().is_relative_to(home.resolve())
     ledger = tmp_path / "state.db"
     with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
         seed_session(store, "sess-1", "cli")
@@ -69,7 +77,7 @@ class _Board:
         self, tid: str = "t_lost", *, worker_pid=None, record_worker_pid: bool = True,
         claim_expires_in: int = 900, heartbeat_age=None, owner: bool = True,
         admission=("terminal", "interrupted"), worker_lost=None, dead_seconds: int = 120,
-        owner_pid=None,
+        owner_pid=None, owner_birth=None,
     ) -> int:
         """A ``running`` card whose managed worker was lost."""
         worker_pid = _absent_pid() if worker_pid is None else int(worker_pid)
@@ -96,7 +104,7 @@ class _Board:
             request_id = f'kanban:["default","{tid}",{run_id}]'
             self.event(tid, run_id, "owner_admitted",
                        {"db": str(self.ledger), "session_id": "sess-1", "pid": owner_pid or _absent_pid(base=3_950_000),
-                        "request_id": request_id}, started + 3)
+                        "request_id": request_id, "birth": owner_birth}, started + 3)
             if admission:
                 seed_admission(self.store, "sess-1", request_id, *admission)
         if worker_lost:
@@ -332,7 +340,9 @@ def test_an_owner_restart_ending_three_runs_does_not_sticky_block_them(board):
         assert row["consecutive_failures"] == 1  # A3: still charged
         assert _gave_up(board, tid) == []
     crashed = board.conn.execute("SELECT payload FROM task_events WHERE task_id = 't_a' AND kind = 'crashed'").fetchone()
-    assert json.loads(crashed[0])["owner_gone"] is True
+    payload = json.loads(crashed[0])
+    assert payload["owner_gone"] is True
+    assert payload["owner_exit_ended_run"] is True
 
 
 def test_the_same_error_under_a_live_owner_still_trips_as_systemic(board):
@@ -378,3 +388,144 @@ def test_a_recycled_owner_pid_reads_as_owner_gone(board):
     board.tick(failure_limit=2)
     for tid in _CARDS:
         assert board.state(tid)["status"] == "ready" and _gave_up(board, tid) == []
+
+
+
+def _loss_writer(pipe, stopping):
+    from gateway.session_kanban import record_worker_loss
+
+    with pipe:
+        for context, pid in pipe.recv():
+            record_worker_loss(SimpleNamespace(kanban_json=json.dumps(context)),
+                               "managed_worker_failed", pid=pid, bound=False, owner_stopping=stopping)
+        pipe.send("committed")
+        assert pipe.recv() == "exit"
+
+
+@contextmanager
+def _writing_owner(*, stopping=False):
+    ctx = multiprocessing.get_context("spawn")
+    pipe, child = ctx.Pipe()
+    with pipe, child:
+        owner = ctx.Process(target=_loss_writer, args=(child, stopping))
+        owner.start()
+        child.close()
+        try:
+            yield owner, pipe
+        finally:
+            if owner.is_alive():
+                owner.kill()
+            owner.join(timeout=30)
+            assert not owner.is_alive()
+            owner.close()
+
+
+def _record_three_losses(board, owner, pipe, *, prior_owner=False):
+    birth = worker_birth(psutil.Process(owner.pid))
+    if prior_owner:
+        birth -= 1  # the current writer inherited a run admitted by a previous occupant of its PID
+    db_path = board.conn.execute("PRAGMA database_list").fetchone()[2]
+    pid = _absent_pid()
+    losses = []
+    for tid in _CARDS:
+        run_id = board.running(tid, worker_pid=pid, owner_pid=owner.pid, owner_birth=birth)
+        losses.append((dict(db=db_path, task_id=tid, run_id=run_id,
+                            claim_lock=board.state(tid)["claim_lock"]), pid))
+        pid = _absent_pid(pid + 1)
+    pipe.send(losses)
+    assert pipe.poll(30), "owner did not acknowledge the loss writes"
+    assert pipe.recv() == "committed"
+    assert board.conn.execute("SELECT COUNT(*) FROM task_events WHERE kind = 'worker_lost'").fetchone()[0] == len(_CARDS)
+    assert owner.is_alive()
+
+
+def _exit_owner(owner, pipe):
+    pipe.send("exit")
+    owner.join(timeout=30)
+    assert owner.exitcode == 0
+
+
+def _crashed_payload(board, tid):
+    row = board.conn.execute(
+        "SELECT run_id, payload FROM task_events WHERE task_id = ? AND kind = 'crashed'", (tid,),
+    ).fetchone()
+    payload = json.loads(row["payload"])
+    metadata = json.loads(board.run(row["run_id"])["metadata"])
+    assert metadata.get("owner_exit_ended_run") == payload.get("owner_exit_ended_run")
+    return payload
+
+
+@pytest.mark.parametrize("owner_exits", [False, True], ids=["alive", "exited"])
+def test_independent_losses_trip_the_breaker_even_if_the_owner_later_exits(board, owner_exits):
+    with _writing_owner() as (owner, pipe):
+        _record_three_losses(board, owner, pipe)
+        if owner_exits:
+            _exit_owner(owner, pipe)
+        board.tick(failure_limit=2)
+
+    outcomes = []
+    for tid in _CARDS:
+        payload = _crashed_payload(board, tid)
+        outcomes.append((board.state(tid)["status"], payload.get("owner_gone", False),
+                         [event.get("sticky") for event in _gave_up(board, tid)]))
+        assert "owner_exit_ended_run" not in payload
+    assert outcomes == [("blocked", owner_exits, [True])] * len(_CARDS)
+
+
+@pytest.mark.parametrize("loss", ["stopping", "successor", "legacy"])
+def test_unproven_independent_losses_under_a_gone_owner_only_charge_each_card(board, loss):
+    if loss == "legacy":
+        for tid in _CARDS:
+            board.running(tid, worker_lost="managed_worker_failed", owner_birth=1.0)
+    else:
+        with _writing_owner(stopping=loss == "stopping") as (owner, pipe):
+            _record_three_losses(board, owner, pipe, prior_owner=loss == "successor")
+            _exit_owner(owner, pipe)
+    board.tick(failure_limit=2)
+    for tid in _CARDS:
+        row = board.state(tid)
+        assert (row["status"], row["consecutive_failures"]) == ("ready", 1)
+        assert _gave_up(board, tid) == []
+        payload = _crashed_payload(board, tid)
+        assert payload["owner_gone"] is True
+        assert payload["owner_exit_ended_run"] is True
+
+
+@pytest.mark.parametrize("retiring, draining", [(False, False), (True, False), (False, True)])
+def test_record_lost_attempt_snapshots_owner_stopping_on_the_event_loop(monkeypatch, retiring, draining):
+    from gateway import session_kanban, session_managed_worker, session_runtime_workers
+
+    recorded = []
+    monkeypatch.setattr(session_kanban, "record_worker_loss", lambda *a, **kw: recorded.append(kw))
+    monkeypatch.setattr(session_runtime_workers, "persist_work_count", lambda _: None)
+    authority = SimpleNamespace(retiring=retiring, runner=SimpleNamespace(_draining=draining))
+    policy = SimpleNamespace(kanban_json="{}")
+
+    async def record():
+        write = session_managed_worker._record_lost_attempt(authority, policy, None, "managed_worker_failed", None)
+        # Change both flags before the scheduled thread has a chance to start.
+        authority.retiring = authority.runner._draining = not (retiring or draining)
+        await asyncio.wait_for(write, timeout=30)
+
+    asyncio.run(record())
+    assert [kwargs["owner_stopping"] for kwargs in recorded] == [retiring or draining]
+
+
+def test_worker_loss_is_recorded_without_birth_when_identity_lookup_fails(board, monkeypatch):
+    from gateway import session_kanban
+    from hermes_cli import process_identity
+
+    def unreadable(_proc):
+        raise psutil.AccessDenied()
+
+    monkeypatch.setattr(process_identity, "worker_birth", unreadable)
+    run_id = board.running()
+    row = board.state("t_lost")
+    context = dict(db=board.conn.execute("PRAGMA database_list").fetchone()[2], task_id=row["id"],
+                   claim_lock=row["claim_lock"], run_id=run_id)
+    session_kanban.record_worker_loss(SimpleNamespace(kanban_json=json.dumps(context)), "managed_worker_failed")
+    event = board.conn.execute("SELECT payload FROM task_events WHERE kind = 'worker_lost'").fetchone()
+    payload = json.loads(event[0])
+    assert payload["reason"] == "managed_worker_failed"
+    assert payload["owner"]["birth"] is None
+    assert payload["owner_stopping"] is False

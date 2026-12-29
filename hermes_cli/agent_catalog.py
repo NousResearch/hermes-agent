@@ -648,12 +648,14 @@ def _market_routines(root: Path, summaries: Any) -> list[Routine]:
 
 def _market_playbooks(root: Path, market: dict[str, Any]) -> list[PlaybookDecl]:
     skills = {}
-    for path in sorted(_inside(root, "skills").rglob("SKILL.md")):
+    folder = _inside(root, "skills")
+    for path in sorted(folder.rglob("SKILL.md")):
         meta, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig") + "\n")
         name = path.parent.name
         description = meta.get("description")
         if (
-            meta.get("name") != name
+            path.parent == folder
+            or meta.get("name") != name
             or name in skills
             or not isinstance(description, str)
             or not description.strip()

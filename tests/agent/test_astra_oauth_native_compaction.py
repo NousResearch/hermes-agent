@@ -118,7 +118,7 @@ def test_large_context_picker_replays_checkpoint_only_with_native_compaction(mod
     assert wire["model"] == model
     assert wire["context_management"] == [{"type": "compaction", "compact_threshold": 2048}]
     assert wire["input"][0] == {"type": "compaction", "encrypted_content": "sealed"}
-    old_reply = [{"type": "output_text", "text": "old reply"}]
+    old_reply = [{"type": "output_text", "text": "old reply", "annotations": []}]
     assert not any(item.get("content") == old_reply for item in wire["input"])
 
     monkeypatch.setattr(agent, "codex_responses_native_compaction", False)
@@ -154,7 +154,7 @@ def test_new_codex_model_retries_without_native_compaction_on_rejection(tmp_path
     assert first["input"][0]["type"] == "compaction"
     assert "context_management" not in retry
     assert not any(item.get("type") == "compaction" for item in retry["input"])
-    assert any(item.get("content") == [{"type": "output_text", "text": "old reply"}] for item in retry["input"])
+    assert any(item.get("content") == [{"type": "output_text", "text": "old reply", "annotations": []}] for item in retry["input"])
     assert agent.compression_enabled
     assert native_compaction_context_management(agent, is_codex_backend=True) is None
     # A provider's rejection is not a profile opt-out and must not follow a model switch.

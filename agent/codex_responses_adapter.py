@@ -19,6 +19,7 @@ from agent.message_sanitization import coerce_tool_name, deterministic_call_id
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
 from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
+from session_rules.replay_blocks import remap_output_text_annotation
 from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
 
 logger = logging.getLogger(__name__)
@@ -412,11 +413,10 @@ def _output_text_part(
         annotations.append(dict(annotation))
 
     def remap(removed: list[int]) -> None:
-        for annotation in annotations:
-            for key in ("start_index", "end_index", "index"):
-                value = annotation.get(key)
-                if type(value) is int:
-                    annotation[key] = value - bisect_left(removed, value)
+        annotations[:] = [
+            remap_output_text_annotation(a, lambda index: index - bisect_left(removed, index))
+            for a in annotations
+        ]
 
     if strip_markers:
         removed: list[int] = []

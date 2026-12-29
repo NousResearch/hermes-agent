@@ -1321,3 +1321,74 @@ def test_output_text_annotations_preserve_legacy_and_harmony_replay():
     assert parts[0]["annotations"] == [dict(annotation, start_index=clean.index("café"), end_index=clean.index("café") + 4)]
     assert parts[1] == {"type": "output_text", "text": "legacy", "annotations": []}
     assert raw[0]["content"][0]["annotations"] == [annotation]
+
+
+def _synthetic_output_annotations(text):
+    start = text.index("café")
+    return [
+        {"type": "url_citation", "url": "https://example.invalid/source", "title": "Synthetic",
+         "start_index": start, "end_index": start + 4},
+        {"type": "container_file_citation", "container_id": "cntr_synthetic",
+         "file_id": "file-c", "filename": "source.txt", "start_index": start, "end_index": start + 3},
+        {"type": "file_citation", "file_id": "file-a", "filename": "a.txt", "index": start},
+        {"type": "file_path", "file_id": "file-b", "index": 1},
+    ]
+
+
+@pytest.mark.parametrize("cleanup", ["markers", "harmony"])
+def test_output_text_remaps_only_text_indices(cleanup):
+    from agent.codex_responses_adapter import _output_text_part
+    from openai.types.responses.response_output_text import ResponseOutputText
+
+    if cleanup == "markers":
+        text = _CITE + " 😀 café"
+        kwargs = {"strip_markers": True}
+    else:
+        text = "prefix <|messa\u200bge|> 😀 café"
+        kwargs = {"sanitize_text": _neutralize_harmony_tokens}
+    annotations = _synthetic_output_annotations(text)
+    original = json.loads(json.dumps(annotations))
+    part = ResponseOutputText(type="output_text", text=text, annotations=annotations)
+    result = _output_text_part(part, **kwargs)
+    assert result["text"].index("café") < text.index("café")
+    assert result["annotations"] == _synthetic_output_annotations(result["text"])
+    assert result["annotations"][-1]["index"] == 1
+    assert annotations == original
+
+
+def test_compaction_prefix_shifts_only_original_part_text_offsets():
+    from session_rules.replay_blocks import carry_into_codex_items
+
+    text = "😀 café"
+    prefix = "[SUMMARY] earlier work 😀\n\n"
+    suffix = "\n[SUMMARY] later work"
+    annotations = _synthetic_output_annotations(text)
+    first = {"type": "message", "role": "assistant", "id": "msg_first", "phase": "commentary",
+             "content": [{"type": "output_text", "text": text, "annotations": annotations},
+                         {"type": "output_text", "text": text, "annotations": annotations}]}
+    second = {"type": "message", "role": "assistant", "id": "msg_second", "phase": "final_answer",
+              "content": [{"type": "output_text", "text": text, "annotations": annotations}]}
+    reasoning = {"type": "reasoning", "encrypted_content": "synthetic", "id": "rs_1"}
+    items = [first, reasoning, second]
+    original = json.loads(json.dumps(items))
+    carried = carry_into_codex_items(items, prefix, suffix)
+    assert carried[0]["content"][0]["annotations"] == _synthetic_output_annotations(prefix + text)
+    assert carried[0]["content"][0]["text"] == prefix + text
+    assert carried[0]["content"][1] == first["content"][1]
+    assert carried[1] == reasoning
+    assert carried[2]["content"][0]["annotations"] == annotations
+    assert carried[2]["content"][0]["text"] == text + suffix
+    assert all("id" not in carried[i] for i in (0, 2))
+    assert carried[0]["phase"] == "commentary" and carried[2]["phase"] == "final_answer"
+    assert items == original
+
+
+def test_websocket_replay_equivalence_keeps_nonempty_annotations():
+    from agent.codex_responses_adapter import _output_text_part
+    from agent.transports.codex_websocket import _replays
+
+    text = "😀 café"
+    part = {"type": "output_text", "text": text, "annotations": _synthetic_output_annotations(text)}
+    assert not _replays(part, {"type": "output_text", "text": text})
+    assert _replays(part, _output_text_part(part))
+    assert not _replays(part, _output_text_part({"type": "output_text", "text": "changed", "annotations": part["annotations"]}))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 
 # Ordered provider replay sidecars the native converters send INSTEAD of ``content``:
@@ -127,6 +127,17 @@ def carry_into_ordered_sidecar(blocks: list[Any], prefix: str, suffix: str, spec
     return blocks
 
 
+def remap_output_text_annotation(annotation: dict[str, Any], offset: Callable[[int], int]) -> dict[str, Any]:
+    """Copy a Responses annotation, remapping only positions in its own text part."""
+    kind = annotation.get("type")
+    # file_path.index is an ordinal in the file list, not a text offset.
+    keys = ("index",) if kind == "file_citation" else (
+        ("start_index", "end_index") if kind in ("url_citation", "container_file_citation") else ()
+    )
+    return {key: offset(value) if key in keys and type(value) is int else value
+            for key, value in annotation.items()}
+
+
 def carry_into_codex_items(items: list[Any], prefix: str, suffix: str) -> Optional[list[Any]]:
     """*items* with *prefix* on the first assistant message's first text part and *suffix* on the
     last one's last; other items (commentary, phases) stay byte-identical. A changed item loses
@@ -147,5 +158,12 @@ def carry_into_codex_items(items: list[Any], prefix: str, suffix: str) -> Option
         parts = list(out[idx]["content"])
         j = text_parts(out[idx])[0 if at_start else -1]
         parts[j] = {**parts[j], "text": text + parts[j]["text"] if at_start else parts[j]["text"] + text}
+        # The prefix shifts positions in this part only. A suffix never shifts
+        # existing positions; leave absent annotations and other parts untouched.
+        if at_start and isinstance(annotations := parts[j].get("annotations"), list):
+            parts[j]["annotations"] = [
+                remap_output_text_annotation(a, lambda index: index + len(text)) if isinstance(a, dict) else a
+                for a in annotations
+            ]
         out[idx] = {k: v for k, v in out[idx].items() if k != "id"} | {"content": parts}
     return out

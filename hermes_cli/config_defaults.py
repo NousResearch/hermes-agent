@@ -419,6 +419,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "chromium_args": [],  # extra Chromium flags for local sessions, e.g. ["--lang=de"]
         # Cloud provider: LAN/localhost URLs open in a local Chromium (ignores allow_private_urls; False refuses)
         "auto_local_for_private_urls": True,
+        "cloud_fallback": "local",  # cloud provider can't start a session: local = a local Chromium on this host; fail = its error
         "cdp_url": "",  # persistent CDP endpoint for attaching to an existing Chromium/Chrome
         # Consent to browse with the user's REAL logins locally: runs on a Hermes-managed SNAPSHOT
         # of the ACTIVE default-Chromium profile (Local State -> profile.last_used; cookies, logins,
@@ -437,8 +438,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # WHOSE identity: the browser (chrome / chromium / brave / brave-origin / edge; empty = OS default)
         # and its profile directory (e.g. "Profile 2"; empty = last used). A choice that can't be used never
         # falls back to another identity: the session gets a fresh, signed-out browser.
-        "real_profile_browser": "",
-        "real_profile_pin": "",
+        "real_profile_browser": "", "real_profile_pin": "",
         # CDP supervisor: dialog + frame detection over a persistent WebSocket; active only with a
         # CDP-capable backend (Browserbase, or local Chrome via /browser connect). See
         # apps/docs/content/en/developer-guide/browser-supervisor.md.

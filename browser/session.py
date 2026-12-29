@@ -26,7 +26,7 @@ import uuid
 from typing import Any, Callable, Optional
 
 from bots.desktop import placement, runtime as desktop_runtime
-from browser import lightpanda, session_real_profile
+from browser import lightpanda, session_cloud, session_real_profile
 from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
 from hermes_cli import browser_connect
 from hermes_cli.config import DEFAULT_CONFIG
@@ -286,8 +286,23 @@ def _create_engine_session(cache_key: str, *, fresh: bool = False) -> dict[str, 
     return _create_chromium_session(cache_key, fresh=True) if fresh else _create_chromium_session(cache_key)
 
 
+def _cloud_fallback_allowed() -> bool:
+    """``browser.cloud_fallback``: ``local`` (default) lets a session the cloud provider could not start run in
+    a local browser on this host; ``fail`` returns the provider's error instead. A value that is neither is
+    read as ``fail``: someone set the key to get away from the default. Read on every call, like the other
+    switches that decide where a page loads from. The reader lives here, not in ``session_cloud``: a gateway
+    updated in place may still hold that module from before the key existed."""
+    def parse(value) -> bool:
+        choice = "local" if value in (None, "") else str(value).strip().lower()
+        if choice not in ("local", "fail"):
+            logger.warning("Unknown browser.cloud_fallback %r (valid: local, fail), using 'fail'", value)
+        return choice == "local"
+    return session_cloud.browser_cfg("cloud_fallback", True, parse)
+
+
 def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any]:
-    """Cloud session; on failure (429, quota, outage) a LOCAL launcher session marked ``fallback_from_cloud``.
+    """Cloud session; on failure (429, quota, outage) a LOCAL launcher session marked ``fallback_from_cloud``,
+    or the provider's error when ``browser.cloud_fallback`` is ``fail``.
     ``cdp_url`` is resolved here because some providers return an HTTP discovery URL."""
     from browser.session_cdp import resolve_cdp_override
     try:
@@ -296,6 +311,8 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
             raise ValueError(f"Cloud provider returned invalid session: {session_info!r}")
     except Exception as e:  # health: allow BLE001 -- any provider failure falls back to a local browser
         provider_name = type(provider).__name__
+        if not _cloud_fallback_allowed():
+            raise RuntimeError(f"{e} (browser.cloud_fallback is 'fail', so no local browser was started)") from e
         logger.warning("Cloud provider %s failed (%s); falling back to local Chromium for %s",
                        provider_name, e, cache_key, exc_info=True)
         try:

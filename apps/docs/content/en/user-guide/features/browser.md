@@ -268,6 +268,25 @@ The `.env` keys above supply **credentials only**. The active browser is chosen 
 Cloud sessions consume provider credits. Hermes releases them when the
 conversation ends, after `browser.inactivity_timeout`, and on process exit.
 
+**When the provider fails.** By default, a session the selected provider can't
+start (rate limit, quota, outage) runs in a local browser on the Hermes host
+instead, so browsing keeps working and its pages load from your own network. To
+get the provider's error instead, with no local browser started:
+
+```yaml
+# ~/.hermes/config.yaml
+browser:
+  cloud_fallback: fail    # default: local
+```
+
+An empty value counts as `local`; any other value is read as `fail`. LAN and
+localhost addresses still open in the
+[local sidecar](#hybrid-routing-cloud-for-public-urls-local-for-lanlocalhost),
+which has its own setting, and a session the agent asked to run in
+[your own browser](#real-profile-browsing-use-your-own-logins) is local either
+way. With Browser Use's own API key the browser harness, not Hermes, starts the
+cloud browser, and this setting does not apply.
+
 ### Hybrid routing: cloud for public URLs, local for LAN/localhost
 
 When a cloud provider is configured, Hermes auto-spawns a **local Chromium sidecar**

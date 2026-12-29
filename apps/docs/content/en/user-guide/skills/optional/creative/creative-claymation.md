@@ -62,14 +62,12 @@ maths explainers, and `video_generate` for photoreal or filmed footage.
 - Rendering is local. Browser pages load three.js from jsDelivr unless you
   bundle it.
 
-## Notes for Hermes users
+## Updating
 
-- Run the renderer with the `terminal` tool and look at every still or contact
-  sheet with `vision_analyze`. Expect two or three rounds; the first render is
-  rarely the one to deliver.
-- Keep the user's scene files in their project, not in the skill folder:
-  a skill update replaces that folder, `node_modules` included, so run
-  `npm install` again after one.
+`npm install` adds files to the skill folder, so `hermes skills update` reports
+it as locally edited and skips it. Run `hermes skills update claymation --force`,
+which replaces the folder, then `npm install` again. Keep your own scene files
+in your project, not in the skill folder, or that step deletes them.
 
 ## Verification
 

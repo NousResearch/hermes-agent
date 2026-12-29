@@ -9,7 +9,12 @@ import type { ChatMessage } from '@/lib/chat-messages/types'
 import { $rotatedSessionIds, latestSessionId } from '@/store/preview-ownership'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
-import { profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
+import {
+  profileScopeForSessionOwner,
+  sessionOwnerMatchesRoute,
+  type SessionOwnerRoute,
+  type SessionOwnerScope
+} from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, type SessionTile } from '@/store/session-states'
 import { $transcriptTailBySessionId, type TranscriptTailState } from '@/store/transcript-tail'
 
@@ -80,28 +85,39 @@ function olderRowsUnloaded(
 
 const scopeKey = (scope: SessionOwnerScope) => JSON.stringify(profileScopeForSessionOwner(scope) ?? null)
 
-/** The runtime slice holding a non-primary chat. A tile names its exact runtime
- *  (else its owner route); otherwise every runtime holding the id must agree on
- *  one backend, since the same stored id on two gateways is two chats. */
+type States = Record<string, ClientSessionState | undefined>
+
+function holding(owner: string, states: States, rotated: Rotated): ClientSessionState[] {
+  return Object.values(states).filter((state): state is ClientSessionState =>
+    Boolean(state && latestSessionId(state.storedSessionId, rotated) === owner)
+  )
+}
+
+/** The runtime slice holding a non-primary chat. An exact owner route (the
+ *  tab's own) admits only runtimes positively on that backend; a tile names its
+ *  exact runtime (else its owner route); otherwise every runtime holding the id
+ *  must agree on one backend, since the same stored id on two gateways is two
+ *  chats. */
 function ownerRuntime(
   owner: string,
-  states: Record<string, ClientSessionState | undefined>,
+  states: States,
   tiles: readonly SessionTile[],
-  rotated: Rotated
+  rotated: Rotated,
+  route: SessionOwnerRoute | undefined
 ): null | { scope: SessionOwnerScope; state: ClientSessionState } {
   const tile = tiles.find(candidate => latestSessionId(candidate.storedSessionId, rotated) === owner)
   const bound = tile?.runtimeId ? states[tile.runtimeId] : undefined
   const tileScope: SessionOwnerScope = tile?.ownerRoute ?? tile?.ownerProfile
 
-  if (bound) {
+  if (bound && (!route || sessionOwnerMatchesRoute(bound.owner, route))) {
     return { scope: bound.owner ?? tileScope, state: bound }
   }
 
-  let held = Object.values(states).filter(
-    (state): state is ClientSessionState => Boolean(state && latestSessionId(state.storedSessionId, rotated) === owner)
-  )
+  let held = holding(owner, states, rotated)
 
-  if (tileScope) {
+  if (route) {
+    held = held.filter(state => sessionOwnerMatchesRoute(state.owner, route))
+  } else if (tileScope) {
     held = held.filter(state => scopeKey(state.owner) === scopeKey(tileScope))
   } else if (new Set(held.map(state => scopeKey(state.owner))).size > 1) {
     return null
@@ -126,10 +142,19 @@ function ownerRuntime(
  *  draft) or a pinned one belongs to the drawer showing it: the focused chat.
  *  Both follow compression rotations as they land. The primary chat is read
  *  through its view (which covers an unsent draft); a tile through its exact
- *  runtime; any other chat through its live runtime slice. */
-export function useOwnerMessages(sessionId?: string): null | OwnerTranscript {
+ *  runtime; any other chat through its live runtime slice.
+ *
+ *  A stored id names a chat only on one backend: two gateways or profiles can
+ *  each hold a chat with the same id. `ownerRoute`, the tab's exact owner,
+ *  admits only a transcript positively on that backend (an unknown owner never
+ *  matches). Without it, a tab's id held on more than one backend is
+ *  ambiguous, so its reads are unknown rather than another chat's. */
+export function useOwnerMessages(sessionId?: string, ownerRoute?: SessionOwnerRoute): null | OwnerTranscript {
   const followsFocus = useContext(ReportOwnerFollowsFocus)
   const tabOwner = followsFocus ? undefined : sessionId
+  // Held as plain values so a new route object naming the same owner keeps the store.
+  const routeConnection = tabOwner ? ownerRoute?.connectionId : undefined
+  const routeProfile = ownerRoute ? (ownerRoute.targetProfile ?? ownerRoute.profile) : ''
 
   const $owned = useMemo(
     () =>
@@ -159,6 +184,8 @@ export function useOwnerMessages(sessionId?: string): null | OwnerTranscript {
           provisional
         ): null | OwnerTranscript => {
           const owner = latestSessionId(tabOwner ?? focused, rotated)
+          const route =
+            routeConnection === undefined ? undefined : { connectionId: routeConnection, profile: routeProfile }
 
           const loaded = (messages: readonly ChatMessage[], scope: SessionOwnerScope): OwnerTranscript => ({
             complete:
@@ -171,15 +198,31 @@ export function useOwnerMessages(sessionId?: string): null | OwnerTranscript {
           const tileFocused = focusIsTile && owner === latestSessionId(focused, rotated)
 
           if (!owner || (!tileFocused && owner === latestSessionId(selected, rotated))) {
-            return loaded(primary, activeRuntime ? states[activeRuntime]?.owner : undefined)
+            const primaryOwner = activeRuntime ? states[activeRuntime]?.owner : undefined
+
+            if (!tabOwner || !owner) {
+              return loaded(primary, primaryOwner)
+            }
+
+            if (route) {
+              if (sessionOwnerMatchesRoute(primaryOwner, route)) {
+                return loaded(primary, primaryOwner)
+              }
+            } else {
+              const backends = new Set(
+                [primaryOwner, ...holding(owner, states, rotated).map(state => state.owner)].map(scopeKey)
+              )
+
+              return backends.size > 1 ? null : loaded(primary, primaryOwner)
+            }
           }
 
-          const runtime = ownerRuntime(owner, states, tiles, rotated)
+          const runtime = ownerRuntime(owner, states, tiles, rotated, route)
 
           return runtime && loaded(runtime.state.messages, runtime.scope)
         }
       ),
-    [tabOwner]
+    [routeConnection, routeProfile, tabOwner]
   )
 
   return useStore($owned)

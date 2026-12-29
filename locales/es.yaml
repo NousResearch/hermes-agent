@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "Programar"
     schedule_timeout: "⏱ Tiempo agotado — la tarea no se creó."
     schedule_edit_timeout: "⏱ Tiempo agotado — la tarea no se cambió."
+    spend_label: "Vídeo de pago"
     spend_timeout: "⏱ Tiempo agotado — el vídeo no se inició."
     schedule_outcome_deny: "denegado — la tarea no se creó"
     schedule_outcome_deny_batch: "denegado — las tareas no se crearon"

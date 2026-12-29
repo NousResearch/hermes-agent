@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "スケジュール"
     schedule_timeout: "⏱ タイムアウト — ジョブは作成されませんでした。"
     schedule_edit_timeout: "⏱ タイムアウト — ジョブは変更されませんでした。"
+    spend_label: "有料動画"
     spend_timeout: "⏱ タイムアウト — 動画は開始されませんでした。"
     schedule_outcome_deny: "拒否 — ジョブは作成されませんでした"
     schedule_outcome_deny_batch: "拒否 — ジョブは作成されませんでした"

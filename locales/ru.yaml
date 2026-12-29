@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "Расписание"
     schedule_timeout: "⏱ Время ожидания истекло — задание не создано."
     schedule_edit_timeout: "⏱ Время ожидания истекло — задание не изменено."
+    spend_label: "Платное видео"
     spend_timeout: "⏱ Время ожидания истекло — видео не запущено."
     schedule_outcome_deny: "отклонено — задание не создано"
     schedule_outcome_deny_batch: "отклонено — задания не созданы"

@@ -2568,6 +2568,7 @@ cli:
     schedule_label: "Schedule"
     schedule_timeout: "⏱ Timeout — the job was not created."
     schedule_edit_timeout: "⏱ Timeout — the job was not changed."
+    spend_label: "Paid video"
     spend_timeout: "⏱ Timeout — the video was not started."
     schedule_outcome_deny: "denied — the job was not created"
     schedule_outcome_deny_batch: "denied — the jobs were not created"

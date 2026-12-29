@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "Zamanlama"
     schedule_timeout: "⏱ Zaman aşımı — görev oluşturulmadı."
     schedule_edit_timeout: "⏱ Zaman aşımı — görev değiştirilmedi."
+    spend_label: "Ücretli video"
     spend_timeout: "⏱ Zaman aşımı — video başlatılmadı."
     schedule_outcome_deny: "reddedildi — görev oluşturulmadı"
     schedule_outcome_deny_batch: "reddedildi — görevler oluşturulmadı"

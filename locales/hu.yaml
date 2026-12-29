@@ -2489,6 +2489,7 @@ cli:
     schedule_label: "Ütemezés"
     schedule_timeout: "⏱ Időtúllépés — a feladat nem jött létre."
     schedule_edit_timeout: "⏱ Időtúllépés — a feladat nem módosult."
+    spend_label: "Fizetős videó"
     spend_timeout: "⏱ Időtúllépés — a videó nem indult el."
     schedule_outcome_deny: "elutasítva — a feladat nem jött létre"
     schedule_outcome_deny_batch: "elutasítva — a feladatok nem jöttek létre"

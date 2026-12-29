@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "Sceideal"
     schedule_timeout: "⏱ Am istigh — níor cruthaíodh an jab."
     schedule_edit_timeout: "⏱ Am istigh — níor athraíodh an jab."
+    spend_label: "Físeán íoctha"
     spend_timeout: "⏱ Am istigh — níor tosaíodh an físeán."
     schedule_outcome_deny: "diúltaithe — níor cruthaíodh an jab"
     schedule_outcome_deny_batch: "diúltaithe — níor cruthaíodh na jabanna"

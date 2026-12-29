@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "计划"
     schedule_timeout: "⏱ 超时 — 未创建任务。"
     schedule_edit_timeout: "⏱ 超时 — 未修改任务。"
+    spend_label: "付费视频"
     spend_timeout: "⏱ 超时 — 视频未开始。"
     schedule_outcome_deny: "已拒绝 — 未创建任务"
     schedule_outcome_deny_batch: "已拒绝 — 未创建这些任务"

@@ -2733,6 +2733,7 @@ cli:
     schedule_label: "Planification"
     schedule_timeout: "⏱ Délai dépassé — la tâche n'a pas été créée."
     schedule_edit_timeout: "⏱ Délai dépassé — la tâche n'a pas été modifiée."
+    spend_label: "Vidéo payante"
     spend_timeout: "⏱ Délai dépassé — la vidéo n'a pas été lancée."
     schedule_outcome_deny: "refusé — la tâche n'a pas été créée"
     schedule_outcome_deny_batch: "refusé — les tâches n'ont pas été créées"

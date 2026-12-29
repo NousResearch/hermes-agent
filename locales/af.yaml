@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "Skedule"
     schedule_timeout: "⏱ Tyd verstreke — die taak is nie geskep nie."
     schedule_edit_timeout: "⏱ Tyd verstreke — die taak is nie verander nie."
+    spend_label: "Betaalde video"
     spend_timeout: "⏱ Tyd verstreke — die video is nie begin nie."
     schedule_outcome_deny: "geweier — die taak is nie geskep nie"
     schedule_outcome_deny_batch: "geweier — die take is nie geskep nie"

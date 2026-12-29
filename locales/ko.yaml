@@ -2472,6 +2472,7 @@ cli:
     schedule_label: "예약"
     schedule_timeout: "⏱ 시간 초과 — 작업이 생성되지 않았습니다."
     schedule_edit_timeout: "⏱ 시간 초과 — 작업이 변경되지 않았습니다."
+    spend_label: "유료 동영상"
     spend_timeout: "⏱ 시간 초과 — 동영상이 시작되지 않았습니다."
     schedule_outcome_deny: "거부됨 — 작업이 생성되지 않았습니다"
     schedule_outcome_deny_batch: "거부됨 — 작업들이 생성되지 않았습니다"

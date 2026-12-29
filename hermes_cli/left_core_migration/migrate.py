@@ -733,11 +733,7 @@ def _attempt(home: Path, *, deliver: Callable[[str], None], gateway_start: bool,
         from pm.install import lazy_installs_allowed
         if not lazy_installs_allowed():
             for feature in features:
-                subject = (f"{feature.label} is set up in this profile, but its" if _ships_by_default(feature)
-                           else f"{feature.label} moved out of core and its")
-                report(_noticed(f"⚠ {subject} '{feature.plugin}' plugin is not installed, so it is off. "
-                                f"security.allow_lazy_installs is off, so Hermes did not fetch it: run "
-                                f"`{_install_command(feature.plugin, home)}`.", home, feature, True))
+                report(_lazy_installs_off_line(home, feature, process_env=True))
             return []
         installed = []
         # Agent init cannot answer a dependency prompt: under the CLI the chat input owns the terminal,

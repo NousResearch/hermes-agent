@@ -731,6 +731,8 @@ def _classic_only_policy(launch):
     policy = {}
     if launch.get("run_budget") is not None:
         policy["run_budget"] = float(launch["run_budget"])
+    if launch.get("budgeted_job"):
+        policy["budgeted_job"] = True
     if launch.get("verbose"):
         policy["verbose"] = True
     return policy

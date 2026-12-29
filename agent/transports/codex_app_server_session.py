@@ -57,6 +57,9 @@ class TurnResult:
     # Exact turn/start text distinguishes the input echo from a new user event.
     submitted_user_text: Optional[str] = None
     token_usage_last: Optional[dict[str, Any]] = None
+    token_usage_samples: list[dict[str, Any]] = field(default_factory=list)
+    usage_reported_live: bool = False  # every sample already went to ``on_usage``
+    _last_usage_total: Optional[dict[str, Any]] = field(default=None, repr=False)
     model_context_window: Optional[int] = None
     compacted: bool = False
     # The turn hit a context-window overflow (see _names_context_overflow): the thread itself is over the
@@ -222,6 +225,7 @@ class CodexAppServerSession:
         codex_home: Optional[str] = None, permission_profile: Optional[str] = None,
         approval_callback: Optional[Callable[..., str]] = None,
         on_event: Optional[Callable[[dict], None]] = None,
+        on_usage: Optional[Callable[[dict[str, Any]], None]] = None,
         request_routing: Optional[_ServerRequestRouting] = None,
         client_factory: Optional[Callable[..., CodexAppServerClient]] = None,
         model: Optional[str] = None, model_provider: Optional[str] = None,
@@ -254,6 +258,7 @@ class CodexAppServerSession:
         )
         self._approval_callback = approval_callback
         self._on_event = on_event  # Display hook (kawaii spinner ticks etc.)
+        self._on_usage = on_usage  # Each distinct per-request usage sample, as it arrives
         self._routing = request_routing or _ServerRequestRouting()
         self._client_factory = client_factory or CodexAppServerClient
 
@@ -476,7 +481,15 @@ class CodexAppServerSession:
                 self._on_event(note)
             except Exception:  # pragma: no cover - display callback
                 logger.debug("on_event callback raised", exc_info=True)
+        seen = len(result.token_usage_samples)
         _apply_accounting_notification(result, note)
+        if self._on_usage is not None:
+            result.usage_reported_live = True
+            for sample in result.token_usage_samples[seen:]:
+                try:
+                    self._on_usage(sample)
+                except Exception:  # pragma: no cover - accounting callback
+                    logger.debug("on_usage callback raised", exc_info=True)
         if note.get("method") == "error" and _names_context_overflow((note.get("params") or {}).get("error")):
             # Typed overflow in an `error` notification (also when drained before an approval request).
             result.context_window_exceeded = True
@@ -875,9 +888,18 @@ def _apply_accounting_notification(result: TurnResult, note: dict) -> None:
     if method == "thread/tokenUsage/updated":
         token_usage = params.get("tokenUsage") or {}
         if isinstance(token_usage, dict):
-            last, window = token_usage.get("last"), token_usage.get("modelContextWindow")
-            if isinstance(last, dict):
+            last, total, window = token_usage.get("last"), token_usage.get("total"), token_usage.get("modelContextWindow")
+            if isinstance(last, dict) and last:
+                prev_total = result._last_usage_total
+                is_dup = (
+                    (isinstance(total, dict) and prev_total is not None and total == prev_total)
+                    or (not isinstance(total, dict) and result.token_usage_samples and result.token_usage_samples[-1] == last)
+                )
                 result.token_usage_last = dict(last)
+                if isinstance(total, dict):
+                    result._last_usage_total = dict(total)
+                if not is_dup:
+                    result.token_usage_samples.append(dict(last))
             if isinstance(window, int) and window > 0:
                 result.model_context_window = window
         return

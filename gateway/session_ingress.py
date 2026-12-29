@@ -483,8 +483,9 @@ async def _execute_claimed(authority, ref, row):
                               'error': response or 'The admitted turn failed.'}
             # The drain commits this under the stream lock so no viewer reads `terminal`
             # before the completion event exists in the replay ring.
+            from gateway.session_finite import settled_usage
             authority.pending_results[row['admission_id']] = {
-                'result': result, 'usage': captured.get('usage', {}),
+                'result': result, 'usage': settled_usage(result, captured.get('usage', {})),
                 **({'session_usage': captured['session_usage']} if 'session_usage' in captured else {})}
             from hermes_cli.provider_auth_monitor import notify_failed_turn_result
             notify_failed_turn_result(result)

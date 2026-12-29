@@ -205,6 +205,7 @@ def test_a_same_named_directory_does_not_move_the_lock_off_the_skill(locked_home
     assert locked.read_text() == before
 
 
+@pytest.mark.require_symlinks
 def test_a_locked_skill_behind_a_symlinked_skill_dir_refuses_writes_to_its_real_path(locked_home, tmp_path):
     """A skill linked into a skills dir loads (the loader follows links), so the write guards must
     refuse its real path, not just the link."""
@@ -240,10 +241,8 @@ def _within(seconds):
         signal.signal(signal.SIGALRM, previous)
 
 
-needs_alarm = pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="needs SIGALRM")
-
-
-@needs_alarm
+@pytest.mark.require_symlinks
+@pytest.mark.platforms("posix")  # the time limit is a SIGALRM timer
 def test_a_symlink_loop_in_a_skills_dir_does_not_hang_the_guards(locked_home):
     """Two links back to their own parent make the followed tree exponentially large unless the
     walk drops a directory that is already one of its ancestors."""
@@ -261,6 +260,7 @@ def test_a_symlink_loop_in_a_skills_dir_does_not_hang_the_guards(locked_home):
         assert "locked by the user" in (command_refusal(f"echo x > {locked_md}", str(locked_home)) or "")
 
 
+@pytest.mark.require_symlinks
 @pytest.mark.parametrize("group", ["aa-linked", "zz-linked"])
 def test_a_locked_name_protects_every_directory_that_carries_it(locked_home, tmp_path, group):
     """Locks are keyed by directory name, so a second real directory with that name, reached through
@@ -277,6 +277,7 @@ def test_a_locked_name_protects_every_directory_that_carries_it(locked_home, tmp
         assert "locked by the user" in (path_refusal([str(md)]) or ""), md
 
 
+@pytest.mark.require_symlinks
 def test_a_damaged_record_judges_every_directory_of_a_shared_name_as_locked(locked_home, tmp_path):
     from tools.skill_lock import command_refusal, path_refusal
 
@@ -292,6 +293,7 @@ def test_a_damaged_record_judges_every_directory_of_a_shared_name_as_locked(lock
         assert "cannot be read" in (command_refusal(f"echo x > {md}", str(locked_home)) or ""), md
 
 
+@pytest.mark.require_symlinks
 def test_a_file_link_inside_a_locked_skill_is_not_a_way_to_change_it(locked_home, tmp_path):
     """A locked skill's SKILL.md may itself be a link to a shared file elsewhere. Writing through the
     link changes the locked skill, so the guards judge where the link sits, not only its target."""

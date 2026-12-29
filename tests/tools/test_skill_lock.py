@@ -424,5 +424,11 @@ def test_a_linked_folder_inside_a_locked_skill_is_part_of_it(locked_home, tmp_pa
     assert "locked by the user" in (path_refusal([str(locked / "assets/a.md")]) or "")
     assert "locked by the user" in (command_refusal(f"echo x > {locked}/assets/a.md", str(locked_home)) or "")
     assert path_refusal([str(locked_home / "skills/ops/free-skill/assets/a.md")]) is None
+    alias = tmp_path / "alias"  # another way into the category, then down the linked folder
+    alias.symlink_to(locked_home / "skills/ops", target_is_directory=True)
+    assert "locked by the user" in (path_refusal([str(alias / "locked-skill/assets/a.md")]) or "")
+    assert command_refusal(f"echo x > {alias}/locked-skill/assets/a.md", str(locked_home))
+    assert path_refusal([str(alias / "free-skill/assets/a.md")]) is None
+    assert command_refusal(f"echo x > {alias}/free-skill/assets/a.md", str(locked_home)) is None
     monkeypatch.chdir(locked)
     assert path_refusal([".."]) is None  # the category above the skill, not an entry inside it

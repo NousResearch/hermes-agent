@@ -19,6 +19,7 @@ import itertools
 import os
 import re
 import shlex
+from pathlib import PurePath
 from typing import Iterable
 
 from agent.skill_utils import get_all_skills_dirs, iter_skill_index_files
@@ -152,8 +153,11 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
     # judge the path as written and the entry's own place (parent resolved, last component kept) too.
     plain = os.path.abspath(path)
     spots = (real, plain, os.path.join(os.path.realpath(os.path.dirname(plain)), os.path.basename(plain)))
+    # Named through another way into the skill, such a link sits further up the path: every folder
+    # the path passes counts.
+    passed = [os.path.realpath(parent) for parent in PurePath(plain).parents]
     for name, root in locked:
-        if any(_inside(spot, root) for spot in spots):
+        if any(_inside(spot, root) for spot in (*spots, *passed)):
             return skill_refusal(name)
         if ancestor and real != os.sep and _inside(root, real) and (
                 ancestor == "any" or any(_inside(spot, r) for r in _skills_roots() for spot in spots)):

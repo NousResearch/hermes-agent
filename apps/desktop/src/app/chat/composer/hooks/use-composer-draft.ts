@@ -809,7 +809,7 @@ export function useComposerDraft({
         migrateQueuedPrompts(freshKey, activeQueueSessionKey)
         adoptedHandoffKeyRef.current = activeQueueSessionKey
       }
-    } else if (!activeQueueSessionKey) {
+    } else if (!activeQueueSessionKey || isFreshDraftScope(activeQueueSessionKey)) {
       // The reverse handoff: a session the user was typing into turned out
       // to be gone and the window dropped to a fresh draft (#111868). The
       // outgoing composer's cleanup has already stashed the live text under

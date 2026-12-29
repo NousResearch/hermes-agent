@@ -158,13 +158,21 @@ mcp:
 ```
 
 With the list set, Hermes does not start, test or sign in to a server whose name is
-not on it. That covers servers in a user's `mcp_servers`, servers an enabled plugin
-provides and servers an editor attaches to its own session. `hermes mcp add`, the
-Webapp and the TUI refuse to add one and name the managed file. An entry a user
-wrote earlier stays in their `config.yaml` and is skipped, with one line in the
-log. An empty list allows no server, and so does a value that is not a list.
-Without the key nothing changes. A running Hermes keeps the list it last read if
-the managed file later disappears or stops parsing.
+not on it. That covers servers in a user's `mcp_servers` and servers an enabled
+plugin provides. `hermes mcp add`, the Webapp and the TUI refuse to add one and name
+the managed file. An entry a user wrote earlier stays in their `config.yaml` and is
+skipped, with one line in the log.
+
+Servers an editor attaches to its own session (ACP) run under a generated
+per-session name (`editor_<name>_<tag>`), not the name the editor shows. Listing
+the editor's name does not match them, so with a list set they are left out and
+the session runs without them.
+
+An empty list (`[]`) allows no server, and so does a value that is neither a list
+nor empty, such as a single name. Without the key, or with the key left without a
+value, nothing changes. A running Hermes keeps the list it last read if the managed
+file later disappears, is emptied or stops parsing; like every managed change, a
+new list fully applies on the next start.
 
 The list checks **names only**. A user can still define a server under an allowed
 name, so pin the definition next to the list when what the name runs matters:

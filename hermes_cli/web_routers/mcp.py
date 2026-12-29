@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+from hermes_cli import managed_scope
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oauth_callback_page
 from hermes_cli.web_deps import late
@@ -116,6 +117,8 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
 
         with _profile_scope(body.profile or profile):
             config_write_allowed_or_409(f"add MCP server {name}")
+            if refusal := managed_scope.mcp_server_refusal(name):  # before a bearer token reaches .env
+                raise HTTPException(status_code=409, detail=refusal)
             server_configs_with_sources({})  # a first plugin load can be slow: not while reads wait
             # A bearer token is two writes: .env, then the server that refers to it.
             with (SAVE_GATE.save() if bearer_token is not None else nullcontext()), CONFIG_MUTATION_LOCK:
@@ -147,8 +150,6 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
         await asyncio.to_thread(_run)
     except HTTPException:
         raise
-    except PermissionError as exc:  # outside the administrator's mcp.allowed_servers list
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         _log.exception("POST /api/mcp/servers failed")
         raise HTTPException(status_code=400, detail=str(exc)) from exc

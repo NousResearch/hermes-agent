@@ -12,7 +12,7 @@ import pytest
 import hermes_yaml as yaml
 
 from hermes_cli import managed_scope
-from hermes_cli.mcp_config import cmd_mcp_add, cmd_mcp_test
+from hermes_cli.mcp_config import _save_mcp_server, cmd_mcp_add, cmd_mcp_test
 from tests.hermes_cli.test_managed_write_guards import _client
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.mcp.manager import discover_mcp_tools, register_mcp_servers
@@ -59,6 +59,11 @@ def _saved_servers(hermes_home) -> dict:
     if not hermes_home.config_path.exists():
         return {}
     return (yaml.safe_load(hermes_home.config_path.read_text(encoding="utf-8")) or {}).get("mcp_servers") or {}
+
+
+def _env_text(hermes_home) -> str:
+    env = hermes_home.path / ".env"
+    return env.read_text(encoding="utf-8") if env.exists() else ""
 
 
 def _add_args(name: str, config: dict) -> argparse.Namespace:
@@ -156,13 +161,35 @@ def test_webapp_add_and_list_save_refuse_a_name_outside_the_list(hermes_home, ma
     assert list(_saved_servers(hermes_home)) == ["approved"]
 
 
+def test_webapp_add_keeps_the_token_of_a_refused_server_out_of_env(hermes_home, managed, _isolate_hermes_home):
+    managed("mcp:\n  allowed_servers: [approved]\n")
+
+    refused = _client().post("/api/mcp/servers", json={
+        "name": "other", "url": "https://mcp.example.test/mcp", "auth": "header", "bearer_token": "tok-TEST"})
+
+    assert refused.status_code == 409, refused.text
+    assert "mcp.allowed_servers" in refused.json()["detail"]
+    assert "tok-TEST" not in _env_text(hermes_home)
+
+
 def test_tui_add_refuses_a_name_outside_the_list(hermes_home, managed):
     managed("mcp:\n  allowed_servers: [approved]\n")
 
     reply = tui_server.handle_request({"id": "1", "method": "mcp.servers.add", "params": {
-        "name": "other", "config": {"command": "npx", "args": ["-y", "pkg"]}}})
+        "name": "other", "config": {"url": "https://mcp.example.test/mcp"}, "bearer_token": "tok-TEST"}})
 
     assert "mcp.allowed_servers" in reply["error"]["message"]
+    assert _saved_servers(hermes_home) == {}
+    assert "tok-TEST" not in _env_text(hermes_home)
+
+
+def test_shared_writer_refuses_a_name_outside_the_list(hermes_home, managed):
+    """The writer every add flow ends in (CLI, Webapp, TUI, the agent's connector tool, OAuth sign-in)."""
+    managed("mcp:\n  allowed_servers: [approved]\n")
+
+    with pytest.raises(PermissionError, match="mcp.allowed_servers"):
+        _save_mcp_server("other", {"command": "npx"})
+
     assert _saved_servers(hermes_home) == {}
 
 

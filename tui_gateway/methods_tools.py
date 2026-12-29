@@ -1535,6 +1535,8 @@ def _(rid, params: dict) -> dict:
         return err
     if name in servers:
         return _err(rid, 4090, f"server '{name}' already exists")
+    if refusal := _tools_mod("hermes_cli.managed_scope").mcp_server_refusal(name):  # before a bearer token reaches .env
+        return _err(rid, 4001, refusal)  # ty: ignore[unresolved-reference]  # rebound from server.py
     raw_cfg = params.get("config")
     server_config: dict = dict(raw_cfg) if isinstance(raw_cfg, dict) else {}
     # Explicit url/command wins, so an old client's former catalog id beside a transport is ignored.

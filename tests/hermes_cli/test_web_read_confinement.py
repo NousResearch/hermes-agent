@@ -145,3 +145,41 @@ def test_commit_draft_lists_new_files_before_the_first_commit(client, monkeypatc
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "new.txt").write_text("one\n", encoding="utf-8")
     assert "#   new.txt\n" in client.get("/api/git/review/commit-context", params={"path": str(tmp_path)}).json()["diff"]
+
+
+def _locked_subfolder_repo(monkeypatch, tmp_path):
+    root = tmp_path / "repo"
+    for folder in ("pub", "private"):
+        (root / folder).mkdir(parents=True)
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(root / "pub"))
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=T", *args], cwd=root, check=True)
+
+    git("init", "-q")
+    (root / "pub" / "a.txt").write_text("old\n", encoding="utf-8")
+    (root / "private" / "moving.txt").write_text("".join(f"MOVING_{n}=1\n" for n in range(20)), encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "initial")
+    (root / "pub" / "a.txt").write_text("SAFE_CHANGE\n", encoding="utf-8")
+    return root, git
+
+
+def test_commit_draft_does_not_name_files_outside_the_locked_folder(client, monkeypatch, tmp_path):
+    """Their names stayed out of the draft before; a file moved in from outside is no credential file either."""
+    root, git = _locked_subfolder_repo(monkeypatch, tmp_path)
+    (root / "pub" / ".env").write_text("PRIVATE_EXAMPLE=new\n", encoding="utf-8")
+    (root / "private" / "customer-name.txt").write_text("PRIVATE_EXAMPLE=new\n", encoding="utf-8")
+    git("mv", "private/moving.txt", "pub/moved.txt")
+    git("add", "-A")
+    (root / "pub" / "untracked.txt").write_text("new\n", encoding="utf-8")
+    (root / "private" / "untracked-customer.txt").write_text("new\n", encoding="utf-8")
+
+    diff = client.get("/api/git/review/commit-context", params={"path": str(root / "pub")}).json()["diff"]
+
+    assert "SAFE_CHANGE" in diff
+    assert "PRIVATE_EXAMPLE" not in diff and "MOVING_" not in diff
+    assert "#   pub/.env\n" in diff and "#   pub/moved.txt\n" in diff and "#   pub/untracked.txt\n" in diff
+    assert "private/" not in diff and "customer" not in diff
+    assert "credentials" not in diff
+

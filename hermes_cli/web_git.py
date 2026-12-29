@@ -512,10 +512,12 @@ def _diff_without(repo: str, args: list[str], withheld: list[str]) -> str:
     return _git_out(repo, [*args, "--", *(f":(exclude,literal){name}" for name in withheld)])
 
 
-def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None = None) -> dict:
+def review_commit_context(
+    cwd: str, path_allowed: Callable[[Path], bool] | None = None, *, name_allowed: Callable[[Path], bool] | None = None
+) -> dict:
     """Diff of what WILL commit + recent subjects, for drafting a commit message. Files that
     ``path_allowed`` rejects are named without their contents, so a commit of only such files
-    can still be described."""
+    can still be described. A file that ``name_allowed`` rejects is not named either."""
     code, raw = _status_z(cwd) if _is_dir(cwd) else (1, "")
     if code != 0:
         return {"diff": "", "recent": ""}
@@ -535,8 +537,12 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None 
     if len(diff) > _COMMIT_CONTEXT_DIFF_MAX_CHARS:
         omitted = len(diff) - _COMMIT_CONTEXT_DIFF_MAX_CHARS
         diff = f"{diff[:_COMMIT_CONTEXT_DIFF_MAX_CHARS]}\n# diff truncated: {omitted} chars omitted\n"
-    diff += _name_note("Changed files whose contents are withheld (may hold credentials)", withheld)
-    diff += _name_note("New (untracked) files", [path for tag, _xy, path in _walk_entries(raw) if tag == "?"])
+    untracked = [path for tag, _xy, path in _walk_entries(raw) if tag == "?"]
+    if name_allowed is not None:
+        withheld, untracked = ([name for name in names if name_allowed(Path(repo) / name)] for names in (withheld, untracked))
+    # No reason is given: a file is also withheld for being the other name of a withheld one.
+    diff += _name_note("Changed files whose contents are withheld", withheld)
+    diff += _name_note("New (untracked) files", untracked)
     return {"diff": diff or "", "recent": _git_line(cwd, ["log", "-n", "10", "--pretty=format:%s"])}
 
 

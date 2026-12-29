@@ -6936,6 +6936,7 @@ export interface MessageCompletePayload {
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
   unsaved?: string | null
+  silent?: boolean | null
   runtime_footer?: string | null
 }
 /** ``prompt_turn._result_status``. */

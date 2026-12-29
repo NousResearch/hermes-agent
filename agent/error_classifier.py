@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
@@ -325,19 +326,18 @@ _TGI_OVERFLOW_PATTERNS = ("`inputs` tokens + `max_new_tokens`", "`inputs` must h
 
 # Bare "max_tokens" is load-bearing: the output-cap-retry path keys off it;
 # empty-response advisories mentioning it are intercepted earlier. Groups:
-# generic; vLLM; Ollama; llama.cpp; Chinese; Z.AI (1210); Bedrock; Together.
+# generic; vLLM; Ollama; llama.cpp; Chinese; Z.AI (1210; 1261 "Prompt too long"); Bedrock; Together.
 _CONTEXT_OVERFLOW_PATTERNS = (
     "context length", "context size", "maximum context", "token limit", "too many tokens",
     "reduce the length", "exceeds the limit", "context window", "prompt is too long",
-    "prompt exceeds max length", "max_tokens", "maximum number of tokens",
+    "prompt exceeds max length", "prompt too long", "max_tokens", "maximum number of tokens",
     "exceeds the max_model_len", "max_model_len", "prompt length", "input is too long", "maximum model length",
     "context length exceeded", "truncating input",
     "slot context", "n_ctx_slot",
     "超过最大长度", "上下文长度",
     "tokens in request more than max tokens allowed",
     "input is too long", "max input token", "input token", "exceeds the maximum number of input tokens",
-    # Together/Fireworks-style: "Input length 131393 exceeds the maximum allowed input length of 131040
-    # tokens."  No other pattern in this list matches that wording.
+    # Together/Fireworks-style: "Input length 131393 exceeds the maximum allowed input length of 131040 tokens."
     "maximum allowed input length",
     # DeepInfra: "requested input length 135000 exceeds maximum input length 131072".
     "exceeds maximum input length",
@@ -346,10 +346,10 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # share the "Range of … should be" frame, so the pattern names `input length`.
     "range of input length should be",
     # OpenCode Go: "Input too long: model context limit 1048576 tokens exceeded" and "This text request
-    # is too large for the model's configured input limit."
-    "input too long: model context limit", "configured input limit",
+    # is too large for the model's configured input limit." BytePlus Ark: "Input exceeds the context limit (N tokens)".
+    "input too long: model context limit", "configured input limit", "input exceeds the context limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
-    "must be less than max_seq_len",
+    "must be less than max_seq_len", MESSAGE_COUNT_LIMIT,
 )
 
 # Invalid-key rejections some providers return as HTTP 400 instead of 401: xAI's generic

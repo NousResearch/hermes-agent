@@ -240,6 +240,33 @@ def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> No
         assert updated is not None and updated.access_token == oauth_srv.config.refreshed_token
 
 
+def test_sign_in_and_refresh_ask_a_form_encoding_token_endpoint_for_json(hermes_home) -> None:
+    """GitHub's endpoints answer form-encoded unless asked for JSON, and only JSON is parsed (#44592)."""
+    cfg = OAuthServerConfig(form_encoded_by_default=True)
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(cfg) as oauth_srv:
+        cfg.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = cfg.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+
+        started = start_flow(str(hermes_home.path), "gh", {"url": mcp_srv.url, "auth": "oauth"},
+                             reconnect_live=False, persist_config=False, url_timeout=15.0)
+        _drive_browser_authorize(started["auth_url"])
+        status = lambda: poll_flow(started["session_id"], "gh")["status"]
+        wait_until(lambda: status() in ("approved", "error"), timeout=15.0, what="the sign-in's outcome")
+        assert status() == "approved"
+
+        token_file = HermesTokenStorage("gh", hermes_home=hermes_home.path)._tokens_path()
+        token_file.write_text(json.dumps({**json.loads(token_file.read_text(encoding="utf-8")),
+                                          "expires_at": 1.0, "expires_in": 1}), encoding="utf-8")
+        mcp_srv.faults.require_bearer = cfg.refreshed_token
+        assert register_mcp_servers({"gh": {"url": mcp_srv.url, "trust": "full", "auth": "oauth"}})
+        assert json.loads(token_file.read_text(encoding="utf-8"))["access_token"] == cfg.refreshed_token
+
+        asyncio.run(login_device("gh_device", mcp_srv.url, {}))
+        stored = asyncio.run(HermesTokenStorage("gh_device", hermes_home=hermes_home.path).get_tokens())
+        assert stored is not None and stored.access_token == cfg.access_token
+
+
 def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
     cfg = OAuthServerConfig(device_pending_polls=2)
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(cfg) as oauth_srv:

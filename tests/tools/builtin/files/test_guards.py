@@ -989,3 +989,34 @@ def test_write_approval_gate_off_never_reads_the_skill_directories(tmp_path, mon
     for target in (tmp_path / "plain.txt", home / "skills/demo/notes.md"):
         assert not _j(write_file_tool(str(target), "fine\n", task_id="tgate")).get("error"), target
         assert target.read_text(encoding="utf-8") == "fine\n"
+
+
+def test_write_approval_gate_judges_a_relative_path_in_the_task_directory(tmp_path, monkeypatch):
+    """A gateway service runs with the Hermes home as its process directory: a project's own ``skills/`` or
+    ``memories/`` folder, written by a relative path, is not the profile's store."""
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=True)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("TERMINAL_CWD", str(project))
+    monkeypatch.chdir(home)
+    for rel in ("skills/demo/SKILL.md", "memories/MEMORY.md"):
+        assert not _j(write_file_tool(rel, "project file\n", task_id="tproject")).get("error"), rel
+        assert (project / rel).read_text(encoding="utf-8") == "project file\n"
+        assert (home / rel).read_text(encoding="utf-8") == "original\n"
+
+
+@pytest.mark.require_symlinks
+def test_write_approval_gate_follows_a_link_the_path_anchoring_left_in_place(tmp_path, monkeypatch):
+    """Windows anchors a path without resolving links; the store behind a linked directory is still found."""
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=True)
+    for name in ("skills", "memories"):
+        (home / name).rename(tmp_path / f"dotfiles-{name}")
+        (home / name).symlink_to(tmp_path / f"dotfiles-{name}", target_is_directory=True)
+    monkeypatch.setattr(file_tools_write_guards, "_resolved_or_raw", lambda path, task_id: os.path.normpath(path))
+    for rel, store in (("skills/demo/SKILL.md", "skills"), ("memories/MEMORY.md", "memory")):
+        refused = _j(write_file_tool(str(home / rel), "changed\n", task_id="tgate"))
+        assert f"{store}.write_approval is on" in (refused.get("error") or ""), (rel, refused)
+        assert (home / rel).read_text(encoding="utf-8") == "original\n"
+

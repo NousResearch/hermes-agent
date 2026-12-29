@@ -153,8 +153,9 @@ def _write_approval_store(candidates: tuple[str, ...]) -> str | None:
     in, else None: a skills directory (the profile's own and every configured one), or a built-in
     memory file. The settings are read first: with one off, its store is never looked up."""
     gated = [store for store in (SKILLS, MEMORY) if write_approval_enabled(store)]
-    # Links are followed on the target as well as the store: a Windows path is anchored without resolving them.
-    paths = {*candidates, *(os.path.realpath(c) for c in candidates)}
+    # Links are followed on the target as well as the store: a Windows path is anchored without resolving
+    # them. Never on a relative spelling, which realpath would place in the PROCESS directory, not the task's.
+    paths = {*candidates, *(os.path.realpath(c) for c in candidates if os.path.isabs(c))}
     if SKILLS in gated:
         # skill_manage puts a new skill in create_dir, which the listing leaves out until it exists.
         roots = [*get_all_skills_dirs(), *filter(None, [get_skill_create_dir()])]

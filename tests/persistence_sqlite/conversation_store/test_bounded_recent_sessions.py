@@ -72,7 +72,8 @@ def test_bounded_recent_orders_by_durable_activity_and_shapes_preview(db):
     assert rows[0]["preview"] == "newer preview"
 
 
-def test_bounded_recent_maps_recent_compression_tip_to_logical_root(db):
+@pytest.mark.parametrize("corrupt_tip_config", [False, True])
+def test_bounded_recent_maps_recent_compression_tip_to_logical_root(db, corrupt_tip_config):
     now = time.time()
     create_session(db, "root", source="cli")
     append_message(db, "root", role="user", content="root preview")
@@ -81,6 +82,9 @@ def test_bounded_recent_maps_recent_compression_tip_to_logical_root(db):
     append_message(db, "tip", role="user", content="tip preview")
     _set_activity(db, "root", now - 1000)
     _set_activity(db, "tip", now)
+    if corrupt_tip_config:
+        db._conn.execute("UPDATE sessions SET model_config = '{oops' WHERE id = 'tip'")
+        db._conn.commit()
 
     rows = list_recent_sessions_bounded(db, limit=1)
 

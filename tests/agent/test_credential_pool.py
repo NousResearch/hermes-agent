@@ -1155,7 +1155,7 @@ def test_least_used_strategy_selects_lowest_count(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         "agent.credential_pool.seeding._seed_from_env",
-        lambda provider, entries: (False, set()),
+        lambda provider, entries, *, offline=False: (False, set()),
     )
     _write_auth_store(
         tmp_path,

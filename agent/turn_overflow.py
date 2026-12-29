@@ -481,19 +481,38 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
     exhausted = st.count_attempt("context_overflow", compression_exhausted=False)
     if exhausted is not None:
         return exhausted
-    # Also compress history so the retry doesn't spin on max_tokens alone; dropping the
-    # middle window makes the total fit. Compression must never turn an output-cap error
-    # fatal — on error, fall through and retry on max_tokens alone.
+    # Also compress history so the retry doesn't spin on max_tokens alone; dropping the middle window makes
+    # the total fit. The input already fits, so compression is optional here: the session's ``on_overflow``
+    # verdict (``compression.enabled``, then the latches past the elective cooldown) decides whether the pass
+    # may run at all, and a refusal of any kind retries on max_tokens alone, never fatal. No window is learned
+    # here (the input fits; the context-length path owns learning a stated window). Compression must never turn an
+    # output-cap error fatal: an error in the admission check (a plugin engine's latch hook) or in the pass
+    # falls through to the retry on max_tokens alone.
     try:
-        deferred, _shrank, _new_tokens = st.compress_scored_by_tokens(request_input_estimate, _retry)
-        if deferred is not None:
-            return deferred
+        if _output_cap_compression_admitted(st, request_input_estimate):
+            deferred, _shrank, _new_tokens = st.compress_scored_by_tokens(request_input_estimate, _retry)
+            if deferred is not None:
+                return deferred
     except Exception:
         logger.warning(
-            "%sOutput-cap compression hit an error; retrying on max_tokens only.", agent.log_prefix
+            "%sOutput-cap compression hit an error; retrying on max_tokens only.", agent.log_prefix, exc_info=True
         )
     _retry.restart_with_compressed_messages = True
     return st.done("break")
+
+
+def _output_cap_compression_admitted(st: _Recovery, request_tokens: int) -> bool:
+    """The agent's ``CompactionSession.on_overflow`` verdict on compressing after an output-cap rejection."""
+    from agent.compaction.turn.admission import decision_session, overflow_latch_admission, overflow_verdict
+
+    agent = st.agent
+    _policy, verdict = overflow_verdict(
+        decision_session(agent), "", request_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
+        admission=overflow_latch_admission(agent.context_compressor),
+    )
+    if not verdict.allow:
+        logger.info("%sOutput-cap retry without compression: %s", agent.log_prefix, verdict.reason)
+    return verdict.allow
 
 
 def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -> Optional[int]:

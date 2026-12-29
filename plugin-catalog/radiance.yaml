@@ -1,6 +1,6 @@
 name: radiance
 repo: https://github.com/oguska/hermes-radiance-plugin
-sha: d00fcdbe3481b507bdc264cd0c4eeb260daab276
+sha: fc8fa20cca80d857a22f600d50d2f55a98eb1c55
 subdir: plugins/radiance
 title: Radiance Fleet
 description: >-
@@ -15,8 +15,8 @@ requires_hermes: ">=1.0.8"
 version: "1.0.0"
 docs_url: https://github.com/oguska/hermes-radiance-plugin#readme
 screenshots:
-  - https://raw.githubusercontent.com/oguska/hermes-radiance-plugin/d00fcdbe3481b507bdc264cd0c4eeb260daab276/docs/screenshots/fleet-pane.png
-  - https://raw.githubusercontent.com/oguska/hermes-radiance-plugin/d00fcdbe3481b507bdc264cd0c4eeb260daab276/docs/screenshots/quick-controls.png
+  - https://raw.githubusercontent.com/oguska/hermes-radiance-plugin/fc8fa20cca80d857a22f600d50d2f55a98eb1c55/docs/screenshots/fleet-pane.png
+  - https://raw.githubusercontent.com/oguska/hermes-radiance-plugin/fc8fa20cca80d857a22f600d50d2f55a98eb1c55/docs/screenshots/quick-controls.png
 known_issues:
   - The chat model provider is a separate package in the same repository.
 capabilities:

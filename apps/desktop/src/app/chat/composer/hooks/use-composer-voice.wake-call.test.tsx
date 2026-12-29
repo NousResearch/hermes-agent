@@ -19,6 +19,9 @@ interface CallProps {
 
 const mocks = vi.hoisted(() => ({
   chainedRenders: [] as CallProps[],
+  // Dictation is on, and `dictationDone` ends it (the call a press started waits for that).
+  dictating: false,
+  dictationDone: () => {},
   idleConversation: () => ({
     end: async () => undefined,
     levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
@@ -139,7 +142,14 @@ vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     cancel: vi.fn(),
     dictate: vi.fn(),
-    hasDictation: () => false,
+    finishDictation: () =>
+      new Promise<void>(resolve => {
+        mocks.dictationDone = () => {
+          mocks.dictating = false
+          resolve()
+        }
+      }),
+    hasDictation: () => mocks.dictating,
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
@@ -195,6 +205,7 @@ describe('useComposerVoice wake-started call', () => {
     mocks.liveRenders.length = 0
     mocks.status = null
     mocks.wakeRequested = false
+    mocks.dictating = false
   })
 
   it('gives a call the wake phrase started a 30 second quiet limit, and ends it when that is reached', () => {
@@ -239,6 +250,24 @@ describe('useComposerVoice wake-started call', () => {
     act(() => chained().onQuietEnd?.())
     act(() => hook.result.current.startConversation())
 
+    expect(chained()).toMatchObject({ enabled: true, quietLimitMs: null })
+  })
+
+  it('keeps a call started by hand limitless when the wake phrase fires while that start is waiting', async () => {
+    const hook = renderVoice('chained', false)
+
+    // A press while dictating: the call starts once dictation has ended.
+    mocks.dictating = true
+    act(() => hook.result.current.startConversation())
+    expect(hook.result.current.voiceConversationActive).toBe(false)
+
+    mocks.wakeRequested = true
+    hook.rerender()
+    await act(async () => {
+      mocks.dictationDone()
+    })
+
+    expect(hook.result.current.voiceConversationActive).toBe(true)
     expect(chained()).toMatchObject({ enabled: true, quietLimitMs: null })
   })
 

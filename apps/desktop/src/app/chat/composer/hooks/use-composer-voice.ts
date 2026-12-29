@@ -797,7 +797,11 @@ export function useComposerVoice({
 
   useEffect(() => {
     if (target === 'main' && !disabled && takeVoiceConversationStart(voiceStartRequest) && !voiceConversationActive) {
-      setWakeCall(true)
+      // A start already waiting (a press during dictation or a status read) keeps its origin.
+      if (!handoffRef.current) {
+        setWakeCall(true)
+      }
+
       startCall()
     }
   }, [disabled, startCall, target, voiceConversationActive, voiceStartRequest])

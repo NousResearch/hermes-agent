@@ -580,6 +580,36 @@ async def test_internal_event_never_reuses_prompt_pin_from_another_privacy_polic
     assert calls[0]["channel_prompt"] == "Channel hint."
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redact", [True, False])
+async def test_wake_after_an_update_drops_only_a_redacted_prompt_saved_under_older_rules(monkeypatch, redact):
+    """Before ID-shaped names were hashed, a redacted pin could still hold the raw number."""
+    import gateway.run as gr
+
+    monkeypatch.setattr(gr, "_load_gateway_config", lambda: {"privacy": {"redact_pii": redact}})
+    number = "+491****4567"
+    origin = dict(platform=Platform.SIGNAL, chat_id=number, chat_type="dm", user_id=number)
+    human = SessionSource(**origin, user_name=number, chat_name=number, message_id="1")
+    durable = {"value": {
+        "version": 1, "context_key": "0" * 64, "context_prompt": f"SAVED {number}", "redact_pii": redact,
+        "channel_prompt": "Channel hint.", "parent_chat_id": None}}
+    calls: list[dict] = []
+    runner = _make_runner(monkeypatch, durable_prompt_pin=durable)
+    _capture(runner, calls)
+    await _drive(runner, ((True, SessionSource(**origin)),))
+    assert calls[0]["channel_prompt"] == "Channel hint."
+    if not redact:
+        assert calls[0]["context_prompt"] == f"SAVED {number}"
+        return
+    await _drive(runner, ((False, human),), channel_prompt="Channel hint.")
+    # A prompt saved by this version is reused byte for byte after the next restart.
+    runner = _make_runner(monkeypatch, durable_prompt_pin=durable)
+    _capture(runner, calls)
+    await _drive(runner, ((True, SessionSource(**origin)),))
+    assert not [kw for kw in calls if number in kw["context_prompt"]]
+    assert calls[2]["context_prompt"] == calls[1]["context_prompt"] != calls[0]["context_prompt"]
+
+
 # ---------------------------------------------------------------------------
 # #131294 — a channel_overrides model is the session's CONFIGURED model, not a
 # fallback.  The post-turn ``_run_agent_evict_on_fallback`` check baselined

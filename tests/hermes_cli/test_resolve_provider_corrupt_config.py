@@ -136,21 +136,30 @@ class TestResolveProviderCorruptConfig:
         assert resolve_provider("openrouter") == "openrouter"
 
     @pytest.mark.platforms("posix")
-    def test_a_corrupt_config_that_became_unreachable_still_blocks(self, tmp_path, monkeypatch):
-        """The home became unreadable after the failure: nothing says the file was fixed."""
+    @pytest.mark.parametrize("locked", ["home", "file"])
+    def test_a_corrupt_config_that_became_unreadable_still_blocks(self, tmp_path, monkeypatch, locked):
+        """Nothing says the file was fixed, so it still counts as corrupt."""
         if os.geteuid() == 0:
             pytest.skip("root reads every directory")
-        home, _cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
+        home, cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-...7890")
         _load_config_fresh()
+        from hermes_cli import auth
         from hermes_cli.auth import AuthError, resolve_provider
 
-        home.chmod(0)
+        target = home if locked == "home" else cfg
+        detected = auth._openrouter_auto_detected
+
+        def _detect_then_lock(reader):  # after the config load, which would record a failure of its own
+            target.chmod(0)
+            return detected(reader)
+
+        monkeypatch.setattr(auth, "_openrouter_auto_detected", _detect_then_lock)
         try:
             with pytest.raises(AuthError) as excinfo:
                 resolve_provider("auto")
         finally:
-            home.chmod(0o700)
+            target.chmod(0o700)
         assert excinfo.value.code == "corrupt_config"
 
     def test_a_removed_corrupt_config_clears_the_block(self, tmp_path, monkeypatch):
@@ -160,8 +169,10 @@ class TestResolveProviderCorruptConfig:
         cfg.unlink()
 
         from hermes_cli.auth import resolve_provider
+        from hermes_cli.config_read_errors import _CONFIG_PARSE_FAILURES
 
         assert resolve_provider("auto") == "openrouter"
+        assert str(cfg) not in _CONFIG_PARSE_FAILURES  # a later access error must not bring it back
 
     def test_probe_exception_fails_closed_on_auto_openrouter_adoption(self, tmp_path, monkeypatch):
         """#163375: a failing config-parse probe must refuse adoption, not fall open."""

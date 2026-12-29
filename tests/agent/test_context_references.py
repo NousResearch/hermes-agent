@@ -154,6 +154,16 @@ def test_folder_listing_inside_cwd_unchanged(sample_repo: Path):
 
 
 
+@pytest.mark.parametrize("name", [".env.bak-20261214T122529Z", ".env.pre-docker-migrate.20261214-122529"])
+def test_file_reference_to_an_env_backup_is_refused(sample_repo: Path, name: str):
+    from agent.context_references import preprocess_context_references
+
+    (sample_repo / name).write_text(f"API_KEY={_FAKE_VALUE}\n", encoding="utf-8")
+    result = preprocess_context_references(f"Read @file:{name}", cwd=sample_repo, context_length=100_000)
+    assert _FAKE_VALUE not in result.message
+    assert any("cannot be attached" in warning for warning in result.warnings), result.warnings
+
+
 def test_staged_diff_refuses_credential_env_patch(sample_repo: Path):
     from agent.context_references import preprocess_context_references
 

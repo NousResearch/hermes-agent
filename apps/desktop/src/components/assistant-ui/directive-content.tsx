@@ -83,11 +83,30 @@ function useSessionFilePath(path: string): string {
   return `${cwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\//, '')}`
 }
 
+const WEB_STAGED_UPLOAD_NAME_RE = /^web-[0-9a-f]{16}-(.+)$/
+
+function attachmentFileName(path: string): string {
+  const pathParts = path.replace(/\\/g, '/').replace(/\/+$/, '').split('/')
+  const basename = pathParts.pop() || path
+
+  // Webapp uploads are staged as `web-<16 hex chars>-<sanitized original name>`;
+  // file.attach preserves that staged basename when it copies into attachments/.
+  const isStoredUpload = pathParts.at(-1) === 'attachments' || pathParts.at(-1) === 'uploads'
+
+  return isStoredUpload ? (WEB_STAGED_UPLOAD_NAME_RE.exec(basename)?.[1] ?? basename) : basename
+}
+
 /**
  * Renders text containing Hermes directives (`@file:...`, `@image:...`) as
  * inline chips. Embedded MEDIA images render below as a thumbnail row.
  */
-export function DirectiveContent({ text }: { text: string }) {
+export function DirectiveContent({
+  text,
+  showAttachmentFileNames = false
+}: {
+  text: string
+  showAttachmentFileNames?: boolean
+}) {
   const { cleanedText, images } = useMemo(() => safeEmbeddedImages(text ?? ''), [text])
   const segments = useMemo(() => safeDirectiveSegments(cleanedText), [cleanedText])
 
@@ -102,6 +121,9 @@ export function DirectiveContent({ text }: { text: string }) {
     [segments]
   )
 
+  const displayLabel = (segment: MentionSegment) =>
+    showAttachmentFileNames && segment.type === 'file' ? attachmentFileName(segment.id) : segment.label
+
   return (
     <span className="whitespace-pre-line" data-slot="aui_directive-text">
       {segments.map((segment, index) =>
@@ -112,9 +134,9 @@ export function DirectiveContent({ text }: { text: string }) {
         ) : segment.type === 'skill' ? (
           <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
         ) : segment.type === 'file' ? (
-          <FileRefChip id={segment.id} key={`m-${index}-${segment.id}`} label={segment.label} />
+          <FileRefChip id={segment.id} key={`m-${index}-${segment.id}`} label={displayLabel(segment)} />
         ) : (
-          <DirectiveChip id={segment.id} key={`m-${index}-${segment.id}`} label={segment.label} type={segment.type} />
+          <DirectiveChip id={segment.id} key={`m-${index}-${segment.id}`} label={displayLabel(segment)} type={segment.type} />
         )
       )}
       {(mediaSegments.length > 0 || images.length > 0) && (

@@ -79,13 +79,31 @@ def test_context_rows_of_a_block_are_masked_and_only_its_base64(project):
 
 
 def test_a_key_written_on_one_line_does_not_hide_the_lines_after_it(project):
-    one_line = "\\n".join([_BEGIN, _BODY[0], _BODY[1], _END])
+    one_line = "\\n".join([_BEGIN, *(_BODY[:2] * 13), _END])  # the size of a 2048-bit key: longer than a row shows
     (project / "account.json").write_text(
-        "\n".join(['{"private_key": "' + one_line + '",', _BODY[3], "}", ""]), encoding="utf-8")
+        "\n".join(['{"private_key": "' + one_line + '",', _BODY[3], "production", "}", ""]), encoding="utf-8")
 
-    raw, rows = _rows(f"{_BODY[3][:20]}|private_key", project, "key-one-line")
-    assert rows[("account.json", 2)] == _BODY[3]
+    raw, rows = _rows(f"{_BODY[3][:20]}|private_key|production", project, "key-one-line")
+    assert rows[("account.json", 2)] == _BODY[3] and rows[("account.json", 3)] == "production"
     assert _BODY[0] not in raw and _BODY[1] not in raw  # the masking of the line itself, as before
+
+
+def test_source_that_only_names_the_armor_keeps_its_rows(project):
+    (project / "check.py").write_text(
+        "\n".join(["def is_key(text):", f'    if "{_BEGIN}" in text:', "        return", f'    if "{_END}" in text:',
+                   "        return", ""]), encoding="utf-8")
+
+    _, rows = _rows("PRIVATE KEY", project, "key-named", context=1)
+    assert rows[("check.py", 3)].strip() == rows[("check.py", 5)].strip() == "return"
+
+
+def test_a_key_line_that_holds_a_token_pattern_is_masked_whole(project):
+    line = _BODY[2][:20] + "eyJhbGciOiJIUzI1NiJ9" + _BODY[2][40:]
+    (project / "server.key").write_text("\n".join([_BEGIN, _BODY[0], line, _END, ""]), encoding="utf-8")
+
+    raw, rows = _rows(_BODY[2][:20], project, "key-token")
+    assert rows[("server.key", 3)] == MASK
+    assert line[:20] not in raw and line[-20:] not in raw
 
 
 def test_a_key_body_without_line_breaks_is_masked_in_its_preview(project):
@@ -120,13 +138,22 @@ def test_putty_key_lines_are_masked_by_their_count(project):
     assert _BODY[1] not in raw and _BODY[2] not in raw
 
 
-def test_rows_stay_hidden_when_the_file_cannot_be_checked(project, monkeypatch):
+def _raise(error: Exception) -> SearchResult:
+    raise error
+
+
+@pytest.mark.parametrize("lookup", [
+    lambda: SearchResult(error="backend went away"),
+    lambda: SearchResult(truncated=True),
+    lambda: _raise(RuntimeError("backend went away")),
+], ids=["error", "truncated", "raises"])
+def test_rows_stay_hidden_when_the_file_cannot_be_checked(project, monkeypatch, lookup):
     (project / "server.key").write_text("\n".join([_BEGIN, *_BODY, _END, "plain words here", ""]), encoding="utf-8")
     real, calls = ShellFileOperations.search, []
 
     def first_only(self, *args, **kwargs):
         calls.append(kwargs.get("path"))
-        return real(self, *args, **kwargs) if len(calls) == 1 else SearchResult(error="backend went away")
+        return real(self, *args, **kwargs) if len(calls) == 1 else lookup()
 
     monkeypatch.setattr(ShellFileOperations, "search", first_only)
     raw, rows = _rows(f"{_BODY[3][:20]}|plain words", project, "key-unchecked")
@@ -138,6 +165,7 @@ def test_rows_stay_hidden_when_the_file_cannot_be_checked(project, monkeypatch):
 
 def test_a_search_without_key_like_rows_runs_once(project, monkeypatch):
     (project / "app.py").write_text("def handler():\n    return 'handler'\n", encoding="utf-8")
+    (project / "app.sha256").write_text("handler\n" + "0f" * 32 + "\n", encoding="utf-8")
     real, calls = ShellFileOperations.search, []
 
     def counted(self, *args, **kwargs):
@@ -145,8 +173,8 @@ def test_a_search_without_key_like_rows_runs_once(project, monkeypatch):
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(ShellFileOperations, "search", counted)
-    _, rows = _rows("handler", project, "key-none")
-    assert len(rows) == 2 and len(calls) == 1
+    _, rows = _rows("handler|0f0f", project, "key-none")
+    assert len(rows) == 4 and len(calls) == 1
 
 
 def test_masking_follows_the_redaction_setting(project, monkeypatch):

@@ -6,6 +6,7 @@ summarizer prompt, so ``_redact_compaction_text()`` applies strict mode
 
 - serializer input (``_serialize_for_summary``: message content + tool args)
 - quoted user messages (``_build_verbatim_user_section``)
+- anchor index (``_build_anchor_index``)
 - deterministic fallback summary (``_build_static_fallback_summary``)
 - summarizer LLM output (``_generate_summary`` return / ``_previous_summary``)
 - focus text (manual ``/compress <focus>`` and ``_derive_auto_focus_topic``)
@@ -25,6 +26,7 @@ import pytest
 from agent.compaction.context_compressor import (
     ContextCompressor,
     SUMMARY_PREFIX,
+    _build_anchor_index,
     _build_verbatim_user_section,
     _redact_compaction_text,
 )
@@ -323,3 +325,15 @@ def test_a_long_request_typed_with_a_skill_is_the_task_not_the_skill_body():
     typed = "Check these hosts:\n" + "\n\n\n\n".join(f"host-{i}" for i in range(400))
     snapshot = _compressor()._latest_user_task_snapshot([{"role": "user", "content": _SKILL_TURNS["skill"].replace("{typed}", typed)}])
     assert "Check these hosts:" in snapshot and "BODY-LINE" not in snapshot
+
+
+@pytest.mark.parametrize("role", ["user", "assistant", "tool"])
+def test_the_anchor_index_holds_no_part_of_a_long_password(role):
+    """The index cuts URLs and error lines; the message has to be redacted before that."""
+    password = "sEcReT123456" * 10
+    index = _build_anchor_index([{"role": role, "content": (
+        f"clone https://user:{password}@host.example/x for #12345\n"
+        f"ConnectionError: {'could not fetch ' * 4}https://user:{password}@host.example/x"
+    )}])
+    assert "#12345" in index and "@host.example/x" in index and "ConnectionError" in index
+    assert "sEcReT" not in index

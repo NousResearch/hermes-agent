@@ -384,10 +384,12 @@ Spend up to ~{{log_budget}} tokens of the total here — this section is the det
 
 def _build_anchor_index(turns: list[Message], *, searchable: bool = True, carried: Sequence[AnchorEntry] = ()) -> str:
     """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first.
+    Each message is redacted first: the URL and error patterns cut their match, and a URL cut before its ``@``
+    no longer shows that it holds a password.
     ``carried`` are the previous summary's entries: their counts seed the ranking, never re-scanned as text.
     ``searchable`` says whether the index may name ``session_search`` (the session can call it)."""
     contents = (_typed_user_text(m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
-    text = "\n".join(c for c in contents if isinstance(c, str) and c)
+    text = "\n".join(_redact_compaction_text(c) for c in contents if isinstance(c, str) and c)
     return build_anchor_index(text, searchable=searchable, carried=carried)
 
 

@@ -82,6 +82,7 @@ def memory_joins_skill_review(agent: Any, messages: list[dict[str, Any]]) -> boo
         and before_memory_trigger(agent)
         and "memory" in agent.valid_tool_names
         and agent._memory_store
+        and agent._memory_enabled  # with MEMORY.md off, a fact would land in the user profile
         and not any(is_summary_carrier(message) for message in messages)
     )
 

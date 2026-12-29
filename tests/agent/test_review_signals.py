@@ -100,6 +100,7 @@ def _run_turns(monkeypatch, scripts, *, skip_background_review=False, facts_join
         agent._cached_system_prompt = "You are helpful."
         # The built-in store the memory nudge needs, with nothing readable on disk.
         agent._memory_store = SimpleNamespace(saved_entries=lambda target, known: None)
+        agent._memory_enabled = True
         agent._memory_nudge_interval = 2
         agent._skill_nudge_interval = 2
         agent.skip_background_review = skip_background_review

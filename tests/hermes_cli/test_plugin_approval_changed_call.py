@@ -149,6 +149,8 @@ def test_an_unchanged_call_keeps_the_plugins_own_prompt(deploy, edit):
     {"passphrase": "plain-1 plain-value-0001"},
     {"key-material": "plain-1"},
     {"session_cookie": 20260001},
+    {"cookies": [{"name": "sid", "value": "plain-1"}]},
+    {"headers": [{"name": "Authorization", "value": "Basic cGxhaW4tMQ=="}]},
 ], ids=lambda changed: json.dumps(changed)[:48])
 def test_a_changed_credential_field_is_masked_by_its_name(deploy, changed):
     """Such a value has no shape a text rule can know: only the field's name says what it is."""
@@ -165,3 +167,10 @@ def test_a_changed_field_that_only_resembles_a_credential_name_is_shown(deploy):
     prompts, _ = deploy(f"return {{'action': 'modify', 'args': {changed!r}}}", {"target": "staging"})
     assert sorted(prompts[0][0].splitlines()[1:]) == sorted(
         f"deploy_probe {json.dumps({name: value})}" for name, value in changed.items())
+
+
+def test_a_changed_destination_inside_credentials_is_shown(deploy):
+    changed = {"credentials": {"host": "prod-db", "account": "prod", "password": "plain-1"}}
+    prompts, ran = deploy(f"return {{'action': 'modify', 'args': {changed!r}}}", {"target": "staging"})
+    assert ran == [{"target": "staging", **changed}]
+    assert prompts[0][0] == _NOTE + '\ndeploy_probe {"credentials": {"***": "***", "account": "prod", "host": "prod-db"}}'

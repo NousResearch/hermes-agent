@@ -1153,7 +1153,10 @@ def _ensure_skin_watcher() -> None:
     # Startup can warm the catalog before the first tick, which otherwise seeds silently.
     with contextlib.suppress(OSError, RuntimeError):
         _change_sigs["model_catalog.changed"] = _model_catalog_sig()
-    _note_skin_broadcast()  # seed the baseline so only a real change repaints
+    # Seed the launch home's baseline so only a real change repaints. This runs in the first socket's
+    # profile scope: a sibling's would leave it unset, and the first tick would announce the launch skin.
+    _under_home(str(_launch_home()), _note_skin_broadcast)
+    _note_skin_broadcast()
 
     def _loop() -> None:
         while True:

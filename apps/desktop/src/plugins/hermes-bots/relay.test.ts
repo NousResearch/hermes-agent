@@ -1365,6 +1365,77 @@ describe('the roster loop forgets a machine that left', () => {
     stopBotRelay()
   })
 
+  it.each(['updated', 'removed'] as const)('forgets successes and backoff when a connection is %s', async reason => {
+    const off = vi.fn()
+    let notify: ((event: { connectionId: string; reason: string }) => void) | undefined
+    hostMock.onConnectionsChanged = (listener: typeof notify) => {
+      notify = listener
+
+      return off
+    }
+    hostMock.profileRoutes = vi.fn(async () => [route('a'), route('a', { profile: 'ops' })])
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.roster.sync' && call.route.profile === 'ops') {
+        throw new Error('Gateway is parked')
+      }
+
+      return {}
+    })
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    try {
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(15 * 60_000)
+      calls.length = 0
+
+      notify?.({ connectionId: 'b', reason })
+      notify?.({ connectionId: 'a', reason: 'saved' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(calls.filter(call => call.method === 'bot_relay.roster.sync')).toHaveLength(0)
+      notify?.({ connectionId: 'a', reason })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(calls.filter(call => call.method === 'bot_relay.roster.sync').map(call => call.route.profile)).toEqual([
+        'default',
+        'ops'
+      ])
+    } finally {
+      stopBotRelay()
+      delete hostMock.onConnectionsChanged
+    }
+
+    expect(off).toHaveBeenCalledOnce()
+  })
+
+  it('does not remember a late roster clear from the previous endpoint', async () => {
+    let notify: ((event: { connectionId: string; reason: string }) => void) | undefined
+    hostMock.onConnectionsChanged = (listener: typeof notify) => {
+      notify = listener
+
+      return vi.fn()
+    }
+    hostMock.connections = vi.fn(async () => [{ id: 'a' }])
+    hostMock.profileRoutes = vi.fn(async () => [route('a')])
+    const calls = respondWith(async call => {
+      if (call.method === 'bot_relay.roster.sync') {
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+
+      return {}
+    })
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    try {
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(50)
+      notify?.({ connectionId: 'a', reason: 'updated' })
+      await vi.advanceTimersByTimeAsync(2 * 60_000)
+      expect(calls.filter(call => call.method === 'bot_relay.roster.sync')).toHaveLength(2)
+    } finally {
+      stopBotRelay()
+      delete hostMock.onConnectionsChanged
+    }
+  })
+
   it('clears the roster of a sole connection that replaced the previous sole one', async () => {
     const calls = respondWith(call => {
       if (call.method === 'profiles.list') {

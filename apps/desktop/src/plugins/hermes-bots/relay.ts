@@ -81,8 +81,9 @@ interface RelayLifecycle {
   rosterBusy: boolean
   /** Invalidates pending roster reads when the relay stops or restarts. */
   rosterGeneration: number
-  /** Id of the sole connection whose roster clear went out; null once the peer set relays again. */
-  rosterClearedFor: null | string
+  connectionsUnsub: null | (() => void)
+  /** The sole connection whose acknowledgements and retry deadlines we hold. */
+  rosterClearOwner: null | string
   rosterClears: Map<string, ClearRetry | null>
   rosterTimer: null | ReturnType<typeof setInterval>
 }
@@ -99,7 +100,8 @@ const relay: RelayLifecycle = {
   pushUnsub: null,
   rosterBusy: false,
   rosterGeneration: 0,
-  rosterClearedFor: null,
+  connectionsUnsub: null,
+  rosterClearOwner: null,
   rosterClears: new Map(),
   rosterTimer: null
 }
@@ -368,7 +370,12 @@ async function canSkipEmptyRelaySync(): Promise<boolean> {
 
   const ids = await registeredConnectionIds()
 
-  return Boolean(ids && (ids.length === 0 || (ids.length === 1 && ids[0] === relay.rosterClearedFor)))
+  return Boolean(ids && (ids.length === 0 || (
+    ids.length === 1 &&
+    ids[0] === relay.rosterClearOwner &&
+    relay.rosterClears.size > 0 &&
+    [...relay.rosterClears.values()].every(value => value === null)
+  )))
 }
 
 async function canSkipEmptyRelayDrain(): Promise<boolean> {
@@ -637,6 +644,13 @@ async function syncRelayRosters() {
       // Each profile owns its own roster. Keep only the current routes, and don't
       // let a late response from a stopped relay spend the new generation's clear.
       if (connections.length) {
+        const owner = connections[0].id
+
+        if (relay.rosterClearOwner !== owner) {
+          relay.rosterClears.clear()
+          relay.rosterClearOwner = owner
+        }
+
         const clears = new Map<string, ClearRetry | null>()
         await Promise.all(
           connections.map(async ({ route }) => {
@@ -648,16 +662,16 @@ async function syncRelayRosters() {
           })
         )
 
-        if (isCurrent()) {
+        // A registry edit can replace the endpoint while this RPC is in flight.
+        if (isCurrent() && relay.rosterClearOwner === owner) {
           relay.rosterClears = clears
-          relay.rosterClearedFor = [...clears.values()].every(value => value === null) ? connections[0].id : null
         }
       }
 
       return
     }
 
-    relay.rosterClearedFor = null
+    relay.rosterClearOwner = null
     relay.rosterClears.clear()
 
     const agentsByConnection = new Map<string, RelayAgentRow[]>()
@@ -1187,7 +1201,7 @@ function scheduleRelayPushDrain() {
 
 export function startBotRelay() {
   relay.disposed = false
-  relay.rosterClearedFor = null
+  relay.rosterClearOwner = null
   relay.rosterClears.clear()
 
   // A relayed Webapp session pop-out tab connects only to its pinned gateway
@@ -1203,6 +1217,15 @@ export function startBotRelay() {
   // the relay only runs where a real event loop exists.
   if (typeof setInterval !== 'function' || typeof clearInterval !== 'function') {
     return
+  }
+
+  if (relay.connectionsUnsub === null && typeof host.onConnectionsChanged === 'function') {
+    relay.connectionsUnsub = host.onConnectionsChanged(({ connectionId, reason }) => {
+      if (reason !== 'saved' && relay.rosterClearOwner === connectionId) {
+        relay.rosterClearOwner = null
+        relay.rosterClears.clear()
+      }
+    })
   }
 
   if (relay.rosterTimer === null) {
@@ -1269,6 +1292,9 @@ export function stopBotRelay() {
   }
 
   relay.followUpDelayMs = RELAY_FOLLOW_UP_MIN_MS
+
+  relay.connectionsUnsub?.()
+  relay.connectionsUnsub = null
 
   if (relay.pushUnsub !== null) {
     try {

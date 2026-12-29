@@ -12,6 +12,7 @@ import errno
 import json
 import logging
 import os
+import posixpath
 import re
 import stat
 import threading
@@ -759,11 +760,16 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     return offset, result, before, data, key
 
 
-def _note_stored_page(path: str, resolved_str: str, file_ops) -> None:
+def _note_stored_page(shown: dict[str, str], file_ops) -> None:
     """A page ``web_extract`` saved for paging is still web content when a file tool reads it back: have the result
-    framed as that tool's. A cell's read is consumed by code, not shown."""
+    framed as that tool's. *shown* maps each path the result has text from to its host resolution; a sandbox
+    judges the path itself, from its own working directory. A cell's read is consumed by code, not shown."""
+    if is_programmatic_read():
+        return
     on_host = _file_ops_uses_host_paths(file_ops)
-    if not is_programmatic_read() and is_stored_page(resolved_str if on_host else path, on_host=on_host):
+    paths = shown.values() if on_host else [
+        path if os.path.isabs(path) else posixpath.join(file_ops.shell.cwd, path) for path in shown]
+    if any(is_stored_page(path, on_host=on_host) for path in paths):
         record_untrusted("web_extract")
 
 
@@ -843,7 +849,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         early = _unread_reply(result, result_dict, path, resolved_str, task_id)
         if early is not None:
             return early
-        _note_stored_page(path, resolved_str, file_ops)
+        _note_stored_page({path: resolved_str}, file_ops)
 
         # Char budget on the FORMATTED content (what enters context), BEFORE
         # redaction (skip the regex pass on huge content); truncate gracefully
@@ -1421,9 +1427,10 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         result = file_ops.search(
             pattern=pattern, path=path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
-        _note_stored_page(path, resolved_search_path, file_ops)
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths)
+        matched = {m.path: paths.resolved(m.path) for m in getattr(result, "matches", None) or ()}
+        _note_stored_page({path: resolved_search_path, **matched}, file_ops)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
                 hide = partial(redact_sensitive_text, file_read=True,

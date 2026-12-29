@@ -1,6 +1,7 @@
 """What a stdio MCP server prints to stderr reaches ``logs/mcp-stderr.log`` with credentials masked."""
 
 import io
+import re
 import sys
 
 import pytest
@@ -76,4 +77,5 @@ def test_lines_after_an_empty_value_keep_their_text_and_their_stamp(monkeypatch)
     tee.close()
     written = log.getvalue().splitlines()
     assert [line.endswith(text) for line, text in zip(written, lines, strict=True)] == [True] * 4
+    assert [line for line in written if not re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} ", line)] == []
     assert written[-1] == lines[-1]

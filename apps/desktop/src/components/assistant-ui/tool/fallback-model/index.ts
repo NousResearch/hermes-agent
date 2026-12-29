@@ -604,20 +604,31 @@ function cleanVisibleProse(prose: string): string {
 }
 
 /** Tool text minus citation markers and link syntax, with code (inline spans,
- *  fenced and indented blocks) left exactly as written. */
+ *  fenced and indented blocks) left exactly as written. A link label may wrap
+ *  lines, and a fence clipped before its closer (a cut-off snippet) is prose. */
 export function cleanVisibleText(text: string): string {
   const lines = text.split('\n')
-  const code = markdownCodeLines(lines)
+  const code = markdownCodeLines(lines, { openFenceIsCode: false })
+  const out: string[] = []
 
-  return lines
-    .map((line, index) =>
-      code[index]
-        ? line
-        : splitInlineCode(line)
+  for (let start = 0, end = 1; end <= lines.length; end += 1) {
+    if (end < lines.length && code[end] === code[start]) {
+      continue
+    }
+
+    const block = lines.slice(start, end).join('\n')
+
+    out.push(
+      code[start]
+        ? block
+        : splitInlineCode(block)
             .map((part, codeIndex) => (codeIndex % 2 === 1 ? part : cleanVisibleProse(part)))
             .join('')
     )
-    .join('\n')
+    start = end
+  }
+
+  return out.join('\n')
 }
 
 function summarizeBrowserSnapshot(snapshot: string): string {

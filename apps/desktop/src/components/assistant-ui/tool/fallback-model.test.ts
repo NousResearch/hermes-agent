@@ -30,6 +30,19 @@ it('strips the same prose citations as the reader without changing inline code',
   }
 })
 
+it('cleans wrapped link labels, cut-off fences, bare URLs and HTML in tool text like the base did (#170322)', () => {
+  expect(cleanVisibleText('See [long\nlabel](https://example.com/a) now')).toBe(
+    'See long\nlabel https://example.com/a now'
+  )
+  expect(cleanVisibleText('snippet\n```js\nclaim[1] and [docs](https://example.com/d)')).toBe(
+    'snippet\njs\nclaim and docs https://example.com/d'
+  )
+  // A closed fence and bare-URL / raw-HTML brackets stay as written.
+  expect(cleanVisibleText('```\nitems[1]\n```')).toBe('```\nitems[1]\n```')
+  expect(cleanVisibleText('Open https://x.test/?q=a[1] now')).toBe('Open https://x.test/?q=a[1] now')
+  expect(cleanVisibleText('Wow![1] done')).toBe('Wow! done')
+})
+
 const part = (overrides: Partial<ToolPart>): ToolPart => ({
   args: {},
   isError: false,

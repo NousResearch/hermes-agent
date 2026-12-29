@@ -292,15 +292,16 @@ function quotedLine(line: string) {
  *  (the document, a blockquote, or a list item's content) after a blank line,
  *  so `- Example:` + blank + six spaces is code inside the item while four
  *  spaces under it only continue the item. */
-export function markdownCodeLines(lines: string[]): boolean[] {
+export function markdownCodeLines(lines: string[], { openFenceIsCode = true } = {}): boolean[] {
   let fence: null | string = null
+  let fenceStart = -1
   let inIndented = false
   let previousBlank = true
   let quoteDepth = 0
   // Content columns of the list items the current line may sit inside.
   let lists: number[] = []
 
-  return lines.map(line => {
+  const code = lines.map((line, index) => {
     if (fence) {
       if (closesFence(line, fence)) {
         fence = null
@@ -350,6 +351,7 @@ export function markdownCodeLines(lines: string[]): boolean[] {
     // A backtick run with a backtick in its info string is inline code.
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
       fence = open[1]
+      fenceStart = index
 
       return true
     }
@@ -384,6 +386,13 @@ export function markdownCodeLines(lines: string[]): boolean[] {
 
     return false
   })
+
+  // A fence cut off before its closer (a clipped tool snippet) may count as prose.
+  if (fence && !openFenceIsCode) {
+    code.fill(false, fenceStart)
+  }
+
+  return code
 }
 
 function lastSourcesHeader(lines: string[], code: boolean[]): number {

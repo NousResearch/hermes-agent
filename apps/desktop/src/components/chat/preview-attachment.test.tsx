@@ -125,7 +125,7 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     expect(revealPath).not.toHaveBeenCalled()
   })
 
-  it('shows a remote agent\'s file that it wrote on this computer, and opens it from here', async () => {
+  it("shows a remote agent's file that it wrote on this computer, and opens it from here", async () => {
     isDesktopFsRemoteMode.mockReturnValue(true)
     const { revealPath } = mountDesktopStub(() => fileTarget('/home/me/report.md'))
     const openExternal = vi.fn()

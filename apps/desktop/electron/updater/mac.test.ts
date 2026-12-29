@@ -145,7 +145,14 @@ describe('macOS strategy', () => {
     const { events, strategy } = fixture()
     await strategy.apply({ onStep: step => events.push(`step:${step}`) })
     const start = events.indexOf('step:fetch')
-    expect(events.slice(start, start + 6)).toEqual(['step:fetch', 'download', 'step:prepare', 'verify', 'step:install', 'stop'])
+    expect(events.slice(start, start + 6)).toEqual([
+      'step:fetch',
+      'download',
+      'step:prepare',
+      'verify',
+      'step:install',
+      'stop'
+    ])
   })
 
   it('records the intended build only after teardown and reports the old build once', async () => {

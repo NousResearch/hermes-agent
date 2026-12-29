@@ -49,7 +49,14 @@ import { $newChatShown } from '@/store/launch-restore'
 import { useListedChats } from '@/store/mark-all-read'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
+import {
+  $activeSessionId,
+  $messages,
+  knownSessionOwner,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId,
+  sessionPinId
+} from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
@@ -775,10 +782,7 @@ function SessionRowMenuWrapper({
   }
 
   return (
-    <ActionsContextMenu
-      ariaLabel={t.sidebar.row.sessionActions}
-      items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
-    >
+    <ActionsContextMenu ariaLabel={t.sidebar.row.sessionActions} items={unpinOnlyItems(t.sidebar.row, actions.onPin)}>
       {children}
     </ActionsContextMenu>
   )
@@ -1037,13 +1041,7 @@ function StoredSessionRow({
       style={sortable?.style}
     >
       {button}
-      <SessionRowActionsButton
-        actions={actions}
-        ambiguous={ambiguous}
-        menu={menu}
-        pinned={pinned}
-        title={title}
-      />
+      <SessionRowActionsButton actions={actions} ambiguous={ambiguous} menu={menu} pinned={pinned} title={title} />
     </div>
   )
 
@@ -1252,9 +1250,7 @@ export function SimplifiedSessionList({
   const mainDraftSelected = useStoresSelector([$newChatShown, $focusedTreePaneId], () => {
     const focusedPaneId = $focusedTreePaneId.get()
 
-    return (
-      $newChatShown.get() && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
-    )
+    return $newChatShown.get() && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
   })
   const isRowSelected = (row: SessionInfo) => {
     if (!row.provisional) {
@@ -1299,10 +1295,7 @@ export function SimplifiedSessionList({
   const partitionClusters = (clusters: PortalBranchCluster[]) =>
     props.showAgent
       ? [clusters]
-      : [
-          clusters.filter(cluster => isPinned(cluster.parent)),
-          clusters.filter(cluster => !isPinned(cluster.parent))
-        ]
+      : [clusters.filter(cluster => isPinned(cluster.parent)), clusters.filter(cluster => !isPinned(cluster.parent))]
 
   const orderedClusters = partitionClusters(allClusters).flat()
 

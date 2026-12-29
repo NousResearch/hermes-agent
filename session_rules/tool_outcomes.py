@@ -28,6 +28,9 @@ _UNFINISHED_STATUSES = frozenset({"cancelled", "interrupted", "timeout"})
 _TIMEOUT_MARKER_LINE = re.compile(r"^\[command timed out after\b[^\n]*\]\s*$", re.IGNORECASE)
 _TIMEOUT_EXIT_CODE = 124
 _DECODER = json.JSONDecoder()
+# agent/tool_dispatch_helpers.py puts the whole envelope of a command that fetched inside an untrusted-data block.
+_FRAMED_COMMAND = re.compile(r'<untrusted_tool_result source="(?:terminal|execute_code)">\n[^\n]*\n\n(.*)'
+                             r'\n</untrusted_tool_result>', re.DOTALL)
 # tools/results.py writes a spilled result as "<persisted-output>", a header, then "Preview (first N
 # chars):" and the preview, which opens with the JSON kept verbatim, a "<tool-result-metadata>" block
 # holding the envelope's scalar keys, or the result's own text (a non-JSON result or an MCP envelope's
@@ -60,6 +63,8 @@ def is_interrupted_tool_result(content: Any) -> bool:
     this runs on every live request, so a false positive rewrites real tool output."""
     if not isinstance(content, str):
         return False
+    if framed := _FRAMED_COMMAND.fullmatch(content):
+        content = framed[1]
     output = content
     if content.lstrip().startswith("{"):
         try:

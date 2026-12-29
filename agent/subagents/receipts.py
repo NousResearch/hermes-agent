@@ -18,6 +18,7 @@ import re
 from collections import deque
 from typing import Any
 
+from agent.compaction.stubs import _unwrapped
 from agent.subagents.redaction import redact_child_text
 from agent.verification_evidence import _split_shell_segments, _strip_command_prefix
 
@@ -63,7 +64,7 @@ def _json(content: Any) -> dict[str, Any] | None:
     if not isinstance(content, str):
         return None
     try:
-        value, _end = json.JSONDecoder().raw_decode(content.lstrip())
+        value, _end = json.JSONDecoder().raw_decode(_unwrapped(content).lstrip())
     except ValueError:
         return None
     return value if isinstance(value, dict) else None

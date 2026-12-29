@@ -36,6 +36,7 @@ import anyio
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
+from agent.compaction.stubs import _unwrapped
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.config import get_process_hermes_home
@@ -1152,7 +1153,7 @@ _PR_URL_RE = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)/?$")
 def _pr_url_from_tool_output(content: str) -> Optional[tuple[int, str]]:
     """The (number, url) a tool result announces, or None."""
     try:
-        output = (json.loads(content) or {}).get("output")
+        output = (json.loads(_unwrapped(content)) or {}).get("output")  # `gh pr create` output is framed
     except (json.JSONDecodeError, TypeError, AttributeError):
         return None
     if not isinstance(output, str):

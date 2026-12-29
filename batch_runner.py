@@ -30,6 +30,7 @@ from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn, TimeRemainingColumn
 
 from agent.compaction.persistence.store import checkpoint_required_from_config
+from agent.compaction.stubs import _unwrapped
 from agent.trajectory import redact_trajectory_value
 from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
@@ -108,7 +109,7 @@ def _tool_call_succeeded(content) -> bool:
     non-JSON fails only when empty or starting with ``Error:`` (no substring matching, to
     avoid false positives). Non-zero exit codes are NOT failures — the model self-corrects."""
     try:
-        content_json = json.loads(content) if isinstance(content, str) else content
+        content_json = json.loads(_unwrapped(content)) if isinstance(content, str) else content
     except (json.JSONDecodeError, ValueError, TypeError):
         return bool(content) and not content.strip().lower().startswith("error:")
     if not isinstance(content_json, dict):

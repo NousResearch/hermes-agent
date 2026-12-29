@@ -53,7 +53,8 @@ def end_turn_on_expired_deadline(
     agent._cleanup_task_resources(effective_task_id)
     agent._persist_session(messages, conversation_history)
     final = f"{partial_text}\n\n{PERSISTENT_DEADLINE_EXPIRED_NOTICE}" if partial_text else PERSISTENT_DEADLINE_EXPIRED_NOTICE
-    return partial_result(messages, api_call_count, final, error=REASONING_DEADLINE_EXCEEDED)
+    return partial_result(messages, api_call_count, final, error=REASONING_DEADLINE_EXCEEDED,
+                          answer_kept=bool(partial_text))
 
 # One alternation over the shared tag list so this path tracks every tag the scrubber hides
 # (the old 3-of-9 list leaked <thinking>/<思考>/... previews), case-insensitive like the scrubber.

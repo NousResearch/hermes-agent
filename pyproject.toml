@@ -300,16 +300,17 @@ slack = ["slack-bolt==1.31.1", "slack-sdk==3.51.0", "aiohttp==3.14.5"]
 # default (MATRIX_E2EE_MODE), and keeping the encryption closure in `matrix`
 # charged every Linux install a 23 MB sdist and a C++ toolchain for a feature
 # that was disabled — and broke the update's dependency step wherever no
-# compiler existed. `matrix` carries only the plain SDK; [matrix-e2ee] below is
+# compiler existed. `matrix` carries only the plain SDK, which installs from
+# wheels on Linux, macOS and Windows; the Linux-only [matrix-e2ee] below is
 # installed on demand when E2EE is configured on (pm.extras.ensure_import(
-# "matrix-e2ee") from ensure_matrix_deps), and neither extra reaches the
-# win/darwin bundle lanes (`uv sync --all-extras`).
+# "matrix-e2ee") at connect), so python-olm never lands on win/darwin.
+# Android stays out: asyncpg publishes no wheel for it.
 matrix = [
-  "mautrix==0.21.2; sys_platform == 'linux'",
-  "aiosqlite==0.22.1; sys_platform == 'linux'",
-  "asyncpg==0.32.0; sys_platform == 'linux'",
-  "aiohttp-socks==0.12.0; sys_platform == 'linux'",
-  "aiohttp==3.14.5; sys_platform == 'linux'",
+  "mautrix==0.21.2; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "aiosqlite==0.22.1; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "asyncpg==0.32.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "aiohttp-socks==0.12.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "aiohttp==3.14.5; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
 ] # aiohttp 3.14.5: prior CVEs + GHSA-9xw5-w5jj-pvcg/GHSA-2g87-pp6c-29x5/GHSA-5wr8-gcqf-gqf3 family (mautrix/aiohttp-socks only cap aiohttp<4 / >=3.10, so pin the patched floor directly)
 
 # Matrix E2EE (Olm/Megolm). linux-only: python-olm ships no wheels and its
@@ -414,7 +415,7 @@ documents = [
   "openpyxl==3.1.5",
   "python-pptx==1.0.2",
   "reportlab==5.1.3",
-  "pypdf==6.21.4",
+  "pypdf==7.2.0",
 ]
 # PDF text extraction and rasterization for skills/productivity/pdf. Only in
 # the skills' side environment (`hermes pm environment documents --extra
@@ -564,12 +565,8 @@ all = [
   #   matrix, slack, honcho, voice (faster-whisper),
   #   dingtalk (now a plugin), feishu, bedrock, tts-premium (elevenlabs)
   #
-  # Why: the matrix extra in particular pulls `mautrix[encryption]`
-  # which depends on `python-olm`. python-olm has Linux-only wheels and
-  # no native build path on Windows or modern macOS. With matrix in
-  # [all], `uv sync --locked` on Windows tried to build it from sdist
-  # and failed on `make`. Lazy-install routes that build to first use,
-  # where the user is expected to have a toolchain available.
+  # Matrix stays opt-in. The base extra used to pull python-olm into
+  # Windows builds; only the separate Linux-only [matrix-e2ee] needs it now.
   "hermes-agent[cron]",
   "hermes-agent[pty]",
   "hermes-agent[mcp]",
@@ -646,10 +643,9 @@ update-startup-files = [
 # single-authority for WHICH extra is supported WHERE.
 
 [tool.hermes.extras-platforms]
-# [matrix] stays Linux-only: platform policy is unchanged by moving the E2EE
-# closure out (the archived-libolm reason now sits on [matrix-e2ee] below).
-# Relaxing the [matrix] gate to win/darwin is a separate decision.
-matrix = "sys_platform == 'linux'"
+# The plain SDK and store dependencies do not require libolm. Android is left
+# out because asyncpg has no wheel there.
+matrix = "sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'"
 # mautrix[encryption] → python-olm: linux-only wheels, no win/darwin build.
 matrix-e2ee = "sys_platform == 'linux'"
 # grpcio (via google-cloud-pubsub) has no win_arm64 wheel.

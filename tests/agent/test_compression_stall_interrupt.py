@@ -21,7 +21,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     STALL_INTERRUPTED_FAILURE_CLASS,
     CompressionCommitFence,
     compress_context,
@@ -121,7 +121,7 @@ class TestStallInterruptedBackoff:
         self, tmp_path: Path, monkeypatch
     ):
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_context_compression_timeouts",
+            "agent.compaction.conversation_compression.resolve_context_compression_timeouts",
             lambda compression_cfg=None: (1.0, 10.0),
         )
         db, agent = _build_agent(tmp_path, "STALL_AUX_CANCEL")
@@ -172,7 +172,7 @@ class TestStallInterruptedBackoff:
         self, tmp_path: Path, monkeypatch
     ):
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_context_compression_timeouts",
+            "agent.compaction.conversation_compression.resolve_context_compression_timeouts",
             lambda compression_cfg=None: (1.0, 10.0),
         )
         db, agent = _build_agent(tmp_path, "STALL_FENCE_CANCEL")
@@ -210,7 +210,7 @@ class TestStallInterruptedBackoff:
         self, tmp_path: Path, monkeypatch
     ):
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_context_compression_timeouts",
+            "agent.compaction.conversation_compression.resolve_context_compression_timeouts",
             lambda compression_cfg=None: (1.0, 10.0),
         )
         db, agent = _build_agent(tmp_path, "FRESH_FENCE_CANCEL")
@@ -244,7 +244,7 @@ class TestStallInterruptedBackoff:
         self, tmp_path: Path, monkeypatch
     ):
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_context_compression_timeouts",
+            "agent.compaction.conversation_compression.resolve_context_compression_timeouts",
             lambda compression_cfg=None: (1.0, 10.0),
         )
         _db, agent = _build_agent(tmp_path, "FORCE_BYPASS_STALL")
@@ -287,7 +287,7 @@ class TestStallInterruptedBackoff:
         self, tmp_path: Path, monkeypatch
     ):
         monkeypatch.setattr(
-            "agent.conversation_compression.resolve_context_compression_timeouts",
+            "agent.compaction.conversation_compression.resolve_context_compression_timeouts",
             lambda compression_cfg=None: (1.0, 10.0),
         )
         db, agent = _build_agent(tmp_path, "MERGE_MAX_STALL")

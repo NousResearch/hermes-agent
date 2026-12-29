@@ -12,6 +12,7 @@ import pytest
 from agent.anthropic_credentials import (
     CredentialPersistError,
     _read_claude_code_credentials_from_keychain,
+    _read_claude_code_keychain_payload,
     read_claude_code_credentials,
     _refresh_oauth_token,
     _find_claude_code_keychain_item,
@@ -51,6 +52,14 @@ class TestReadClaudeCodeCredentialsFromKeychain:
         with patch("agent.anthropic_adapter.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="")
             assert _read_claude_code_credentials_from_keychain() is None
+
+    def test_reads_payload_security_printed_as_hex(self):
+        """``-w`` prints a secret holding any non-printable byte (here non-ASCII) as bare hex."""
+        payload = {"claudeAiOauth": {"accessToken": "a", "refreshToken": "r"}, "organizationName": "Caf\u00e9"}
+        hex_out = json.dumps(payload, ensure_ascii=False).encode("utf-8").hex() + "\n"
+        with patch("agent.anthropic_adapter.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout=hex_out, stderr="")
+            assert _read_claude_code_keychain_payload() == payload
 
 
 

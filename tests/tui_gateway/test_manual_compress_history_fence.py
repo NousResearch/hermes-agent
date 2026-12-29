@@ -13,9 +13,9 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
-def _agent_with_history(tmp_path, monkeypatch, in_place=False):
+def _agent_with_history(tmp_path, monkeypatch):
     from run_agent import AIAgent
-    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.compaction.context_compressor import SUMMARY_PREFIX
 
     db = storage_handle(tmp_path)
     parent = "manual-fence-parent"
@@ -37,21 +37,19 @@ def _agent_with_history(tmp_path, monkeypatch, in_place=False):
     compressor._last_compress_aborted = compressor._last_summary_auth_failure = False
     compressor._last_aux_model_failure_model = compressor._last_aux_model_failure_error = None
     agent.context_compressor = compressor
-    agent.compression_in_place = in_place
     agent._compression_feasibility_checked = True
     monkeypatch.setattr(agent, "_build_system_prompt", lambda *args, **kwargs: "fixture prompt")
     return db, agent, parent, before
 
 
-@pytest.mark.parametrize("in_place", [False, True])
 @pytest.mark.parametrize("compress_args,stale", [("", False), ("", True), ("here 2", True)])
 def test_manual_compress_rejects_history_rewritten_before_admission(
-    tmp_path, monkeypatch, caplog, stale, in_place, compress_args,
+    tmp_path, monkeypatch, caplog, stale, compress_args,
 ):
     from tui_gateway import server
 
     monkeypatch.setattr(server, "_get_usage", lambda agent: {})
-    db, agent, parent, before = _agent_with_history(tmp_path, monkeypatch, in_place)
+    db, agent, parent, before = _agent_with_history(tmp_path, monkeypatch)
     session = {"agent": agent, "history_lock": threading.Lock(), "history": list(before),
                "history_version": 1, "running": False, "session_key": parent, "cwd": str(tmp_path)}
     if stale:
@@ -70,14 +68,14 @@ def test_manual_compress_rejects_history_rewritten_before_admission(
 
         monkeypatch.setattr(db.coordination, "try_acquire_compression_lock", edit_then_acquire)
     try:
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+        with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
             removed, _ = server._compress_session_history(
                 session, focus_topic=compress_args, before_messages=before, history_version=1,
             )
         assert db.coordination.get_compression_lock_holder(session_id=parent) is None
         if stale:
             assert removed == 0
-            assert agent.session_id == parent, "stale compression rotated the live agent"
+            assert agent.session_id == parent, "stale compression moved the live agent"
             assert find_live_compression_child(raw_holder(db), parent) is None
             assert session_row(db, parent)["ended_at"] is None
             assert [m["content"] for m in conversation(db, parent)] == [
@@ -86,14 +84,14 @@ def test_manual_compress_rejects_history_rewritten_before_admission(
             assert '"failure_class":"snapshot_stale"' in caplog.text
         else:
             assert removed > 0
-            assert (agent.session_id == parent) is in_place
-            assert (find_live_compression_child(raw_holder(db), parent) is None) is in_place
+            assert agent.session_id == parent
+            assert find_live_compression_child(raw_holder(db), parent) is None
     finally:
         agent.close()
 
 
 def test_manual_compress_releases_lease_when_snapshot_check_raises(tmp_path, monkeypatch):
-    from agent.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.modes.manual import compress_now, parse_compress_args
 
     db, agent, parent, before = _agent_with_history(tmp_path, monkeypatch)
 

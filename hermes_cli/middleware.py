@@ -165,6 +165,13 @@ def run_llm_execution_middleware(
         request=request, original_request=context.pop("original_request", request), **context)
 
 
+def llm_execution_middleware_active() -> bool:
+    """Whether any LLM execution middleware is registered (it may rewrite the request, even in place)."""
+    from hermes_cli.plugins import _delivery_manager
+
+    return bool(_delivery_manager()._middleware.get(LLM_EXECUTION_MIDDLEWARE))
+
+
 def agent_tool_wrappers() -> tuple[list[Callable], list[Callable]]:
     """Native wrappers may rewrite before policy. SDK wrappers see the authorized call."""
     from hermes_cli.plugins import _delivery_manager

@@ -32,9 +32,10 @@ const disposers: (() => void)[] = []
 beforeEach(async () => {
   window.localStorage.clear()
 
-  // Per-test isolation: earlier cases dismiss / hide panes, and both records
-  // live in module state that survives into the next test.
+  // Per-test isolation: earlier cases dismiss / hide / minimize panes, and all
+  // three live in module state that survives into the next test.
   const { $dismissedPanes, $hiddenTreePanes } = await import('../store')
+  $layoutTree.set(null)
   $dismissedPanes.set(new Set())
   $hiddenTreePanes.set(new Set())
 
@@ -177,7 +178,7 @@ describe('⌘W over a focused tool panel', () => {
 
   it('leaves the uncloseable workspace zone to the chat rung', async () => {
     const { allPaneIds } = await import('../model')
-    const { closeFocusedToolTab } = await import('../store')
+    const { closeFocusedTreeTab } = await import('../close-focused-tab')
 
     declareDefaultTree(
       split('column', [
@@ -188,9 +189,9 @@ describe('⌘W over a focused tool panel', () => {
 
     noteActiveTreeGroup('grp-main')
 
-    // Pointer/focus on main: the tool rung must decline, not reach across and
-    // close the logs pane the user isn't looking at.
-    expect(closeFocusedToolTab()).toBe(false)
+    // Pointer/focus on main: must decline, not reach across and close the logs
+    // pane the user isn't looking at.
+    expect(closeFocusedTreeTab()).toBe(false)
     expect(allPaneIds($layoutTree.get()!)).toContain('logs')
   })
 })

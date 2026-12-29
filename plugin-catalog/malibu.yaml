@@ -1,8 +1,8 @@
 name: malibu
 title: Malibu
 repo: https://github.com/malibu-integrations/hermes-malibu
-sha: b05de8fe52a722f8a73082f29f791e8d30a95911
-version: "1.1.0"
+sha: 50ec2741a84dfd3d9bccf2aaff38cfc77385da37
+version: "1.1.1"
 description: >-
   Malibu model provider (`--provider malibu` or Malibu in `hermes model`):
   OpenAI-compatible Chat Completions router at https://api.malibu.tech/v1 serving
@@ -10,7 +10,10 @@ description: >-
   GLM 5.3 Flash Uncensored (1M free tokens/day), DeepSeek V4.1 Flash, DeepSeek V4.1
   Flash Uncensored, Gemini 4 Neon, Claude Opus 5.5, and GPT-6.2 Astra. Reads live
   context windows, output limits, and supported reasoning efforts from GET /v1/models
-  (cached 10 minutes per base URL and key). `hermes auth add malibu` signs in through
+  (cached 10 minutes per base URL and key). EHBP-only `-tee` models are filtered from
+  auto-discovery on plain HTTPS endpoints so clients do not hit `400 ehbp_required`,
+  and remain selectable when MALIBU_BASE_URL points to a loopback EHBP proxy such as
+  `npx @malibu-ai/sdk proxy`. `hermes auth add malibu` signs in through
   the browser (RFC 8628 device authorization): it prints a code, prints and opens the
   https sign-in link the server returns (https://malibu.tech/console/connect on the
   default endpoint), and once the user approves there, stores the API key Malibu issues

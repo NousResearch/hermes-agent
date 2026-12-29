@@ -75,7 +75,12 @@ _KIND_KEYS: dict[str, dict[str, str]] = {
     # Render-only: a "schedule" card whose prompt lists several jobs (``approval_kind_of``).
     "schedule_batch": {key: _sibling(key, "schedule_batch" if key in _SCHEDULE_BATCH_OWN else "schedule")
                        for key in _SCHEDULE_KEYS},
+    # Render-only: a guarded file write (``approval_kind_of``). Command words, but its body is a diff.
+    "file_write": {},
+    # Render-only: an MCP server's permission form (``prose``). Command words, but its body is a question.
+    "mcp_form": {},
 }
+_FILE_WRITE_PATTERNS = frozenset({"protected_instruction_file", "ssh_config_write", "shell_rc_write"})
 # Kinds whose body is a job description (no command fence, nothing "flagged").
 SCHEDULE_KINDS = frozenset({"schedule", "schedule_edit", "schedule_batch"})
 
@@ -86,6 +91,10 @@ def approval_kind_of(approval_data: dict) -> str:
     kind = approval_data.get("kind")
     if kind == "schedule" and len(approval_data.get("jobs") or ()) > 1:
         return "schedule_batch"
+    if not kind and approval_data.get("pattern_key") in _FILE_WRITE_PATTERNS:
+        return "file_write"
+    if not kind and approval_data.get("prose"):
+        return "mcp_form"
     return kind if kind in _KIND_KEYS else "command"
 
 
@@ -402,10 +411,11 @@ async def send_full_command(adapter: Any, chat_id: str, command: str, metadata: 
     """Send the whole command as a fenced block (the adapter's ``send`` splits it to fit) before a
     card whose preview is truncated. False when it cannot be shown verbatim and whole, or a chunk failed."""
     if "```" in command:  # it would close the fence early and the rest would render as markdown
-        if not is_schedule_kind():  # a command is copied and compared by the character: never altered
+        if approval_kind() == "command":  # a command is copied and compared by the character: never altered
             return False
-        # A job is prose, often with a fenced example. Most formatters and the splitter know only the ``` fence,
-        # not a longer one, so its own runs are split by an invisible U+200C (WhatsApp strips U+200B).
+        # A job, a file's text or an MCP form is prose, often with a fenced example. Most formatters and
+        # the splitter know only the ``` fence, not a longer one, so its own runs are split by an invisible
+        # U+200C (WhatsApp strips U+200B).
         command = re.sub(r"`{3,}", lambda run: "\u200c".join(run.group()), command)
     content = f"```\n{command}\n```"
     # More fences than ours once formatted: this platform dropped the split, so the block would close early.

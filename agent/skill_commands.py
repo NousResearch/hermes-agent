@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 from hermes_constants import display_hermes_home
+from utils.files import read_regular_text
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
 from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, can_read_skills
@@ -451,7 +452,7 @@ def _scan_skill_md(
     from tools.skills_tool import _parse_frontmatter
     if any(part in _SCAN_SKIP_PARTS for part in skill_md.parts):
         return None
-    frontmatter, body = _parse_frontmatter(skill_md.read_text(encoding='utf-8-sig'))
+    frontmatter, body = _parse_frontmatter(read_regular_text(skill_md))
     description = frontmatter.get('description', '') or next(
         (line.strip()[:80] for line in body.strip().split('\n') if line.strip() and not line.strip().startswith('#')),
         '',
@@ -833,7 +834,7 @@ def _scan_plugin_skill_commands(manager, metadata: list, tag: tuple) -> dict[str
         if skill_md is None or not skill_md.is_file():
             continue
         try:
-            parsed, _ = _parse_frontmatter(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
+            parsed, _ = _parse_frontmatter(read_regular_text(skill_md, errors="replace"))
         except OSError:
             continue
         # Offer from the file we will actually load, not registration-time hints.
@@ -1118,8 +1119,11 @@ def resolve_auto_load_skills(user_config: dict | None = None) -> list[str]:
 
 def warm_auto_load_lookup() -> None:
     """Gateway boot: parse the skill names an auto-load lookup compares, for the launch profile. Fills only the
-    content-digest memo (``skills_tool._memo_parse``): the lookup still reads every file, so an edit shows up on
-    the next chat. Loads no skill and records no use."""
+    content-digest memo (``skills_tool._memo_parse``) and the declared-name stat cache. Every lookup still checks
+    each file: one ``os.stat`` answers only for a file on a local POSIX filesystem (ext4, xfs, btrfs, zfs, tmpfs,
+    overlay, apfs, hfs, ufs) whose (dev, ino, mtime, ctime, size) is unchanged and last changed over 2 s ago;
+    anything else (an edit, a recent change, Windows, FAT/exFAT, NFS/SMB/FUSE or an unknown filesystem) is read
+    again, so an edit shows up on the next chat. Loads no skill and records no use."""
     if not can_read_skills() or not resolve_auto_load_skills():
         return
     from agent.skill_utils import iter_skill_index_files

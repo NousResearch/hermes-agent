@@ -138,6 +138,52 @@ def test_migrate_config_restores_backup_when_version_does_not_advance(
     assert backups, "backup file must exist"
 
 
+def _migrated_home(tmp_path, monkeypatch, env_text):
+    import hermes_yaml as yaml
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(yaml.safe_dump({"_config_version": 20}), encoding="utf-8")
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    return home
+
+
+def test_successful_migration_keeps_no_copy_of_an_untouched_env(tmp_path, monkeypatch):
+    """A schema bump that never edits .env leaves no second copy of it behind; the config.yaml it
+    rewrote keeps its pre-migration copy."""
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    home = _migrated_home(tmp_path, monkeypatch, "PROVIDER_API_KEY=tok-TEST\n")
+
+    assert step_migrate_config() == {"ok": True, "migrated": f"20->{DEFAULT_CONFIG['_config_version']}"}
+
+    assert (home / ".env").read_text(encoding="utf-8") == "PROVIDER_API_KEY=tok-TEST\n"
+    assert not list(home.glob(".env.bak-*"))
+    (config_copy,) = home.glob("config.yaml.bak-*")
+    assert "_config_version: 20" in config_copy.read_text(encoding="utf-8")
+
+
+def test_successful_migration_keeps_the_copy_of_an_env_it_rewrote(tmp_path, monkeypatch):
+    """The pre-migration .env stays recoverable when the migration changed the live file."""
+    import hermes_cli.config as cfg
+
+    home = _migrated_home(tmp_path, monkeypatch, "PROVIDER_API_KEY=tok-TEST\n")
+    real_migrate = cfg.migrate_config
+
+    def migrate_and_edit_env(**kwargs):
+        results = real_migrate(**kwargs)
+        (home / ".env").write_text("PROVIDER_API_KEY=tok-TEST\nMOVED_BY_MIGRATION=1\n", encoding="utf-8")
+        return results
+
+    monkeypatch.setattr(cfg, "migrate_config", migrate_and_edit_env)
+
+    assert step_migrate_config()["ok"] is True
+
+    (env_copy,) = home.glob(".env.bak-*")
+    assert env_copy.read_text(encoding="utf-8") == "PROVIDER_API_KEY=tok-TEST\n"
+
+
 def test_boot_keeps_the_steps_before_a_failing_one_and_retries_it_each_start(
     tmp_path, monkeypatch, capsys
 ):

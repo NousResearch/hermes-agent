@@ -89,10 +89,13 @@ def _messaging_busy(runner) -> str | None:
 
 
 def _served_homes(runner) -> list[Path]:
-    from gateway.run import _cron_tick_profile_homes
+    """Every served profile, plus the cron homes this process's ticker visits. The ticker stands down
+    each cycle for a home whose own gateway ticks it (``_cron_profile_gate``); that home's jobs,
+    heartbeats, loops and handoffs are the other gateway's work and never hold this one."""
+    from gateway.run import _cron_profile_gate, _cron_tick_profile_homes
     from gateway.session_authorities import all_authorities
     homes = {Path(a.profile_id) for a in all_authorities(runner)}
-    homes.update(Path(h) for _name, h in _cron_tick_profile_homes(runner.config))
+    homes.update(Path(h) for name, h in _cron_tick_profile_homes(runner.config) if _cron_profile_gate(name, Path(h)))
     return sorted(homes)
 
 

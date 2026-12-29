@@ -107,6 +107,41 @@ async def test_queued_work_clients_adapters_and_cron_each_keep_it_up(tmp_path, m
         db.close()
 
 
+def test_a_home_another_gateway_ticks_does_not_keep_this_one_up(tmp_path, monkeypatch):
+    """A standalone profile's gateway lists the default home for its cron ticker, and the ticker stands
+    down there while the host gateway runs. That home's scheduled jobs and store work are the host's;
+    they hold this gateway only while it is the process ticking them."""
+    import os
+    from pathlib import Path
+    from cron.jobs import create_job, use_cron_store
+    from gateway.status import GatewayLiveness
+    runner, home, db, _stops = _runner(tmp_path, monkeypatch)
+    host = tmp_path / "host"
+    host.mkdir()
+    owner = {"pid": os.getpid() + 1}  # the host gateway: another live process
+
+    def liveness(*, profile_dir, **_kw):
+        pid = os.getpid() if Path(profile_dir) == home else owner["pid"]
+        return GatewayLiveness(running=pid is not None, pid=pid, source="pid" if pid else "none")
+    monkeypatch.setattr("gateway.status.resolve_gateway_liveness", liveness)
+    monkeypatch.setattr("gateway.run._cron_tick_profile_homes", lambda config: [("default", host), ("probe", home)])
+    try:
+        with use_cron_store(host):
+            create_job("ping", "every 1h", name="j")
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+        monkeypatch.setattr(run_idle_exit, "_store_gates_busy",
+                            lambda homes: f"active loop in {host}" if host in homes else None)
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+        owner["pid"] = None  # the host gateway stopped: this ticker fires the home's jobs now
+        assert run_idle_exit.busy_reason(runner, window=0.2) == f"cron jobs scheduled in {host}"
+        owner["pid"] = os.getpid() + 1
+        with use_cron_store(home):
+            create_job("ping", "every 1h", name="own")
+        assert run_idle_exit.busy_reason(runner, window=0.2) == f"cron jobs scheduled in {home}"
+    finally:
+        db.close()
+
+
 def test_a_profile_still_starting_leaves_the_served_ledgers_readable(tmp_path, monkeypatch):
     """Hot-serve reserves a starting profile's registry slot before its authority exists. The probe
     still reads every built profile's ledger meanwhile, instead of failing on the slot."""

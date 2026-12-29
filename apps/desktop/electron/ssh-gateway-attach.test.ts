@@ -464,6 +464,54 @@ describe('connectSshGateway', () => {
     expect(started()).toBe(3)
   })
 
+  test('Start on one saved connection leaves another gateway stopped on the same SSH login alone', async () => {
+    const running = new Set(['alpha', 'beta'])
+
+    const ssh = Object.assign(
+      fakeSsh(command => {
+        if (command.includes('--probe')) {
+          return PROBE
+        }
+
+        const profile = ['alpha', 'beta', 'gamma'].find(name => command.includes(name)) ?? ''
+
+        if (command.includes('--start')) {
+          running.add(profile)
+        }
+
+        return running.has(profile)
+          ? attachReply({ state: 'ready', endpoint: ENDPOINT })
+          : attachReply({ state: 'absent', reason_code: 'stopped' }, 5)
+      }),
+      { host: 'two-gateways' }
+    )
+
+    let time = 0
+    const connect = (profile: string) =>
+      connectSshGateway(deps(ssh, { connectionId: `row-${profile}`, now: () => time, profile }).deps)
+
+    await connect('alpha')
+    await connect('beta')
+    running.clear()
+    await expect(connect('alpha')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    await expect(connect('beta')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+
+    // beta's background redial comes first.
+    time = 60_000
+    allowSshGatewayStart('row-alpha')
+    await expect(connect('beta')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    await connect('alpha')
+    expect([...running]).toEqual(['alpha'])
+
+    // Asked once: stopped again, it stays stopped.
+    running.clear()
+    await expect(connect('alpha')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+
+    // A connection added to the same login later still starts Hermes on its first connect.
+    await connect('gamma')
+    expect(running.size).toBe(1)
+  })
+
   test('an old host returns null without attaching or forwarding', async () => {
     const ssh = fakeSsh(command => (command.includes('--probe') ? '__HERMES_DESKTOP_EXIT=2\n' : 'unexpected'))
     const { deps: d, forwards } = deps(ssh)

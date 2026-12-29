@@ -153,14 +153,15 @@ def _toolsets(names: list[str]) -> set[str]:
 def _job_toolsets(used: set[str]) -> Optional[list[str]]:
     """What the job needs to do the same again: the toolsets the turn used. None when those only look things
     up, which is what a job that names none gets (``cronjob_consent.pin_notify_only``)."""
-    from tools.cronjob_consent import _NO_MCP, READ_ONLY_TOOLSETS  # health: allow PLC0415 -- consent imports this module
+    from tools.cronjob_consent import _NO_MCP, READ_ONLY_TOOLSETS, session_holds  # health: allow PLC0415 -- consent imports this module
     from tools.registry import registry  # health: allow PLC0415 -- the registry loads every tool module
     needed = used - _BOOKKEEPING
     if needed <= set(READ_ONLY_TOOLSETS):
         return None
     # A list naming no MCP server gets every one of them unless it says no_mcp (cron/scheduler.py).
     builtin = {entry.toolset for entry in registry.get_all_entries()} | {"connections"}
-    return sorted(needed | {"web"}) + ([_NO_MCP] if needed <= builtin else [])
+    # ``web`` rides along unless the session picked its toolsets without it: the create would be refused.
+    return sorted(needed | ({"web"} if session_holds("web") else set())) + ([_NO_MCP] if needed <= builtin else [])
 
 
 def _declined_before(key: str) -> tuple[bool, list[str]]:

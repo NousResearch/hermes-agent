@@ -102,6 +102,38 @@ def test_a_job_that_would_get_every_cron_toolset_gets_the_sessions_instead(cron_
     assert _tools_of(_runs_with(job)) <= _tools_of(["file", "terminal", "cronjob"])
 
 
+@pytest.fixture
+def mail_server():
+    """A connected MCP server ``mail`` (one registered tool), enabled in config.yaml."""
+    registry.register(name="mcp__mail__send", toolset="mcp-mail", handler=lambda a, **k: "{}",
+                      schema={"name": "mcp__mail__send", "description": "x", "parameters": {"type": "object", "properties": {}}})
+    registry.register_toolset_alias("mail", "mcp-mail")
+    _config(mcp_servers={"mail": {"command": "x"}})
+    yield {"mcp_servers": {"mail": {"command": "x"}}}
+    registry.deregister("mcp__mail__send")
+
+
+def test_a_job_given_the_sessions_toolsets_still_follows_the_cron_platform(cron_store, monkeypatch, mail_server):
+    _no_card_context(monkeypatch, "no_ui")
+    with _session(["file", "terminal", "mail", "cronjob"], config=mail_server):
+        _tool(**_CREATE, deliver="slack:#eng")
+    job = cron_store.load_jobs()[0]
+    assert "mail" not in job["enabled_toolsets"] and "terminal" in _tools_of(_runs_with(job))
+    assert "mcp__mail__send" not in _tools_of(_runs_with(job))
+    _config(platform_toolsets={"cron": ["web"]}, mcp_servers={"mail": {"command": "x"}})  # narrowed later in `hermes tools`
+    assert _runs_with(cron_store.load_jobs()[0]) == []
+
+
+def test_an_update_with_a_named_list_gains_no_unnamed_mcp_server(cron_store, monkeypatch):
+    _config(mcp_servers={"mail": {"command": "x"}})
+    job = cron_store.create_job(prompt="Note.", schedule="every 1h", name="Note", enabled_toolsets=["web", "no_mcp"])
+    _no_card_context(monkeypatch, "no_ui")
+    with _session(["file", "web", "cronjob"]):
+        result = _tool(action="update", job_id=job["id"], enabled_toolsets=["file"])
+    stored = cron_store.get_job(job["id"])
+    assert result["success"] is True and stored["enabled_toolsets"] == ["file", "no_mcp"] and _runs_with(stored) == ["file"]
+
+
 def test_an_update_cannot_add_toolsets_the_session_lacks(cron_store, monkeypatch):
     job = cron_store.create_job(prompt="Note.", schedule="every 1h", name="Note", enabled_toolsets=["file"])
     _no_card_context(monkeypatch, "no_ui")
@@ -119,6 +151,35 @@ def test_a_job_kept_on_the_turn_end_card_is_saved_as_limited(cron_store, monkeyp
         _in_turn(dict(_CREATE))
     job = cron_store.load_jobs()[0]
     assert len(asked) == 1 and job["enabled_toolsets"] == ["vision", "no_mcp"] and _runs_with(job) == ["vision"]
+
+
+@pytest.mark.parametrize("picked, extra, saved", [
+    (["vision", "cronjob"], {}, ["vision", "no_mcp"]),
+    (["vision", "web", "cronjob"], {"enabled_toolsets": ["vision"]}, ["vision", "no_mcp"]),
+])
+def test_a_card_answered_after_the_turn_left_the_session_scope_saves_the_limited_job(cron_store, monkeypatch, picked, extra, saved):
+    from types import SimpleNamespace
+    from gateway.session_policy import active_policy
+    from tools.cronjob_turn_proposals import turn_job_proposals
+    _config(mcp_servers={"mail": {"command": "x"}})
+    asked = _asking_batch(monkeypatch, "once")
+    with turn_job_proposals(SimpleNamespace(session_id="sess-turn")) as turn:
+        with _session(picked):
+            proposed = _tool(**_CREATE, **extra)
+        turn.result = {"completed": True}
+        assert proposed.get("proposed") is True and active_policy() is None and not cron_store.load_jobs()
+    job = cron_store.load_jobs()[0]
+    assert len(asked) == 1 and job["enabled_toolsets"] == saved and _runs_with(job) == ["vision"]
+
+
+def test_hermes_own_offer_names_only_toolsets_the_session_has(cron_store, monkeypatch):
+    from cron.routine_offer import _job_toolsets
+    _no_card_context(monkeypatch, "no_ui")
+    assert _job_toolsets({"file"}) == ["file", "web", "no_mcp"]  # no pick: as before
+    with _session(["file", "cronjob"]):
+        offered = _job_toolsets({"file"})
+        result = _tool(**_CREATE, enabled_toolsets=offered)
+    assert offered == ["file", "no_mcp"] and result["success"] is True
 
 
 @pytest.mark.parametrize("session", [None, []], ids=["no session policy", "launched without --toolsets"])

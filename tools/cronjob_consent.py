@@ -377,7 +377,7 @@ def pin_notify_only(job: dict[str, Any]) -> None:
 
 def session_toolset_pick() -> Optional[tuple[str, ...]]:
     """The toolsets of the session making this call, when its launch named them (``hermes chat
-    --toolsets ...``, a kanban worker's pin); None for a session on the profile's own selection, a
+    --toolsets ...``); None for a session on the profile's own selection, a kanban worker, a
     messaging turn and a cron run, which set no limit. The frozen launch policy answers, as it
     does for the turn's tools, so nothing the model sends can change it."""
     from gateway.session_policy import active_policy  # health: allow PLC0415 -- the gateway package loads on first use
@@ -394,6 +394,12 @@ def _session_has(name: str, pick: tuple[str, ...]) -> bool:
         return True
     tools = set(resolve_toolset(name))
     return bool(tools) and tools <= {tool for held in pick for tool in resolve_toolset(held)}
+
+
+def session_holds(name: str) -> bool:
+    """Whether the calling session may give a job toolset *name*: always, unless it picked its own."""
+    pick = session_toolset_pick()
+    return pick is None or _session_has(name, pick)
 
 
 def named_toolsets_for_session(names: list[str]) -> tuple[list[str], Optional[str]]:
@@ -415,12 +421,17 @@ def named_toolsets_for_session(names: list[str]) -> tuple[list[str], Optional[st
 def limit_unnamed_toolsets_to_session(job: dict[str, Any]) -> None:
     """A new job whose toolsets nobody named, from a session that picked its own: the read-only default
     keeps the names the session holds, and "every cron toolset" becomes the session's own, as far as
-    cron's selection allows them. Without a pick the job is left as it is."""
+    cron's selection allows them. Either list is marked as a default, so a run still follows a later
+    narrowing of cron's toolsets, as the unnamed job did; such a list holds no MCP server (a run drops
+    them from it). Without a pick the job is left as it is."""
     pick = session_toolset_pick()
     if pick is None:
         return
     if job.get("enabled_toolsets") is None:
-        names = toolsets_within_platform(sorted(pick), load_config_readonly(), "cron")
+        config = load_config_readonly()
+        servers = enabled_mcp_server_names(config)
+        names = [n for n in toolsets_within_platform(sorted(pick), config, "cron") if n not in servers]
+        job[TOOLSETS_DEFAULTED] = True
     elif job.get(TOOLSETS_DEFAULTED):
         names = [n for n in job["enabled_toolsets"] if n != _NO_MCP and _session_has(n, pick)]
     else:

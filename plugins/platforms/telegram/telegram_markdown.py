@@ -67,10 +67,15 @@ class _SpanEdges:
         return i < len(self.quote_edges) and self.quote_edges[i] < end
 
 
-# An ``_`` that may open or close ``_italic_``. Narrower than CommonMark on purpose: an underscore touching
-# path, URL or code punctuation (``/_cache_/``, ``obj._x_``, ``_t_(s)``) belongs to a name, not to emphasis.
-_UNDERSCORE_OPEN_RE = re.compile(r"(?<![\w\\/.:=@$#&%+-])_(?=[^\s_])")
+# An ``_`` that may open or close ``_italic_``. Narrower than CommonMark on purpose: an opener follows only
+# space, an opening bracket or quote, another mark, or full-width punctuation, so faces (``^_^``, ``>_<``)
+# and names (``/_cache_/``, ``obj._x_``) stay literal. ``\x00`` ends a stashed code span, link or URL.
+_UNDERSCORE_OPEN_RE = re.compile(r"""(?<![^\s(\[{"'“‘«*~|—–\x00：，。、；！？（「『【])_(?=[^\s_])""")
 _UNDERSCORE_CLOSE_RE = re.compile(r"(?<=[^\s_\\])_(?![\w/=@$#&%+(\[-]|\.\w)")
+
+# The ``_`` ending a name that code goes on from (``_t_(s)``): its opener is part of that name too.
+_UNDERSCORE_NAME_END_RE = re.compile(r"(?<=[^\s_\\])_(?=[/=@$#&%+(\[-]|\.\w)")
+_SPACE_RE = re.compile(r"\s")
 
 
 def _underscore_italic_to_star(text: str) -> str:
@@ -91,6 +96,8 @@ def _underscore_italic_to_star(text: str) -> str:
             opener = None
         elif _UNDERSCORE_OPEN_RE.match(text, pos):
             opener = pos
+        elif opener is not None and _UNDERSCORE_NAME_END_RE.match(text, pos) and not _SPACE_RE.search(text, opener, pos):
+            opener = None
     return "".join(parts) + text[copied:]
 
 

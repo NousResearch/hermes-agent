@@ -46,6 +46,7 @@ def test_bold_without_quote_keeps_its_markers(adapter):
         ("**Total** _(estimated)_.", "*Total* _\\(estimated\\)_\\."),
         ("**bold _both_ bold**", "*bold _both_ bold*"),
         ("_italic **both** italic_", "_italic *both* italic_"),
+        ("_uses self._client internally_", "_uses self\\.\\_client internally_"),
         ("_a snake_case name_", "_a snake\\_case name_"),
         ("_[docs](https://e.co/a_b)_", "_[docs](https://e.co/a_b)_"),
     ],
@@ -59,6 +60,10 @@ def test_underscore_italic_renders(adapter, markdown, expected):
 @pytest.mark.parametrize("markdown", [
     "snake_case, trailing_ and _private",
     "__init__ and /srv/_cache_/x and obj._x_ and _t_(s)",
+    "^_^ all done ^_^",
+    "(>_<) sorry (>_<)",
+    "(•_•) hm (•_•)",
+    "_t_(s) and obj._x_",
     "\\_escaped\\_",
     "_two\nlines_",
     "_5*3 = 15_",

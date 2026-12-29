@@ -5,6 +5,7 @@ import base64
 import contextlib
 import importlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -1369,6 +1370,79 @@ def test_recursive_delete_refuses_a_folder_that_holds_a_home_or_credential_store
     for folder in (project, leftover):
         assert _delete_tree(client, folder) == 200, folder
         assert not folder.exists()
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("link, real, folder", [
+    ("users/me/.config/gh", "dotfiles/gh", "users/me/.config"),
+    ("users/me/.config/gh", "hops/gh", "hops"),  # hops/gh is itself a link to dotfiles/gh
+    ("users/me/.config/gh", "hops-relative/gh", "hops-relative"),
+    ("srv/state/hermes/profiles/work", "disk/work", "srv/state/hermes/profiles"),
+    ("srv/state/hermes/auth/google_oauth.json", "disk/oauth.json", "srv/state/hermes/auth"),
+    ("srv/state/hermes/platforms/pairing", "disk/pairing", "srv/state/hermes/platforms"),
+    ("srv/state/hermes", "disk/hermes", "srv/state"),
+    ("srv/state", "disk/state", "srv"),  # a link above the Hermes home
+    ("users/me", "disk/me", "users"),
+])
+def test_recursive_delete_refuses_a_folder_that_holds_a_link_to_a_home_or_store(
+        local_files_client, monkeypatch, link, real, folder):
+    """The data behind the link would survive, but gh loses its login and the profile its place."""
+    client, base = local_files_client
+    view, outside = base / "view", base / "outside"
+    monkeypatch.setenv("HOME", str(view / "users" / "me"))
+    monkeypatch.setenv("HERMES_HOME", str(view / "srv" / "state" / "hermes"))
+    link, real = view / link, outside / real
+    for parent in (link.parent, real.parent):
+        parent.mkdir(parents=True, exist_ok=True)
+    if real.suffix:
+        real.write_text("x")
+    elif folder.startswith("hops"):
+        (outside / "dotfiles" / "gh").mkdir(parents=True)
+        real.symlink_to(Path("..") / "dotfiles" / "gh")
+    else:
+        real.mkdir()
+        (real / "SOUL.md").write_text("x")
+    link.symlink_to(os.path.relpath(real, link.parent) if "relative" in folder else real)
+
+    target = (outside if folder.startswith("hops") else view) / folder
+    assert _delete_tree(client, target) == 403
+    assert link.is_symlink() and link.exists()
+
+
+@pytest.mark.require_symlinks
+def test_recursive_delete_refuses_a_linked_store_of_the_real_home(local_files_client, monkeypatch):
+    """A process whose HOME is the profile home still guards the account's own home."""
+    client, base = local_files_client
+    hermes, me = base / "srv" / "hermes", base / "users" / "me"
+    monkeypatch.setenv("HERMES_HOME", str(hermes))
+    monkeypatch.setenv("HOME", str(hermes / "home"))
+    monkeypatch.setenv("HERMES_REAL_HOME", str(me))
+    for folder in (hermes / "home", me / ".config", base / "dotfiles" / "gh"):
+        folder.mkdir(parents=True)
+    (me / ".config" / "gh").symlink_to(base / "dotfiles" / "gh")
+    assert _delete_tree(client, me / ".config") == 403
+    assert (me / ".config" / "gh").is_symlink()
+
+
+@pytest.mark.require_symlinks
+def test_recursive_delete_takes_links_that_lead_to_no_home_or_store(local_files_client, monkeypatch):
+    client, base = local_files_client
+    hermes, outside = base / "state" / "hermes", base / "outside"
+    monkeypatch.setenv("HOME", str(base / "me"))
+    monkeypatch.setenv("HERMES_HOME", str(hermes))
+    outside.mkdir()
+    (outside / ".env").write_text("x")
+    (outside / "logs").mkdir()
+    (base / "me").mkdir()
+    (base / "me" / ".ssh").symlink_to(base / "me" / ".ssh")  # every delete below meets this loop
+    for link, real in ((hermes / "profiles" / "leftover", outside / "logs"),
+                       (base / "code" / "app" / ".env", outside / ".env"),
+                       (base / "me" / ".config" / "gh", outside / "gone")):
+        link.parent.mkdir(parents=True)
+        link.symlink_to(real)
+        assert _delete_tree(client, link.parent) == 200, link
+        assert not link.parent.exists()
+    assert (outside / ".env").is_file() and (outside / "logs").is_dir()
 
 
 @pytest.mark.require_symlinks

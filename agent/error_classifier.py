@@ -414,6 +414,13 @@ _MALFORMED_TOOL_ARGS_PATTERNS = (
     "function call arguments are invalid", "function_call arguments are invalid",
 )
 
+# The server could not parse what the MODEL just generated, so a fresh sample can succeed (#166971): Groq
+# ``code: tool_use_failed``, Qwen "Malformed Qwen4 tool call: ...", llama.cpp "... expected peg-native format".
+_UNPARSEABLE_OUTPUT = re.compile(
+    r"\bmalformed qwen[\w.-]* tool call\b|\bmodel produced output that does not match the expected\b"
+    r"|\bfailed to call a function\b.{0,80}\bfailed_generation\b"
+)
+
 # Malformed request, identical on every retry. Some gateways (codex.nekos.me)
 # return these as 5xx, so the 5xx path also checks them.
 _REQUEST_VALIDATION_PATTERNS = (
@@ -1202,12 +1209,20 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
     return _STATUS_HANDLERS[status](c) if status in _STATUS_HANDLERS else default
 
 
-# Stage order: plugin hooks → the provider's own profile hook → provider-specific special cases →
-# HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
+def _unparseable_model_output(c: _Ctx) -> Optional[Verdict]:
+    """Bounded retries for output the server could not parse. Runs before every message rule, because Groq echoes
+    the rejected text in ``failed_generation``. A 5xx keeps ``server_error``: auxiliary calls retry only that."""
+    if c.status_code is not None and c.status_code >= 500:
+        return None
+    return _V_UNKNOWN if c.code == "tool_use_failed" or _UNPARSEABLE_OUTPUT.search(c.msg) else None
+
+
+# Stage order: plugin hooks → the provider's own profile hook → unparseable model output → provider-specific
+# special cases → HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
 # large session → transport types → unknown (retryable with backoff).
 _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
-    _plugin_verdict, _profile_verdict, _provider_special_cases, _by_status, _moa_special_cases,
-    _by_error_code, _by_message, _by_transport,
+    _plugin_verdict, _profile_verdict, _unparseable_model_output, _provider_special_cases, _by_status,
+    _moa_special_cases, _by_error_code, _by_message, _by_transport,
 )
 
 

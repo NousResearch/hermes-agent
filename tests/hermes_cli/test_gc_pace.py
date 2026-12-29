@@ -41,6 +41,10 @@ def pace(monkeypatch):
     monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 60.0, 10, 50.0))
     monkeypatch.setattr(gc_pace.time, "monotonic", lambda: clock.now)
     monkeypatch.setattr(gc_pace, "_last_streamed", float("-inf"))
+    # The collector asks for a full run only once a quarter as many objects as survived the last one are new.
+    # What earlier files loaded is set aside, or that quarter can be more than a test here allocates.
+    gc.collect()
+    gc.freeze()
     gc.collect()
     gc.set_threshold(200, 10, 10)
     assert gc_pace.defer_full_collections_while_streaming() is True
@@ -53,6 +57,7 @@ def pace(monkeypatch):
         gc.callbacks.remove(gc_pace._pace)
         monkeypatch.setattr(gc_pace._pace, "streaming", (0, 0, 0))
         gc.set_threshold(*before)
+        gc.unfreeze()
 
 
 def test_a_full_collection_waits_for_a_pause_in_the_reply_and_then_frees_the_cycle(pace):

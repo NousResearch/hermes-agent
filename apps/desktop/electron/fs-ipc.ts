@@ -42,20 +42,22 @@ export interface FsIpcDeps {
 
 // File reads refuse key files and secret stores by name, so a rename must not take one out of those
 // rules: `.env` renamed to `notes.txt` would open. Both names are judged by the rules reads use, under the
-// real parent folder. A folder is judged by what its name covers inside it (any file for `.ssh`,
-// `credentials` for `.aws`) and by the Hermes stores in it, also when it is a link to where they are.
+// parent folder as given and under the real one, as reads do. A folder is judged by what its name covers
+// inside it (any file for `.ssh`, `credentials` for `.aws`) and by the Hermes stores in it.
 async function renameUnlistsReason(src: string, name: string): Promise<null | string> {
   const parent = path.dirname(path.resolve(src))
-  const dir = await fs.promises.realpath(parent).catch(() => parent)
-  const from = path.join(dir, path.basename(src))
-  const real = await fs.promises.realpath(from).catch(() => from)
-  const folder = (await fs.promises.stat(real).catch(() => null))?.isDirectory()
+  const realParent = await fs.promises.realpath(parent).catch(() => parent)
+  const item = path.join(realParent, path.basename(src))
+  const folder = (await fs.promises.stat(item).catch(() => null))?.isDirectory()
+  const insides = folder ? ['any', 'credentials', ...hermesStoresUnder(item)] : ['']
 
-  for (const inside of folder ? ['any', 'credentials', ...[from, real].flatMap(hermesStoresUnder)] : ['']) {
-    const reason = sensitiveFileBlockReason(path.join(from, inside))
+  for (const dir of new Set([realParent, parent])) {
+    for (const inside of insides) {
+      const reason = sensitiveFileBlockReason(path.join(dir, path.basename(src), inside))
 
-    if (reason && !sensitiveFileBlockReason(path.join(dir, name, inside))) {
-      return reason
+      if (reason && !sensitiveFileBlockReason(path.join(dir, name, inside))) {
+        return reason
+      }
     }
   }
 

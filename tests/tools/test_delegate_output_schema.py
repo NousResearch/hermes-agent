@@ -543,6 +543,30 @@ class TestSchemaReferencesStayLocal:
         assert schema is None
         assert "#/$defs/" in error
 
+    def test_delegate_task_refuses_a_remote_reference_before_building_a_child(self, schema_server):
+        url, requests = schema_server
+        with (
+            patch("agent.subagents.config._load_config", return_value={}),
+            patch("agent.subagents.spawn._build_child_preserving_parent_tools",
+                  side_effect=lambda **_kw: _StubChild(['{"city": "Rio"}'])) as build,
+        ):
+            out = delegate_task(
+                goal="produce the address",
+                output_schema={"type": "object", "properties": {"city": {"$ref": f"{url}/city.json"}}},
+                parent_agent=_make_mock_parent(),
+            )
+        assert "self-contained" in json.loads(out)["error"]
+        build.assert_not_called()
+        assert requests == []
+
+    def test_a_finished_answer_survives_a_reference_that_does_not_resolve(self):
+        child = _StubChild(['{"city": "Rio"}', '{"city": "Rio"}'])
+        child._delegate_output_schema = {"type": "object", "properties": {"city": {"$ref": "#/$defs/cty"}}}
+        entry = _run(child)
+        assert entry["status"] == "completed"
+        assert '{"city": "Rio"}' in entry["summary"]
+        assert entry["schema_valid"] is False
+
     def test_local_reference_still_validates(self):
         schema, error = coerce_output_schema({
             "type": "object",

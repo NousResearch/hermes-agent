@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from agent.redact import redact_sensitive_text
+from agent import redact
+from agent.redact import redact_code_output, redact_sensitive_text, redact_terminal_output
 
 
 @pytest.mark.parametrize("left", ["%22", "%0A", "%3D", "%2F", r"\u0022", r"\u201c", r"\U00000022", r"\n", r"\x22"])
@@ -31,8 +32,6 @@ KEY = "ghp_" + "FAKEfake0000" * 3
 
 def test_key_at_a_line_start_inside_a_json_string_is_masked_on_every_surface():
     """``json.dumps`` writes a line break as backslash + ``n``: the letter ``n`` is then the key's left neighbour."""
-    from agent.redact import redact_code_output, redact_terminal_output
-
     text = json.dumps({"output": "first line\n" + KEY + "\nlast line"})
     for out in (redact_sensitive_text(text, force=True), redact_sensitive_text(text, force=True, file_read=True),
                 redact_terminal_output(text, "curl -s https://api.example/v1/logs"), redact_code_output(text)):
@@ -60,8 +59,6 @@ def test_escapes_without_a_key_leave_the_text_unchanged(text):
 
 
 def test_plugin_pattern_is_masked_after_an_escape_and_forgotten_on_unload():
-    from agent import redact
-
     key = "acme-" + "Q1W2E3R4T5Y6U7I8"
     text = json.dumps("a\n" + key)
     assert redact_sensitive_text(text, force=True) == text
@@ -71,3 +68,15 @@ def test_plugin_pattern_is_masked_after_an_escape_and_forgotten_on_unload():
     finally:
         redact._reset_plugin_redaction_patterns()
     assert redact_sensitive_text(text, force=True) == text
+
+
+def test_plugin_pattern_with_a_named_group_still_compiles_and_masks():
+    key = "demo-abcd" + "Q1W2E3R4T5Y6U7I8"
+    plain = json.dumps("demo-notes\ntwo lines, 50%20done")
+    try:
+        assert redact.register_redaction_patterns([r"demo-(?P<path>[a-z]{4})[A-Z0-9]{12,}"], source="test") == 1
+        assert redact_sensitive_text(plain, force=True) == plain
+        assert key not in redact_sensitive_text(json.dumps("a\n" + key), force=True)
+        assert key not in redact_sensitive_text("%22" + key, force=True)
+    finally:
+        redact._reset_plugin_redaction_patterns()

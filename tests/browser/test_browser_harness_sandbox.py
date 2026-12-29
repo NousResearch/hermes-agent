@@ -360,25 +360,77 @@ def test_sandbox_approval_uses_the_terminal_backend_not_local(monkeypatch):
     assert seen == {"code": "print(1)", "env_type": "docker", "host": True, "tool": "browser_exec"}
 
 
-def test_an_unreadable_config_never_resolves_to_host_on_an_isolated_backend(monkeypatch):
-    def broken():
-        raise OSError("config.yaml: permission denied")
-    monkeypatch.setattr("browser.session_cloud.browser_section", broken)
-    monkeypatch.setattr(bu_cli, "_terminal_backend", lambda: "docker")
-    with pytest.raises(hs.SandboxHarnessError, match="could not be read"):
-        bu_cli._placement_cfg()
-    monkeypatch.setattr(bu_cli, "_terminal_backend", lambda: "local")
-    assert bu_cli._placement_cfg() == {}  # nothing to confine on a local backend: host is the only placement
-
-
-def test_browser_exec_refuses_on_an_unreadable_config(monkeypatch):
-    def broken():
-        raise OSError("config.yaml: permission denied")
-    monkeypatch.setattr("browser.session_cloud.browser_section", broken)
-    monkeypatch.setattr(bu_cli, "_terminal_backend", lambda: "docker")
+@pytest.fixture
+def config_file(tmp_path, monkeypatch):
+    """A real config.yaml in a fresh home: nothing loaded before, so there are no last good settings."""
+    import hermes_cli.config as cfg
+    from browser import session_cloud
+    from hermes_cli import config_effective, managed_scope
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
     monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group",
                         lambda *a, **k: pytest.fail("host harness launched"))
-    assert "could not be read" in json.loads(bu_cli.browser_exec("print(1)"))["error"]
+
+    def write(text):
+        (home / "config.yaml").write_text(text, encoding="utf-8")
+        cfg._LOAD_CONFIG_CACHE.clear()
+        cfg._RAW_CONFIG_CACHE.clear()
+        config_effective._EFFECTIVE_CACHE.clear()
+        managed_scope.invalidate_managed_cache()
+        session_cloud.reset_caches()
+    config_effective._LAST_GOOD_USER_RAW.clear()
+    return write
+
+
+_BROKEN = "terminal: {backend: docker\n"  # an unclosed mapping: config.yaml does not parse
+
+
+def test_a_broken_config_that_names_the_setting_is_refused_on_an_isolated_backend(config_file):
+    """The reader serves defaults for a file it cannot parse; an opt-in written in that file must not read as host."""
+    config_file("browser:\n  harness_placement: sandbox\n" + _BROKEN)
+    out = json.loads(bu_cli.browser_exec("print(1)"))
+    assert "config.yaml could not be read" in out["error"] and "harness_placement" in out["error"]
+
+
+def test_a_broken_config_keeps_the_last_good_placement(config_file):
+    config_file("browser:\n  harness_placement: sandbox\n")
+    assert bu_cli._placement_cfg() == {"harness_placement": "sandbox"}
+    config_file("browser:\n  harness_placement: sandbox\n" + _BROKEN)
+    assert bu_cli._placement_cfg() == {"harness_placement": "sandbox"}
+
+
+def test_a_broken_config_without_the_setting_changes_nothing(config_file):
+    """Nobody who never set the option is refused: their broken file still reads as host, as before."""
+    config_file("browser:\n  headed: false\n" + _BROKEN)
+    assert hs.placement(bu_cli._placement_cfg()) == hs.HOST
+
+
+def test_a_broken_config_on_a_local_backend_reads_as_host(config_file, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    config_file("browser:\n  harness_placement: sandbox\n" + _BROKEN)
+    assert hs.placement(bu_cli._placement_cfg()) == hs.HOST  # no sandbox to run in: host is the only placement
+
+
+def test_a_config_that_cannot_be_opened_is_refused_on_an_isolated_backend(config_file, monkeypatch):
+    from hermes_cli import config_effective
+
+    def denied(path):
+        raise PermissionError(13, "Permission denied", str(path))
+    config_file("browser:\n  headed: false\n")
+    monkeypatch.setattr(config_effective, "read_config_doc", denied)
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: denied(self))
+    with pytest.raises(hs.SandboxHarnessError, match="could not be read"):
+        bu_cli._placement_cfg()
+
+
+def test_a_config_that_is_not_a_file_counts_as_setting_it(config_file, monkeypatch):
+    from hermes_cli import config_backend
+    config_file("browser:\n  headed: false\n" + _BROKEN)
+    monkeypatch.setattr(config_backend, "supports_file_tooling", lambda: False)
+    with pytest.raises(hs.SandboxHarnessError, match="could not be read"):
+        bu_cli._placement_cfg()
 
 
 def test_inline_launcher_carries_the_helpers_source():

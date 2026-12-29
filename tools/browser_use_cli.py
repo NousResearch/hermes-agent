@@ -261,20 +261,42 @@ def _read_browser_cfg() -> dict:
 
 
 def _placement_cfg() -> dict:
-    """The ``browser:`` section for ``harness_placement``. Unlike :func:`_read_browser_cfg`, a read failure is
-    not ``{}`` (which would resolve to ``host``) while the terminal backend isolates commands: the operator may
-    have opted into ``sandbox``, so the call is refused rather than run on this host."""
+    """The ``browser:`` section ``harness_placement`` is read from. While config.yaml cannot be read or parsed,
+    Hermes runs on the last good settings, and so does this (:func:`_read_browser_cfg`), with one exception: on a
+    terminal backend that isolates commands, a file that may itself set ``harness_placement`` (it names the key,
+    or cannot be read at all) with no last good value for it leaves the operator's choice unknown. That call is
+    refused rather than run on this host."""
+    from hermes_cli.config_effective import load_user_config_effective  # health: allow PLC0415 -- as _read_browser_cfg: read per call
     try:
-        from browser.session_cloud import browser_section  # health: allow PLC0415 -- as _read_browser_cfg: read per call
-        return browser_section()
+        section = load_user_config_effective(fail_closed=True, want_deepcopy=False).get("browser")
+        return section if isinstance(section, dict) else {}
     except Exception as exc:  # health: allow BLE001 -- fail-closed boundary: decided below
-        logger.warning("browser_exec: could not read browser config for harness_placement", exc_info=True)
+        last_good = _read_browser_cfg()
+        if "harness_placement" in last_good or not _config_may_set_placement():
+            return last_good
         backend = _terminal_backend()
         if backend == "local":
-            return {}
+            return last_good
+        logger.warning("browser_exec: config.yaml is unreadable and may set browser.harness_placement; refusing",
+                       exc_info=True)
         raise harness_sandbox.SandboxHarnessError(
-            f"browser_exec was not run: the browser config could not be read ({exc}), so whether the harness "
-            f"must run inside the {backend!r} terminal sandbox is unknown. Fix the config and retry.") from exc
+            f"browser_exec was not run: config.yaml could not be read ({type(exc).__name__}), so whether its "
+            f"Python must run inside the {backend!r} terminal sandbox (browser.harness_placement) is unknown. "
+            "Fix the file (`hermes config check`) and retry.") from exc
+
+
+def _config_may_set_placement() -> bool:
+    """Whether the config.yaml that failed to load names ``harness_placement`` (anywhere, comments included);
+    one that cannot be read at all, or is not a file (a remote config backend), may."""
+    from hermes_cli.config import get_config_path  # health: allow PLC0415 -- needed only after a failed config read
+    from hermes_cli.config_backend import supports_file_tooling  # health: allow PLC0415 -- as above
+    if not supports_file_tooling():
+        return True
+    try:
+        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — the text of a file that did not parse: only whether it names the key
+    except OSError:
+        return True
+    return "harness_placement" in text
 
 
 def _terminal_backend() -> str:

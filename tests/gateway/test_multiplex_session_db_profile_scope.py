@@ -1115,6 +1115,38 @@ async def test_undo_confirmed_by_a_button_rewinds_the_profile_that_asked(
     assert await slash_confirm.resolve(key, pending["confirm_id"], "once") == f"asked in {key}"
 
 
+@pytest.mark.parametrize("profile", ["fitness", None])
+@pytest.mark.asyncio
+async def test_a_config_outage_at_the_button_press_is_answered_and_keeps_the_relay_reader(
+        shared_id_store, monkeypatch, profile):
+    """The outage is a ``SystemExit``: past the press handler it would end the shared read loop."""
+    from approval import slash_confirm
+    from gateway.run import GatewayRunner
+    from tests.gateway.relay.test_relay_interactive import _adapter, _event
+
+    key = f"agent:{profile or 'main'}:local:dm:shared"
+    source = SessionSource(platform=Platform.LOCAL, chat_id="shared", chat_type="dm", user_id="u1", profile=profile)
+    runner = object.__new__(GatewayRunner)
+    runner.config, runner.adapters, runner.session_store = shared_id_store.config, {}, shared_id_store
+    runner._read_user_config = lambda: {"approvals": {"destructive_slash_confirm": True}}
+    runner._session_key_for_source = lambda _source: key
+    ran = []
+
+    async def undo(event):
+        ran.append(event)
+
+    await runner._hm_confirm_destructive(MessageEvent(text="/undo", source=source, message_id="m"), "undo", "", undo)
+    relay, stub = _adapter()
+    await relay.send_slash_confirm("c1", "/undo", "", key, slash_confirm.get_pending(key)["confirm_id"])
+    press = _event({"prompt_id": stub.sent[-1]["prompt_id"], "option_id": "once"})
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "absent")  # a kind this build lacks: every config read refuses
+
+    assert await relay._consume_prompt_response(press) is True
+    await asyncio.gather(*relay._lifecycle_ack_tasks)
+    assert not ran
+    assert "could not be loaded" in stub.sent[-1]["content"]
+
+
 def test_the_process_environment_is_not_a_bound_turn(shared_id_store, monkeypatch):
     first, second = shared_id_store._entries
     monkeypatch.setenv("HERMES_SESSION_KEY", second)

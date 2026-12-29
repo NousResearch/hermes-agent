@@ -760,7 +760,7 @@ def test_save_custom_provider_keeps_named_shared_url_entries_separate(monkeypatc
     from hermes_cli.main_provider_setup import _save_custom_provider
 
     saved = {}
-    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {})
+    monkeypatch.setattr("hermes_cli.config.load_config", dict)
     monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: saved.update(cfg))
 
     _save_custom_provider("https://proxy.example/v1", model="model-a", name="Alpha")

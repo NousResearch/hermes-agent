@@ -357,7 +357,8 @@ def _follow_log(path: Path, **filters) -> None:
 def _size_label(size: int) -> str:
     if size < 1024:
         return f"{size}B"
-    if size < 1024 * 1024:
+    # Compare the rounded value, so 1048575 bytes reads 1.0MB and not 1024.0KB.
+    if round(size / 1024, 1) < 1024:
         return f"{size / 1024:.1f}KB"
     return f"{size / (1024 * 1024):.1f}MB"
 

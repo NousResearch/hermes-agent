@@ -161,7 +161,8 @@ def _is_protected_cron_path(p: Path) -> bool:
 
 def fmt_size(n: float) -> str:
     for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024:
+        # Compare the rounded value, so 1048575 bytes reads 1.0 MB and not 1024.0 KB.
+        if round(n, 1) < 1024:
             return f"{n:.1f} {unit}"
         n /= 1024
     return f"{n:.1f} PB"

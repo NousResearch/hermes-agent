@@ -26,9 +26,7 @@ import {
   type UserDeviceAnswer,
   type UserDeviceAuthorizeAnswer,
   type UserDeviceMode,
-  type UserDevicePolicy,
   type UserDeviceSetting,
-  withAgentUserDeviceMode,
   withoutUserDeviceMachine
 } from '../../../shared/src/user-device'
 
@@ -59,7 +57,9 @@ interface Grant {
   expiresAt: number
 }
 
-export interface UserDeviceAuthorityDeps extends UserDevicePolicy {
+export interface UserDeviceAuthorityDeps {
+  /** The saved answers (`UserDevicePolicy.agents`). */
+  agents: Record<string, UserDeviceMode>
   deviceId: string
   /** The shell `exec` spawns; null when none is installed. */
   shell: () => null | string
@@ -93,7 +93,7 @@ export class UserDeviceAuthority {
   }
 
   modeFor(agent: UserDeviceAgent): UserDeviceSetting {
-    return agentUserDeviceMode({ agents: this.agentModes, defaultMode: this.deps.defaultMode }, agent)
+    return agentUserDeviceMode({ agents: this.agentModes }, agent)
   }
 
   /**
@@ -107,7 +107,7 @@ export class UserDeviceAuthority {
 
     const revoked = new Set([userDeviceAgentKey(agent), unknownOwnerKey(agent)])
 
-    this.agentModes = withAgentUserDeviceMode(this.agentModes, agent, mode, this.deps.defaultMode)
+    this.agentModes = { ...this.agentModes, [userDeviceAgentKey(agent)]: mode }
     this.revoke(key => revoked.has(key), mode === 'off')
   }
 

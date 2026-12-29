@@ -10,8 +10,7 @@ import type {
   DeviceExecResult,
   DeviceReleaseRequestParams,
   DeviceReleaseResult,
-  UserDeviceDescriptor,
-  UserDeviceOff
+  UserDeviceDescriptor
 } from './gateway-contract.generated.js'
 
 export type {
@@ -23,8 +22,7 @@ export type {
   DeviceExecResult,
   DeviceReleaseRequestParams,
   DeviceReleaseResult,
-  UserDeviceDescriptor,
-  UserDeviceOff
+  UserDeviceDescriptor
 }
 
 /**
@@ -39,9 +37,6 @@ export type UserDeviceMode = 'off' | 'on'
  * Don't allow saves Off).
  */
 export type UserDeviceSetting = 'unset' | UserDeviceMode
-
-/** Off identifies the device and connection without disclosing host facts. */
-export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
 
 export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['on', 'off']
 
@@ -97,22 +92,20 @@ export type UserDeviceAnswer<T> = { ok: false; code: number; message: string } |
 export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult>
 
 export interface UserDevicePolicy {
-  /** Desktop saves both answers; Light saves only explicit opt-ins, by `userDeviceAgentKey`. */
+  /** The saved answers, by `userDeviceAgentKey`; an agent without one has not been asked. */
   agents: Record<string, UserDeviceMode>
-  defaultMode: 'off' | 'unset'
+  /** Hermes Light: an answer is saved for the exact gateway it was given for, never for its id alone. */
+  boundToGateway?: boolean
 }
 
 export interface UserDeviceState extends UserDevicePolicy {
   descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles' | 'on_profiles' | 'connection_id'>
 }
 
-export function agentUserDeviceMode(state: UserDevicePolicy, agent: UserDeviceAgent): UserDeviceSetting {
-  if (state.defaultMode !== 'unset') {
-    return agent.profile && agentMachine(agent) !== 'local' && state.agents[userDeviceAgentKey(agent)] === 'on'
-      ? 'on'
-      : 'off'
-  }
-
+export function agentUserDeviceMode(
+  state: Pick<UserDevicePolicy, 'agents'>,
+  agent: UserDeviceAgent
+): UserDeviceSetting {
   if (agentProfile(agent) !== null) {
     return state.agents[userDeviceAgentKey(agent)] ?? 'unset'
   }
@@ -140,40 +133,29 @@ export function withoutUserDeviceMachine(
   return Object.fromEntries(Object.entries(agents).filter(([key]) => !isUserDeviceMachineKey(key, connectionId)))
 }
 
-/** Only in Light does turning an agent Off return it to the default. */
-export function withAgentUserDeviceMode(
-  agents: Record<string, UserDeviceMode>,
-  agent: UserDeviceAgent,
-  mode: UserDeviceMode,
-  defaultMode: UserDevicePolicy['defaultMode']
-): Record<string, UserDeviceMode> {
-  const key = userDeviceAgentKey(agent)
-  const { [key]: _previous, ...others } = agents
-
-  return mode === defaultMode ? others : { ...others, [key]: mode }
-}
+/**
+ * Whether the user's answer for *agent* is kept. One whose backend did not name it, or in Light one on a
+ * gateway without a saved connection to bind the answer to, is asked again in each chat.
+ */
+export const savesUserDeviceAnswer = (
+  state: Pick<UserDevicePolicy, 'boundToGateway'>,
+  agent: UserDeviceAgent
+): boolean => Boolean(agent.profile) && !(state.boundToGateway && agentMachine(agent) === 'local')
 
 /**
- * Desktop offers the computer to unanswered agents so they can ask on first use. Light declares only
- * opted-in profiles: a shared socket can serve agents we have never seen.
+ * The computer, with every agent on *connectionId* the user said no to. An unanswered agent is offered it too,
+ * so it can ask on first use.
  */
-export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDeclaration {
+export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDescriptor {
   const machine = agentMachine({ connectionId })
 
-  const override = state.defaultMode === 'unset' ? 'off' : 'on'
-  const profiles = Object.entries(state.agents)
+  const off = Object.entries(state.agents)
     .flatMap(([key, mode]) => {
       const [owner, profile] = JSON.parse(key) as [string, string]
 
-      return owner === machine && mode === override ? [profile] : []
+      return owner === machine && mode === 'off' ? [profile] : []
     })
     .sort()
 
-  if (state.defaultMode === 'unset') {
-    return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: profiles }
-  }
-
-  return profiles.length && machine !== 'local'
-    ? { ...state.descriptor, connection_id: machine, mode: 'always', on_profiles: profiles }
-    : { connection_id: machine, device_id: state.descriptor.device_id, mode: 'off' }
+  return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: off }
 }

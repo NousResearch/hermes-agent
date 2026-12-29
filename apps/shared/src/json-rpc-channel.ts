@@ -9,7 +9,7 @@ import {
   LIVENESS_REPROBE_DELAY_MS,
   probeGatewayLiveness
 } from './gateway-liveness-policy.js'
-import { DEVICE_NOT_THIS, type UserDeviceDeclaration } from './user-device.js'
+import { DEVICE_NOT_THIS, type UserDeviceDescriptor } from './user-device.js'
 
 export type GatewayRequestId = number | string
 
@@ -199,10 +199,10 @@ export interface JsonRpcRequestChannelOptions {
   /**
    * Read after each generation's capabilities answer, and again on `redeclareDevice()`: the user's
    * own computer this client lets a backend on ANOTHER machine act on (`client.capabilities`
-   * `device`; mode `off` when the setting is Off), or null to stop declaring. Sent only to a backend
+   * `device`), or null to stop declaring. Sent only to a backend
    * that answered `device_bridge`; null is sent only to withdraw a device this generation declared. A host that names none (the default) sends nothing.
    */
-  userDevice?: () => UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null>
+  userDevice?: () => UserDeviceDescriptor | null | Promise<UserDeviceDescriptor | null>
   /**
    * The folded post-upgrade handshake (``client.hello``): when ``gateway.ready`` advertises
    * ``resumed_handshake``, the channel sends `params()` as its first request and hands the answer to
@@ -327,7 +327,6 @@ export class JsonRpcRequestChannel {
   /** ...and reads its per-agent `off_profiles` (`device_bridge_profiles`); an older one refuses the key. */
   private backendDeviceProfiles = false
   private backendDeviceConnections = false
-  private backendDeviceAllowlist = false
   private backendDeviceHardware = false
   /** The generation a device is declared on (null: none, or withdrawn). */
   private deviceDeclaredTo: JsonRpcTransport | null = null
@@ -477,7 +476,6 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
-    this.backendDeviceAllowlist = false
     this.backendReplayPaging = false
     this.answeredRequests.clear()
     this.capabilitiesReady = null
@@ -501,7 +499,6 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
-    this.backendDeviceAllowlist = false
     this.announcedTo = null
     this.backendReplayPaging = false
     this.answeredRequests.clear()
@@ -930,7 +927,6 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = result?.device_bridge === true
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
     this.backendDeviceConnections = result?.device_bridge_connections === true
-    this.backendDeviceAllowlist = result?.device_bridge_allowlist === true
     this.backendDeviceHardware = result?.device_bridge_hardware === true
 
     if (this.backendDeviceBridge) {
@@ -966,23 +962,19 @@ export class JsonRpcRequestChannel {
       return
     }
 
-    this.deviceDeclaredTo = device && device.mode !== 'off' ? transport : null
+    this.deviceDeclaredTo = device ? transport : null
     await this.request('client.capabilities', { device }).catch(() => undefined)
   }
 
   /** An older backend refuses the keys it does not advertise (`hardware`, `off_profiles`, `connection_id`): it gets the
    *  computer without them (the app still refuses those agents). */
-  private deviceForBackend(declared: UserDeviceDeclaration | null): UserDeviceDeclaration | null {
+  private deviceForBackend(declared: UserDeviceDescriptor | null): UserDeviceDescriptor | null {
     let device = declared
 
     if (device && 'hardware' in device && !this.backendDeviceHardware) {
       const { hardware: _unread, ...rest } = device
 
       device = rest
-    }
-
-    if (device && ('on_profiles' in device || (device.mode === 'off' && device.connection_id))) {
-      return this.backendDeviceAllowlist ? device : null
     }
 
     if (!device || !('off_profiles' in device)) {

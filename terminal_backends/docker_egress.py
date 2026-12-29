@@ -185,14 +185,14 @@ def mask_env_flag_values(args: list[str]) -> list[str]:
         return f"{name}=***" if sep else name
 
     masked: list[str] = []
-    takes_next = False
+    operand_of = None  # the env flag whose value is the next arg
     for arg in args:
-        if takes_next:
-            masked.append(_mask(arg))
-            takes_next = False
+        if operand_of:
+            masked.append(_mask(arg) if operand_of == "env" else arg)
+            operand_of = None
             continue
         kind, value = _env_flag_value(arg) or (None, None)
-        takes_next = kind == "env" and value is None
+        operand_of = kind if value is None else None
         masked.append(arg.removesuffix(value) + _mask(value) if kind == "env" and value is not None else arg)
     return masked
 

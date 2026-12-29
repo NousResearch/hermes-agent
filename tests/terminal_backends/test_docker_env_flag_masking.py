@@ -68,7 +68,7 @@ def test_a_failed_start_shows_the_name_only(docker, monkeypatch, caplog, failure
 
 
 def test_args_without_a_value_are_logged_unchanged(docker, caplog):
-    extra = ["-e", "NAME_ONLY", "--env-file", "/srv/a=b.env", "--label", "team=build", "--add-host=db:10.0.0.5"]
+    extra = ["-e", "NAME_ONLY", "--env-file", "-example=a.env", "--label", "team=build", "--add-host=db:10.0.0.5"]
     docker_env.DockerEnvironment(image="python:3.11", extra_args=extra, persist_across_processes=False)
     line = next(r.getMessage() for r in caplog.records if "Docker run_args" in r.getMessage())
     assert repr(extra)[1:-1] in line

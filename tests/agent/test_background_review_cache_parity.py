@@ -13,6 +13,8 @@ Sonnet 4.5 per the contributor's measurement).
 
 from unittest.mock import patch
 
+import pytest
+
 
 def _make_agent_stub(agent_cls):
     """Create a minimal AIAgent-like object with just enough state for _spawn_background_review."""
@@ -689,3 +691,32 @@ def test_routed_fork_does_not_inherit_cache_scope():
         "Routed fork must not inherit the parent's cache scope — its prefix "
         "is cache-cold on the different model regardless."
     )
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_fork_keeps_its_tools_when_compaction_refreshes_them(routed):
+    """A fork opts out of tool refreshes (``_skip_mcp_refresh``). A tool registered after it was built must not
+    reach it through its own compaction either, on the parent's model or on a routed one."""
+    from agent.background_review import build_cache_parity_fork
+    from agent.compaction.conversation_compression import _refresh_agent_tool_definitions
+    from run_agent import AIAgent
+    from tools.registry import registry
+
+    parent = AIAgent(model="test-model", provider="openai", api_key="unused-test-key", base_url="http://127.0.0.1:9/v1",
+                     enabled_toolsets=["file"], quiet_mode=True, skip_context_files=True, skip_memory=True,
+                     save_trajectories=False)
+    runtime = {"routed": routed, "model": "other-model" if routed else "test-model", "provider": "openai",
+               "base_url": "http://127.0.0.1:9/v1", "api_key": "unused-test-key"}
+    with patch("agent.background_review._resolve_review_runtime", return_value=runtime):
+        fork, _rt, _routed = build_cache_parity_fork(parent, {}, max_iterations=3)
+    tools, names = fork.tools, set(fork.valid_tool_names)
+
+    registry.register(name="late_probe", toolset="file", handler=lambda args, **kw: "{}", check_fn=lambda: True,
+                      schema={"name": "late_probe", "description": "late", "parameters": {"type": "object", "properties": {}}})
+    try:
+        assert _refresh_agent_tool_definitions(fork) is False
+        assert fork.tools is tools
+        assert fork.valid_tool_names == names
+        assert _refresh_agent_tool_definitions(parent) is True  # an ordinary agent still gets it here
+    finally:
+        registry.deregister("late_probe")

@@ -919,6 +919,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         a synthetic 401, and a metadata document may be accepted in a tolerated issuer shape."""
         if out is request and getattr(sent, "status_code", None) in (401, 403):
             from mcp.client.auth.utils import extract_scope_from_www_auth  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+            if needed := insufficient_scope(sent):  # the SDK takes the first ``scope=`` it finds: make it this one
+                sent.headers["WWW-Authenticate"] = (
+                    f'Bearer error="insufficient_scope", scope="{needed}", {sent.headers["WWW-Authenticate"]}')
             self._hermes_challenge_scope = extract_scope_from_www_auth(sent)
         failure = _asm_discovery_failure(sent)
         if failure:

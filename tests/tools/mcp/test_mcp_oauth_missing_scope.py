@@ -202,3 +202,15 @@ def test_scope_parameter_in_another_case_still_asks(user_present) -> None:
     _register(srv, scope="files:read files:write")
     _refused_write(srv, ', Scope = "files:write"')
     assert pages == ["files:read files:write"]
+
+
+@pytest.mark.parametrize("needs", [', Scope="files:write"', ', error_description="set scope=all", scope="files:write"'],
+                         ids=["other-case", "description"])
+def test_consent_page_asks_for_the_scope_the_refusal_names(user_present, needs) -> None:
+    """Without ``oauth.scope`` the page's scopes come from the refusal, so it must be read the same way there."""
+    home, srv, pages = user_present
+    _signed_in(home)
+    _register(srv)
+    for _ in range(2):
+        _refused_write(srv, needs)
+    assert pages == ["files:read files:write"]

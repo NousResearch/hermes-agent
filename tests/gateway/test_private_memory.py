@@ -197,7 +197,7 @@ def test_a_command_does_not_use_an_agent_from_before_the_setting(runner, source,
 async def test_a_side_question_forks_an_older_agent_only_while_the_setting_is_off(runner, home, config, forks):
     (home / "config.yaml").write_text(config, encoding="utf-8")
     store = AsyncMock()
-    store.get_or_create_session.return_value = SimpleNamespace(session_id="s1")
+    store.get_or_create_session.return_value = SimpleNamespace(session_id="s1", session_key="k")
     store.load_transcript.return_value = [{"role": "user", "content": "hi"}]
     runner.session_store = store._store = MagicMock()
     runner._async_session_store, runner._background_tasks = store, set()

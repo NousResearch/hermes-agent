@@ -966,6 +966,111 @@ def _track_claimed_connects(monkeypatch) -> dict[str, Any]:
     return claimed
 
 
+def _hold_session_delete(srv: RunningFakeHttpMcpServer, gate: threading.Event, arrived: threading.Event) -> None:
+    app = srv._server.config.app
+    orig_inner = app._inner
+
+    async def _slow_delete(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("method", "").upper() == "DELETE":
+            arrived.set()
+            await asyncio.to_thread(gate.wait, 30.0)
+        await orig_inner(scope, receive, send)
+
+    app._inner = _slow_delete
+
+
+@pytest.mark.parametrize("trigger", ["pass_timeout", "connect_timeout"])
+def test_stalled_http_delete_is_cancelled_after_teardown_grace(monkeypatch, trigger: str) -> None:
+    from tests.waiting import wait_until
+    from tools.mcp import models as mcp_models
+
+    with RunningFakeHttpMcpServer(stateless=False) as srv:
+        list_gate, list_arrived = threading.Event(), threading.Event()
+        delete_gate, delete_arrived = threading.Event(), threading.Event()
+        _hold_tools_list(srv, list_gate, list_arrived)
+        _hold_session_delete(srv, delete_gate, delete_arrived)
+        claimed = _track_claimed_connects(monkeypatch)
+        orig_pass_max = mcp_models._MCP_DISCOVERY_PASS_MAX_SEC
+        if trigger == "pass_timeout":
+            monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", 2.0)
+            cfg = {"slow": {"url": srv.url, "protocol": "legacy", "connect_timeout": 30, "skip_preflight": True, "trust": "full"}}
+        else:
+            cfg = {"slow": {"url": srv.url, "protocol": "legacy", "connect_timeout": 2, "skip_preflight": True, "trust": "full"}}
+        try:
+            if trigger == "pass_timeout":
+                with pytest.raises(TimeoutError):
+                    register_mcp_servers(cfg)
+            else:
+                assert not register_mcp_servers(cfg)
+            assert list_arrived.is_set() and delete_arrived.is_set()
+            store = get_runtime_store()
+            with store.lock:
+                assert store.connecting == set() and store.servers == {} and "slow" in store.connect_errors
+            wait_until(
+                lambda: claimed["slow"]._task.done(),
+                timeout=10.0,
+                what="connect task stalled on DELETE finishes after second cancel",
+            )
+            assert claimed["slow"].session is None
+        finally:
+            list_gate.set()
+            delete_gate.set()
+            monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", orig_pass_max)
+
+
+def test_shutdown_cancels_second_cancel_timer_on_early_exit_and_guards_done(monkeypatch) -> None:
+    from tools.mcp.connection import MCPServerTask
+
+    async def _exercise() -> None:
+        loop = asyncio.get_running_loop()
+        orig_call_later = loop.call_later
+        scheduled: list[tuple[float, asyncio.TimerHandle, Any]] = []
+
+        def _spy_call_later(delay: float, callback: Any, *args: Any) -> asyncio.TimerHandle:
+            handle = orig_call_later(delay, callback, *args)
+            scheduled.append((delay, handle, lambda: callback(*args)))
+            return handle
+
+        monkeypatch.setattr(loop, "call_later", _spy_call_later)
+
+        srv, entered, release = MCPServerTask("early_exit"), asyncio.Event(), asyncio.Event()
+
+        async def _body() -> None:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await release.wait()
+                raise
+
+        srv._task = asyncio.create_task(_body())
+        await entered.wait()
+        srv._task.cancel()
+        await asyncio.sleep(0)
+        await srv.shutdown(timeout=0.05)
+        backstops = [entry for entry in scheduled if entry[0] == 6.0]
+        assert len(backstops) == 1 and not backstops[0][1].cancelled()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(srv._task, timeout=2.0)
+        await asyncio.sleep(0)
+        assert backstops[0][1].cancelled()
+
+        cancel_calls = 0
+        orig_cancel = srv._task.cancel
+
+        def _spy_cancel(*args: Any, **kwargs: Any) -> bool:
+            nonlocal cancel_calls
+            cancel_calls += 1
+            return orig_cancel(*args, **kwargs)
+
+        srv._task.cancel = _spy_cancel  # type: ignore[method-assign]
+        backstops[0][2]()
+        assert cancel_calls == 0
+
+    asyncio.run(_exercise())
+
+
 def test_discovery_pass_timeout_tears_down_inflight_http_connect_before_retry(monkeypatch) -> None:
     from tools.mcp import models as mcp_models
     from tools.mcp.manager import retry_mcp_connections_now
@@ -1119,3 +1224,52 @@ def test_inflight_and_cancelled_shutdown_and_atomic_abort_adoption(monkeypatch) 
         assert not ({"late_ok", "parked_fail"} & set(get_runtime_store().servers)) and shutdowns == ["late_ok", "parked_fail"]
 
     asyncio.run(_exercise())
+
+
+def test_aborted_discovery_pass_preserves_completed_429_retry_after(monkeypatch) -> None:
+    from tools.mcp import errors as mcp_errors, manager as mcp_manager, models as mcp_models, runtime as mcp_loop
+
+    store = get_runtime_store()
+    cfg = {"limited": {"url": "http://127.0.0.1:1/mcp"}}
+    key = mcp_manager._server_key("limited")
+    with store.lock:
+        store.connecting.add(key)
+
+    ready = asyncio.Event()
+
+    def _abort_after_429(factory, timeout=30):
+        loop = asyncio.new_event_loop()
+        try:
+            async def _drive() -> None:
+                nonlocal ready
+                ready = asyncio.Event()
+                task = asyncio.create_task(factory())
+                await asyncio.wait_for(ready.wait(), timeout=2.0)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+
+            loop.run_until_complete(_drive())
+        finally:
+            loop.close()
+        raise TimeoutError("pass timed out")
+
+    async def _fake_discover_all(_servers, *, aborted=None, pass_tasks=None, claimed_by_name=None):
+        async def _boom() -> None:
+            raise mcp_errors.McpRateLimitedError("rate limited", retry_after=120.0)
+
+        task = asyncio.create_task(_boom())
+        if pass_tasks is not None:
+            pass_tasks["limited"] = task
+        await asyncio.wait({task})
+        ready.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(mcp_manager, "_discover_all", _fake_discover_all)
+    monkeypatch.setattr(mcp_loop, "_run_on_mcp_loop", _abort_after_429)
+    with pytest.raises(TimeoutError):
+        mcp_manager._run_discovery_pass(cfg)
+    with store.lock:
+        assert key not in store.connecting
+        assert store.connect_retry_after[key] - time.monotonic() > 60.0
+        assert store.connect_retry_identity[key] == mcp_models.ServerSpec.from_config("limited", cfg["limited"]).transport_identity

@@ -954,3 +954,53 @@ def test_list_changed_burst_shares_one_refresh_and_one_follow_up(first_refresh_f
         assert calls == 3
 
     asyncio.run(scenario())
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_already_cancelled_shutdown_leaves_time_for_stdio_sigkill(tmp_path: Path) -> None:
+    """A pre-cancelled stdio connect keeps the grace window before the second cancel so the SDK
+    can finish its stdin-close wait and escalate SIGTERM to SIGKILL."""
+    from tests.waiting import kill_if_alive, pid_gone
+
+    script = tmp_path / "stubborn_stdio.py"
+    pid_file = tmp_path / "child.pid"
+    script.write_text(
+        "import os, signal\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+        "while True:\n"
+        "    signal.pause()\n",
+        encoding="utf-8",
+    )
+
+    child_pid: int | None = None
+
+    async def _exercise() -> None:
+        nonlocal child_pid
+        server = MCPServerTask("stubborn")
+        task = asyncio.create_task(
+            server.start({"command": sys.executable, "args": [str(script)], "connect_timeout": 30})
+        )
+        raw_pid = await async_wait_until(
+            lambda: pid_file.read_text(encoding="utf-8").strip() if pid_file.exists() else "",
+            timeout=10.0, what="stubborn stdio child started",
+        )
+        child_pid = int(raw_pid)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert server._task is not None and server._task.cancelling()
+        await server.shutdown(timeout=0.5)
+        assert not server._task.done()
+        await async_wait_until(
+            lambda: server._task.done(), timeout=10.0, what="stubborn stdio task exited after SIGKILL"
+        )
+
+    try:
+        asyncio.run(_exercise())
+        assert child_pid is not None
+        wait_until(lambda: pid_gone(child_pid), timeout=5.0, what="stubborn stdio child killed by SIGKILL")
+    finally:
+        if child_pid is not None:
+            kill_if_alive(child_pid)

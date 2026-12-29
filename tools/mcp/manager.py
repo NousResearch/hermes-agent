@@ -254,6 +254,13 @@ def _resolve_server_lazy(name: str, config: dict) -> bool:
     return _parse_boolish(config.get("lazy", False), default=False)
 
 
+def _retry_after_from_error(exc: Optional[BaseException]) -> Optional[float]:
+    if exc is None:
+        return None
+    return next((node.retry_after for node in _errors._iter_exception_nodes(exc)
+                 if isinstance(node, _errors.McpRateLimitedError)), None)
+
+
 def _note_connect_failure(name: str, exc: BaseException, config: Optional[Mapping[str, Any]] = None) -> str:
     """Record a failed connect of *config* (under ``_lock``): error text for status, cooldown stamp."""
     message = _errors._format_connect_error(exc)
@@ -261,8 +268,7 @@ def _note_connect_failure(name: str, exc: BaseException, config: Optional[Mappin
         key = _server_key(name)
         _store.connecting.discard(key)
         _store.connect_errors[key] = message
-        _record_connect_failure(name, next((node.retry_after for node in _errors._iter_exception_nodes(exc)
-                                            if isinstance(node, _errors.McpRateLimitedError)), None), config)
+        _record_connect_failure(name, _retry_after_from_error(exc), config)
     return message
 
 
@@ -677,7 +683,7 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
                     msg = _errors._format_connect_error(err) if err is not None else f"Connection attempt {how} during discovery"
                     _store.connecting.discard(key)
                     _store.connect_errors.setdefault(key, msg)
-                    _record_connect_failure(_sn)
+                    _record_connect_failure(_sn, _retry_after_from_error(err), new_servers.get(_sn))
         raise
     finally:
         if _was_interrupted:

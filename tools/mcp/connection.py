@@ -1113,6 +1113,10 @@ class MCPServerTask:
                 else:
                     if not (hasattr(tracked, "cancelling") and tracked.cancelling()):
                         tracked.cancel()
+                    else:
+                        handle = asyncio.get_running_loop().call_later(
+                            6.0, lambda t=tracked: t.cancel() if not t.done() else None)
+                        tracked.add_done_callback(lambda _t, h=handle: h.cancel())
                     tracked.add_done_callback(consume_detached_task_result)
             self._pending_refresh_tasks.clear()
             self._parked_tool_names.clear()

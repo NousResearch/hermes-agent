@@ -34,6 +34,16 @@ def test_launchd_environment_credentials_are_masked(command):
         assert kept in shown
 
 
+@pytest.mark.parametrize("gutter", ["4:", "5-", "     4\t", "12|", "  7: "])
+def test_line_numbered_output_is_masked_and_keeps_its_numbers(gutter):
+    numbered = "".join(f"{gutter}{line}\n" for line in OUTPUT.splitlines())
+    shown = redact.redact_terminal_output(numbered, "launchctl print system/x | grep -n ''", force=True)
+    assert VALUE not in shown and "two words" not in shown
+    assert f"{gutter}\t\tTHIRD_PARTY_TOKEN => " in shown and f"{gutter}\t\tDB_PASSWORD => " in shown
+    assert [line for line in numbered.splitlines() if any(kept in line for kept in KEPT)] == [
+        line for line in shown.splitlines() if any(kept in line for kept in KEPT)]
+
+
 def test_source_code_and_the_opt_out_are_left_alone(monkeypatch):
     for command in ("cat lib/config.pl", "cat 'launchctl print.txt'", "sudo cat 'launchctl print a.pl'", "cat 'Notes (launchctl print x).pl'",
                     "grep 'a\nlaunchctl print x' f.pl", 'grep "a\nlaunchctl print x" f.pl', 'cat "Notes (launchctl print x).pl"',

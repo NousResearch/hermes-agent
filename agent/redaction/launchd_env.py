@@ -6,6 +6,8 @@ so the pass runs only for output of that command.
 
 import re
 
+from agent.redact_credential_stores import _LINE_NUMBER_GUTTER
+
 _COMMAND_BREAKS = frozenset("\n;|&()`")
 # Words a shell allows in front of the command it runs.
 _PREFIX_WORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "command", "exec",
@@ -16,7 +18,9 @@ _SUDO_ARGUMENT_OPTIONS = frozenset("CDRTUghprtu")
 _SUDO_LONG_ARGUMENT_OPTIONS = frozenset({
     "--chdir", "--chroot", "--close-from", "--command-timeout", "--group", "--host", "--other-user", "--prompt",
     "--role", "--type", "--user"})
-_ENV_LINE_RE = re.compile(r"^([ \t]*+)([A-Za-z_]\w{0,100}+)([ \t]*+=>[ \t]*+)(\S.*)$", re.MULTILINE)
+# The line-number gutter of ``grep -n`` and ``cat -n`` stays in front of the name.
+_ENV_LINE_RE = re.compile(
+    rf"^([ \t]*+{_LINE_NUMBER_GUTTER})([A-Za-z_]\w{{0,100}}+)([ \t]*+=>[ \t]*+)(\S.*)$", re.MULTILINE)
 
 
 def _simple_commands(command: str) -> list[list[str]]:

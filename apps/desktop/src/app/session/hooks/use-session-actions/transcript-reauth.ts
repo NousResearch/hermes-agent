@@ -1,47 +1,27 @@
-import { isGatewayReauthRequired } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { sessionReadOwnerPin } from '@/api/client'
-import type { ProfileScope } from '@/hermes'
+import type { ProfileScope, SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { reconnectGateway } from '@/store/gateway-reconnect'
-import { signInToGateway } from '@/store/machine-sign-in'
+import { $signedOutMachines, signInToGateway } from '@/store/machine-sign-in'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState, requestSessionResume } from '@/store/session'
-import type { SessionOwnerRoute } from '@/store/session-request-router'
+import {
+  type SessionOwnerRoute,
+  sessionOwnerRouteFromScope,
+  type SessionOwnerScope,
+  type SessionProfileRoute
+} from '@/store/session-request-router'
 
-/** The gateway refused this chat's sign-in: the dial's own verdict, or a history read's 401, whose HTTP
- *  status and JSON Electron's IPC transport keeps in the error message. */
-function isHistorySessionRejection(error: unknown): boolean {
-  if (isGatewayReauthRequired(error)) {
-    return true
-  }
+import { transcriptRestScope } from './provisional-transcript'
+import { openResumeGateway, rememberResolvedResumeOwner, resolveResumeOwner } from './resume-owner'
+import { isHistorySessionRejection, probeStoredSession } from './stored-session-probe'
 
-  if (!(error instanceof Error)) {
-    return false
-  }
-
-  const body = /^(?:Error invoking remote method 'hermes:api': Error: )?401:\s*(\{[\s\S]*\})$/.exec(error.message)?.[1]
-
-  if (!body) {
-    return false
-  }
-
-  try {
-    const refusal = JSON.parse(body)
-
-    return (
-      (refusal.error === 'unauthenticated' || refusal.error === 'session_expired') &&
-      typeof refusal.reason === 'string' &&
-      refusal.reason.length > 0
-    )
-  } catch {
-    return false
-  }
-}
+export { isHistorySessionRejection }
 
 interface SignInTarget {
   connectionId?: string
@@ -85,6 +65,7 @@ interface HistorySignInRequest {
 
 export interface HistorySignIn {
   connectionId?: string
+  owner?: SessionOwnerRoute
   pending: boolean
   signIn: () => void
   storedSessionId: string
@@ -92,6 +73,18 @@ export interface HistorySignIn {
 
 /** Only the currently selected chat owns this presentation state. */
 export const $historySignIn = atom<HistorySignIn | null>(null)
+
+// Signing in via Settings → Machines or the machine notice clears `$signedOutMachines[id]`
+// without clicking the chat banner: lift `$historySignIn` and resume the parked chat once.
+$signedOutMachines.listen((signedOut, previous) => {
+  const current = $historySignIn.get()
+  const id = current?.connectionId
+
+  if (id && !current.pending && previous?.[id] && !signedOut[id]) {
+    $historySignIn.set(null)
+    requestSessionResume(current.storedSessionId, current.owner)
+  }
+})
 
 /** A selected chat whose history still needs authentication gets one manual recovery action. */
 export function offerHistorySignIn({ error, isCurrent, owner, scope, storedSessionId }: HistorySignInRequest): boolean {
@@ -153,7 +146,92 @@ export function offerHistorySignIn({ error, isCurrent, owner, scope, storedSessi
     }
   }
 
-  $historySignIn.set({ connectionId: target.connectionId, pending: false, signIn, storedSessionId })
+  $historySignIn.set({ connectionId: target.connectionId, owner, pending: false, signIn, storedSessionId })
 
   return true
+}
+
+export interface PreparedResumeGateway {
+  offerFallbackSignIn: (fallbackError: unknown, err: unknown) => boolean
+  offerSignIn: (error: unknown) => boolean
+  offerSignInIfEmpty: (error: unknown, historyReadError: unknown, messageCount: number) => boolean
+  resolvedConnectionId: string
+  sessionOwner: SessionOwnerScope
+  sessionProfile: string | undefined
+  sessionRestScope: ProfileScope
+  storedForProfile: SessionInfo | undefined
+}
+
+/**
+ * Probe stored session ownership, resolve its target gateway, and dial it —
+ * latching `$historySignIn` immediately if either the metadata read or the
+ * dial rejected with gateway re-auth (#178429).
+ */
+export async function prepareResumeGateway(params: {
+  ambientConnectionId: string
+  closeEarlyReadPaint: () => void
+  isCurrent: () => boolean
+  ownerRoute: SessionProfileRoute | undefined
+  paintProvisional: (scope: ProfileScope) => void
+  storedSessionId: string
+}): Promise<PreparedResumeGateway | null> {
+  const storedProbe = await probeStoredSession(params.storedSessionId, params.ownerRoute)
+  const storedForProfile = storedProbe.status === 'found' ? storedProbe.session : undefined
+  const sessionProfile = storedForProfile?.profile
+
+  if (!params.isCurrent()) {
+    params.closeEarlyReadPaint()
+
+    return null
+  }
+
+  const { resolvedConnectionId, sessionOwner } = resolveResumeOwner(
+    params.ownerRoute,
+    storedForProfile,
+    params.ambientConnectionId
+  )
+
+  rememberResolvedResumeOwner(params.storedSessionId, params.ownerRoute, storedForProfile, sessionOwner)
+
+  const sessionRestScope = transcriptRestScope(params.ownerRoute, storedForProfile, params.ambientConnectionId)
+  params.paintProvisional(sessionRestScope)
+
+  const offerSignIn = (error: unknown) =>
+    offerHistorySignIn({
+      error,
+      isCurrent: params.isCurrent,
+      owner: sessionOwnerRouteFromScope(sessionOwner),
+      scope: sessionRestScope,
+      storedSessionId: params.storedSessionId
+    })
+
+  if (storedProbe.status === 'reauth' && offerSignIn(storedProbe.error)) {
+    params.closeEarlyReadPaint()
+
+    return null
+  }
+
+  try {
+    await openResumeGateway(resolvedConnectionId, params.ownerRoute, sessionProfile).finally(
+      params.closeEarlyReadPaint
+    )
+  } catch (dialError) {
+    if (offerSignIn(dialError)) {
+      return null
+    }
+
+    throw dialError
+  }
+
+  return {
+    offerFallbackSignIn: (fallbackError, err) => Boolean(fallbackError && (offerSignIn(fallbackError) || offerSignIn(err))),
+    offerSignIn,
+    offerSignInIfEmpty: (error, historyReadError, messageCount) =>
+      messageCount === 0 && isHistorySessionRejection(historyReadError) && offerSignIn(error),
+    resolvedConnectionId,
+    sessionOwner,
+    sessionProfile,
+    sessionRestScope,
+    storedForProfile
+  }
 }

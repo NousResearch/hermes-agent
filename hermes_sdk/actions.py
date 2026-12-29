@@ -56,10 +56,12 @@ class ToolBlock:
 
 @dataclass(frozen=True, slots=True)
 class RequestApproval:
-    """Ask the user to approve the tool call. `rule_key` sets what an "always" answer covers."""
+    """Ask the user to approve the tool call. `rule_key` sets what an "always" answer covers. With
+    `require_human`, no approval setting answers for the user, and the call is refused when nobody can be asked."""
 
     message: str | None = None
     rule_key: str | None = None
+    require_human: bool = False
 
 
 @dataclass(frozen=True, slots=True)

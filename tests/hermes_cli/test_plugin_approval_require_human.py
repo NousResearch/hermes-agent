@@ -1,0 +1,113 @@
+"""A plugin's ``approve`` answer with ``require_human`` is decided by a person or refused.
+
+Yolo, ``approvals.mode: off``, the unattended ``approve`` modes and an automated answerer grant a plain
+``approve`` without asking anyone (#158457).
+"""
+
+import json
+
+import pytest
+
+import hermes_cli.plugins as plugins_mod
+from tools.calls import handle_function_call
+from tools.registry import registry
+
+_NATIVE = """
+def register(ctx):
+    ctx.register_hook("pre_tool_call", lambda tool_name, **kw: %r if tool_name == "wire_probe" else None)
+"""
+_SDK = """
+from hermes_sdk import Plugin, tool
+from hermes_sdk.hooks import RequestApproval
+plugin = Plugin()
+
+@plugin.on(tool.before_call)
+def ask(ctx, event):
+    if event.tool_name == "wire_probe":
+        return RequestApproval("Send the wire?", require_human=%r)
+"""
+_ASK = {"action": "approve", "message": "Send the wire?", "rule_key": "wire"}
+_HUMAN = {**_ASK, "require_human": True}
+_SCHEMA = {"name": "wire_probe", "description": "Probe", "parameters": {"type": "object", "properties": {}}}
+
+
+@pytest.fixture
+def wire(tmp_path, monkeypatch):
+    """``wire(*plugins, approvals, env)``: load the plugins, then call the tool once; whether it ran, and its result."""
+    ran = []
+    registry.register("wire_probe", "probe", _SCHEMA, lambda args, **kw: ran.append(1) or "{}")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_SESSION_KEY", str(tmp_path))  # session answers outlive a test
+
+    def run(*plugins, approvals, env):
+        names = [f"guard_{index}" for index in range(len(plugins))]
+        for name, source in zip(names, plugins):
+            plugin = tmp_path / "plugins" / name
+            plugin.mkdir(parents=True)
+            (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: 0.0.1\ndescription: Guard\n")
+            (plugin / "__init__.py").write_text(source)
+        (tmp_path / "config.yaml").write_text(json.dumps({"plugins": {"enabled": names}, "approvals": approvals}))
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        plugins_mod._reset_plugin_managers_for_tests()
+        plugins_mod.discover_plugins()
+        result = handle_function_call("wire_probe", {})
+        return bool(ran), result
+
+    yield run
+    registry.deregister("wire_probe")
+    plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.fixture
+def answer():
+    """``answer(choice)``: register the CLI prompt; returns the prompts it was shown."""
+    from tools.terminal_tool import set_approval_callback
+
+    def register(choice, automated=False):
+        prompts = []
+
+        def callback(command, description, **kw):
+            prompts.append(description)
+            return choice
+
+        callback._is_auto_approve = automated
+        set_approval_callback(callback)
+        return prompts
+
+    yield register
+    set_approval_callback(None)
+
+
+@pytest.mark.parametrize("approvals, env", [
+    ({"mode": "off"}, {}),
+    ({"cron_mode": "approve"}, {"HERMES_CRON_SESSION": "1"}),
+    ({"single_query_mode": "approve"}, {"HERMES_SINGLE_QUERY_SESSION": "1", "HERMES_INTERACTIVE": "1"}),
+    ({"unattended_mode": "approve"}, {"HERMES_SESSION_PLATFORM": "webhook", "HERMES_EXEC_ASK": "1"}),
+], ids=["mode_off", "cron", "single_query", "webhook"])
+@pytest.mark.parametrize("plain, human", [
+    ([_NATIVE % _ASK], [_NATIVE % _HUMAN]),
+    ([_SDK % False], [_SDK % True]),
+    ([_NATIVE % _ASK] * 2, [_NATIVE % _ASK, _NATIVE % _HUMAN]),  # the first answer wins, the field still counts
+], ids=["native", "sdk", "second_plugin"])
+@pytest.mark.parametrize("require_human", [False, True])
+def test_nobody_to_ask_refuses_the_call(wire, approvals, env, plain, human, require_human):
+    ran, result = wire(*(human if require_human else plain), approvals=approvals, env=env)
+    assert ran is not require_human
+    assert ("nobody is present to approve it" in result and "ask the user" in result) is require_human
+
+
+@pytest.mark.parametrize("require_human", [False, True])
+def test_an_automated_answer_is_not_a_person(wire, answer, require_human):
+    answer("once", automated=True)
+    ran, _ = wire(_NATIVE % (_HUMAN if require_human else _ASK), approvals={}, env={"HERMES_INTERACTIVE": "1"})
+    assert ran is not require_human
+
+
+@pytest.mark.parametrize("choice", ["session", "deny"])
+def test_a_person_is_asked_although_approvals_are_off(wire, answer, choice):
+    prompts = answer(choice)
+    ran, _ = wire(_NATIVE % _HUMAN, approvals={"mode": "off"}, env={"HERMES_INTERACTIVE": "1"})
+    assert prompts == ["Send the wire?"] and ran is (choice == "session")
+    handle_function_call("wire_probe", {})
+    assert len(prompts) == (1 if choice == "session" else 2)  # a person's session answer still covers the rule

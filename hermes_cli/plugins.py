@@ -1387,6 +1387,7 @@ class _PreToolCallDirective:
     message: Optional[str] = None
     rule_key: Optional[str] = None
     modified_args: Optional[dict[str, Any]] = None
+    require_human: bool = False
 
 
 def set_thread_tool_whitelist(
@@ -1407,8 +1408,9 @@ def _get_pre_tool_call_directive_details(
     middleware_trace: Optional[list[dict[str, Any]]] = None, conversation_id: str = "",
 ) -> _PreToolCallDirective:
     """Check ``pre_tool_call`` hooks for ``{"action": "block", "message"}`` (veto; message becomes
-    the tool result) or ``{"action": "approve", "message", "rule_key"?}`` (escalate ANY tool to the
-    human-approval gate; ``rule_key`` picks the ``[a]lways`` allowlist grain). Precedence is
+    the tool result) or ``{"action": "approve", "message", "rule_key"?, "require_human"?}`` (escalate ANY
+    tool to the human-approval gate; ``rule_key`` picks the ``[a]lways`` allowlist grain; ``require_human``
+    from any approving plugin: no approval setting may answer for a person). Precedence is
     ``block`` > ``approve`` > none, not registration order: any plugin's valid veto wins over an
     earlier plugin's request for human confirmation (#87420); among approves the first valid one
     wins. Irrelevant returns are ignored."""
@@ -1424,6 +1426,7 @@ def _get_pre_tool_call_directive_details(
     )
     modified_args: Optional[dict[str, Any]] = None
     first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
+    require_human = False
     for result in hook_results:
         if not isinstance(result, dict):
             continue
@@ -1447,12 +1450,13 @@ def _get_pre_tool_call_directive_details(
         if action == "block":
             return _PreToolCallDirective(action="block", message=message, modified_args=modified_args)
         # approve is held back until the whole list has been scanned for a veto.
+        require_human = require_human or bool(result.get("require_human"))
         if first_approve is None:
             rule_key = result.get("rule_key")
             first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None)
     if first_approve is not None:
         return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
-                                     modified_args=modified_args)
+                                     modified_args=modified_args, require_human=require_human)
     return _PreToolCallDirective(modified_args=modified_args)
 
 
@@ -1542,7 +1546,8 @@ def _resolve_block_from_details(
             if changed_call:  # the rule may have been chosen for other arguments: an answer covers only this exact call
                 rule_key = f"{rule_key}#{_invocation_digest(tool_name, final_args)}"
             result = request_tool_approval(tool_name, details.message or "", rule_key=rule_key,
-                                           effect=effect, changed_call=changed_call)
+                                           effect=effect, changed_call=changed_call,
+                                           require_human=details.require_human)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):

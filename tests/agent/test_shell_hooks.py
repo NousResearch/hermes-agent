@@ -49,6 +49,8 @@ class TestParseResponse:
         ('{"action": "approve", "message": "  needs a human ", "rule_key": " terminal:rm "}',
          {"action": "approve", "message": "needs a human", "rule_key": "terminal:rm"}),
         ('{"action": "approve", "message": "", "rule_key": 7}', {"action": "approve"}),
+        ('{"action": "approve", "require_human": true}', {"action": "approve", "require_human": True}),
+        ('{"action": "approve", "require_human": false}', {"action": "approve"}),
         # Claude-Code's ``decision: approve`` means auto-ALLOW, not "ask a human": never mapped.
         ('{"decision": "approve", "reason": "ok"}', None),
         ('{"action": "approve", "decision": "block", "reason": "no"}', {"action": "block", "message": "no"}),

@@ -1608,7 +1608,7 @@ def _run_approval_gate(
     Unattended deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes
     an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
     (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
-    explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
+    ``approvals.tools: ask`` rule, or a plugin's own field): neither yolo / mode=off nor an unattended approve-mode
     answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
     ``once_only`` offers neither session nor always. ``preview(display_target)`` -> ``(prompt text, file_diff)``.
     """
@@ -1739,7 +1739,7 @@ def check_dangerous_command(command: str, env_type: str,
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
-                          effect=None, changed_call: str = "") -> dict:
+                          effect=None, changed_call: str = "", require_human: bool = False) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1785,9 +1785,11 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
-        no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
+        no_human_block_message=(plugin_deny("nobody is present to approve it") if require_human else
+                                f"BLOCKED: {subject} but no interactive user or gateway is present "
                                 "to approve it. A plugin flagged this action for human confirmation."),
         effect=effect, once_only=effect is not None and not effect.reusable, fail_closed_when_no_human=True,
+        require_human=require_human,
     )
 
 

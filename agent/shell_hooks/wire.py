@@ -81,6 +81,8 @@ def _parse_pre_tool_call(data: dict[str, Any]) -> Optional[dict[str, Any]]:
             value = data.get(key)
             if isinstance(value, str) and value.strip():
                 directive[key] = value.strip()
+        if data.get("require_human"):
+            directive["require_human"] = True
         return directive
     return None
 

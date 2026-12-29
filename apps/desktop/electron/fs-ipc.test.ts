@@ -353,6 +353,7 @@ describe('hermes:fs:rename', () => {
   it.each([
     ['.env', 'notes.txt'],
     ['.env', '.env.example'],
+    ['.env', '.env\u200b'], // looks listed, but reads take it for another name
     ['id_ed25519', 'key.txt'],
     ['server.pem', 'server.txt']
   ])('refuses to rename %s to %s', async (name, renamed) => {
@@ -362,12 +363,29 @@ describe('hermes:fs:rename', () => {
     expect(fs.readdirSync(dir)).toEqual([name])
   })
 
-  it.each(['.ssh', '.gnupg', '.aws'])('refuses to rename the key folder %s', async name => {
+  // A listed name covers different things inside a folder: `.aws` one file, `keys.pem` nothing.
+  it.each([
+    ['.ssh', 'plain'],
+    ['.ssh', '.aws'],
+    ['.gnupg', 'keys.pem'],
+    ['.aws', '.env']
+  ])('refuses to rename the key folder %s to %s', async (name, renamed) => {
     const dir = folder()
     fs.mkdirSync(path.join(dir, name))
 
-    await expect(rename(path.join(dir, name), 'plain')).rejects.toMatchObject({ code: 'sensitive-file' })
+    await expect(rename(path.join(dir, name), renamed)).rejects.toMatchObject({ code: 'sensitive-file' })
     expect(fs.readdirSync(dir)).toEqual([name])
+  })
+
+  it('renames a folder whose listed name covers nothing inside it', async () => {
+    const dir = folder()
+    fs.mkdirSync(path.join(dir, '.env'))
+    fs.mkdirSync(path.join(dir, 'certs.pem'))
+
+    await rename(path.join(dir, '.env'), '.venv')
+    await rename(path.join(dir, 'certs.pem'), 'certs')
+
+    expect(fs.readdirSync(dir).sort()).toEqual(['.venv', 'certs'])
   })
 
   it('judges the item under its real parent folder', async () => {
@@ -419,5 +437,20 @@ describe('hermes:fs:rename', () => {
 
     expect(fs.readdirSync(home).sort()).toEqual(['auth', 'config.yaml', 'old-logs', 'profiles'])
     expect(fs.readdirSync(path.join(home, 'profiles'))).toEqual(['play'])
+  })
+
+  it('refuses it for a link to where the stores are kept', async () => {
+    const home = folder()
+    const kept = folder('google_oauth.json')
+    fs.symlinkSync(kept, path.join(home, 'auth'), 'junction')
+    setSensitiveHermesHome(home)
+
+    try {
+      await expect(rename(path.join(home, 'auth'), 'old')).rejects.toMatchObject({ code: 'sensitive-file' })
+    } finally {
+      setSensitiveHermesHome(null)
+    }
+
+    expect(fs.readdirSync(home)).toEqual(['auth'])
   })
 })

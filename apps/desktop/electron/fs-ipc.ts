@@ -25,7 +25,7 @@ import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
 import { hermesStoresUnder, sensitiveFileBlockReason } from './hardening'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
-import { renameTargetTaken, sensitiveReason } from './plugin-files-ops'
+import { renameTargetTaken } from './plugin-files-ops'
 
 export interface FsIpcDeps {
   hermesHome: string
@@ -41,17 +41,20 @@ export interface FsIpcDeps {
 }
 
 // File reads refuse key files and secret stores by name, so a rename must not take one out of those
-// rules: `.env` renamed to `notes.txt` would open. The item is judged under its real parent folder, as
-// reads judge it, and a folder also by the Hermes stores inside it. A new name still listed is fine.
+// rules: `.env` renamed to `notes.txt` would open. Both names are judged by the rules reads use, under the
+// real parent folder. A folder is judged by what its name covers inside it (any file for `.ssh`,
+// `credentials` for `.aws`) and by the Hermes stores in it, also when it is a link to where they are.
 async function renameUnlistsReason(src: string, name: string): Promise<null | string> {
   const parent = path.dirname(path.resolve(src))
   const dir = await fs.promises.realpath(parent).catch(() => parent)
   const from = path.join(dir, path.basename(src))
+  const real = await fs.promises.realpath(from).catch(() => from)
+  const folder = (await fs.promises.stat(real).catch(() => null))?.isDirectory()
 
-  for (const inside of ['', ...hermesStoresUnder(from)]) {
-    const reason = sensitiveReason(path.join(from, inside))
+  for (const inside of folder ? ['any', 'credentials', ...[from, real].flatMap(hermesStoresUnder)] : ['']) {
+    const reason = sensitiveFileBlockReason(path.join(from, inside))
 
-    if (reason && !sensitiveReason(path.join(dir, name, inside))) {
+    if (reason && !sensitiveFileBlockReason(path.join(dir, name, inside))) {
       return reason
     }
   }

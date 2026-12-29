@@ -118,6 +118,7 @@ const aliases = [
   ['/docs/web-dashboard', '/docs/user-guide/features/web-dashboard'],
   ['/docs/which-file-does-what', '/docs/user-guide/which-file-does-what'],
   ['/docs/zh-Hans/:old(index|zh-Hans)', '/docs/zh-Hans'],
+  ['/docs/tr/:old(index|tr)', '/docs/tr'],
   ['/docs/user-guide/skills/optional/mlops/mlops-evaluation-weights-and-biases', '/docs/reference/optional-skills-catalog'],
   ['/docs/user-guide/skills/optional/mlops/mlops-llava', '/docs/reference/optional-skills-catalog'],
   ['/docs/user-guide/skills/optional/productivity/productivity-airtable', '/marketplace/skills/hermes-optional/productivity/airtable'],
@@ -146,7 +147,7 @@ const marketplace = [
 export async function redirects() {
   return [
     ...aliases.map(([source, destination]) => ({ source, destination, statusCode: 301 })),
-    ...['/docs', '/docs/zh-Hans'].flatMap((prefix) => localized.map(([from, to]) => ({
+    ...['/docs', '/docs/zh-Hans', '/docs/tr'].flatMap((prefix) => localized.map(([from, to]) => ({
       source: prefix + from, destination: prefix + to, statusCode: 301,
     }))),
     ...marketplace.map((route) => ({ ...route, permanent: true, missing: [{ type: 'query', key: 'embed' }] })),

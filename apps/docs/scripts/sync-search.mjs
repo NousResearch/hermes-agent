@@ -23,7 +23,8 @@ export async function searchIndex(source) {
     }
   }
   const documents = await toDocuments(source, { tag: (page) => page.locale });
-  const fallbacks = new Set(pages.filter((page) => page.locale === 'zh-Hans' && page.path.startsWith('en/'))
+  const fallbackLabels = { 'zh-Hans': '（英文）', tr: ' (İngilizce)' };
+  const fallbacks = new Set(pages.filter((page) => page.locale in fallbackLabels && page.path.startsWith('en/'))
     .map((page) => page.url));
   const localized = documents.map((doc) => {
     const url = publicHref(doc.url).replace(/\/+$/, '');
@@ -32,7 +33,7 @@ export async function searchIndex(source) {
       throw new Error(`Invalid search path for ${doc.tag}: ${url}`);
     }
     const fallback = fallbacks.has(doc.url);
-    return { ...doc, url, _id: url, title: fallback ? `${doc.title}（英文）` : doc.title };
+    return { ...doc, url, _id: url, title: fallback ? `${doc.title}${fallbackLabels[doc.tag]}` : doc.title };
   });
 
   // Capture both operations before allowing the first write, even on a publish run.

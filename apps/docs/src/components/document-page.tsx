@@ -14,6 +14,7 @@ export function documentMetadata(slugs: string[] | undefined, locale: Locale): M
   return documentPageMetadata(page, {
     en: source.getPage(page.slugs, 'en'),
     'zh-Hans': source.getPage(page.slugs, 'zh-Hans'),
+    tr: source.getPage(page.slugs, 'tr'),
   });
 }
 
@@ -31,7 +32,7 @@ export async function DocumentPage({ slugs, locale }: { slugs?: string[]; locale
       <div className="flex flex-wrap items-center gap-2">
         <MarkdownCopyButton markdownUrl={markdownUrl} />
         <ViewOptionsPopover markdownUrl={markdownUrl} pageUrl={pageUrl}>
-          {locale === 'zh-Hans' ? '在 AI 中打开' : 'Open in AI'}
+          {locale === 'zh-Hans' ? '在 AI 中打开' : locale === 'tr' ? 'Yapay zekada aç' : 'Open in AI'}
         </ViewOptionsPopover>
       </div>
       {!page.data.hasH1 && !page.data.hide_title && <DocsTitle>{page.data.title}</DocsTitle>}

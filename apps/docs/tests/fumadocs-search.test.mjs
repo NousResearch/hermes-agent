@@ -7,12 +7,12 @@ import { searchIndex } from '../scripts/sync-search.mjs';
 
 test('Fumadocs indexes page links and localized sections without losing oversized text', async () => {
   const paragraph = '安装 Hermes Agent。'.repeat(1000);
-  const pages = ['en', 'zh-Hans'].map((locale) => ({
+  const pages = ['en', 'zh-Hans', 'tr'].map((locale) => ({
     locale,
     path: `${locale}/install.md`,
-    url: locale === 'en' ? '/install' : '/zh-Hans/install',
+    url: locale === 'en' ? '/install' : `/${locale}/install`,
     data: {
-      title: locale === 'en' ? 'Install' : '安装',
+      title: locale === 'en' ? 'Install' : locale === 'tr' ? 'Kurulum' : '安装',
       description: 'Hermes Agent',
       structuredData: {
         headings: [{ id: '快速开始', content: '开始' }],
@@ -28,6 +28,7 @@ test('Fumadocs indexes page links and localized sections without losing oversize
   assert.equal(zh.find((o) => !o.section_id).url, '/docs/zh-Hans/install');
   assert.equal(zh.filter((o) => o.section_id === '快速开始' && o.content !== '开始')
     .map((o) => o.content).join(''), paragraph);
+  assert.equal(objects.find((o) => o.tag === 'tr' && !o.section_id).url, '/docs/tr/install');
 });
 
 test('modal and paged search filter by locale and open the same document and section', async () => {

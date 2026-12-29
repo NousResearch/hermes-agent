@@ -80,7 +80,7 @@ export function resolveDocumentLink(sourceFile, href, contentDir) {
   if (kind === 'page' && pathPart.startsWith('/')) return href;
   const relativeSource = path.relative(contentDir, sourceFile).split(path.sep).join('/');
   const [locale, ...segments] = relativeSource.split('/');
-  if (!['en', 'zh-Hans'].includes(locale)) throw new Error(`Document outside content locales: ${sourceFile}`);
+  if (!['en', 'zh-Hans', 'tr'].includes(locale)) throw new Error(`Document outside content locales: ${sourceFile}`);
   let target;
   try {
     const decoded = decodeURI(pathPart);

@@ -24,6 +24,9 @@ const config = withMDX({
       { source: '/docs/zh-Hans/sitemap.xml', destination: '/docs/sitemap.xml' },
       { source: '/docs/zh-Hans/llms.txt', destination: '/docs/llms.txt' },
       { source: '/docs/zh-Hans/llms-full.txt', destination: '/docs/llms-full.txt' },
+      { source: '/docs/tr/sitemap.xml', destination: '/docs/sitemap.xml' },
+      { source: '/docs/tr/llms.txt', destination: '/docs/llms.txt' },
+      { source: '/docs/tr/llms-full.txt', destination: '/docs/llms-full.txt' },
     ];
   },
   async headers() {

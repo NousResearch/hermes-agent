@@ -1,9 +1,10 @@
 # Hermes documentation app
 
 The documentation app uses [Fumadocs](https://fumadocs.dev/) with the Next.js
-App Router. English content lives in `content/en`, and Simplified Chinese
-translations live in `content/zh-Hans`. Public URLs remain under `/docs/` and
-`/docs/zh-Hans/`.
+App Router. English content lives in `content/en`, Simplified Chinese
+translations live in `content/zh-Hans`, and Turkish translations live in
+`content/tr`. Public URLs remain under `/docs/`, `/docs/zh-Hans/` and
+`/docs/tr/`.
 
 This app has its own npm lockfile and is deliberately excluded from the root
 product workspaces. Installing Hermes does not install the docs toolchain.
@@ -53,7 +54,7 @@ to check Automation Blueprints and other features that read `/docs/api/`.
 - Edit `meta.json` in the English content folders to change sidebar order.
   `scripts/generate-skill-docs.py` owns the generated skill folders.
   Translate section names in `src/lib/navigation-data.ts`.
-- Untranslated documents fall back to English within the Chinese namespace.
+- Untranslated documents fall back to English within each translated namespace.
   Section links use verified equivalents in `src/lib/fragment-translations.json`;
   `null` retains the exact English section when the translation omits it. Do not
   invent translated anchors or remove fragments. Check both language versions after changing a heading.
@@ -108,7 +109,7 @@ Algolia. Pull requests run this check. The pinned Pages site keeps its own DocSe
 
 When a push to `main` changes `apps/docs/content/`, the **Deploy Site** workflow
 runs `npm run search:sync -- --publish` in `publish-search`. It replaces the
-index for both languages using the latest `main`, even on a rerun. Set the
+index for all languages using the latest `main`, even on a rerun. Set the
 GitHub Actions variable `NEXT_PUBLIC_ALGOLIA_APP_ID` to the app ID used by the
 site. Store `ALGOLIA_WRITE_KEY` as an Actions secret, separate from the public
 search key. The job fails if either value is missing. Allow the writer to update

@@ -44,11 +44,15 @@ test('description fallback reaches the actual content schema and page metadata',
 });
 
 test('ordinary documents retain their templated title and locale URL', () => {
-  const metadata = pageMetadata({ url: '/zh-Hans/user-guide/cli', data: { title: 'CLI', description: 'CLI reference' } });
+  const english = { url: '/user-guide/cli', data: { title: 'CLI', description: 'CLI reference' } };
+  const chinese = { url: '/zh-Hans/user-guide/cli', data: { title: 'CLI', description: 'CLI reference' } };
+  const turkish = { url: '/tr/user-guide/cli', data: { title: 'CLI', description: 'CLI reference' } };
+  const metadata = documentPageMetadata(chinese, { en: english, 'zh-Hans': chinese, tr: turkish });
   assert.equal(metadata.title, 'CLI');
   assert.equal(metadata.openGraph.title, 'CLI');
   assert.equal(metadata.description, 'CLI reference');
   assert.equal(metadata.alternates.canonical, 'https://hermesagent.com/docs/zh-Hans/user-guide/cli');
+  assert.equal(metadata.alternates.languages.tr, 'https://hermesagent.com/docs/tr/user-guide/cli');
   assert.equal(metadata.alternates.languages['x-default'], metadata.alternates.languages.en);
 });
 

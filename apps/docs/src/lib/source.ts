@@ -7,7 +7,7 @@ import { DOCS_BASE_PATH, localizedHref } from './urls';
 
 export const source = loader({
   baseUrl: DOCS_BASE_PATH,
-  url: (slugs, locale) => localizedHref(slugs.join('/'), locale === 'zh-Hans' ? locale : 'en'),
+  url: (slugs, locale) => localizedHref(slugs.join('/'), locale === 'zh-Hans' || locale === 'tr' ? locale : 'en'),
   source: docs.toFumadocsSource(),
   i18n,
   pageTree: navigation,

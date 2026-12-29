@@ -10,7 +10,7 @@ import fragmentTranslations from '@/lib/fragment-translations.json';
 export function DocumentLink({ href = '', children, ...props }: ComponentProps<'a'>) {
   const { locale } = useI18n();
   const pathname = usePathname();
-  const destination = documentHref(href, locale === 'zh-Hans' ? locale : 'en', pathname ?? '/', fragmentTranslations);
+  const destination = documentHref(href, locale === 'zh-Hans' || locale === 'tr' ? locale : 'en', pathname ?? '/', fragmentTranslations);
   if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(destination)) {
     const external = /^(?:https?:|\/\/)/i.test(destination);
     return <a {...props} href={destination} target={external ? (props.target ?? '_blank') : props.target} rel={external ? 'noreferrer noopener' : props.rel}>{children}</a>;

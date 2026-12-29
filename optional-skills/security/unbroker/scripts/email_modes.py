@@ -70,7 +70,8 @@ def _on_broker_domain(link: str, domains: list[str]) -> bool:
     (a backslash, a host with other characters) never counts.
     """
     try:
-        host = (urlsplit(link).hostname or "").rstrip(".")
+        # sentence punctuation right after a bare host is captured with the link
+        host = (urlsplit(link).hostname or "").rstrip(".,;!")
     except ValueError:
         return False
     if "\\" in link or not re.fullmatch(r"[a-z0-9.-]+", host):

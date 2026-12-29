@@ -481,6 +481,10 @@ _VERIFICATION_LINK_ROWS = [
     (f"https://www.spokeo.com/about and {_SPOKEO_LINK}", _SPOKEO_LINK),
     ("Open https://email.spokeo.com/c/abc to continue", "https://email.spokeo.com/c/abc"),
     ("Finish at https://www.spokeo.com.", "https://www.spokeo.com."),
+    ("Visit https://www.spokeo.com, then wait", "https://www.spokeo.com,"),
+    ("Visit https://www.spokeo.com; then wait", "https://www.spokeo.com;"),
+    ("Visit https://www.spokeo.com! Then wait", "https://www.spokeo.com!"),
+    ("spokeo.com https://other.example,.www.spokeo.com/optout/verify", None),
 ]
 
 

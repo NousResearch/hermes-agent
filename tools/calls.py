@@ -407,7 +407,10 @@ def session_has_execution_tool() -> bool | None:
     grant = _grant.get()
     if grant is None or grant.enabled is None:
         return None
-    return "terminal" in grant.enabled or "execute_code" in grant.enabled
+    if "terminal" in grant.enabled or "execute_code" in grant.enabled:
+        return True
+    reachable = _execute_code_tool_names(grant.enabled, grant.toolsets, grant.disabled)
+    return "terminal" in reachable or "execute_code" in reachable
 
 
 def in_tool_call() -> bool:

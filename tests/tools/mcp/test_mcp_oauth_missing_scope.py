@@ -139,9 +139,9 @@ def user_present(hermes_home, monkeypatch):
         yield hermes_home.path, srv, pages
 
 
-def _refused_write(srv, needs: str | None) -> None:
-    """One refused call; *needs* None: the refusal has no scope parameter."""
-    srv.faults.write_item_needs_scope, srv.faults.write_item_omits_scope = needs or "", needs is None
+def _refused_write(srv, scope_param: str) -> None:
+    """One refused call; *scope_param* follows the error in the server's challenge."""
+    srv.faults.write_item_needs_scope, srv.faults.write_item_scope_param = "", scope_param
     refused = call_mcp_tool("mcp__files__write_item", {"item_id": "a"})
     assert refused.get("insufficient_scope") is True and "did NOT run" in refused["error"], refused
 
@@ -153,9 +153,9 @@ def _register(srv, **oauth) -> None:
 
 
 @pytest.mark.parametrize("granted, needs", [
-    ("files:read", None), ("files:read", ""), ("files:read", "files:read"), (None, None),
-    ("files:read,files:list", "files:list"),
-], ids=["no-scope", "empty-scope", "granted-scope", "grant-not-recorded", "comma-separated-grant"])
+    ("files:read", ""), ("files:read", ', scope=""'), ("files:read", ', scope="files:read"'), (None, ""),
+    ("files:read,files:list", ', scope="files:list"'), ("files:read", ', error_description="no scope=files:write"'),
+], ids=["no-scope", "empty-scope", "granted-scope", "grant-not-recorded", "comma-separated-grant", "description"])
 @pytest.mark.parametrize("configured", [{}, {"scope": "files:read"}], ids=["default", "configured"])
 def test_refusal_that_names_nothing_new_opens_no_consent_page(user_present, configured, granted, needs) -> None:
     """Regression for #163259: the same consent page opened again on every such call."""
@@ -174,17 +174,17 @@ def test_refusal_that_names_a_missing_scope_asks_once(user_present) -> None:
     home, srv, pages = user_present
     storage = _signed_in(home)
     _register(srv)
-    _refused_write(srv, "files:read files:write")
+    _refused_write(srv, ', scope="files:read files:write"')
     assert [set(page.split()) for page in pages] == [{"files:read", "files:write"}]
     assert storage.load_oauth_metadata() is not None  # a refresh after a restart needs it
 
-    _refused_write(srv, "files:write")  # approved above, and still refused: the account lacks it
+    _refused_write(srv, ', scope="files:write"')  # approved above, and still refused: the account lacks it
     assert len(pages) == 1
-    _refused_write(srv, "files:delete")
+    _refused_write(srv, ', scope="files:delete"')
     assert len(pages) == 2
 
 
-@pytest.mark.parametrize("signed_in, needs", [(True, "files:write"), (False, None)],
+@pytest.mark.parametrize("signed_in, needs", [(True, ', scope="files:write"'), (False, "")],
                          ids=["grant-not-recorded", "not-signed-in"])
 def test_consent_page_opens_when_the_grant_is_unknown_or_absent(user_present, signed_in, needs) -> None:
     home, srv, pages = user_present
@@ -193,3 +193,12 @@ def test_consent_page_opens_when_the_grant_is_unknown_or_absent(user_present, si
     _register(srv)
     _refused_write(srv, needs)
     assert len(pages) == 1
+
+
+def test_scope_parameter_in_another_case_still_asks(user_present) -> None:
+    """Parameter names ignore case (RFC 9110 section 11.2)."""
+    home, srv, pages = user_present
+    _signed_in(home)
+    _register(srv, scope="files:read files:write")
+    _refused_write(srv, ', Scope = "files:write"')
+    assert pages == ["files:read files:write"]

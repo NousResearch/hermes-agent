@@ -164,7 +164,7 @@ class HttpFaultConfig:
     fail_next_tool_call_with_status: int | None = None
     fail_all_tool_calls_with_401: bool = False
     write_item_needs_scope: str | None = None
-    write_item_omits_scope: bool = False  # the refusal has no scope parameter at all
+    write_item_scope_param: str | None = None  # sent in place of ', scope="<write_item_needs_scope>"'
     write_item_scoped_token: str | None = None
     hold_write_item_reply: threading.Event | None = None
     reject_modern_protocol: bool = False
@@ -343,9 +343,9 @@ class _FaultASGIWrapper:
             return True
         if (self._state.write_item_needs_scope is not None and json.loads(raw_body)["params"]["name"] == "write_item"
                 and self._state.auth_headers_seen[-1:] != [f"Bearer {self._state.write_item_scoped_token}"]):
-            challenge = 'Bearer error="insufficient_scope"'
-            if not self._state.write_item_omits_scope:
-                challenge += f', scope="{self._state.write_item_needs_scope}"'
+            challenge = 'Bearer error="insufficient_scope"' + (
+                f', scope="{self._state.write_item_needs_scope}"' if self._state.write_item_scope_param is None
+                else self._state.write_item_scope_param)
             if self._state.resource_metadata_url:
                 challenge += f', resource_metadata="{self._state.resource_metadata_url}"'
             await self._send_json(send, 403, {"error": "insufficient_scope"},

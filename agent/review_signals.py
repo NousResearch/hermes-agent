@@ -71,7 +71,10 @@ def before_memory_trigger(agent: Any) -> bool:
 def memory_joins_skill_review(agent: Any, messages: list[dict[str, Any]]) -> bool:
     """A short conversation often ends before the memory trigger, which counts user turns. What it taught can be a
     plain fact, which has no place in a skill, so the skill review of a short conversation looks at both.
-    Not for a session started without memory (``--ignore-rules`` still builds the store) or without reviews."""
+    Not for a session started without memory (``--ignore-rules`` still builds the store) or without reviews, nor
+    after a compaction: a resumed chat then counts only the user turns that are left."""
+    from agent.compaction.row_kinds import is_summary_carrier  # health: allow PLC0415 -- import cycle
+
     return bool(
         len(messages) <= _SHORT_CONVERSATION_MESSAGES
         and not agent._skip_memory
@@ -79,6 +82,7 @@ def memory_joins_skill_review(agent: Any, messages: list[dict[str, Any]]) -> boo
         and before_memory_trigger(agent)
         and "memory" in agent.valid_tool_names
         and agent._memory_store
+        and not any(is_summary_carrier(message) for message in messages)
     )
 
 

@@ -7,6 +7,7 @@ import pytest
 from agent.review_evidence import learnable_evidence
 from agent.review_signals import memory_joins_skill_review, skill_review_due
 from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
+from session_rules.turns import SUMMARY_PREFIX
 
 
 def _user(text="next"):
@@ -84,6 +85,8 @@ def test_only_a_short_chat_takes_memory_along_in_its_skill_review():
     short, long = [_user()] * 3, [_user()] * 81
     assert joins(short) and not joins(long)
     assert not joins(short, _user_turn_count=10)  # memory's own review takes over, with its fuller instructions
+    summary = {"role": "user", "content": SUMMARY_PREFIX + "\nEarlier work."}
+    assert not joins([summary, *short])  # a long chat, compacted: the user turns counted are only what is left
     # Turned off, no store, no tool: a review must not start writing memory for a user who switched that off.
     assert not joins(short, _memory_nudge_interval=0)
     assert not joins(short, _memory_store=None)

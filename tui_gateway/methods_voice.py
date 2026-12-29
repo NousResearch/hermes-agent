@@ -429,7 +429,8 @@ def _(rid, params: dict) -> dict:
     without one says False rather than advertising a fold that would answer -32601."""
     from hermes_cli.active_sessions import PER_SESSION_EXCLUSIVE_SUBMIT
     return _ok(rid, {"per_session_exclusive_submit": bool(PER_SESSION_EXCLUSIVE_SUBMIT),
-                     "resumed_handshake": bool(getattr(_caller_transport(), "has_session_authority", False))})
+                     "resumed_handshake": bool(getattr(_caller_transport(), "has_session_authority", False)),
+                     "diagnostics_profile": True})
 
 
 @method("client.capabilities")

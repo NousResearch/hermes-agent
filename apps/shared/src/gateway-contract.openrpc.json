@@ -22234,6 +22234,11 @@
             "default": false,
             "title": "Resumed Handshake",
             "type": "boolean"
+          },
+          "diagnostics_profile": {
+            "default": false,
+            "title": "Diagnostics Profile",
+            "type": "boolean"
           }
         },
         "required": [

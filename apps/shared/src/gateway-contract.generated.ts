@@ -2249,6 +2249,7 @@ export interface PingResult {
 export interface GatewayCapabilitiesResult {
   per_session_exclusive_submit: boolean
   resumed_handshake?: boolean
+  diagnostics_profile?: boolean
 }
 export interface ClientCapabilitiesParams {
   server_requests?: boolean

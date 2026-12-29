@@ -115,6 +115,9 @@ def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(monkeypatch
     import hermes_cli.diagnostics_upload as du
 
     monkeypatch.setattr(du, "share_to_nous", _fake_share)
+    # A client names a profile only where the build says it is honoured.
+    assert server.handle_request({"id": "caps", "method": "gateway.capabilities", "params": {}})["result"][
+        "diagnostics_profile"] is True
     environ_before = dict(os.environ)
     for index, params in enumerate(({}, {"profile": "work"}, {})):
         response = server.handle_request({

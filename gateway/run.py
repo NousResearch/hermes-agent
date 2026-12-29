@@ -2871,11 +2871,8 @@ def _should_clear_resume_pending_after_turn(agent_result: dict) -> bool:
     """True only when a gateway turn really completed successfully.
     ``resume_pending`` is a durable restart-recovery marker; a soft interrupt can look like a normal
     empty result, and clearing then loses the signal."""
-    if not isinstance(agent_result, dict) or agent_result.get("interrupted"):
-        return False
-    if agent_result.get("failed") or agent_result.get("partial") or agent_result.get("error"):
-        return False
-    return agent_result.get("completed") is not False
+    from agent.turn_failure_copy import classify_turn_outcome
+    return classify_turn_outcome(agent_result) == "complete"
 
 
 def _preserve_queued_followup_history_offset(

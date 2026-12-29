@@ -25,6 +25,7 @@ from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
 from agent.turn_facade_lease import STOPPED_BEFORE_START, STOPPED_BEFORE_START_EXIT
+from agent.turn_failure_copy import classify_turn_outcome
 from gateway.bot_peer_notices import reply_for_author
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -1436,10 +1437,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # DIAGNOSTIC final_response — adopting it would seal the partial answer over with the
         # diagnostic AND suppress the gateway's own error delivery.
         _final_for_stream = None
-        if (
-            isinstance(result, dict) and not result.get("failed") and not result.get("interrupted")
-            and result.get("completed") is not False
-        ):
+        if classify_turn_outcome(result) == "complete":
             fr = result.get("final_response")
             # The stream shows what final shaping would: the author-aware presented text, never
             # runtime copy to a bot peer (#137027). ``result`` keeps the agent's own text.

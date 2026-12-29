@@ -101,9 +101,11 @@ def _oneshot_exit_code(response: Optional[str], result: dict) -> int:
     failed turn usually leaves an explanation on stdout, and exiting 0 for it made scripts treat
     a half-done job (or a provider error summary) as success (#111770).
     """
-    if result.get("interrupted"):
+    from agent.turn_failure_copy import classify_turn_outcome
+    outcome = classify_turn_outcome(result)
+    if outcome == "interrupted":
         return _INTERRUPTED_EXIT_CODE
-    if result.get("failed") or result.get("partial") or result.get("completed") is False:
+    if outcome != "complete":
         return 2
     if not (response or "").strip():
         return 1

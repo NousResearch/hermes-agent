@@ -27,9 +27,11 @@ def turn_exit_code(
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
         return 1
-    if result.get("interrupted"):
+    from agent.turn_failure_copy import classify_turn_outcome
+    outcome = classify_turn_outcome(result)
+    if outcome == "interrupted":
         return 130
-    if not (result.get("failed") or result.get("partial") or result.get("completed") is False):
+    if outcome == "complete":
         return 0
     if kanban_worker:
         reason = result.get("failure_reason")

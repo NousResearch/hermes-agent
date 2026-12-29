@@ -1693,7 +1693,6 @@ def _proactive_tool_result_prune(
     tool iteration); the material stays in context for the checkpointed threshold compaction.
     """
     from agent.compaction.summary import accepts_keyword_argument
-    from agent.compaction.conversation_compression import _reset_read_dedup_caches
     from agent.compaction.turn.admission import compaction_config
 
     if compaction_config(agent).compression_checkpoint_required:
@@ -1733,9 +1732,22 @@ def _proactive_tool_result_prune(
     # _DB_PERSISTED_MARKER, and on a stale in-place flag the helper could seed unpersisted rows.
     if not pruned_n or pruned_msgs is messages:
         return messages
+    return publish_committed_prune(agent, messages, pruned_msgs, pruned_n, effective_task_id)
+
+
+def publish_committed_prune(
+    agent: Any, messages: list, pruned_msgs: list, pruned_n: int, effective_task_id: Any, *,
+    overflow_reason: str | None = None,
+) -> list:
+    """After a tool-result prune committed (proactive, or provider-overflow recovery with ``overflow_reason``):
+    publish it and reset the repeat-read dedup. Returns ``pruned_msgs``."""
+    from agent.compaction.conversation_compression import _reset_read_dedup_caches
     from agent.compaction.ui.display import publish_prune
 
-    publish_prune(agent, messages, pruned_msgs, pruned_n)
+    # The proactive prune keeps the four-argument call: ``ui.display`` loads with the agent, so a process that
+    # outlived ``hermes update`` may hold a copy without ``overflow_reason`` while this module loads fresh.
+    reason = {} if overflow_reason is None else {"overflow_reason": overflow_reason}
+    publish_prune(agent, messages, pruned_msgs, pruned_n, **reason)
     if effective_task_id is not None:
         # A committed prune is a content-loss boundary like compaction: demoted skill_view / read_file
         # bodies survive only as one-line markers, so the repeat-read dedup must stop answering

@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
+from agent.anthropic_thinking_replay import retire_thinking_at_compaction
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.compaction.summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
@@ -1760,6 +1761,9 @@ def compress_context(
             from agent.compaction.turn.preflight_flow import note_overflow_progress
 
             note_overflow_progress(agent)  # every committed compaction, whichever path asked for it
+            # Every signed block the kept rows carry was bound to the prefix this compaction replaced;
+            # `/compress here N` keeps its verbatim tail outside `compressed` until the caller rejoins it.
+            retire_thinking_at_compaction(agent, [*compressed, *(verbatim_tail or ())])
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
             with contextlib.suppress(Exception):
                 from tools.vision_tools_history_budget import forget_compacted_attachments

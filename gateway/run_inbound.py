@@ -767,7 +767,7 @@ class GatewayInboundMixin(
 
     @staticmethod
     def _hm_text_only(event: MessageEvent) -> bool:
-        return event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
+        return event.message_type == MessageType.TEXT and not (event.media_urls or event.media_types or event.attachment_note)
 
     def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> None:
         """Steer mode: inject text mid-run via ``agent.steer()``, else fall back to queue semantics."""
@@ -1551,7 +1551,7 @@ class GatewayInboundMixin(
         # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
         if getattr(event, "channel_context", None):
             message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"
-        return message_text
+        return f"{message_text}\n\n{event.attachment_note}".strip() if event.attachment_note else message_text
 
     @staticmethod
     def _classify_inbound_media(

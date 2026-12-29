@@ -199,13 +199,14 @@ def _held_progress(edit_results):
 
 @pytest.mark.asyncio
 async def test_progress_delivered_by_a_tool_event_is_not_resent_by_the_idle_retry():
-    """The bubble was deleted: the event's fallback send delivers the held line, so idle owes nothing."""
+    """The bubble was deleted: the event re-anchors the complete history, so idle owes nothing."""
     loop, st = _held_progress([SendResult(success=False, error="message to edit not found")])
 
     await loop._progress_send_or_edit(st, "long build")
     await loop._deliver_flood_pending_progress(st)
 
-    assert [c.kwargs["content"] for c in st.adapter.send.await_args_list] == ["long build"]
+    assert [c.kwargs["content"] for c in st.adapter.send.await_args_list] == ["search 0\nlong build"]
+    assert st.can_edit and st.progress_msg_id == "m2"
 
 
 @pytest.mark.asyncio

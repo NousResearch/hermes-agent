@@ -329,12 +329,29 @@ def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Pa
     # they came from this plugin's file (a cached module of the same name from another directory
     # is another plugin's code and import-time state).
     cached = sys.modules.get(module_name)
-    if cached is not None and getattr(cached, "__file__", None):
+    cached_file = getattr(cached, "__file__", None)
+    if cached is not None and cached_file:
         if _same_file(cached, init_file):
             return cached
-        logger.warning("Module %s is already loaded from %s; not reusing it for %s",
-                       module_name, cached.__file__, init_file)
-        return None
+        try:
+            cached_exists = Path(cached_file).exists()
+        except (OSError, TypeError, ValueError):  # unusable __file__: refuse, like _same_file
+            cached_exists = True
+        if cached_exists:
+            logger.warning("Module %s is already loaded from %s; not reusing it for %s",
+                           module_name, cached_file, init_file)
+            return None
+        # The cached module was loaded through a path that no longer exists (e.g. a deleted
+        # profile whose plugin symlinked the shared directory this load resolves to, so both
+        # loads share one digest-named module). Its code cannot be reused -- _same_file cannot
+        # follow the dead path -- but refusing would strand every later load as None until the
+        # process restarts. Evict it and its siblings (the sibling loop below skips names still
+        # in sys.modules, so leaving them would bind the stale copies) and load afresh.
+        logger.warning("Module %s was loaded from %s, which no longer exists; reloading from %s",
+                       module_name, cached_file, init_file)
+        for name in list(sys.modules):  # snapshot: concurrent imports mutate the live mapping
+            if name == module_name or name.startswith(f"{module_name}."):
+                sys.modules.pop(name, None)
     for parent in parents:
         _exec_parent_shell(parent)
     if synthetic_namespace:
@@ -344,6 +361,7 @@ def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Pa
     if mod is None:
         return None
     loaded_submodules = []
+    preexisting_submodules = {n for n in list(sys.modules) if n.startswith(f"{module_name}.")}
     for sub_file in plugin_dir.glob("*.py"):
         full_sub_name = f"{module_name}.{sub_file.stem}"
         if sub_file.name == "__init__.py" or full_sub_name in sys.modules:
@@ -353,7 +371,17 @@ def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Pa
             loaded_submodules.append((sub_file.stem, sub_mod))
         else:
             sys.modules.pop(full_sub_name, None)
-    _exec_package(mod, module_name)
+    try:
+        _exec_package(mod, module_name)
+    except BaseException:
+        # _exec_package dropped module_name; drop everything this attempt loaded under it --
+        # top-level siblings and nested subpackages __init__ imported -- or the retry reuses
+        # the stale copies and never binds them onto the fresh module. Snapshot first:
+        # concurrent imports mutate sys.modules during iteration.
+        for name in list(sys.modules):
+            if name.startswith(f"{module_name}.") and name not in preexisting_submodules:
+                sys.modules.pop(name, None)
+        raise
     parent_name, child_name = module_name.rsplit(".", 1)
     parent_mod = sys.modules.get(parent_name)
     if parent_mod is not None:

@@ -130,3 +130,7 @@ def test_keys_that_overlap_after_an_escape_are_masked_whole(text, kept):
     for out in (redact_sensitive_text(text, force=True), redact_terminal_output(text, "cat out.txt"), redact_code_output(text)):
         assert out.startswith(kept) and out != text
         assert not any(part in out for part in (KEY[10:], HF[10:], XOXD[10:], "a-fc-"))
+
+
+def test_a_key_run_into_by_the_one_before_it_gets_one_mask():
+    assert redact_sensitive_text("%22" + XOXD + "%22" + KEY + "%22", force=True) == "%22xoxd-a...0000%22"

@@ -25,10 +25,12 @@ import uuid
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from agent.file_safety import is_project_env_basename
+from agent.file_safety import deny_path_under, is_project_env_basename, relocated_cli_login_files
 from gateway.platforms.event import fit_name_component
 from gateway.platforms.base import (
-    _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _MEDIA_DELIVERY_DENIED_PREFIXES, _ROOT_CREDENTIAL_PATHS)
+    _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _MEDIA_DELIVERY_DENIED_PREFIXES, _ROOT_CREDENTIAL_PATHS,
+    _delivery_verdict, _docker_env_active, _resolve_path)
+from gateway.platforms.docker_media_paths import docker_media_mounts, docker_volume_credential_paths
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,29 @@ def _is_denied(target: PurePosixPath, remote_home: Optional[str]) -> bool:
                for rel in _DENIED_HOME_RELATIVE for i in range(len(parts) - len(rel.parts) + 1))
 
 
+def _mounts_credential_store(resolved: str, env) -> bool:
+    """True when container path ``resolved`` is a credential file the setup put in a mounted host folder. Any
+    mount point can show one, so its container name says nothing. Only those stores count: other files from a
+    mounted private or system folder (``~/.config/app``, ``/var/lib/app``) deliver through the container."""
+    if not _docker_env_active():
+        return False
+    target = Path(resolved)
+    mounts = docker_media_mounts(target, "", "", "", None)
+    # The working folder's own bind, which the list above misses for a container that is not persistent.
+    if (cwd := getattr(env, "host_cwd", None)) and (mount := getattr(env, "host_cwd_mount", None)):
+        mounts.append((Path(cwd), Path(mount)))
+    holding = [(host, container) for host, container in mounts if target == container or container in target.parents]
+    deepest = max((len(container.parts) for _, container in holding), default=0)
+    stores = [_resolve_path(p, expand=True) for p in (*docker_volume_credential_paths(), *relocated_cli_login_files())]
+    for host, container in holding:
+        # Not strict: the container may read a folder that is closed to this process.
+        path = _resolve_path(host / target.relative_to(container))
+        if (len(container.parts) == deepest and path is not None and not _delivery_verdict(path)
+                and any(store is not None and deny_path_under(path, store) for store in stores)):
+            return True
+    return False
+
+
 def _active_remote_env():
     """The live remote BaseEnvironment for the current session, or None (local backend / no env yet).
     Keyed by the session id the turn registered its sandbox under (falls back to the session key)."""
@@ -116,7 +141,7 @@ def fetch_remote_media(path: str) -> Optional[str]:
         # an unresolvable path fails closed rather than trusting the unresolved name.
         resolved = env.fetch_realpath(candidate)
         # The copy is renamed below, so the validator's basename rule can't see a sandbox .env.
-        if (resolved is None or remote_path_is_denied(resolved, remote_home)
+        if (resolved is None or remote_path_is_denied(resolved, remote_home) or _mounts_credential_store(resolved, env)
                 or is_project_env_basename(posixpath.basename(resolved))):
             return None
         basename = re.sub(r"[^\w.\-]", "_", posixpath.basename(resolved)) or "file"

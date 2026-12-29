@@ -85,6 +85,8 @@ def test_other_profiles_sandbox_credentials_are_refused(tmp_path, monkeypatch):
     ("", "/root/.hermes/auth.json"),
     ("", "/root/.hermes/profiles/work/auth.json"),
     ("", "/root/.hermes/profiles/work/home/.netrc"),
+    ("", "/root/.hermes/home/.netrc"),
+    (".hermes/profiles", "/root/.hermes/profiles/work/auth.json"),
     (".hermes/profiles/work", "/root/.hermes/profiles/work/auth.json"),
     (".netrc", "/root/.netrc"),
     (".aws", "/root/.aws/credentials"),
@@ -136,13 +138,97 @@ def test_refused_terminal_policy_keeps_a_named_credential_in_the_reply(home):
     ("CLAUDE_CONFIG_DIR", ".credentials.json"), ("CLAUDE_CONFIG_DIR", ".claude.json"),
     ("CLAUDE_CONFIG_DIR", "settings.json"), ("CODEX_HOME", "auth.json"),
 ])
-@pytest.mark.parametrize("folder", ["~/work-login", "~"])
+@pytest.mark.parametrize("folder", ["~/work-login", " ~/work-login ", "~"])
 def test_logins_in_a_moved_cli_config_folder_are_refused(home, monkeypatch, env, rel, folder):
     """The variable moves the login out of ``~/.claude`` / ``~/.codex``; other files in that folder still deliver."""
-    config_dir = home / folder.removeprefix("~").lstrip("/")
+    config_dir = home / folder.strip().removeprefix("~").lstrip("/")
     config_dir.mkdir(exist_ok=True)
     for name in (rel, "report.pdf"):
         (config_dir / name).write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
     monkeypatch.setenv(env, folder)
     media = [(str(config_dir / rel), False), (str(config_dir / "report.pdf"), False)]
     assert BasePlatformAdapter.filter_media_delivery_paths(media) == [(str((config_dir / "report.pdf").resolve()), False)]
+
+
+def test_empty_cli_config_folder_is_unset(home, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", "")
+    monkeypatch.chdir(home)
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    assert validate_media_delivery_path(str(home / "auth.json")) == str((home / "auth.json").resolve())
+
+
+class _MountedSandbox:
+    """A live container that can read ``files``; ``link`` is what ``/tmp/link.txt`` points to."""
+
+    def __init__(self, files, link="", **bind):
+        self.files, self.link = {*files, link}, link
+        self.__dict__.update(bind)
+
+    def fetch_realpath(self, path):
+        return self.link if path == "/tmp/link.txt" else path
+
+    def fetch_file(self, path, dest, *, max_bytes):
+        assert path in self.files
+        dest.write_text(path, encoding="utf-8")
+
+
+@pytest.fixture
+def sandbox(home, monkeypatch):
+    """``volume`` holds a store mounted as ``/root/.aws`` and a moved login; the test mounts it again and names files there."""
+    volume = home.parent / "volume"
+    for rel in ("aws/credentials", "claude-work/.credentials.json", "report.pdf"):
+        (volume / rel).parent.mkdir(parents=True, exist_ok=True)
+        (volume / rel).write_text(rel, encoding="utf-8")
+    cache = home.parent / "cache"
+    monkeypatch.setattr("gateway.platforms.base.DOCUMENT_CACHE_DIR", cache)
+    monkeypatch.setattr("gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (cache,))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(volume / "claude-work"))
+
+    def attached(paths, *mounts, backend="docker", **env):
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{volume / 'aws'}:/root/.aws", *mounts]))
+        monkeypatch.setattr("gateway.media_fetch._active_remote_env",
+                            lambda: _MountedSandbox(paths, **env))
+        media = [p for p, _ in BasePlatformAdapter.filter_media_delivery_paths([(p, False) for p in paths])]
+        assert len(BasePlatformAdapter.filter_local_delivery_paths(paths)) == len(media)
+        return media
+
+    return volume, attached
+
+
+_IN_VOLUME = ("aws/credentials", "claude-work/.credentials.json", "report.pdf")
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_live_sandbox_does_not_hand_over_a_refused_store(sandbox, closed):
+    """The filters retry a refused path inside the container, which can also read a folder closed to the gateway."""
+    volume, attached = sandbox
+    folders = [volume / "aws", volume / "claude-work"]
+    for folder in folders if closed else ():
+        folder.chmod(0)
+    try:
+        kept = attached([f"/data/{rel}" for rel in _IN_VOLUME], f"{volume}:/data")
+    finally:
+        for folder in folders:
+            folder.chmod(0o700)
+    assert [Path(p).name for p in kept] == ["report.pdf"]
+    assert attached(["/tmp/link.txt"], f"{volume}:/data", link="/data/aws/credentials") == []
+
+
+def test_live_sandbox_working_folder_bind_is_a_mount_too(sandbox):
+    volume, attached = sandbox
+    kept = attached([f"/host-cwd/{rel}" for rel in _IN_VOLUME], host_cwd=str(volume), host_cwd_mount="/host-cwd")
+    assert [Path(p).name.split("_")[-1] for p in kept] == ["report.pdf"]
+
+
+def test_live_sandbox_still_hands_over_other_mounted_files(home, sandbox, monkeypatch):
+    """A mounted private or system folder, an operator's allowed folder and a backend without these mounts are as before."""
+    volume, attached = sandbox
+    app = home / ".config" / "app"
+    app.mkdir(parents=True)
+    assert len(attached(["/data/plot.pdf"], f"{app}:/data")) == 1
+    # A deeper mount hides the store: the container's file is another one, which the gateway cannot see here.
+    assert len(attached(["/data/aws/credentials"], f"{volume}:/data", f"{app}:/data/aws")) == 1
+    assert len(attached(["/data/claude-work/.credentials.json"], f"{volume}:/data", backend="modal")) == 1
+    monkeypatch.setattr("gateway.media_policy.media_delivery_allow_dirs", lambda: str(volume / "aws"))
+    assert len(attached(["/tmp/link.txt"], f"{volume}:/data", link="/data/aws/credentials")) == 1

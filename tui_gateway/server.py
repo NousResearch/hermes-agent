@@ -733,11 +733,12 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
         settle("resolved")
 
 
-def _status_update(sid: str, kind: str, text: str | None = None):
+def _status_update(sid: str, kind: str, text: str | None = None, outcome: str | None = None):
+    """Emit one ``status.update``; ``outcome`` only rides a closing compaction edge (``CompactionEvent.status_update``)."""
     if not (body := (text if text is not None else kind).strip()):
         return
     out_kind = kind if text is not None else "status"
-    _emit("status.update", sid, {"kind": out_kind, "text": body})
+    _emit("status.update", sid, {"kind": out_kind, "text": body, **({"outcome": outcome} if outcome else {})})
 
 
 def _image_meta(path: Path) -> dict:

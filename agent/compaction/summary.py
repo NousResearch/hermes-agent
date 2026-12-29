@@ -33,6 +33,8 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.compaction.anchors import gate_anchor_trailer
+from agent.compaction.host_views import agent_api_mode, agent_base_url, agent_provider
+from agent.compaction.protocols import live_main_credential
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
@@ -691,15 +693,13 @@ class SummaryDispatchMixin:
         """
         from hermes_cli.route_identity import normalize_route_base_url
 
-        # The agent's route is read tolerantly: every compaction calls this with the host it was handed, and a
-        # host without a route key adopts nothing. No shared role names exactly these four fields yet.
-        anthropic = getattr(agent, "api_mode", None) == "anthropic_messages"
-        live = getattr(agent, "_anthropic_api_key" if anthropic else "api_key", None) or getattr(agent, "api_key", None)
+        # Every compaction calls this with the host it was handed: each route field is read through its own
+        # narrow role, so a host without a route key (a minimal test or gateway host) adopts nothing.
+        live = live_main_credential(agent, agent_api_mode(agent))
         if not live or live == self.api_key:
             return
-        same_provider = str(self.provider or "").strip().lower() == str(getattr(agent, "provider", "") or "").strip().lower()
-        if same_provider and normalize_route_base_url(self.base_url) == normalize_route_base_url(
-                getattr(agent, "base_url", "")):
+        same_provider = str(self.provider or "").strip().lower() == agent_provider(agent).strip().lower()
+        if same_provider and normalize_route_base_url(self.base_url) == normalize_route_base_url(agent_base_url(agent)):
             self.api_key = live
 
     def _clear_fallback_latch_after_access_error(self) -> None:

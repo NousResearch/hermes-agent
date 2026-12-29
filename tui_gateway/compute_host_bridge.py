@@ -428,8 +428,7 @@ def _adopt_late_compute_host_compress_ack(sid: str, session: dict, ack: dict, *,
         _apply_compute_host_metadata_mirror(session, ack)
         _emit("session.info", sid, _compute_host_session_info(session))
         outcome = _host_compress_outcome(ack.get("result"))
-    status = manual_compaction_done_status(outcome, timestamp=time.time())
-    _status_update(sid, status["kind"], status["text"])
+    _status_update(sid, **manual_compaction_done_status(outcome, timestamp=time.time()))
 
 
 def _host_compress_outcome(result: Any):

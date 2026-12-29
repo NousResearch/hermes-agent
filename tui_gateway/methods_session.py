@@ -535,7 +535,7 @@ class _Resume:
             model_config, follows_profile = {}, False
         record = _deferred_session_record(
             self.target, cols=self.cols, cwd=cwd, history=history, lease=None, source=source,
-            close_on_disconnect=_flag(self.params, "close_on_disconnect"),
+            close_on_disconnect=_flag(self.params, "close_on_disconnect"), stored_compression_count=(self.found or {}).get("compression_count"),
             profile_home=self.profile_home, explicit_cwd=bool(self.profile_resume_cwd), **extra)
         if follows_profile:
             record.update(follow_profile_config=True, composer_override_profile=(
@@ -556,7 +556,7 @@ class _Resume:
         return canonicalize_replay_history(raw), display, raw, prefix
 
     def info(self, cwd: str, overrides: dict) -> dict:
-        return _lazy_resume_info(cwd, model=(overrides.get("model_override") or {}).get("model") or "",
+        return _lazy_resume_info(cwd, model=(overrides.get("model_override") or {}).get("model") or "", row=self.found,
                                  provider=overrides.get("provider_override") or "", profile=self.profile)
 
     def child_history(self, repair: bool) -> list:
@@ -819,7 +819,7 @@ def _resume_lazy(ctx: _Resume) -> dict:
         display = ctx.child_history(repair=False)
     except Exception:
         logger.debug("child-watch display projection read failed", exc_info=True)
-    return _resume_response(ctx, sid, record, info=_lazy_resume_info(cwd, profile=ctx.profile), display=display,
+    return _resume_response(ctx, sid, record, info=_lazy_resume_info(cwd, profile=ctx.profile, row=ctx.found), display=display,
                             count_source=display, running=running, status="streaming" if running else "idle")
 
 
@@ -1940,7 +1940,7 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
         tools = getattr(_agent, "tools", None) or _tools
         return estimate_request_tokens_rough(msgs, system_prompt=sys_prompt, tools=tools) if msgs else 0
     before_tokens = _tokens(before_messages)
-    with ManualCompactionEdges(lambda kind, text: _status_update(sid, kind, text), before_count) as edges:
+    with ManualCompactionEdges(lambda status: _status_update(sid, **status), before_count) as edges:
         try:
             removed, usage = _compress_session_history(session, focus_topic, approx_tokens=before_tokens,
                                                       before_messages=before_messages, history_version=history_version)

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import quote
 
 import httpx
 import pytest
 
 from hermes_cli import doctor_connectivity as dc
 from hermes_cli import doctor_live as live
+from hermes_constants import get_hermes_home
 
 
 @pytest.fixture
@@ -178,3 +181,204 @@ def test_masking_does_not_change_the_timeout_wording(monkeypatch, capsys):
         raise RuntimeError("read timed out")
 
     assert live._run_one("Browser", fail, []).detail == "(timed out: read [REDACTED])"
+
+
+_TOKEN = "q7ZP3mN8vK2xR9tW4cY6bH1j"
+_SPACED = "q7ZP3mN8 vK2x+R9tW/4cY6"
+
+
+@pytest.fixture
+def mcp_server(monkeypatch):
+    """Port of an MCP endpoint that refuses each request with ``refusal["status"]`` and ``refusal["body"]``."""
+    from tools.mcp import models
+
+    monkeypatch.setattr(models, "_MAX_INITIAL_CONNECT_RETRIES", 0)
+    refusal = {"status": 401, "body": ""}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            body = refusal["body"].encode()
+            self.send_response(refusal["status"])
+            self.send_header("content-type", "text/plain")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.05), daemon=True)
+    worker.start()
+    try:
+        yield server.server_port, refusal
+    finally:
+        server.shutdown()
+        worker.join(timeout=3)
+        server.server_close()
+
+
+def _live_mcp_output(entry, capsys) -> str:
+    """What ``doctor --live`` prints, returns and lists as issues for one configured MCP server."""
+    config = {"mcp_servers": {"audit": entry}, "doctor": {"live_probe_timeout": 10}}
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+    issues = []
+    results = live.run_live_checks(issues)
+    detail = next(result.detail for result in results if result.name == "MCP: audit")
+    return detail + str(issues) + capsys.readouterr().out
+
+
+@pytest.fixture
+def no_other_live_probes(monkeypatch):
+    for env_var in ("FIRECRAWL_API_KEY", "FAL_KEY"):
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.setattr(live, "_browser_available", lambda: False)
+
+
+@pytest.mark.parametrize("status", [401, 500])
+@pytest.mark.parametrize("target, value, source", [
+    ("/{}/mcp", _TOKEN, "literal"),
+    ("/mcp?k={}", _TOKEN, "literal"),
+    ("/mcp?{}", _TOKEN, "literal"),
+    ("/mcp?k={}", _SPACED, "literal"),
+    ("/mcp?k={}", _SPACED.replace(" ", "%20"), "literal"),
+    ("/mcp?k={}", _SPACED, "environment"),
+    ("/{}/mcp", _TOKEN, "dotenv"),
+], ids=["path", "query", "bare-query", "spaced", "encoded", "environment", "dotenv"])
+def test_live_mcp_errors_do_not_show_a_token_in_the_url(
+        status, target, value, source, mcp_server, no_other_live_probes, monkeypatch, capsys):
+    port, refusal = mcp_server
+    refusal["status"] = status
+    monkeypatch.delenv("AUDIT_MCP_TOKEN", raising=False)
+    if source == "environment":
+        monkeypatch.setenv("AUDIT_MCP_TOKEN", value)
+    elif source == "dotenv":
+        monkeypatch.setenv("AUDIT_MCP_TOKEN", "")  # restored after the test, whatever loading .env sets
+        monkeypatch.delenv("AUDIT_MCP_TOKEN")
+        (get_hermes_home() / ".env").write_text(f"AUDIT_MCP_TOKEN={value}\n", encoding="utf-8")
+    written = value if source == "literal" else "${AUDIT_MCP_TOKEN}"
+
+    output = _live_mcp_output({"url": f"http://127.0.0.1:{port}{target.format(written)}"}, capsys)
+
+    assert value[:8] not in output and value[-6:] not in output
+    assert f"HTTP {status}" in output and f"http://127.0.0.1:{port}/" in output and "/mcp" in output
+
+
+@pytest.mark.parametrize("entry", [
+    {"headers": {"X-Audit": _TOKEN}},
+    {"headers": {"X-Audit": f"Bearer {_TOKEN}"}},
+    {"headers": {"Cookie": f"session={_TOKEN}; theme=dark"}},
+    {"identity_header": {"name": "X-User", "value_from": "static", "value": _TOKEN}},
+], ids=["header", "scheme", "cookie", "identity"])
+def test_live_mcp_errors_do_not_show_a_header_value_the_server_repeats(
+        entry, mcp_server, no_other_live_probes, capsys):
+    port, refusal = mcp_server
+    refusal["body"] = f"unknown caller {_TOKEN} refused"
+
+    output = _live_mcp_output({"url": f"http://127.0.0.1:{port}/mcp", **entry}, capsys)
+
+    assert _TOKEN not in output
+    assert "unknown caller" in output
+
+
+def test_live_mcp_errors_do_not_show_an_encoded_url_value_the_server_repeats_decoded(
+        mcp_server, no_other_live_probes, capsys):
+    port, refusal = mcp_server
+    refusal["body"] = f"unknown caller {_SPACED} refused"
+
+    output = _live_mcp_output({"url": f"http://127.0.0.1:{port}/mcp?k={quote(_SPACED)}"}, capsys)
+
+    assert _SPACED[:8] not in output and _SPACED[-6:] not in output
+    assert "unknown caller" in output
+
+
+@pytest.mark.parametrize("entry", [
+    {"env": {"AUDIT": _TOKEN}},
+    {"args": [f"--key={_TOKEN}"]},
+    {"args": ["--key", _TOKEN]},
+    {"url": f"https://user:{_TOKEN}@mcp.invalid/mcp"},
+    {"oauth": {"client_secret": _TOKEN}},
+], ids=["env", "arg-assignment", "arg", "userinfo", "oauth"])
+def test_live_mcp_errors_do_not_show_the_other_values_of_the_entry(
+        entry, no_other_live_probes, monkeypatch, capsys):
+    def fail(*args):
+        raise RuntimeError(f"connection closed: caller {_TOKEN} refused")
+
+    monkeypatch.setattr(live, "_probe_mcp_server", fail)
+
+    output = _live_mcp_output(entry, capsys)
+
+    assert _TOKEN not in output
+    assert "connection closed" in output
+
+
+@pytest.mark.parametrize("entry", [
+    {"url": "https://mcp.invalid/mcp", "headers": {"Authorization": "Bearer ${AUDIT_UNSET_KEY}"}},
+    {"url": "https://mcp.invalid/${AUDIT_UNSET_KEY}/mcp"},
+    {"url": "https://mcp.invalid/mcp?k=${AUDIT_UNSET_KEY}"},
+], ids=["header", "path", "query"])
+def test_live_mcp_errors_name_a_variable_that_is_not_set(entry, no_other_live_probes, monkeypatch, capsys):
+    monkeypatch.delenv("AUDIT_UNSET_KEY", raising=False)
+
+    assert "AUDIT_UNSET_KEY" in _live_mcp_output(entry, capsys)
+
+
+def test_live_mcp_errors_keep_the_host_and_the_query_names(no_other_live_probes, monkeypatch, capsys):
+    def fail(*args):
+        raise RuntimeError("HTTP 500 from POST https://mcp.auditvendor.invalid/auditvendor/mcp?accountName=" + _TOKEN)
+
+    monkeypatch.setattr(live, "_probe_mcp_server", fail)
+    entry = {"url": f"https://mcp.auditvendor.invalid/auditvendor/mcp?accountName={_TOKEN}"}
+
+    assert "https://mcp.auditvendor.invalid/auditvendor/mcp?accountName=[REDACTED]" in _live_mcp_output(entry, capsys)
+
+
+def test_live_mcp_errors_do_not_show_a_token_in_a_url_without_a_scheme(no_other_live_probes, capsys):
+    output = _live_mcp_output({"url": f"mcp.invalid/{_TOKEN}/mcp"}, capsys)
+
+    assert _TOKEN not in output
+    assert "mcp.invalid/[REDACTED]/mcp" in output
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("All connection attempts failed", "(All connection attempts failed)"),
+    ("Connecting to MCP server 'audit' timed out after 10s", "(timed out: Connecting to MCP server 'audit' timed out after 10s)"),
+])
+def test_live_mcp_errors_without_a_credential_stay_as_they_are(message, expected, no_other_live_probes, monkeypatch, capsys):
+    def fail(*args):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(live, "_probe_mcp_server", fail)
+    entry = {"url": f"https://mcp.invalid/{_TOKEN}/mcp", "headers": {"X-Audit": f"Bearer {_TOKEN}"}, "env": None}
+
+    assert expected in _live_mcp_output(entry, capsys)
+
+
+@pytest.mark.parametrize("route", ["gateway", "provider"])
+@pytest.mark.parametrize("header", [f"Token {_TOKEN}", f"session={_TOKEN}; theme=dark"], ids=["scheme", "cookie"])
+def test_anthropic_route_errors_do_not_show_its_extra_headers(header, route, monkeypatch):
+    base = "https://res.services.ai.azure.com/anthropic"
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({
+        "model": {"provider": "anthropic", "base_url": base},
+        "custom_providers": [{"name": "gw", "base_url": base, "api_key": "OpaqueSyntheticCredentialA1B2C3D4E5",
+                              "extra_headers": {"X-Audit": header}}],
+    }), encoding="utf-8")
+    monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", "OpaqueSyntheticCredentialA1B2C3D4E5")
+    monkeypatch.setenv("AZURE_FOUNDRY_BASE_URL", base)
+
+    def fail(url, headers, **kwargs):
+        assert headers["X-Audit"] == header
+        raise RuntimeError(f"connection failed: {_TOKEN}")
+
+    monkeypatch.setattr(httpx, "post", fail)
+    if route == "gateway":
+        result = dc._probe_anthropic()
+    else:
+        result = dc._probe_apikey_provider(
+            "Azure Foundry", ("AZURE_FOUNDRY_API_KEY",), None, "AZURE_FOUNDRY_BASE_URL", True)
+
+    assert _TOKEN not in str(result.lines)
+    assert "connection failed" in str(result.lines)

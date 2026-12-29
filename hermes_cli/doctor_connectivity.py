@@ -16,7 +16,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from hermes_cli.colors import Colors, color
-from hermes_cli.doctor_report import format_probe_error
+from hermes_cli.doctor_report import credential_parts, format_probe_error
 from hermes_cli.version_info import hermes_user_agent
 from hermes_constants import OPENROUTER_MODELS_URL
 from utils import base_url_host_matches, normalize_proxy_env_vars
@@ -200,13 +200,15 @@ def _probe_anthropic() -> ProbeResult:
     name = "Anthropic API"
     from hermes_cli.auth import get_anthropic_key
     from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
-    key = route_key = get_anthropic_key()
+    key = get_anthropic_key()
     base = _anthropic_probe_base()
+    secrets = [key]
     try:
         import httpx
         if _is_third_party_anthropic_endpoint(base):
             # The route's key may be its owning entry's or Foundry's, with no ANTHROPIC_* key set at all.
             route_key = _anthropic_gateway_key(base, key)
+            secrets += [route_key, *_route_header_secrets(base)]
             return _probe_anthropic_gateway(name, base, route_key) if key or route_key else _skip(name)
         if not key:
             return _skip(name)
@@ -223,7 +225,7 @@ def _probe_anthropic() -> ProbeResult:
             headers["anthropic-beta"] = ",".join([b for b in _COMMON_BETAS if b != _CONTEXT_1M_BETA] + list(_OAUTH_ONLY_BETAS))
             r = httpx.get(url, headers=headers, timeout=10)
     except Exception as e:
-        return _row(name, "warn", f"({format_probe_error(e, key, route_key)})")
+        return _row(name, "warn", f"({format_probe_error(e, *secrets)})")
     return _row(name, *{200: ("ok",), 401: ("fail", "(invalid API key)")}.get(r.status_code, ("warn", "(couldn't verify)")))
 
 
@@ -232,6 +234,7 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
     if not key:
         return _skip(pname)
     label = pname.ljust(20)
+    secrets = [key]
     if not supports_health_check:
         return _row(pname, "ok", "(key configured)", label=label)
     try:
@@ -239,6 +242,7 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
         base, url, headers = _apikey_request(key, base_env, default_url)
         if base.rstrip("/").endswith("/anthropic"):
             # Anthropic-only gateway (no OpenAI-compat sibling, so no /models): probe the route the runtime uses.
+            secrets += _route_header_secrets(base)
             r = _anthropic_messages_probe(base, key)
             if _is_anthropic_error_400(r):  # still proves route + auth (#66756)
                 return _row(pname, "ok", label=label)
@@ -249,10 +253,16 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
         if pname == "Alibaba/DashScope" and not base and r.status_code == 401:
             r = httpx.get("https://dashscope.aliyuncs.com/compatible-mode/v1/models", headers=headers, timeout=10)
     except Exception as e:
-        return _row(pname, "warn", f"({format_probe_error(e, key)})", label=label)
+        return _row(pname, "warn", f"({format_probe_error(e, *secrets)})", label=label)
     if r.status_code == 401:
         return _row(pname, "fail", "(invalid API key)", [f"Check {env_vars[0]} in .env"], label=label)
     return _row(pname, "ok", label=label) if r.status_code == 200 else _row(pname, "warn", f"(HTTP {r.status_code})", label=label)
+
+
+def _route_header_secrets(base: str) -> list[str]:
+    """The values of the route's ``extra_headers``."""
+    from hermes_cli.config import get_custom_provider_extra_headers
+    return [part for value in get_custom_provider_extra_headers(base).values() for part in credential_parts(value)]
 
 
 def _anthropic_messages_probe(base: str, key: str):

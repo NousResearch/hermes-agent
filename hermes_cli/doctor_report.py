@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 import functools
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 from hermes_cli.colors import Colors, color
 from hermes_cli.debug_redaction import redact_debug_support_text
+
+
+def credential_parts(value: str) -> list[str]:
+    """*value* and its words: a server can repeat the token of ``Bearer <token>``, ``session=<token>``
+    or ``--key=<token>`` on its own."""
+    return [value, *re.split(r"[\s=;,]+", value)]
+
+
+def _secret_pattern(value: str) -> str:
+    """Match *value* as written or as a URL carries it: any character may be percent-encoded."""
+    return "".join(c if c.isascii() and c.isalnum() else
+                   f"(?:{re.escape(c)}|(?i:{re.escape(quote(c, safe='', errors='replace'))}))" for c in value)
 
 
 def format_probe_error(error: Exception, *secrets: str | None) -> str:
@@ -21,9 +35,10 @@ def format_probe_error(error: Exception, *secrets: str | None) -> str:
     # Exceptions may interpolate the value or its repr. Replace longer forms first
     # so an overlapping credential cannot leave a suffix of another one visible.
     # Shorter values are placeholders ("none", "x"): replacing them would only garble the message.
-    values = {value for secret in secrets if secret and len(secret) >= 8 for value in (secret, repr(secret)[1:-1])}
-    for value in sorted(values, key=len, reverse=True):
-        message = message.replace(value, "[REDACTED]")
+    stripped = {secret.strip() for secret in secrets if secret}
+    values = {value for secret in stripped if len(secret) >= 8 for value in (secret, repr(secret)[1:-1])}
+    if values:
+        message = re.sub("|".join(map(_secret_pattern, sorted(values, key=len, reverse=True))), "[REDACTED]", message)
     return redact_debug_support_text(message) or type(error).__name__
 
 

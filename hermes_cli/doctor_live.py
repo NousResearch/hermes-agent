@@ -7,13 +7,14 @@ trivial amount of quota. They run ONLY when the user passes ``hermes doctor --li
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
-from typing import Callable, List, Optional
-from urllib.parse import urlsplit
+from typing import Any, Callable, Iterable, List, Optional
+from urllib.parse import unquote, urlsplit
 
 from hermes_cli.browser_runtime import chromium_executable
 from hermes_cli.doctor import _section, check_info
-from hermes_cli.doctor_report import check_fail, check_ok, check_warn, format_probe_error
+from hermes_cli.doctor_report import check_fail, check_ok, check_warn, credential_parts, format_probe_error
 from utils import normalize_proxy_env_vars
 
 DEFAULT_PROBE_TIMEOUT = 10.0
@@ -176,6 +177,38 @@ def _live_probe_secrets() -> list[str]:
     return [os.getenv(env_var, "").strip() for _, env_var, _ in specs]
 
 
+def _leaves(node: Any) -> list[str]:
+    if isinstance(node, (dict, list)):
+        return [leaf for child in (node.values() if isinstance(node, dict) else node) for leaf in _leaves(child)]
+    return [] if node is None else [str(node)]
+
+
+def _mcp_server_secrets(config: Any) -> list[str]:
+    """Every value of one server entry that its errors may quote, resolved as the probe resolves them.
+
+    A token in the URL looks like any other path segment or query value, so all of those count;
+    ``format_probe_error`` leaves short ones such as ``/mcp`` readable. Scheme and host are not in the list."""
+    if not isinstance(config, dict):
+        return []
+    from hermes_cli.mcp_config import _ENV_VAR_PATTERN, _resolve_mcp_server_config
+    config = _resolve_mcp_server_config(config)
+
+    def text(value: str) -> str:
+        return _ENV_VAR_PATTERN.sub(" ", value)  # still a reference: unset, and the error has to name it
+
+    oauth = config.get("oauth")
+    values = [part for leaf in _leaves([*map(config.get, ("headers", "identity_header", "env", "args")),
+                                        oauth.get("client_secret") if isinstance(oauth, dict) else None])
+              for part in credential_parts(text(leaf))]
+    location, *query = re.split("[?#&]", text(str(config.get("url") or "")).split("://", 1)[-1])
+    authority, *segments = location.split("/")
+    userinfo, _, host = authority.rpartition("@")
+    pairs = [pair.partition("=") for pair in query]
+    parts = [*segments, userinfo, *userinfo.split(":"), *(value or name for name, _, value in pairs)]
+    # A path such as /composio on mcp.composio.dev must not hide the host.
+    return [value for value in (*values, *parts, *map(unquote, parts)) if value not in host]
+
+
 def _report(result: ProbeResult, issues: list[str]) -> None:
     reporter = _REPORTERS.get(result.status)
     if reporter is None:  # skip
@@ -186,16 +219,19 @@ def _report(result: ProbeResult, issues: list[str]) -> None:
         issues.append(f"Live probe failed: {result.name} {result.detail}")
 
 
-def _run_one(name: str, fn: Callable[[], ProbeResult], issues: list[str]) -> ProbeResult:
-    """Run one probe with a catch-all so a crash never kills doctor."""
+def _run_one(name: str, fn: Callable[[], ProbeResult], issues: list[str],
+             secrets: Callable[[], Iterable[str]] = tuple) -> ProbeResult:
+    """Run one probe with a catch-all so a crash never kills doctor. *secrets* gives the credentials
+    this probe used beyond the registered keys; it is read after a failure, once the probe loaded ``.env``."""
     try:
         result = fn()
     except TimeoutError as exc:
-        result = ProbeResult(name, "fail", f"(timed out: {format_probe_error(exc, *_live_probe_secrets())})")
+        result = ProbeResult(name, "fail", f"(timed out: {format_probe_error(exc, *_live_probe_secrets(), *secrets())})")
     except Exception as exc:
-        msg = format_probe_error(exc, *_live_probe_secrets())
-        reason = (str(exc) or type(exc).__name__).partition("\nThe server wrote:\n")[0]  # an MCP server's own output says nothing about a timeout
-        timed_out = "time" in reason.lower()  # not msg: masking can remove the word
+        msg = format_probe_error(exc, *_live_probe_secrets(), *secrets())
+        # Not msg: masking can remove the word. An MCP server's own output says nothing about a timeout.
+        reason = (str(exc) or type(exc).__name__).partition("\nThe server wrote:\n")[0]
+        timed_out = "time" in reason.lower()
         result = ProbeResult(name, "fail", f"(timed out: {msg})" if timed_out else f"({msg})")
     _report(result, issues)
     return result
@@ -224,7 +260,7 @@ def run_live_checks(issues: list[str]) -> list[ProbeResult]:
                 if not isinstance(e, dict):
                     return ProbeResult(f"MCP: {n}", "skip", "(malformed config entry)")
                 return ProbeResult(f"MCP: {n}", "pass", f"({len(_probe_mcp_server(n, e, timeout))} tool(s))")
-            results.append(_run_one(f"MCP: {name}", _probe, issues))
+            results.append(_run_one(f"MCP: {name}", _probe, issues, lambda e=servers[name]: _mcp_server_secrets(e)))
     else:
         results.append(ProbeResult("MCP", "skip", "(no servers configured)"))
         _report(results[-1], issues)

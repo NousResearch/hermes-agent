@@ -1,6 +1,7 @@
 """A reply that names a home credential store in prose must neither upload it nor lose the name (#154893)."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -82,6 +83,9 @@ def test_other_profiles_sandbox_credentials_are_refused(tmp_path, monkeypatch):
     ("", "/root/.netrc"),
     ("", "/root/.ssh/id_rsa"),
     ("", "/root/.hermes/auth.json"),
+    ("", "/root/.hermes/profiles/work/auth.json"),
+    ("", "/root/.hermes/profiles/work/home/.netrc"),
+    (".hermes/profiles/work", "/root/.hermes/profiles/work/auth.json"),
     (".netrc", "/root/.netrc"),
     (".aws", "/root/.aws/credentials"),
     (".config/gh", "/root/.config/gh/hosts.yml"),

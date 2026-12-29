@@ -262,6 +262,19 @@ def docker_media_mounts(
     return mounts
 
 
+def _mounted_profile_homes(mounts: list[tuple[Path, Path]]) -> set[Path]:
+    """``/root/.hermes/profiles/<name>`` for every named profile ``mounts`` (host, container) bring in."""
+    profiles = Path("/root/.hermes/profiles")
+    homes: set[Path] = set()
+    for host, container in mounts:
+        if profiles in container.parents:
+            homes.add(profiles / container.relative_to(profiles).parts[0])
+        elif container == profiles or container in profiles.parents:
+            with contextlib.suppress(OSError):
+                homes.update(profiles / p.name for p in (host / profiles.relative_to(container)).iterdir())
+    return homes
+
+
 def docker_volume_credential_paths() -> list[Path]:
     """Host side of the container home's credential stores that ``docker_volumes`` entries mount."""
     from gateway.platforms.base import (
@@ -271,8 +284,10 @@ def docker_volume_credential_paths() -> list[Path]:
         mounts = _parse_docker_volume_mounts()
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
-    stores = [Path("/root", rel) for rel in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS]
-    stores += [Path("/root/.hermes", rel) for rel in _ROOT_CREDENTIAL_PATHS]
+    hermes_homes = [Path("/root/.hermes"), *_mounted_profile_homes(mounts)]
+    stores = [home / rel for home in (Path("/root"), *(h / "home" for h in hermes_homes))
+              for rel in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS]
+    stores += [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
     return [host / store.relative_to(container) if _path_is_within(store, container) else host
             for host, container in mounts for store in stores
             if _path_is_within(store, container) or _path_is_within(container, store)]

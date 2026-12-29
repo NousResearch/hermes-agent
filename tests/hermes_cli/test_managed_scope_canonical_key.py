@@ -148,3 +148,45 @@ def test_remote_config_lock_covers_the_written_key(homes, capsys, monkeypatch, t
     assert exc.value.code != 0
     assert f"Cannot set '{written_key}': it is locked by the org level" in capsys.readouterr().err
     assert (homes / "config.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("typed_key, value, moved_to", [
+    ("provider", "custom", "model.provider"),
+    ("base_url", "https://user.example/v1", "model.base_url"),
+    ("context_length", "4096", "model.context_length"),
+    ("api_base", "https://user.example/v1", "model.base_url"),
+    ("model.model", "user/override", "model.default"),
+    ("model.name", "user/override", "model.default"),
+])
+def test_set_refuses_a_key_that_the_next_save_moves_onto_a_managed_key(homes, capsys, typed_key, value, moved_to):
+    """Load and save move these keys to ``moved_to``, so the pin on it covers them too."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import set_config_value
+
+    managed = homes.parent / "managed" / "config.yaml"
+    config_path = homes / "config.yaml"
+    config_path.write_text("display:\n  skin: default\n", encoding="utf-8")
+    before = config_path.read_bytes()
+    managed.write_text(
+        "model:\n  default: managed/model\n  provider: openrouter\n"
+        "  base_url: https://admin.example/v1\n  context_length: 8192\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+    with pytest.raises(SystemExit) as exc:
+        set_config_value(typed_key, value)
+    assert exc.value.code != 0
+    assert f"Cannot set '{moved_to}'" in capsys.readouterr().err
+    assert config_path.read_bytes() == before
+
+    # The same command still writes when the administrator pins something else.
+    managed.write_text("display:\n  skin: mono\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+    set_config_value(typed_key, value)
+    assert config_path.read_bytes() != before
+
+
+@pytest.mark.parametrize("typed_key", ["model.api_base", "base_url"])
+def test_an_empty_value_is_not_refused_because_it_is_never_moved(homes, typed_key):
+    from hermes_cli.config import set_config_value
+
+    set_config_value(typed_key, "")
+    assert "base_url" not in _user_config(homes)["model"]

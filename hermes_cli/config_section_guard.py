@@ -13,6 +13,12 @@ from hermes_cli.config_backend import ConfigLockedError
 from hermes_cli.config_store import check_key_write_locks
 from hermes_constants import get_hermes_home
 
+# Where ``_normalize_root_model_keys`` moves a non-empty value on every load and save.
+_MOVED_MODEL_KEYS = {
+    "provider": "model.provider", "base_url": "model.base_url", "context_length": "model.context_length",
+    "api_base": "model.base_url", "model.api_base": "model.base_url",
+    "model.model": "model.default", "model.name": "model.default"}
+
 
 def _exit_if_key_managed(key: str, action: str) -> None:
     """A key pinned by the managed layer cannot be set/unset (the next load would reinstate it):
@@ -27,6 +33,14 @@ def _exit_if_key_managed(key: str, action: str) -> None:
     except ConfigLockedError as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
+
+
+def _exit_if_moved_key_managed(key: str, value: Any) -> None:
+    """``config set`` of a key that load and save move to another ``model.*`` key: refuse it when that
+    key is pinned. An empty value is never moved, so clearing the old spelling stays allowed."""
+    moved_to = _MOVED_MODEL_KEYS.get(key.strip().lower())
+    if moved_to and value:
+        _exit_if_key_managed(moved_to, "set")
 
 
 def _guard_section_overwrite(key: str, value: Any, user_config: dict[str, Any], force: bool) -> str:

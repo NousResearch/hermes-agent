@@ -17,14 +17,14 @@ from agent.redact_command_segments import _piped_command_segments
 # ``config.yaml`` / source files stay on the code_file path (``MAX_TOKENS: 100``).
 _FILE_READ_COMMANDS = frozenset({
     "cat", "head", "tail", "type", "bat", "less", "more", "nl",
-    "zcat", "tac", "view", "batcat", "grep", "awk", "sed", "get-content", "gc",
+    "zcat", "tac", "view", "batcat", "grep", "egrep", "fgrep", "rg", "awk", "mawk", "sed", "get-content", "gc",
 })
 # PowerShell binds a parameter value with a colon: ``Get-Content -Path:~\_netrc`` (also via the
 # ``cat``/``type``/``gc`` aliases). Not applied to the pattern-first filters, whose positional count matters.
 _PS_COLON_PARAM_RE = re.compile(r"-[A-Za-z]+:(.+)")
 # Filter readers take a PATTERN/program as their first positional; only the operands after
 # it are files, so ``grep .bashrc app.py`` must not gate on the pattern.
-_PATTERN_FIRST_COMMANDS = frozenset({"grep", "awk", "sed"})
+_PATTERN_FIRST_COMMANDS = frozenset({"grep", "egrep", "fgrep", "rg", "awk", "mawk", "sed"})
 _OUTPUT_OR_HEREDOC_RE = re.compile(r"\d*(?:>|<<)")
 _QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
 # ``<<EOF``, ``<<-'EOF'``, ``<<\EOF``, ``<<< text``; not the shift in ``$((1<<20))``.

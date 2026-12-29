@@ -79,6 +79,7 @@ def test_whole_line_pass_preserves_non_secret_and_code(line):
         "grep PASSWORD <<-'EOF'\nMY_DB_PASSWORD=placeholder\nEOF\nsudo env",
         "head -n 5 <<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\nEOF",
         'grep -i password <<< "$(env)"',
+        "./run.sh | rg PASSWORD",
         None,
     ],
 )
@@ -106,11 +107,30 @@ def test_program_output_masks_whole_line_secret(command):
         "cat demo.sh\npython3 - <<EOF\nprint(1)\nEOF",
         'grep -n "x << 3" bits.sh',
         "tail -c $((1<<20)) build.log",
+        # Other everyday filters print files the same way.
+        "rg AUTH_ scripts/publish.sh",
+        "rg -N AUTH_",
+        "egrep 'AUTH|TOKEN' scripts/publish.sh",
+        "fgrep AUTH_ scripts/publish.sh",
+        "mawk '/AUTH/' scripts/publish.sh",
     ],
 )
 def test_file_a_reader_prints_stays_readable(command):
     text = f"HOME=/root\nMY_DB_PASSWORD={FAKE}\nLANG=C"
     assert redact_terminal_output(text, command, force=True) == text
+
+
+@pytest.mark.parametrize("command", ["rg PASSWORD .env", "fgrep PASSWORD ~/.bashrc", "egrep -i password .env", "mawk '/password/' .env"])
+def test_added_filters_read_a_secret_file_like_grep(command):
+    # A lower-case name: only the secret-file pass masks it, the whole-line pass for program output does not.
+    assert FAKE not in redact_terminal_output(f"HOME=/root\napp_db_password={FAKE}\n", command, force=True)
+
+
+@pytest.mark.parametrize("command", ["rg .env app.py", "egrep .bashrc app.py", "fgrep .env app.py", "mawk .env app.py"])
+def test_added_filters_do_not_take_their_pattern_for_a_secret_file(command):
+    text = "MAX_TOKENS = 100\nrun(APP_AUTH_MODE=password)\n"
+    assert redact_terminal_output(text, command, force=True) == redact_terminal_output(text, "grep .env app.py", force=True)
+    assert redact_terminal_output(text, command, force=True) != redact_terminal_output(text, "cat .env", force=True)
 
 
 def test_whole_line_pass_follows_the_redaction_preference(monkeypatch):

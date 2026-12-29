@@ -1,0 +1,20 @@
+name: vpndetection
+title: VPNDetection
+repo: https://github.com/vpndetection-io/hermes-plugin
+sha: 8753a118871023b33b3036b63ccbe91e932ccdc5
+version: "1.1.4"
+description: "Says whether an IP address is a VPN, Tor, a proxy, a privacy relay or a server, for one address or a whole export of sign-ups, through VPNDetection's hosted MCP server (Streamable HTTP at https://mcp.vpndetection.io/mcp). Portable Agent Plugins v1 package (plugin.json + mcp.json + four skills), configuration only. Sign in with `hermes mcp login vpndetection` (OAuth with PKCE), or set an API key; a free account is enough to start. Disclosure: hosted-only connector with no local code. Every tool call goes to mcp.vpndetection.io with the IP addresses, VPN names and database IDs you ask about, a user agent where there is one, and the whole of a file you have check_file check, which is deleted once it's read (its checked copy within two days); it counts against your account's quota and is logged like any API call. The sign-in goes to api.vpndetection.io, and Hermes stores and refreshes the tokens. All ten tools are annotated read-only. One skill can have Hermes download a database with VPNDetection's own CLI, where you've installed it and signed in to it, through the terminal and its approvals. The tools come from the server at run time, so the pinned commit doesn't cover them. No telemetry."
+maintainer: VPNDetection
+tier: community
+category: tools
+docs_url: https://docs.vpndetection.io/integrations/hermes-agent
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login vpndetection"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

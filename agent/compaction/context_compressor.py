@@ -63,11 +63,12 @@ from agent.compaction.assembly import (
     _template_visible_role, is_before_summary, mark_rows_before_summary,
 )
 from agent.compaction.skills import (
-    LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION, _LEAN_RECOVERY_HEADING,
-    _LEAN_SESSION_LOG_HEADING, _LEAN_SESSION_LOG_SECTION, _LEAN_USER_MESSAGES_HEADING, _PRUNED_SKILLS_SECTION_HEADING,
-    _SKILL_PRUNE_RECENT_WINDOW, _SYNTHETIC_USER_ROW_PREFIXES, _build_anchor_index, _build_recovery_footer,
-    _build_verbatim_user_section, _collect_ghosted_skill_names, _collect_protected_skill_names,
-    _reinject_pruned_skill_markers, _skill_view_call_sites, _synthetic_user_row, skill_view_names_by_call_id,
+    LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION, _LEAN_FILE_EVIDENCE_HEADING,
+    _LEAN_RECOVERY_HEADING, _LEAN_SESSION_LOG_HEADING, _LEAN_SESSION_LOG_SECTION, _LEAN_USER_MESSAGES_HEADING,
+    _PRUNED_SKILLS_SECTION_HEADING, _SKILL_PRUNE_RECENT_WINDOW, _SYNTHETIC_USER_ROW_PREFIXES, _build_anchor_index,
+    _build_file_evidence_ledger, _build_recovery_footer, _build_verbatim_user_section, _collect_ghosted_skill_names,
+    _collect_protected_skill_names, _distill_file_body, _reinject_pruned_skill_markers, _skill_view_call_sites,
+    _synthetic_user_row, collect_head_pruned_exchanges, skill_view_names_by_call_id,
 )
 from agent.compaction.summary import (
     _TERMINAL_SUMMARY_FAILURES, _TRUNCATED_SUMMARY_MARKER, _classify_summary_failure,
@@ -1935,6 +1936,11 @@ class ContextCompressor(
         # The row _finalize_compressed restates after the summary: the summary sections must not quote it too.
         self._restated_inflight_row = self._task_for_restatement(
             canonical_messages, self._find_inflight_user_task(canonical_messages))
+        # Rescue ONLY head tool outputs pruned in Phase 1 (`0..compress_start`) and their matching
+        # tool_call stubs (never protected system/user rows or unpruned sibling head tool results).
+        self._active_head_pruned_turns = collect_head_pruned_exchanges(
+            plan, canonical_messages, compress_start,
+        )
         try:
             if prepared:
                 # The pass ran this window through _generate_summary; adopt its result as an inline call would.
@@ -1953,6 +1959,7 @@ class ContextCompressor(
                 )
         finally:
             self._restated_inflight_row = None
+            self._active_head_pruned_turns = []
         # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)

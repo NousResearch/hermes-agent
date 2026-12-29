@@ -137,8 +137,24 @@ _LEAN_USER_MESSAGE_MAX_CHARS = 4_000
 _LEAN_OPENING_MESSAGE_MAX_CHARS = _LEAN_USER_MESSAGES_BUDGET_CHARS // 2
 _LEAN_USER_MESSAGES_HEADING = "## User Messages (verbatim, newest first)"
 _LEAN_RECOVERY_HEADING = "## Context Recovery"
+_LEAN_FILE_EVIDENCE_HEADING = "## File Evidence Extracts (verbatim, redacted)"
+_LEAN_FILE_EVIDENCE_BUDGET_CHARS = 6_000
+_LEAN_FILE_PER_DOC_MAX_CHARS = 520
+_EMAIL_TRANSPORT_HDR_RE = re.compile(
+    r"^(?:Return-Path|Received|Message-ID|MIME-Version|Content-Type|Content-Transfer-Encoding|X-[A-Za-z0-9-]+)\s*:",
+    re.IGNORECASE,
+)
+_VCAL_NOISE_RE = re.compile(
+    r"^(?:BEGIN:VCALENDAR|END:VCALENDAR|BEGIN:VEVENT|END:VEVENT|VERSION:|PRODID:)\s*$",
+    re.IGNORECASE,
+)
 # The sections code builds and owns; a summarizer's copy of one is never committed.
-CODE_BUILT_HEADINGS = (_LEAN_ANCHOR_HEADING, _LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING)
+CODE_BUILT_HEADINGS = (
+    _LEAN_ANCHOR_HEADING,
+    _LEAN_FILE_EVIDENCE_HEADING,
+    _LEAN_USER_MESSAGES_HEADING,
+    _LEAN_RECOVERY_HEADING,
+)
 _SYNTHETIC_USER_ROW_PREFIXES = (
     "[System:", "[CONTEXT", "[PRIOR CONTEXT", "[IMPORTANT: Background", HOOK_WAKE_PREFIX,
     "[Your active task list", "[Planning state preserved", "[ASYNC DELEGATION", "[OUT-OF-BAND", "Cronjob Response:",
@@ -381,13 +397,163 @@ HARD RULES for this section:
 Spend up to ~{{log_budget}} tokens of the total here — this section is the detailed record; the sections above stay concise.]"""
 
 
+def _iter_turn_anchor_texts(turns: list[Message]):
+    """Yield message text AND serialized tool_call arguments so file paths/IDs in tool calls are indexed."""
+    from agent.compaction.attempt import _extract_tool_call_name_and_args
+
+    for m in turns:
+        role = m.get("role")
+        content = m.get("content")
+        if isinstance(content, str) and content:
+            yield _typed_user_text(content) if role == "user" else content
+        if role == "assistant":
+            for tc in m.get("tool_calls") or []:
+                _name, raw_args = _extract_tool_call_name_and_args(tc)
+                if raw_args:
+                    yield raw_args
+
+
 def _build_anchor_index(turns: list[Message], *, searchable: bool = True, carried: Sequence[AnchorEntry] = ()) -> str:
     """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first.
     ``carried`` are the previous summary's entries: their counts seed the ranking, never re-scanned as text.
     ``searchable`` says whether the index may name ``session_search`` (the session can call it)."""
-    contents = (_typed_user_text(m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
-    text = "\n".join(c for c in contents if isinstance(c, str) and c)
+    text = "\n".join(_iter_turn_anchor_texts(turns))
     return build_anchor_index(text, searchable=searchable, carried=carried)
+
+
+def _strip_repeated_boilerplate_chunks(text: str) -> str:
+    """Collapse bracketed blocks or sentences repeated >=3 times inside a single read file."""
+    for pat in (r"\[[^\]\n]{20,240}\]", r"[^.\n\[]{35,200}\."):
+        found = re.findall(pat, text)
+        counts: dict[str, int] = {}
+        for ch in found:
+            key = " ".join(ch.split()).lower()
+            counts[key] = counts.get(key, 0) + 1
+        for ch in set(found):
+            if counts.get(" ".join(ch.split()).lower(), 0) >= 3:
+                text = text.replace(ch, " ")
+    return text
+
+
+def _distill_file_body(raw_content: str, max_chars: int = _LEAN_FILE_PER_DOC_MAX_CHARS) -> str:
+    """LLM-free structural distillation of a read file body: strips transport headers, HTML tags,
+    and repetitive boilerplate blocks/sentences while keeping unique factual lines verbatim."""
+    from agent.compaction.attempt import _redact_compaction_text
+
+    text = _redact_compaction_text(raw_content or "")
+    if "<html" in text.lower() or "<body" in text.lower() or "<div" in text.lower():
+        text = re.sub(r"<[^>]+>", " ", text)
+    text = _strip_repeated_boilerplate_chunks(text)
+    raw_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    line_counts: dict[str, int] = {}
+    for ln in raw_lines:
+        norm = re.sub(r"\s+", " ", ln).lower()
+        line_counts[norm] = line_counts.get(norm, 0) + 1
+
+    kept: list[str] = []
+    seen_once: set[str] = set()
+    used = 0
+    for ln in raw_lines:
+        if ln == "--" or _EMAIL_TRANSPORT_HDR_RE.match(ln) or _VCAL_NOISE_RE.match(ln):
+            continue
+        compact = re.sub(r"\s+", " ", ln).strip()
+        norm = compact.lower()
+        if not compact or line_counts.get(norm, 0) >= 3 or norm in seen_once:
+            continue
+        seen_once.add(norm)
+        if used + len(compact) + 3 > max_chars:
+            remain = max_chars - used - 4
+            if remain > 30:
+                kept.append(compact[:remain].rstrip() + "...")
+            break
+        kept.append(compact)
+        used += len(compact) + 3
+    return " | ".join(kept)
+
+
+def _build_file_evidence_ledger(turns: list[Message]) -> str:
+    """Mechanically preserve file provenance and non-boilerplate verbatim extracts for ``read_file``,
+    ``write_file``, and ``patch`` calls in the compacted window (0 LLM calls, strictly bounded)."""
+    from agent.compaction.attempt import _tool_calls_by_id
+    from agent.compaction.stubs import (
+        _is_summary_stub,
+        _json_dict,
+        _result_failure_suffix,
+        _str_arg,
+        _summarize_refused_tool_result,
+    )
+
+    call_map = _tool_calls_by_id(turns)
+    file_entries: dict[str, str] = {}
+    for msg in turns:
+        content = msg.get("content")
+        if msg.get("role") != "tool" or not isinstance(content, str) or not content.strip() or _is_summary_stub(content):
+            continue
+        if _result_failure_suffix(content) or _summarize_refused_tool_result("tool", {}, content):
+            continue
+        tool_name, raw_args = call_map.get(str(msg.get("tool_call_id") or ""), (str(msg.get("tool_name") or ""), ""))
+        if tool_name not in ("read_file", "write_file", "patch"):
+            continue
+        args = _json_dict(raw_args)
+        path = _str_arg(args, "path") or _str_arg(args, "file_path")
+        if not path:
+            continue
+        if tool_name == "read_file":
+            if digest := _distill_file_body(content):
+                file_entries[path] = f"- `{path}`: {digest}"
+        else:
+            file_entries[path] = f"- `{path}` [{tool_name}]"
+    if not file_entries:
+        return ""
+
+    selected_rev: list[str] = []
+    used = 0
+    for entry in reversed(list(file_entries.values())):
+        if used + len(entry) + 1 > _LEAN_FILE_EVIDENCE_BUDGET_CHARS:
+            break
+        selected_rev.append(entry)
+        used += len(entry) + 1
+    if not selected_rev:
+        return ""
+    selected_rev.reverse()
+    return "\n\n" + _LEAN_FILE_EVIDENCE_HEADING + "\n" + "\n".join(selected_rev)
+
+
+def collect_head_pruned_exchanges(
+    plan: list[Message], canonical_messages: list[Message], compress_start: int,
+) -> list[Message]:
+    """Return ONLY the Phase-1-pruned head ``tool`` rows (``0..compress_start``) and synthetic
+    ``assistant`` stubs carrying their matching ``tool_calls`` (``content=""``).
+
+    Protected ``system`` / ``user`` rows and unpruned sibling head tool calls stay intact in the
+    head and are excluded so their identifiers never leak into the summary's Anchor Index or
+    File Evidence Extracts.
+    """
+    from agent.compaction.attempt import _tc_get
+
+    bound = min(max(compress_start, 0), len(plan), len(canonical_messages))
+    pruned_indices = {
+        i for i in range(bound)
+        if plan[i].get("role") == "tool" and plan[i].get("content") != canonical_messages[i].get("content")
+    }
+    if not pruned_indices:
+        return []
+    pruned_call_ids = {
+        str(canonical_messages[i].get("tool_call_id") or "") for i in pruned_indices
+    } - {""}
+    rescued: list[Message] = []
+    for i in range(bound):
+        msg = canonical_messages[i]
+        if i in pruned_indices:
+            rescued.append(msg)
+        elif msg.get("role") == "assistant" and pruned_call_ids:
+            matched_tcs = [
+                tc for tc in (msg.get("tool_calls") or [])
+                if str(_tc_get(tc, "id") or "") in pruned_call_ids
+            ]
+            if matched_tcs:
+                rescued.append({"role": "assistant", "content": "", "tool_calls": matched_tcs})
+    return rescued
 
 
 # Message-count window (distinct from the token-based tail boundary) in which a

@@ -53,6 +53,7 @@ from agent.compaction.skills import (
     _LEAN_USER_MESSAGES_HEADING,
     _PRUNED_SKILLS_SECTION_HEADING,
     _build_anchor_index,
+    _build_file_evidence_ledger,
     _build_recovery_footer,
     _build_verbatim_user_section,
     _collect_ghosted_skill_names,
@@ -1120,8 +1121,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # previous summary, code carries the anchors and only the oldest quote (the opening brief): the narrative
         # carries the earlier regions' other asks, so the quotes stay as large as the region's own.
         carried = carried_sections(self._previous_summary or "")
+        head_pruned = getattr(self, "_active_head_pruned_turns", None) or []
+        evidence_turns = [*head_pruned, *turns_to_summarize] if head_pruned else turns_to_summarize
         return summary.rstrip() + "".join((
-            _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
+            _redact_compaction_text(_build_anchor_index(evidence_turns, searchable=searchable, carried=carried.anchors)),
+            _redact_compaction_text(_build_file_evidence_ledger(evidence_turns)),
             _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes[-1:])),
             _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
         ))

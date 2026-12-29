@@ -10,25 +10,25 @@ import re
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, NamedTuple
 
-_FILE = re.compile(r"\b[\w./-]+/[\w.-]+\.(?:py|ts|tsx|js|rs|md|yaml|yml|json|toml|sh)\b")
+_FILE_EXT_PATTERN = (
+    r"(?:py|ts|tsx|js|jsx|rs|go|java|c|cpp|h|sql|md|txt|rst|yaml|yml|json|jsonl|"
+    r"toml|ini|cfg|sh|ps1|csv|tsv|xlsx|xls|pdf|docx|doc|pptx|eml|msg|ics|vcf|html|htm|xml|log)"
+)
+_FILE = re.compile(rf"\b(?:[\w./-]+/)?[\w.-]+\.{_FILE_EXT_PATTERN}(?:\.\w{{2,4}})?\b")
 _PATH_RUN = re.compile(r"[\w./-]+")
 _WORD_BOUNDARY = re.compile(r"\b")
 
 
 def _file_matches(text: str) -> Iterator[re.Match[str]]:
-    """Skip runs without a slash and avoid retrying every boundary on a miss."""
+    """Skip runs without a dot and avoid retrying every boundary on a miss."""
     pos = 0
-    while (slash := text.find("/", pos)) >= 0:
-        left = slash
-        while left > pos and (text[left - 1].isalnum() or text[left - 1] in "_.-"):
+    while (dot := text.find(".", pos)) >= 0:
+        left = dot
+        while left > pos and (text[left - 1].isalnum() or text[left - 1] in "_./-"):
             left -= 1
-        run = _PATH_RUN.match(text, slash)
-        assert run is not None  # starts with a slash
+        run = _PATH_RUN.match(text, dot)
+        assert run is not None  # starts with a dot
         pos = run.end()
-        if text.find(".", slash, pos) < 0:
-            continue
-        # Any later valid path in this run can extend back to the first
-        # boundary: the greedy directory prefix accepts every run character.
         boundary = _WORD_BOUNDARY.search(text, left, pos)
         if boundary and (match := _FILE.match(text, boundary.start())):
             yield match
@@ -91,7 +91,9 @@ _ANCHOR_PATTERNS: list[tuple[str, re.Pattern[str], int]] = [
     ("PRs/issues", re.compile(r"#\d{3,6}\b"), 120),
     ("commits", re.compile(r"\b[0-9a-f]{9,40}\b"), 40),
     ("branches", _BRANCH, 40),
-    ("files", _FILE, 80),
+    ("files", _FILE, 90),
+    ("record_ids", re.compile(r"\b[A-Z]{2,10}-\d{2,10}(?:-[A-Z0-9]{1,10})?\b"), 80),
+    ("amounts_dates", re.compile(r"(?:\$|€|£)\d[\d,]*(?:\.\d{2})?\b|\b20\d{2}-[01]\d-[0-3]\d(?:[T\s][0-2]\d:[0-5]\d)?\b"), 60),
     (_ERRORS_LABEL, _ERROR, 40),
     ("handles", re.compile(r"@[A-Za-z0-9-]{3,30}\b"), 40),
     ("urls", re.compile(r"https?://[^\s)\"']{10,110}"), 30),
@@ -104,7 +106,7 @@ _ANCHOR_NOISE = frozenset({"@teknium", "@teknium1"})  # session owner, in every 
 # a count (``retry failed (x2)`` seen once renders ``retry failed (x2)(x1)``), so stripping one suffix is exact.
 _ANCHOR_JOINER = ", "
 _ERROR_LINE_LABEL = "error"
-_ANCHOR_LINE = re.compile(r"^(?P<label>[A-Za-z/ ]{1,40}): (?P<body>.+)$")
+_ANCHOR_LINE = re.compile(r"^(?P<label>[A-Za-z_/ ]{1,40}): (?P<body>.+)$")
 _ANCHOR_COUNT = re.compile(r"\(x(?P<n>\d+)\)$")
 
 

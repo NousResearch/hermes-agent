@@ -551,6 +551,18 @@ def _followed_packages(homes: list[Path], app_root: Path) -> list[tuple[str, Pat
     return followed
 
 
+def _pages_following_elsewhere(app_root: Path) -> list[str]:
+    """The copies that are a page native Desktop installed from Git which follows an agent on another machine
+    (``follows``, Electron's ``pagesFollowingElsewhere``). A pass never swaps one for a same-named package on
+    this host: that is a mismatch, and only :func:`adopt_desktop_half` switches copies."""
+    names: list[str] = []
+    for name in _list_dirs(app_root):
+        marker = read_package_marker(app_root / name)
+        if marker and marker.get("follows") and os.path.abspath(marker["source"]) == os.path.abspath(app_root / name):
+            names.append(name)
+    return names
+
+
 def adopt_desktop_half(hermes_root: Path, app_root: Path, profile: str, name: str) -> dict:
     """Make the app's one copy of package *name* the desktop half from *profile*'s installed package: the
     user's explicit "Use vX in the app", through the same copy and marker as :func:`materialize_desktop_half`.
@@ -599,6 +611,7 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
             for name, package_dir in followed
             if package_dir.parent.parent not in homes or _runs_elsewhere(package_dir, owners)
         }
+        held.update(_pages_following_elsewhere(app_root))
         seen = set(kept)
         followed = [entry for entry in followed if entry[0] not in kept]
         candidates = followed + [

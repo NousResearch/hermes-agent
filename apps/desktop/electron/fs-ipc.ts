@@ -234,7 +234,8 @@ export function registerFsIpc({
       force: Boolean(payload?.force),
       sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
       // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.
-      catalogName: PLUGIN_CATALOG_NAME_RE.test(catalogName) ? catalogName : undefined
+      catalogName: PLUGIN_CATALOG_NAME_RE.test(catalogName) ? catalogName : undefined,
+      follower: typeof payload?.follower === 'string' ? payload.follower.trim() || undefined : undefined
     })
   })
 

@@ -591,10 +591,12 @@ describe('Unified package desktop half on a local backend', () => {
 
     await waitFor(() => expect(installDesktopPlugin).toHaveBeenCalled())
     expect(installCalls()[0]?.[1]).toMatchObject({ action: 'install', inspected_sha: reviewed })
+    // The agent half went onto the other machine: the page is installed as following that agent.
     expect(installDesktopPlugin).toHaveBeenCalledWith({
       identifier: 'https://github.com/example/pkg',
       force: false,
-      sha: reviewed
+      sha: reviewed,
+      follower: JSON.stringify(['', 'default'])
     })
   })
 
@@ -603,6 +605,7 @@ describe('Unified package desktop half on a local backend', () => {
     // the separate clone remains the only door for its desktop half.
     await installHybrid('remote')
 
+    // No agent half went in with it: the page is installed for nobody, as a page installed alone is.
     expect(installDesktopPlugin).toHaveBeenCalledWith({ identifier: 'https://github.com/example/pkg', force: false })
     expect(reconcileDesktopPlugins).not.toHaveBeenCalled()
   })

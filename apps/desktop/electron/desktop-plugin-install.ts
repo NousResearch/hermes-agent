@@ -714,13 +714,16 @@ export interface DesktopPluginInstallOptions {
   /** The catalog entry the dialog installs (its card): a standalone plugin records it so the card
    *  shows it installed. */
   catalogName?: string
+  /** The agent on another machine this page is installed for (`follows` in the marker), set with the
+   *  page itself so no reconcile pass in between swaps it for a same-named package on this computer. */
+  follower?: string
 }
 
 export async function installDesktopPluginFromGit(
   gitBin: string | null,
   identifier: string,
   desktopPluginsRoot: string,
-  { force = false, sha, catalogName }: DesktopPluginInstallOptions = {}
+  { force = false, sha, catalogName, follower }: DesktopPluginInstallOptions = {}
 ): Promise<DesktopPluginInstallResult> {
   try {
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)
@@ -805,13 +808,15 @@ export async function installDesktopPluginFromGit(
               repo: gitUrl,
               sha: head ?? (gitBin ? await headSha(gitBin, cloneRoot) : undefined),
               ...(catalogName ? { catalogName } : {}),
+              ...(follower ? { follows: follower } : {}),
               ...(await packageVersion(pluginRoot)),
               // The published folder, not the temp clone. The clone is deleted
               // below; a source that disappears is ghost-pruned on the next
               // reconcile when no local `plugins/<name>/desktop` exists to
               // re-copy from (remote backend, or Desktop UI only). A later pass
               // that does find the agent package still replaces this copy,
-              // because this path is not that package's `desktop/` dir.
+              // because this path is not that package's `desktop/` dir, unless
+              // the copy follows an agent on another machine (`follows`).
               source: targetDir,
               sourceMtimeMs: (await fsp.stat(path.join(staged, 'plugin.js'))).mtimeMs
             })

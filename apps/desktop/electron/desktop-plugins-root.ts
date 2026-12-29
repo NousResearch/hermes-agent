@@ -658,6 +658,23 @@ async function followedPackages(homes: readonly string[], appRoot: string): Prom
   return followed
 }
 
+/** The copies that are a page installed from Git which follows an agent on another machine (`follows`).
+ *  A pass never swaps one for a same-named package on this computer: that is a mismatch, and only the
+ *  user's "Use vX in the app" (`adoptDesktopHalf`) switches copies. */
+async function pagesFollowingElsewhere(appRoot: string): Promise<string[]> {
+  const names: string[] = []
+
+  for (const name of await listDirs(appRoot)) {
+    const marker = await readMarker(path.join(appRoot, name))
+
+    if (marker?.follows && path.resolve(marker.source) === path.resolve(appRoot, name)) {
+      names.push(name)
+    }
+  }
+
+  return names
+}
+
 const PLAIN_NAME = /^[^\\/]+$/
 
 /** Make the app's one copy of package `name` the desktop half from `profile`'s installed package
@@ -752,8 +769,9 @@ async function reconcilePass(
   const refused: RefusedDesktopHalf[] = []
   const seen = new Set<string>()
   // A followed package whose new half was refused keeps its name: the app keeps that copy and reports
-  // the refusal instead of switching to another home's package by itself.
-  const held = new Set<string>()
+  // the refusal instead of switching to another home's package by itself. So does a page that follows
+  // an agent on another machine.
+  const held = new Set<string>(await pagesFollowingElsewhere(appRoot))
   const homes = await localHomes(hermesHome, isLaunched)
   const followed = await followedPackages(homes, appRoot)
   const candidates: [string, string][] = [...followed]

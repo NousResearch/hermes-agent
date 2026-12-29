@@ -8,7 +8,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { followRemoteHalf } from './desktop-plugin-follow'
 import { installDesktopPluginFromGit } from './desktop-plugin-install'
-import { type DesktopHalfMarker, PACKAGE_MARKER } from './desktop-plugins-root'
+import {
+  adoptDesktopHalf,
+  type DesktopHalfMarker,
+  PACKAGE_MARKER,
+  reconcileDesktopHalvesReport
+} from './desktop-plugins-root'
 
 const roots: string[] = []
 const AGENT = JSON.stringify(['spark', 'default'])
@@ -42,13 +47,14 @@ function release(repo: string, n: number, folder = '.'): string {
 }
 
 /** An app that installed version 1 of the page from Git, and a repository that has moved to version 2. */
-async function installed(folder = '.') {
+async function installed(folder = '.', follower?: string, appRoot = mkdtemp()) {
   const repo = mkdtemp()
   git(repo, 'init', '-q')
   const first = release(repo, 1, folder)
   const source = pathToFileURL(repo).href + (folder === '.' ? '' : `#${folder}`)
-  const appRoot = mkdtemp()
-  expect(await installDesktopPluginFromGit('git', source, appRoot, { sha: first })).toMatchObject({ ok: true })
+  expect(await installDesktopPluginFromGit('git', source, appRoot, { sha: first, follower })).toMatchObject({
+    ok: true
+  })
   const target = path.join(appRoot, 'board')
 
   return {
@@ -144,5 +150,66 @@ describe('followRemoteHalf', () => {
     expect(await app.follow({ sha: stray })).toMatchObject({ status: 'failed', error: expect.stringContaining('branch') })
     expect(app.page()).toBe('page 1')
     expect(app.marker().sha).toBe(app.first)
+  }, 60_000)
+})
+
+describe('a page that follows an agent on another machine, beside a same-named package on this computer', () => {
+  /** This computer's own `board`, another build than the repository's, and the app's folder next to it. */
+  function localBoard() {
+    const home = mkdtemp()
+    const pkg = path.join(home, 'plugins', 'board')
+    fs.mkdirSync(path.join(pkg, 'desktop'), { recursive: true })
+    fs.writeFileSync(path.join(pkg, 'desktop', 'plugin.js'), 'local page\n')
+    fs.writeFileSync(path.join(pkg, 'plugin.yaml'), 'name: board\nversion: 0.9.0\n')
+
+    return { appRoot: path.join(home, 'desktop-plugins'), home }
+  }
+
+  it('is still the reviewed page after a scan, from the moment it is installed for that agent', async () => {
+    const { appRoot, home } = localBoard()
+    const app = await installed('.', AGENT, appRoot)
+
+    expect(app.marker()).toMatchObject({ follows: AGENT, sha: app.first })
+    expect(await reconcileDesktopHalvesReport(home, appRoot)).toEqual({ published: [], refused: [] })
+    expect(app.page()).toBe('page 1')
+    // It still moves with its agent, and with nobody else.
+    expect(await app.follow({ sha: app.second, follower: JSON.stringify(['spark', 'work']) })).toEqual({
+      status: 'skipped'
+    })
+    expect(await app.follow({ sha: app.second })).toEqual({ status: 'updated' })
+    expect(await reconcileDesktopHalvesReport(home, appRoot)).toEqual({ published: [], refused: [] })
+    expect(app.page()).toBe('page 2')
+  }, 60_000)
+
+  it('is kept once it follows, however it came to', async () => {
+    const { appRoot, home } = localBoard()
+    const app = await installed('.', undefined, appRoot)
+    expect(await app.follow({})).toEqual({ status: 'current' })
+
+    expect((await reconcileDesktopHalvesReport(home, appRoot)).published).toEqual([])
+    expect(app.page()).toBe('page 1')
+    expect(app.marker()).toMatchObject({ follows: AGENT, sha: app.first })
+  }, 60_000)
+
+  it('gives way to "Use vX in the app", and later scans keep that pick', async () => {
+    const { appRoot, home } = localBoard()
+    const app = await installed('.', AGENT, appRoot)
+
+    expect((await adoptDesktopHalf(home, appRoot, 'default', 'board')).published).toEqual([app.target])
+    expect(app.page()).toBe('local page')
+    expect(app.marker()).toMatchObject({ version: '0.9.0' })
+    expect(app.marker().follows).toBeUndefined()
+    expect((await reconcileDesktopHalvesReport(home, appRoot)).published).toEqual([])
+    expect(app.page()).toBe('local page')
+    expect(await app.follow({ sha: app.second })).toEqual({ status: 'skipped' })
+  }, 60_000)
+
+  it('installed alone, for no agent, is replaced by the package as before', async () => {
+    const { appRoot, home } = localBoard()
+    const app = await installed('.', undefined, appRoot)
+
+    expect(app.marker().follows).toBeUndefined()
+    expect((await reconcileDesktopHalvesReport(home, appRoot)).published).toEqual([app.target])
+    expect(app.page()).toBe('local page')
   }, 60_000)
 })

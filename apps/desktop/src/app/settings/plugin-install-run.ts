@@ -13,6 +13,7 @@ import {
   loadAgentPlugins,
   type PluginCapabilityConsent
 } from '@/store/agent-plugins'
+import { followerFor } from '@/store/follow-desktop-halves'
 import { notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
@@ -230,19 +231,27 @@ async function cloneDesktopHalf(
   plan: InstallPlan,
   copy: InstallModalCopy,
   report: Report,
-  deps: InstallDeps
+  deps: InstallDeps,
+  agentInstalled = false
 ): Promise<void> {
   // Native Desktop clones it in Electron; a browser-hosted tab asks the host that serves it, and the
   // plugin lands in the folder this Webapp already loads. A tab installing a package's agent half never
   // clones the desktop half here: the host copies it out of that one checkout (`desktopHalfFromPackage`).
   const installFn = window.hermesDesktop?.installDesktopPlugin
 
+  // A page cloned beside the agent half this install just put on another machine follows that agent from
+  // the start (the name the inventory refresh below asks under), so no scan in between replaces it with a
+  // same-named package on this computer. A page installed alone names nobody.
+  const follower =
+    agentInstalled && plan.remote && deps.onMachine() ? followerFor(deps.requestGateway.ownerKey, plan.profile) : null
+
   const result: DesktopHalfInstallResult = installFn
     ? await installFn({
         identifier: plan.request.repo,
         force: plan.force,
         sha: plan.ref ?? reviewedCommit(plan),
-        catalogName: plan.request.catalogName
+        catalogName: plan.request.catalogName,
+        ...(follower ? { follower } : {})
       })
     : await installDesktopPluginHalf(deps.requestGateway, {
         identifier: plan.request.repo,
@@ -339,7 +348,7 @@ async function installDesktopHalf(
       await discoverRuntimePlugins()
     }
   } else {
-    await cloneDesktopHalf(plan, deps.copy, report, deps)
+    await cloneDesktopHalf(plan, deps.copy, report, deps, Boolean(agentResult?.ok))
   }
 
   // The desktop half of a unified package lands opt-in; an install that enabled the agent half turns it on too.

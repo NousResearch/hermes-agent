@@ -509,9 +509,10 @@ def _fmt_changes_requested(ev, n) -> tuple:
 
 
 def _fmt_block_loop_detected(ev, n) -> tuple:
-    """Re-blocked for the same cause past the limit and routed to `triage`.
+    """Re-blocked for the same cause past the limit; the card stays `blocked`.
 
-    It emits no blocked/status event, so ping loudly here. A repeated-block
+    Routing to `triage` is a router decision, never the breaker's. The event
+    emits no blocked/status transition, so ping loudly here. A repeated-block
     circuit breaker establishes that orchestration attention is needed; it
     does NOT establish that a human decision or owner input exists. Use
     neutral orchestration wording unless the block was typed as a genuine

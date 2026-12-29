@@ -52,7 +52,12 @@ def _held(conn):
     _block(conn, tid)
     assert kb.unblock_task(conn, tid)
     _block(conn, tid)
-    assert kb.get_task(conn, tid).status == "triage"
+    # The breaker no longer routes to triage: the card stays blocked with the
+    # loop event; reaching triage is an explicit router/human decision.
+    assert kb.get_task(conn, tid).status == "blocked"
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET status='triage' WHERE id=?", (tid,))
+    assert is_loop_parked(conn, tid)
     return tid
 
 
@@ -95,7 +100,9 @@ def test_nothing_unattended_takes_a_held_card(board, monkeypatch, reply):
 
     board.during_call = trip
     assert board.tick() == 0 and board.billed == 1
-    assert kb.get_task(board.conn, late).status == "triage" and not kb.child_ids(board.conn, late)
+    # The trip leaves the card loop-parked blocked (the breaker no longer
+    # routes to triage); the in-flight tick still must not promote it.
+    assert kb.get_task(board.conn, late).status == "blocked" and not kb.child_ids(board.conn, late)
 
 
 @pytest.mark.parametrize("release", [

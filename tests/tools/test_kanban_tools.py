@@ -300,6 +300,66 @@ def test_request_review_accepts_installed_profile(monkeypatch, worker_env, tmp_p
         assert (task.status, task.assignee) == ("review", "verifier")
 
 
+def test_reassign_hands_review_lane_card_to_next_profile(monkeypatch, worker_env, tmp_path):
+    """The mandated CLEAN -> qa handoff as a worker tool call: the card moves to
+    ``qa`` and lands back in ``review`` (the lane is restored from the run's
+    claimed event), the claim is cleared, and an ``assigned`` event is appended."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    (tmp_path / ".hermes" / "profiles" / "qa").mkdir(parents=True)
+    (tmp_path / ".hermes" / "profiles" / "qa" / "config.yaml").write_text("{}\n", encoding="utf-8")  # identity marker
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="review lane", assignee="test-worker")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='review' WHERE id=?", (tid,))
+        assert kb.claim_review_task(conn, tid, claimer="test-worker") is not None
+        run_id = kb._current_run_id(conn, tid)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+
+    out = json.loads(kt._handle_reassign({"assignee": "qa", "reason": "CLEAN, round 1 — hand to qa"}))
+
+    assert out["ok"] is True
+    with kbc.connect() as conn:
+        row = conn.execute(
+            "SELECT status, assignee, claim_lock FROM tasks WHERE id=?", (tid,)).fetchone()
+        assert (row["status"], row["assignee"], row["claim_lock"]) == ("review", "qa", None)
+        assigned = [e for e in kb.list_events(conn, tid) if e.kind == "assigned"][-1].payload
+        assert (assigned["assignee"], assigned["reason"]) == ("qa", "CLEAN, round 1 — hand to qa")
+
+
+def test_reassign_rejects_unknown_profile_without_mutation(worker_env):
+    """#106163 fence: a non-profile assignee is refused with the installed list,
+    leaving the card untouched under the live worker."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    with kbc.connect() as conn:
+        before = kb.get_task(conn, worker_env)
+        before_events = kb.list_events(conn, worker_env)
+
+    out = json.loads(kt._handle_reassign({"assignee": "nonexistent", "reason": "x"}))
+    assert "not installed" in out["error"]
+
+    with kbc.connect() as conn:
+        after = kb.get_task(conn, worker_env)
+        assert (after.status, after.assignee, after.current_run_id) == (
+            "running", "test-worker", before.current_run_id)
+        assert kb.list_events(conn, worker_env) == before_events
+
+
+def test_reassign_refused_on_malformed_run_id(monkeypatch, worker_env):
+    """Lifecycle fence: an unbound/malformed run id cannot hand off the card."""
+    from tools import kanban_tools as kt
+
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "not-an-int")
+    out = json.loads(kt._handle_reassign({"assignee": "qa", "reason": "stale worker"}))
+    assert "refused" in out.get("error", "")
+
+
 def test_unbound_worker_cannot_mutate_card(monkeypatch, worker_env):
     """A dispatcher-spawned worker that cannot resolve its run id must be refused
     on every run-lifecycle mutation. ``expected_run_id=None`` would silently skip

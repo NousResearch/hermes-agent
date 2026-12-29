@@ -18,7 +18,7 @@ import stat
 import sys
 from itertools import pairwise
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from cron import script_reader
 
@@ -301,6 +301,8 @@ _DOT_COMMAND_ARGUMENT = re.compile(r"^\.[A-Za-z]")
 _PIPE_TO_INTERPRETER = re.compile(
     r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
 )
+# psql arguments are SQL, but `COPY ... TO/FROM PROGRAM '<command>'` runs a shell command.
+_SQL_PROGRAM_ARGUMENT = re.compile(r"(?i)\b(?:to|from)\s+program\b")
 
 # How long one referenced-script read may take. A read the reader process cannot complete (it times
 # out, crashes or does not start) refuses the command, whether the command runs the file or only
@@ -317,7 +319,7 @@ _ReadRemoteScriptFn = Callable[[str], Optional[str]]
 # `sudo ` this way for the pipe case; this generalises that reading to the command position.
 _TRANSPARENT_COMMAND_PREFIXES = frozenset({
     "sudo", "doas", "env", "nohup", "setsid", "nice", "ionice", "stdbuf",
-    "timeout", "exec", "command", "builtin", "eatmydata",
+    "timeout", "exec", "command", "builtin", "eatmydata", "busybox",
     # Privilege and namespace wrappers: options, then the command they run.
     "pkexec", "su", "runuser", "setpriv", "systemd-run", "nsenter", "unshare",
 })
@@ -747,6 +749,16 @@ def contains_launchctl_submit_command(command: str) -> bool:
     return False
 
 
+def _pipes_into_interpreter(tokens: list[str]) -> bool:
+    """``_PIPE_TO_INTERPRETER`` for a command named by path (``| /bin/sh``) or run by another one
+    (``| timeout 5 bash``); an interpreter that is only an argument (``| nice grep bash``) is not run."""
+    for control, segment in pairwise(_split_segments(tokens, keep_controls=True)):
+        if control in (["|"], ["|&"]) and (index := _executed_command_index(segment)) is not None:
+            if _executable_name(segment[index]) in _SHELL_EXECUTABLES | {"xargs", "eval", "source"}:
+                return True
+    return False
+
+
 def _mask_data_sink_arguments(text: str) -> str:
     """Replace data-sink executables' arguments with a neutral placeholder.
 
@@ -767,14 +779,18 @@ def _mask_data_sink_arguments(text: str) -> str:
         except ValueError:
             lines_out.append(line)
             continue
+        if _pipes_into_interpreter(tokens):
+            lines_out.append(line)
+            continue
 
         rebuilt: list[str] = []
         for segment in _split_segments(tokens, keep_controls=True):
             index = _command_token_index(segment)
-            if index is not None and Path(segment[index]).name in _DATA_SINK_EXECUTABLES:
+            if index is not None and (name := Path(segment[index]).name) in _DATA_SINK_EXECUTABLES:
                 arguments = segment[index + 1 :]
                 if not any(
                     _DOT_COMMAND_ARGUMENT.match(argument)
+                    or (name == "psql" and _SQL_PROGRAM_ARGUMENT.search(argument))
                     or any(marker in argument for marker in _UNSAFE_DATA_ARG_MARKERS)
                     for argument in arguments
                 ):
@@ -1728,11 +1744,23 @@ def contains_gateway_lifecycle_command_or_referenced_script(
     return scan_gateway_lifecycle(command, cwd=cwd, read_remote_script=read_remote_script)[0]
 
 
-def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None) -> None:
-    """Raise ``GatewayLifecycleBlocked`` if *prompt* or *script* contains a gateway-lifecycle
-    command. The script is read from disk and concatenated with the prompt so a command cannot slip
-    through by being split across the two. Callers let the ``ValueError``-shaped exception
-    propagate."""
+def check_job_edit(job: dict[str, Any], updates: dict[str, Any]) -> None:
+    """``check_gateway_lifecycle`` for a stored *job* after *updates* were merged into it, when they
+    touch what it runs: renaming or rescheduling a job never re-judges its script."""
+    if {"prompt", "script", "monitor_script"}.intersection(updates):
+        prompt = job.get("prompt")
+        check_gateway_lifecycle(prompt if isinstance(prompt, str) else None, job.get("script"), job.get("monitor_script"))
+
+
+def check_gateway_lifecycle(
+    prompt: Optional[str], script: Optional[str] = None, monitor_script: Optional[str] = None,
+) -> None:
+    """Raise ``GatewayLifecycleBlocked`` if *prompt*, *script* or *monitor_script* contains a
+    gateway-lifecycle command. The script is read from disk and concatenated with the prompt so a
+    command cannot slip through by being split across the two; the monitor script runs on its own and
+    is judged on its own. Callers let the ``ValueError``-shaped exception propagate."""
+    if monitor_script:
+        check_gateway_lifecycle(None, monitor_script)
     combined = prompt or ""
     python_script = False
     refusal: Optional[str] = None

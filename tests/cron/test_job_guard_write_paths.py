@@ -1,0 +1,82 @@
+"""Creating and editing a cron job both judge everything it runs, monitor script included."""
+
+import time
+
+import pytest
+
+from cron.jobs import create_job, get_job, update_job
+from cron.lifecycle_guard import GatewayLifecycleBlocked, check_gateway_lifecycle
+
+RESTART = "hermes gateway restart\n"
+
+
+@pytest.fixture
+def scripts(tmp_path, monkeypatch, cron_owner):
+    home = tmp_path / ".hermes"
+    (home / "scripts").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "scripts" / "ok.sh").write_text("echo ok\n", encoding="utf-8")
+    (home / "scripts" / "bounce.sh").write_text(RESTART, encoding="utf-8")
+    return home / "scripts"
+
+
+def test_create_refuses_a_monitor_script(scripts):
+    with pytest.raises(GatewayLifecycleBlocked):
+        create_job(prompt="p", schedule="every 5m", monitor_script="bounce.sh")
+    assert create_job(prompt="p", schedule="every 5m", monitor_script="ok.sh")["monitor_script"] == "ok.sh"
+
+
+@pytest.mark.parametrize("updates", [
+    {"prompt": "run `hermes gateway restart`"}, {"script": "bounce.sh"}, {"monitor_script": "bounce.sh"},
+])
+def test_update_refuses_what_create_refuses(scripts, updates):
+    job = create_job(prompt="p", schedule="every 5m")
+    with pytest.raises(GatewayLifecycleBlocked):
+        update_job(job["id"], updates)
+    stored = get_job(job["id"])
+    assert (stored["prompt"], stored.get("script"), stored.get("monitor_script")) == ("p", None, None)
+
+
+def test_an_unrelated_edit_does_not_judge_the_stored_script_again(scripts):
+    job = create_job(prompt="p", schedule="every 5m", script="ok.sh")
+    (scripts / "ok.sh").write_text(RESTART, encoding="utf-8")
+    assert update_job(job["id"], {"name": "renamed"})["name"] == "renamed"
+    with pytest.raises(GatewayLifecycleBlocked):  # an edit of what it runs is judged as a whole
+        update_job(job["id"], {"prompt": "other"})
+    assert update_job(job["id"], {"script": ""})["prompt"] == "p"
+
+
+GREP = 'grep "systemctl --user restart hermes-gateway" steps.txt '
+
+
+@pytest.mark.parametrize("command", [
+    *(GREP + pipe for pipe in (
+        "| sh", "| /bin/sh", "| ./sh", "| /usr/bin/env sh", "| timeout 5 bash", "| sudo -u root /bin/bash -s",
+        "| busybox sh", "| nohup sh", "|& env A=1 nice -n 5 zsh")),
+    "psql -c \"COPY t TO PROGRAM 'systemctl --user restart hermes-gateway'\"",
+    "psql -c \"copy t from program 'systemctl --user restart hermes-gateway'\"",
+])
+def test_data_that_reaches_a_shell_is_judged(command):
+    with pytest.raises(GatewayLifecycleBlocked):
+        check_gateway_lifecycle(command)
+
+
+@pytest.mark.parametrize("command", [
+    GREP, GREP + "| head", GREP + "| tee /tmp/steps.sh", GREP + "| grep -v bash", GREP + "| timeout 5 wc -l",
+    GREP + "| timeout 5 grep -v bash", GREP + "| env LC_ALL=C grep -v bash", GREP + "| sudo tee /tmp/bash.log",
+    GREP + "|| /bin/sh other.sh", GREP + "-e 'from program'",
+    "psql -c \"select 'systemctl restart hermes-gateway' as program\"",
+])
+def test_data_that_stays_data_is_allowed(command):
+    check_gateway_lifecycle(command)
+
+
+@pytest.mark.parametrize("tail", ["| env ", "env ", "| ", "/", "| a/", "| env a/"])
+def test_a_long_pipeline_is_judged_quickly(tail):
+    started = time.monotonic()
+    line = GREP + "| env " + tail * (50_000 // len(tail))
+    try:
+        check_gateway_lifecycle(line)
+    except GatewayLifecycleBlocked:
+        pass
+    assert time.monotonic() - started < 15

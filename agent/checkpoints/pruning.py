@@ -13,6 +13,7 @@ class PruneError(RuntimeError):
 
 
 GC_PENDING_NAME = ".gc-pending"
+LIMIT_TRAILER = "Hermes-Max-Snapshots"
 
 
 def store_lock_path(base: Path) -> Path:
@@ -113,13 +114,19 @@ class Pruner:
             self._rewrite(ref, commits, commits[-keep_count:], gc=False)
 
     def _drop_headroom(self, refs: list[str], keep_count: int) -> bool:
-        """Give up what batched trims left past the count budget. No listing shows it, so under the size
-        cap it goes before any project loses a snapshot its user can still pick. A ref longer than a trim
-        leaves was kept under another session's larger limit and may be listed there: not headroom."""
+        """Only claim headroom when the caller and the latest writer agree on the limit.
+
+        Six snapshots could be five plus one hidden, or six visible under a limit of ten.
+        Legacy or mismatched refs still participate in ordinary size pruning.
+        """
         dropped = False
         for ref in refs:
             commits = self._commits(ref)
-            if keep_count < len(commits) <= keep_count + keep_count // 5:
+            if not keep_count < len(commits) <= keep_count + keep_count // 5:
+                continue
+            # Read only candidates under size pressure, never on an ordinary take.
+            body = self._git(["log", "-1", "--format=%B", commits[-1]])
+            if body.rstrip().endswith(f"\n{LIMIT_TRAILER}: {keep_count}"):
                 self._rewrite(ref, commits, commits[-keep_count:], gc=False)
                 dropped = True
         return dropped

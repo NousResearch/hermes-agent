@@ -60,6 +60,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.pruning import LIMIT_TRAILER
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -1708,7 +1709,8 @@ class CheckpointManager:
 
         # Build commit (parent = current ref tip, if any). The body's exact take time lets a whole-tree
         # /rollback tell a turn after the snapshot from one before it in the same git second.
-        message = f"{reason}\n\n{TAKEN_AT_TRAILER}: {time.time():.6f}"
+        message = (f"{reason}\n\n{TAKEN_AT_TRAILER}: {time.time():.6f}\n"
+                   f"{LIMIT_TRAILER}: {self.max_snapshots}")
         commit_args = ["commit-tree", tree_sha, "-m", message, "--no-gpg-sign"]
         if has_ref:
             commit_args = ["commit-tree", tree_sha, "-p", ref_commit, "-m", message, "--no-gpg-sign"]

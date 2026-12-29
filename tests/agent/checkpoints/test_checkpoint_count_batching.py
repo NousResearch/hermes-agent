@@ -192,19 +192,27 @@ def test_a_take_over_the_cap_gives_up_hidden_history_before_any_listed_snapshot(
     assert _reasons(manager, busy) == busy_listed and len(_reasons(manager, quiet)) == 5
 
 
-def test_a_take_over_the_cap_spares_what_a_larger_limit_lists(tmp_path, crowded):
-    """Sessions sharing a store can hold different limits. More history than a batched trim leaves behind
-    was kept under a larger one and may be listed there, so this session's limit is no reason to drop it."""
+@pytest.mark.parametrize("count_large", [6, 8])
+@pytest.mark.parametrize("on_take", [True, False])
+def test_size_cap_spares_what_a_larger_limit_lists(tmp_path, base, crowded, count_large, on_take):
+    """Six snapshots can be visible under ten or include one hidden under five, in the same store."""
     manager, quiet, busy = crowded
     also_busy, roomy = tmp_path / "also-busy", tmp_path / "roomy"
     larger = checkpoints.CheckpointManager(enabled=True, max_snapshots=10, max_total_size_mb=0)
-    for project, owner, count in ((also_busy, manager, 6), (roomy, larger, 8)):
+    for project, owner, count in ((also_busy, manager, 6), (roomy, larger, count_large)):
         project.mkdir()
         for index in range(count):
             _take(owner, project, f"step-{index}", small=str(index))
-    manager.max_total_size_mb = 1
-    _take(manager, quiet, "quiet-3", small="3")
-    assert [_kept(project) for project in (busy, also_busy, roomy, quiet)] == [5, 5, 8, 4]
+    listed = _reasons(larger, roomy)
+    if on_take:
+        manager.max_total_size_mb = 1
+        _take(manager, quiet, "quiet-3", small="3")
+    else:
+        result = maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base,
+                                               max_total_size_mb=1, max_snapshots=5)
+        assert result["errors"] == 0
+    assert _reasons(larger, roomy) == listed
+    assert [_kept(project) for project in (busy, also_busy, roomy, quiet)] == [5, 5, count_large, 4 if on_take else 3]
 
 
 @pytest.mark.parametrize("cap_mb", [0, 1, 500])

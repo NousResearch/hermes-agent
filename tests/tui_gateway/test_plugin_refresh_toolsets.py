@@ -58,6 +58,14 @@ def test_a_toolset_switched_off_does_not_stay_in_an_open_chat(open_chat, toolset
     assert "read_file" in names
 
 
+def test_an_emptied_toolset_list_leaves_no_tools(open_chat):
+    _write_config([], [])
+
+    server.refresh_plugin_sessions(get_hermes_home(), "some-plugin", "")
+
+    assert _names(open_chat) == []
+
+
 @pytest.mark.parametrize("toolsets", [["file", "terminal", "browser"], ["file", "terminal", "browser", "todo"]])
 def test_a_tool_that_is_only_unavailable_stays(open_chat, monkeypatch, toolsets):
     """The selection is unchanged or wider and ``read_file``'s check fails: tools already sent keep their slot."""

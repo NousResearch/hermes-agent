@@ -442,6 +442,8 @@ def _drop_gated_carried_tools(merged: list, carried: set) -> list:
 def _still_selected_names(agent, registered: set, new_defs: list) -> set:
     """The *registered* names a refresh may carry forward after the toolset selection changed: a tool the new
     selection leaves out was switched off, not flapping, and one whose schema gate then fails goes with it."""
+    if agent.enabled_toolsets == []:  # an emptied list is no tools at all, the client-surface ones included
+        return set()
     allowed = registered & _config_permitted_names(agent)
     fresh = {_def_name(t) for t in new_defs}
     carried = [t for t in _agent_tool_defs(agent) if _def_name(t) in allowed - fresh]

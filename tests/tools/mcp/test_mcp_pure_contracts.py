@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -13,6 +16,7 @@ from tools.mcp.errors import (
     InvalidMcpUrlError,
     McpCredentialsRejectedError,
     _classify_mcp_failure,
+    _format_connect_error,
     _resolve_identity_header,
     _validate_remote_mcp_url,
     liveness_for,
@@ -104,6 +108,18 @@ def test_content_blocks_rendering_and_truncation_golden() -> None:
     assert "embedded body" in rendered
     assert "https://example.com/doc" in rendered
     assert "truncated" in _truncate_mcp_text_result("a" * 500, max_chars=80).lower()
+
+
+@pytest.mark.parametrize("text", ["not clickable", "Traceback " * 2000])
+def test_failed_call_keeps_its_screenshot_as_a_media_path(text) -> None:
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+    res = SimpleNamespace(content=[SimpleNamespace(type="text", text=text),
+                                   SimpleNamespace(type="image", data=png, mimeType="image/png")],
+                          structuredContent=None, isError=True)
+    payload = json.loads(_render_call_tool_result(res, server_name="srv"))
+    assert payload["error"].startswith(text[:50])
+    [media] = payload["images"]  # a long error is bounded; the path beside it never is
+    assert Path(media.removeprefix("MEDIA:")).read_bytes().startswith(b"\x89PNG")
 
 
 def test_tool_name_sanitization_and_64_char_openai_limit() -> None:
@@ -233,6 +249,12 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
     assert sj.kind == "server_json"
     with pytest.raises(ValueError, match="unknown liveness kind"):
         parse_liveness({"kind": "unknown_kind"})
+
+
+def test_connect_error_names_the_cancellation_only_when_nothing_else_failed() -> None:
+    cancelled = asyncio.CancelledError("Cancelled via cancel scope x")
+    assert _format_connect_error(BaseExceptionGroup("g", [cancelled])) == "Cancelled via cancel scope x"
+    assert _format_connect_error(BaseExceptionGroup("g", [cancelled, OSError("refused")])) == "refused"
 
 
 def test_opaque_mcp_call_failure_names_recorded_http_rejection() -> None:

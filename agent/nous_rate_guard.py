@@ -78,6 +78,11 @@ def _request_org(agent: Any) -> Optional[str]:
     return org if isinstance(org, str) and org else None
 
 
+def on_chatgpt_plan(api_key: Any, model: Optional[str]) -> bool:
+    """The gateway runs *model* on the user's linked ChatGPT plan, which no Nous limit applies to."""
+    return (model or "").startswith("openai/") and _decode_jwt_claims(api_key).get("openai_token_sharing") is True
+
+
 def _free_model(agent: Any) -> bool:
     model = getattr(agent, "model", "") or ""
     return model.endswith(":free") or is_free(model, cached_pricing())

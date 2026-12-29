@@ -411,10 +411,17 @@ describe('hasTranscriptTextSelection', () => {
     const range = document.createRange()
     range.setStart(transcript.firstChild!, 1)
     range.collapse(true)
-    window.getSelection()?.addRange(range)
+    const selection = window.getSelection()!
+    selection.addRange(range)
 
-    expect(window.getSelection()!.isCollapsed).toBe(true)
-    expect(hasTranscriptTextSelection(transcript)).toBe(false)
+    expect(selection.isCollapsed).toBe(true)
+    const collapsedGetter = vi.spyOn(Object.getPrototypeOf(selection), 'isCollapsed', 'get')
+    try {
+      expect(hasTranscriptTextSelection(transcript)).toBe(false)
+      expect(collapsedGetter).not.toHaveBeenCalled()
+    } finally {
+      collapsedGetter.mockRestore()
+    }
   })
 
   it('returns true for a non-collapsed selection inside the transcript', () => {

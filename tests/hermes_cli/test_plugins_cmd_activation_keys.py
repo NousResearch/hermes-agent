@@ -268,6 +268,40 @@ def test_alias_gap_direct_disable_clears_legacy_spellings(home):
     assert _lists() == (set(), {"qqbot-platform"})
 
 
+def test_alias_gap_exact_enable_preserves_unlisted_alias(flat_alias_plugin):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": [], "disabled": ["dir-alias-plugin"]}
+    save_config(cfg)
+
+    plugins_cmd._set_plugin_enabled(
+        "manifest-alias-plugin",
+        enable=True,
+        aliases=("manifest-alias-plugin",),
+        exact=True,
+    )
+
+    assert _lists() == ({"manifest-alias-plugin"}, {"dir-alias-plugin"})
+
+
+def test_alias_gap_together_enable_clears_and_settles_flat_directory_name(flat_alias_plugin, monkeypatch):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": [], "disabled": ["dir-alias-plugin"]}
+    save_config(cfg)
+    settled = set()
+    admit = plugins_admission.admit_plugin_set_change
+
+    def capture_admission(enabled, disabled, **kwargs):
+        settled.update(kwargs["settled"])
+        return admit(enabled, disabled, **kwargs)
+
+    monkeypatch.setattr(plugins_admission, "admit_plugin_set_change", capture_admission)
+    with plugins_admission.enable_queue().arriving() as arrived:
+        plugins_cmd._set_plugin_enabled("manifest-alias-plugin", enable=True, together=arrived)
+
+    assert _lists() == ({"manifest-alias-plugin"}, set())
+    assert {"manifest-alias-plugin", "dir-alias-plugin"} <= settled
+
+
 @pytest.fixture
 def left_core_copy_plugins(home):
     _write_plugin(home / "plugins", "google-meet", "google-meet")

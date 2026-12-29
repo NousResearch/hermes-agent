@@ -1,5 +1,7 @@
 import { type ComponentType, lazy } from 'react'
 
+import { isChunkLoadError } from './chunk-load-error'
+
 export interface LazyView<P extends object> {
   (props: P): React.JSX.Element
   /** Fetch + evaluate the chunk now; a later render then draws synchronously. */
@@ -11,17 +13,9 @@ export interface LazyViewOptions {
   retryDelaysMs?: readonly number[]
 }
 
-// Chromium/Electron, Vite, and WebKit messages when a lazy chunk fetch aborts mid-flight
-// (e.g. brief loopback/Wi-Fi churn on wake or Linux netlink ERR_NETWORK_CHANGED).
-const CHUNK_FETCH_ERROR_RE =
-  /Failed to fetch dynamically imported module|error loading a dynamically imported module|Dynamically imported module .*couldn't be instantiated/u
+// A fetch can abort mid-flight (brief loopback/Wi-Fi churn on wake or Linux netlink
+// ERR_NETWORK_CHANGED), so a chunk that failed to load is asked for again.
 const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [200, 500]
-
-function isTransientChunkFetchError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-
-  return CHUNK_FETCH_ERROR_RE.test(message)
-}
 
 function wait(ms: number): Promise<void> {
   return new Promise(resolve => {
@@ -50,7 +44,7 @@ export function lazyView<P extends object>(
       try {
         return await load()
       } catch (error) {
-        if (!isTransientChunkFetchError(error) || attempt >= retryDelaysMs.length) {
+        if (!isChunkLoadError(error) || attempt >= retryDelaysMs.length) {
           throw error
         }
 

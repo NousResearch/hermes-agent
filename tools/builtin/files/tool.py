@@ -273,6 +273,21 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
     return is_blocked_device_path(resolved)
 
 
+def _search_roots(path: str, resolved: str, task_id: str) -> list[str]:
+    """The folders a search of *path* walks: *path*, and each part when it is several paths in one string
+    (split as ``_try_multi_path_search`` splits a path that does not exist)."""
+    parts = [part.strip() for part in path.split(",") if part.strip()] if "," in path else path.split()
+    return [resolved, *filter(None, (_resolve_or_none(part, task_id) for part in parts if len(parts) > 1))]
+
+
+def _withhold_notes_about_closed_homes(result, scope: ProfileScope, roots: list[str]) -> None:
+    """A search's hints and skipped-path notes name files it walked, and only its rows are filtered: when a
+    home that ``file_tools.allow_cross_profile`` closes lies inside the scope, the notes are not passed on."""
+    if getattr(result, "warning", None) and any(map(scope.closed_below, roots)):
+        result.warning = ("Search notes withheld: the search scope includes another profile's home "
+                          "(file_tools.allow_cross_profile).")
+
+
 def _filter_read_blocked_search_results(result, paths: ResultPaths) -> int:
     """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count."""
     omitted = 0
@@ -1400,8 +1415,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             if isinstance(exc, RuntimeError) and not get_read_block_error(path):
                 raise
         index = read_deny_index()
-        block_error = (read_block_error(resolved_search_path, index)
-                       or ProfileScope(index.homes).refusal(resolved_search_path))
+        scope, roots = ProfileScope(index.homes), _search_roots(path, resolved_search_path, task_id)
+        block_error = read_block_error(resolved_search_path, index) or next(filter(None, map(scope.refusal, roots)), None)
         if block_error:
             return tool_error(block_error)
 
@@ -1416,6 +1431,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths)
+        _withhold_notes_about_closed_homes(result, scope, roots)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
                 hide = partial(redact_sensitive_text, file_read=True,

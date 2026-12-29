@@ -6,10 +6,13 @@ On by default. A profile that turns it off is cut off in both directions, the de
 
 import itertools
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from hermes_cli.config import _validate_config_key
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools.registry import registry
 
@@ -153,6 +156,88 @@ def test_search_from_above_leaves_the_other_profiles_rows_out(homes):
         assert str(_note(kept)) in listed and str(eva) not in listed, listed
     # The folder a search starts in counts too: the default profile's home is not the named profile's to search.
     assert _refused(_call(eva, "search_files", pattern="note marker", path=str(root)))
+
+
+@pytest.mark.parametrize("name, text, pattern", [
+    ("plan.md", "quarterly zebra\n", "QUARTERLY ZEBRA"),  # the case-insensitive hint
+    (".plan.md", "quarterly zebra\n", "quarterly zebra"),  # the hidden-files hint
+    ("calc.md", "f(x)+1\n", "f(x)+1")])                    # the literal-text hint
+def test_search_hints_do_not_name_the_other_profiles_files(homes, name, text, pattern):
+    root, eva, bob, _work = homes
+    for home in (eva, bob):
+        (home / "memories" / name).write_text(text, encoding="utf-8")
+    hinted = _call(root, "search_files", pattern=pattern, path=str(root / "profiles"))
+    assert str(bob / "memories" / name) in hinted["warning"] and str(eva / "memories" / name) in hinted["warning"]
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    withheld = _call(root, "search_files", pattern=pattern, path=str(root / "profiles"))
+    assert _SETTING in withheld["warning"] and name not in json.dumps(withheld), withheld
+    # A scope with no closed home in it keeps its hints.
+    assert str(bob / "memories" / name) in _call(root, "search_files", pattern=pattern, path=str(bob))["warning"]
+    assert str(eva / "memories" / name) in _call(eva, "search_files", pattern=pattern, path=str(eva))["warning"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("extra", [{"pattern": "note marker"}, {"pattern": "MEMORY.md", "target": "files"}])
+def test_skipped_folder_note_does_not_name_the_other_profiles_folders(homes, extra):
+    root, eva, _bob, _work = homes
+    private = eva / "memories" / "private-folder"
+    private.mkdir()
+    private.chmod(0)
+    try:
+        assert "private-folder" in json.dumps(_call(root, "search_files", path=str(root), **extra))
+        (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+        assert "private-folder" not in json.dumps(_call(root, "search_files", path=str(root), **extra))
+    finally:
+        private.chmod(0o700)
+
+
+@pytest.mark.parametrize("pattern", ["note marker", "NOTE MARKER"])
+def test_several_paths_in_one_string_are_each_judged(homes, pattern):
+    root, eva, bob, work = homes
+    both = _call(root, "search_files", pattern="note marker", path=f"{work},{bob / 'memories'}")
+    assert "work note marker" in json.dumps(both) and "bob note marker" in json.dumps(both)
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    for joined in (f"{work},{eva / 'memories'}", f"{work} {eva / 'memories'}"):
+        assert _refused(_call(root, "search_files", pattern=pattern, path=joined), "MEMORY.md"), joined
+
+
+@pytest.mark.platforms("posix")
+def test_link_stored_in_the_other_home_is_not_deleted_or_moved(homes):
+    root, eva, _bob, work = homes
+    link = eva / "memories" / "shared.md"
+    link.symlink_to(work / "notes.md")
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    assert _refused(_call(root, "patch", patch=_v4a(f"*** Delete File: {link}\n")))
+    assert _refused(_call(root, "patch", patch=_v4a(f"*** Move File: {link} -> {root / 'taken.md'}\n")))
+    assert link.is_symlink() and not (root / "taken.md").exists()
+
+
+def test_setting_takes_the_profiles_own_env_reference(homes):
+    root, eva, _bob, _work = homes
+    (eva / "config.yaml").write_text("file_tools:\n  allow_cross_profile: ${XPROF_FILES}\n", encoding="utf-8")
+    (root / ".env").write_text("XPROF_FILES=true\n", encoding="utf-8")
+    assert _refused(_call(root, "read_file", path=str(_note(eva))))
+    (eva / ".env").write_text("XPROF_FILES=true\n", encoding="utf-8")
+    assert "eva note marker" in _call(root, "read_file", path=str(_note(eva)))["content"]
+
+
+def test_both_keys_of_the_section_are_recognised():
+    assert _validate_config_key("file_tools.allow_cross_profile")[0]
+    assert _validate_config_key("file_tools.hosted_ocr")[0]
+    assert not _validate_config_key("file_tools.allow_cross_profiles")[0]
+
+
+def test_file_tools_do_not_bring_session_search_into_a_process(tmp_path):
+    """A safe worker loads the file tools without ``session_search``; the setting's reader must not register it."""
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(Path(__file__).parents[4])!r})\n"
+        "import tools.builtin.files.tool\n"
+        "from tools.registry import registry\n"
+        "print('registered' if registry.get_entry('session_search') else 'absent')\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, str(probe)], capture_output=True, text=True, timeout=120, check=False)
+    assert done.stdout.strip().splitlines()[-1:] == ["absent"], done.stderr[-2000:]
 
 
 @pytest.mark.platforms("posix")

@@ -14,8 +14,8 @@ from functools import cached_property
 from pathlib import Path
 
 from agent.file_safety import deny_key, deny_path_under, hermes_credential_homes
+from hermes_cli.cross_profile import allows_cross_profile
 from hermes_constants import get_hermes_home
-from tools.session_search_tool import _allows_cross_profile
 
 _REFUSAL = ("Access denied: {path} is in another Hermes profile's home, and cross-profile file access is turned "
             "off for this profile or for that one (file_tools.allow_cross_profile), or one of their configs "
@@ -39,7 +39,7 @@ class ProfileScope:
 
     def _allows(self, home: str) -> bool:
         if home not in self._allowed:
-            self._allowed[home] = _allows_cross_profile(Path(home), "file_tools")
+            self._allowed[home] = allows_cross_profile(Path(home), "file_tools")
         return self._allowed[home]
 
     def refusal(self, path: str) -> str | None:
@@ -50,3 +50,9 @@ class ProfileScope:
         if owner is None or deny_key(owner) == deny_key(own) or (self._allows(own) and self._allows(owner)):
             return None
         return _REFUSAL.format(path=path)
+
+    def closed_below(self, path: str) -> bool:
+        """Whether a home this profile's file tools may not open lies below *path*, a folder a search walks."""
+        own, homes = self._homes
+        return any(deny_path_under(home, path) and deny_key(home) != deny_key(own)
+                   and not (self._allows(own) and self._allows(home)) for home in homes)

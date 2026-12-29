@@ -28,7 +28,6 @@ def watcher_home(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_change_sigs", {})
     monkeypatch.setattr(server, "_change_checked_at", {})
     monkeypatch.setattr(server, "_change_broadcast_at", {})
-    monkeypatch.setattr(server, "_bot_relay_outbox_seen", {})
     monkeypatch.setattr(server, "_pairing_roots_cache", None, raising=False)
     monkeypatch.setattr(server, "_sessions_db_sig_cache", {})
     server._reset_change_notice_state()
@@ -587,6 +586,68 @@ def test_no_outbox_dir_never_fires_pending(watcher_home):
     server._broadcast_watched_changes(now=10.0)
 
     assert not [e for e in events if e[0] == "bot_relay.outbox.pending"]
+
+
+@pytest.mark.parametrize("poll_after_drain", [True, False])
+def test_backdated_envelope_moved_into_outbox_fires_pending(watcher_home, poll_after_drain):
+    """#179216: renaming a staged envelope into outbox/ preserves its older mtime, which a
+    monotone max-mtime watermark silently missed."""
+    home, events = watcher_home
+    outbox = home / "bot_relay" / "outbox"
+    outbox.mkdir(parents=True)
+    first = outbox / ("e" * 32 + ".json")
+    first.write_text("{}")
+    server._broadcast_watched_changes(now=0.0)
+
+    staged = home / ("f" * 32 + ".json")
+    staged.write_text("{}")
+    older_ns = first.stat().st_mtime_ns - 2_000_000_000
+    os.utime(staged, ns=(older_ns, older_ns))
+    first.unlink()  # the Desktop drained it
+    if poll_after_drain:
+        server._broadcast_watched_changes(now=10.0)
+
+    staged.rename(outbox / staged.name)  # new pending envelope, older mtime
+    server._broadcast_watched_changes(now=20.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}]
+
+    # Staying untouched or draining must not refire.
+    server._broadcast_watched_changes(now=30.0)
+    (outbox / staged.name).unlink()
+    server._broadcast_watched_changes(now=40.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}]
+
+
+def test_same_mtime_envelope_and_replacement_fire_without_drain_refire(watcher_home):
+    """#179216: a second envelope in the same mtime tick (or an atomic replacement of a pending
+    envelope) fires pending, while a partial drain or unchanged poll stays silent."""
+    home, events = watcher_home
+    outbox = home / "bot_relay" / "outbox"
+    outbox.mkdir(parents=True)
+    first = outbox / ("1" * 32 + ".json")
+    first.write_text("{}")
+    server._broadcast_watched_changes(now=0.0)
+
+    second = outbox / ("2" * 32 + ".json")
+    second.write_text("{}")
+    pinned_ns = first.stat().st_mtime_ns
+    os.utime(second, ns=(pinned_ns, pinned_ns))
+    server._broadcast_watched_changes(now=10.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}]
+
+    # Partial drain (first drained, second still pending) + unchanged poll: no spurious refire.
+    first.unlink()
+    server._broadcast_watched_changes(now=20.0)
+    server._broadcast_watched_changes(now=30.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}]
+
+    # Replacing a pending envelope with different content/inode at the same mtime still signals.
+    replacement = home / "replacement.json"
+    replacement.write_text('{"replaced": true}')
+    os.utime(replacement, ns=(pinned_ns, pinned_ns))
+    os.replace(replacement, second)
+    server._broadcast_watched_changes(now=40.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}, {}]
 
 
 def test_broken_probe_never_kills_the_pass(watcher_home, monkeypatch):

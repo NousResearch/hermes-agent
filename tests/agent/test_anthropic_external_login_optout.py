@@ -159,3 +159,63 @@ def test_missing_credentials_refusal_names_the_plugin_serving_the_claude_code_lo
     assert "No Anthropic credentials found" in message
     assert "'Claude Code (subscription)' serves it" in message
     assert "hermes -p engineer config set model.provider cc-sub" in message
+
+
+def test_missing_credentials_refusal_respects_disabled_serving_provider(tmp_path, monkeypatch):
+    """A serving plugin whose provider is switched off in config is named as disabled, with the setting
+    and the enable step: the bare switch would be refused by the resolver's disabled-provider guard."""
+    import pytest
+    import providers
+    from providers.base import ProviderProfile
+    from hermes_cli.auth import AuthError
+    from hermes_cli.runtime_provider import _anthropic_token_or_raise, _raise_if_provider_disabled
+
+    root = tmp_path / ".hermes"
+    hermes_home = root / "profiles" / "engineer"
+    hermes_home.mkdir(parents=True)
+    claude_dir = tmp_path / "claude"
+    claude_dir.mkdir()
+    (hermes_home / ".env").write_text("")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
+    for var in ("ANTHROPIC_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    plugin = ProviderProfile(name="cc-sub", display_name="Claude Code (subscription)",
+                             serves_cli_logins=("claude_code",))
+    monkeypatch.setattr(providers, "list_providers", lambda: [plugin])
+    monkeypatch.setattr(providers, "provider_source", lambda name: "user")
+
+    def write_profile(providers_yaml: str) -> None:
+        (hermes_home / "config.yaml").write_text(
+            "model:\n  provider: anthropic\n  model: claude-sonnet-4-5\n" + providers_yaml)
+
+    # Enabled control (with a disabled sibling that must not affect this provider): bare switch,
+    # and the resolver guard accepts the named provider.
+    write_profile("providers:\n  cc-sub:\n    enabled: true\n  other:\n    enabled: false\n")
+    _raise_if_provider_disabled("cc-sub")
+    with pytest.raises(AuthError) as excinfo:
+        _anthropic_token_or_raise()
+    message = str(excinfo.value)
+    assert "hermes -p engineer config set model.provider cc-sub" in message
+    assert "disabled in config" not in message
+
+    # Serving provider explicitly disabled: the refusal names the setting and the enable step, and
+    # the same guard refuses the bare switch under this config.
+    write_profile("providers:\n  cc-sub:\n    enabled: false\n")
+    with pytest.raises(ValueError, match="providers.cc-sub.enabled: false"):
+        _raise_if_provider_disabled("cc-sub")
+    with pytest.raises(AuthError) as excinfo:
+        _anthropic_token_or_raise()
+    message = str(excinfo.value)
+    assert "No Anthropic credentials found" in message
+    assert "'Claude Code (subscription)' serves it" in message
+    assert "disabled in config (providers.cc-sub.enabled: false)" in message
+    assert "hermes -p engineer config set providers.cc-sub.enabled true" in message
+    assert "hermes -p engineer config set model.provider cc-sub" in message
+    assert "choose another provider" in message
+
+    # Quoted YAML false is the same disablement (string form handled by the shared predicate).
+    write_profile('providers:\n  cc-sub:\n    enabled: "false"\n')
+    with pytest.raises(AuthError) as excinfo:
+        _anthropic_token_or_raise()
+    assert "disabled in config (providers.cc-sub.enabled: false)" in str(excinfo.value)

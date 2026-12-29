@@ -101,3 +101,27 @@ async def test_refused_relay_frame_is_acked_and_the_reader_keeps_serving(tmp_pat
         finally:
             await adapter.disconnect()
             close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_platform_announced_in_another_letter_case_is_not_refused():
+    """``GATEWAY_RELAY_PLATFORMS=Discord`` announces ``Discord``; frames parse to ``discord``."""
+    from gateway.relay.ws_transport import WebSocketRelayTransport
+
+    transport = WebSocketRelayTransport('ws://127.0.0.1:1/relay', 'Discord', 'fixture-bot')
+    handled = []
+
+    async def inbound(event):
+        handled.append((event.source.platform.value, event.text))
+
+    async def passthrough(forward, _buffer_id=None):
+        handled.append((forward.platform, forward.path))
+
+    transport.set_inbound_handler(inbound)
+    transport.set_passthrough_handler(passthrough)
+    for platform in ('discord', 'telegram'):
+        await transport._handle_frame(json.dumps({'type': 'inbound', 'event': {
+            'text': '/new', 'message_type': 'command', 'source': {'platform': platform, 'chat_id': 'c'}}}))
+        await transport._handle_frame(json.dumps({'type': 'passthrough_forward', 'forward': {
+            'platform': platform, 'path': '/interactions'}}))
+    assert handled == [('discord', '/new'), ('discord', '/interactions')]

@@ -1228,8 +1228,9 @@ class WebSocketRelayTransport:
     def _refuses_platform(self, platform: str) -> bool:
         """Whether a connector frame names a platform this connection never announced. Session keys are
         built from the frame's own platform and chat id, so such a frame would act on the session a
-        native adapter (or another connection) keeps for that chat. ``relay`` names no platform."""
-        return platform != "relay" and self._bot_id_for(platform) is None
+        native adapter (or another connection) keeps for that chat. ``relay`` names no platform.
+        Letter case is ignored: the announced name is the operator's spelling, a frame's is canonical."""
+        return platform != "relay" and platform.lower() not in {name.lower() for name, _ in self._identities}
 
     async def _on_inbound(self, frame: dict[str, Any]) -> None:
         if self._inbound is None:

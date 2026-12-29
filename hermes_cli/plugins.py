@@ -124,6 +124,14 @@ VALID_HOOKS: set[str] = {
     # api_request_id, retry_count, platform, model, provider, base_url_host, api_mode, message_count,
     # tool_count, last_message_role. hermes_cli/middleware.py::gate_model_call.
     "pre_model_call_policy",
+    # pre_outbound_send_policy: before a message addressed to a chat OUTSIDE a conversation is sent:
+    # `hermes send`, the dashboard console and a plugin's send_message_tool call (after target
+    # resolution and authorization), and each platform target of a cron delivery (before the live and
+    # the standalone lane). Return None to allow or {"action": "block", "message"}: nothing is sent,
+    # no other lane or redelivery runs. Fails closed on a raise/timeout. Data-only kwargs: send_id,
+    # source ("send"|"cron"), platform, chat_id, thread_id, text, media_paths, job_id. Not asked for
+    # replies inside a conversation (transform_llm_output). gateway/outbound/policy.py.
+    "pre_outbound_send_policy",
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
     # normalized text/lifecycle and cannot transform the stream.
     "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",
@@ -237,6 +245,7 @@ VALID_HOOKS: set[str] = {
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
 SHELL_UNSUPPORTED_HOOKS: set[str] = {
     "transform_api_error_classification", "pre_background_review", "pre_model_call_policy",
+    "pre_outbound_send_policy",
 }
 
 _env_enabled = env_var_enabled  # imported by plugins/memory

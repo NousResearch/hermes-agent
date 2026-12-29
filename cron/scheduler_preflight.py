@@ -20,6 +20,7 @@ from typing import Optional
 from cron import inbox as _inbox
 from cron.env_settings import cron_env_setting
 from cron.job_args import cron_send_base_url
+from gateway.outbound.policy import outbound_send_block
 from hermes_cli.profile_env import is_process_home
 
 # Log-record parity with the origin module.
@@ -589,6 +590,20 @@ _SKILL_MISSING_FIELDS = (
     ("missing_required_environment_variables", "env ${}"),
     ("missing_required_commands", "command '{}'"),
     ("missing_credential_files", "credential file {}"))
+
+
+def target_blocked_by_policy(job: dict, target: dict, text: str, media_files: list, delivery_errors: list) -> bool:
+    """Ask ``pre_outbound_send_policy`` about one platform target of a delivery, before either send
+    lane. True when a policy blocked it: the reason is logged and booked in ``delivery_errors``, and
+    the caller sends nothing to that target."""
+    blocked = outbound_send_block(
+        "cron", target["platform"], target["chat_id"], target.get("thread_id"), text, media_files,
+        job_id=job.get("id"))
+    if blocked is None:
+        return False
+    where = ":".join(str(part) for part in (target["platform"], target["chat_id"], target.get("thread_id")) if part)
+    _delivery._note_target_error(job, f"delivery to {where} blocked by policy: {blocked}", delivery_errors)
+    return True
 
 
 def _preflight_check_skills(job: dict) -> Optional[str]:

@@ -394,3 +394,59 @@ it('keeps daily snooze intact across boot discovery retries and schedules retrie
     vi.useRealTimers()
   }
 })
+
+it('preserves cached advertised icons on status failure and resets stale settle timers on config sync', async () => {
+  vi.useFakeTimers()
+  try {
+    clearAllMcpServerLogos()
+    mocks.apiScope.set({ connectionId: null, profile: null })
+    mocks.activeProfile.set('default')
+    window.localStorage.clear()
+
+    mocks.getHermesConfigRecord.mockResolvedValue({
+      mcp_servers: {
+        alpha: { url: 'https://alpha.example/mcp' }
+      }
+    })
+    mocks.mcpStatus
+      .mockResolvedValueOnce({
+        checked_at: 0,
+        servers: [
+          {
+            connected: true,
+            disabled: false,
+            icon_url: 'data:image/png;base64,iVBOR',
+            name: 'alpha',
+            needs_auth: false,
+            source: 'config',
+            status: 'connected',
+            tools: 1,
+            transport: 'http'
+          },
+          { connected: false, disabled: false, name: 'booting', needs_auth: false, source: 'plugin', status: 'connecting', tools: 0, transport: 'http' }
+        ]
+      })
+      .mockRejectedValueOnce(new Error('status timeout'))
+
+    startMcpHealthChecker()
+    mocks.gatewayState.set('open')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getMcpServerLogosForOwner('default')).toEqual({
+      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' }
+    })
+
+    // Config save invalidates the old epoch + clears the stale settle timer while keeping alpha's icon.
+    syncMcpServerConfigLogos({ alpha: { url: 'https://alpha.example/mcp' } })
+    expect(getMcpServerLogosForOwner('default')).toEqual({
+      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' }
+    })
+
+    // Trigger a fresh sweep where status times out: alpha's accepted icon survives.
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(getMcpServerLogosForOwner('default')).toEqual({
+      alpha: { iconUrl: 'data:image/png;base64,iVBOR', url: 'https://alpha.example/mcp' }
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})

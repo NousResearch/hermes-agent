@@ -189,15 +189,17 @@ function recordResult(sourceKey: string, name: string, status: McpHealthStatus):
   })
 }
 
-function mergeStatusIcons(
-  logoMap: Record<string, McpServerLogoInfo>,
-  rows: readonly RuntimeRow[]
-): void {
+function trimNonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function indexLogosByKey(byName: ReadonlyMap<string, McpServerLogoInfo>): Record<string, McpServerLogoInfo> {
+  const next: Record<string, McpServerLogoInfo> = {}
   const seenKeys = new Map<string, string>()
   const collidingKeys = new Set<string>()
 
-  for (const row of rows) {
-    const key = mcpServerLogoKey(row.name)
+  for (const [name, entry] of byName) {
+    const key = mcpServerLogoKey(name)
 
     if (!key) {
       continue
@@ -205,33 +207,60 @@ function mergeStatusIcons(
 
     const prevName = seenKeys.get(key)
 
-    if (prevName && prevName !== row.name) {
+    if (prevName && prevName !== name) {
       collidingKeys.add(key)
-      if (logoMap[key]) {
-        const { iconUrl: _a, iconUrlDark: _b, ...rest } = logoMap[key]
-        if (rest.url) {
-          logoMap[key] = rest
-        } else {
-          delete logoMap[key]
-        }
-      }
+      delete next[key]
 
       continue
     }
 
-    seenKeys.set(key, row.name)
+    seenKeys.set(key, name)
 
-    if (collidingKeys.has(key)) {
-      continue
+    if (!collidingKeys.has(key) && (entry.url || entry.iconUrl || entry.iconUrlDark)) {
+      next[key] = entry
     }
+  }
 
-    const iconUrl = typeof row.icon_url === 'string' && row.icon_url.trim() ? row.icon_url.trim() : undefined
-    const iconUrlDark =
-      typeof row.icon_url_dark === 'string' && row.icon_url_dark.trim() ? row.icon_url_dark.trim() : undefined
+  return next
+}
+
+function buildServerLogoMap(
+  servers: Readonly<Record<string, { url?: unknown }>>,
+  rows?: readonly RuntimeRow[],
+  existing?: Readonly<Record<string, McpServerLogoInfo>>
+): Record<string, McpServerLogoInfo> {
+  const byName = new Map<string, McpServerLogoInfo>()
+
+  for (const [name, server] of Object.entries(servers)) {
+    const url = trimNonEmpty(server.url)
+    const prev = !rows ? existing?.[mcpServerLogoKey(name)] : undefined
+    const kept = prev && prev.url === url ? prev : undefined
+
+    byName.set(name, {
+      ...(kept?.iconUrl ? { iconUrl: kept.iconUrl } : {}),
+      ...(kept?.iconUrlDark ? { iconUrlDark: kept.iconUrlDark } : {}),
+      ...(url ? { url } : {})
+    })
+  }
+
+  for (const row of rows ?? []) {
+    const iconUrl = trimNonEmpty(row.icon_url)
+    const iconUrlDark = trimNonEmpty(row.icon_url_dark)
 
     if (iconUrl || iconUrlDark) {
-      logoMap[key] = { ...logoMap[key], iconUrl, iconUrlDark }
+      byName.set(row.name, { ...byName.get(row.name), iconUrl, iconUrlDark })
     }
+  }
+
+  return indexLogosByKey(byName)
+}
+
+function clearSettleTimer(): void {
+  settleRetries = 0
+
+  if (settleTimer !== null) {
+    clearTimeout(settleTimer)
+    settleTimer = null
   }
 }
 
@@ -255,7 +284,6 @@ function scheduleSettleRetry(epoch: number, hasPendingDiscovery: boolean): void 
     }
   }, SETTLE_RETRY_MS)
 }
-
 async function sweep(): Promise<void> {
   const epoch = sweepEpoch
   // Both reads go to ONE source: the config and the runtime status must come
@@ -288,17 +316,17 @@ async function sweep(): Promise<void> {
   // getServers drops non-object entries (a bare `name:` in config.yaml parses
   // as `null`), so the lookups below never read off a null entry.
   const servers = getServers(configResult.value)
-  const logoMap = buildConfigLogoMap(servers)
-
-  if (statusResult.status === 'fulfilled') {
-    mergeStatusIcons(logoMap, statusResult.value.servers)
-  }
+  const logoMap =
+    statusResult.status === 'fulfilled'
+      ? buildServerLogoMap(servers, statusResult.value.servers)
+      : buildServerLogoMap(servers, undefined, getMcpServerLogosForOwner(sourceKey))
 
   setMcpServerLogosForOwner(sourceKey, logoMap)
 
   if (statusResult.status !== 'fulfilled') {
     // Backend too old to report MCP runtime state, or status RPC timed out —
-    // configured URLs are still published above; health checks retry next tick.
+    // configured URLs and previously accepted icons are preserved above; health
+    // checks retry next tick.
     return
   }
 
@@ -329,53 +357,6 @@ async function sweep(): Promise<void> {
   scheduleSettleRetry(epoch, hasPendingDiscovery)
 }
 
-function buildConfigLogoMap(
-  servers: Readonly<Record<string, { url?: unknown }>>,
-  existing?: Readonly<Record<string, McpServerLogoInfo>>
-): Record<string, McpServerLogoInfo> {
-  const next: Record<string, McpServerLogoInfo> = {}
-  const seenKeys = new Map<string, string>()
-  const collidingKeys = new Set<string>()
-
-  for (const [name, server] of Object.entries(servers)) {
-    const key = mcpServerLogoKey(name)
-
-    if (!key) {
-      continue
-    }
-
-    const prevName = seenKeys.get(key)
-
-    if (prevName && prevName !== name) {
-      collidingKeys.add(key)
-      delete next[key]
-
-      continue
-    }
-
-    seenKeys.set(key, name)
-
-    if (collidingKeys.has(key)) {
-      continue
-    }
-
-    const url = typeof server.url === 'string' && server.url.trim() ? server.url.trim() : undefined
-    const prev = existing?.[key]
-    const keepIcons = prev && prev.url === url
-    const entry: McpServerLogoInfo = {
-      ...(keepIcons && prev.iconUrl ? { iconUrl: prev.iconUrl } : {}),
-      ...(keepIcons && prev.iconUrlDark ? { iconUrlDark: prev.iconUrlDark } : {}),
-      ...(url ? { url } : {})
-    }
-
-    if (entry.url || entry.iconUrl || entry.iconUrlDark) {
-      next[key] = entry
-    }
-  }
-
-  return next
-}
-
 /** Update cached MCP logo URLs immediately after a settings save so chat rows
  *  reflect edited/removed servers without waiting for the 30-minute timer. */
 export function syncMcpServerConfigLogos(
@@ -389,7 +370,8 @@ export function syncMcpServerConfigLogos(
   const ownerKey = mcpServerLogoOwnerKey(connectionId, profileKey)
 
   sweepEpoch += 1
-  setMcpServerLogosForOwner(ownerKey, buildConfigLogoMap(servers, getMcpServerLogosForOwner(ownerKey)))
+  clearSettleTimer()
+  setMcpServerLogosForOwner(ownerKey, buildServerLogoMap(servers, undefined, getMcpServerLogosForOwner(ownerKey)))
 }
 
 /** Trigger an immediate background sweep when the gateway is open (e.g. after MCP reload). */

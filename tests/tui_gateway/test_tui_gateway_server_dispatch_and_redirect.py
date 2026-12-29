@@ -113,12 +113,13 @@ def test_session_compress_preserves_compute_host_aborted_summary(monkeypatch):
 
 
 def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
-    compression_state = types.SimpleNamespace(
-        _last_compress_aborted=True,
-        _last_summary_fallback_used=False,
-        _last_summary_error=(
-            "Provider 'opencode-zen' is set in config.yaml but no API key was found."
-        ),
+    from agent.compaction.context_compressor import ContextCompressor
+
+    compression_state = ContextCompressor(model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+    compression_state._last_compress_aborted = True
+    compression_state._last_summary_fallback_used = False
+    compression_state._last_summary_error = (
+        "Provider 'opencode-zen' is set in config.yaml but no API key was found."
     )
     agent = types.SimpleNamespace(
         context_compressor=compression_state,
@@ -136,7 +137,7 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
     monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
 
     try:
-        with patch("tui_gateway.server._emit"):
+        with patch("tui_gateway.server._emit") as emit:
             resp = server.handle_request(
                 {
                     "id": "1",
@@ -147,6 +148,12 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
 
         result = resp["result"]
         assert result["status"] == "aborted"
+        # The terminal edge reports the abort as a skip, never as a commit.
+        statuses = [c.args[2] for c in emit.call_args_list if c.args[0] == "status.update"]
+        assert statuses[-1] == {
+            "kind": "compacted",
+            "text": "Compression skipped (aborted): no messages were removed.",
+        }
         assert result["removed"] == 0
         assert result["summary"]["aborted"] is True
         assert "no API key was found" in result["summary"]["note"]

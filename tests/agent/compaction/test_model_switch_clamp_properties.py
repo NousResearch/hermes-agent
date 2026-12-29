@@ -43,6 +43,7 @@ class Agent:
     def __init__(self, engine: Any) -> None:
         self.context_compressor = engine
         self.model, self.base_url, self.provider, self.api_mode, self.api_key = "test-model", "", "", "", ""
+        self.tools = None
         self.log_prefix = ""
         self.printed: list[str] = []
 

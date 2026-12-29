@@ -525,8 +525,7 @@ def _installed_user_plugins(disabled: set) -> list[str]:
                 if not manifest_file.exists():
                     continue
                 try:
-                    with open(manifest_file, encoding="utf-8-sig") as _mf:
-                        manifest = _c.fast_safe_load(_mf) or {}
+                    manifest = _c.fast_safe_load(_c.read_regular_text(manifest_file)) or {}
                 except Exception:
                     manifest = {}
                 name = manifest.get("name") or child.name

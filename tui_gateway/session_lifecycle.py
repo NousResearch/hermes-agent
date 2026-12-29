@@ -885,7 +885,7 @@ def _turn_stop_latch(session: dict):
         session.pop("queued_prompts", None)
         session["_queued_prompt_generation"] = int(session.get("_queued_prompt_generation", 0)) + 1
         claim = session.get("_turn_claim")
-        yield
+        yield claim
     if claim is not None:  # outside history_lock: a hard interrupt may wait on a compression commit
         claim.cancel("session interrupted", tool_reason=None)
 
@@ -912,7 +912,7 @@ def _interrupt_session_turn(
             _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
     else:
         run_thread_alive = (rt := session.get("_run_thread")) is not None and rt.is_alive()
-    with _turn_stop_latch(session):
+    with _turn_stop_latch(session) as claim:
         pass
     if should_interrupt:
         # Sibling of gateway/run_agent_cache.py::_interrupt_and_clear_session: a user-initiated stop of a
@@ -931,7 +931,7 @@ def _interrupt_session_turn(
         except Exception:
             logger.debug("agent_loop_stopped hook dispatch failed", exc_info=True)
     if not use_compute_host:
-        if should_interrupt:
+        if should_interrupt and claim is None:
             from agent.interrupt_compat import request_hard_interrupt
             request_hard_interrupt(session.get("agent"))
         if not run_thread_alive and not compressing:

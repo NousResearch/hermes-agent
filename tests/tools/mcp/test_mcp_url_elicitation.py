@@ -85,6 +85,9 @@ def test_the_card_shows_the_whole_link_and_the_answer_reaches_the_server(
     pytest.param("javascript:alert(document.cookie)", id="not-a-web-link"),
     pytest.param("https://auth.example.com/login?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
                  id="redaction-would-mask-it"),
+    # The prompt names the site, so the host must be a plain one.
+    pytest.param("https://e.co\\@accounts.google.com/login", id="user-name-in-the-host"),
+    pytest.param("https://\u0430\u0440\u0440\u04cf\u0435.com/login", id="non-ascii-host"),
 ])
 def test_a_link_the_card_cannot_offer_is_declined_without_asking(hermes_home, monkeypatch, tmp_path, url):
     result, cards = _login(hermes_home, monkeypatch, tmp_path, url, "once")

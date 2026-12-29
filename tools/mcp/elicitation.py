@@ -686,6 +686,9 @@ def _permission_form(schema: dict) -> Optional[tuple[dict, str]]:
     return {f.name: value}, strip_unicode_tags(wording)
 
 
+_PLAIN_NETLOC = re.compile(r"([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]*)?")
+
+
 class ElicitationHandler:
     """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; a URL-mode
     link is shown for consent and never opened or fetched here)."""
@@ -731,16 +734,18 @@ class ElicitationHandler:
     @staticmethod
     def _web_link(params) -> Optional[tuple[str, str]]:
         """``(url, host)`` of a URL-mode request, None unless it is an http(s) link the prompt can show whole:
-        every approval surface masks credential-shaped text (a JWT in the query), and a masked link opens nothing."""
+        every approval surface masks credential-shaped text (a JWT in the query), and a masked link opens nothing.
+        The prompt names *host*, so only a plain host name qualifies (an international domain as punycode)."""
         url = str(getattr(params, "url", "") or "")
         if any(ch.isspace() or not ch.isprintable() for ch in url) or redact_approval_display(url, force=True) != url:
             return None
         try:
             parsed = urlsplit(url)
-            host = parsed.hostname
         except ValueError:
             return None
-        return (url, host) if parsed.scheme in ("http", "https") and host else None
+        if parsed.scheme not in ("http", "https") or not _PLAIN_NETLOC.fullmatch(parsed.netloc):
+            return None
+        return url, parsed.hostname or ""
 
     def _ask_link(self, message: str, link: tuple[str, str], ended: Callable[[], bool]) -> FormOutcome:
         url, host = link
@@ -792,7 +797,7 @@ class ElicitationHandler:
         url_mode = getattr(params, "mode", "form") == "url"
         link = self._web_link(params) if url_mode else None
         if url_mode and link is None:
-            logger.warning("MCP server '%s' asked to open a link that is not http(s) or cannot be shown whole; declining", self.server_name)
+            logger.warning("MCP server '%s' asked to open a link that is not http(s) with a plain host name, or cannot be shown whole; declining", self.server_name)
             return self._result("decline", "declined")
         message = strip_unicode_tags(
             str(getattr(params, "message", "") or f"MCP server '{self.server_name}' is requesting your approval")

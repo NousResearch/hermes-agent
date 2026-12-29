@@ -498,6 +498,7 @@ class _LifecycleScanBudget:
         "accepted_texts",
         "body_levels",
         "bytes_remaining",
+        "data_carriers",
         "failed_reads",
         "lines_remaining",
         "paths_remaining",
@@ -526,6 +527,8 @@ class _LifecycleScanBudget:
         # Directory of each path a remote backend supplied, as the backend spells it: resolving it here
         # would follow this host's symlinks (macOS `/tmp`) or add its drive (`C:/srv`).
         self.remote_dirs: dict[Path, str] = {}
+        # Remote scripts with a NUL: mostly an archive behind a script (installers, zipapps).
+        self.data_carriers: set[Path] = set()
         # (path, heredoc body) -> strongest check level it was scanned at.
         self.body_levels: dict[tuple[Path, str], int] = {}
 
@@ -1471,7 +1474,8 @@ def _sanitize_remote_script_text(
 ) -> tuple[Optional[str], bool]:
     """Apply the local-read contract to text from an untrusted ``read_remote_script`` callback: a
     compiled binary is nothing to scan (checked first); NULs in other text are dropped, since bash runs
-    a script straight past them (#77927); oversized fails closed. Size compares re-encoded
+    a script straight past them (#77927), and so are the lines that are not UTF-8 beside a NUL (archive
+    data); oversized is unsafe (the walk refuses it, unless the text carries data). Size compares re-encoded
     *bytes* (matching the ``head -c`` wire bound): a >1 MiB multibyte file truncated at the byte cap
     decodes to fewer chars, and a char count would scan instead of failing.
 
@@ -1483,6 +1487,8 @@ def _sanitize_remote_script_text(
     # U+FFFD also stands for text in another encoding, so there a NUL has to confirm it.
     if not text or (text.startswith(_DECODED_BINARY_MAGICS) and ("\x00" in text or "\ufffd" not in text[:4])):
         return None, False
+    if "\x00" in text:  # lines of appended data are not shell text; the paths in them do not exist
+        text = "\n".join(line for line in text.split("\n") if "\ufffd" not in line)
     byte_limit = _capped_read_limit(max_bytes)
     if len(text) > byte_limit:
         return None, True  # chars <= bytes: over the cap without encoding
@@ -1530,11 +1536,13 @@ def _read_walk_candidate(
             if candidate_executed:
                 return None, _budget_exhausted(budget, "remote reads", depth)
             return None, False
-        script_text, unsafe = _sanitize_remote_script_text(
-            read_remote_script(str(script_path)), max_bytes=budget.bytes_remaining
-        )
+        remote_text = read_remote_script(str(script_path))
+        carries_data = "\x00" in (remote_text or "")
+        script_text, unsafe = _sanitize_remote_script_text(remote_text, max_bytes=budget.bytes_remaining)
+        if carries_data:
+            budget.data_carriers.add(_resolve_lenient(script_path))
         if unsafe:
-            if candidate_executed:
+            if candidate_executed and not carries_data:
                 return None, _refuse_unreadable(
                     budget, script_path,
                     f"`{script_path}` read from the backend exceeds the scan cap "
@@ -1669,6 +1677,10 @@ def _contains_unsafe_gateway_action(
             if not script_text:
                 continue
             budget.read_texts[resolved] = script_text
+        # Checked for a lifecycle command like a mention: what cannot be followed in the data an
+        # installer or zipapp carries is no reason to refuse it.
+        carries_data = resolved in budget.data_carriers
+        candidate_executed, soft = candidate_executed and not carries_data, soft and not carries_data
         # Relative references inside a script resolve against that script's directory, not the cwd.
         # A shell launcher (`bash X`, `source X`) ignores X's shebang; a direct run follows it; a
         # file non-shell code names is read by its shebang, else its suffix. Shell text that runs

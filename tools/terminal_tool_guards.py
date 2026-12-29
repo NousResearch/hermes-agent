@@ -659,7 +659,7 @@ def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes
     ``env.execute('head -c ... < path')`` for remote backends. The remote text is
     returned as read, NULs included: bash runs a script straight past them. A
     compiled binary yields None, and text that arrived incomplete comes back over
-    *max_bytes*, so the lifecycle guard refuses it. A host file with a NUL yields
+    *max_bytes*, so the lifecycle guard refuses it unless it holds a NUL. A host file with a NUL yields
     None, because the guard already read it with its own reader and found nothing
     to scan."""
     from cron.script_reader import (  # health: allow PLC0415 -- the cron package loads the scheduler's job store

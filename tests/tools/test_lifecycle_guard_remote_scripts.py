@@ -1,11 +1,13 @@
 """Scripts on a remote terminal backend get the lifecycle check that local ones get."""
 
+import os
+import random
 import shlex
 import subprocess
 
 import pytest
 
-from terminal_backends.local import _find_bash
+from terminal_backends.local import _find_bash, _git_bash_bin_dirs
 from tools.terminal_tool_guards import gateway_lifecycle_block
 
 MIB = 1024 * 1024
@@ -44,7 +46,9 @@ class _RemoteEnv:
             if f"< {shlex.quote(path)}" in command:
                 self.read.append(path)
                 command = command.replace(f"< {shlex.quote(path)}", f"< {shlex.quote(stored.as_posix())}")
-                done = subprocess.run([_find_bash(), "-c", self.setup + command], stdout=subprocess.PIPE, check=False)
+                path_dirs = os.pathsep.join([*_git_bash_bin_dirs(), os.environ["PATH"]])
+                done = subprocess.run([_find_bash(), "-c", self.setup + command], stdout=subprocess.PIPE, check=False,
+                                      env={**os.environ, "PATH": path_dirs})
                 return {"returncode": done.returncode, "output": self.wire(done.stdout).decode("utf-8", errors="replace")}
         return {"returncode": 1, "output": ""}
 
@@ -77,6 +81,7 @@ def blocked(refusal):
     b"#!/usr/bin/env bash\n\x00hermes gate\x00way restart\n",
     b"\xe9\x00\n" + RESTART,
     b"\xe9\xe8\xe9\xe8\n" + RESTART,
+    b"hermes gateway restart  # caf\xe9\n",
     b"#!/bin/sh\n\x7fELF\x00\n" + RESTART,
 ])
 @pytest.mark.parametrize("wire", [_plain, _after_ssh_notice, _desktop_tail])
@@ -109,6 +114,28 @@ _PADDING = (b"#" * 99 + b"\n") * (MIB // 100 - 1)
 def test_script_the_backend_cut_is_refused(refusal, data, wire):
     answer = refusal("bash /srv/nightly-task.sh", {"/srv/nightly-task.sh": data}, wire)
     assert answer is not None and "exceeds the scan cap" in answer
+
+
+_INSTALLER = b'#!/bin/sh\nset -e\ntail -n +6 "$0" | tar xJ\n./setup.sh\nexit 0\n'
+
+
+@pytest.mark.parametrize("size", [200 * 1024, 3 * MIB])
+@pytest.mark.parametrize("header, runs_with", [(_INSTALLER, "bash "), (b"#!/usr/bin/env python3\nPK\x03\x04", "")])
+def test_script_that_carries_an_archive_is_judged_by_its_text(refusal, header, runs_with, size):
+    """A self-extracting installer or a zipapp: the archive holds text that looks like paths."""
+    archive = random.Random(1).randbytes(size)
+    command = f"{runs_with}/srv/tool && bash /srv/after.sh"
+    assert refusal(command, {"/srv/tool": header + archive, "/srv/after.sh": b"echo ok\n"}) is None
+    answer = refusal(command, {"/srv/tool": header + b"\n" + RESTART + archive})
+    assert answer is not None and "cannot restart, stop, or uninstall the gateway" in answer
+
+
+@pytest.mark.parametrize("stored", [b"".join(b"./part/%d.sh\n" % i for i in range(100)), _PADDING * 2], ids=["paths", "over-cap"])
+def test_archive_stored_as_plain_text_is_no_reason_to_refuse(refusal, stored):
+    tool = _INSTALLER + b"\x00\n" + stored
+    assert refusal("bash /srv/tool", {"/srv/tool": tool}) is None
+    runner = b'#!/usr/bin/env python3\n"/srv/tool.sh"\n'
+    assert refusal("/srv/run", {"/srv/run": runner, "/srv/tool.sh": tool}) is None
 
 
 def test_remote_script_is_scanned_where_od_is_missing(blocked, monkeypatch):

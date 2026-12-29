@@ -23,7 +23,7 @@ def test_pending_refresh_sweep_leaves_waiter_windows_between_holds(tmp_path):
     pool = object.__new__(CredentialPool)
     hold_events = []
 
-    def fake_refresh(entry, *, force):
+    def fake_refresh(entry, *, force, preserve_cooldown=False):
         # Same shape as a real single-use refresh: the cross-process lock is held
         # across the "POST" (the sleep), released only when the entry is done.
         with auth._auth_store_lock(timeout_seconds=30.0, target_path=auth_path):

@@ -55,6 +55,93 @@ def load(tmp_path, monkeypatch):
     auth_mod._codex_quota_probe_cache.clear()
 
 
+@pytest.mark.parametrize("lease", [False, True], ids=["select", "lease"])
+@pytest.mark.parametrize("ttl, expected", [(7200, "codex-0"), (-60, "codex-1")], ids=["renewed", "still-due"])
+def test_fill_first_with_a_due_primary_and_ready_backup(load, monkeypatch, lease, ttl, expected):
+    posts = []
+    renewed = _jwt("A", ttl)
+    backup = _jwt("B", 7200)
+
+    def refresh(access_token, refresh_token, **_kw):
+        posts.append(refresh_token)
+        return {"access_token": renewed, "refresh_token": refresh_token + "-next"}
+
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", refresh)
+    pool = load([_row(0, _jwt("A", -60)), _row(1, backup)])
+
+    chosen = pool.acquire_lease() if lease else pool.select().id
+
+    assert posts == ["rt-0"]
+    assert chosen == expected
+    assert pool.current().id == chosen
+    assert pool.current().access_token == (renewed if chosen == "codex-0" else backup)
+    if lease:
+        assert pool._active_leases == {chosen: 1}
+        pool.release_lease(chosen)
+        assert not pool._active_leases
+    counts = {row["id"]: row.get("request_count", 0) for row in auth_mod.read_credential_pool("openai-codex")}
+    assert counts[chosen] == (0 if lease else 1)
+    assert sum(counts.values()) == counts[chosen]
+
+
+@pytest.mark.parametrize("lease", [False, True], ids=["select", "lease"])
+@pytest.mark.parametrize("late", [False, True], ids=["before-pick", "before-refresh"])
+def test_fill_first_respects_a_peer_quota_hold_during_renewal(load, monkeypatch, lease, late):
+    from agent.credential_pool import load_pool
+
+    pool = load([_row(0, _jwt("A", 60)), _row(1, _jwt("B", 7200))])
+    peer = load_pool(pool.provider)
+    sweep = pool._refresh_pending_entries
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", lambda *_: {
+        "access_token": _jwt("A", 7200), "refresh_token": "rt-next"})
+
+    def hit_limit():
+        peer.mark_exhausted_and_rotate(
+            credential_id="codex-0", status_code=429, failure_reason="rate_limit",
+            error_context={"reason": "usage_limit_reached", "reset_at": time.time() + 3600})
+
+    def hit_limit_then_refresh(pending, **kwargs):
+        hit_limit()
+        sweep(pending, **kwargs)
+
+    if late:
+        monkeypatch.setattr(pool, "_refresh_pending_entries", hit_limit_then_refresh)
+    else:
+        hit_limit()
+
+    chosen = pool.acquire_lease() if lease else pool.select().id
+
+    assert chosen == "codex-1"
+    primary, backup = auth_mod.read_credential_pool(pool.provider)
+    assert (primary["last_status"], primary["last_error_code"]) == ("exhausted", 429)
+    assert primary.get("request_count", 0) == 0
+    assert backup["request_count"] == (1 if lease else 2)  # the peer's rotation counted once
+    if lease:
+        assert pool._active_leases == {chosen: 1}
+        pool.release_lease(chosen)
+
+    # A later quota probe can still reopen the primary.
+    monkeypatch.setattr(auth_mod, "_probe_codex_quota_restored", lambda *_a, **_kw: True)
+    assert pool.select().id == "codex-0"
+
+
+def test_lease_skips_a_row_removed_from_the_store_after_refresh(load, monkeypatch):
+    pool = load([_row(0, _jwt("A", -60)), _row(1, _jwt("B", 7200))])
+    sweep = pool._refresh_pending_entries
+
+    def renew_then_remove(pending, **kwargs):
+        sweep(pending, **kwargs)
+        auth_mod.write_credential_pool(pool.provider, [], removed_ids=["codex-0"])
+
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", lambda *_: {
+        "access_token": _jwt("A", 7200), "refresh_token": "rt-next"})
+    monkeypatch.setattr(pool, "_refresh_pending_entries", renew_then_remove)
+
+    assert pool.acquire_lease() == "codex-1"
+    assert [e.id for e in pool.entries()] == ["codex-1"]
+    pool.release_lease("codex-1")
+
+
 def test_unmatched_rotation_uses_the_one_available_sibling(load):
     now = time.time()
     pool = load([

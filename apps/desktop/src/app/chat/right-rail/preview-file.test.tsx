@@ -11,10 +11,127 @@ import { localPreviewTarget } from '@/lib/local-preview'
 import { setAlwaysExternalLinks } from '@/store/external-links'
 import { selectRightRailTab } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { $previewTabs, $previewTarget, openPreview, previewTabId } from '@/store/preview'
-import { $connection } from '@/store/session'
+import { $previewTabs, $previewTarget, $visiblePreviewTabs, openPreview, previewTabId } from '@/store/preview'
+import { $connection, $selectedStoredSessionId, setSessions } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
 
 import { LocalFilePreview, MarkdownPreview } from './preview-file'
+
+it("keeps a pinned note's diff and links on the note's machine while a local chat is open", async () => {
+  const gitRoot = vi.fn(async () => '/vault')
+  const fileDiff = vi.fn(async () => '@@ -1 +1 @@\n-local\n+private')
+
+  const api = vi.fn(async ({ path }: { connectionId?: string; path: string }) => {
+    if (path.startsWith('/api/fs/git-root')) {
+      return { root: '/vault' }
+    }
+
+    return path.startsWith('/api/git/file-diff')
+      ? { diff: '@@ -1 +1 @@\n-old\n+box line' }
+      : { binary: false, byteSize: 16, language: 'markdown', text: '[next](other.md)' }
+  })
+
+  $previewTabs.set([])
+  vi.stubGlobal('hermesDesktop', { api, git: { fileDiff }, gitRoot })
+  $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+  setSessions([
+    { connection_id: 'local', id: 'here', profile: 'default' } as SessionInfo,
+    { connection_id: 'box', id: 'box-chat', profile: 'default' } as SessionInfo
+  ])
+  $selectedStoredSessionId.set('here')
+
+  try {
+    const path = '/vault/note.md'
+    render(
+      <LocalFilePreview
+        reloadKey={0}
+        sessionId="box-chat"
+        target={{ kind: 'file', label: 'note.md', path, previewKind: 'text', source: path, url: `file://${path}` }}
+      />
+    )
+
+    await screen.findByRole('button', { name: /^diff$/i })
+    expect(gitRoot).not.toHaveBeenCalled()
+    expect(fileDiff).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /^preview$/i }))
+    fireEvent.click(await screen.findByRole('link', { name: 'next' }))
+
+    // Read from Box, yet shown beside the local chat.
+    await waitFor(() =>
+      expect($visiblePreviewTabs.get().map(tab => [tab.target.path, tab.sessionId])).toEqual([
+        ['/vault/other.md', 'box-chat']
+      ])
+    )
+    expect(new Set(api.mock.calls.map(([request]) => request.connectionId))).toEqual(new Set(['box']))
+  } finally {
+    cleanup()
+    vi.unstubAllGlobals()
+    $previewTabs.set([])
+    $connection.set(null)
+    $selectedStoredSessionId.set(null)
+    setSessions([])
+  }
+})
+
+it.each(['section', 'cover.png'])('resolves target.md#%s on the pinned note’s machine', async fragment => {
+  const normalizePreviewTarget = vi.fn((raw: string, cwd: string) => localPreviewTarget(raw, cwd))
+  const api = vi.fn(async ({ path }: { connectionId?: string; path: string }) => {
+    const url = new URL(path, 'https://example.test')
+    const file = url.searchParams.get('path')
+    if (file === '/vault/target.md#cover.png') {
+      return { dataUrl: 'data:image/png;base64,AA==' }
+    }
+    if (file === '/vault/target.md') {
+      return { binary: false, byteSize: 10, text: '## Section' }
+    }
+    throw new Error('File not found')
+  })
+  vi.stubGlobal('hermesDesktop', { api, normalizePreviewTarget })
+  $previewTabs.set([])
+  $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+  setSessions([
+    { connection_id: 'local', id: 'here', profile: 'default' } as SessionInfo,
+    { connection_id: 'box', id: 'box-chat', profile: 'default' } as SessionInfo
+  ])
+  $selectedStoredSessionId.set('here')
+  const scroll = vi.fn()
+  const original = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = scroll
+
+  try {
+    const path = fragment === 'section' ? '/vault/target.md' : '/vault/target.md#cover.png'
+    openPreview(localPreviewTarget(path)!)
+    render(<MarkdownPreview filePath="/vault/note.md" sessionId="box-chat" text={`[go](target.md#${fragment})`} />)
+    fireEvent.click(screen.getByRole('link', { name: 'go' }))
+    await waitFor(() =>
+      expect($visiblePreviewTabs.get().map(tab => [tab.target.path, tab.sessionId, tab.pinned])).toEqual([
+        [path, 'here', false],
+        [path, 'box-chat', true]
+      ])
+    )
+    const tab = $visiblePreviewTabs.get()[1]
+    expect($previewTarget.get()).toBe(tab.target)
+    if (fragment === 'section') {
+      const { container } = render(<LocalFilePreview reloadKey={0} sessionId={tab.sessionId} target={tab.target} />)
+      await waitFor(() => expect(scroll).toHaveBeenCalledOnce())
+      expect(scroll.mock.contexts[0]).toBe(container.querySelector('h2#section'))
+    } else {
+      expect(tab.target.dataUrl).toBe('data:image/png;base64,AA==')
+    }
+    expect(normalizePreviewTarget).not.toHaveBeenCalled()
+    expect(new Set(api.mock.calls.map(([request]) => request.connectionId))).toEqual(new Set(['box']))
+    expect(api.mock.calls.some(([request]) => request.path.includes('session_id=box-chat'))).toBe(true)
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original
+    cleanup()
+    vi.unstubAllGlobals()
+    $previewTabs.set([])
+    $connection.set(null)
+    $selectedStoredSessionId.set(null)
+    setSessions([])
+  }
+})
 
 function Destination() {
   const target = useStore($previewTarget)
@@ -30,9 +147,13 @@ function Destination() {
 describe('MarkdownPreview', () => {
   afterEach(() => {
     cleanup()
+    vi.unstubAllGlobals()
   })
 
   it('renders block and inline math through KaTeX', () => {
+    // Nothing to wait for: every equation counts as in view.
+    vi.stubGlobal('IntersectionObserver', undefined)
+
     // KaTeX marks its output; raw "$" delimiters must be gone.
     const { container } = render(
       <MarkdownPreview

@@ -129,7 +129,7 @@ class LineageRepository(Protocol):
         ...
 
     def resume_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:
-        """The segments a display resume of the session reads, root first: its verified compression lineage (each hop a compression continuation of a parent ended by compression), or the session alone for a fork, reset or tool child, a plain session and an unknown id."""
+        """The segments a display resume of the session reads, root first: its verified compression lineage (each hop a compression continuation of a parent ended by compression, or the empty session Hermes itself moved an overflowing local chat to), or the session alone for a fork, reset or tool child, a plain session and an unknown id."""
         ...
 
     def delegated_child_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:

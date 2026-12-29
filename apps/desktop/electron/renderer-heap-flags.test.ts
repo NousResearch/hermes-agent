@@ -73,6 +73,48 @@ describe('renderer heap flags', () => {
       '--heap_growing_percent=0'
     ])
     expect(jsFlags('', ['--js-flags=--heap-growing-percent=0'])).toEqual(['--heap-growing-percent=0'])
+    // V8 takes one leading dash as well as two: a single-dash user value is the same flag.
+    expect(jsFlags('', ['--js-flags=-heap-growing-percent=0'])).toEqual(['-heap-growing-percent=0'])
+    expect(jsFlags('desktop:\n  electron_flags: ["--js-flags=-heap_growing_percent=0"]\n')).toEqual([
+      '-heap_growing_percent=0'
+    ])
+  })
+
+  it('keeps a commented or blank-line-separated opt-out instead of applying the default over it', () => {
+    const optOut = '    - "--js-flags=--heap-growing-percent=0"'
+
+    const flags = (...lines: string[]) => readDesktopLaunchConfig(lines.join('\n')).electronFlags
+
+    expect(flags('desktop:', '  electron_flags:', "    # back to V8's own behaviour", optOut)).toEqual([
+      '--js-flags=--heap-growing-percent=0'
+    ])
+    expect(flags('desktop:', '  electron_flags:', '', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
+    expect(flags('desktop:', '  electron_flags:', `${optOut}  # off`)).toEqual(['--js-flags=--heap-growing-percent=0'])
+    expect(flags('desktop:', '  electron_flags:', '    - --disable-gpu', '    # memory', optOut)).toEqual([
+      '--disable-gpu',
+      '--js-flags=--heap-growing-percent=0'
+    ])
+    expect(flags('desktop:', '# memory', '  electron_flags:', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
+    expect(flags('desktop:', '  electron_flags: # memory', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
+    // The list ends at the next key, even when a comment sits between them.
+    expect(flags('desktop:', '  electron_flags:', optOut, '  # other list', '  extra_args:', '    - --not-a-flag')).toEqual([
+      '--js-flags=--heap-growing-percent=0'
+    ])
+    // A `#` inside quotes or inside a word is part of the value, not a comment.
+    expect(flags('desktop:', '  electron_flags:', '    - "--user-agent=a #b"  # ua', '    - --foo=a#b')).toEqual([
+      '--user-agent=a #b',
+      '--foo=a#b'
+    ])
+
+    const applied = new Map<string, string | undefined>()
+    applyLaunchSwitches(
+      { appendSwitch: (name, value) => applied.set(name, value) },
+      readDesktopLaunchConfig(
+        ['desktop:', '  electron_flags:', `${optOut}  # off`, '', '  renderer_max_old_space_mb: 2048'].join('\n')
+      ),
+      []
+    )
+    expect(applied.get('js-flags')).toBe('--heap-growing-percent=0 --max-old-space-size=2048')
   })
 
   it('reads the renderer_accessibility opt-out for packaged launches (#118271)', () => {
@@ -110,6 +152,10 @@ describe('renderer heap flags', () => {
     readDesktopLaunchConfig('desktop:\n  font_family: ""\n')
     expect(warn).toHaveBeenCalledTimes(1)
 
+    // Nor is a commented-out key.
+    readDesktopLaunchConfig('desktop:\n#  electron_flags: [--disable-gpu]\n  # renderer_max_old_space_mb: 2048\n  font_family: ""\n')
+    expect(warn).toHaveBeenCalledTimes(1)
+
     warn.mockRestore()
   })
 
@@ -122,5 +168,24 @@ describe('renderer heap flags', () => {
     expect(read('"C:\\\\Git\\\\usr\\\\bin\\\\ssh.exe"')).toBe('C:\\Git\\usr\\bin\\ssh.exe')
     expect(read('""')).toBeUndefined()
     expect(readDesktopLaunchConfig('terminal:\n  ssh_path: C:\\x.exe').sshPath).toBeUndefined()
+    // An apostrophe inside a plain value is literal, so the trailing comment still goes.
+    expect(read("C:\\Users\\O'Brien\\ssh.exe  # note")).toBe("C:\\Users\\O'Brien\\ssh.exe")
+    expect(read('"C:\\\\Git\\\\ssh.exe" # escaped backslashes')).toBe('C:\\Git\\ssh.exe')
+  })
+
+  it('strips trailing comments around apostrophes and escaped quotes in electron_flags', () => {
+    const flags = (...lines: string[]) => readDesktopLaunchConfig(['desktop:', ...lines].join('\n')).electronFlags
+
+    expect(flags("  electron_flags: [--user-agent=O'Brien, --js-flags=--heap-growing-percent=0] # memory")).toEqual([
+      "--user-agent=O'Brien",
+      '--js-flags=--heap-growing-percent=0'
+    ])
+    expect(flags("  electron_flags: --user-agent=O'Brien # replaces --disable-gpu")).toEqual(["--user-agent=O'Brien"])
+    expect(flags('  electron_flags: ["--a #1", \'--b\'] # c')).toEqual(['--a #1', '--b'])
+    // An escaped quote does not close a quoted item, so its `#` stays part of the flag.
+    expect(flags('  electron_flags:', '    - "--user-agent=Team \\"Alpha #1\\""  # ua')).toEqual([
+      '--user-agent=Team \\"Alpha #1\\"'
+    ])
+    expect(flags('  electron_flags:', "    - '--user-agent=it''s #1'  # ua")).toEqual(["--user-agent=it''s #1"])
   })
 })

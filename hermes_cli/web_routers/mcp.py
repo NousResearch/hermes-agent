@@ -303,6 +303,25 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     return flow.snapshot()
 
 
+@router.get("/api/mcp/servers/{name:path}/auth")
+async def mcp_server_sign_in(name: str, request: Request, profile: Optional[str] = None):
+    """Whether *name* has a stored sign-in: after a failed new one, that is the one still in use."""
+    from hermes_cli.mcp_config import stored_sign_in  # health: allow PLC0415 -- as the other MCP routes
+
+    _require_token(request)
+    return {"stored": await asyncio.to_thread(_secret_scoped(profile, lambda: stored_sign_in(name)))}
+
+
+@router.post("/api/mcp/servers/{name:path}/sign-out")
+async def sign_out_mcp_server(name: str, request: Request, profile: Optional[str] = None):
+    """Delete the stored sign-in of *name*, as ``hermes mcp logout`` does. Its configuration stays."""
+    from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- loads the MCP SDK
+
+    _require_token(request)
+    await asyncio.to_thread(_secret_scoped(profile, lambda: get_manager().remove(name)))
+    return {"ok": True}
+
+
 def _lookup_mcp_oauth_flow(flow_id: str, profile: Optional[str]):
     """Return ``flow_id`` only when it belongs to the caller's resolved profile scope. No ``profile``
     is the request's own home (as on the start route), so the comparison always runs."""
@@ -356,11 +375,7 @@ async def mcp_oauth_callback(
             flow for flow in _mcp_oauth_flows.values()
             if flow.server_name == server_name and flow.status == "authorization_required"
         ]
-    flow = next(
-        (c for c in candidates
-         if c.expected_state is not None and state is not None and secrets.compare_digest(c.expected_state, state)),
-        None,
-    )
+    flow = next((c for c in candidates if c.state_matches(state)), None)
     if flow is None:
         return HTMLResponse(
             render_oauth_callback_page(

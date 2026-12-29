@@ -76,11 +76,15 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/hermes/tools
 # names (see .hermes/plans/termux-removal-commit-spec.md).
 # tmux backs the hermes-agent skill's interactive spawning recipe; the runtime
 # user cannot apt-get it later (no root, and the root fs resets on restart).
+# poppler-utils (pdftotext/pdftoppm) for the same reason: read_file's scanned-PDF
+# coverage check and page-render hint, the PDF skills and the pdf.attach RPC call it.
+# poppler-data and a CJK font come along (only Recommends): without them a Chinese,
+# Japanese or Korean PDF that names its font renders blank and still exits 0.
 # libportaudio2 is what the baked [audio-io] extra's sounddevice loads (see
 # python_deps); without it the import fails.
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux \
+    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux poppler-utils poppler-data fonts-wqy-microhei \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 && \
     rm -rf /var/lib/apt/lists/*
 

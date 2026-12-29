@@ -436,6 +436,7 @@ class CLISessionMixin:
     def show_history(self):
         """Display conversation history."""
         from cli import _cli_visible_print
+        from hermes_cli.cli_agent_setup_mixin import _user_row_text
         if not self.conversation_history:
             if not self._show_recent_sessions(reason="history"):
                 _cli_visible_print(t("cli.session.history_empty"))
@@ -478,10 +479,12 @@ class CLISessionMixin:
                 continue
             if role not in {"user", "assistant"}:
                 continue
+            content = _user_row_text(msg) if role == "user" else msg.get("content")
+            if role == "user" and content is None:
+                continue  # a row only the model reads
             flush_tool_summary()
             visible_index += 1
 
-            content = msg.get("content")
             content_text = "" if content is None else str(content)
             preview = content_text[:preview_limit]
             suffix = "..." if len(content_text) > preview_limit else ""
@@ -579,7 +582,7 @@ class CLISessionMixin:
         _boundary_snapshot = None
         if self.agent:
             # The user ended this chat: its prepared summary must not be saved for it at the boundary below.
-            from agent.compaction.prepared_compaction import forget_for_agent
+            from agent.compaction.modes.prepared import forget_for_agent
             forget_for_agent(getattr(self, "agent", None))
             if self.conversation_history:
                 # Context-engine boundary now; provider extraction is queued below (after
@@ -782,7 +785,7 @@ class CLISessionMixin:
         if agent is None:
             return
         # The agent keeps the session: a prepared summary of cut messages must not block a fresh one.
-        from agent.compaction.prepared_compaction import revalidate_for_agent
+        from agent.compaction.modes.prepared import revalidate_for_agent
         revalidate_for_agent(agent)
         if invalidate_prompt and hasattr(agent, "_invalidate_system_prompt"):
             with contextlib.suppress(Exception):
@@ -1004,8 +1007,8 @@ class CLISessionMixin:
         No ``compression_enabled`` gate: that flag disables *automatic* compaction only, and
         the context-overflow error path directs users here when it is off.
         """
-        from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.compaction.conversation_compression_manual import (
+        from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+        from agent.compaction.modes.manual import (
             AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args, render_compress_result)
 
         if len(self.conversation_history or ()) < MIN_MESSAGES:

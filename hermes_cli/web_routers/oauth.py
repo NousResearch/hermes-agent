@@ -19,7 +19,7 @@ from hermes_cli.auth_constants import _codex_err
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_oauth import (  # session registry re-exported: tests and callers use these names
     _drop_oauth_session, _external_process_cli_command, _gc_oauth_sessions, _new_oauth_session, _oauth_profile_name,
-    _oauth_sessions, _oauth_sessions_lock, _scoped_card, _start_poller, _track_oauth_setup, _truncate_token,
+    _oauth_sessions, _oauth_sessions_lock, _profile_cli_command, _scoped_card, _start_poller, _track_oauth_setup, _truncate_token,
     is_hermes_minted_anthropic_oauth, login_inherited_from_root, own_credential_pool,
 )
 from hermes_cli.web_models import OAuthStartBody, OAuthSubmitBody
@@ -363,6 +363,22 @@ def _resolve_provider_status(provider_id: str, status_fn) -> dict[str, Any]:
     return status
 
 
+def _status_and_command(p: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """A card's status and sign-in command. Both read the login store, so one that can't be read
+    fails this card's check (and leaves its command unpinned) instead of the whole list."""
+    command = _external_process_cli_command(p["id"], p["cli_command"])
+    status: dict[str, Any] = {}
+    try:
+        status = _resolve_provider_status(p["id"], p.get("status_fn"))
+        return status, _profile_cli_command(p["id"], command)
+    except OSError as e:
+        # A login found outside the store (its own file, an env var) is still connected.
+        if not (status.get("logged_in") or status.get("check_failed")):
+            _log.warning("login store check for %s failed: %s", p["id"], e)
+            status = {"logged_in": False, "check_failed": True, "error": str(e)}
+        return status, command
+
+
 def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
     """Dispatch to the right status helper for an OAuth provider entry."""
     try:
@@ -393,7 +409,10 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
                 card["auth_verified"] = bool(raw["auth_verified"])
             return card
     except Exception as e:
-        return {"logged_in": False, "error": str(e)}
+        # Not a sign-out: the login could not be read. ``logged_in`` stays False for older apps;
+        # ``check_failed`` lets the app say so instead of offering a fresh sign-in over a good login.
+        _log.warning("sign-in status check for %s failed: %s", provider_id, e)
+        return {"logged_in": False, "check_failed": True, "error": str(e)}
     return {"logged_in": False}
 
 
@@ -693,11 +712,11 @@ async def list_oauth_providers(profile: Optional[str] = None):
     def _run():
         providers = []
         for p in _build_oauth_catalog():
-            status = _resolve_provider_status(p["id"], p.get("status_fn"))
+            status, cli_command = _status_and_command(p)
             disconnect_hint = _oauth_provider_disconnect_hint(p, status)
             providers.append({
                 "id": p["id"], "name": p["name"], "flow": p["flow"],
-                "cli_command": _external_process_cli_command(p["id"], p["cli_command"]),
+                "cli_command": cli_command,
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
                 "disconnect_command": _oauth_provider_disconnect_command(p),
                 "disconnectable": disconnect_hint is None, "status": status, **p.get("card_extras", {}),

@@ -180,6 +180,21 @@ def _truncate_head_tail(output: str, hide=None, at_least: int = 0) -> str:
     return truncate_middle(output, max(get_max_bytes(), at_least), hide or redact_terminal_output)
 
 
+def _error_json(error: str, *, exit_code: int = -1, status: Optional[str] = None, **extra) -> str:
+    """The terminal error envelope: ``output``/``exit_code``/``error`` (+ ``status``, extras)."""
+    body: dict[str, Any] = {"output": "", "exit_code": exit_code, "error": error}
+    if status is not None:
+        body["status"] = status
+    body.update(extra)
+    return json.dumps(body, ensure_ascii=False)
+
+
+def _stopped_before_start() -> str:
+    """Result for an approved command that an explicit stop reached before it started."""
+    return _error_json("The command did not run: a stop was requested before it started.",
+                       exit_code=130, status="interrupted", executed=False)
+
+
 def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Optional[str]:
     """Recovery hints for well-known failure shapes (tools/terminal_hints.py);
     on rc=0, warn when a pipeline tail / `|| echo` may mask an upstream
@@ -235,6 +250,39 @@ def _verification_evidence(command, cwd, session_id, returncode, output, pipelin
     return None
 
 
+def model_facing_output(command: str, output: str, returncode: Optional[int], effective_task_id: str,
+                        env_type: str, *, at_least: int = 0) -> str:
+    """Hook, head/tail window, ANSI strip and secret redaction for command output the model sees.
+
+    Shared by a completed foreground result and one yielded to the background mid-run
+    (``returncode`` None, as the background-process seam passes it), so a secret printed before
+    a yield is masked exactly as it is in a completed result (#160036). ``at_least`` widens the
+    window to an output already cut once: a mask can be longer than its secret, and that is no
+    reason to cut again.
+    """
+    from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    hide = partial(redact_terminal_output, command=command)
+    output = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
+    output = _truncate_head_tail(output, hide, at_least)
+    # Strip ANSI so the model never copies escapes into file writes, then
+    # redact secrets; redact_terminal_output is command-aware (env-dump
+    # commands get the KEY=value pass, source/config dumps skip it).
+    output = strip_codes(output, hide)
+    # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
+    # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump
+    # commands (env/printenv/set/export/declare) the output IS a KEY=value credential dump, so
+    # redact_terminal_output runs the ENV pass (code_file=False) to mask opaque tokens with no vendor
+    # prefix. Real prefixes, auth headers, JWTs, private keys are masked in both modes. See issue #43025.
+    return hide(output.strip()) if output else ""
+
+
+def yielded_output(command: str, result: dict, effective_task_id: str, env_type: str) -> str:
+    """What a command handed to the background mid-run had printed, as the model sees it. The wait already cut
+    it to the window and left out any secret at a cut, so it is not cut again; there is no exit status yet."""
+    so_far = result.get("output", "")
+    return model_facing_output(command, so_far, None, effective_task_id, env_type, at_least=len(so_far))
+
+
 def finalize_foreground_result(
     *, command: str, result: dict, env: Any, env_type: str, effective_task_id: str,
     task_id: Optional[str], session_id: Optional[str], session_key: str,
@@ -271,18 +319,7 @@ def finalize_foreground_result(
         output = cut.sealed(output, hide)
         cut_length = len(output)  # a mask can be longer than its secret: not a reason to cut again
     output, sudo_auth_failed, sudo_cache_cleared = _sudo_annotations(command, output, env_type, result.get("raw_signals", ()))
-    output = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
-    output = _truncate_head_tail(output, hide, cut_length)
-    # Strip ANSI so the model never copies escapes into file writes, then
-    # redact secrets; redact_terminal_output is command-aware (env-dump
-    # commands get the KEY=value pass, source/config dumps skip it).
-    output = strip_codes(output, hide)
-    # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
-    # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump
-    # commands (env/printenv/set/export/declare) the output IS a KEY=value credential dump, so
-    # redact_terminal_output runs the ENV pass (code_file=False) to mask opaque tokens with no vendor
-    # prefix. Real prefixes, auth headers, JWTs, private keys are masked in both modes. See issue #43025.
-    output = hide(output.strip()) if output else ""
+    output = model_facing_output(command, output, returncode, effective_task_id, env_type, at_least=cut_length)
 
     exit_note = _interpret_exit_code(command, returncode)
     failure_hint = _failure_hint(command, returncode, output, exit_note)

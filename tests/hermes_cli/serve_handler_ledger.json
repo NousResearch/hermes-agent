@@ -2,10 +2,10 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 396
+   "undecided": 395
   },
   "rpc": {
-   "authority": 132,
+   "authority": 134,
    "keep-host-wide": 1,
    "undecided": 184
   },
@@ -139,6 +139,7 @@
   {"current_path": "hermes_cli.web_routers.mcp:mcp_oauth_callback", "decision": "undecided", "handler": "GET /api/mcp/oauth/callback/{server_name:path}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:mcp_oauth_flow_status", "decision": "undecided", "handler": "GET /api/mcp/oauth/flows/{flow_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:list_mcp_servers", "decision": "undecided", "handler": "GET /api/mcp/servers", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.mcp:mcp_server_sign_in", "decision": "undecided", "handler": "GET /api/mcp/servers/{name:path}/auth", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:get_media", "decision": "undecided", "handler": "GET /api/media", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:proxy_remote_media", "decision": "undecided", "handler": "GET /api/media/proxy", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:get_memory_status", "decision": "undecided", "handler": "GET /api/memory", "kind": "http", "ref": ""},
@@ -220,10 +221,7 @@
   {"current_path": "hermes_cli.web_routers.webapp:launch_page", "decision": "undecided", "handler": "GET /webapp/launch", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp:child_window_page", "decision": "undecided", "handler": "GET /webapp/window", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_server_dashboard:mount_spa.<locals>.no_frontend", "decision": "undecided", "handler": "GET /{full_path:path}", "kind": "http", "ref": ""},
-  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.swagger_ui_html", "decision": "undecided", "handler": "GET HEAD /docs", "kind": "http", "ref": ""},
-  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.swagger_ui_redirect", "decision": "undecided", "handler": "GET HEAD /docs/oauth2-redirect", "kind": "http", "ref": ""},
-  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.openapi", "decision": "undecided", "handler": "GET HEAD /openapi.json", "kind": "http", "ref": ""},
-  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.redoc_html", "decision": "undecided", "handler": "GET HEAD /redoc", "kind": "http", "ref": ""},
+  {"current_path": "fastapi.applications:FastAPI.setup.<locals>.openapi", "decision": "undecided", "handler": "GET HEAD /api/openapi.json", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:stream_managed_file", "decision": "undecided", "handler": "HEAD /api/files/stream", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_download", "decision": "undecided", "handler": "HEAD /api/fs/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:rename_profile_endpoint", "decision": "undecided", "handler": "PATCH /api/profiles/{name}", "kind": "http", "ref": ""},
@@ -312,6 +310,7 @@
   {"current_path": "hermes_cli.web_routers.mcp:install_removed_catalog_entry", "decision": "undecided", "handler": "POST /api/mcp/catalog/install", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:add_mcp_server", "decision": "undecided", "handler": "POST /api/mcp/servers", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:auth_mcp_server", "decision": "undecided", "handler": "POST /api/mcp/servers/{name:path}/auth", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.mcp:sign_out_mcp_server", "decision": "undecided", "handler": "POST /api/mcp/servers/{name:path}/sign-out", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:test_mcp_server", "decision": "undecided", "handler": "POST /api/mcp/servers/{name:path}/test", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.memory_pending:approve_pending_memory", "decision": "undecided", "handler": "POST /api/memory/pending/{pending_id}/approve", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.memory_pending:discard_pending_memory", "decision": "undecided", "handler": "POST /api/memory/pending/{pending_id}/discard", "kind": "http", "ref": ""},
@@ -528,6 +527,7 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.send", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.state", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.stop", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.workspace.set", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "handoff.fail", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "handoff.request", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "handoff.state", "kind": "rpc", "ref": ""},
@@ -629,6 +629,7 @@
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.replace_queued", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.resolve_unknown", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.resume_queue", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.send_queued_next", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.steer_queued", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "prompt.submit", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "provider.auth.refresh", "kind": "rpc", "ref": "D3"},

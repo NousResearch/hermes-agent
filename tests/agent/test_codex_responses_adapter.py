@@ -1,10 +1,15 @@
 import base64
+import itertools
+import json
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from agent.message_sanitization import coerce_tool_name
 from agent.codex_responses_adapter import (
+    CitationStreamScrubber,
     _chat_content_to_responses_parts,
     _chat_messages_to_responses_input,
     _classify_responses_issuer,
@@ -12,6 +17,7 @@ from agent.codex_responses_adapter import (
     _neutralize_harmony_tokens,
     _preflight_codex_api_kwargs,
     _preflight_codex_input_items,
+    strip_citation_markers,
 )
 
 
@@ -128,6 +134,29 @@ def test_unsupported_inline_image_downgrades_to_text_in_message_and_tool_output(
     # ``image/jpg`` is the JPEG alias every other image site accepts — it must still go as input_image.
     jpg = _chat_content_to_responses_parts([{"type": "image_url", "image_url": "data:image/jpg;base64,/9j/4AAQ"}])
     assert jpg == [{"type": "input_image", "image_url": "data:image/jpg;base64,/9j/4AAQ"}]
+
+
+def test_xai_gif_is_reencoded_to_png_and_other_backends_keep_it():
+    """xAI decodes only JPG/PNG/WebP/ICO: a GIF 400s ``invalid_image``, the corrupt-image recovery
+    strips it, and the model answers as if nothing was attached. On the xAI issuer every GIF carrier
+    (user turn, tool result) goes out as PNG; backends that decode GIF still receive the original."""
+    import base64, io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (0, 0, 255)).save(buf, format="GIF")
+    gif = "data:image/gif;base64," + base64.b64encode(buf.getvalue()).decode()
+    messages = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": gif}}]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_v1", "type": "function", "function": {"name": "vision_analyze", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_v1", "content": [{"type": "image_url", "image_url": {"url": gif}}]},
+    ]
+    xai = _chat_messages_to_responses_input(messages, current_issuer_kind="xai_responses")
+    sent = [xai[0]["content"][0]["image_url"], xai[-1]["output"][0]["image_url"]]
+    assert all(url.startswith("data:image/png;base64,") for url in sent), sent
+    assert Image.open(io.BytesIO(base64.b64decode(sent[0].partition(",")[2]))).convert("RGB").getpixel((0, 0)) == (0, 0, 255)
+    other = _chat_messages_to_responses_input(messages, current_issuer_kind="codex_backend")
+    assert other[0]["content"][0]["image_url"] == gif
 
 
 def test_inline_svg_is_rasterized_to_png_when_a_rasterizer_exists(monkeypatch):
@@ -808,7 +837,7 @@ def test_chat_messages_to_responses_input_drops_foreign_id_for_codex_backend():
 
 @pytest.mark.parametrize("persisted_flag", [True, False], ids=["tagged", "content_only"])
 def test_responses_replays_merged_assistant_summary(persisted_flag):
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER,
         _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
     )
@@ -1166,3 +1195,73 @@ def test_preflight_accepts_developer_role_and_omitted_instructions():
             "input": [{"role": "system", "content": "bad"}],
             "store": False,
         })
+
+
+_CITE = "\ue200cite\ue202turn0search1\ue201"
+_CITED = f"Price is 89 EUR {_CITE} today.\nSee the table{_CITE}.\n    {_CITE}indented\nglyph \ue0a0 kept"
+_CITE_CLEAN = "Price is 89 EUR today.\nSee the table.\n    indented\nglyph \ue0a0 kept"
+
+
+def test_chatgpt_citation_tokens_never_reach_content_stored_items_or_replay():
+    """#168151: the tokens are dropped from the answer and its replay items, and history stored
+    before the fix replays clean (the model otherwise copies its own markers into later answers)."""
+    part = SimpleNamespace(type="output_text", text=_CITED, annotations=[])
+    item = SimpleNamespace(type="message", role="assistant", status="completed", phase="final_answer", id="msg_1", content=[part])
+    msg, _ = _normalize_codex_response(
+        SimpleNamespace(status="completed", output=[item], output_text=_CITED, incomplete_details=None, error=None),
+        issuer_kind="codex_backend",
+    )
+    assert msg.content == _CITE_CLEAN
+    assert msg.codex_message_items[0]["content"][0]["text"] == _CITE_CLEAN
+    stored = {"type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": _CITED}]}
+    history = [
+        {"role": "user", "content": "q"}, {"role": "assistant", "content": _CITED, "codex_message_items": [stored]},
+        {"role": "assistant", "content": _CITED}, {"role": "user", "content": "q2"},
+    ]
+    wire = json.dumps(_chat_messages_to_responses_input(history, current_issuer_kind="codex_backend"), ensure_ascii=False)
+    assert "\ue200" not in wire and "\ue201" not in wire and "\ue0a0" in wire
+
+
+_CITED_TEXT = st.lists(st.one_of(
+    st.text(alphabet="ab \t\n\ue200\ue201\ue202\ue002\ue0a0", max_size=6),
+    st.just(_CITE), st.just("\ue200citeturn0search0\ue201"), st.just("\ue002REFab12\ue003"),
+), max_size=6).map("".join)
+
+
+@given(text=_CITED_TEXT, cuts=st.lists(st.integers(0, 80), max_size=6))
+@example(text=_CITED, cuts=[3, 17, 30])
+@example(text=f"two {_CITE} {_CITE} done", cuts=[5, 6, 20])
+@example(text=f"{_CITE} {_CITE}x", cuts=[len(_CITE)])
+@example(text="lone \ue200 opener\nmore", cuts=[6])
+def test_citation_stream_scrubber_matches_whole_text_strip_for_any_split(text, cuts):
+    edges = [0, *sorted(min(cut, len(text)) for cut in cuts), len(text)]
+    scrubber = CitationStreamScrubber()
+    streamed = "".join(scrubber.feed(text[i:j]) for i, j in itertools.pairwise(edges)) + scrubber.flush()
+    assert streamed == strip_citation_markers(text)
+
+
+@given(text=st.text(alphabet=st.characters(blacklist_characters="\ue201\ue003", blacklist_categories=("Cs",))))
+@example(text="icon \ue200 and \ue202, tabs\t and  spaces ")
+def test_text_without_a_whole_citation_token_loses_no_character(text):
+    assert strip_citation_markers(text) == text
+    scrubber = CitationStreamScrubber()
+    assert "".join(map(scrubber.feed, text)) + scrubber.flush() == text
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_codex_commentary_reaches_the_display_as_it_is_stored(streamed):
+    """A raw live copy next to a cleaned stored one showed the citation code, then the same message again."""
+    from agent.codex_runtime import _consume_codex_event_stream
+
+    text = f"Found it {_CITE}."
+    done = {"type": "message", "role": "assistant", "phase": "commentary", "id": "c1", "status": "completed",
+            "content": [{"type": "output_text", "text": text}]}
+    events = [{"type": "response.output_item.added", "output_index": 0, "item": {**done, "content": []}}]
+    if streamed:
+        events += [{"type": "response.output_text.delta", "output_index": 0, "item_id": "c1", "delta": piece}
+                   for piece in (text[:14], text[14:])]
+    events += [{"type": "response.output_item.done", "output_index": 0, "item": done},
+               {"type": "response.completed", "response": {"id": "r", "status": "completed"}}]
+    live: list[str] = []
+    _consume_codex_event_stream(iter(events), model="m", on_commentary_message=live.append)
+    assert live == [strip_citation_markers(text)] == ["Found it."]

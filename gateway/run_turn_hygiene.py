@@ -11,10 +11,11 @@ import os
 import queue
 import threading
 import time
-from agent.compaction.compression_lock_attestation import deferred_session, is_in_place_fenced
+from agent.compaction.persistence.locks import deferred_session, is_in_place_fenced
 from agent.i18n import t
-from agent.compaction.prepared_compaction import hand_over, release_for_agent
+from agent.compaction.modes.prepared import hand_over, release_for_agent
 from agent.session_activity import format_iteration_progress
+from bisect import bisect_left
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
@@ -59,6 +60,104 @@ def _fits_snapshot(hs, plan, history, event, reserve: int = 0) -> bool:
         return False
     fresh = estimate_messages_tokens_rough(history)
     return 0 < max(fresh, plan.approx_tokens) + len(event.text.encode()) + reserve < plan.warn_token_threshold
+
+
+def compaction_agent_scope(source: Optional[SessionSource], session_key: str) -> dict[str, Any]:
+    """Constructor kwargs that tell a temporary compaction agent's memory provider the truth: the
+    conversation's own platform and identity (so a checkpoint lands in that user's/chat's scope) and
+    ``agent_context="flush"`` (a host helper running no turns, never a new primary session)."""
+    from gateway.run import _platform_config_key
+    scope: dict[str, Any] = {"gateway_session_key": session_key, "memory_agent_context": "flush"}
+    if source is not None:
+        if source.platform:
+            scope["platform"] = _platform_config_key(source.platform)
+        for name in ("user_id", "user_id_alt", "user_name", "chat_id", "chat_name", "chat_type", "thread_id"):
+            scope[name] = getattr(source, name, None)
+    return scope
+
+
+# Setup/prefix rows rather than conversation: the agent rebuilds its own system prompt, and a
+# transcript meta row is logging-only — neither reaches the model, but both are the head a
+# fail-closed payload keeps.
+_HYGIENE_SETUP_ROLES = ("system", "session_meta")
+
+
+def _handoff_rows(history: list[Any], end: int, marked: list[int]) -> set[int]:
+    """Indices of the newest *marked* row before *end*, with what it needs to stand alone: a row in a
+    tool round keeps the whole round, an assistant row keeps the user row before it (#121880)."""
+    position = bisect_left(marked, end)
+    if not position:
+        return set()
+    index = marked[position - 1]
+    while index > 0 and history[index].get("role") == "tool":
+        index -= 1
+    keep = {index}
+    if history[index].get("role") == "assistant":
+        keep.update([i for i in range(index) if history[i].get("role") == "user"][-1:])
+        for i in range(index + 1, len(history)):
+            if history[i].get("role") != "tool":
+                break
+            keep.add(i)
+    return keep
+
+
+def _bound_with_handoff(history: list[Any], head_end: int, room: int) -> list[Any] | None:
+    """*history* cut to *room* rows after its setup head, keeping the compaction summary and provider
+    checkpoint the cut would drop, the newest user row, and the newest rows. None when none of them fits.
+
+    The kept rows open on a user row, so the tail may resume at any whole tool round: a chat that is one
+    long tool loop keeps its recent work instead of losing it to the search for a later user row.
+    """
+    from session_rules.checkpoints import has_compaction_checkpoint
+    from session_rules.turns import _is_context_summary_message
+
+    summaries = [i for i, row in enumerate(history) if _is_context_summary_message(row)]
+    checkpoints = [i for i, row in enumerate(history) if has_compaction_checkpoint(row.get("codex_reasoning_items"))]
+    newest_user = max((i for i, row in enumerate(history) if row.get("role") == "user"), default=None)
+    for wanted in ((summaries, checkpoints), (summaries,), (checkpoints,)):
+        if not any(wanted):
+            continue
+        for start in range(max(head_end, len(history) - room), len(history)):
+            if history[start].get("role") == "tool":
+                continue
+            keep = set().union(*(_handoff_rows(history, start, marked) for marked in wanted))
+            if not keep:
+                if history[start].get("role") == "user":
+                    break  # the plain cut starts here and drops no handoff
+                continue
+            if newest_user is not None and newest_user < start:
+                keep.add(newest_user)
+            keep = {i for i in keep if head_end <= i < start}
+            if len(keep) > room * 3 // 4:
+                break  # too large to leave room for recent work: try a smaller handoff
+            if len(keep) + len(history) - start <= room and history[min(keep, default=start)].get("role") == "user":
+                return history[:head_end] + [history[i] for i in sorted(keep)] + history[start:]
+    return None
+
+
+def bound_model_input_without_hygiene(history: list[Any], limit: int) -> list[Any]:
+    """Fail-closed in-context bound for a turn where hygiene has not landed (#111988).
+
+    Keeps leading setup rows, the compaction summary/checkpoint the cut would drop (see
+    ``_bound_with_handoff``) and the newest tail, total <= ``limit``. Without a summary the tail starts at
+    a ``user`` turn (setup rows only when no user turn fits). Deterministic and payload-only; returns
+    ``history`` unchanged when nothing needs dropping.
+    """
+    if len(history) <= limit:
+        return history
+    head_end = 0
+    while (head_end < len(history) and isinstance(history[head_end], dict)
+           and history[head_end].get("role") in _HYGIENE_SETUP_ROLES):
+        head_end += 1
+    head_end = min(head_end, limit - 1)
+    if (bounded := _bound_with_handoff(history, head_end, limit - head_end)) is not None:
+        return bounded
+    tail_start = len(history) - (limit - head_end)
+    # Start the kept tail at a user turn: never open on a tool result or assistant(tool_calls) (#121880).
+    while (tail_start < len(history) and isinstance(history[tail_start], dict)
+           and history[tail_start].get("role") != "user"):
+        tail_start += 1
+    return history[:head_end] + history[tail_start:]
 
 
 class GatewayTurnHygieneMixin:
@@ -282,7 +381,7 @@ class GatewayTurnHygieneMixin:
         transcript; raises ``HygieneTurnHoldExceeded`` (turn-hold budget) or
         ``asyncio.TimeoutError`` (idle/ceiling/fence cancel) for the caller's handlers. Idle timeout
         (fence ticks per streamed token) + hard ceiling (moved back by prompt reading) + turn-hold cap."""
-        from agent.compaction.conversation_compression_deadline import effective_ceiling
+        from agent.compaction.persistence.locks import effective_ceiling
         from gateway.run import HygieneTurnHoldExceeded, hygiene_wait_should_extend
         fence = attempt.commit_fence
         while True:
@@ -737,7 +836,7 @@ class GatewayTurnHygieneMixin:
             _hyg_codex_outcome, session_entry.session_id, _hyg_codex_auto, f"{plan.approx_tokens:,}",
         )
 
-    async def _hmwa_hygiene_build_agent(self, _hyg_model, _hyg_runtime, session_entry):
+    async def _hmwa_hygiene_build_agent(self, _hyg_model, _hyg_runtime, session_entry, source=None, session_key=""):
         """Build the detached hygiene ``AIAgent`` with the live session's system prompt. Returns
         ``(agent, storage interface handle)``."""
         from gateway.run import _GATEWAY_HYGIENE_PLATFORM, _seed_hygiene_system_prompt
@@ -766,6 +865,7 @@ class GatewayTurnHygieneMixin:
             **_hyg_runtime, model=_hyg_model, max_iterations=4, quiet_mode=True,
             skip_memory=not _hyg_checkpoint_required, enabled_toolsets=["memory"],
             session_id=session_entry.session_id, persistence=_hyg_session_db,
+            **compaction_agent_scope(source, session_key),
         )
         _seed_hygiene_system_prompt(_hyg_agent, _hyg_session_row)
         # The stamp only marks this agent as no real surface. Since #104414 Platform is not a
@@ -782,14 +882,15 @@ class GatewayTurnHygieneMixin:
         """Run one detached hygiene compression attempt end to end; publishes the transcript to
         continue with (compressed or original) on ``attempt.history``."""
         from gateway.run import HygieneTurnHoldExceeded
-        from agent.conversation_compression import CompressionCommitFence
-        _hyg_agent, _hyg_session_db = await self._hmwa_hygiene_build_agent(_hyg_model, _hyg_runtime, session_entry)
+        from agent.compaction.conversation_compression import CompressionCommitFence
+        _hyg_agent, _hyg_session_db = await self._hmwa_hygiene_build_agent(
+            _hyg_model, _hyg_runtime, session_entry, source, session_key)
         attempt.agent = _hyg_agent
         try:
             _hyg_engine = getattr(_hyg_agent, "context_compressor", None)
             _bind_hyg_state = getattr(_hyg_engine, "bind_session_state", None)
             if callable(_bind_hyg_state):
-                from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+                from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
 
                 # A plugin engine rebinds the SessionDB the agent bound it with, which the agent's close() closes.
                 _bind_hyg_state(context_engine_session_db(_hyg_agent, _hyg_session_db), session_entry.session_id,
@@ -937,7 +1038,6 @@ class GatewayTurnHygieneMixin:
     def _bound_hygiene_payload(history, hs, session_entry):
         """``bound_model_input_without_hygiene`` over ``hs.hard_msg_limit``, with one INFO line when the
         cut is real. Below the limit this is the identity — no allocation, no behaviour change."""
-        from gateway.run_turn import bound_model_input_without_hygiene
         bounded = bound_model_input_without_hygiene(history, hs.hard_msg_limit)
         if bounded is not history:
             logger.info(

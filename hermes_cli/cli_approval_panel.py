@@ -153,8 +153,7 @@ def approval_digit(cli, idx: int, event) -> None:
             state["kept"].symmetric_difference_update({shown[idx].index})
         event.app.invalidate()
         return
-    if state and idx < len(state["choices"]):
-        state["selected"] = idx
+    if cli._approval_pick(idx):
         cli._handle_approval_selection()
         event.app.invalidate()
 

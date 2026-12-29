@@ -225,7 +225,7 @@ def test_plugin_context_engine_runs_through_the_same_adapter():
 
 
 def test_default_compressor_runs_through_the_same_adapter():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     comp = ContextCompressor(model="test-model", config_context_length=128_000, quiet_mode=True)
     session = CompactionSession(comp.policy)
@@ -241,11 +241,11 @@ def test_lazy_package_import_keeps_heavy_engines_unloaded():
         "import sys; "
         "from agent.compaction import CompactionSession, CompactionOutcome, CompactionReport, CompactionPolicy; "
         "import agent.compaction.session; "
-        "assert 'agent.context_compressor' not in sys.modules; "
-        "assert 'agent.conversation_compression' not in sys.modules; "
+        "assert 'agent.compaction.context_compressor' not in sys.modules; "
+        "assert 'agent.compaction.conversation_compression' not in sys.modules; "
         "s = CompactionSession(CompactionPolicy.from_config(None)); s.reset(); "
         "assert CompactionOutcome.COMPACTED == 'compacted'; "
-        "assert 'agent.context_compressor' not in sys.modules"
+        "assert 'agent.compaction.context_compressor' not in sys.modules"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr

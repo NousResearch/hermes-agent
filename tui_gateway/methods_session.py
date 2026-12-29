@@ -7,6 +7,7 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
+from .methods_profiles import _session_row_summary
 from .resume import child_history as _resume_child_history
 from .resume import read_with_retry as _resume_read_with_retry
 from .resume import read_history as _resume_read_history
@@ -96,22 +97,6 @@ def _cwd_info(session: dict, cwd: str, branch=None) -> dict:
     return {"cwd": cwd, "branch": git_probe.branch(cwd) if branch is None else branch,
             "project": _project_info_for_cwd(cwd), "lazy": True,
             "desktop_contract": DESKTOP_BACKEND_CONTRACT}
-
-
-def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=None, persistence=None) -> dict:
-    """Compact session.list row; ``tip_row``/``resolved_id`` come from the compression tip.
-    ``persistence`` adds ``live_message_count`` (see ``_display_count_field``)."""
-    tip_row = tip_row or row
-    return {"id": row["id"], **({} if resolved_id is None else {"resolved_id": resolved_id}),
-            "title": row.get("title") or "", "preview": tip_row.get("preview") or "",
-            "started_at": row.get("started_at") or 0, "message_count": tip_row.get("message_count") or 0,
-            "source": row.get("source") or "",
-            # Durable lineage root for compressed conversations — the same field REST
-            # projects (api_server._session_response); RPC consumers (desktop pinning /
-            # lineage dedup) group on it. #66663.
-            "_lineage_root_id": row.get("_lineage_root_id"),
-            **({} if persistence is None
-               else _display_count_field(persistence, row["id"] if resolved_id is None else resolved_id))}
 
 
 def _row_of(record) -> dict | None:
@@ -436,6 +421,11 @@ def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
         # Real compression continuation only: the resolver's unmarked-child fallback could redirect Bot Chat.
         tip = persistence.lineage.tip(row["id"]) or row["id"]
     tip_row = (_row_of(persistence.sessions.get(tip)) or row) if tip != row["id"] else row
+    # ``as_session_row()`` carries the ``last_read_at`` watermark but not the listing's derived
+    # ``unread`` flag; take it from the live tip's listing summary so this row matches session.list.
+    tip_summary = persistence.sessions.summary(tip, compact_rows=True)
+    if tip_summary is not None:
+        tip_row = {**tip_row, "unread": tip_summary.unread}
     return _ok(rid, {"sessions": [_session_row_summary(row, tip_row=tip_row, resolved_id=tip,
                                                        persistence=persistence)]})
 
@@ -1372,7 +1362,7 @@ def _(rid, params: dict, session: dict) -> dict:
     # whose get_secret read fails closed once this process multiplexes (#112927).
     tokens = _set_session_context(session["session_key"])
     try:
-        from agent.compaction.context_breakdown import compute_session_context_breakdown
+        from agent.compaction.ui.display import compute_session_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         with _session_profile_runtime_scope(session):
             payload = compute_session_context_breakdown(agent, history)
@@ -1931,8 +1921,8 @@ def _save_via_compute_host(rid, params: dict) -> dict:
 
 def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
     """In-process ``session.compress``: status pinned "compressing", then the before/after summary + messages."""
-    from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.compaction.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.ui.display import summarize_manual_compression
     from agent.model_metadata import estimate_request_tokens_rough
     with session["history_lock"]:
         before_messages = list(session.get("history", []))
@@ -1997,10 +1987,10 @@ def _(rid, params: dict) -> dict:
         return _session_not_owned_err(rid, e)
     except CompressionLockHeld as e:
         _status_update(sid, "ready")
-        from agent.compaction.manual_compression_feedback import describe_compression_lock_skip
+        from agent.compaction.ui.display import describe_compression_lock_skip
         return _ok(rid, {"compressed": False, "lock_held": True, "message": describe_compression_lock_skip(e.holder)})
     except Exception as e:
-        from agent.conversation_compression import finalize_context_engine_compression_notification
+        from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
         finalize_context_engine_compression_notification(session["agent"], committed=False)
         return _err(rid, 5005, str(e))
 

@@ -68,6 +68,10 @@ for `install.ps1`, or set `HERMES_INSTALL_CHANNEL=main` before an
 Windows Store, MSIX and bundled desktop installs are unaffected; their channel
 is baked into the package (see below).
 
+:::tip
+`hermes update` automatically detects new configuration options and prompts you to add them. If you skipped that prompt, you can manually run `hermes config check` to see missing options, then `hermes config migrate` to interactively add them.
+:::
+
 ### Bundled desktop updates
 
 Packaged desktop bundles require **macOS 13 Ventura or later on Apple Silicon
@@ -86,6 +90,11 @@ stopping app-owned backends, then hands off to Windows to register and relaunch
 the updated version. A detached waiter attempts automatic relaunch after the
 package version changes. A waiter-registration failure produces a manual-reopen
 warning.
+
+Windows can replace the app only once its gateway has stopped. If Hermes is
+working when you choose **Restart to update**, the update dialog lists that work
+first. Hermes then closes, waits up to 10 minutes for the work to finish, updates
+and reopens. Anything still running after 10 minutes is stopped.
 
 #### Background update pre-staging
 
@@ -122,8 +131,10 @@ entry lists its `blockMapSize`, else, or if that fails, the full image), unpacks
 Hermes runs from its FUSE mount), stops app-owned backends, moves the new AppImage
 into the same folder, and relaunches into the new version, which updates CLI links. A versioned file name such as
 `HermesBundled-<version>-linux-x86_64.AppImage` gives way to the new version's
-file name, and the old file is removed once the new one is in place; a file name
-without a version number is kept.
+file name; a file name without a version number is kept.
+The version you had stays in its folder with `-previous` added to its name until
+the new version's window has opened and connected, then Hermes removes it. If the
+new version cannot start, quit Hermes and open the `-previous` file to go back.
 An ordinary quit does not install a pending download, and local builds without a
 baked feed URL are replaced externally.
 
@@ -153,32 +164,68 @@ time. The sizes below are approximate and change between releases:
   image. Either is followed by the new build's payload copy under `$XDG_DATA_HOME/hermes/bundles/`
   on its first FUSE-mounted launch.
 
-Stable and canary desktop bundles are separate applications. Installing canary
-does not replace stable, including on Windows with MSIX. Each application keeps
-its own desktop state and updates within the channel baked into its build;
-changing channels means installing the other application, not changing a setting.
-The canary icon has a yellow background (dark yellow in dark mode), and its CLI
-command is `hermes-canary`.
+#### One-off commit bundles
 
 One-off commit bundles are separate from both release channels and from other
-commit bundles. Their red icons show the short build SHA, also used in the
+commit bundles. They share your Hermes home, so back up your data before
+testing one. Their red icons show the short build SHA, also used in the
 `hermes-<short-sha>` CLI command. They do not check for or install updates,
 including through `hermes update` or `hermes update --check`. They explain:
 
 > This build doesn't get updates. Ask the developer who gave it to you for a new build.
 
-Separate applications still share Hermes agents, configuration, and sessions
-under the same Hermes home. Running different builds against one agent is not
-schema isolation: newer builds can change stored data that an older build cannot
-read. Back up shared data before testing. The desktop and standalone CLI warn
-when another live installation uses the same agent; this is advisory, not a
-lock. Desktop post-update notices are scoped to the application, so launching
-canary cannot consume stable's pending notice. The `hermes://` URL scheme remains
-shared; the application that most recently registered it handles links.
+### Canary (nightly builds) [#canary-nightly-builds]
 
-:::tip
-`hermes update` automatically detects new configuration options and prompts you to add them. If you skipped that prompt, you can manually run `hermes config check` to see missing options, then `hermes config migrate` to interactively add them.
+**Hermes Agent Canary** (`hermes-canary`) is the nightly preview of Hermes
+Desktop. It installs alongside **Hermes Agent** ([Stable](https://hermesagent.com/),
+`hermes`) without replacing it, even on Windows. Look for Canary's yellow icon
+(dark yellow in dark mode). Each app keeps its own desktop state and update
+feed. To switch channels, open the other app. You can't change a bundled
+app's channel in Settings or with `hermes update --set-channel`.
+
+:::warning[Back up your Hermes home before trying Canary]
+Stable and Canary share your agents, configuration, and sessions. Canary can
+change stored data in ways an older build can't read. **Reopening Stable does
+not roll back your data.** Run [`hermes backup`](../reference/cli-commands.md#hermes-backup)
+before you first open Canary. Keep the archive private because it includes
+credentials.
+
+The default home is `~/.hermes/` on macOS and Linux and `%LOCALAPPDATA%\hermes\`
+on Windows, or the location set in `HERMES_HOME`. The backup covers
+that home and its named profiles, not just the active one. It skips folders
+that are symlinks or Windows junctions, so back up linked profiles separately.
+On an older Windows installation that still keeps its data in
+`%USERPROFILE%\.hermes\`, set it in PowerShell before running the backup:
+`$env:HERMES_HOME = "$env:USERPROFILE\.hermes"`.
 :::
+
+Download it from the [Canary downloads page](https://hermes-assets.nousresearch.com/releases/canary/index.html).
+Choose **Hermes Desktop** to run the agent on this computer. **Hermes Light** is
+a smaller app that only connects to an agent already running on another computer
+or server. To install Hermes Desktop:
+
+- **macOS (Apple Silicon, macOS 13 or later):** open the DMG and copy
+  `Hermes Agent Canary.app` to Applications. In-app updates use the signed ZIP
+  from `canary-mac.yml`.
+- **Windows 11 22H2 or later (x64 or ARM64):** open
+  [`canary.appinstaller`](https://hermes-assets.nousresearch.com/releases/win32/canary/canary.appinstaller)
+  with Windows App Installer, which also delivers updates. Canary installs
+  outside the Microsoft Store. The Store still manages updates for Stable if
+  you installed it there.
+- **Linux:** when AppImages are listed, download the `x86_64` or `arm64` image,
+  [make it executable](./installation.md#desktop-packages-on-macos-windows-and-linux)
+  and run it. The update feeds are `canary-linux.yml` and
+  `canary-linux-arm64.yml`, respectively. Both builds must pass install and
+  chat checks before they appear on the page.
+
+Canary builds run nightly, but not every night produces a new download. If a
+Stable release moves ahead of Canary's base version, a catch-up build can
+arrive between nightlies. It updates Canary without switching you to Stable.
+
+Desktop and the standalone CLI warn when another installation is using the
+same agent. The warning doesn't prevent both apps from writing to it. Each app
+shows its own post-update notices, but the last app to register `hermes://`
+handles those links for both.
 
 ### Passive update notices
 

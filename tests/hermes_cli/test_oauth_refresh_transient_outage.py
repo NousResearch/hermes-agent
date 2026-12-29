@@ -67,7 +67,26 @@ def expired_anthropic_login(tmp_path, monkeypatch):
     return home
 
 
-def test_token_endpoint_503_is_a_retryable_outage_not_a_logout(token_endpoint, expired_anthropic_login):
+@pytest.fixture
+def legacy_host_404(token_endpoint, monkeypatch):
+    """The second host of the real endpoint list, which answers 404."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr("agent.anthropic_credentials._OAUTH_TOKEN_URLS",
+                        [token_endpoint["url"], f"http://127.0.0.1:{server.server_port}/v1/oauth/token"])
+    yield
+    server.shutdown()
+
+
+def test_token_endpoint_503_is_a_retryable_outage_not_a_logout(
+        token_endpoint, legacy_host_404, expired_anthropic_login):
     from cron.scheduler_preflight import _preflight_check_provider_key
     from hermes_cli.runtime_provider import resolve_runtime_provider
 

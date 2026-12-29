@@ -198,6 +198,13 @@ def _resolve_child_toolsets(
         dict.fromkeys(inherited_disabled + (limits.disabled if limits else [])
                       + _blocked_toolsets_for_role(effective_role) + ["kanban"])
     )
+    # RBAC (design §5, Req 8): a child inherits the parent's verified subject and role — never
+    # its own lookup on surface "subagent". A parent without a verified subject gets [].
+    rbac_policy = getattr(parent_agent, "_toolset_policy", None)
+    if rbac_policy is not None:
+        from gateway.toolset_access import apply_role
+        child_toolsets = apply_role(
+            rbac_policy, getattr(parent_agent, "_rbac_subject", None), None, child_toolsets)
     return child_toolsets, child_disabled_toolsets
 
 

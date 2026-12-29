@@ -286,8 +286,11 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
         raise AuthorityRefusal('runtime_draining')
     live = authority.sessions.get(sid)
     from gateway.session_history_mount import is_history_mount
+    from gateway.session_policy import policy_rbac_subject
+    rbac_subject = policy_rbac_subject(policy)
     if live is None or is_history_mount(live):
         source = adapter.kept_source(source)
+        source.rbac_subject = rbac_subject
         with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
             if current is not None and current.session_id != target:
                 if not stray:
@@ -330,6 +333,8 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             else:
                 current.session_id = target
                 _publish_local_route_locked(store, current)
+    if live is not None:
+        live.source.rbac_subject = rbac_subject
     ref = SessionRef(authority.profile_id, sid)
     if adapter.policies.get(chat_id) != policy:
         publish_committed_policy(authority, ref)

@@ -80,8 +80,9 @@ def _load_rbac_policy() -> Any:
         from hermes_cli.config import load_config
         return load_policy_from_config(load_config())
     except Exception:
-        logger.debug("toolset_rbac policy unavailable; gating off for this call", exc_info=True)
-        return None
+        logger.warning("toolset_rbac policy unavailable; denying tool calls", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        return deny_policy()
 
 
 def _resolve_rbac_context(subject: Any, policy: Any) -> tuple:
@@ -96,13 +97,21 @@ def _resolve_rbac_context(subject: Any, policy: Any) -> tuple:
 
 
 def _rbac_toolset_for_tool(name: str) -> Optional[str]:
-    """Toolset of a tool at call time: registry first, ``mcp-<server>`` for parked ``mcp__`` tools."""
+    """Toolset of a tool at call time: registry first, then TOOLSETS, then ``mcp-<server>`` for parked ``mcp__`` tools."""
     try:
         toolset = registry.get_toolset_for_tool(name)
     except Exception:
         toolset = None
     if toolset:
         return toolset
+    try:
+        from tools import toolsets as _toolsets
+        for ts_name, entry in (getattr(_toolsets, "TOOLSETS", {}) or {}).items():
+            members = entry.get("tools") if isinstance(entry, dict) else entry
+            if members and name in members:
+                return ts_name
+    except Exception:
+        pass
     if isinstance(name, str) and name.startswith("mcp__"):
         parts = name.split("__")
         if len(parts) >= 2 and parts[1]:
@@ -118,6 +127,11 @@ def _rbac_refusal(name: str, subject: Any, policy: Any) -> Optional[str]:
     from gateway.toolset_access import permits
     allowed = toolset is not None and permits(policy, subject, toolset)
     if allowed:
+        # Req 18: profile-wide writes (memory/skill_manage) are owner-only at P2, independent of
+        # the role's read allowance for the memory/skills toolsets.
+        from gateway.toolset_access import profile_write_refusal
+        if (refusal := profile_write_refusal(policy, subject, name)) is not None:
+            return refusal
         return None
     if toolset is None:
         logger.warning("toolset_rbac deny: tool %s has no resolvable toolset", name)
@@ -425,6 +439,10 @@ def _approval_observability(ids: CallIds, function_name: str = ""):
 
 
 def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict) -> Any:
+    """Central RBAC gate for every dispatch_registry caller (incl. inline tools like browser_vault)."""
+    subject, policy = _resolve_rbac_context(None, _RBAC_UNSET)
+    if (refusal := _rbac_refusal(function_name, subject, policy)) is not None:
+        return json.dumps({"error": refusal}, ensure_ascii=False)
     record = tool_context.before_tool_handler.get()
     if record is None:
         return registry.dispatch(function_name, args, **kwargs)

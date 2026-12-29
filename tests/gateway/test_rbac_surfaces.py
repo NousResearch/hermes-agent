@@ -1,18 +1,25 @@
 """RBAC surface wiring (stage 1): messaging build, shared group sessions, TUI and ACP.
 
 Covers the P1 seams wired in step B: the TUI agent factory (dashboard-login
-subject ``subjects.tui``), the local session policy (ACP OS subject, local
-``subjects.local``) and messaging builds including the shared-group rule
+subject ``subjects.tui``), the local session policy (ACP ``SessionActor.subject``,
+local ``subjects.local``) and messaging builds including the shared-group rule
 (only ``default_role``, no per-speaker lookup, Req 24).
 """
 
-import getpass
+import getpass  # noqa: F401  (kept from the earlier local-subject fixture)
 
 from gateway.config import Platform
 from gateway.session import SessionSource
+from gateway.session_contract import SessionActor
 from gateway.session_policy import _resolve_toolsets
 from gateway.toolset_access import current_os_subject_id
 from gateway.run_turn import GatewayTurnMixin
+
+ACP_SUBJECT = "local:acp-editor"
+
+
+def _session_actor(subject=ACP_SUBJECT):
+    return SessionActor(subject, "profile", frozenset({"session:create", "session:submit"}), "acp-transport")
 
 
 def _config():
@@ -26,7 +33,7 @@ def _config():
             "subjects": {
                 "telegram": {"123": "member"},
                 "tui": {'auth:v1:["basic","hermes","frank"]': "member"},
-                "acp": {current_os_subject_id(): "member"},
+                "acp": {ACP_SUBJECT: "member"},
                 "local": {current_os_subject_id(): "member"},
             },
             "default_role": "guest",
@@ -77,16 +84,23 @@ def test_tui_factory_without_policy_returns_base(monkeypatch):
     assert agent_factory._load_enabled_toolsets("tui", auth_user_id=None) == ["terminal", "todo", "web"]
 
 
-def test_acp_local_session_filters_by_os_subject():
-    assert _resolve_toolsets({}, _config(), "acp", False) == {"todo", "web"}
+def test_acp_session_filters_by_session_actor_subject():
+    actor = _session_actor()
+    assert _resolve_toolsets({}, _config(), "acp", False, principal_subject=actor.subject) == {"todo", "web"}
+    # A different SessionActor.subject has no explicit entry -> default_role (guest).
+    assert _resolve_toolsets({}, _config(), "acp", False,
+                             principal_subject=_session_actor("local:other").subject) == {"todo"}
+    # Without a SessionActor.subject the seam cannot verify anyone -> fail closed.
+    assert _resolve_toolsets({}, _config(), "acp", False) == set()
+    # CLI-shaped local sessions keep the OS process subject.
     assert _resolve_toolsets({}, _config(), "cli", False) == {"todo", "web"}
 
 
-def test_local_surface_without_subjects_entry_falls_back_to_default_role():
+def test_acp_surface_without_subjects_entry_falls_back_to_default_role():
     cfg = _config()
     cfg["toolset_rbac"]["subjects"].pop("acp")
     # acp has default_role (only ``local`` is explicit-entry-only, design §1).
-    assert _resolve_toolsets({}, cfg, "acp", False) == {"todo"}
+    assert _resolve_toolsets({}, cfg, "acp", False, principal_subject=ACP_SUBJECT) == {"todo"}
 
 
 def test_tui_local_session_without_transport_login_is_empty():

@@ -225,12 +225,39 @@ def _background_delete_gate(store, action, operations, target="memory", content=
             "batch); 'add' is still available.", success=False)
 
 
+def _memory_rbac_refusal() -> Optional[str]:
+    """Req 18: MEMORY.md/USER.md writes are owner-only under an active toolset_rbac policy.
+
+    Fail closed: an unresolvable policy denies, and a missing subject is never replaced by a
+    synthetic verified OS subject (any non-owner session could then pass the owner check)."""
+    try:
+        from tools import calls as _calls
+        subject = _calls._rbac_subject.get()
+        policy = _calls._rbac_policy.get()
+        if policy is _calls._RBAC_UNSET:
+            policy = _calls._load_rbac_policy()
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying memory write", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        subject, policy = None, deny_policy()
+    if policy is None:
+        return None
+    from gateway.toolset_access import permits_profile_write
+    if subject is not None and permits_profile_write(policy, subject):
+        return None
+    logger.warning("toolset_rbac deny: profile-wide memory write is restricted to the owner")
+    return tool_error("Memory writes are restricted to the owner (toolset_rbac).", success=False)
+
+
 def memory_tool(action: str | None = None, target: str = "memory", content: str | None = None, old_text: str | None = None,
                 new_text: str | None = None, operations: Optional[list[dict[str, Any]]] = None,
                 store: Optional[MemoryStore] = None, seen: Optional[dict[str, list[str]]] = None) -> str:
     """Tool entry point; returns a JSON string. Single op (action + content/old_text)
     or batch (``operations``, atomic against the final budget). ``new_text``
     aliases ``content``. ``seen``: per target, the entries a background review was shown."""
+    refusal = _memory_rbac_refusal()
+    if refusal is not None:
+        return refusal
     if store is None:
         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
     token = FAILURE_CLASS.set("other")

@@ -428,6 +428,12 @@ def _build_child_agent(
     # reference), and no parent teardown can close it out from under a background child (#81267).
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
     child._progress_identity_ref = child_session_ref
+    # RBAC inheritance (design §5): the child runs under the parent's verified subject/role.
+    if hasattr(parent_agent, "_toolset_policy"):
+        child._toolset_policy = parent_agent._toolset_policy
+        child._rbac_subject = (
+            getattr(parent_agent, "_rbac_subject", None)
+            if parent_agent._toolset_policy is not None else None)
     child._delegate_context = context  # rides the first user turn, not the system prompt
     _apply_child_compression_cap(child, delegation_cfg)
     # A late background reply folds its cache miss into the chat it was spawned for, not a later session.

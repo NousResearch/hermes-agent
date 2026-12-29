@@ -361,14 +361,25 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         """``AccessSubject`` of a gateway source (design §2), built once and pinned on the source.
 
         Messaging: verified only when the adapter resolved a canonical ``user_id``; a shared
-        group session gets a neutral id so only ``default_role`` can match (Req 24). Local:
-        the OS process subject (only ``subjects.local`` entries grant, never ``default_role``).
+        group session gets a neutral id so only ``default_role`` can match (Req 24). Local: the
+        session's own subject (SessionActor.subject pinned by the local-session seam, so ACP is
+        its actor subject, never the process's OS user); a source with no policy keeps the OS
+        process subject (only ``subjects.local`` entries grant, never ``default_role``).
         A TUI/Desktop source reaching this messaging seam carries no transport login.
         """
+        pinned = getattr(source, "rbac_subject", None)
+        if pinned is not None:
+            return pinned
         from gateway.toolset_access import AccessSubject, current_os_subject_id, validate_subject_id
         platform = getattr(getattr(source, "platform", None), "value", None) or str(getattr(source, "platform", "") or "")
         if platform == "local":
-            subject = AccessSubject("local", current_os_subject_id(), True, "os-process")
+            from gateway.session_policy import policy_for_source, policy_rbac_subject
+            try:
+                policy = policy_for_source(self, source)
+            except Exception:
+                policy = None
+            subject = (policy_rbac_subject(policy) if policy is not None else
+                       AccessSubject("local", current_os_subject_id(), True, "os-process"))
         elif platform in {"tui", "desktop"}:
             subject = AccessSubject("tui", "", False, "no-login")
         elif getattr(source, "shared_session", False):

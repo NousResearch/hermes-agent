@@ -234,7 +234,7 @@ def refuse_unless_local_command(runner, source, *, command='', label=None):
     raise OwnedElsewhereRefusal(source, shown)
 
 
-def _bypass_policy(params, *, private_secrets, client_local=False):
+def _bypass_policy(params, *, private_secrets, client_local=False, principal_subject=None):
     """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
     launch options. The profile's config.yaml/.env never shape or block the session, however malformed,
     and are not opened, except that a URL typed without a provider looks for a stored key that is at
@@ -258,7 +258,8 @@ def _bypass_policy(params, *, private_secrets, client_local=False):
             mark, provider = typed_url_route(params, defaults)
         defaults |= {TYPED_ENDPOINT: mark} if mark else {}
     return build_policy(params, defaults, private_secrets=private_secrets, profile_terminal=False,
-                        client_local=client_local, inferred_provider=provider)
+                        client_local=client_local, inferred_provider=provider,
+                        principal_subject=principal_subject)
 
 
 def load_profile_config(home=None):
@@ -438,7 +439,8 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
     if trusted_policy is not None:
         policy = trusted_policy
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
-        policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
+        policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local,
+                                principal_subject=actor.subject)
     else:
         from gateway.session_local_route import launch_default_model, launch_marks, resolve_launch_route
         raw_model, sent = params.get('model'), params
@@ -448,7 +450,8 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
             marks, inferred = launch_marks(sent, params, config)
         # A client's session.create is the one caller whose named folder may select the coding posture.
         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
-                              client_local=client_local, inferred_provider=inferred)
+                              client_local=client_local, inferred_provider=inferred,
+                              principal_subject=actor.subject)
         if params is not sent:  # resolved, even to a model of the alias's own name
             # Owner-stamped provenance (not create fields): a remote client cannot re-resolve the typed
             # `-m` alias against its own home, so resume and an exact retry compare a repeat against the
@@ -529,7 +532,9 @@ def _finish_staging(authority, actor, params, sid, request_id, private_secrets, 
                              owner_key=client_key is None,  # an overlapping exact retry takes the held one
                              client_request=client_request)
     from gateway.session_local_recovery import local_source
+    from gateway.session_policy import policy_rbac_subject
     source = local_source(authority, sid, actor.subject)
+    source.rbac_subject = policy_rbac_subject(policy)
     route = authority.runner.session_store._generate_session_key(source)
     # Same clock as every other routing entry: the recovery sweeps compare against a
     # naive cutoff, and one aware entry aborts the whole iteration.

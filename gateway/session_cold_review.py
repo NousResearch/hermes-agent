@@ -93,6 +93,9 @@ def cold_review_parent(runner, source, session_key, session_id):
             fallback_model=None if api_runtime_locked() else runner._refresh_fallback_model(),
             # The reviewer reads the transcript excerpt; this agent never runs a turn of its own.
             skip_memory=True, skip_memory_prompt=bool(policy and policy.ignore_rules))
+        # RBAC (design §2/§5): the cold parent carries the session's own subject and policy, so the
+        # reviewer it forks inherits them instead of running with no subject under active gating.
+        runner._bind_rbac_agent(agent, user_config, source)
         agent._end_session_on_close = False
         try:
             yield agent

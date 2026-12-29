@@ -519,6 +519,7 @@ async def _start_gateway_start_control_socket(runner):
                            RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop),
                            # A notification channel's delivery with no session behind it, from any process.
                            RECORD_VERB: record_delivery_verb(runner)})
+        _control_server.private_handlers[RUN_NOW_VERB] = cron_run_now_verb(runner, _main_loop)
         _control_server.ticket_store = runner.session_ticket_store
         _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
         from gateway.room_link_listener import TARGET_VERB, target_verb

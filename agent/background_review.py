@@ -974,6 +974,28 @@ def _routed_reasoning_config(task_cfg: Optional[dict[str, Any]]) -> Optional[dic
     return parsed
 
 
+def _fork_enabled_toolsets(agent: Any) -> Any:
+    """Parent toolsets intersected with the parent's role when RBAC gating is active (design §5)."""
+    enabled = getattr(agent, "enabled_toolsets", None)
+    policy = getattr(agent, "_toolset_policy", None)
+    if policy is None:
+        return enabled
+    subject = getattr(agent, "_rbac_subject", None)
+    from gateway.toolset_access import apply_role
+    if enabled is None:
+        base: list = []
+        try:
+            from tools import schemas as tool_schemas
+            base = sorted({
+                ts for name in (getattr(agent, "valid_tool_names", None) or ())
+                if (ts := tool_schemas.get_toolset_for_tool(name)) is not None
+            })
+        except Exception:
+            base = []
+        enabled = base
+    return apply_role(policy, subject, None, enabled)
+
+
 def _fork_init_kwargs(agent: Any, rt: dict[str, Any], routed: bool, max_iterations: int,
                       task_cfg: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """AIAgent constructor kwargs for the review fork. skip_memory=True: an external memory plugin
@@ -987,7 +1009,7 @@ def _fork_init_kwargs(agent: Any, rt: dict[str, Any], routed: bool, max_iteratio
         "api_mode": rt.get("api_mode"), "base_url": rt.get("base_url") or None,
         "api_key": rt.get("api_key") or None, "credential_pool": rt.get("credential_pool"),
         "request_overrides": rt.get("request_overrides") or {}, "parent_session_id": agent.session_id,
-        "enabled_toolsets": getattr(agent, "enabled_toolsets", None),
+        "enabled_toolsets": _fork_enabled_toolsets(agent),
         "disabled_toolsets": getattr(agent, "disabled_toolsets", None), "skip_memory": True,
     }
     if isinstance(rt.get("max_tokens"), int):
@@ -1072,6 +1094,10 @@ def build_cache_parity_fork(
     voice = None if _routed else review_reasoning(agent)
     review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg, voice),
                                 child_identity=_fork_identity(agent, _routed, write_origin, cache_fork_tag))
+    # RBAC inheritance (design §5): the fork runs under the parent's verified subject and role.
+    review_agent._toolset_policy = getattr(agent, "_toolset_policy", None)
+    review_agent._rbac_subject = (
+        getattr(agent, "_rbac_subject", None) if review_agent._toolset_policy is not None else None)
     if voice:
         from agent.route_verdicts import apply_route_verdicts
         apply_route_verdicts(review_agent, copy.deepcopy(voice["verdicts"]))

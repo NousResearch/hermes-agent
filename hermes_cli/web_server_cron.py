@@ -291,9 +291,66 @@ def _notify_cron_provider_for_profile(target_profile: Optional[str]) -> None:
         _log.debug("Cron provider reconciliation failed for profile %s", target_profile, exc_info=True)
 
 
-def _mutate_cron_for_profile(target_profile: Optional[str], func_name: str, *args, **kwargs):
+def _cron_rbac_policy_for_profile(target_profile: Optional[str]):
+    """Active toolset_rbac policy in the target profile's config scope (None = gating off)."""
+    try:
+        from hermes_cli.web_server_profiles import _config_profile_scope
+        from gateway.toolset_access import load_policy_from_config
+        from hermes_cli.config import load_config
+        profile_name, _home = _cron_profile_home(target_profile)
+        with _config_profile_scope(profile_name):
+            return load_policy_from_config(load_config() or {})
+    except Exception:
+        _log.warning("toolset_rbac policy unavailable; denying cron dashboard action", exc_info=True)
+        from gateway.toolset_access import deny_policy
+        return deny_policy()
+
+
+def dashboard_cron_actor(request: Any):
+    """Verified login subject of a dashboard cron request (Req 10c/17); unverified without login."""
+    from gateway.toolset_access import actor_subject_from_request
+    return actor_subject_from_request(request)
+
+
+_MUTATING_JOB_FUNCS = frozenset({"update_job", "pause_job", "resume_job", "remove_job", "cancel_job_run"})
+
+
+def _authorize_cron_mutation(target_profile: Optional[str], func_name: str, args: tuple, kwargs: dict, actor: Any) -> None:
+    """Requirement 10c gate for every dashboard cron store mutation (HTTPx403 on deny)."""
+    from gateway.toolset_access import (
+        AccessSubject, cron_actor_stamp, cron_creation_origin, cron_write_allowed)
+    policy = _cron_rbac_policy_for_profile(target_profile)
+    if policy is None:
+        return
+    if not isinstance(actor, AccessSubject):
+        actor = AccessSubject("tui", "", False, "no-login")
+    job = None
+    if func_name in _MUTATING_JOB_FUNCS:
+        job_id = args[0] if args else kwargs.get("job_id")
+        job = _call_cron_for_profile(target_profile, "get_job", job_id)
+    if not cron_write_allowed(policy, actor, job):
+        raise HTTPException(status_code=403, detail="cron write denied for this subject")
+    stamp = cron_actor_stamp(actor)
+    if func_name == "create_job":
+        kwargs["last_modified_by"] = stamp
+        if not kwargs.get("origin"):
+            kwargs["origin"] = cron_creation_origin(actor)
+    elif func_name == "update_job":
+        if len(args) > 1 and isinstance(args[1], dict):
+            args = (args[0], {**args[1], "last_modified_by": stamp}, *args[2:])
+        elif isinstance(kwargs.get("updates"), dict):
+            kwargs["updates"] = {**kwargs["updates"], "last_modified_by": stamp}
+    return args, kwargs
+
+
+def _mutate_cron_for_profile(target_profile: Optional[str], func_name: str, *args, actor: Any = None, **kwargs):
     """Apply a cron store mutation and reconcile its scheduler provider."""
-    result = _call_cron_for_profile(target_profile, func_name, *args, **kwargs)
+    from gateway.toolset_access import cron_actor_scope
+    auth = _authorize_cron_mutation(target_profile, func_name, args, kwargs, actor)
+    if auth is not None:
+        args, kwargs = auth
+    with cron_actor_scope(actor):
+        result = _call_cron_for_profile(target_profile, func_name, *args, **kwargs)
     if result:
         _notify_cron_provider_for_profile(target_profile)
     return result
@@ -329,7 +386,8 @@ def _raise_if_cron_registration_error(e: Exception) -> None:
         raise HTTPException(status_code=424, detail=e.to_dict()) from e
 
 
-def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, draft_id: Optional[str] = None):
+def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, draft_id: Optional[str] = None,
+                          actor: Any = None):
     try:
         profile_name, profile_home = _cron_profile_home(profile)
         script = _normalize_dashboard_cron_script(body.script, profile_home)
@@ -379,8 +437,9 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
             timezone=_cron_optional_text(body.timezone),
             grace_minutes=body.grace_minutes,
             wrap_response=body.wrap_response,
-            **{key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up")
-               if key in body.model_fields_set})
+            **({key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up")
+               if key in body.model_fields_set}),
+            actor=actor)
     except HTTPException:
         raise
     except PausedDraftConflict as e:

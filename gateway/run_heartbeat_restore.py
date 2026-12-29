@@ -70,8 +70,20 @@ async def restore_heartbeat_watches(runner) -> None:
             for group in by_scope.values():
                 try:
                     with runner._profile_scope_for_source(group[0][1]):
+                        from hermes_cli.config import load_config
+                        from gateway.toolset_access import load_policy_from_config
+                        try:
+                            _hb_policy = load_policy_from_config(load_config() or {})
+                        except Exception:
+                            logger.warning("toolset_rbac policy unavailable; denying heartbeat restore", exc_info=True)
+                            from gateway.toolset_access import deny_policy
+                            _hb_policy = deny_policy()
                         for entry, source in group:
                             try:
+                                if _hb_policy is not None and not str(getattr(source, "user_id", "") or "").strip():
+                                    logger.warning(
+                                        "heartbeat restore denied: origin has no user_id (toolset_rbac)")
+                                    continue
                                 if HeartbeatManager(entry.session_id).is_active():
                                     restored.append((entry.session_key, source, entry.session_id))
                             except Exception:

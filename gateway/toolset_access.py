@@ -19,6 +19,8 @@ Contract:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -32,9 +34,13 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "NON_OWNER_ALLOWED_TOOLSETS", "NON_OWNER_POSITIVE_TOOLSETS", "OS_EQUAL_TOOLSETS",
     "PROFILE_WRITE_TOOLSETS", "AccessSubject", "OwnerRequired", "ToolsetPolicy", "apply_role",
-    "is_owner", "load_policy_from_config", "load_toolset_policy", "permits",
+    "deny_policy", "is_owner", "load_policy_from_config", "load_toolset_policy", "permits",
     "permits_profile_write", "require_owner", "current_os_subject_id",
     "requires_owner_write", "role_key", "subject_format", "validate_subject_id",
+    "PROFILE_WRITE_TOOL_NAMES", "profile_write_refusal", "actor_subject_from_request",
+    "cron_actor_scope", "cron_actor_from_context", "cron_actor_stamp", "cron_creation_origin",
+    "cron_creator_subject", "cron_modifier_subject", "cron_role_cap", "cron_write_allowed",
+    "bind_source_agent_rbac", "current_subject", "explicit_role_entry", "subject_from_origin", "subject_from_record",
 ]
 
 # --- subject surfaces (design §2, requirement 22) ---------------------------------
@@ -239,6 +245,11 @@ def _warn_rejected(reasons: list) -> None:
 
 def _deny_policy() -> ToolsetPolicy:
     return ToolsetPolicy(invalid=True)
+
+
+def deny_policy() -> ToolsetPolicy:
+    """Fail-closed policy used when an active ``toolset_rbac`` block cannot be loaded/parsed."""
+    return _deny_policy()
 
 
 def load_toolset_policy(config: Any, *, known_toolsets: Optional[Iterable[str]] = None,
@@ -505,3 +516,229 @@ def requires_owner_write(toolset: Any) -> bool:
 def permits_profile_write(policy: Optional[ToolsetPolicy], subject: Any) -> bool:
     """Requirement 18: profile-wide writes are owner-only, independent of role permits()."""
     return is_owner(policy, subject)
+
+
+# --- profile-wide write tools (requirement 18) -------------------------------------
+# Tools that write profile-wide state (MEMORY.md/USER.md, skill_manage). The read-only
+# skills tools (skill_view/skills_list) stay permitted for non-owners.
+PROFILE_WRITE_TOOL_NAMES = frozenset({"memory", "skill_manage"})
+
+
+def profile_write_refusal(policy: Optional[ToolsetPolicy], subject: Any, tool_name: str) -> Optional[str]:
+    """Tool-error text when *tool_name* writes profile-wide state without an owner subject."""
+    if policy is None or tool_name not in PROFILE_WRITE_TOOL_NAMES:
+        return None
+    if is_owner(policy, subject):
+        return None
+    _warn_deny(
+        f"profile-wide write denied for tool {tool_name}",
+        getattr(subject, "surface", "") or "",
+        getattr(subject, "subject_id", None),
+    )
+    return f"Tool '{tool_name}' writes profile-wide state and is restricted to the owner."
+
+
+# --- cron subject helpers (design §10/§14, requirements 10, 23) --------------------
+
+def subject_from_record(data: Any) -> Optional[AccessSubject]:
+    """Rebuild a verified AccessSubject from a stored ``last_modified_by`` dict."""
+    if not isinstance(data, Mapping):
+        return None
+    try:
+        subject = AccessSubject(
+            str(data.get("surface") or ""),
+            str(data.get("subject_id") or ""),
+            data.get("verified") is True,
+            str(data.get("provenance") or ""),
+        )
+    except TypeError:
+        return None
+    return subject if _verified(subject) else None
+
+
+def subject_from_origin(origin_platform: Any, origin_user_id: Any) -> Optional[AccessSubject]:
+    """Verified creator subject from a job's stored origin (canonical id format required)."""
+    platform = str(origin_platform or "")
+    user_id = str(origin_user_id or "")
+    if not platform or not user_id or platform in CLOSED_SURFACES or platform in NON_SUBJECT_SURFACES:
+        return None
+    if not validate_subject_id(platform, user_id):
+        return None
+    return AccessSubject(platform, user_id, True, "cron-origin")
+
+
+def _origin_parts(job: Any) -> tuple:
+    if not isinstance(job, Mapping):
+        return "", ""
+    origin = job.get("origin") if isinstance(job.get("origin"), Mapping) else {}
+    platform = job.get("origin_platform") or origin.get("platform") or ""
+    return platform, origin.get("user_id") or ""
+
+
+def cron_creator_subject(job: Any) -> Optional[AccessSubject]:
+    """Verified creator of a cron job from its stored origin; None when missing/unverifiable."""
+    return subject_from_origin(*_origin_parts(job))
+
+
+def cron_modifier_subject(job: Any) -> Optional[AccessSubject]:
+    """Verified last modifier of a cron job (Req 10c); None when missing/unverified."""
+    if not isinstance(job, Mapping):
+        return None
+    return subject_from_record(job.get("last_modified_by"))
+
+
+def explicit_role_entry(policy: Optional[ToolsetPolicy], subject: Any) -> Optional[tuple]:
+    """``(role, toolsets)`` from an EXPLICIT subjects entry (never default_role); None = deny."""
+    if policy is None or not _verified(subject):
+        return None
+    role = (policy.subjects.get(subject.surface) or {}).get(subject.subject_id)
+    if role is None:
+        return None
+    toolsets = policy.roles.get(role)
+    return None if toolsets is None else (role, toolsets)
+
+
+def cron_role_cap(policy: Optional[ToolsetPolicy], subject: Any) -> tuple:
+    """``(ok, cap)`` for a cron creator/modifier under *policy*; cap None = wildcard/unrestricted."""
+    if policy is None:
+        return True, None
+    if not _verified(subject):
+        _warn_deny("cron subject missing or not verified", getattr(subject, "surface", "") or "cron")
+        return False, None
+    entry = explicit_role_entry(policy, subject)
+    if entry is None:
+        _warn_deny("cron subject has no explicit role entry", subject.surface, subject.subject_id)
+        return False, None
+    role, toolsets = entry
+    return True, _allowed_for_role(role, toolsets)
+
+
+def cron_write_allowed(policy: Optional[ToolsetPolicy], actor: Any, job: Any = None) -> bool:
+    """Requirement 10c: create (``job is None``) needs a verified subject with a role entry;
+    changing or triggering an existing job requires the creator or an owner."""
+    if policy is None:
+        return True
+    if not _verified(actor):
+        _warn_deny("cron write without verified subject", getattr(actor, "surface", "") or "cron")
+        return False
+    if job is not None:
+        if is_owner(policy, actor):
+            return True
+        creator = cron_creator_subject(job)
+        if (creator is not None and creator.surface == actor.surface
+                and creator.subject_id == actor.subject_id
+                and explicit_role_entry(policy, actor) is not None):
+            return True
+        _warn_deny("cron write by non-creator non-owner", actor.surface, actor.subject_id)
+        return False
+    if explicit_role_entry(policy, actor) is None:
+        _warn_deny("cron create without role entry", actor.surface, actor.subject_id)
+        return False
+    return True
+
+
+def cron_actor_stamp(subject: Any) -> Optional[dict]:
+    """Stored ``last_modified_by`` record of a verified subject (Req 10c), else None."""
+    if not _verified(subject):
+        return None
+    return {
+        "surface": subject.surface,
+        "subject_id": subject.subject_id,
+        "verified": True,
+        "provenance": subject.provenance,
+    }
+
+
+def cron_creation_origin(subject: Any, existing: Optional[Mapping] = None) -> Optional[dict]:
+    """Complete an origin dict with the verified creator (canonical format, design §2)."""
+    if not _verified(subject):
+        return None
+    origin = dict(existing or {})
+    origin["platform"] = subject.surface
+    origin["user_id"] = subject.subject_id
+    origin.setdefault("chat_id", "")
+    return origin
+
+
+_cron_actor_ctx: ContextVar[Optional[AccessSubject]] = ContextVar("cron_rbac_actor", default=None)
+
+
+@contextmanager
+def cron_actor_scope(subject: Any):
+    """Pin the acting subject for a cron write path that has no tool-call ContextVar (RPC/HTTP)."""
+    token = _cron_actor_ctx.set(subject if isinstance(subject, AccessSubject) else None)
+    try:
+        yield
+    finally:
+        _cron_actor_ctx.reset(token)
+
+
+def cron_actor_from_context() -> Optional[AccessSubject]:
+    """Acting subject of a cron write: explicit scope, bound tool-call context, else session env."""
+    subject = _cron_actor_ctx.get()
+    if subject is not None:
+        return subject
+    try:
+        from tools import calls as _calls
+        subject = _calls._rbac_subject.get()
+    except Exception:
+        subject = None
+    if subject is not None:
+        return subject
+    try:
+        from gateway.session_context import get_session_env
+        return subject_from_origin(
+            get_session_env("HERMES_SESSION_PLATFORM"),
+            get_session_env("HERMES_SESSION_USER_ID"),
+        )
+    except Exception:
+        return None
+
+
+def actor_subject_from_request(request: Any, surface: str = "tui") -> AccessSubject:
+    """Dashboard HTTP login subject from the verified session (Req 17); unverified when absent.
+
+    Design §2: tui/desktop/web are ONE login surface, so every dashboard login (TUI RPC,
+    Desktop, web) resolves its subject under ``subjects.tui``."""
+    session = getattr(getattr(request, "state", None), "session", None) if request is not None else None
+    if session is None:
+        return AccessSubject(surface, "", False, "no-login")
+    try:
+        from gateway.session_identity import authenticated_subject
+        subject_id = authenticated_subject({
+            "user_id": getattr(session, "user_id", ""),
+            "provider": getattr(session, "provider", ""),
+            "issuer": getattr(session, "issuer", ""),
+        })
+    except Exception:
+        return AccessSubject(surface, "", False, "no-login")
+    return AccessSubject(surface, subject_id, validate_subject_id(surface, subject_id), "dashboard-login")
+
+
+def current_subject() -> AccessSubject:
+    """Best subject of a non-turn entry point (curator/CLI): bound subject, else OS process."""
+    subject = cron_actor_from_context()
+    if subject is not None:
+        return subject
+    return AccessSubject("local", current_os_subject_id(), True, "os-process")
+
+
+def bind_source_agent_rbac(owner: Any, agent: Any, source: Any) -> None:
+    """Design §6: a compaction/hygiene agent carries the origin session's subject and the policy."""
+    try:
+        from hermes_cli.config import load_config
+        policy = load_policy_from_config(load_config() or {})
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; binding deny policy", exc_info=True)
+        policy = deny_policy()
+    if policy is None:
+        return
+    subject = None
+    builder = getattr(owner, "_rbac_subject_for_source", None)
+    if callable(builder):
+        try:
+            subject = builder(source)
+        except Exception:
+            subject = None
+    agent._toolset_policy = policy
+    agent._rbac_subject = subject

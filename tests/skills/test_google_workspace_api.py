@@ -301,7 +301,7 @@ def test_docs_get_renders_tables_in_document_order(api_module, monkeypatch, caps
     assert result["body"] == (
         "before\n"
         "| Name | Qty |\n"
-        "| bolt (steel) | | n1 | n2 | |\n"
+        "| bolt (steel) | \\| n1 \\| n2 \\| |\n"
         "after\n"
     )
 

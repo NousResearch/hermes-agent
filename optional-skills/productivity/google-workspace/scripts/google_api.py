@@ -182,7 +182,8 @@ def _extract_body_text(body: dict) -> str:
     ``tableOfContents`` or ``sectionBreak``. Tables nest a full body per cell
     (``tableRows[].tableCells[].content[]``), so a paragraph-only walk silently
     drops every table in the doc. Tables render one pipe-delimited line per row;
-    cell bodies (including nested tables) are flattened onto that line.
+    cell bodies (including nested tables) are flattened onto that line, with a
+    ``|`` inside a cell written ``\\|`` so it never reads as another column.
     """
     text_parts = []
     for element in body.get("content", []):
@@ -192,7 +193,7 @@ def _extract_body_text(body: dict) -> str:
         elif "table" in element:
             for row in element["table"].get("tableRows", []):
                 cells = [
-                    " ".join(_extract_body_text(cell).split())
+                    " ".join(_extract_body_text(cell).split()).replace("|", "\\|")
                     for cell in row.get("tableCells", [])
                 ]
                 text_parts.append("| " + " | ".join(cells) + " |\n")

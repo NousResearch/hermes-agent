@@ -293,3 +293,19 @@ def test_a_continuation_cannot_fake_an_unquoted_heredoc_terminator(layout):
 
     command = layout.format(nest="$(" * 40 + "x" + ")" * 40)
     assert detect_hardline_command(command) == (True, _PARSER_LIMIT_DESCRIPTION)
+
+
+def test_powershell_option_walk_stays_cheap():
+    # The walk over PowerShell's own options commits to each word it steps over and is bounded, because every
+    # program word on the line starts a walk of its own. The separators keep the parser limit off.
+    _run_bounded('''
+import time
+from approval.detection.patterns import detect_dangerous_command
+detect_dangerous_command("ls")
+for piece in (" -config a", ' "-x" a', ' -wd "', " $(x", " -nop", " -wd -c", " 2>a -b", " pwsh -x", ' -a "pwsh -b"', " <pwsh",
+              ' "$("$(', ' pwsh -a "$("$(', ' "${', ' $("a" ', " pwsh |"):
+    command = "echo; pwsh" + piece * (12000 // len(piece)) + " done; ls"
+    started = time.perf_counter()
+    detect_dangerous_command(command)
+    assert time.perf_counter() - started < 3.0, piece
+''')

@@ -194,7 +194,11 @@ const PlainCode: FC<{ code: string }> = ({ code }) => {
   const chunks = useMemo(() => chunkByLines(code, CHUNK_LINES), [code])
 
   if (chunks.length === 1) {
-    return <code className="block whitespace-pre">{code}</code>
+    return (
+      <code className="block whitespace-pre" dir="ltr">
+        {code}
+      </code>
+    )
   }
 
   return (
@@ -203,6 +207,7 @@ const PlainCode: FC<{ code: string }> = ({ code }) => {
         <code
           // See TurnRow (thread/list.tsx) for WebKit.
           className={cn('block whitespace-pre', !isWebKitEngine() && '[content-visibility:auto]')}
+          dir="ltr"
           key={index}
           style={{ containIntrinsicSize: `auto ${chunk.lines * EST_LINE_PX}px` }}
         >
@@ -246,7 +251,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   const plain = defer || exceedsHighlightBudget(content)
 
   return (
-    <CodeCard data-streaming={streaming ? 'true' : undefined}>
+    <CodeCard data-streaming={streaming ? 'true' : undefined} dir="ltr">
       <CopyButton
         appearance="inline"
         className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100"
@@ -266,6 +271,10 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
                 ? 'aui-shiki m-0 min-w-max bg-transparent p-0'
                 : 'aui-shiki m-0 overflow-hidden bg-transparent p-0'
             }
+            // Code is LTR in every reading direction: the card never mirrors,
+            // and the attribute (not just the stylesheet) keeps bidi isolation
+            // on the block itself.
+            dir="ltr"
           >
             {plain ? <PlainCode code={content} /> : <ViewportShiki code={content} language={language || 'text'} />}
           </Pre>

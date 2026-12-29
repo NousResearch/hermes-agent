@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from agent.auxiliary_client import call_llm
-from agent.context_compressor import LEGACY_SUMMARY_PREFIX
+from agent.compaction.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from hermes_constants import get_hermes_home
 from session_rules.turns import flatten_message_text

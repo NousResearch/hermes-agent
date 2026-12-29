@@ -1,7 +1,7 @@
 """Content-free per-attempt compression telemetry for ``ContextCompressor`` and the compression facade.
 
 One module that no release or canary shipped (see ``agent.compaction.ui.display``). Importing it loads
-only the standard library; ``agent/context_compressor.py`` and ``agent/compaction/conversation_compression.py``
+only the standard library; ``agent/compaction/context_compressor.py`` and ``agent/compaction/conversation_compression.py``
 import it at module level, so it must never import either at module level (import cycle).
 
 Sections, in order, named after the modules they were: the compressor's attempt record

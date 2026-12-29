@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from tools.mcp.connection import _paginate_full_list
 from tools.mcp.errors import (
     InvalidMcpUrlError,
     McpCredentialsRejectedError,
@@ -106,6 +109,18 @@ def test_content_blocks_rendering_and_truncation_golden() -> None:
     assert "embedded body" in rendered
     assert "https://example.com/doc" in rendered
     assert "truncated" in _truncate_mcp_text_result("a" * 500, max_chars=80).lower()
+
+
+@pytest.mark.parametrize("text", ["not clickable", "Traceback " * 2000])
+def test_failed_call_keeps_its_screenshot_as_a_media_path(text) -> None:
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+    res = SimpleNamespace(content=[SimpleNamespace(type="text", text=text),
+                                   SimpleNamespace(type="image", data=png, mimeType="image/png")],
+                          structuredContent=None, isError=True)
+    payload = json.loads(_render_call_tool_result(res, server_name="srv"))
+    assert payload["error"].startswith(text[:50])
+    [media] = payload["images"]  # a long error is bounded; the path beside it never is
+    assert Path(media.removeprefix("MEDIA:")).read_bytes().startswith(b"\x89PNG")
 
 
 def test_tool_name_sanitization_and_64_char_openai_limit() -> None:
@@ -305,3 +320,19 @@ def test_http_rejection_recorder_masks_secret_straddling_body_cut() -> None:
     assert sink["status"] == 429
     assert len(sink["body"]) <= 300
     assert token[40:80] not in sink["body"]
+
+
+@pytest.mark.parametrize("cursors", [["stuck", "stuck"], ["c1", "c2", "c1"]])
+def test_repeated_list_cursor_stops_after_one_replay(cursors) -> None:
+    """A server that echoes (or cycles back to) a cursor already followed is asked for no further
+    pages: the replayed page is the last call, so the list never balloons to the page cap."""
+    calls: list[str | None] = []
+
+    async def list_tools(cursor=None):
+        calls.append(cursor)
+        nxt = cursors[len(calls) - 1] if len(calls) <= len(cursors) else "never-reached"
+        return SimpleNamespace(tools=[f"t{len(calls)}"], nextCursor=nxt)
+
+    items = asyncio.run(_paginate_full_list(list_tools, "tools", "srv"))
+    assert calls == [None, *cursors[:-1]]
+    assert len(items) == len(cursors)

@@ -106,6 +106,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.conversation_compression_scaffolding": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1239@v1.1.0
     "agent.conversation_compression_store": "module",  # v0.21.6..v1.1.0: agent/conversation_compression_manual.py:106@v1.1.0
     "agent.conversation_compression_watermark": "module",  # v0.21.6..v1.1.0: agent/context_compressor.py:380@v1.1.0
+    "agent.context_compressor": "module",  # v0.21.6..canary.20261228T065539Z-v1.1.2: agent/agent_runtime_helpers.py:220@v1.1.2 (also agent/chat_completion_helpers.py:2102; pinned catalog plugins import it)
     "agent.context_compressor_handoff_drive": "module",  # v0.23.6..v1.1.0: agent/conversation_loop.py:194@v1.1.0
     "agent.context_compressor_prune": "module",  # v0.21.6..v1.1.0: agent/turn_identity_projection.py:66@v1.1.0
     "agent.context_compressor_summary": "module",  # v0.21.6..v1.1.0: agent/subagents/routes.py:332@v1.1.0

@@ -142,7 +142,7 @@ def _direct_messages_for_pre_compress_memory(messages: Any) -> list[dict[str, An
     Summaries, tool rows and system messages are omitted; assistant prose is kept with ``tool_calls``
     stripped, and pure tool-call wrappers are dropped."""
     # Deferred import: context_compressor → turn_context → this module would form an import cycle.
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+    from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
     direct_messages: list[dict[str, Any]] = []
     for message in messages or []:
         if not isinstance(message, dict):
@@ -201,7 +201,7 @@ def _lower_threshold_to_aux_context(
     # degenerate-window guard. Recommending a value those would override is silently ignored and this
     # warning would reappear every session — so mirror the compressor's own math and only offer the option
     # when the recomputed trigger actually fits the auxiliary model's context.
-    from agent.context_compressor import ContextCompressor as _CC
+    from agent.compaction.context_compressor import ContextCompressor as _CC
     recomputed_threshold = None
     if main_ctx and isinstance(compressor, _CC):
         recomputed_threshold = _CC._compute_threshold_tokens(

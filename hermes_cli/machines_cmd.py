@@ -24,7 +24,6 @@ from hermes_cli.gateway_connections_ssh_transport import (
     _SshTimeout,
     build_exec_args,
     classify_ssh_error,
-    login_shell_quote,
     resolve_ssh_binary,
     run_ssh,
     ssh_error_message,
@@ -33,6 +32,7 @@ from hermes_cli.gateway_connections_ssh_transport import (
 )
 from hermes_cli.machine_facts import facts_probe_command, hardware_summary, parse_facts, split_probe_output
 from hermes_cli.machine_notes import HERMES_PRESENCE_SH, hermes_presence
+from terminal_backends.remote_common import login_shell_quote, posix_exec_command, unframe_exec_output
 from tools.user_device.machines import machine_target
 
 _PROBE_SCRIPT = (
@@ -139,7 +139,7 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
         ssh_binary = resolve_ssh_binary(require_mux=False)
     except SshReachError as exc:
         return {**base, "ok": False, "error_kind": exc.kind, "error": str(exc)}
-    args = build_exec_args(endpoint, _PROBE_SCRIPT, connect_timeout_s=timeout_s)
+    args = build_exec_args(endpoint, posix_exec_command(_PROBE_SCRIPT), connect_timeout_s=timeout_s)
     try:
         result = run_ssh(ssh_binary, args, timeout_s=timeout_s + 5.0)
     except _SshTimeout as exc:
@@ -148,7 +148,7 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
     if not result.ok:
         kind = classify_ssh_error(result.stderr)
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint, result.stderr)}
-    lines, fact_lines = split_probe_output(result.stdout)
+    lines, fact_lines = split_probe_output(unframe_exec_output(result.stdout))
     present = hermes_presence(lines[-1:])
     lines = lines if present is None else lines[:-1]
     remote_os = lines[0] if len(lines) > 0 else ""

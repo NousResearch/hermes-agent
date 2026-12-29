@@ -1351,7 +1351,7 @@ def test_rollback_restore_skips_legacy_compaction_handoff(monkeypatch):
     display_kind. Same bug class as the display_kind marker above, caught
     only by the is_user_originated_turn predicate.
     """
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY,
         HISTORICAL_TASK_HEADING,
         SUMMARY_PREFIX,
@@ -1409,7 +1409,7 @@ def test_rollback_restore_skips_legacy_compaction_handoff(monkeypatch):
 
 def test_rollback_restore_preserves_composite_carrier_scaffold(monkeypatch, tmp_path):
     """A checkpoint restore drops the live ask but keeps compacted context."""
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         HISTORICAL_TASK_HEADING,
         SUMMARY_PREFIX,
         _SUMMARY_END_MARKER,

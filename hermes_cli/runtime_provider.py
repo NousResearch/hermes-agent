@@ -457,10 +457,10 @@ def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
 
 
 @functools.lru_cache(maxsize=64)
-def _warn_ignored_codex_base_url(hermes_home: str, host: str) -> None:
+def _warn_ignored_codex_base_url(hermes_home: str, host: str, setting: str = "model.base_url") -> None:
     """Once per profile and host: the leftover URL is re-read on every credential resolution."""
-    logger.warning("Ignoring model.base_url on %s for provider 'openai-codex': it is another provider's endpoint "
-                   "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.", host)
+    logger.warning("Ignoring %s on %s for provider 'openai-codex': it is another provider's endpoint "
+                   "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.", setting, host)
 
 
 def _codex_config_base_url(model_cfg: dict[str, Any]) -> str:
@@ -497,6 +497,10 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
         token = resolve_anthropic_token(model=model)
         blocked = refused()
     if not token:
+        # A sign-in whose refresh just hit a token-endpoint outage is intact: say so, retryably.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if (outage := refresh_unavailable_error("anthropic")) is not None:
+            raise outage
         # A benched key is not a missing credential; telling the user to re-authenticate
         # would send them chasing a cooldown that lifts on its own.
         from agent.auxiliary_unavailable import pool_cooldown_message
@@ -1037,6 +1041,11 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
                               target_model: Optional[str] = None) -> Optional[dict[str, Any]]:
     explicit_api_key = str(explicit_api_key or "").strip()
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
+    if provider == "openai-codex" and not explicit_api_key and _is_other_provider_inference_host(provider, explicit_base_url):
+        # A keyless route (a fallback row, a saved session) naming another provider's endpoint would send
+        # the stored Codex login there: resolve the ordinary Codex route, as for a leftover model.base_url.
+        _warn_ignored_codex_base_url(str(get_hermes_home()), (base_url_hostname(explicit_base_url) or "").lower(), "base_url")
+        return None
     if not explicit_api_key and not explicit_base_url:
         return None
     resolver = _EXPLICIT_RESOLVERS.get(provider)
@@ -1081,7 +1090,15 @@ def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model
     """Runtime from an ``_OAUTH_RUNTIME_PROVIDERS`` spec; raises AuthError when the credential is
     stale/revoked/benched (``_ladder_rungs`` decides whether an "auto" request falls through)."""
     spec = _OAUTH_RUNTIME_PROVIDERS[provider]
-    creds = spec.resolve()
+    try:
+        creds = spec.resolve()
+    except AuthError as exc:
+        # A login held only in the pool is benched while its token endpoint is down, so the resolver found
+        # no row and asked for a new sign-in. The sign-in is intact.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if exc.relogin_required and (outage := refresh_unavailable_error(provider)) is not None:
+            raise outage from exc
+        raise
     api_mode = spec.api_mode(_effective_model(model_cfg, target_model)) if callable(spec.api_mode) else spec.api_mode
     return _runtime(provider, api_mode, (creds.get("base_url") or "").rstrip("/") or spec.default_base_url,
                     creds.get("api_key", ""), source=creds.get("source", spec.default_source),
@@ -1242,6 +1259,8 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────
 
 _VERTEX_NAMES = ("vertex", "google-vertex", "vertex-ai", "gcp-vertex", "vertexai")
+# Names ``_resolve_requested_shortcuts`` answers itself, so a same-named ``providers:`` entry never gets them.
+_ENTRY_BYPASSING_NAMES = frozenset({"moa", "azure-foundry", *_VERTEX_NAMES})
 _LOCAL_BYPASS_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com")
 
 

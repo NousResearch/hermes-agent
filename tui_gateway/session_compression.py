@@ -34,7 +34,7 @@ def _compressor_ctor_default(name: str, fallback: Any) -> Any:
     """
     try:
         import inspect
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         default = inspect.signature(ContextCompressor.__init__).parameters[name].default
         return fallback if default is inspect.Parameter.empty else default
     except Exception:
@@ -190,7 +190,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     cc = getattr(agent, "context_compressor", None)
     if cc is None:
         return
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     thresholds = _live_model_thresholds(compression)
     if not isinstance(cc, ContextCompressor):
         # A plugin context engine implements none of the built-in compressor's internals (#103410).
@@ -216,7 +216,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     cc.model_thresholds = thresholds
     # threshold: present value wins; absence derives via the agent_init resolution (default + autoraise).
     # resolve_model_threshold returns ``pct`` unchanged when model_thresholds is empty.
-    from agent.context_compressor import resolve_model_threshold
+    from agent.compaction.context_compressor import resolve_model_threshold
     pct: float | None = None
     if isinstance(compression, dict) and "threshold" in compression:
         with contextlib.suppress(TypeError, ValueError):

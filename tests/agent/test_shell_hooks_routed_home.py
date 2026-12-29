@@ -9,8 +9,11 @@ import stat
 
 import pytest
 
+import home_retirement
+from agent.secret_scope import reset_secret_scope, set_secret_scope
 from agent.shell_hooks import registry
 from hermes_cli import plugins
+from hermes_cli.config_effective import load_user_config_effective
 from hermes_constants import pin_process_hermes_home, reset_hermes_home_override, set_hermes_home_override
 
 pytestmark = pytest.mark.platforms("posix")  # the guard is a /bin/sh script
@@ -68,7 +71,7 @@ def test_the_guard_never_sees_the_launch_profiles_name(guarded_home, monkeypatch
 
 
 def test_a_failed_arm_is_reported_and_retried(guarded_home, monkeypatch, caplog):
-    def broken(_load):
+    def broken(_load, **_kwargs):
         raise OSError("config unreadable")
 
     with monkeypatch.context() as patched, caplog.at_level(logging.WARNING):
@@ -78,13 +81,17 @@ def test_a_failed_arm_is_reported_and_retried(guarded_home, monkeypatch, caplog)
     assert len(_messages()) == 1
 
 
-def test_a_host_that_mirrors_the_served_home_still_arms_it(guarded_home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("override", [True, False])
+def test_a_host_that_mirrors_the_served_home_still_arms_it(guarded_home, tmp_path, monkeypatch, override):
     """Hermes WebUI pins its launch home and mirrors the served profile into ``HERMES_HOME``."""
     monkeypatch.setenv("HERMES_HOME", str(guarded_home))
+    monkeypatch.setenv("HERMES_PROFILE", "default")
     pin_process_hermes_home(tmp_path / "launch")
+    token = set_hermes_home_override(str(guarded_home) if override else None)
     try:
-        assert len(_messages()) == 1
+        assert _messages() == [f"guarded:{guarded_home}:unset"]
     finally:
+        reset_hermes_home_override(token)
         pin_process_hermes_home(None)
 
 
@@ -100,11 +107,72 @@ def test_an_environment_failure_blocks_a_fail_closed_guard(guarded_home, monkeyp
 
 
 def test_an_unchanged_home_is_not_synced_again(guarded_home, monkeypatch):
-    _messages()
-
-    def unexpected(_load):
-        raise AssertionError("synced again")
-
-    monkeypatch.setattr(registry, "sync_from_config", unexpected)
+    _messages()  # the first run pins the script's hash in the allowlist
+    _messages()  # so this one syncs once more
+    synced = []
+    monkeypatch.setattr(registry, "sync_from_config", lambda *_args, **_kwargs: synced.append(1))
     assert len(_messages()) == 1
-    assert registry._armed_homes
+    assert synced == []
+
+
+def test_the_processs_own_home_is_left_to_startup(guarded_home, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(guarded_home))
+    assert _messages() == []
+
+
+def test_a_config_emptied_mid_save_keeps_the_guard(guarded_home, tmp_path, monkeypatch):
+    managed = tmp_path / "managed"  # its settings keep the merged config from being empty
+    managed.mkdir()
+    (managed / "config.yaml").write_text("display:\n  compact: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    assert len(_messages()) == 1
+    (guarded_home / "config.yaml").write_text("", encoding="utf-8")
+    assert len(_messages()) == 1
+
+
+def test_a_read_error_on_the_first_call_is_retried(guarded_home, monkeypatch):
+    with monkeypatch.context() as patched:
+        patched.setattr(registry, "_read_allowlist", lambda: ({"approvals": []}, False))
+        assert _messages() == []
+    assert len(_messages()) == 1
+
+
+def test_a_config_service_outage_does_not_break_the_delivery(guarded_home, monkeypatch):
+    from hermes_cli import config_effective
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def down(*_args, **_kwargs):
+        raise ConfigBackendUnavailable("down")
+
+    plugins.get_plugin_manager().discover_and_load()
+    with monkeypatch.context() as patched:
+        patched.setattr(config_effective, "load_user_config_effective", down)
+        assert _messages() == []
+    assert len(_messages()) == 1
+
+
+def test_a_command_named_by_the_profiles_own_env_arms_once_that_is_bound(guarded_home, monkeypatch):
+    monkeypatch.delenv("GUARD_DIR", raising=False)
+    config = guarded_home / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8-sig").replace(str(guarded_home), "${GUARD_DIR}"), encoding="utf-8")
+    assert _messages() == []  # the home alone: the command names no approved script yet
+    token = set_secret_scope({"GUARD_DIR": str(guarded_home)}, profile_home=str(guarded_home))
+    try:
+        assert len(_messages()) == 1
+    finally:
+        reset_secret_scope(token)
+
+
+def test_a_profile_created_again_under_the_same_name_is_guarded(guarded_home):
+    assert len(_messages()) == len(_messages()) == 1
+    home_retirement.retire(guarded_home)
+    assert home_retirement.release_soon(guarded_home)
+    assert len(_messages()) == 1
+
+
+def test_the_processs_own_profile_keeps_its_name_in_the_hook(guarded_home, monkeypatch):
+    """A Kanban worker runs as its own profile and is told its name in ``HERMES_PROFILE``."""
+    monkeypatch.setenv("HERMES_HOME", str(guarded_home))
+    monkeypatch.setenv("HERMES_PROFILE", "worker")
+    registry.sync_from_config(load_user_config_effective)
+    assert _messages() == [f"guarded:{guarded_home}:worker"]

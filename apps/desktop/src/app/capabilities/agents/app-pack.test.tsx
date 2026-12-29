@@ -592,6 +592,24 @@ it('shows old and new routine text, pauses by default and keeps one running only
   expect(actions.applyUpdate.mock.calls[0][2]).toEqual({ keepRunning: ['weekly'], acceptSource: false })
 })
 
+it('shows where results go now and after a delivery-only update, and can keep the routine running', async () => {
+  const moved = { ...weekly, before: { delivery: 'local' }, after: { delivery: 'inbox' } }
+  render(<AppPack {...props} update={{ ...plain, changes: ['routine:weekly:delivery'], routines: [moved] }} />)
+  click(c.reviewUpdate)
+  const row = screen.getByText('Weekly report').closest('section')!
+  expect([...row.querySelectorAll('dt, dd')].map(item => item.textContent)).toEqual([
+    `${c.delivery} · ${c.now}`,
+    'Kept in Runs only',
+    `${c.delivery} · ${c.afterUpdate}`,
+    'inbox'
+  ])
+  expect(row.textContent).toContain(c.pauses)
+  fireEvent.click(screen.getByRole('checkbox', { name: c.keepRunning }))
+  click(c.apply)
+  await waitFor(() => expect(actions.applyUpdate).toHaveBeenCalledOnce())
+  expect(actions.applyUpdate.mock.calls[0][2]).toEqual({ keepRunning: ['weekly'], acceptSource: false })
+})
+
 it('says which files changed when a running routine pauses for them alone', async () => {
   const files = ['SOUL.md', 'skills/report/scripts/run.py']
   render(<AppPack {...props} update={{ ...plain, routines: [{ ...weekly, before: {}, after: {}, files }] }} />)

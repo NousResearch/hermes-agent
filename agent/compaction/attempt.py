@@ -5,7 +5,7 @@ Sections, in dependency order:
 * **Budget**: per-message token estimates for the tail-protection walks, per-model threshold resolution and the
   static-fallback text helpers.
 * **Tail**: lean-mode stale-tail demotion (old tail tool results become one-line recovery stubs), the tail-cut
-  pricer and progress floor, and the Skill Safety Rule the handoff carries whenever its transcript holds a skill
+  pricer, unread-subagent-result cut and progress floor, and the Skill Safety Rule the handoff carries whenever its transcript holds a skill
   prune marker.
 * **Rapid refill**: stop electing summaries that buy only a few calls of headroom (:class:`RefillWatch`).
 * **Durable state**: best-effort reads and writes of the bound session row's per-session compressor values
@@ -44,7 +44,7 @@ from agent.compaction._feasibility import (
 
 if TYPE_CHECKING:
     from agent.compaction.modes.prepared import PreparedCompaction, PreparedSummary
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
 logger = logging.getLogger(__name__)
 # Durable-state log records keep the compressor's logger name (log-record parity with the origin module).
@@ -368,7 +368,7 @@ def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
 
 def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:
     """Apply the same trigger share to the nominal budget and the optional whole-row allowance."""
-    from agent.context_compressor import _MIN_SUMMARY_TOKENS
+    from agent.compaction.context_compressor import _MIN_SUMMARY_TOKENS
     if threshold_tokens <= 0 or (not floor and threshold_tokens <= _MIN_SUMMARY_TOKENS):
         return tokens
     return min(tokens, int(threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION))
@@ -381,29 +381,51 @@ def is_demoted_stub(content: str) -> bool:
     return len(content) < 1_000 and _DEMOTED_STUB_RE.match(content) is not None or has_archive_pointer(content)
 
 
+def _lean_recovery_hint(session_id: str) -> str:
+    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
+    return (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
+            if session_id else "")
+
+
+_LEAN_RECOVERY_HINT_RE = re.compile(
+    r" Recover with session_search\(query=\.\.\., session_id='[^']*', role_filter='tool', detail='full'\)")
+
+
 def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> str:
     """One-line replacement for a demoted tail tool result."""
-    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
-    hint = (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
-            if session_id else "")
     return (
         f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
-        f"chars preserved in session history.{hint}]"
+        f"chars preserved in session history.{_lean_recovery_hint(session_id)}]"
     )
 
 
+def _regated_demoted_stub(content: str, session_id: str, searchable: bool) -> str:
+    """An earlier compaction's demoted stub with its ``session_search`` hint matching the tools the session has
+    now; its recorded size, archive pointer and reload marker stay as written."""
+    if (match := _DEMOTED_STUB_RE.match(content)) is None or len(content) >= 1_000:
+        return content
+    has_hint = _LEAN_RECOVERY_HINT_RE.search(content) is not None
+    if not searchable and has_hint:
+        return _LEAN_RECOVERY_HINT_RE.sub("", content)
+    if searchable and session_id and not has_hint:
+        return content[:match.end()] + _lean_recovery_hint(session_id) + content[match.end():]
+    return content
+
+
 def demote_stale_tail_tools(
-    messages: list[dict[str, Any]], tail_start: int, session_id: str,
+    messages: list[dict[str, Any]], tail_start: int, session_id: str, *, searchable: bool = True,
 ) -> tuple[list[dict[str, Any]], int]:
     """Demote tail tool results older than the newest ``_LEAN_TAIL_KEEP_TOOL_ROUNDS`` rounds to recovery stubs;
     skill-marker rows untouched. A demoted ``skill_view`` body carries the canonical reload marker, as its
     Phase-1 stub does, so the model does not act on instructions it no longer has (#32106). On the local backend
-    each demoted original is archived and its stub names the file (a failed write keeps that row whole). Returns
-    a new list (untouched rows shared, demoted copied) and the number of rows demoted."""
-    from agent.context_compressor import (
-        SKILL_PRUNED_MARKER_PREFIX, _is_summary_stub, _result_failure_suffix, _rewritten, _skill_pruned_marker,
+    each demoted original is archived and its stub names the file (a failed write keeps that row whole). The stub
+    names ``session_search`` only when ``searchable`` (the session can call it); archives are named by
+    ``session_id`` either way. Returns a new list (untouched rows shared, demoted copied) and the number of rows
+    demoted."""
+    from agent.compaction.context_compressor import (
+        SKILL_PRUNED_MARKER_PREFIX, _is_summary_stub, _json_dict, _result_failure_suffix, _rewritten, _skill_pruned_marker,
     )
-    from agent.compaction.skills import skill_view_names_by_call_id
+    from agent.compaction.stubs import shortened_result, tool_calls_by_result_index
 
     rounds_seen = 0
     protected: set[int] = set()
@@ -416,7 +438,7 @@ def demote_stale_tail_tools(
         protected.add(i)
     result = list(messages)
     demoted = 0
-    skills: dict[str, str] | None = None
+    calls = tool_calls_by_result_index(messages)
     for i in range(tail_start, len(messages)):
         msg = messages[i]
         content = msg.get("content")
@@ -424,17 +446,27 @@ def demote_stale_tail_tools(
             continue
         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
-        stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
-        skills = skill_view_names_by_call_id(messages) if skills is None else skills
-        if (skill := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
+        stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id if searchable else "")
+        name, args = calls.get(i, ("unknown", ""))
+        skill = _json_dict(args).get("name") if name == "skill_view" else None
+        if isinstance(skill, str) and skill and not _result_failure_suffix(content):
             stub += " " + _skill_pruned_marker(skill)
-        result[i] = _rewritten(msg, stub)
+        result[i] = _rewritten(shortened_result(msg, stub, name), stub)
         demoted += 1
     if demoted:  # the demoted originals are saved and named like the window's prune stubs
         from tools.results import archive_compaction_drops
 
         result, _, kept = archive_compaction_drops(messages, result, session_id)
         demoted -= kept
+    # Stubs an earlier compaction demoted keep the hint it wrote; the toolset may have changed since. After the
+    # archive pass, so a refreshed stub is never mistaken for a new demotion and archived.
+    for i in range(tail_start, len(result)):
+        msg = result[i]
+        content = msg.get("content")
+        if msg is messages[i] and msg.get("role") == "tool" and isinstance(content, str):
+            refreshed = _regated_demoted_stub(content, session_id, searchable)
+            if refreshed != content:
+                result[i] = _rewritten(msg, refreshed)
     return result, demoted
 
 
@@ -495,6 +527,39 @@ def tail_cut_pricer(compressor: Any, messages: list[dict[str, Any]], head_end: i
     return price if newest < 0 else (lambda i: 0 if i <= newest else price(i))
 
 
+def unread_delegation_result_cut(compressor: Any, messages: list[dict[str, Any]], head_end: int, cut_idx: int) -> int:
+    """Tail cut pulled back to the oldest async-delegation result that arrived after the model's last turn.
+
+    Such a row was in no request the model answered, so summarizing it hands the parent a paraphrase of a result it
+    never read. The over-ceiling guards above keep the cut inside a run of large unread results (several parallel
+    children finishing together), so the older ones were summarized while only the newest stayed verbatim. The
+    resulting tail is bounded by :data:`TAIL_MAX_THRESHOLD_FRACTION` of the trigger, so the oldest results of a pile
+    larger than that are still summarized and compaction keeps making progress."""
+    start = max(_last_index_with_role(messages, "assistant"), head_end) + 1
+    unread = [i for i in range(start, min(cut_idx, len(messages))) if _is_delegation_result(messages[i])]
+    if not unread:
+        return cut_idx
+    price, budget = compressor._tail_row_pricer(messages), int(compressor.threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION)
+    # Newest-first: extend back to the next older unread result while the whole resulting tail fits the budget.
+    keep, tail_tokens = cut_idx, sum(map(price, range(cut_idx, len(messages))))
+    for idx in reversed(unread):
+        tail_tokens += sum(map(price, range(idx, keep)))
+        if tail_tokens > budget:
+            break
+        keep = idx
+    return keep
+
+
+def _is_delegation_result(message: dict[str, Any]) -> bool:
+    if message.get("role") != "user":
+        return False
+    from session_rules.user_provenance import is_delegation_text
+    content = message.get("content")
+    return message.get("display_kind") == "async_delegation_complete" or (isinstance(content, str) and (
+        # The gateway joins results that finish separately into one row under its own header.
+        is_delegation_text(content) or " background subagent delegations completed for this session" in content[:160]))
+
+
 def tail_cut_progress_floor(compressor: Any, messages: list[dict[str, Any]], head_end: int, cut_idx: int) -> int:
     """Lowest tail cut that leaves the summary window a row the handoff scan keeps.
 
@@ -523,7 +588,7 @@ def with_skill_safety_rule(
     prune marker (summary-side ``## Pruned Skills`` markers, Phase-1 and lean-demoted ``skill_view`` stubs). A kept
     prune-only stub's copy (:func:`with_pruned_row_skill_safety_rule`) moves onto the handoff: compaction is the
     sanctioned rewrite, and the token-budget tail often keeps a stub the count-protected prune-only tail ruled."""
-    from agent.context_compressor import SKILL_PRUNED_MARKER_PREFIX
+    from agent.compaction.context_compressor import SKILL_PRUNED_MARKER_PREFIX
     from session_rules.turns import _content_text_for_contains
 
     def unruled(rows):
@@ -558,7 +623,7 @@ def elide_keeping_skill_safety_rule(content: str, limit: int) -> str:
 def with_pruned_row_skill_safety_rule(original: list[dict[str, Any]], pruned: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*pruned* (a prune-only rewrite of *original*) with the rule on the first row it turned into a prune marker,
     when no row carries the rule yet: prune-only has no handoff for :func:`with_skill_safety_rule` to ride."""
-    from agent.context_compressor import SKILL_PRUNED_MARKER_PREFIX
+    from agent.compaction.context_compressor import SKILL_PRUNED_MARKER_PREFIX
     from session_rules.turns import _content_text_for_contains
     if any(SKILL_SAFETY_RULE in _content_text_for_contains(m.get("content")) for m in pruned if isinstance(m, dict)):
         return pruned
@@ -638,8 +703,14 @@ class RefillWatch:
             self._calls += 1
             self._last_reading = tokens
 
-    def note_over_threshold(self, tokens: int, threshold: int) -> None:
-        """A threshold crossing at ``tokens``; score the compaction it would replace (once)."""
+    def note_over_threshold(self, tokens: int, threshold: int, window: int = 0) -> None:
+        """A threshold crossing at ``tokens``; score the compaction it would replace (once).
+
+        A crossing at or past the whole context ``window`` lifts the pause: the request can no longer be
+        sent as is, and a provider that truncates silently never rejects it, so nothing else would start
+        recovery. Pausing is only safe while the request still fits."""
+        if self.tripped and window > 0 and tokens >= window:
+            self.strikes, self.tripped, self.warned = 0, False, False
         if not self._armed:
             return
         self._armed = False
@@ -994,7 +1065,7 @@ def _restore_compressor_attempt_state(
 
 
 def _restart_probe_extra() -> int:
-    from agent.context_compressor import _RESTART_HANDOFF_PROBE_EXTRA_MESSAGES
+    from agent.compaction.context_compressor import _RESTART_HANDOFF_PROBE_EXTRA_MESSAGES
     return _RESTART_HANDOFF_PROBE_EXTRA_MESSAGES
 
 
@@ -1029,7 +1100,7 @@ def summary_tail_offset(
 ) -> int:
     """Return the index into *tail_messages* where emission starts so a system-only/empty head
     never emits leading template-exempt tool rounds ahead of a merged user turn (#121880)."""
-    from agent.context_compressor import _last_template_visible_role
+    from agent.compaction.context_compressor import _last_template_visible_role
 
     if (
         merge_into_tail
@@ -1061,6 +1132,7 @@ class CompactionWindowMixin:
         _prune_outside_protected_head: Any
         _drop_blank_echoes: Any
         _demote_stale_tail_tools: Any
+        _regate_recovery_text: Any
         _strip_context_summary_handoff_message: Any
         _demote_tool_result_at: Any
 
@@ -1118,7 +1190,7 @@ class CompactionWindowMixin:
 
     def _head_has_visible_turn(self, messages: list[dict[str, Any]], compress_start: int) -> bool:
         """True when the post-strip head keeps a template-visible non-system turn."""
-        from agent.context_compressor import _last_template_visible_role
+        from agent.compaction.context_compressor import _last_template_visible_role
 
         assembled_head = cast("ContextCompressor", self)._assemble_head(messages, compress_start)
         return _last_template_visible_role(assembled_head) not in {None, "system"}
@@ -1132,7 +1204,7 @@ class CompactionWindowMixin:
         which strict providers (Gemini native, Anthropic) reject with HTTP 400. Advancing the window
         lets the summarizer fold those pre-user tool rounds cleanly without data loss.
         """
-        from agent.context_compressor import _template_visible_role
+        from agent.compaction.context_compressor import _template_visible_role
 
         if compress_end >= len(messages):
             return compress_end
@@ -1148,7 +1220,7 @@ class CompactionWindowMixin:
 
     def _compress_window(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
         """Return ``(compress_start, compress_end)`` for the summarizable middle."""
-        from agent.context_compressor import _template_visible_role
+        from agent.compaction.context_compressor import _template_visible_role
 
         head_size = self._protect_head_size(messages)
         if head_size >= len(messages):
@@ -1231,7 +1303,7 @@ class CompactionWindowMixin:
         sweep keeps the file for. An earlier handoff row that is already stored counts only for its unwrapped
         prior-tail content: its own archive list stays on that stored row, which the sweep still reads, so
         lists never re-stack. An unstored handoff (no session store) is the list's only copy, so it carries over."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
         from tools.results import archive_list_for_summary, ordered_pruned_archive_refs
 
         named = ordered_pruned_archive_refs(  # transcript order: the list cap keeps the newest
@@ -1258,12 +1330,13 @@ class CompactionWindowMixin:
         inside ``plan[start:end]`` becomes its one-line stub naming the byte-exact file, so the model can still
         open the exact output. Only where ``read_file`` opens archives (local, or a backend that publishes
         ``cache/pruned``). Returns ``(rows, stubbed, written paths, failed writes)``."""
-        from agent.context_compressor import _PRUNE_MIN_CHARS, _rewritten
+        from agent.compaction.context_compressor import _PRUNE_MIN_CHARS, _rewritten
+        from agent.compaction.stubs import tool_calls_by_result_index
         from tools.results import _archive_backend, archive_pruned_originals, has_archive_pointer
 
         if _archive_backend() is None:
             return plan, 0, [], 0
-        demoted, calls = list(plan), _tool_calls_by_id(plan)
+        demoted, calls = list(plan), tool_calls_by_result_index(plan)
         changed = 0
         for i in range(start, end):
             if self._demote_tool_result_at(demoted, i, calls, _PRUNE_MIN_CHARS):
@@ -1326,4 +1399,8 @@ class CompactionWindowMixin:
         from agent.compaction.modes.prepared import adopt
 
         adopt(self, prepared)
-        return prepared.summary
+        # The pass wrote its recovery text for the tools of its moment (or of the agent that saved it): name
+        # session_search only if this session can call it now.
+        if self._previous_summary:
+            self._previous_summary = self._regate_recovery_text(self._previous_summary)
+        return self._regate_recovery_text(prepared.summary)

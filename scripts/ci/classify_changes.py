@@ -510,6 +510,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/backup_cron_prompts.py",  # restore_cron_prompt_fields_if_degraded (update_cmd_config)
     "hermes_cli/backup_restore.py",
     "hermes_cli/backup_atomic.py",  # the post-update guard fsyncs the copy of the state.db it replaces
+    "hermes_cli/backup_staging.py",  # the full backup's progress lines read its staged sizes
     "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
     original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam

@@ -412,7 +412,7 @@ What's the weather in Las Vegas?                    3d ago        tele   2025030
 
 Plus `--only user-prompts` for a prompts-only view (jsonl or md).
 
-All formats share the same selection knobs: `--session-id` for one session, or the full `prune`/`archive` filter set for bulk — `--older-than` / `--newer-than` / `--before` / `--after` (durations like `5h`/`2d`/`1w`, bare days, or ISO timestamps), `--source`, `--title`, `--model`, `--provider`, `--cwd`, `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-cost`, `--min/--max-tool-calls`, `--user`, `--chat-id`, `--chat-type`, `--branch`, `--end-reason`. `--dry-run` previews the match set without writing. `--redact` scrubs secrets (API keys, tokens, credentials) from exported content on any format — recommended for anything you plan to share. Note: bulk filters match *ended* sessions; unfiltered `export` dumps everything, including active ones.
+All formats share the same selection knobs: `--session-id` for one session, or the full `prune`/`archive` filter set for bulk — `--older-than` / `--newer-than` / `--before` / `--after` (durations like `5h`/`2d`/`1w`, bare days, or ISO timestamps), `--source`, `--title`, `--model`, `--provider`, `--cwd`, `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-tool-calls`, `--user`, `--chat-id`, `--chat-type`, `--branch`, `--end-reason`. `--dry-run` previews the match set without writing. `--redact` scrubs secrets (API keys, tokens, credentials) from exported content on any format — recommended for anything you plan to share. Note: bulk filters match *ended* sessions; unfiltered `export` dumps everything, including active ones.
 
 #### JSONL (default)
 
@@ -620,7 +620,7 @@ hermes sessions prune --provider openrouter --older-than 60   # by billing provi
 hermes sessions prune --branch feature/old-experiment         # by git branch
 hermes sessions prune --user 12345678 --chat-type group       # by messaging origin
 hermes sessions prune --max-tokens 500 --older-than 7         # by token usage
-hermes sessions prune --max-cost 0.01 --max-tool-calls 0      # cheap, tool-less runs
+hermes sessions prune --max-tokens 500 --max-tool-calls 0     # tiny, tool-less runs
 
 # Preview what would be deleted, without deleting anything
 hermes sessions prune --newer-than 5h --dry-run
@@ -641,13 +641,16 @@ Attribute filters: `--source` (platform, exact), `--title` / `--model` /
 `--branch` (case-insensitive substring), `--provider` (billing provider,
 exact), `--end-reason`, `--user`, `--chat-id`, `--chat-type` (exact),
 `--cwd` (path prefix), plus numeric bounds `--min/--max-messages`,
-`--min/--max-tokens` (input+output), `--min/--max-cost` (USD, actual falling
-back to estimated), and `--min/--max-tool-calls`. Using any filter disables
+`--min/--max-tokens` (input+output), and `--min/--max-tool-calls`. Using any filter disables
 the implicit 90-day default, so `hermes sessions prune --source cron` or
 `--model gpt-4o` matches all ages — add a time flag to narrow it. Only a
 completely bare `hermes sessions prune` keeps the 90-day cutoff. Every
 non-`--yes` run shows the match count plus the oldest and newest matching
 session before asking for confirmation.
+
+`--min-cost` and `--max-cost` were removed, because Hermes cannot know what a
+session cost. A script that still passes one stops with an error and changes no
+sessions; `POST /api/sessions/prune` refuses `min_cost` and `max_cost` the same way.
 
 Pinned sessions are protected: `prune` skips them unless you pass
 `--include-pinned`, an explicit override that deletes matching pinned sessions
@@ -733,7 +736,7 @@ Total messages: 3847
 Database size: 12.4 MB
 ```
 
-For deeper analytics — token usage, cost estimates, tool breakdown, and activity patterns — use [`hermes insights`](../reference/cli-commands.md#hermes-insights).
+For deeper analytics — token usage, tool breakdown, and activity patterns — use [`hermes insights`](../reference/cli-commands.md#hermes-insights).
 
 ### Refresh Prompts After an Agent Update [#refresh-prompts-after-a-profile-update]
 
@@ -1067,6 +1070,17 @@ The keyword mode supports standard FTS5 query syntax:
 `session_search` reads the whole session store of the agent it runs in: every chat, from every platform and every user in that agent's allowlist. On a shared or family bot, anyone allowed to talk to it can ask the agent to find and read anyone else's conversations with it. Hermes does not separate users inside one agent (see `SECURITY.md` §2.6), and agents on one host are not isolated from each other either: the default agent reads every agent's sessions (below), and an agent with terminal or code-execution tools can read any agent's files. Give each person who needs private history their own instance, under a separate OS user or container (`SECURITY.md` §2.2).
 
 `profile=` (and an `@session:<profile>/<id>` link) reads another agent's store. When one process serves several agents (a multiplexed gateway, a dashboard or `hermes serve` backend on a host with more than one agent), only the **default** agent may do that, except in your own Desktop, TUI, CLI and editor (ACP) sessions; a call from any other agent that names a different agent is refused with an error. A process running a single agent on its own keeps cross-agent reads.
+
+To keep a profile out of cross-profile search altogether, set this in that profile's `config.yaml`:
+
+```yaml
+session_search:
+  allow_cross_profile: false   # default: true
+```
+
+It works in both directions: the profile's agent cannot use `session_search` on other profiles, and no other profile, the default one and your own Desktop, TUI, CLI and ACP sessions included, can use it on this profile. `@session:` links across that boundary return an error. Searching the profile's own sessions is unaffected. Set on the default profile, it also stops the default agent from searching every other profile. If either profile's `config.yaml` cannot be read, or the value is blank or not a boolean, the cross-profile search is refused. A value set by your administrator's managed config overrides both profiles.
+
+`session_search.allow_cross_profile` limits the `session_search` tool only. It does not isolate profiles: an agent with terminal, file or code-execution tools can still read another profile's files, and the session lists in Desktop and the dashboard are unchanged. For real separation, use separate OS users or containers (`SECURITY.md` §2.2).
 
 ### When It's Used
 

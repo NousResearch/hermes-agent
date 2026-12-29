@@ -33,7 +33,7 @@ _RAM_THRESHOLDS = (
 )
 # A cached behind count this old no longer says anything about how current the install is.
 _BEHIND_MAX_AGE_S = 7 * _DAY_S
-_CHANNELS = {"stable": "stable", "main": "main", "canary": "main"}
+_CHANNELS = {"stable": "stable", "main": "main", "canary": "canary"}
 _MAIN_BRANCHES = frozenset({"main", "master"})
 # Provider ids that always name a server on the user's own machine or network.
 _LOCAL_PROVIDER_ALIASES = frozenset({"ollama", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp", "lmstudio"})

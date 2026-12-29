@@ -24,9 +24,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from agent.terminal_env_provider import ShellPolicy
+from approval.human_wait import human_wait_seconds
 from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
-from tools.context import consume_yield, is_interrupted, is_thread_interrupted
+from tools.context import (
+    CallEnded, bound_call_abandoned, consume_yield, is_interrupted, is_thread_interrupted, refuse_after_dropped_question,
+)
 from terminal_backends.environment_foreground import (
     _enter_foreground_spawn, _leave_foreground_spawn, _quiet_kill, _unregister_foreground_spawn,
 )
@@ -788,7 +791,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             spawned = None
             kill_mode = ""
             try:
+                refuse_after_dropped_question()
                 spawned = self._run_bash(wrapped, login=login, timeout=effective_timeout, stdin_data=effective_stdin)
+            except CallEnded as exc:
+                return {"output": f"[command not started: {exc}]", "returncode": 130}
             finally:
                 kill_mode = _leave_foreground_spawn(self, spawned, entered_epoch)
             proc_holder.append(spawned)
@@ -809,7 +815,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             finally:
                 _unregister_foreground_spawn(spawned)
 
+        gave_up = threading.Event()
+
         def _on_timeout() -> None:
+            gave_up.set()  # first: a question a plugin still asks for this command is dropped, a late yes starts nothing
             if proc_holder:
                 self._kill_spawned_tree(proc_holder[0])
 
@@ -827,9 +836,13 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             bound_s = 120.0  # a non-numeric timeout must not disable the backstop
         bound_s += _EXECUTE_WAIT_BOUND_GRACE_S
 
+        # A sandbox plugin may ask the user before the spawn (``ctx.request_approval``): that wait is not the command's.
+        waited_before = human_wait_seconds()
         try:
-            bounded = run_bounded_sync(
-                _spawn_and_wait, bound_s, label=f"terminal.wait:{type(self).__name__}", on_timeout=_on_timeout)
+            with bound_call_abandoned(gave_up):
+                bounded = run_bounded_sync(
+                    _spawn_and_wait, bound_s, label=f"terminal.wait:{type(self).__name__}", on_timeout=_on_timeout,
+                    excluded_s=lambda: human_wait_seconds() - waited_before)
         except (KeyboardInterrupt, SystemExit):
             _on_timeout()
             raise

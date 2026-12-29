@@ -1502,7 +1502,10 @@ One routine on the stage: the breadcrumb (Routines › agent) at the page top li
 the H1 with its status chip, and three actions, each with a tooltip on hover and keyboard focus: Run now
 (Run routine while paused; Stop while a run is live), a Pause / Resume icon button and an Edit pencil.
 Under it, while the last run went wrong, a danger-tint banner names which run ("Yesterday's run
-failed"), its chip, the reason as one plain sentence (the backend's text behind Details) and Retry. One
+failed"), its chip, the reason as one plain sentence (the backend's text behind Details), Dismiss and Retry.
+Dismiss (also the × on a failed row under NEEDS ATTENTION) hides that one run's alert wherever the app counts
+it; it is kept by machine, agent, routine and run (`routine-dismissal.ts`), never sent to the backend, and the
+next failed run shows again. An overdue routine has no Dismiss: that is a live condition, not a run. One
 card holds the instruction (mono, folding past eight lines) beside Frequency, Last ran, Next run and Send
 results to, read in the app's own moment words; one column on compact. Run history is When · Duration ·
 Outcome; outcome chips only where the backend recorded one (never a guessed success); each row's View

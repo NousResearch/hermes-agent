@@ -19,7 +19,7 @@ from .sessions import bind_session
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
     from hermes_cli.plugins_context import PluginContext
-    from hermes_sdk import Plugin, SessionService
+    from hermes_sdk import Plugin, Services, SessionService
     from hermes_sdk.commands import CliCommand, IdleTask, Rpc, SlashCommand
     from hermes_sdk.providers import Provider
     from hermes_sdk.hooks import Event, ModelOutput
@@ -84,6 +84,10 @@ class Activation:
 
     def _is_disposed(self) -> bool:
         return self._disposed
+
+    def transport_services(self, in_use: Callable[[], bool]) -> "Services":
+        """One chat transport's own services: they outlive an unload while the gateway has it connected."""
+        return bind_services(self.ctx, is_disposed=lambda: self._disposed and not in_use())
 
     def _check_active(self) -> None:
         if self._disposed:
@@ -409,7 +413,7 @@ class Activation:
         if declaration.platforms or declaration.endpoints:
             from hermes_cli.plugin_sdk.platform import bind_endpoints, bind_platforms
 
-            bind_platforms(self.ctx, declaration, self.services)
+            bind_platforms(self.ctx, declaration, self.services, self.transport_services)
             bind_endpoints(self.ctx, declaration, self.services)
         self.bind_extensions(declaration)
         for blueprint in declaration.blueprints:

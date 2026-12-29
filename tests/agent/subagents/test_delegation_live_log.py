@@ -449,8 +449,8 @@ def test_text_after_a_streamed_secret_longer_than_the_cap_is_still_written():
 def test_a_long_streamed_reply_is_written_in_order_and_before_it_ends():
     w = LiveTranscriptWriter("deleg_stream_long", 0, "g")
     text = "".join(f"n{i:05d} " for i in range(4000))
-    for i in range(0, len(text), 50):
-        w.add_stream_delta(text[i:i + 50])
+    for i in range(0, len(text), 9):
+        w.add_stream_delta(text[i:i + 9])
         assert w._stream_len < 4 * _STREAM_BUFFER_FLUSH_CHARS, "the buffer must stay bounded"
     assert "n00000" in w.path.read_text(encoding="utf-8"), "a long reply must show up while it streams"
     w.flush_stream()

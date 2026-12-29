@@ -72,31 +72,49 @@ def adopt_claude_code_login_enabled() -> bool:
     return adopt_external_logins_enabled() and not cli_login_served_by("claude_code")
 
 
+def found_in_environment(name: str) -> bool:
+    """Whether the variable *name* only came with the process environment: not from Hermes's own ``.env`` or a
+    secret manager configured for it."""
+    from hermes_cli.config import load_env
+    from hermes_cli.env_loader import get_secret_source
+    return bool(os.environ.get(name)) and not load_env().get(name) and not get_secret_source(name)
+
+
+def _credential_source(agent, key: str) -> str:
+    """The pool-row source of *agent*'s *key* (``env:VAR``, ``claude_code``, ...), "" when unknown."""
+    pool, provider = getattr(agent, "_credential_pool", None), getattr(agent, "provider", "")
+    source = next((e.source for e in (pool.entries() if pool else ()) if e.runtime_api_key == key), "")
+    if provider == "openai-codex" and adopt_external_logins_enabled():
+        from hermes_cli.auth_codex import _import_codex_cli_tokens
+        return "codex_cli" if (_import_codex_cli_tokens() or {}).get("access_token") == key else source
+    if source or provider != "anthropic":
+        return source
+    # ``--provider anthropic`` before anthropic is configured runs without a row. Read the login (on macOS a
+    # Keychain call) only for a token that no variable explains.
+    from agent.anthropic_credentials import _is_oauth_token, read_claude_code_credentials
+    names = ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+    if name := next((n for n in names if os.environ.get(n) == key), ""):
+        return f"env:{name}"
+    return "claude_code" if _is_oauth_token(key) and (read_claude_code_credentials() or {}).get("accessToken") == key else ""
+
+
 def found_credential_notice(agent) -> str:
     """The sentence naming the credential *agent* runs on when Hermes found it on this computer (an environment
     variable not set for Hermes, or another CLI's login) and how to stop using it; "" when the user gave it."""
     key, provider = getattr(agent, "api_key", None), getattr(agent, "provider", "") or ""
     if not key or not isinstance(key, str) or key == getattr(agent, "_launch_api_key", None):
         return ""
-    cli = ""
-    if provider == "anthropic":
-        from agent.anthropic_credentials import read_claude_code_credentials
-        cli = "Claude Code" if (read_claude_code_credentials() or {}).get("accessToken") == key else ""
-    elif provider == "openai-codex" and adopt_external_logins_enabled():
-        from hermes_cli.auth_codex import _import_codex_cli_tokens
-        cli = "Codex CLI" if (_import_codex_cli_tokens() or {}).get("access_token") == key else ""
-    if cli:
-        return (f"Hermes is using your {cli} login, which it found on this computer. To stop, run "
-                "`hermes config set auth.adopt_external_logins false`, then pick a provider with `hermes model`.")
-    from hermes_cli.config import load_env
-    from hermes_cli.env_loader import get_secret_source
-    pool = getattr(agent, "_credential_pool", None)
-    source = next((e.source for e in (pool.entries() if pool else ()) if e.runtime_api_key == key), "")
-    name = source.removeprefix("env:")
-    if name == source or load_env().get(name) or get_secret_source(name):
+    source = _credential_source(agent, key)
+    off = "`hermes config set auth.adopt_external_logins false`"
+    if source == "claude_code":
+        what, stop = "your Claude Code login, which it found on this computer", off
+    elif source == "codex_cli":  # adoption copied the login into Hermes's own store
+        what, stop = "your Codex CLI login, which it found on this computer", f"{off} and `hermes auth logout openai-codex`"
+    elif (name := source.removeprefix("env:")) != source and found_in_environment(name):
+        what, stop = f"{name} from your environment for {provider}", f"`hermes auth remove {provider} {name}`"
+    else:
         return ""
-    return (f"Hermes is using {name}, which it found in your environment, for {provider}. To stop, run "
-            f"`hermes auth remove {provider} {name}`, then pick a provider with `hermes model`.")
+    return f"Hermes is using {what}. To stop, run {stop}, then pick a provider with `hermes model`."
 
 
 def tell_found_credential(agent, conversation_history) -> None:
@@ -108,9 +126,8 @@ def tell_found_credential(agent, conversation_history) -> None:
             or not is_attended(agent) or (persistence := getattr(agent, "persistence", None)) is None):
         return
     try:
-        sessions = persistence.sessions
-        # This chat's own row may not be written yet.
-        if sessions.count_at_least(1 if sessions.get(agent.session_id) is None else 2):
+        row = persistence.sessions.get(agent.session_id)  # may not be written yet, or hold only this input
+        if (row and row.message_count > 1) or persistence.sessions.count_at_least(2 if row else 1):
             return
         if notice := found_credential_notice(agent):
             agent._emit_startup_warning(notice)

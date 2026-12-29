@@ -46,7 +46,7 @@ def _chat(store, provider="deepseek", platform="tui", session_id="first", histor
     with (patch.object(agent, "_interruptible_api_call", return_value=reply),
           patch.object(agent, "_interruptible_streaming_api_call", return_value=reply)):
         agent.run_conversation("hi", conversation_history=history)
-    return [n.text for n in notices if "found" in n.text]
+    return [n.text for n in notices if "Hermes is using" in n.text]
 
 
 def test_first_chat_names_the_environment_key_and_the_command_that_stops_it(home, store, monkeypatch):
@@ -56,6 +56,7 @@ def test_first_chat_names_the_environment_key_and_the_command_that_stops_it(home
     assert KEY not in notice
     history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
     assert _chat(store, history=history) == []  # the same chat goes on
+    assert _chat(store) == []  # also when a rebuilt surface sends no history
     assert _chat(store, session_id="second") == []
 
     from hermes_cli.auth import AuthError
@@ -66,43 +67,99 @@ def test_first_chat_names_the_environment_key_and_the_command_that_stops_it(home
         resolve_runtime_provider(requested="deepseek")
 
 
-@pytest.mark.parametrize("platform", ["telegram", "cron", "subagent"])
-def test_nobody_but_the_owner_is_told(home, store, monkeypatch, platform):
+@pytest.mark.parametrize("platform,told", [("cli", False), ("desktop", True), ("telegram", False), ("cron", False),
+                                           ("subagent", False)])
+def test_only_the_owners_surfaces_are_told(home, store, monkeypatch, capsys, platform, told):
     monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
-    assert _chat(store, platform=platform) == []
+    notices = _chat(store, platform=platform)
+    assert bool(notices) is told
+    assert ("Hermes is using DEEPSEEK_API_KEY" in capsys.readouterr().out) is (platform == "cli")  # the CLI prints it
 
 
-def test_a_key_the_user_gave_hermes_is_not_reported(home, store, monkeypatch):
+def test_a_key_the_user_gave_hermes_is_not_reported(home, store, monkeypatch, caplog):
+    from agent.credential_pool import seeding
+    monkeypatch.setattr(seeding, "_ENV_INGESTION_WARNED", set())
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
     (home / ".env").write_text(f"DEEPSEEK_API_KEY={KEY}\n", encoding="utf-8")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
     assert _chat(store) == []
+    assert "Ingested DEEPSEEK_API_KEY" not in caplog.text
 
 
-def test_first_chat_names_a_borrowed_claude_code_login(home, store):
-    token = "sk-ant-" + "oat01-found-fixture"
+def _claude_login(home, token="sk-ant-" + "oat01-found-fixture"):
     claude = home.parent / ".claude"
     claude.mkdir()
     (claude / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
         "accessToken": token, "refreshToken": "r", "expiresAt": int((time.time() + 3600) * 1000)}}), encoding="utf-8")
-    with patch("agent.anthropic_credentials._read_claude_code_credentials_from_keychain", return_value=None):
-        from agent.credential_sources import found_credential_notice
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        agent = SimpleNamespace(provider="anthropic", api_key=resolve_runtime_provider(requested="anthropic")["api_key"])
-        assert agent.api_key == token
-        notice = found_credential_notice(agent)
-        assert "Claude Code login" in notice and "`hermes config set auth.adopt_external_logins false`" in notice
-        (home / "config.yaml").write_text("auth: {adopt_external_logins: false}\n", encoding="utf-8")
-        assert found_credential_notice(agent) == ""
+    return token
 
 
-def test_first_chat_names_a_borrowed_codex_login(home):
+@pytest.mark.parametrize("configured", [True, False])
+def test_first_chat_names_a_borrowed_claude_code_login(home, store, monkeypatch, configured):
+    from agent import anthropic_credentials
+    from hermes_cli.auth import AuthError
+    monkeypatch.setattr(anthropic_credentials, "_read_claude_code_credentials_from_keychain", lambda: None)
+    _claude_login(home)
+    if configured:
+        (home / "config.yaml").write_text("model: {provider: anthropic}\n", encoding="utf-8")
+    (notice,) = _chat(store, provider="anthropic")
+    assert "Claude Code login" in notice and "`hermes config set auth.adopt_external_logins false`" in notice
+    (home / "config.yaml").write_text("auth: {adopt_external_logins: false}\n", encoding="utf-8")
+    with pytest.raises(AuthError):
+        _chat(store, provider="anthropic", session_id="second")
+
+
+@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"])
+def test_a_key_of_hermes_own_never_reads_the_claude_code_login(home, monkeypatch, name):
+    """Not even one equal to that login's token: the row Hermes resolved says where the key came from."""
+    from agent import anthropic_credentials, credential_sources
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    monkeypatch.setattr(anthropic_credentials, "_read_claude_code_credentials_from_keychain", lambda: None)
+    token = _claude_login(home)
+    (home / "config.yaml").write_text("model: {provider: anthropic}\n", encoding="utf-8")
+    (home / ".env").write_text(f"{name}={token}\n", encoding="utf-8")
+    monkeypatch.setenv(name, token)
+    route = resolve_runtime_provider(requested="anthropic")
+    monkeypatch.setattr(anthropic_credentials, "read_claude_code_credentials", lambda *a, **k: pytest.fail("read"))
+    agent = SimpleNamespace(provider="anthropic", api_key=token, _credential_pool=route["credential_pool"])
+    assert route["api_key"] == token and credential_sources.found_credential_notice(agent) == ""
+    agent._credential_pool = None  # a route resolved before anthropic is configured carries no rows
+    assert credential_sources.found_credential_notice(agent) == ""
+
+
+def test_a_login_added_with_hermes_auth_never_reads_the_claude_code_login(monkeypatch):
+    from agent import anthropic_credentials, credential_sources
+    monkeypatch.setattr(anthropic_credentials, "read_claude_code_credentials", lambda *a, **k: pytest.fail("read"))
+    token = "sk-ant-" + "oat01-own-fixture"
+    pool = SimpleNamespace(entries=lambda: [SimpleNamespace(source="manual:hermes_pkce", runtime_api_key=token)])
+    agent = SimpleNamespace(provider="anthropic", api_key=token, _credential_pool=pool)
+    assert credential_sources.found_credential_notice(agent) == ""
+
+
+def test_a_conversation_carried_in_from_elsewhere_is_not_a_first_chat(home, store, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", KEY)
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    assert _chat(store, history=history) == []
+
+
+def test_the_codex_notice_names_the_commands_that_stop_the_adopted_login(home):
     from agent.credential_sources import found_credential_notice
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_commands import auth_logout_command
+    from hermes_cli.runtime_provider import resolve_runtime_provider
     codex = home.parent / ".codex"
     codex.mkdir()
     (codex / "auth.json").write_text(
         json.dumps({"tokens": {"access_token": "codex-cli-fixture", "refresh_token": "r"}}), encoding="utf-8")
-    assert "Codex CLI login" in found_credential_notice(SimpleNamespace(provider="openai-codex", api_key="codex-cli-fixture"))
-    assert found_credential_notice(SimpleNamespace(provider="openai-codex", api_key="own-login")) == ""
+    (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {
+        "openai-codex": {"tokens": {"refresh_token": "expired"}}}}), encoding="utf-8")
+    route = resolve_runtime_provider(requested="openai-codex")
+    notice = found_credential_notice(SimpleNamespace(provider="openai-codex", api_key=route["api_key"]))
+    assert "Codex CLI login" in notice and "`hermes auth logout openai-codex`" in notice
+    assert "`hermes config set auth.adopt_external_logins false`" in notice
+    (home / "config.yaml").write_text("auth: {adopt_external_logins: false}\n", encoding="utf-8")
+    auth_logout_command(SimpleNamespace(provider="openai-codex"))
+    with pytest.raises(AuthError):
+        resolve_runtime_provider(requested="openai-codex")
 
 
 @pytest.mark.parametrize("provider,name", [("deepseek", "DEEPSEEK_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY")])

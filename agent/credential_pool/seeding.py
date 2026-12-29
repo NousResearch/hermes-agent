@@ -39,7 +39,7 @@ from agent.credential_pool.providers import (
     custom_provider_pool_key_candidates,
 )
 from agent.credential_pool_selection import seen_in_store
-from agent.credential_sources import adopt_claude_code_login_enabled
+from agent.credential_sources import adopt_claude_code_login_enabled, found_in_environment
 from hermes_cli.auth import (
     PROVIDER_REGISTRY,
     _load_auth_store,
@@ -542,7 +542,8 @@ def _seed_from_env(provider: str, entries: list[PooledCredential]) -> tuple[bool
         base_url = env_url or pconfig.inference_base_url
         if provider in _ENV_SEED_PROFILE_BASE_URL:
             base_url = resolve_provider_base_url(provider, token, pconfig.inference_base_url, env_url, bundled_only=True)
-        if seed.upsert(f"env:{env_var}", _env_payload(env_var=env_var, token=token, base_url=base_url)):
+        if (seed.upsert(f"env:{env_var}", _env_payload(env_var=env_var, token=token, base_url=base_url))
+                and found_in_environment(env_var)):
             _warn_env_ingestion_once(provider, env_var)
     return seed.result
 

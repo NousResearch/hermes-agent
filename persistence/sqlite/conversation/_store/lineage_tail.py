@@ -28,6 +28,12 @@ A cut tip (*since* = its first row id read) leaves rows of the same segment out,
 too: an archived row's forward ``display_order`` names the row it stands for, and a row whose ``display_order`` is
 before the cut is a copy of one left out. Both are reached, and nothing before the cut is past the reach.
 
+The exception is a copy whose place is known (*settled*): its uid has at most one live row in the tip and an
+occurrence before the cut, so ``uid_projection`` shows it once, in that earlier slot. Its message is on no page past
+the cut, whatever its row id, so it is left off the tail instead of raising the reach. Each compaction re-inserts the
+messages it carries from the chat's start after everything it archived: reached, they sent every page read in the
+next ~120 messages to the whole-lineage read.
+
 Cost: every check is an index seek once ``uid_projection``'s index and ``rare_rows`` cover the history. Before that the uid
 check reads the left-out rows' ``message_uid`` / ``absorbed_message_uids`` columns in SQL (no decode, no hash).
 """
@@ -47,7 +53,7 @@ from persistence.sqlite.conversation._store.messages import _dedupe_display_gene
 from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
 from persistence.sqlite.conversation._store.rare_rows import ABSORBED, covered_from, rare_ids_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
-from persistence.sqlite.conversation._store.uid_projection import UID_INDEX, has_uid_index
+from persistence.sqlite.conversation._store.uid_projection import UID_INDEX, _groups_of, has_uid_index, is_occurrence
 
 _SEGMENT_MAX_ID_SQL = "SELECT MAX(id) FROM messages WHERE session_id = ?"
 _WINDOW_START_SQL = ("SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = ? AND id <= ? "
@@ -98,6 +104,7 @@ class _Suffix:
     stamps: set[Any]
     uids: set[str]
     linked: set[int]  # ids a left-out row of a cut tip links to
+    settled: set[int]  # ids of copies shown in a slot before the cut
 
 
 def _window_start(holder: StoreHolder, tip: str, size: int, newest: int) -> Optional[int]:
@@ -119,27 +126,37 @@ def _read_suffix(holder: StoreHolder, session_ids: list[str], start: int, *, dis
         rows = fetch_rows(conn, _lineage_rows_sql("*", suffix, f"{active_clause} AND id >= {int(since)}"), tuple(suffix))
         if display:
             rows = _with_removed_identities(holder, rows, suffix, conn, since=since)
-        stamps = [row["timestamp"] for row in rows]
+        uids = set().union(*map(_row_uids, rows))
+        shared_uids: set[str] = set()
+        for held in _uid_holders(conn, prefix, uids, cut) if uids else ():
+            shared_uids |= _row_uids(held) & uids
+        settled = _settled_ids(conn, tip, rows, shared_uids, since) if display and since else set()
+        # A settled copy keeps its first timestamp: probed too, it would stretch the range over the whole tip.
+        stamps = [row["timestamp"] for row in rows if row["id"] not in settled]
         if any(type(stamp) not in (int, float) for stamp in stamps):
             return None
         left_out_max = max((conn.execute(_SEGMENT_MAX_ID_SQL, (sid,)).fetchone()[0] or 0
                             for sid in session_ids[:start]), default=0)
         shared = {found[0] for found in conn.execute(
             _shared_stamps_sql(prefix), (*prefix, min(stamps), max(stamps), *cut))} if stamps else set()
-        uids = set().union(*map(_row_uids, rows))
-        shared_uids: set[str] = set()
-        for held in _uid_holders(conn, prefix, uids, cut) if uids else ():
-            shared_uids |= _row_uids(held) & uids
         linked = {found[0] for found in conn.execute(_FORWARD_LINKS_SQL, (tip, since, since))} if since else set()
-        return _Suffix(rows, max(left_out_max, since - 1), shared, shared_uids, linked)
+        return _Suffix(rows, max(left_out_max, since - 1), shared, shared_uids, linked, settled)
 
     return _in_one_read(holder, read)
 
 
+def _settled_ids(conn, tip: str, rows: list[Any], shared_uids: set[str], since: int) -> set[int]:
+    """The *rows* of a tip cut at *since* that are copies of a message shown before the cut (module docstring)."""
+    before = {uid for uid, group in _groups_of(conn, tip, sorted(shared_uids)).items()
+              if group.first_id < since and len(group.live_ids) <= 1}
+    return {row["id"] for row in rows
+            if row["message_uid"] in before and is_occurrence(row) and not _uid_list(row["absorbed_message_uids"])}
+
+
 def _reach(suffix: _Suffix, since: int, members: dict) -> int:
-    reached = {row["id"] for row in suffix.rows
-               if row["timestamp"] in suffix.stamps or not _row_uids(row).isdisjoint(suffix.uids)
-               or row["id"] in suffix.linked or (since and (row["display_order"] or since) < since)}
+    reached = {row["id"] for row in suffix.rows if row["id"] not in suffix.settled and (
+        row["timestamp"] in suffix.stamps or not _row_uids(row).isdisjoint(suffix.uids)
+        or row["id"] in suffix.linked or (since and (row["display_order"] or since) < since))}
     reach = max(reached, default=0)
     for ids in members.values():
         if reached.intersection(ids):
@@ -212,7 +229,8 @@ def read_lineage_tail_page(
         deduped = _dedupe_display_generations(holder, suffix.rows, drop_removed=display, drop_model_only=display,
                                               first_ids=first_ids, sort_positions=sort_positions, members=members)
         reach = _reach(suffix, since, members)
-        tail = [row for row in deduped if sort_positions[row["id"]] > reach]
+        elsewhere = {i for ids in members.values() if not suffix.settled.isdisjoint(ids) for i in ids}
+        tail = [row for row in deduped if sort_positions[row["id"]] > reach and row["id"] not in elsewhere]
         # Only a message before the reach can hold a durable id at or below it, and the slicer stops at the
         # first message holding the cursor's: such a cursor may stop on a message the tail does not hold.
         if before_cursor is None or int(before_cursor.durable_id) > reach:

@@ -752,6 +752,28 @@ class TestInScriptToolErrors(unittest.TestCase):
         self.assertIn("File not found", result["tool_errors"][0]["error"])
         self.assertNotIn(token, json.dumps(result))
 
+    def test_an_ignored_error_follows_the_calling_profiles_setting(self):
+        """The kernel's serving thread has no profile; the launch profile's setting is not the cell's."""
+        from agent.redact import resolve_profile_policy
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        token = "ghp_" + "Qz7" * 12
+        cell = f"from hermes_tools import read_file\nread_file('/nonexistent/{token}.txt')"
+        for launch, calling in ((False, True), (True, False)):
+            with (tempfile.TemporaryDirectory() as home, _kernel_config(),
+                  patch("agent.redact._REDACT_ENABLED", launch),
+                  patch("agent.redact._ENV_POLICY_BY_HOME", {}), patch("agent.redact._CONFIG_POLICY_BY_HOME", {})):
+                Path(home, "config.yaml").write_text(f"security:\n  redact_secrets: {str(calling).lower()}\n")
+                scope = set_hermes_home_override(home)
+                try:
+                    resolve_profile_policy(home)
+                    result = _run(cell, enabled_tools=["read_file"])
+                finally:
+                    reset_hermes_home_override(scope)
+                shutdown_all_kernels()
+            self.assertIn("File not found", result["tool_errors"][0]["error"])
+            self.assertEqual(token in json.dumps(result), not calling, result)
+
 
 class TestPerCellRpcAuthority(unittest.TestCase):
     """Interpreter state persists across cells; RPC authority must not."""

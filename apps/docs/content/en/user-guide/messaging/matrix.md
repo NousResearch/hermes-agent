@@ -157,7 +157,14 @@ Hermes now includes the current Matrix room name, room ID, topic, message ID,
 and a Matrix room-boundary note in the agent prompt. `/status` also shows the
 current Matrix room/session scope, and `/resume` will not silently resume a
 named session from another Matrix room unless you explicitly use
-`/resume --cross-room <session name>`.
+`/resume --cross-room <session name>`. `--cross-room` reaches only your own
+Matrix sessions and, where the current room or one of its threads shares one
+session between its members, those sessions. To bring a session of yours from
+another room you must still be a member of that room. If you resume your session
+in a shared room or thread that someone else opened, it can count as theirs
+afterwards. Resuming another user's session, or one from a room you have left,
+needs a configured slash-command admin (`group_allow_admin_from` in a room,
+`allow_admin_from` in a DM).
 
 `MATRIX_SESSION_SCOPE=room` controls the room/thread lane. The existing
 `group_sessions_per_user` setting still controls whether users inside that room
@@ -444,6 +451,7 @@ When E2EE is enabled, Hermes:
 - Stores encryption keys in `~/.hermes/platforms/matrix/store/` (legacy installs: `~/.hermes/matrix/store/`)
 - Uploads device keys on first connection
 - Decrypts incoming messages and encrypts outgoing messages automatically
+- Logs a warning naming any device a room key could not reach (a client whose one-time keys are used up), and sends it the key after a later message once that client has been online again
 - Auto-joins encrypted rooms when invited
 
 ### Matrix Tools and Controls

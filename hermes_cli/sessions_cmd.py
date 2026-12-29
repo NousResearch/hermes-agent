@@ -112,7 +112,7 @@ def _print_dry_run_preview(candidates, filters) -> None:
 _FILTER_ARGS = (
     "older_than", "newer_than", "before", "after", "source", "title", "end_reason", "cwd", "min_messages",
     "max_messages", "model", "provider", "user", "chat_id", "chat_type", "branch", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls",
+    "min_tool_calls", "max_tool_calls", "min_cost", "max_cost",  # the cost bounds only reach their refusal
 )
 
 

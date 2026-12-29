@@ -60,6 +60,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.compression_automation": "module",  # v2026.9.11..v1.1.0: agent/conversation_compression.py:3065@v1.1.0
     "agent.compression_lock_attestation": "module",  # v0.21.6..v1.1.0: agent/turn_api_request.py:260@v1.1.0
     "agent.compression_marker": "module",  # v0.21.6..v1.1.0: agent/context_compressor_prune.py:172@v1.1.0
+    "agent.conversation_compression": "module",  # v0.21.6..canary.20261228T065539Z-v1.1.2: agent/codex_runtime.py:278@canary.20261228T065539Z-v1.1.2 (also agent/agent_init.py:1793, agent/chat_completion_helpers.py:1720, agent/compaction/_feasibility.py:21)
     "agent.conversation_compression_archive": "module",  # v0.21.6..v1.1.0: agent/conversation_compression.py:3470@v1.1.0
     "agent.conversation_compression_checkpoint": "module",  # v0.21.6..v1.1.0: agent/agent_init.py:1324@v1.1.0
     "agent.conversation_compression_deadline": "module",  # rc.1-v0.22.2..canary.20261225T064627Z-v1.1.1: gateway/run_turn_hygiene.py:283@canary.20261225T064627Z-v1.1.1 (also agent/conversation_compression.py:2809, agent/compression_facade.py:265)
@@ -105,6 +106,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.conversation_compression_scaffolding": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1239@v1.1.0
     "agent.conversation_compression_store": "module",  # v0.21.6..v1.1.0: agent/conversation_compression_manual.py:106@v1.1.0
     "agent.conversation_compression_watermark": "module",  # v0.21.6..v1.1.0: agent/context_compressor.py:380@v1.1.0
+    "agent.context_compressor": "module",  # v0.21.6..canary.20261228T065539Z-v1.1.2: agent/agent_runtime_helpers.py:220@v1.1.2 (also agent/chat_completion_helpers.py:2102; pinned catalog plugins import it)
     "agent.context_compressor_handoff_drive": "module",  # v0.23.6..v1.1.0: agent/conversation_loop.py:194@v1.1.0
     "agent.context_compressor_prune": "module",  # v0.21.6..v1.1.0: agent/turn_identity_projection.py:66@v1.1.0
     "agent.context_compressor_summary": "module",  # v0.21.6..v1.1.0: agent/subagents/routes.py:332@v1.1.0

@@ -1,0 +1,19 @@
+name: domguard
+title: DOMGuard
+repo: https://github.com/mellow-sh/hermes-domguard
+sha: d967017f390127e9316af788077397d54e13931b
+description: "Headless Chromium checks for rendered HTML layout bugs, open Shadow DOM, and cloaked or demoted text. Also checks composited WCAG 2.1 contrast, mobile/table/RTL issues, opt-in interactive traps, and dropped facts after an edit, wrapping mellow-sh/domguard (v0.2.0). Disclosure — runs the separately installed domguard program on your computer, once per call, with Hermes's environment variables. That program is not covered by the pinned commit. Checking a page opens it in headless Chromium; other regular files in the same folder can be read by the page without a separate Hermes check. The agent can turn on external requests, which then bypass Hermes's navigation rules, and can turn on test clicks; both are off by default. Screenshots are saved only when a folder is given. No telemetry, automatic downloads or credential reads."
+maintainer: mellow-sh
+tier: community
+category: web
+requires_hermes: ">=1.1.0"
+version: "0.2.0"
+docs_url: https://github.com/mellow-sh/hermes-domguard
+platforms: []
+capabilities:
+  provides_tools:
+    - domguard_check
+    - domguard_diff_facts
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

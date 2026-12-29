@@ -1260,6 +1260,7 @@ export const ruOverrides = {
       updateAllConfirmDesc:
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedRunningWork: 'Пока не обновлено: здесь ещё выполняется работа',
       updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       updateUpToDate: 'Актуально',
       updateAvailableShort: 'Доступно обновление',
@@ -1908,6 +1909,9 @@ export const ruOverrides = {
     steerQueued: 'В очереди до следующей контрольной точки',
     stopRequested: 'Запрошена остановка',
     requestRejected: 'Субагент не принял запрос',
+    requestUnconfirmed: 'Доставка не подтверждена. Проверьте ход работы субагента, прежде чем отправлять запрос повторно.',
+    steerUnavailable: 'Hermes, на котором работает этот чат, не может направлять субагентов. Обновите его там, где работает чат.',
+    stopUnavailable: 'Hermes, на котором работает этот чат, не может остановить отдельного субагента. Обновите его там, где работает чат, или остановите весь ход.',
     delegation: index => `Делегирование ${index}`,
     workers: count => `${count} ${RU_NOUN(count, 'воркер', 'воркера', 'воркеров')}`,
     workersActive: count => `${count} ${RU_NOUN(count, 'активен', 'активно', 'активных')}`,
@@ -2025,7 +2029,7 @@ export const ruOverrides = {
     sectionEntries: {
       sessions: { title: 'Панель сеансов', detail: 'Поиск, закрепление и управление сеансами' },
       system: { title: 'Системная панель', detail: 'Статус шлюза, журналы и диагностика' },
-      usage: { title: 'Панель использования', detail: 'Токены, стоимость и активность навыков' }
+      usage: { title: 'Панель использования', detail: 'Токены и активность навыков' }
     },
     providerNavigate: 'Перейти',
     providerSessions: 'Сеансы',
@@ -2061,8 +2065,6 @@ export const ruOverrides = {
     statSessions: 'Сеансы',
     statApiCalls: 'Вызовы API',
     statTokens: 'Токены вход/выход',
-    statCost: 'Оценка стоимости',
-    actualCost: cost => `фактически ${cost}`,
     loadingUsage: 'Загрузка использования...',
     noUsage: period => `Нет использования за последние ${period} ${RU_NOUN(period, 'день', 'дня', 'дней')}.`,
     retry: 'Повторить',
@@ -2802,7 +2804,6 @@ export const ruOverrides = {
       updated: 'Обновление',
       created: 'Создано',
       tokens: 'Токены',
-      cost: 'Стоимость',
       manual: 'Вручную',
       preview: 'Превью',
       pr: 'PR',
@@ -2878,6 +2879,8 @@ export const ruOverrides = {
     row: {
       pin: 'Закрепить',
       unpin: 'Открепить',
+      pinFailed: 'Не удалось закрепить сеанс',
+      unpinFailed: 'Не удалось открепить сеанс',
       markUnread: 'Отметить как непрочитанное',
       markRead: 'Отметить как прочитанное',
       unreadFailed: 'Не удалось обновить состояние непрочитанных',
@@ -3245,6 +3248,7 @@ export const ruOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Обновления субагентов задерживаются · ${seconds} с`,
     hideStack: 'Скрыть панель состояния',
     showStack: 'Показать панель состояния',
     agents: 'Агенты',
@@ -3384,7 +3388,12 @@ export const ruOverrides = {
       revertAll: 'Отменить всё',
       revertConfirm:
         'Сбросить изменения в этом файле и вернуть его в закоммиченное состояние? Это действие необратимо.',
+      revertFolderConfirm: 'Вся эта папка новая. Удалить её со всем содержимым? Это действие необратимо.',
       revertAllConfirm: 'Сбросить все изменения и вернуть файлы в закоммиченное состояние? Это действие необратимо.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Будет сброшено изменений: ${count}${newFolders > 0 ? `, в том числе новых папок со всем содержимым: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Показано изменений: ${shown} из ${total}. Общие действия и коммит затрагивают и непоказанные изменения.`,
       staged: 'В индексе',
       noChanges: 'Изменений нет',
       notRepo: 'Не git-репозиторий',
@@ -4104,6 +4113,11 @@ export const ruOverrides = {
   },
   assistant: {
     thread: {
+      errorProviderMissing: {
+        title: 'ИИ-провайдер ещё не подключён',
+        body: 'Подключите его и отправьте сообщение ещё раз.',
+        action: 'Подключить провайдера'
+      },
       errorSwitchToModel: (model: string, note?: string) =>
         note ? `Переключиться на ${model} (${note})` : `Переключиться на ${model}`,
       errorSwitchModelFailed: 'Не удалось переключить модель',
@@ -4133,7 +4147,6 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
-      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',
@@ -4320,7 +4333,8 @@ export const ruOverrides = {
         ran: 'Выполнено',
         running: 'Выполняется',
         ranCode: 'Код выполнен',
-        runningCode: 'Скриптинг'
+        runningCode: 'Скриптинг',
+        blocked: 'Заблокировано'
       },
       prefixes: {
         browser: 'Браузер',

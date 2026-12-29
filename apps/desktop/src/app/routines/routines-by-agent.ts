@@ -4,13 +4,13 @@ import { $apiRequestScope } from '@/api/client'
 import type { CronJob } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import {
-  $cronJobs,
   $cronJobsLoadFailure,
   $cronJobsSnapshotScope,
   isCronAuthError
 } from '@/store/cron'
 import { activeGatewayConnectionId } from '@/store/gateway'
 
+import { $routineJobs } from './routine-dismissal'
 import { compareRoutines } from './routine-model'
 
 export interface AgentRoutinesState {
@@ -71,7 +71,7 @@ export function routinesByAgent(jobs: readonly CronJob[], scope: string): Map<st
 
 /** One agent's routines plus load-failure state for its scope, so a 401 or fetch failure never reads as empty. */
 export function useAgentRoutinesState(owner: { connectionId?: null | string; profile?: string }): AgentRoutinesState {
-  const jobs = useStore($cronJobs)
+  const jobs = useStore($routineJobs)
   const snapshotScope = useStore($cronJobsSnapshotScope)
   const failure = useStore($cronJobsLoadFailure)
   const requestScope = useStore($apiRequestScope)

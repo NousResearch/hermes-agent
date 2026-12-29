@@ -25,8 +25,8 @@ FOLLOW_SECTIONS = (*FOLLOW_MODEL_SECTIONS, 'platform_toolsets')
 # A Bot Chat an earlier build committed frozen follows its profile once a client opens it (``follow_bot_chat``).
 # The marker sits in the policy's own config, so no other receipt changes shape (an older owner restores
 # them all, and reads this chat as frozen), and the creation request, the exact-retry identity, stays as sent.
-# A chat created on the welcome trial's model carries it too (``stage_local_session``), so a provider the user
-# connects later replaces that model.
+# A chat created on the welcome trial's model carries it too (``stage_local_session``) until it leaves the trial:
+# a ``/model`` pick, or its first turn once the profile names a default, takes the mark off (``leave_trial_policy``).
 FOLLOW_ADOPTED = 'follow_adopted'
 # A Desktop chat its creator's connection declared local (``process_identity.local_desktop_client``): its
 # turns run as work for the local Desktop (``local_desktop_turn``). Owner-set in the policy's own config, so
@@ -472,9 +472,27 @@ def present_sections(config):
     return config
 
 
+def create_workspace(params):
+    """``(cwd, named)``: the folder a ``session.create`` with these params works in, and whether the client
+    named it. Profile scope required. An unsent chat's ``complete.path`` lists this same folder."""
+    from agent.runtime_cwd import resolve_agent_cwd
+    from hermes_constants import get_hermes_home
+    cwd_named = 'cwd' in params
+    cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
+    if params.get('cwd_explicit') is False and cwd_named:
+        if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
+            _refuse('cwd', 'must be an absolute path to an existing directory')
+        if (profile_cwd := _profile_workspace_cwd(get_hermes_home())) is not None:
+            cwd = profile_cwd
+        elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+            cwd, cwd_named = str(resolve_agent_cwd()), False
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+        _refuse('cwd', 'must be an absolute path to an existing directory')
+    return cwd, cwd_named
+
+
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
                  client_local=False, inferred_provider=None):
-    from agent.runtime_cwd import resolve_agent_cwd
     from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
 
@@ -496,17 +514,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     model = params.get('model')
     if 'model' in params and (not isinstance(model, str) or not model.strip()):
         _refuse('model', 'must be a non-empty string')
-    cwd_named = 'cwd' in params
-    cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
-    if params.get('cwd_explicit') is False and cwd_named:
-        if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
-            _refuse('cwd', 'must be an absolute path to an existing directory')
-        if (profile_cwd := _profile_workspace_cwd(get_hermes_home())) is not None:
-            cwd = profile_cwd
-        elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
-            cwd, cwd_named = str(resolve_agent_cwd()), False
-    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
-        _refuse('cwd', 'must be an absolute path to an existing directory')
+    cwd, cwd_named = create_workspace(params)
     row_cwd = params.get('row_cwd')
     if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
         _refuse('row_cwd', 'must be an absolute path when set')
@@ -786,6 +794,12 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         if 'desktop_ui' in explicit and source != 'gui':
             _refuse('toolsets', f'desktop_ui is only available on the Desktop, not on {source}')
         config.setdefault('platform_toolsets', {})['acp' if source == 'acp' else 'cli'] = explicit
+        if not explicit:
+            # An explicit pick of NO toolsets is exactly that: a script's sandbox guard must not
+            # inherit the coding posture, the platform-native toolsets, the plugin toolsets or the
+            # globally enabled MCP servers. Falling through to the platform resolver would add
+            # key-gated toolsets (`x_search` with an xAI key) to it.
+            return set()
     posture = None
     if explicit is None and coding_posture:
         from agent.coding_context import focus_toolsets

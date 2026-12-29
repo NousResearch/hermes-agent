@@ -123,7 +123,7 @@ def test_old_path_shim_loads_beside_a_pre_update_process_s_stale_modules(old: st
     """A pre-update process holds older copies of the modules the new ones import (here: empty ones, the
     worst case): importing an old path through its shim must not read a single name from them."""
     stale = _first_party_dependencies()
-    assert {"agent.conversation_compression", "agent.model_metadata", "session_rules.checkpoints",
+    assert {"agent.compaction.conversation_compression", "agent.model_metadata", "session_rules.checkpoints",
             "persistence.core.errors", "agent.compaction.persistence.locks"} <= set(stale)
     _run(f"""
         import importlib, sys, types
@@ -182,8 +182,9 @@ def test_import_agent_compaction_modes_stays_isolated_from_the_orchestrators() -
         import sys
         import agent.compaction
         import agent.compaction.modes
-        assert "agent.context_compressor" not in sys.modules
+        assert "agent.compaction.context_compressor" not in sys.modules
         assert "agent.conversation_compression" not in sys.modules
+        assert "agent.compaction.conversation_compression" not in sys.modules
         assert not [name for name in sys.modules if name.startswith("agent.compaction.modes.")]
         before = set(sys.modules)
         import {PREPARED}, {NATIVE}, {MANUAL}
@@ -304,7 +305,7 @@ def test_codex_route_keeps_the_facade_logger_name() -> None:
 
     from agent.compaction.modes import native
 
-    assert native._codex_logger is logging.getLogger("agent.conversation_compression")
+    assert native._codex_logger is logging.getLogger("agent.compaction.conversation_compression")
     assert native.logger.name == NATIVE
 
 

@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
 
+from utils.json_schema import schema_validator_class
+
 logger = logging.getLogger(__name__)
 
 
@@ -352,7 +354,7 @@ def _check_schema(parsed: Any, json_schema: Optional[Any]) -> None:
         return
     try:
         import jsonschema  # type: ignore[import-untyped]
-        jsonschema.validate(parsed, json_schema)
+        jsonschema.validate(parsed, json_schema, cls=schema_validator_class(json_schema))
     except ImportError:
         logger.debug("jsonschema unavailable; skipping schema validation")
     except jsonschema.ValidationError as exc:  # type: ignore[attr-defined]

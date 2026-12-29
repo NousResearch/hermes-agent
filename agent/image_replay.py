@@ -274,12 +274,12 @@ def _split_rebuilt_row(content: str) -> Optional[list[tuple[str, Any]]]:
 
 def _retained_bytes(path: Path) -> Optional[bytes]:
     """This profile's own retained copy of an attachment, or None unless its bytes still match their digest."""
-    from gateway.session_ingress_media import native_inputs_root
+    from gateway.session_ingress_media import _fs, native_inputs_root
 
     try:
-        if path.parent.parent != native_inputs_root() or path.is_symlink() or not path.is_file():
+        if path.parent.parent != native_inputs_root() or _fs(path).is_symlink() or not _fs(path).is_file():
             return None
-        raw = path.read_bytes()
+        raw = _fs(path).read_bytes()
     except OSError:
         return None
     return raw if hashlib.sha256(raw).hexdigest() == path.parent.name else None
@@ -293,9 +293,10 @@ def _file_state(path: Path) -> Optional[tuple]:
     """What changes whenever a regular file's bytes or its accepted encodings do (the change time cannot be set
     back, unlike the modification time); None for a symlink, a directory or a missing file."""
     from agent.image_routing import _accepted_mimes
+    from gateway.session_ingress_media import _fs
 
     try:
-        st = os.lstat(path)
+        st = os.lstat(_fs(path))
     except (OSError, ValueError):
         return None
     if not stat.S_ISREG(st.st_mode):

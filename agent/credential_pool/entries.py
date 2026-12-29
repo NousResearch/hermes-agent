@@ -14,6 +14,7 @@ from agent.credential_pool_errors import (
 )
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from hermes_cli.auth import _decode_jwt_claims
+from utils.text import sanitize_display_text, strip_tool_metadata_text
 
 # --- Status and type constants ---
 
@@ -258,12 +259,19 @@ class PooledCredential:
         return self.base_url
 
 
+_MAX_TOKEN_LABEL_LEN = 120
+
+
 def label_from_token(token: str, fallback: str) -> str:
+    """The account name a login token carries, else ``fallback``. The claim is the issuer's text and is printed
+    in credential lists, so it is kept to one line without control or text-direction characters."""
     claims = _decode_jwt_claims(token)
     for key in ("email", "preferred_username", "upn"):
         value = claims.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        if isinstance(value, str):
+            label = " ".join(strip_tool_metadata_text(sanitize_display_text(value)).split())
+            if label:
+                return label[:_MAX_TOKEN_LABEL_LEN]
     return fallback
 
 

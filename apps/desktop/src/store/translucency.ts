@@ -234,7 +234,17 @@ const measureRailEdge = (): void => {
   const rtl = getComputedStyle(root).direction === 'rtl'
   const edge = rtl ? window.innerWidth - rect.left : rect.right
 
-  root.style.setProperty('--glass-rail-edge', `${Math.max(0, Math.round(edge))}px`)
+  const px = (value: number) => `${Math.max(0, Math.round(value))}px`
+
+  root.style.setProperty('--glass-rail-edge', px(edge))
+
+  // The redesign insets the layout tree in a rounded frame: its box bounds the glass there, so the
+  // material never runs past the frame. Classic's tree is flush and its rules read the edge alone.
+  const frame = rail.closest('[data-slot="layout-tree"]')?.getBoundingClientRect()
+
+  root.style.setProperty('--glass-frame-start', px(frame ? (rtl ? window.innerWidth - frame.right : frame.left) : 0))
+  root.style.setProperty('--glass-frame-top', px(frame?.top ?? 0))
+  root.style.setProperty('--glass-frame-bottom', px(frame ? window.innerHeight - frame.bottom : 0))
 }
 
 const startRailTracking = (): void => {
@@ -286,7 +296,10 @@ const stopRailTracking = (): void => {
   railObserver?.disconnect()
   railTarget = null
   window.removeEventListener('resize', measureRailEdge)
-  document.documentElement.style.removeProperty('--glass-rail-edge')
+
+  for (const name of ['--glass-rail-edge', '--glass-frame-start', '--glass-frame-top', '--glass-frame-bottom']) {
+    document.documentElement.style.removeProperty(name)
+  }
 }
 
 /* Peek: while the user is actively adjusting translucency from Settings, the

@@ -320,8 +320,9 @@ the window edge where there is no rail with 15px outer corners (`--portal-radius
 panels, the developer tool panes among them, meet square inside it with no hairlines (Content
 `16292:14463`; a phone keeps the full window). Behind it all lies the launch's artwork (see "Artwork" below), which the canvas
 shows at full strength and every panel veils. Window Glass (macOS default) never switches the redesign off: its
-rules are unlayered and beat the `@layer base` Glass rules, and only the canvas (rails, band) takes
-the native material, tinted with the portal canvas at the user's Glass intensity. Titlebar, rail and
+rules are unlayered and beat the `@layer base` Glass rules, and only the canvas takes the native
+material, tinted with the portal canvas at the user's Glass intensity. In Sidebar scope that is the
+chat sidebar's box inside the frame; the rails and band around it stay opaque. Titlebar, rail and
 pane header buttons are chrome buttons (`--portal-surface-chrome*`); the open destination or shown
 pane wears the brand selection with a brand ring. The titlebar band is a shell property: 60px in the
 redesign (Figma's header; content starts at y 60), 34px classic (44px browser

@@ -22,6 +22,9 @@ root.dataset.artworkDark = 'vanilla'
 document.getElementById('root')!.innerHTML = `
   <div data-contrib-shell="" class="flex h-full min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)">
     <div class="flex h-full min-h-0">
+      <nav data-slot="global-nav" class="w-[120px] shrink-0"></nav>
+      <div data-slot="layout-cover" class="relative flex min-h-0 min-w-0 flex-1">
+      <div data-slot="layout-tree" class="relative flex min-h-0 min-w-0 flex-1">
       <div data-tree-group="sessions" data-zone-pane="sessions" class="relative flex h-full w-[320px] flex-col">
         <div data-slot="sidebar" class="portal-sidebar bg-sidebar flex h-full w-[320px] flex-col p-4">
           ${`<p ${TEXT}>${LINE}</p>`.repeat(12)}
@@ -29,6 +32,8 @@ document.getElementById('root')!.innerHTML = `
       </div>
       <div data-tree-group="main" data-zone-pane="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)">
         <div data-chat-surface="" class="flex flex-col gap-2 p-6">${`<p ${TEXT}>${LINE}</p>`.repeat(12)}</div>
+      </div>
+      </div>
       </div>
     </div>
   </div>`
@@ -45,6 +50,9 @@ const setGlass = (scope: GlassScope | null) => {
     root.removeAttribute('data-hermes-glass-scope')
     root.style.removeProperty('--translucency-glass-keep')
     root.style.removeProperty('--glass-rail-edge')
+    root.style.removeProperty('--glass-frame-start')
+    root.style.removeProperty('--glass-frame-top')
+    root.style.removeProperty('--glass-frame-bottom')
 
     return
   }
@@ -55,6 +63,11 @@ const setGlass = (scope: GlassScope | null) => {
     '--glass-rail-edge',
     `${Math.round(document.querySelector('[data-slot="sidebar"]')!.getBoundingClientRect().right)}px`
   )
+
+  const frame = document.querySelector('[data-slot="layout-tree"]')!.getBoundingClientRect()
+  root.style.setProperty('--glass-frame-start', `${Math.round(frame.left)}px`)
+  root.style.setProperty('--glass-frame-top', `${Math.round(frame.top)}px`)
+  root.style.setProperty('--glass-frame-bottom', `${Math.round(window.innerHeight - frame.bottom)}px`)
 }
 
 Object.assign(window, { setGlass })

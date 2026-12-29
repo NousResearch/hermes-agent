@@ -43,6 +43,9 @@ export const GEOMETRY_VARS = new Set([
   '--workspace-left',
   '--workspace-right',
   '--glass-rail-edge',
+  '--glass-frame-start',
+  '--glass-frame-top',
+  '--glass-frame-bottom',
   '--toast-floor-height',
   // Written per pointermove while the nav rail / a sash drags.
   '--portal-rail-width',

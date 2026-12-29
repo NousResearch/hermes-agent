@@ -31,7 +31,8 @@ const resized = vi.hoisted(() => {
 
 import { trackGlassRail } from './translucency'
 
-const edge = () => document.documentElement.style.getPropertyValue('--glass-rail-edge')
+const rootVar = (name: string) => document.documentElement.style.getPropertyValue(name)
+const edge = () => rootVar('--glass-rail-edge')
 
 afterEach(() => document.body.replaceChildren())
 
@@ -51,4 +52,19 @@ it('puts the Glass edge on a sidebar that mounts later and follows it when it sl
   right = 421
   resized(rail.parentElement!)
   expect(edge()).toBe('421px')
+})
+
+// The redesign's frame is inset from the window: the material stays inside it.
+it('publishes the frame around the sidebar so the Glass stops at it', () => {
+  document.body.innerHTML = '<div data-slot="layout-tree"><div data-slot="sidebar"></div></div>'
+  const rail = document.querySelector<HTMLElement>('[data-slot="sidebar"]')!
+  const frame = new DOMRect(180, 6, window.innerWidth - 186, window.innerHeight - 42)
+  vi.spyOn(rail, 'getBoundingClientRect').mockReturnValue(new DOMRect(181, 7, 340, 600))
+  vi.spyOn(rail.parentElement!, 'getBoundingClientRect').mockReturnValue(frame)
+
+  trackGlassRail(rail)
+  expect(edge()).toBe('521px')
+  expect(rootVar('--glass-frame-start')).toBe('180px')
+  expect(rootVar('--glass-frame-top')).toBe('6px')
+  expect(rootVar('--glass-frame-bottom')).toBe('36px')
 })

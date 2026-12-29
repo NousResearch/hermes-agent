@@ -143,9 +143,10 @@ async function measure(page: Page): Promise<Regions> {
       return { alpha: Math.round(alpha / pixels), lcd: edges ? lcd / edges : 0 }
     }
 
-    const edge = Math.round(document.querySelector('[data-slot="sidebar"]')!.getBoundingClientRect().right)
+    const rail = document.querySelector('[data-slot="sidebar"]')!.getBoundingClientRect()
+    const edge = Math.round(rail.right)
 
-    return { content: region(edge + 20, 1080), sidebar: region(20, edge - 20) }
+    return { content: region(edge + 20, 1080), sidebar: region(Math.round(rail.left) + 20, edge - 20) }
   }, shot)
 }
 
@@ -188,6 +189,34 @@ async function contentDifference(page: Page, a: Buffer, b: Buffer): Promise<numb
   )
 }
 
+/** Alpha just outside the frame: beside it, above and below the sidebar, and in its four corners. */
+async function outsideFrame(page: Page): Promise<Record<string, number>> {
+  const shot = (await page.screenshot()).toString('base64')
+
+  return page.evaluate(async png => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${png}`
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const context = canvas.getContext('2d')!
+    context.drawImage(image, 0, 0)
+    const alpha = (x: number, y: number) => context.getImageData(Math.floor(x), Math.floor(y), 1, 1).data[3]!
+    const frame = document.querySelector('[data-slot="layout-tree"]')!.getBoundingClientRect()
+
+    return {
+      above: alpha(frame.left + 100, frame.top - 3),
+      below: alpha(frame.left + 100, frame.bottom + 2),
+      nav: alpha(frame.left - 60, 300),
+      topLeft: alpha(frame.left + 1, frame.top + 1),
+      topRight: alpha(frame.right - 2, frame.top + 1),
+      bottomLeft: alpha(frame.left + 1, frame.bottom - 2),
+      bottomRight: alpha(frame.right - 2, frame.bottom - 2)
+    }
+  }, shot)
+}
+
 test('the control: an opaque window keeps LCD text and hides what is behind it', async () => {
   const page = await glassWindow(null)
   const { content } = await measure(page)
@@ -216,6 +245,14 @@ test('Glass (window scope) shows the material across the whole field', async () 
 
   expect(sidebar.alpha).toBeLessThan(250)
   expect(content.alpha).toBeLessThan(250)
+  await page.close()
+})
+
+test('Glass (sidebar scope) stays inside the workspace frame', async () => {
+  const page = await glassWindow('sidebar')
+
+  // One opaque canvas all round the frame, corners included: no strip of material past its edges.
+  expect(Object.values(await outsideFrame(page))).toEqual(Array(7).fill(255))
   await page.close()
 })
 

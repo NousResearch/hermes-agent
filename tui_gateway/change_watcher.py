@@ -30,6 +30,9 @@ if TYPE_CHECKING:
     def _launch_home() -> Path: ...
     def _event_frame(event_type: str, session_id: str, payload: dict) -> dict: ...
     def _broadcast_global_event(event_type: str, payload: dict, *, skip: set | None = None) -> None: ...
+    def _session_has_live_transport(session: dict) -> bool: ...
+    _sessions: dict[str, dict]
+    _sessions_lock: threading.Lock
 
 _registry = HandlerRegistry()
 _change_notice_log = ChangeNoticeLog()
@@ -325,6 +328,7 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
     launch = _launch_home()
     launch_resolved = _resolve_path_cached(launch)
     open_tabs = _skin_transports()[1]  # this socket registers after its ready
+    _home_probed_at.clear()  # a connecting client: the next pass probes every home, bound or not
     served: dict[str, dict] = {}
     for root in _served_skin_roots():
         resolved = _resolve_path_cached(root)
@@ -385,6 +389,8 @@ def _broadcast_skin_if_changed() -> None:
             secondary.setdefault(resolved, str(home))
 
     for resolved, home_str in secondary.items():
+        if _home_waits("skin", resolved):
+            continue
         with contextlib.suppress(Exception):
             sig = _under_home(home_str, _skin_sig)
             key = str(resolved)
@@ -546,6 +552,10 @@ def _session_db_content_sig(db_path: Path):
     the subset of columns they have. A failed read after a good digest keeps it:
     digest -> mtime -> digest would broadcast twice.
     """
+    waits = _home_waits("sessions", _resolve_path_cached(db_path.parent))  # first: the seeding read counts as a probe
+    cached = _sessions_db_sig_cache.get(str(db_path))
+    if waits and cached is not None:
+        return cached[1]  # the last reading stands in, so nothing reads as moved
     return _db_content_sig(
         db_path, _sessions_db_sig_cache, _session_rows_sig, fallback=lambda mtime: (_MTIME_FALLBACK, mtime))
 
@@ -563,6 +573,54 @@ def _settled_mtime(mtime):
     if mtime is None or mtime_is_racy(mtime):
         return _RACY_MTIME
     return mtime
+
+
+# The gateway owner paces its per-home probes by who is looking. A profile someone has open is probed on every pass,
+# as before; one nobody is bound to on the slow beat: its changes still reach a host-scoped sidebar, late by at most
+# that much. A client that connects makes every home due again (``resolve_served_profile_skins``).
+_UNBOUND_HOME_INTERVAL_S = 10.0
+# (when read, bound homes): one reading serves every probe of a pass.
+_bound_homes_memo: tuple[float, frozenset[Path] | None] = (float("-inf"), None)
+# (watch, resolved home) -> when that unbound home was last probed
+_home_probed_at: dict[tuple[str, Path], float] = {}
+
+
+def _bound_homes() -> frozenset[Path] | None:
+    """Resolved homes a client is bound to: the launch home, a profile with a chat someone is subscribed to, the home
+    of a legacy session on a live transport, a profile-bound socket's home. None without a gateway owner in this
+    process (none running, or one that has built no session authority yet), or when it cannot be told: every home is
+    then probed on every pass."""
+    runner = getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None)
+    if getattr(runner, "session_authorities", None) is None and getattr(runner, "session_authority", None) is None:
+        return None
+    try:
+        from gateway.session_authorities import has_viewer, serving_authorities
+        homes: list = [_launch_home(), *_skin_transports()[0]]
+        homes += [authority.profile_id for authority in serving_authorities(runner) if has_viewer(authority)]
+        with _sessions_lock:
+            legacy = list(_sessions.values())
+        homes += [session["profile_home"] for session in legacy
+                  if session.get("profile_home") and _session_has_live_transport(session)]
+        return frozenset(_resolve_path_cached(Path(str(home))) for home in homes)
+    except Exception:  # health: allow BLE001 -- unknown bindings probe every home, never fewer
+        return None
+
+
+def _home_waits(watch: str, resolved: Path) -> bool:
+    """Whether *watch* skips the home at *resolved* this pass: nobody is bound to it and it was probed less than
+    ``_UNBOUND_HOME_INTERVAL_S`` ago."""
+    global _bound_homes_memo
+    now = time.monotonic()
+    read_at, bound = _bound_homes_memo
+    if not 0 <= now - read_at < 0.4:  # shorter than the watcher's tick
+        bound = _bound_homes()
+        _bound_homes_memo = (now, bound)
+    if bound is None or resolved in bound:
+        return False
+    if now - _home_probed_at.get((watch, resolved), float("-inf")) < _UNBOUND_HOME_INTERVAL_S:
+        return True
+    _home_probed_at[watch, resolved] = now
+    return False
 
 
 def _watched_homes() -> tuple[Path, ...]:
@@ -629,12 +687,14 @@ def _watched_profile_homes() -> dict[str, Path]:
 
 def _reset_change_notice_state() -> None:
     """Reset per-profile change-notice sequence counters and watcher caches (test isolation)."""
-    global _watched_homes_cache
+    global _watched_homes_cache, _bound_homes_memo
     _change_notice_log.reset()
     _change_backoff.clear()
     _resolved_paths_cache.clear()
     _watched_scopes.clear()
     _watched_homes_cache = None
+    _bound_homes_memo = (float("-inf"), None)
+    _home_probed_at.clear()
 
 
 def _sessions_sig():

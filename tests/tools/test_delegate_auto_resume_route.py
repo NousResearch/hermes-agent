@@ -65,6 +65,7 @@ def _start(runner, model, built):
             built.append(kw)
             standin = _parent(kw["session_id"], db=kw["session_db"])
             standin.provider, standin.base_url = kw["provider"], kw["base_url"]
+            standin.enabled_toolsets = kw["enabled_toolsets"]
             return standin
         return model(**kw)
     return factory, lambda record, unit, message: _start_continue(runner, record, unit, message)
@@ -91,6 +92,7 @@ def test_a_child_without_toolsets_resumes_without_any(tmp_path):
     with patch("run_agent.AIAgent", side_effect=factory):
         assert tick(start, capacity=3) == [sid]
     assert built[0]["enabled_toolsets"] == []
+    assert [child["enabled_toolsets"] for child in model.builds] == [[], []]
 
 
 def test_stand_in_uses_the_same_provider_routing_as_a_normal_turn(tmp_path):

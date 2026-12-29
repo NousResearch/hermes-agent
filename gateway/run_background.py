@@ -1,6 +1,8 @@
 """Finite background tasks launched by the gateway /bg command."""
 
+import asyncio
 from contextlib import ExitStack, suppress
+from functools import cached_property
 import logging
 import os
 from typing import Optional
@@ -20,6 +22,14 @@ def _bg_prompt_preview(prompt: str, limit: int = 60) -> str:
 
 
 class GatewayBackgroundMixin:
+    @cached_property
+    def _background_agent_tasks(self) -> set[asyncio.Task]:
+        """Only /bg turns participate in draining, not permanent gateway watchers."""
+        return set()
+
+    def _active_background_agent_count(self) -> int:
+        return sum(not task.done() for task in self._background_agent_tasks)
+
     async def _run_background_task(
         self, prompt: str, source: SessionSource, task_id: str,
         event_message_id: Optional[str] = None, media_urls: Optional[list[str]] = None,

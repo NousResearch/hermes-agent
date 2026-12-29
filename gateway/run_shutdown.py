@@ -17,7 +17,6 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext, suppress
 from contextvars import Context
-from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -161,19 +160,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return 0.0 if self.started_at is None else time.monotonic() - self.started_at
 
     # Active-work accounting
-    @cached_property
-    def _background_agent_tasks(self) -> set[asyncio.Task]:
-        """Only /bg turns participate in draining, not permanent gateway watchers."""
-        return set()
-
-    def _active_background_agent_count(self) -> int:
-        return sum(not task.done() for task in self._background_agent_tasks)
-
     def _active_work_count(self) -> int:
         """All agent work the gateway must expose and drain as one total."""
         return (
-            self._running_agent_count()
-            + self._active_background_agent_count()
+            self._running_agent_count() + self._active_background_agent_count()
             + managed_turn_count(self)
             + self._active_cron_job_count()
             + self._active_api_run_count()
@@ -1423,8 +1413,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         excluded run must not hide the other.
         """
         non_cron = (
-            self._running_agent_count()
-            + self._active_background_agent_count()
+            self._running_agent_count() + self._active_background_agent_count()
             + managed_turn_count(self)
             + self._active_api_run_count()
             + self._active_deferred_agent_worker_count()
@@ -1436,12 +1425,11 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         )
 
     def _describe_active_work(self) -> list:
-        """One dict per in-flight work unit the restart wait is holding for, so an observer
-        (``hermes update``, ``hermes gateway status``) can name it instead of printing a bare count.
+        """One dict per in-flight work unit for the restart wait in ``hermes update`` and gateway status.
 
         ``kind`` ∈ ``chat`` (session turn), ``cron`` (job id + external worker pid when the run was handed to a
         restart-safe scope), ``managed`` (session + worker pid when a worker holds it), ``api`` / ``deferred``
-        (count only). Best-effort: a source that can't be read is omitted, never raises."""
+        / ``background`` (counts). Sources that cannot be read are omitted."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         now = time.time()
         units: list = []

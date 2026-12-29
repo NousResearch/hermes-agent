@@ -187,6 +187,27 @@ describe('the registry row wins, always', () => {
     expect(hostMock.openSession.mock.calls[0][0]).toBe('tip-9')
   })
 
+  it('lets hydration settle on the registry owner after an automatic reset', async () => {
+    // Reset shape from the field: the registry row is the ended owner, the
+    // tip is the live successor. The resume reply names the owner, so the
+    // selection rotates onto it — hydration must accept either id or the
+    // portrait open times out with the transcript already painted.
+    respondWith(method =>
+      method === 'session.list'
+        ? { sessions: [{ id: 'owner-root', message_count: 700, resolved_id: 'reset-tip', title: 'Bot Chat' }] }
+        : {}
+    )
+
+    const { openBotCanonicalChat } = await loadModule()
+
+    await openBotCanonicalChat('ops')
+
+    const [id, options] = hostMock.openSession.mock.calls[0]
+
+    expect(id).toBe('reset-tip')
+    expect(options.hydrationAliases).toEqual(['owner-root', 'reset-tip'])
+  })
+
   it('never reads or writes a stored pointer while opening', async () => {
     const calls = respondWith(method =>
       method === 'session.list' ? { sessions: [{ id: 'forever-chat', title: 'Bot Chat' }] } : {}

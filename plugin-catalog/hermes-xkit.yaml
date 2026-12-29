@@ -1,0 +1,35 @@
+name: hermes-xkit
+title: "hermes-xkit"
+repo: https://github.com/foxplay2024/hermes-xkit
+sha: b2bfd32075cdc16726f5853865e03ee571a7e3ec
+version: "0.1.3"
+description: "Read X (Twitter) without an X account, cookies or API keys: posts, comments, threads, account timelines, keyword and user search, media links, trends and Chinese hot lists, via 14 xkit_* tools plus a bundled skill, a Desktop settings page and a dashboard backend. The reader is vendored from muse-xkit (Jonnyhlkw/muse-xkit, MIT) with local patches and runs as a Python subprocess with an allowlisted environment; zero third-party Python dependencies. Disclosure — the post IDs, usernames and search words you ask about go to public third-party services: FxTwitter (api.fxtwitter.com), X syndication (cdn.syndication.twimg.com), vxTwitter (api.vxtwitter.com) and X oEmbed (publish.x.com) for reading; Keenable, Tavily, Exa, DuckDuckGo, Startpage and You.com for search; getdaytrends, trends24, tweets24 and newsnow for trend lists. Optional Tavily/Exa/Keenable API keys (declared as config_schema secrets, read through agent.secret_scope.get_secret) only raise those services' limits. An optional outbound proxy (http/https/socks5, may contain credentials) is stored only in local plugin settings, shown masked, and passed to curl via stdin, never argv or logs; the settings page's connection test queries api.country.is through that proxy. User-configured RSSHub/SearXNG/Tor endpoints are contacted only when set. Media download is off by default; when enabled it writes only into the folder chosen in settings, under file-count and size caps, and the model cannot pick paths. No telemetry, no self-updating, no background processes. These are unofficial public routes and can stop working; the services' terms apply to you."
+maintainer: foxplay2024
+tier: community
+category: web
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/foxplay2024/hermes-xkit#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - xkit_status
+    - xkit_read
+    - xkit_comments
+    - xkit_thread
+    - xkit_scrape
+    - xkit_user
+    - xkit_follow_list
+    - xkit_search
+    - xkit_search_users
+    - xkit_batch
+    - xkit_media
+    - xkit_trends
+    - xkit_hot
+    - xkit_watch
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - XKIT_TAVILY_API_KEY
+    - XKIT_EXA_API_KEY
+    - XKIT_KEENABLE_API_KEY

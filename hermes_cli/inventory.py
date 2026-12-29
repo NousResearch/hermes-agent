@@ -206,8 +206,21 @@ def build_models_payload(
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(rows)
+    if picker_hints:
+        _apply_selection_warnings(rows)
 
     return {"providers": rows, "model": ctx.current_model, "provider": ctx.current_provider}
+
+
+def _apply_selection_warnings(rows: list[dict]) -> None:
+    """Add ``selection_warnings`` (offered model -> confirm text) to rows with a model that trains on user data.
+    A pick for a new chat has no session whose switch could ask (session.create applies it unasked), so the
+    picker gets the text with the final list. Only the data-policy rule: it needs no pricing lookup."""
+    for row in rows:
+        warnings = {model: warning.message for model in row.get("models") or []
+                    if (warning := data_training_warning(model, provider=row["slug"]))}
+        if warnings:
+            row["selection_warnings"] = warnings
 
 
 def _strip_aggregator_overlaps(rows: list[dict]) -> None:
@@ -1089,15 +1102,8 @@ def _raw_config_has_enabled_moa_preset() -> bool:
 
 
 def _apply_picker_hints(rows: list[dict]) -> None:
-    """Add ``authenticated``/``auth_type``/``key_env``/``warning`` per row, and ``selection_warnings`` where a
-    listed model trains on user data."""
+    """Add ``authenticated``/``auth_type``/``key_env``/``warning`` per row."""
     for row in rows:
-        # A pick for a new chat has no session whose switch could ask (session.create applies it unasked), so
-        # the picker gets the confirm text with the list. Only the data-policy rule: it needs no pricing lookup.
-        warnings = {model: warning.message for model in row.get("models") or []
-                    if (warning := data_training_warning(model, provider=row["slug"]))}
-        if warnings:
-            row["selection_warnings"] = warnings
         auth_type, key_env = _provider_auth_hint(row["slug"])
         if auth_type == "external_process":
             row["authenticated"] = _external_process_signed_in(row["slug"])

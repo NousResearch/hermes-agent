@@ -24,7 +24,7 @@ from functools import lru_cache
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
-from hermes_constants import get_hermes_home_override
+from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -144,6 +144,8 @@ _FAKE_IP_UNDECLARABLE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
 # Global toggle cache (process lifetime; see _global_allow_private_urls).
 _allow_private_resolved, _cached_allow_private = False, False
 _fake_ip_resolved, _cached_fake_ip_ranges = False, ()
+# Served profile homes already told that the launch profile's ``.env`` opt-in does not cover them.
+_launch_opt_in_warned: set[str] = set()
 
 
 def _global_allow_private_urls() -> bool:
@@ -153,7 +155,7 @@ def _global_allow_private_urls() -> bool:
     process-global cache — a multiplex gateway serves several profiles in one process; the first
     profile's opt-out must not disable blocking for later ones."""
     global _allow_private_resolved, _cached_allow_private
-    if get_hermes_home_override() is not None:
+    if get_hermes_home_override() is not None or _served_home() is not None:
         return _resolve_allow_private_urls()
     if not _allow_private_resolved:
         _allow_private_resolved, _cached_allow_private = True, _resolve_allow_private_urls()
@@ -182,22 +184,58 @@ def _resolve_allow_private_urls() -> bool:
                 return True
     except Exception:
         pass  # config unavailable (tests, early import) — keep default
+    _warn_launch_opt_in_not_shared()
     return False
 
 
 def _allow_private_urls_env() -> str:
-    """``HERMES_ALLOW_PRIVATE_URLS`` for the profile this check runs for. A served profile's ``.env`` is
-    only in its secret scope, never in ``os.environ``, so its own value is read there first; a profile
-    that sets none takes the process's."""
+    """``HERMES_ALLOW_PRIVATE_URLS`` for the profile this check runs for: its own ``.env`` value first (a
+    served profile's is only in its secret scope, never in ``os.environ``), else the process's. For a
+    served profile the process's value is the one the process was started with (systemd, Docker, shell):
+    the launch profile's ``.env`` line is that profile's setting, not a switch for every profile served."""
     try:
         # health: allow HX018 -- a served profile's own value of this policy key is only in its secret scope
         # health: allow PLC0415 -- lazy like the config reads here: agent/ imports this module
         from agent.secret_scope import current_secret_scope
+        # health: allow HX018 -- only the dotenv loader knows which process values a .env file published
+        # health: allow PLC0415 -- lazy like the config reads here: hermes_cli imports this module
+        from hermes_cli.env_loader import environ_before_dotenv
     except ImportError:
-        own = None  # early import: no profile scope can be bound yet
-    else:
-        own = (current_secret_scope() or {}).get("HERMES_ALLOW_PRIVATE_URLS")
-    return own or os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")
+        return os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")  # early import: no profile scope can be bound yet
+    own = (current_secret_scope() or {}).get("HERMES_ALLOW_PRIVATE_URLS")
+    if own or _served_home() is None:
+        return own or os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")
+    return environ_before_dotenv("HERMES_ALLOW_PRIVATE_URLS") or ""
+
+
+def _served_home() -> Optional[str]:
+    """The home of the profile this check runs for when it is not the process's own, else None."""
+    try:
+        # health: allow HX018 -- the bound secret scope names the profile a check runs for
+        # health: allow PLC0415 -- lazy like the config reads here: agent/ imports this module
+        from agent.secret_scope import current_secret_scope_home
+    except ImportError:
+        return None  # early import: no profile scope can be bound yet
+    home = current_secret_scope_home() or get_hermes_home_override()
+    if home is None or hermes_home_key(home) == hermes_home_key(get_routing_process_hermes_home()):
+        return None
+    return str(home)
+
+
+def _warn_launch_opt_in_not_shared() -> None:
+    """Say once per served profile that the launch profile's ``.env`` opt-in does not cover it, and what
+    to add: without this, a job of that profile only starts reporting a blocked address."""
+    home = _served_home()
+    if home is None or home in _launch_opt_in_warned:
+        return
+    if os.getenv("HERMES_ALLOW_PRIVATE_URLS", "").strip().lower() not in {"true", "1", "yes"}:
+        return
+    _launch_opt_in_warned.add(home)
+    logger.warning(
+        "HERMES_ALLOW_PRIVATE_URLS in the launch profile's .env applies to that profile only: private and "
+        "LAN addresses stay blocked for the profile at %s. To allow them there, add "
+        "HERMES_ALLOW_PRIVATE_URLS=true to its .env or security.allow_private_urls: true to its config.yaml.",
+        home)
 
 
 def _managed_allow_private_urls() -> Optional[bool]:

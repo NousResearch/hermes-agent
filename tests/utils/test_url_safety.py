@@ -1,6 +1,11 @@
 """Tests for SSRF protection in url_safety module."""
 
+import json
+import os
 import socket
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -370,6 +375,94 @@ def test_served_profile_env_value_decides_its_own_checks(tmp_path, monkeypatch, 
             assert is_safe_url("http://router.test/") is allowed
     finally:
         set_multiplex_active(False)
+
+
+_GATEWAY_PROBE = """
+import json, logging, os, sys
+from pathlib import Path
+root = Path(os.environ["HERMES_HOME"]); served = root / "profiles" / "served"
+from hermes_cli.env_loader import load_hermes_dotenv
+load_hermes_dotenv(hermes_home=root)  # what every entry point runs first
+from agent.runtime_scope import bind_state, scope_for_profile
+from agent.secret_scope import build_profile_secret_scope, set_multiplex_active, set_secret_scope
+from utils import url_safety
+warnings = []
+class _Keep(logging.Handler):
+    def emit(self, record):
+        if "HERMES_ALLOW_PRIVATE_URLS" in record.getMessage():
+            warnings.append(record.getMessage())
+url_safety.logger.addHandler(_Keep())
+def ask(home):
+    with bind_state(scope_for_profile(home)):
+        return url_safety._global_allow_private_urls()
+out = {}
+if sys.argv[1] == "scope-only":  # a binder that stamps the served home on the scope and sets no home override
+    token = set_secret_scope(build_profile_secret_scope(served), profile_home=str(served))
+    out["served"] = url_safety._global_allow_private_urls()
+    token.reset()
+    out["launch"] = url_safety._global_allow_private_urls()
+else:
+    set_multiplex_active(True)
+    out = {"launch": ask(root), "served": ask(served), "again": ask(served)}
+print(json.dumps({**out, "warnings": warnings}))
+"""
+
+
+def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=None, mode="multiplex"):
+    """Start a fresh process as a gateway would start: *started* in its environment, *launch* in the launch
+    profile's ``.env``; the served profile has *own* in its ``.env`` and *config* in its ``config.yaml``."""
+    root = tmp_path / ".hermes"
+    served = root / "profiles" / "served"
+    served.mkdir(parents=True)
+    line = "HERMES_ALLOW_PRIVATE_URLS={}\n".format
+    (root / ".env").write_text(line(launch) if launch else "", encoding="utf-8")
+    (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (served / ".env").write_text(line(own) if own else "", encoding="utf-8")
+    (served / "config.yaml").write_text(
+        f"security:\n  allow_private_urls: {config}\n" if config else "{}\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "HERMES_ALLOW_PRIVATE_URLS"}
+    env.update(HERMES_HOME=str(root), HOME=str(tmp_path))
+    if started:
+        env["HERMES_ALLOW_PRIVATE_URLS"] = started
+    repo = str(Path(__file__).resolve().parents[2])
+    done = subprocess.run([sys.executable, "-c", _GATEWAY_PROBE, mode], env=env, cwd=repo,
+                          capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1]), served
+
+
+@pytest.mark.parametrize("given, launch_allowed, served_allowed", [
+    ({"launch": "true"}, True, False),                       # the launch .env line is that profile's only
+    ({"launch": "false", "config": "true"}, False, True),
+    ({"started": "true"}, True, True),                       # systemd / Docker / shell: every profile
+    ({"started": "true", "launch": "true"}, True, True),
+    ({"started": "false", "config": "true"}, False, False),
+    ({"launch": "true", "own": "true"}, True, True),
+    ({"launch": "true", "config": "true"}, True, True),
+    ({"started": "true", "own": "false"}, True, False),
+])
+def test_launch_env_file_value_counts_for_the_launch_profile_only(tmp_path, given, launch_allowed, served_allowed):
+    answers, _ = _gateway_answers(tmp_path, **given)
+    assert (answers["launch"], answers["served"], answers["again"]) == (launch_allowed, served_allowed, served_allowed)
+
+
+def test_served_profile_is_told_once_which_setting_to_add(tmp_path):
+    answers, served = _gateway_answers(tmp_path, launch="true")
+    assert len(answers["warnings"]) == 1
+    assert str(served) in answers["warnings"][0] and "security.allow_private_urls: true" in answers["warnings"][0]
+
+
+@pytest.mark.parametrize("given", [
+    {"started": "true"}, {"launch": "true", "own": "true"}, {"launch": "true", "config": "true"},
+    {"launch": "false"}, {},
+])
+def test_no_warning_when_nothing_was_dropped(tmp_path, given):
+    assert _gateway_answers(tmp_path, **given)[0]["warnings"] == []
+
+
+def test_served_scope_without_home_override_does_not_decide_for_the_launch_profile(tmp_path):
+    answers, _ = _gateway_answers(tmp_path, own="true", mode="scope-only")
+    assert (answers["served"], answers["launch"]) == (True, False)
 
 
 class TestAllowPrivateUrlsIntegration:

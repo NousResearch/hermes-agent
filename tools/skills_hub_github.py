@@ -205,6 +205,41 @@ def _tree_members(entries: list[dict], prefix: str):
         yield item_path[len(prefix):], item_path, item.get("type") == "blob" and item.get("mode") != "120000"
 
 
+# A skill directory is downloaded whole and held in memory until it is scanned, so its repository decides
+# how much one install costs. High on purpose: the largest skill of the default taps (the garrytan/gstack
+# root) has 4,921 files and 90 MiB.
+_MAX_SKILL_FILE_BYTES = 32 * 1024 * 1024
+_MAX_SKILL_FILES = 10_000
+_MAX_SKILL_BYTES = 256 * 1024 * 1024
+
+
+def _over_size_limits(shown: str, sizes: list[int]) -> bool:
+    """Whether files of these byte sizes are more than one skill may have; the log names the limit."""
+    if len(sizes) > _MAX_SKILL_FILES:
+        found = f"{len(sizes):,} files (limit is {_MAX_SKILL_FILES:,})"
+    elif max(sizes, default=0) > _MAX_SKILL_FILE_BYTES:
+        found = f"a file of {max(sizes):,} bytes (limit is {_MAX_SKILL_FILE_BYTES:,} per file)"
+    elif sum(sizes) > _MAX_SKILL_BYTES:
+        found = f"{sum(sizes):,} bytes in total (limit is {_MAX_SKILL_BYTES:,})"
+    else:
+        return False
+    logger.warning("Refused skill %s because of its size: %s", shown, found)
+    return True
+
+
+def _listed_over_size_limits(repo: str, skill_dir: str, tree: Optional[tuple[str, list[dict]]]) -> bool:
+    """``_over_size_limits`` for the skill at ``skill_dir`` from the sizes the git tree lists, so nothing is
+    downloaded first. A directory without a listed SKILL.md is not the skill being looked for."""
+    if tree is None:
+        return False
+    listed = {item.get("path", ""): item.get("size") or 0 for item in tree[1]}
+    if _skill_file_path(skill_dir) not in listed:
+        return False
+    return _over_size_limits(f"{repo}/{skill_dir}", [
+        listed[item_path] for rel_path, item_path, regular in _tree_members(tree[1], _skill_file_path(skill_dir, ""))
+        if regular and not _skip_bundle_file(rel_path)])
+
+
 def _tree_executables(entries: list[dict], prefix: str) -> frozenset[str]:
     """Relative paths of the git-tree blobs under ``prefix`` committed as executable (mode 100755)."""
     return frozenset(
@@ -313,6 +348,8 @@ class GitHubSource(SkillSource):
         candidates = [skill_dir, *(f"{base}{skill_path}" for base in ("skills/", ".agents/skills/", ".claude/skills/"))]
         skill_md = None
         for candidate in dict.fromkeys(candidates):
+            if _listed_over_size_limits(repo, candidate, tree):
+                return None
             skill_md = self._fetch_file_content(repo, _skill_file_path(candidate), ref=pinned_ref)
             if skill_md is not None:
                 skill_dir = candidate
@@ -323,10 +360,13 @@ class GitHubSource(SkillSource):
             found = self._find_skill_in_repo_tree(repo, slug) or self._find_repo_root_skill(repo)
             if found:
                 resolved = found[len(repo):].lstrip("/")
+                if _listed_over_size_limits(repo, resolved, tree):
+                    return None
                 found_md = self._fetch_file_content(repo, _skill_file_path(resolved), ref=pinned_ref)
                 if found_md is not None:
                     skill_dir, skill_md = resolved, found_md
-        if skill_md is None:
+        sizes = [len((skill_md or "").encode())]
+        if skill_md is None or _over_size_limits(identifier, sizes):
             return None
         skill_path = skill_dir
         referenced = _referenced_support_paths(skill_md)
@@ -345,8 +385,11 @@ class GitHubSource(SkillSource):
         else:
             listed_dirs: set[str] = set()
             for rel_path in referenced:
-                self._add_support_file(
-                    repo, _skill_file_path(skill_dir, rel_path), rel_path, files, rel_path, listed_dirs=listed_dirs)
+                item_path = _skill_file_path(skill_dir, rel_path)
+                if self._add_support_file(repo, item_path, rel_path, files, rel_path, listed_dirs=listed_dirs):
+                    sizes.append(len(files[rel_path]))
+                    if _over_size_limits(identifier, sizes):
+                        return None
             # Without a tree a linked support DIRECTORY can only be fetched as a Contents listing, which
             # _fetch_file_bytes refuses; installing without it would ship a skill missing those files.
             if listed_dirs:

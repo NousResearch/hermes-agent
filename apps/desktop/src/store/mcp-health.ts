@@ -43,6 +43,8 @@ import { $gatewayState } from '@/store/session'
 // notification is transition-gated below, so there is nothing to tune.
 const CHECK_INTERVAL_MS = 30 * 60_000
 const STATUS_TIMEOUT_MS = 15_000
+const SETTLE_RETRY_MS = 3_000
+const MAX_SETTLE_RETRIES = 4
 
 /** `offline` = a local server that is not answering; it never notifies. */
 export type McpHealthStatus = 'error' | 'needs-auth' | 'offline' | 'ok'
@@ -124,6 +126,8 @@ const lastStatus = new Map<string, McpHealthStatus>()
 
 let started = false
 let timer: ReturnType<typeof setInterval> | null = null
+let settleTimer: ReturnType<typeof setTimeout> | null = null
+let settleRetries = 0
 // Bumped on a profile or connection switch; in-flight sweeps compare and bail
 // so a slow read from source A can't record (or notify) into source B's state.
 let sweepEpoch = 0
@@ -239,12 +243,34 @@ async function sweep(): Promise<void> {
     return
   }
 
+  let hasPendingDiscovery = false
+
   for (const row of statusResult.value.servers) {
     const server = servers[row.name]
 
     if (server && serverEnabled(server)) {
       recordResult(sourceKey, row.name, healthOf(row, server))
+
+      if (row.status === 'connecting' || row.status === 'configured') {
+        hasPendingDiscovery = true
+      }
     }
+  }
+
+  // Boot MCP discovery can still be connecting when the first sweep runs; a
+  // short bounded follow-up picks up newly-connected servers' advertised icons
+  // and health without waiting for the 30-minute timer.
+  if (hasPendingDiscovery && settleRetries < MAX_SETTLE_RETRIES && settleTimer === null) {
+    settleRetries += 1
+    settleTimer = setTimeout(() => {
+      settleTimer = null
+
+      if (epoch === sweepEpoch && $gatewayState.get() === 'open') {
+        queueSweep()
+      }
+    }, SETTLE_RETRY_MS)
+  } else if (!hasPendingDiscovery) {
+    settleRetries = 0
   }
 }
 
@@ -350,6 +376,12 @@ function arm(): void {
 
 function disarm(): void {
   sweepQueued = false
+  settleRetries = 0
+
+  if (settleTimer !== null) {
+    clearTimeout(settleTimer)
+    settleTimer = null
+  }
 
   if (timer !== null) {
     clearInterval(timer)

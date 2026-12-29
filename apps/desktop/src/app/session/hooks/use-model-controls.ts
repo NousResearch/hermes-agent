@@ -21,6 +21,8 @@ import {
 import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
+import { setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -479,6 +481,9 @@ export function useModelControls({
   // without making the user re-apply the default they already have (#107410).
   const followDefaultModel = useCallback(() => {
     setCurrentModelSource('default')
+    // Effort and speed too: a saved pick would otherwise outlive this with no way back to Settings.
+    setComposerReasoningEffort('')
+    composerSpeed.set('')
     void refreshCurrentModel()
   }, [refreshCurrentModel])
 

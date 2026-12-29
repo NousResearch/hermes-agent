@@ -335,9 +335,9 @@ class PluginDispatchMixin:
     # ``(generation, kept tables)``, always replaced as one value. The tables (by attribute name) are None except
     # while a forced sweep rebuilds the live ones (:meth:`_callbacks_kept_during_sweep`).
     _sweep_view: tuple[int, Optional[dict[str, dict[str, tuple[Callable, ...]]]]] = (0, None)
-    # What the kept callbacks still need (an SDK activation's services, the plugin host's references), to tear
-    # down once that sweep ends; None while no sweep keeps callbacks.
-    _kept_teardown: Optional[list[Callable[[], Any]]] = None
+    # ``(sweeping thread, teardowns)`` while a forced sweep keeps callbacks: what they still need (an SDK
+    # activation's services, the plugin host's references) is torn down once that sweep ends.
+    _kept_teardown: Optional[tuple[int, list[Callable[[], Any]]]] = None
 
     @contextmanager
     def _callbacks_kept_during_sweep(self, force: bool) -> Iterator[None]:
@@ -354,13 +354,13 @@ class PluginDispatchMixin:
         self._sweep_view = (generation + 1, {
             table: {name: tuple(callbacks) for name, callbacks in dict(getattr(self, table)).items()}
             for table in ("_hooks", "_middleware")})
-        self._kept_teardown = []
+        self._kept_teardown = teardowns = (threading.get_ident(), [])
         try:
             yield
         finally:
             self._sweep_view = (generation + 2, None)
-            teardowns, self._kept_teardown = self._kept_teardown, None
-            for teardown in teardowns:
+            self._kept_teardown = None
+            for teardown in teardowns[1]:
                 try:
                     teardown()
                 except Exception:
@@ -368,10 +368,13 @@ class PluginDispatchMixin:
 
     def _after_kept_callbacks(self, teardown: Callable[[], Any]) -> bool:
         """Queue *teardown* of something a kept callback uses for the end of the sweep that keeps it. False when
-        no sweep keeps callbacks: the caller tears down now, as any unload outside a forced sweep does."""
-        if self._kept_teardown is None:
+        the caller has to tear down now, as any unload outside a forced sweep does. Only that sweep's own unload
+        queues, which runs on its thread while ``_sweep_finished`` is still set: a load that fails later in the
+        sweep has no kept callback, and the late unload of a timed-out load can outlast the sweep."""
+        thread, teardowns = self._kept_teardown or (None, [])
+        if thread != threading.get_ident() or not self._sweep_finished:
             return False
-        self._kept_teardown.append(teardown)
+        teardowns.append(teardown)
         return True
 
     def _registered_callbacks(self, table: str, name: str) -> tuple[Callable, ...]:

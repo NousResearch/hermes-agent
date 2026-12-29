@@ -5,6 +5,7 @@ plugin host is called through a reference the host holds; both used to end with 
 raised: an allowed tool call was refused, and a turn veto or a request block was lost with the logged error.
 """
 
+import builtins
 import json
 import threading
 
@@ -15,7 +16,7 @@ from agent.context_references import get_context_reference_providers
 from hermes_cli import middleware
 from hermes_cli.plugins import PluginManager
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
-from tests.hermes_cli.plugin_host_support import _home_with_plugins
+from tests.hermes_cli.plugin_host_support import PROBE_PLUGIN, _home_with_plugins
 
 _SDK = """
 from hermes_sdk import Plugin, middleware as mw, tool, turn
@@ -194,3 +195,261 @@ def test_a_hosted_provider_object_still_goes_with_the_unload(tmp_path, monkeypat
         finally:
             manager.finalize()
             plugins_mod._reset_plugin_managers_for_tests()
+
+
+_IMPORTS_LATE = """
+def guard(tool_name="", **kw):
+    from .rules import verdict
+    return verdict(tool_name)
+
+def register(ctx):
+    ctx.register_hook("pre_tool_call", guard)
+"""
+_RULES = """
+def verdict(name):
+    return {"action": "block", "message": "denied"} if name == "denied" else None
+"""
+_LOADED_MODULES = """
+import sys
+
+def register(ctx):
+    ctx.register_hook("post_tool_call", lambda **kw: sorted(name for name in sys.modules if "guard" in name))
+"""
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+@pytest.mark.parametrize("enabled", [["guard"], []], ids=["enabled", "disabled"])
+@pytest.mark.parametrize("step", ["_discover_and_load_inner", _AFTER_THE_SCAN])
+def test_a_kept_callback_can_still_import_from_its_package(tmp_path, monkeypatch, isolation, enabled, step):
+    home = _home_with_plugins(tmp_path, monkeypatch, {"guard": _IMPORTS_LATE, "watch": _LOADED_MODULES},
+                              isolation=isolation)
+    (home / "plugins" / "guard" / "rules.py").write_text(_RULES)
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+
+    def look():
+        return [plugins_mod.resolve_pre_tool_block(name, {}) for name in ("allowed", "denied")]
+
+    try:
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads() and look() == [None, "denied"]
+        (home / "config.yaml").write_text(json.dumps(
+            {"plugins": {"enabled": [*enabled, "watch"], "isolation": isolation}}))
+        assert _reload_and_look(monkeypatch, step, look=look) == [[None, "denied"]]
+        assert look() == [None, "denied" if enabled else None]
+        if isolation == "host" and not enabled:  # the plugin host lets go of a stopped plugin's package
+            assert plugins_mod.invoke_hook("post_tool_call", tool_name="allowed") == [[]]
+    finally:
+        manager.finalize()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+_SECOND_LOAD_FAILS_LATE = """
+from pathlib import Path
+
+def guard(tool_name="", **kw):
+    from .rules import verdict
+    return verdict(tool_name)
+
+def register(ctx):
+    ctx.register_hook("pre_tool_call", guard)
+    loads = Path(__file__).with_name("loads")
+    loads.write_text(loads.read_text() + "x" if loads.exists() else "x")
+    if len(loads.read_text()) == 2:
+        raise RuntimeError("the second load fails")
+"""
+
+
+def test_a_hosted_load_that_fails_during_the_reload_leaves_the_kept_callbacks(tmp_path, monkeypatch):
+    """The failed load is unloaded at once, with what it registered. What the reload kept of the plugin's
+    earlier load is not part of that: it serves until the reload ends, and ends with it."""
+    home = _home_with_plugins(tmp_path, monkeypatch, {"guard": _SECOND_LOAD_FAILS_LATE}, isolation="host")
+    (home / "plugins" / "guard" / "rules.py").write_text(_RULES)
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+
+    def look():
+        return [plugins_mod.resolve_pre_tool_block(name, {}) for name in ("allowed", "denied")]
+
+    try:
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads() and look() == [None, "denied"]
+        first_load = plugins_mod.iter_hook_callbacks("pre_tool_call")
+        assert _reload_and_look(monkeypatch, _AFTER_THE_SCAN, look=look) == [[None, "denied"]]
+        assert manager.failed_loads() and look() == [None, None]
+        assert _torn_down(monkeypatch, first_load)
+        assert manager._plugin_host_instance._held == {}
+    finally:
+        manager.finalize()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+_QUIET = """
+def register(ctx):
+    ctx.register_hook("pre_tool_call", lambda **kw: None)
+"""
+
+
+def test_a_reload_started_by_a_loading_plugin_leaves_nothing_held(tmp_path, monkeypatch):
+    """The inner reload unloads what the outer one had loaded so far. That is not the outer one's kept load of
+    the same plugin, which the plugin host goes on holding until the outer reload ends."""
+    _home_with_plugins(tmp_path, monkeypatch, {"a": _QUIET, "b": _QUIET}, isolation="host")
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+    load, nested = PluginManager._load_plugin, []
+
+    def load_and_reload_once(self, manifest):
+        load(self, manifest)
+        if not nested:
+            nested.append(manifest)
+            self.discover_and_load(force=True)
+
+    try:
+        manager.discover_and_load(force=True)
+        first_load = plugins_mod.iter_hook_callbacks("pre_tool_call")
+        with monkeypatch.context() as patch:
+            patch.setattr(PluginManager, "_load_plugin", load_and_reload_once)
+            plugins_mod.discover_plugins(force=True)
+        assert nested and plugins_mod.has_hook("pre_tool_call")
+        assert plugins_mod.resolve_pre_tool_block("allowed", {}) is None
+        assert _torn_down(monkeypatch, first_load)
+        assert manager._plugin_host_instance._held == {}
+    finally:
+        manager.finalize()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+_EMITS = """
+from hermes_cli.plugin_events import emit_plugin_session_event
+
+def register(ctx):
+    ctx.register_hook("pre_llm_call", lambda **kw: str(emit_plugin_session_event("guard", "s1", "seen", {})))
+"""
+
+
+def test_a_kept_hosted_callback_still_sends_as_its_own_load(tmp_path, monkeypatch):
+    """Hermes takes a session event only from a load it knows: the unloaded one, while its callbacks are kept."""
+    import gateway.session_plugin_rpc as rpc
+    monkeypatch.setattr(rpc, "publish_session_event", lambda *args: True)
+    _home_with_plugins(tmp_path, monkeypatch, {"guard": _EMITS}, isolation="host")
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+
+    def look():
+        return plugins_mod.invoke_hook("pre_llm_call", user_message="hi")
+
+    try:
+        manager.discover_and_load(force=True)
+        assert look() == ["True"]
+        assert _reload_and_look(monkeypatch, look=look) == [["True"]]
+        assert look() == ["True"]
+    finally:
+        manager.finalize()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+def test_a_failed_reload_leaves_a_hosted_provider_object_in_use(tmp_path, monkeypatch):
+    """The reload loaded nothing again, which does not make its plugins stopped ones: the next delivery loads
+    them, and an object someone still holds has to work then, as it does without kept callbacks."""
+    from agent.image_gen_registry import get_provider
+    _home_with_plugins(tmp_path, monkeypatch, {"hostprobe": PROBE_PLUGIN})
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+            painter = get_provider("hostpainter")
+            assert painter.generate("a")["success"]
+            with monkeypatch.context() as patch:
+                patch.setattr(PluginManager, "_discover_and_load_inner", _scan_fails)
+                with pytest.raises(RuntimeError, match="scan failed"):
+                    plugins_mod.discover_plugins(force=True)
+            plugins_mod.invoke_hook("post_tool_call", tool_name="x")  # the next delivery loads again
+            assert painter.generate("b")["success"]
+        finally:
+            manager.finalize()
+            plugins_mod._reset_plugin_managers_for_tests()
+
+
+_SECOND_LOAD_FAILS = """
+import builtins
+from hermes_sdk import Plugin
+plugin = Plugin()
+
+@plugin.setup
+def setup(ctx):
+    builtins._kept_services_loads.append(ctx.services)
+    if len(builtins._kept_services_loads) == 2:
+        raise RuntimeError("the second load fails")
+"""
+
+
+def test_a_load_that_fails_during_the_reload_ends_at_once(tmp_path, monkeypatch):
+    """No kept callback belongs to it, so its services refuse as soon as it has failed, not when the reload ends."""
+    monkeypatch.setattr(builtins, "_kept_services_loads", [], raising=False)
+    _home_with_plugins(tmp_path, monkeypatch, {"guard": _SECOND_LOAD_FAILS}, isolation="in_process")
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+
+    def look():
+        try:
+            return str(builtins._kept_services_loads[1].profile_home)
+        except RuntimeError as refusal:
+            return str(refusal)
+
+    try:
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        [during] = _reload_and_look(monkeypatch, _AFTER_THE_SCAN, look=look)
+        assert manager.failed_loads() and "has been disposed" in during
+    finally:
+        manager.finalize()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+def _offer_during_the_reloads_unload(monkeypatch, offer):
+    """Reload, and call ``offer(manager)`` while the reload's own unload runs, before it tears anything down."""
+    real, offered = PluginManager._dispose_registrations, []
+
+    def dispose(self, registrations):
+        if not offered:
+            offered.append(offer(self))
+        return real(self, registrations)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PluginManager, "_dispose_registrations", dispose)
+        plugins_mod.discover_plugins(force=True)
+    return offered[0]
+
+
+_IN_PROCESS_SDK = pytest.mark.parametrize("body, isolation", [(_SDK, "in_process")], ids=["sdk"])
+
+
+@_IN_PROCESS_SDK
+def test_a_teardown_from_another_thread_is_not_put_off(plugin, monkeypatch):
+    """A load that timed out is unloaded from its own thread whenever its ``register()`` returns. The reload
+    may be over before that unload has run, so it must not wait for the reload's end."""
+    ran = []
+
+    def offer(manager):
+        answers = []
+        other = threading.Thread(target=lambda: answers.append(manager._after_kept_callbacks(lambda: ran.append(1))))
+        other.start()
+        other.join(timeout=30)
+        return answers
+
+    assert _offer_during_the_reloads_unload(monkeypatch, offer) == [False]
+    assert not ran
+
+
+@_IN_PROCESS_SDK
+def test_a_teardown_that_fails_loses_no_other(plugin, monkeypatch, caplog):
+    first_load = plugins_mod.iter_hook_callbacks("pre_tool_call")
+
+    def fails():
+        raise RuntimeError("the plugin host went away")
+
+    assert _offer_during_the_reloads_unload(monkeypatch, lambda manager: manager._after_kept_callbacks(fails))
+    assert "teardown after the reload failed" in caplog.text
+    assert _torn_down(monkeypatch, first_load)
+    assert plugins_mod.resolve_pre_tool_block("denied", {}) == "denied"

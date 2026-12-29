@@ -398,8 +398,12 @@ an actionable error rather than silently falling back to a different flow.
 Device login requests the device and refresh grants during dynamic registration, or uses
 your configured `oauth.client_id`, `oauth.client_secret`, and `oauth.token_endpoint_auth_method`.
 The registered client must permit device authorization. The browser CIMD document is not used.
-`oauth.scope` is sent on the device authorization request; `oauth.user_agent` also applies
-to token polling. Tokens, registration, and issuer metadata stay in the active agent's
+`oauth.scope` is sent on the device authorization request. When the authorization server lists
+`offline_access` in `scopes_supported` and does not exclude the `refresh_token` grant, Hermes adds
+`offline_access`, so the sign-in keeps working after the first access token expires. If no
+`oauth.scope` is set on such a server, the request asks for the scopes the resource advertises
+(then the authorization server's), as the browser flow does. The saved token records the scope
+that was requested. `oauth.user_agent` also applies to token polling. Tokens, registration, and issuer metadata stay in the active agent's
 MCP token store and the existing runtime refresh path reuses them after a restart.
 Failed device grants do not replace previously saved credentials.
 

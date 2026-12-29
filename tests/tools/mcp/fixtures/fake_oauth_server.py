@@ -28,6 +28,7 @@ class OAuthServerConfig:
     override_redirect_iss: str | None = None
     advertise_device_endpoint: bool = True
     scopes_supported: list[str] | None = None  # the authorization server's own list, not the resource's
+    refresh_grant: bool = True  # list the refresh_token grant in the server metadata
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
     serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
     requests: list[dict[str, Any]] = field(default_factory=list)
@@ -105,6 +106,8 @@ class RunningFakeOAuthServer:
                         "code_challenge_methods_supported": ["S256"],
                         "authorization_response_iss_parameter_supported": True,
                     }
+                    if not parent.config.refresh_grant:
+                        doc["grant_types_supported"].remove("refresh_token")
                     if parent.config.scopes_supported is not None:
                         doc["scopes_supported"] = parent.config.scopes_supported
                     if parent.config.advertise_device_endpoint:

@@ -47,16 +47,20 @@ def oauth_fixture(mode="success"):
                     return self.reply(200, {"authenticated": True})
                 return self.reply(401, {}, {"WWW-Authenticate": f'Bearer resource_metadata="{base}/prm"'})
             if self.path == "/prm" or "oauth-protected-resource" in self.path:
-                return self.reply(200, {"resource": base + ("/wrong" if mode == "resource" else "/mcp"),
-                                        "authorization_servers": ([base + "/wrong", base]
-                                                                  if mode == "multi_issuer" else [base])})
+                prm = {"resource": base + ("/wrong" if mode == "resource" else "/mcp"),
+                       "authorization_servers": ([base + "/wrong", base] if mode == "multi_issuer" else [base])}
+                if mode == "offline_unscoped":
+                    prm["scopes_supported"] = ["mcp:read"]
+                return self.reply(200, prm)
             if "oauth-authorization-server" in self.path:
                 metadata = {"issuer": base + ("/wrong" if mode == "issuer" else ""),
                             "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token",
                             "response_types_supported": ["code"], "code_challenge_methods_supported": ["S256"],
                             "grant_types_supported": [DEVICE_GRANT, "refresh_token"]}
-                if mode in {"offline", "offline_unscoped"}:
+                if mode.startswith("offline"):  # the resource lists only its tool scope
                     metadata["scopes_supported"] = ["offline_access"]
+                if mode == "offline_norefresh":
+                    metadata["grant_types_supported"] = [DEVICE_GRANT]
                 if mode != "unsupported":
                     metadata["device_authorization_endpoint"] = base + "/device"
                 if mode != "preregistered":
@@ -90,8 +94,12 @@ def oauth_fixture(mode="success"):
                                             "error_description": "fixture-device-secret MUST NOT BE PRINTED"})
                 if polls <= 2 and mode == "success":
                     return self.reply(400, {"error": "authorization_pending" if polls == 1 else "slow_down"})
-                return self.reply(200, {"access_token": "fixture-access", "refresh_token": "fixture-refresh",
-                                        "token_type": "Bearer", "expires_in": 3600})
+                tokens = {"access_token": "fixture-access", "refresh_token": "fixture-refresh",
+                          "token_type": "Bearer", "expires_in": 3600}
+                asked = next((row["data"].get("scope", "") for row in wire if row["path"] == "/device"), "")
+                if mode.startswith("offline") and "offline_access" not in asked.split():
+                    del tokens["refresh_token"]  # the gate these servers apply
+                return self.reply(200, tokens)
             if self.path == "/mcp":
                 if self.headers.get("Authorization") != "Bearer fixture-access":
                     return self.reply(401, {}, {"WWW-Authenticate": f'Bearer resource_metadata="{base}/prm"'})
@@ -160,9 +168,10 @@ main()
         result = subprocess.run(argv,
                                 cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40, check=False)
         token_path = home / "mcp-tokens" / "fixture.json"
-        refresh_output = None
+        refresh_output = persisted_scope = None
         if token_path.exists() and not previous:
             tokens = json.loads(token_path.read_text())
+            persisted_scope = tokens.get("scope")
             tokens["expires_at"] = time.time() - 60
             token_path.write_text(json.dumps(tokens))
             refreshed = subprocess.run([sys.executable, "-m", "hermes_cli.main", "mcp", "test", "fixture"],
@@ -170,6 +179,7 @@ main()
             refresh_output = refreshed.stdout + refreshed.stderr
         return {"mode": mode, "returncode": result.returncode, "output": result.stdout + result.stderr,
                 "token_persisted": token_path.exists(), "refresh_output": refresh_output, "wire": wire,
+                "persisted_scope": persisted_scope,
                 "state_preserved": all((home / "mcp-tokens" / k).read_text() == v for k, v in previous.items())}
 
 

@@ -83,6 +83,20 @@ def test_git_global_options_do_not_hide_the_denied_subcommand(deny_config, clean
         "GIT -C /srv/repo push --force",
         'git -C "$(dirname "/srv/my repo/x")" push --force origin main',
         "git \\\n-C /srv/repo push --force origin main",
+        # Wrapped over indented lines.
+        "git -C /srv/repo \\\n    push --force origin main",
+        "git -C \\\n  /srv/repo push --force origin main",
+        "git \\\n  --no-pager \\\n  -C r \\\n  push \\\n  --force \\\n  origin main",
+        "git -C '' push --force",
+        "cd /srv && \\\n  git -C repo push --force origin main",
+        "sudo -u bob \\\n  git --no-pager push --force",
+        "git\\\n  -C\\\n  r push --force",
+        # Redirections between the words.
+        "git -C repo >/dev/null push --force origin main",
+        "git -C 2>/dev/null repo push --force origin main",
+        "git --no-pager &> \\\n log 2>&1 push --force",
+        # An apostrophe inside the value's nested quotes.
+        "git -C \"$(echo \"/srv/bob's\")\" push  \"--force\"",
     ):
         result = mod.check_all_command_guards(command, "local")
         assert result.get("user_deny") is True and result["approved"] is False, command
@@ -90,10 +104,14 @@ def test_git_global_options_do_not_hide_the_denied_subcommand(deny_config, clean
         "git -C /srv/repo push origin main", "git -C push --force", "git -c alias.x='push --force' status",
         "git -C /srv/repo log --grep 'git push --force'", "git -C", "git --no-pager", "git log -C push --force",
         "git --help push --force", 'git -C "$(dirname "a push --force")" status',
+        "git -C r \\\n  status", "git -C r \\\n", "git -C r > push --force", "git -C '' status push --force", "git -C r >",
     ):
         assert approval_floors._match_user_deny_rule(command) is None, command
     deny_config(["git -C /srv/*"])
     assert approval_floors._match_user_deny_rule("git -C /srv/repo status") == "git -C /srv/*"
+    deny_config(["git", 'git commit -m "wip"*'])
+    assert approval_floors._match_user_deny_rule("git -C r") is None
+    assert approval_floors._match_user_deny_rule('git commit \\\n  -m "wip"')
     deny_config(["/usr/bin/git push*"])
     assert approval_floors._match_user_deny_rule("/usr/bin/git -C r push")
     assert approval_floors._match_user_deny_rule("git -C r push") is None

@@ -82,7 +82,8 @@ _LINE_NUMBER_GUTTER = r"(?:[0-9]+(?:[|:\-]|\t)[ \t]*)?"
 # Match a field at a rendered line start or within a compact store, not a quoted example.
 _STORE_START = rf"^[ \t]*+{_LINE_NUMBER_GUTTER}"
 _DOCKER_FIELD = re.compile(
-    rf'((?:{_STORE_START}|[{{,][ \t]*+)"(?:auth|identitytoken|registrytoken)"[ \t]*+:[ \t]*+")'
+    rf'((?:{_STORE_START}|[{{,][ \t]*+)"'
+    r'(?:auth(?="[ \t]*+:[ \t]*+"[A-Za-z0-9+/]{16,}+={0,2}")|identitytoken|registrytoken)"[ \t]*+:[ \t]*+")'
     r'([A-Za-z0-9+/=._-]{16,}+)(?=")', re.IGNORECASE | re.MULTILINE | re.ASCII)
 _GPG_PARAM = re.compile(
     rf"((?:{_STORE_START}|\)[ \t]*+|\((?:rsa|ecc|dsa|elg)[ \t]++)\([a-z][ \t]*+"

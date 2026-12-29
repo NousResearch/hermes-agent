@@ -240,3 +240,21 @@ def test_adjacent_parameters(home):
 def test_final_parameter_chunk(prefix):
     text = prefix + "  " + HEX[:24] + "#)(p #ABCD#)"
     assert HEX[:16] not in redact_terminal_output(text, "cat .env")
+
+
+@pytest.mark.parametrize("value", [
+    "client-credentials-grant", "service-account-impersonation",
+    "GITHUB_ENTERPRISE_TOKEN", "config/auth/default.json",
+])
+def test_auth_labels(home, value):
+    text = json.dumps({"auth": value})
+    assert _output(_store(home, ".hermes/config.yaml", text)) == text
+
+
+@pytest.mark.parametrize("key,value", [
+    ("auth", "dXNlcjp0ZXN0cGFzcw=="), ("auth", "dXNlcjp0ZXN0cGFzcw"),
+    ("identitytoken", "test-token_123.456"), ("registrytoken", "test-token_123.456"),
+])
+def test_docker_values(home, key, value):
+    text = json.dumps({key: value})
+    assert _output(_store(home, ".docker/config.json", text)) == json.dumps({key: MASK}, ensure_ascii=False)

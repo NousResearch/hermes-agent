@@ -1334,7 +1334,7 @@ def turn_surface_toolsets(toolsets, policy, config):
     A chat keeps the source it was created with, so the creation fold in ``_resolve_toolsets`` never sees
     the app that continues it. Add only: no surface takes a tool away, and the saved tool pin keeps the
     request prefix as it was (``agent/tool_snapshot.py``). An explicit toolset pick stays as picked."""
-    from gateway.session_surface import desktop_answers_turn
+    from gateway.session_context import desktop_answers_turn
     if (policy.source not in {'cli', 'tui', 'oneshot', 'tool'} or not desktop_answers_turn()
             or 'toolsets' in json.loads(policy.request_json)):
         return toolsets

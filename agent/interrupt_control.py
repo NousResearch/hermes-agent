@@ -38,11 +38,15 @@ def interrupt_issuer(agent) -> Optional[str]:
     return str(reason).strip().replace(" ", "_")
 
 
+def _hard_stop_event(agent):
+    return getattr(agent, "_hard_interrupt_requested", None)
+
+
 def is_user_stop(agent) -> bool:
     """True when the pending interrupt is the user's own Stop: a hard cancel with no system issuer.
     An incoming message (soft) and system producers (watchdogs, timeouts, shutdown, a lost lease)
     are not a Stop, so they never drop an acknowledged steer."""
-    hard = getattr(agent, "_hard_interrupt_requested", None)
+    hard = _hard_stop_event(agent)
     is_set = getattr(hard, "is_set", None)
     return (
         callable(is_set) and bool(is_set())
@@ -242,7 +246,7 @@ _STEER_STAGE_KEY = "_hermes_steer_stage_id"
 
 
 def _is_row_unpersisted(row: dict) -> bool:
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     return not row.get(_DB_PERSISTED_MARKER)
 
 
@@ -455,6 +459,13 @@ def _ic_abort_active_request(agent, reason: str, failure_log: str) -> None:
             logger.debug(failure_log, exc_info=True)
 
 
+def inherit_pending_stop(agent, tid) -> None:
+    """Recheck after registration: an earlier hard stop missed this worker, and later ones reach it directly."""
+    hard = _hard_stop_event(agent)
+    if hard is not None and hard.is_set() is True and agent._interrupt_requested is True:
+        _set_interrupt(True, tid, reason=_interrupt_reason(agent), hard=True)
+
+
 def _ic_signal_tool_workers(agent, active: bool, **kw) -> None:
     """Fan the tool interrupt bit out to concurrent-tool worker tids.
 
@@ -486,9 +497,22 @@ def _reset_interrupt_flags(agent, *, preserve_redirect: bool) -> None:
 
 def _clear_interrupt_signals(agent) -> None:
     agent._interrupt_thread_signal_pending = False
-    if agent._execution_thread_id is not None:
-        _set_interrupt(False, agent._execution_thread_id)
+    tid = agent._execution_thread_id  # read once: a closing turn unbinds it
+    if tid is not None:
+        _set_interrupt(False, tid)
     _ic_signal_tool_workers(agent, False)
+
+
+def unbind_execution_thread(agent) -> None:
+    """The turn on this thread is over: pooled threads run other agents next, so a later interrupt of
+    *agent* must not land here, nor its unread one stay. The agent keeps a pending request itself."""
+    tid = threading.get_ident()
+    with _ic_lock(agent, "_pending_redirect_lock"):
+        if agent._execution_thread_id != tid:  # never bound, or its next turn already runs elsewhere
+            return
+        agent._execution_thread_id = None
+        if agent._interrupt_requested:
+            _set_interrupt(False, tid)
 
 
 def _drop_pending_steers(agent) -> None:
@@ -592,14 +616,15 @@ class InterruptControlMixin:
         # is registered here so this cross-thread interrupt can still shut the sockets.
         _ic_abort_active_request(self, "interrupt_abort", "Failed to abort active inline request")
         # Scope the tool interrupt to this agent's execution thread so other in-process agents are unaffected.
-        if self._execution_thread_id is not None:
-            _set_interrupt(True, self._execution_thread_id, reason=tool_interrupt_reason)
+        execution_tid = self._execution_thread_id  # read once: a closing turn unbinds it
+        if execution_tid is not None:
+            _set_interrupt(True, execution_tid, reason=tool_interrupt_reason, hard=hard_cancel)
             self._interrupt_thread_signal_pending = False
         else:
             # Interrupt arrived before run_conversation bound the execution thread: defer the tool-level
             # signal instead of targeting the caller thread.
             self._interrupt_thread_signal_pending = True
-        _ic_signal_tool_workers(self, True, reason=tool_interrupt_reason)
+        _ic_signal_tool_workers(self, True, reason=tool_interrupt_reason, hard=hard_cancel)
         # Propagate interrupt to any running child agents (subagent delegation)
         with self._active_children_lock:
             children_copy = list(self._active_children)

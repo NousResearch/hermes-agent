@@ -248,7 +248,7 @@ TTFT_BUCKETS = frozenset({
 COMPRESSION_TRIGGERS = frozenset({"auto", "manual", "other", "overflow"})
 COMPRESSION_OUTCOMES = frozenset({"failed", "skipped", "success"})
 # Why an attempt was skipped or failed: the attempt log's own ``failure_class`` names
-# (agent/conversation_compression*.py, agent/context_compressor.py). Skips are attempts that ended
+# (agent/compaction/conversation_compression.py, agent/compaction/, agent/compaction/context_compressor.py). Skips are attempts that ended
 # before anything could fail (another path held the lock, nothing summarizable so no model call, the
 # user stopped it, a newer attempt replaced it). ``exception:<Type>`` / ``rollback:<Type>`` keep only
 # their prefix; any other value reads ``other``, a failure with no class ``unknown``.
@@ -362,7 +362,7 @@ STARTUP_SURFACES = frozenset({"cli", "desktop_attach", "gateway_boot", "serve_bo
 STARTUP_LATENCY_BUCKETS = frozenset({
     "lt_500ms", "500ms_to_1s", "1s_to_2s", "2s_to_5s", "5s_to_10s", "gte_10s",
 })
-RELEASE_CHANNELS = frozenset({"dev", "main", "stable", "unknown"})
+RELEASE_CHANNELS = frozenset({"canary", "dev", "main", "stable", "unknown"})
 VERSION_AGE_BUCKETS = frozenset({"lt_7d", "7d_to_30d", "30d_to_90d", "gte_90d", "unknown"})
 BEHIND_BUCKETS = COUNT_BUCKETS | {"unknown"}
 RAM_BUCKETS = frozenset({

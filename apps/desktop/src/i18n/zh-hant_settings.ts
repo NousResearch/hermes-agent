@@ -21,6 +21,7 @@ export const zhHantSettings = {
     connections: {
       updateAllConfirmTitle: '要在所有地方更新 Hermes 嗎？',
       updateAllConfirmDesc: 'Hermes 會在以下每一項上更新並重新啟動。正在執行的回合會停止，直到它恢復。',
+      updateSkippedRunningWork: '尚未更新：這裡仍有任務在執行',
       updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同',
       updateUpToDate: '已是最新',
       updateAvailableShort: '有可用更新',
@@ -1031,6 +1032,8 @@ export const zhHantSettings = {
       webappHostTitle: 'Hermes 主機',
       webappHostDesc:
         'Webapp 一律在提供它的 Hermes 主機上執行。下方已儲存的連線是這台機器的清單，與 Hermes Desktop 應用程式共用；其他閘道透過此主機連線。',
+      useTokenInstead: '改用工作階段 Token',
+      signInInstead: '改為登入',
       webappOauthPaste: {
         title: '完成登入',
         description: '如果登入分頁停在無法開啟的位址（此瀏覽器不在閘道所在的機器上），請將該位址貼到這裡。',
@@ -1180,6 +1183,9 @@ export const zhHantSettings = {
         modeLanDetail: url => `你的 Wi-Fi 中的裝置可開啟 ${url}。僅在你信任的網路中使用。`,
         lanUnencrypted: '連線未加密：同一網路中的其他人可能讀取你傳送和接收的內容。',
         noLan: '這台電腦沒有其他裝置可以連到的網路位址。',
+        lanMovedTitle: '位址已變更',
+        lanMoved: origin =>
+          `登入仍註冊在 ${origin}，而這台電腦已不再使用該位址，因此其他裝置無法登入。請先選擇「停止」，再選擇「啟動」，以註冊新位址。`,
         modePublic: '我自己的網址',
         modePublicDetail: port =>
           `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`,
@@ -1255,6 +1261,9 @@ export const zhHantSettings = {
       authenticatedTitle: '已驗證',
       authenticatedMessage: (server, count) => `${server}：${count} 個工具`,
       authenticate: '驗證',
+      signInKept: server => `仍在使用先前登入 ${server} 的帳戶。`,
+      keepSignIn: '保留',
+      signedOut: server => `已登出 ${server}。`,
       noOutput: '尚無輸出。',
       deepLinkTitle: '新增 MCP 伺服器？',
       deepLinkDescription: '一個連結要求將此 MCP 伺服器加入 Hermes。請檢查下方的完整設定——它來自該連結，而非 Hermes。',
@@ -1705,6 +1714,7 @@ export const zhHantSettings = {
     },
     providers: {
       connectAccount: '連結帳號',
+      signInCheckFailed: '無法檢查此登入狀態',
       haveApiKey: '改用 API 金鑰？',
       intro: '使用訂閱登入，無需複製 API 金鑰。Hermes 會在應用程式中為您完成瀏覽器登入。',
       connected: '已連線',

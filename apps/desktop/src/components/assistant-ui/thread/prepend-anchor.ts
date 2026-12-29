@@ -48,26 +48,6 @@ export function resolvePrependAnchorLanding(
   return prependLandingFromBottom(anchored, reader, clientHeight, load)
 }
 
-/** Apply a parked prepend landing once the scroll container grows tall enough. */
-export function applyPrependAnchorIfGrown(
-  el: HTMLElement | null,
-  restoreFromBottom: number | null,
-  anchorHeight: number | null,
-  applyRestore: (() => void) | null
-): boolean {
-  if (!el || restoreFromBottom == null || el.scrollHeight <= (anchorHeight ?? 0) || el.scrollHeight < restoreFromBottom) {
-    return false
-  }
-
-  if (applyRestore) {
-    applyRestore()
-  } else {
-    el.scrollTop = el.scrollHeight - restoreFromBottom
-  }
-
-  return true
-}
-
 /** Tracks the commit in which the restore layout effect applied `initialMetrics`
  *  so sibling layout effects (first-paint fill, backfill anchor) reuse that read. */
 export function useRestoreCommitTracker(paneVisible: boolean, renderBudget: number, structuralSignature: string) {

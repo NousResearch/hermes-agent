@@ -95,3 +95,25 @@ export function pathToFileUrl(path: string): string {
 
   return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`
 }
+
+/**
+ * Whether a path is rooted at a single `/`, as a Docker agent's `/workspace/…` is. A second
+ * separator, in either spelling or percent-encoded, starts a network share on Windows
+ * (`/\host\share`), which no automatic read may open.
+ */
+export function isRootedPosixPath(path: string): boolean {
+  return /^\/(?![\\/]|%2f|%5c)/i.test(path)
+}
+
+const LINE_REFERENCE_RE = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/i
+
+/**
+ * `path` without a trailing line reference (`main.py:42`, `main.py:42:3`,
+ * `main.py#L42-L58`), or null when it has none. `:` and `#` are legal in file
+ * names, so a caller that can look tries the path as written first.
+ */
+export function withoutLineReference(path: string): null | string {
+  const bare = path.replace(LINE_REFERENCE_RE, '')
+
+  return bare && bare !== path ? bare : null
+}

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Optional
+from contextlib import suppress
+from typing import Any, Optional
 
 # First hyphen-delimited token of a bare model name → vendor slug used by aggregator APIs
 # ("claude-sonnet-4.6" → "anthropic/claude-sonnet-4.6").
@@ -253,3 +254,19 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
 
     # Authoritative native providers, custom and all others: pass through as-is.
     return name
+
+
+def startup_spelling(model: Any, provider: str) -> Any:
+    """The id an agent on *provider* starts *model* under: the same model, respelled for a provider with its own
+    ids. An aggregator keeps the id as typed."""
+    with suppress(Exception):  # a failed respelling keeps the configured id
+        if provider not in _AGGREGATOR_PROVIDERS:
+            return normalize_model_for_provider(model, provider)
+    return model
+
+
+def startup_model(provider: str, base_url: Any, model: Any) -> Any:
+    """The model an agent built for this route starts on: *model* respelled for the provider, then replaced where
+    the endpoint serves only its own (the Nous welcome host). Shared by agent start and the delegation preflight."""
+    from hermes_cli.anon_auth import pin_model_for_route  # health: allow PLC0415 -- pulls the sign-in stack
+    return pin_model_for_route(provider, base_url, startup_spelling(model, provider))

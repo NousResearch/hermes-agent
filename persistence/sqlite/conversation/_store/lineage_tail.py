@@ -41,6 +41,7 @@ from typing import Any, Optional
 
 from persistence.conversation.messages import TranscriptCursor
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite.conversation._store.identity import _uid_list
 from persistence.sqlite.conversation._store.messages import _dedupe_display_generations, _with_removed_identities
 from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
@@ -115,8 +116,7 @@ def _read_suffix(holder: StoreHolder, session_ids: list[str], start: int, *, dis
     cut = (tip, since)
 
     def read(conn):
-        rows = conn.execute(_lineage_rows_sql("*", suffix, f"{active_clause} AND id >= {int(since)}"),
-                            tuple(suffix)).fetchall()
+        rows = fetch_rows(conn, _lineage_rows_sql("*", suffix, f"{active_clause} AND id >= {int(since)}"), tuple(suffix))
         if display:
             rows = _with_removed_identities(holder, rows, suffix, conn, since=since)
         stamps = [row["timestamp"] for row in rows]
@@ -209,8 +209,8 @@ def read_lineage_tail_page(
         first_ids: dict[int, int] = {}
         sort_positions: dict[int, int] = {}
         members: dict = {}
-        deduped = _dedupe_display_generations(holder, suffix.rows, drop_removed=display, first_ids=first_ids,
-                                              sort_positions=sort_positions, members=members)
+        deduped = _dedupe_display_generations(holder, suffix.rows, drop_removed=display, drop_model_only=display,
+                                              first_ids=first_ids, sort_positions=sort_positions, members=members)
         reach = _reach(suffix, since, members)
         tail = [row for row in deduped if sort_positions[row["id"]] > reach]
         # Only a message before the reach can hold a durable id at or below it, and the slicer stops at the

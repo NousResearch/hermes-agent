@@ -15,7 +15,7 @@ from agent.compaction.stubs import (
     elide,
     elide_middle,
 )
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _build_verbatim_user_section,
     _compact_fallback_turn,

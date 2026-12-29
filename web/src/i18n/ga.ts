@@ -217,7 +217,6 @@ export const ga: Translations = {
 
   models: {
     modelsUsed: "Samhlacha úsáidte",
-    estimatedCost: "Costas measta",
     tokens: "tokens",
     sessions: "seisiúin",
     avgPerSession: "meán/seisiún",
@@ -806,6 +805,12 @@ export const ga: Translations = {
       "conair workspace (roghnach, díorthaithe ón sannaí má tá sé folamh)",
     logTruncated: "(taispeántar an 100 KB deireanach — loga iomlán ag ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Tá do shíniú isteach roimhe seo ar ${name} fós in úsáid.`,
+    keep: "Coinnigh",
+    signOut: "Sínigh amach",
+    signedOut: (name: string) => `Sínithe amach as ${name}.`,
   },
   channelsCatalog: {
     title: "Ar fáil le suiteáil",

@@ -414,16 +414,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers as _StarletteHeaders
 from starlette.middleware.gzip import GZipResponder as _GZipResponder, IdentityResponder as _IdentityResponder
 
-_GZIP_CODING_RE = re.compile(r"^(?:x-)?gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$", re.IGNORECASE)
-
-
-def _offers_gzip(accept_encoding: str) -> bool:
-    """True iff Accept-Encoding explicitly permits gzip/x-gzip with q > 0 (RFC 9110 §12.5.3)."""
-    for item in accept_encoding.split(","):
-        match = _GZIP_CODING_RE.fullmatch(item.strip())
-        if match and float(match.group(1) or 1) > 0:
-            return True
-    return False
+from hermes_cli.web_server_static_assets import offers_coding
 
 
 class _NegotiatedGZipResponder(_GZipResponder):
@@ -451,7 +442,7 @@ class _NegotiatedGZipMiddleware(GZipMiddleware):
         if "range" in headers:
             await self.app(scope, receive, send)
             return
-        if _offers_gzip(headers.get("accept-encoding", "")):
+        if offers_coding(headers.get("accept-encoding", ""), "gzip"):
             scope["hermes.gzip_minimum"] = self.minimum_size
             gzip_kwargs = {
                 key: getattr(self, key)
@@ -685,10 +676,11 @@ async def _dashboard_health_middleware(request: Request, call_next):
         from storage_user_copy import error_type_name
         DASHBOARD_HEALTH.record_error(error_type_name(exc), request.url.path)
         raise
-    # /api/peer answers carry the gateway api_server's status (asleep, restarting, its own errors),
-    # which the gateway component reports; they say nothing about this process.
-    from hermes_cli.dashboard_auth.peer_pass import is_peer_path
-    if response.status_code >= 500 and not is_peer_path(request.url.path):
+    # /api/peer and /api/room-link answers carry the gateway's status (asleep, restarting, its own
+    # errors), which the gateway component reports; they say nothing about this process.
+    from gateway.hosted_room_peer import ROOM_LINK_PREFIX
+    from hermes_cli.dashboard_auth.peer_pass import PEER_PREFIX
+    if response.status_code >= 500 and not request.url.path.startswith((PEER_PREFIX, ROOM_LINK_PREFIX)):
         DASHBOARD_HEALTH.record_error(f"http_{response.status_code}", request.url.path)
     return response
 
@@ -944,6 +936,7 @@ from hermes_cli.web_routers import (
     gateway_connections_reach as _gateway_connections_reach_routes,
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
+    room_link as _room_link_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
@@ -994,6 +987,7 @@ app.include_router(_webapp_routes.router)
 # The saved-connections proxy checks its surface per request (WebSocket routes take no Request).
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
+app.include_router(_room_link_routes.router)
 app.include_router(_shared_metrics_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])

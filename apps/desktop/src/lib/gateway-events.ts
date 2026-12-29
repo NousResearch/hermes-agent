@@ -34,6 +34,7 @@ export const UNSCOPED_STREAM_EVENT_TYPES = new Set([
   'message.start',
   'reasoning.available',
   'reasoning.delta',
+  'reasoning.started',
   'secret.request',
   'status.update',
   'sudo.request',

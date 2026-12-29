@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home
+from home_retirement import per_home
 from hermes_platform.host.filesystems import MountTableWatch, filesystem_type
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
@@ -47,7 +48,7 @@ logger = logging.getLogger(__name__)
 # under an existing category such as ``mlops/training/`` moves only that dir's mtime) + the disabled
 # set (config-only change, no mtime) + platform; the TTL bounds staleness from in-place SKILL.md
 # edits, which no directory signature can see.
-_SKILLS_CACHE: dict = {}
+_SKILLS_CACHE: dict = per_home({})
 _SKILLS_CACHE_TTL_SECONDS = 30.0
 # Deepest directory the signature descends to below a root (a skill sits at <cat>/<sub>/<skill>/).
 _SIGNATURE_MAX_DEPTH = 6
@@ -319,9 +320,9 @@ def _get_category_from_path(skill_path: Path, *, roots: list[Path] | None = None
 # catalog rescan re-parses every file it walks; YAML parsing was ~75% of a warm skill_view.
 # The file is still read on every call (fresh data); cache only the SHA-256 digest, not the skill body. ``parsers`` pins the parser
 # functions in effect so a monkeypatched parser never sees another parser's cached output.
-_PARSE_MEMO: dict = {}
-_PARSE_MEMO_MAX = 4096
 _PARSE_MEMO_LOCK = threading.Lock()
+_PARSE_MEMO: dict = per_home({}, _PARSE_MEMO_LOCK)
+_PARSE_MEMO_MAX = 4096
 _PARSE_MEMO_GEN = 0
 
 

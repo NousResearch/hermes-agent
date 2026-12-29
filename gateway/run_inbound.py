@@ -903,16 +903,10 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
-        from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
-                                         resolve_command as _resolve_cmd, retired_command_notice)
-
-        def _canon(cmd):
-            # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
-            _def = _resolve_cmd(cmd) if cmd else None
-            return _def, (_def.name if _def else cmd)
+        from hermes_cli.commands import is_gateway_known_command, is_interrupt_then_dispatch, retired_command_notice
 
         command = event.get_command()
-        _cmd_def, canonical = _canon(command)
+        _cmd_def, canonical = self._hm_canonical_command(command)
         retired = retired_command_notice(command) if command and _cmd_def is None else None  # before any quick alias
 
         # Expand alias quick commands before built-in dispatch so targets like /model openai/gpt-5.5
@@ -924,7 +918,7 @@ class GatewayInboundMixin(
                 new_command = self._hm_expand_alias_quick_command(event, qcmd)
                 if new_command is not None:
                     command = new_command
-                    _cmd_def, canonical = _canon(command)
+                    _cmd_def, canonical = self._hm_canonical_command(command)
                     retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
         if retired:
             return True, retired, command, canonical
@@ -945,7 +939,13 @@ class GatewayInboundMixin(
             return True, _result, command, canonical
         if new_command is not None:
             command = new_command
-            _cmd_def, canonical = _canon(command)
+            _cmd_def, canonical = self._hm_canonical_command(command)
+            # The rewritten command is the one that runs: it meets the gate its typed form would.
+            # Plugin and quick targets (one may share a CLI-only command's name) meet theirs at their own dispatch.
+            if _cmd_def is not None and is_gateway_known_command(canonical):
+                _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                if _denied is not None:
+                    return True, _denied, command, canonical
         if canonical != "new" and is_interrupt_then_dispatch(canonical):
             self._hm_drop_held_input(event)
         return False, None, command, canonical
@@ -1085,6 +1085,9 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Dispatch built-in idle-path commands → ``(handled, result)``; prompt-rewriting commands
         mutate ``event.text`` and return ``(False, None)`` to fall through to the agent."""
+        from gateway.session_commands import local_admission_refusal
+        if (refusal := local_admission_refusal(canonical, source)) is not None:
+            return True, refusal  # before the handler stops anything
         plain_handler = (
             self._gateway_plain_command_handlers().get(canonical)
             or self._gateway_idle_command_handlers().get(canonical)
@@ -1212,9 +1215,17 @@ class GatewayInboundMixin(
     ) -> Optional[str]:
         """Replies owned by in-flight work: pending /update prompt, clarify, slash-confirm.
         Only events that may control the gateway (``allow_gateway_control``) can answer them, never
-        an admitted turn: it was offered here before its commit, or a slash command queued it."""
+        an admitted messaging turn: it was offered here before its commit, or a slash command queued it."""
         from gateway.session_ingress import executing_admission
-        if not event.allow_gateway_control or getattr(event, "_fifo_only", False) or executing_admission.get():
+        if executing_admission.get():
+            # A local client's input is admitted directly (``prompt.submit``), never offered here
+            # first: its own turn is the only place it can answer a slash-confirm an earlier
+            # local turn raised (/undo under ``destructive_slash_confirm``).
+            if source.platform != Platform.LOCAL:
+                return None
+            from gateway.session_commands import local_confirm_reply
+            return await local_confirm_reply(self, event, _quick_key)
+        if not event.allow_gateway_control or getattr(event, "_fifo_only", False):
             return None
         _reply = self._hm_update_prompt_reply(event, _quick_key)
         if _reply is None:
@@ -1232,6 +1243,9 @@ class GatewayInboundMixin(
         bare yes/no to a blocking approval) pierce the mute, so the running turn never hangs on
         them; commands pierce it too. Internal events skip both, so completions are never lost."""
         if is_internal:
+            if source.platform == Platform.LOCAL:
+                from gateway.session_commands import drop_local_confirm
+                drop_local_confirm(_quick_key)
             return False, None
         _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
         if _reply is not None:
@@ -1451,7 +1465,7 @@ class GatewayInboundMixin(
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
         stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        from agent.compaction.compression_lock_attestation import deferred_session
+        from agent.compaction.persistence.locks import deferred_session
         deferred_token = deferred_session.set(None)
         try:
             from gateway.session_moa_turn import arm_admitted_moa

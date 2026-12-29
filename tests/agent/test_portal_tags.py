@@ -98,7 +98,7 @@ def test_nous_sticky_key_matches_conversation_tag():
 
 def test_compress_context_preserves_ambient_context(monkeypatch):
     """In-turn compaction inherits the turn's root and restores it untouched."""
-    import agent.conversation_compression as cc
+    import agent.compaction.conversation_compression as cc
     from agent.portal_tags import (
         get_conversation_context,
         reset_conversation_context,

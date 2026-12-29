@@ -379,8 +379,11 @@ def _normalize_string_set(values) -> set[str]:
     return {name.strip() for name in parse_config_string_list(values) if name.strip()}
 
 
-# config identity -> resolved external dirs. Called once per skill during
-# banner / tool-registry scans; re-resolving each time dominated cold-start.
+# config identity -> expanded external_dirs entries. Called once per skill during
+# banner / tool-registry scans; re-parsing config each time dominated cold-start.
+# Only the parse is cached: symlink resolution and existence are re-read per call,
+# because an installer that retargets a ``current`` symlink (or creates a dir after
+# startup) leaves config.yaml untouched and a cached resolve pinned the old target.
 _EXTERNAL_DIRS_CACHE: dict[tuple[str, int, int, int, int], list[Path]] = {}
 
 
@@ -405,26 +408,25 @@ def get_external_skills_dirs() -> list[Path]:
     config_path = get_config_path()
     if not config_exists(config_path):
         return []
-    full_key = _config_cache_key(config_path)
-    cache_key = full_key
-    cached = _EXTERNAL_DIRS_CACHE.get(cache_key) if cache_key is not None else None
-    if cached is not None:
-        return list(cached)  # copy so callers can't mutate the cache
-    skills_cfg = _skills_cfg()
-    if skills_cfg is None:
-        return []
+    cache_key = _config_cache_key(config_path)
+    entries = _EXTERNAL_DIRS_CACHE.get(cache_key) if cache_key is not None else None
+    if entries is None:
+        skills_cfg = _skills_cfg()
+        if skills_cfg is None:
+            return []
+        entries = [_home_relative(_expand_path(e)) for e in _config_str_list(skills_cfg.get("external_dirs"))]
+        if cache_key is not None:
+            _EXTERNAL_DIRS_CACHE[cache_key] = entries
     local_skills = get_skills_dir().resolve()
     result: list[Path] = []
-    for entry in _config_str_list(skills_cfg.get("external_dirs")):
-        p = _home_relative(_expand_path(entry)).resolve()
+    for entry in entries:
+        p = entry.resolve()
         if p == local_skills or p in result:
             continue
         if p.is_dir():
             result.append(p)
         else:
             logger.debug("External skills dir does not exist, skipping: %s", p)
-    if cache_key is not None:
-        _EXTERNAL_DIRS_CACHE[cache_key] = list(result)
     return result
 
 
@@ -822,17 +824,24 @@ def _resolve_for_skill_ownership(path) -> Path:
         return path_obj.expanduser().absolute()
 
 
-def is_external_skill_path(path) -> bool:
-    """True when ``path`` lives under an external or trusted project skills dir.
-    Those are externally owned: autonomous lifecycle maintenance treats them as
-    read-only (user-directed tool calls may still edit them)."""
-    candidate = _resolve_for_skill_ownership(path)
+def external_skill_roots() -> list[Path]:
+    """Resolved external and trusted project skills dirs. Reads config and probes the project root,
+    so a scan over many skills takes this once and passes it to :func:`is_external_skill_path`."""
     roots: list[Path] = list(get_external_skills_dirs())
     try:
         roots.extend(get_project_skills_dirs())
     except Exception:
-        pass
-    return any(candidate.is_relative_to(_resolve_for_skill_ownership(root)) for root in roots)
+        logger.debug("Could not resolve project skill directories", exc_info=True)
+    return [_resolve_for_skill_ownership(root) for root in roots]
+
+
+def is_external_skill_path(path, roots: Optional[list[Path]] = None) -> bool:
+    """True when ``path`` lives under an external or trusted project skills dir.
+    Those are externally owned: autonomous lifecycle maintenance treats them as
+    read-only (user-directed tool calls may still edit them). *roots* is
+    :func:`external_skill_roots`, looked up here when omitted."""
+    candidate = _resolve_for_skill_ownership(path)
+    return any(candidate.is_relative_to(root) for root in (external_skill_roots() if roots is None else roots))
 
 
 def _hermes_metadata(frontmatter: dict[str, Any]) -> dict[str, Any]:

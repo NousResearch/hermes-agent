@@ -186,11 +186,11 @@ def test_gui_releases_lock_before_packaged_electron_handoff(tmp_path, monkeypatc
         handoff_probe = DesktopBuildLock(root)
         assert handoff_probe.acquire() is True, "build lock was not released before the Electron handoff"
         handoff_probe.release()
-        return subprocess.CompletedProcess([], 0)
+        return 0
 
     with patch("hermes_cli.main_desktop._desktop_launch_env", return_value=({}, [])), \
          patch("hermes_cli.main_desktop._register_linux_desktop_entry", return_value=None), \
-         patch("hermes_cli.main_desktop.subprocess.run", side_effect=launch_after_lock_release), \
+         patch("hermes_cli.main_desktop.run_attached", side_effect=launch_after_lock_release), \
          patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
          pytest.raises(SystemExit) as exc:
         cli_desktop.cmd_gui(_args())

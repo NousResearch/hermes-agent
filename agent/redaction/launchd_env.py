@@ -11,18 +11,25 @@ from agent.redact_credential_stores import _LINE_NUMBER_GUTTER
 
 # ``procinfo`` and ``dumpstate`` list environments in the same form as ``print``.
 _LISTING_SUBCOMMANDS = (["print"], ["procinfo"], ["dumpstate"])
-# Words a shell allows in front of the command it runs. The pattern matches an option whose argument is the
-# next word: ``-Hu root``, but not ``-uroot``.
+# Words a shell allows in front of the command it runs, and programs that run the command after them. The
+# pattern matches an option whose argument is the next word: ``-Hu root``, but not ``-uroot``.
 _NO_ARGUMENT_RE = re.compile(r"(?!)")
 _PREFIX_WORDS = dict.fromkeys(
-    ("if", "then", "else", "elif", "do", "while", "until", "!", "{", "builtin"), _NO_ARGUMENT_RE) | {
-    "command": re.compile(r"-p*[vV]\w*"),  # only looks the next word up, so that word is not run
+    ("if", "then", "else", "elif", "do", "while", "until", "!", "{", "builtin", "nohup"), _NO_ARGUMENT_RE) | {
+    "command": re.compile(r"-p*[vV]\w*"),  # looks up every word after it and runs none
     "time": re.compile(r"-[^-fo]*[fo]|--(?:format|output)"),
     "exec": re.compile(r"-[^-a]*a"),
     "sudo": re.compile(
         r"-[^-CDRTUghprtu]*[CDRTUghprtu]|--(?:chdir|chroot|close-from|command-timeout|group|host|other-user|prompt"
         r"|role|type|user)"),
-}
+    "nice": re.compile(r"-[^-n]*n|--adjustment"),
+    "caffeinate": re.compile(r"-[^-tw]*[tw]"),
+    "arch": re.compile(r"-arch|-[de]"),
+    "script": re.compile(r"-[^-tT]*[tT]"),
+} | dict.fromkeys(("timeout", "gtimeout"), re.compile(r"-[^-ks]*[ks]|--(?:kill-after|signal)"))
+_ARGUMENT_FIRST = frozenset({"timeout", "gtimeout", "script"})  # a duration or a file comes before the command
+_LAUNCHCTL = (["launchctl"], ["/bin/launchctl"])
+_LAUNCHCTL_RUNNERS = (["asuser"], ["bsexec"])  # ``launchctl asuser <uid> <command>``
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*\+?=")
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 # Shell syntax outside quotes, and inside double quotes or a heredoc body. The group that matched names the token.
@@ -142,17 +149,27 @@ class _Scan:
 
 def _lists_launchd_env(words: list[str]) -> bool:
     i = 0
-    takes_argument = None  # of the prefix word whose options may follow
+    prefix = ""  # the prefix word whose options may follow
+    argument_first = False  # the next word that is not an option belongs to the prefix
     while i < len(words):
-        word = words[i].removeprefix("/usr/bin/")
-        if word in _PREFIX_WORDS:
-            takes_argument = _PREFIX_WORDS[word]
-        elif takes_argument and word.startswith("-"):
-            i += takes_argument.fullmatch(word) is not None
+        word = words[i]
+        name = word.rpartition("/")[2] if word.startswith("/") else word
+        if prefix and word.startswith("-"):
+            takes_argument = _PREFIX_WORDS[prefix].fullmatch(word) is not None
+            if takes_argument and prefix == "command":
+                return False
+            i += takes_argument
+        elif argument_first:
+            prefix, argument_first = "", False
+        elif name in _PREFIX_WORDS:
+            prefix, argument_first = name, name in _ARGUMENT_FIRST
+        elif [word] in _LAUNCHCTL and words[i + 1:i + 2] in _LAUNCHCTL_RUNNERS:
+            prefix, argument_first = "", True
+            i += 1
         elif not _ASSIGNMENT_RE.match(word):
             break
         i += 1
-    return words[i:i + 1] in (["launchctl"], ["/bin/launchctl"]) and words[i + 1:i + 2] in _LISTING_SUBCOMMANDS
+    return words[i:i + 1] in _LAUNCHCTL and words[i + 1:i + 2] in _LISTING_SUBCOMMANDS
 
 
 def _runs_listing(command: str) -> bool:

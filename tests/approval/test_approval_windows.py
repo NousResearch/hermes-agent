@@ -484,6 +484,17 @@ class TestWindowsSystemFolderWrites:
         ("cp -t C:/ProgramData/app x", _WIN_COPY),
         ('cp --target-directory="C:/Program Files/app" x', _WIN_COPY),
         ("cd /tmp && mv x.dll C:/WINDOWS", _WIN_COPY),
+        # A quoted word of the same command may hold `|`, `;` or `&`.
+        ("sed -i 's|foo|bar|g' \"C:/Program Files/app/app.ini\"", _WIN_SED),
+        ("sed -i 's/a/b/;s/c/d/' C:/ProgramData/app/app.ini", _WIN_SED),
+        ("sed -i 's/foo/&bar/' /c/Windows/win.ini", _WIN_SED),
+        ('cp "a & b.txt" C:/Windows/', _WIN_COPY),
+        (r"cp it\'s.txt C:/Windows/", _WIN_COPY),
+        ('echo x | tee "a;b.txt" C:/ProgramData/app/x.txt', _WIN_TEE),
+        # Only the folder name quoted, and a name that a backtick ends.
+        ('cp x /c/"Program Files"/app/x', _WIN_COPY),
+        ("echo x > C:/'Program Files (x86)'/app/x.ini", _WIN_REDIRECT),
+        ("x=`cp x C:/Windows`", _WIN_COPY),
     ])
     def test_write_into_a_system_folder_asks(self, cmd, description):
         assert detect_dangerous_command(cmd) == (True, description, description)
@@ -499,6 +510,12 @@ class TestWindowsSystemFolderWrites:
         'mv a b && "C:/Program Files/nodejs/npm.cmd" install',
         'cp a b; ls "C:/Program Files/app"',
         "sed -i 's/x/y/' a.txt && cat C:/ProgramData/app/app.ini",
+        'cp a b\n"C:/Program Files/nodejs/node.exe" build.js',
+        "sed -i 's/x/y/' a.txt\n/c/Windows/System32/whoami.exe",
+        'echo x | tee out.txt\n"C:/Program Files/Git/bin/git.exe" status',
+        # `-cp` is another program's option, and a path inside a sed script is text.
+        'java -cp "C:/Program Files/H2/bin/h2.jar" org.h2.tools.Shell',
+        "sed -i 's#JAVA_HOME=.*#JAVA_HOME=C:/Program Files/Java/jdk-17#' .env",
         # Other folders whose names only start alike, and the same names below another folder.
         "echo x > C:/Windows.old/x.txt",
         "echo x > C:/ProgramDataBackup/x.txt",

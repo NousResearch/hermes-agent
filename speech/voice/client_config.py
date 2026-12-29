@@ -39,6 +39,8 @@ def _client_direct_enabled() -> bool:
         value = voice_cfg.get("client_direct", True)
     except Exception:
         return False
+    if value is None:  # ``client_direct:`` with nothing after it is an unset key: the default
+        return True
     if isinstance(value, (bool, int)):  # YAML ``1`` / ``0`` are the switch written as a number
         return bool(value)
     if isinstance(value, str):

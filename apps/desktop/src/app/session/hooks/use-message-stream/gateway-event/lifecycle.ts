@@ -172,7 +172,7 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
   if (wireProfile) {
     if (fromActiveConnection(event)) {
       const matchesActive = wireProfile === $focusedWindowProfile.get()
-      ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive, connectionId })
+      ingestBackendSkin(skin, { apply: true, profile: wireProfile, background: !matchesActive, connectionId })
     } else if (event.connectionId?.trim()) {
       // Another gateway's switch: kept for that gateway, painted once it is the one on screen.
       ingestBackendSkin(skin, { apply: false, profile: wireProfile, activeConnection: false, connectionId })

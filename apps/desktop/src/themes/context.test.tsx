@@ -155,6 +155,80 @@ describe("an agent's own backend skin versus the window-wide pick", () => {
     expect(painted()).toBe('everforest')
   })
 
+  it("keeps the default agent's switch off the window-wide pick until the user picks again", () => {
+    skinPref.assign('default', 'everforest')
+    mount()
+
+    act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true, profile: 'default' }))
+    expect(painted()).toBe('bloomberg')
+    show('other')
+    expect(painted()).toBe('everforest')
+
+    act(() => skinPref.assign('default', 'mono'))
+    show('default')
+    expect(painted()).toBe('mono')
+  })
+
+  it("does not count another agent's stock pick as the default agent's own", () => {
+    ingestBackendSkin({ name: 'mono', colors: {} }, { apply: false, profile: 'default' })
+    skinPref.assign('work', 'nous')
+    mount()
+    expect(painted()).toBe('mono')
+
+    skinPref.assign('default', 'nous')
+    show('work')
+    expect(painted()).toBe('nous')
+    show('default')
+    expect(painted()).toBe('nous')
+
+    // Neither does it take the default agent's own stock pick away.
+    act(() => skinPref.assign('work', 'nous'))
+    show('work')
+    show('default')
+    expect(painted()).toBe('nous')
+  })
+
+  it("leaves an agent's pick alone when the stock skin it always had is edited", () => {
+    skinPref.assign('other', 'midnight', false)
+    mount()
+
+    act(() => ingestBackendSkin({ name: 'default' }, { apply: true, background: true, profile: 'other' }))
+    show('other')
+    expect(painted()).toBe('midnight')
+  })
+
+  it('replaces the saved pick of an agent switched while another one is on screen', () => {
+    skinPref.assign('default', 'everforest')
+    mount()
+
+    const mono = { name: 'mono', colors: {} }
+    act(() => ingestBackendSkin(mono, { apply: true, background: true, profile: 'work' }))
+    expect(painted()).toBe('everforest')
+    show('work')
+    expect(painted()).toBe('mono')
+
+    // An edit to that skin's file is not a switch: a pick made since then stays.
+    act(() => skinPref.assign('work', 'midnight', false))
+    show('default')
+    act(() => ingestBackendSkin(mono, { apply: true, background: true, profile: 'work' }))
+    show('work')
+    expect(painted()).toBe('midnight')
+  })
+
+  it('keeps following the gateway after a switch made over an inherited stock theme', () => {
+    skinPref.assign('default', 'nous')
+    mount()
+    show('work')
+    act(() => ingestBackendSkin({ name: 'mono', colors: {} }, { apply: true, profile: 'work' }))
+    expect(painted()).toBe('mono')
+    expect(skinPref.own('work')).toBe(false)
+
+    show('default')
+    act(() => ingestBackendSkin({ name: 'slate', colors: {} }, { apply: false, background: true, profile: 'work' }))
+    show('work')
+    expect(painted()).toBe('slate')
+  })
+
   it('paints the agent skin over an inherited stock theme, never over its own pick', () => {
     skinPref.assign('default', 'nous')
     mount()

@@ -373,6 +373,10 @@ class StatusUpdatePayload(Payload):
 
     kind: str
     text: str
+    #: On a closing compaction edge (``kind == "compacted"``) only: what the attempt left behind
+    #: (``agent.compaction.facts.CompactionEvent.kind``), so a viewer styles a failed or skipped ``/compress``
+    #: as such. Absent from an older backend and from every other kind.
+    outcome: Literal["compacted", "deferred", "skipped", "failed"] | None = None
 
 
 event("status.update", StatusUpdatePayload, doc="Transient status line (kind: status, lifecycle, compacting, goal, loop, heartbeat, process, …).")

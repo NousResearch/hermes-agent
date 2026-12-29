@@ -21,6 +21,7 @@ from rich.panel import Panel
 from typing import Optional
 
 from agent.i18n import t
+from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
 
 from hermes_cli.cli_abandoned_turn import (
     AbandonedTurn, adopt_turn_state, defer_message, deliver_leftover_steer, stamp_settled_session,
@@ -32,18 +33,16 @@ from hermes_cli.cli_stream_output import seal_worker
 
 def _program_outcome(result):
     """OSC 7501 (state, msg) for a finished turn. No result = the monitor gave up on a still-running
-    agent, so claim no outcome (None reads as idle); a cancelled turn is idle per the spec. A failure
-    that kept answer text is done, as the TUI reports it; ``done`` carries no msg, never the reply."""
+    agent, so claim no outcome (None reads as idle); a cancelled turn is idle per the spec. A failed or
+    cut-off turn that kept answer text is done, as the TUI reports it; ``done`` carries no msg, never the
+    reply. A ``failed`` result's text is Hermes's own copy unless it is also ``partial``."""
     if not result:
         return None
-    if result.get("interrupted"):
+    outcome = classify_turn_outcome(result)
+    if outcome == "interrupted":
         return ("idle", "")
-    if result.get("failed"):
-        error = str(result.get("error") or "")
-        text = result.get("final_response")
-        kept = bool(result.get("partial") and isinstance(text, str) and text.strip()
-                    and text.strip() != error.strip())
-        return ("done", "") if kept else ("error", error)
+    if outcome == "unfinished":
+        return ("done", "") if kept_answer_text(result) else ("error", str(result.get("error") or ""))
     return ("done", "")
 
 
@@ -911,11 +910,12 @@ class CLIChatTurnMixin:
         """
         pending_message = None
         _show_interrupt_marker = False
-        _interrupted_this_turn = bool(turn.result and turn.result.get("interrupted"))
+        outcome = classify_turn_outcome(turn.result)
+        _interrupted_this_turn = outcome == "interrupted"
         # Post-turn hooks (e.g. goal continuation) skip themselves on a user-cancelled turn.
         self._last_turn_interrupted = _interrupted_this_turn
-        # ... and on a failed one (a refused turn, a provider error): nothing to judge.
-        self._last_turn_failed = bool(turn.result and turn.result.get("failed"))
+        # ... and on a failed or cut-off one (a refused turn, a provider error, no result): nothing to judge.
+        self._last_turn_failed = outcome == "unfinished"
         if _interrupted_this_turn:
             pending_message = turn.result.get("interrupt_message") or interrupt_msg
             _show_interrupt_marker = bool(response and pending_message)

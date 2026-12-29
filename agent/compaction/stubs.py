@@ -25,7 +25,9 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
+from agent.compaction.host_views import prompt_cache_event
 from agent.compaction.protocols import ArchiveCompactor, PrunedRowRewriter, SessionBound, class_provides
+from agent.compaction.turn_state_access import turn_state_of
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
 from session_rules.recovery import tool_may_have_side_effect
 from session_rules.tool_outcomes import is_unfinished_tool_result
@@ -1504,11 +1506,12 @@ def route_change_offload(
     window = cache_window(agent)
     if window is None or window.reason != "route_changed" or not agent.compression_enabled:
         return RouteOffloadVerdict("fallthrough", messages)
-    seen = (getattr(agent, "_prompt_cache_clock", None), _display_route(agent))
-    previous = getattr(agent, "_route_offload_checked", None)
+    state = turn_state_of(agent)
+    seen = (prompt_cache_event(agent), _display_route(agent))
+    previous = state.route_offload_checked
     if previous is not None and previous[0] is seen[0] and previous[1] == seen[1]:
         return RouteOffloadVerdict("fallthrough", messages)
-    agent._route_offload_checked = seen
+    state.route_offload_checked = seen
     from agent import turn_context as _tc
     from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 

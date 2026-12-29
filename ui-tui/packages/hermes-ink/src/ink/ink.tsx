@@ -1481,9 +1481,7 @@ export default class Ink {
     // Pop-before-push keeps Kitty stack depth at 1 instead of accumulating
     // on each call.
     if (supportsExtendedKeys()) {
-      this.options.stdout.write(
-        kittyKeyboard.reassert(skipKittyKeyboardProtocol()) + ENABLE_MODIFY_OTHER_KEYS
-      )
+      this.options.stdout.write(kittyKeyboard.reassert(skipKittyKeyboardProtocol()) + ENABLE_MODIFY_OTHER_KEYS)
     }
 
     if (!this.altScreenActive) {

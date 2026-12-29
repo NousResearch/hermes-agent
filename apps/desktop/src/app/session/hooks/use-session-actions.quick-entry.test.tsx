@@ -16,7 +16,13 @@ import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
-import { $connection, $currentCwdExplicit, applyConfiguredDefaultProjectDir, getSessionOwnerHint, setSessions } from '@/store/session'
+import {
+  $connection,
+  $currentCwdExplicit,
+  applyConfiguredDefaultProjectDir,
+  getSessionOwnerHint,
+  setSessions
+} from '@/store/session'
 
 import type { ClientSessionState } from '../../types'
 
@@ -179,7 +185,9 @@ describe('Quick Entry gateway compatibility', () => {
 
     try {
       const requestGateway = vi.fn(async (method: string) =>
-        method === 'session.create' ? ({ session_id: 'runtime-qe-new', stored_session_id: 'stored-qe-new' } as never) : ({} as never)
+        method === 'session.create'
+          ? ({ session_id: 'runtime-qe-new', stored_session_id: 'stored-qe-new' } as never)
+          : ({} as never)
       )
 
       let submit: SubmitTextToNewSession | null = null
@@ -208,9 +216,7 @@ describe('Quick Entry gateway compatibility', () => {
       _profile: string,
       method: string
     ) =>
-      method === 'session.create'
-        ? { session_id: 'runtime-routed', stored_session_id: 'stored-routed' }
-        : {}) as never)
+      method === 'session.create' ? { session_id: 'runtime-routed', stored_session_id: 'stored-routed' } : {}) as never)
 
     const requestGateway = vi.fn(async () => ({}) as never)
     let submit: SubmitTextToNewSession | null = null

@@ -53,7 +53,7 @@ import {
   RETIRED_SKINS,
   skinInShell
 } from './presets'
-import { $pendingModeApply } from './request'
+import { $pendingModeApply, $pendingThemePick } from './request'
 import { retintTheme } from './retint'
 import type { DesktopTheme, DesktopThemeColors, DesktopThemeTypography } from './types'
 import { $userThemes, listAllThemes, resolveTheme, THEMES_AREA } from './user-themes'
@@ -130,6 +130,8 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
   return {
     /** The pick as written, un-normalized. */
     stored,
+    /** Whether `profile` has a pick of its own rather than the inherited global one. */
+    own: (profile: string): boolean => profile === 'default' || storedStringRecord(record)[profile] != null,
     resolve: (profile: string): T => normalize(stored(profile)),
     assign: (profile: string, value: T, mirror = true): void => {
       if (profile !== 'default') {
@@ -169,7 +171,21 @@ const BOOT_PROFILE_KEY = typeof window === 'undefined' ? 'default' : (localDispl
 const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()): null | string =>
   (Object.hasOwn(backendSkins, profile) ? backendSkins[profile] : null) ?? null
 
-const storedSkin = (profile: string): null | string => skinPref.stored(profile) ?? fallbackSkin(profile)
+// An agent that only INHERITS the shell's stock theme has no pick either: its own
+// skin wins. Builds that saved a gateway's stock skin as the global pick left
+// that value behind, and it hid every agent's skin.
+const effectiveSkin = (
+  profile: string,
+  saved: null | string,
+  portalShell = $portalShell.get(),
+  backendSkins = $backendProfileSkins.get()
+): null | string => {
+  const inheritsStock = saved === defaultSkinName(portalShell) && !skinPref.own(profile)
+
+  return (inheritsStock ? null : saved) ?? fallbackSkin(profile, backendSkins) ?? saved
+}
+
+const storedSkin = (profile: string): null | string => effectiveSkin(profile, skinPref.stored(profile))
 
 /** The live profile's committed theme: what the ThemeProvider paints without a preview. */
 export const committedTheme = (): DesktopTheme =>
@@ -674,7 +690,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // backend skin that failed to resolve at boot paints once the gateway seeds it.
   // When no Desktop appearance is saved, follow a non-default backend skin
   // reported for this profile (e.g. from `gateway.ready.profile_skins`).
-  const effectiveThemeName = themeName ?? fallbackSkin(profileKey, backendProfileSkins)
+  const effectiveThemeName = effectiveSkin(profileKey, themeName, portalShell, backendProfileSkins)
 
   const committedName = useMemo(
     () => normalizeSkin(effectiveThemeName, portalShell),
@@ -741,6 +757,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // A skin the gateway switched an agent to is that agent's, not a pick for the window: with nothing
+  // saved the live fallback already paints it, and a saved pick is replaced for that agent alone.
+  const followBackendSkin = useCallback((name: string, profile: string) => {
+    setPreview(null)
+
+    if (skinPref.stored(profile) !== null) {
+      skinPref.assign(profile, normalizeSkin(name), false)
+      setAppearanceState(readAppearance(profile))
+    }
+  }, [])
+
   // Both Marketplace pickers can finish downloading after a chat switch. Keep the
   // initiating render's owner without repainting or changing the new chat's fallback.
   const setTheme = useCallback((name: string) => commitTheme(name, focusedProfile), [commitTheme, focusedProfile])
@@ -762,8 +789,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const stopSkin = $pendingSkinApply.subscribe(name => {
       if (name) {
-        commitTheme(name, $focusedWindowProfile.get())
+        followBackendSkin(name, $focusedWindowProfile.get())
         $pendingSkinApply.set(null)
+      }
+    })
+    const stopPick = $pendingThemePick.subscribe(name => {
+      if (name) {
+        commitTheme(name, $focusedWindowProfile.get())
+        $pendingThemePick.set(null)
       }
     })
     const stopMode = $pendingModeApply.subscribe(mode => {
@@ -775,9 +808,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
     return () => {
       stopSkin()
+      stopPick()
       stopMode()
     }
-  }, [commitTheme, setMode])
+  }, [commitTheme, followBackendSkin, setMode])
 
   // The light/dark toggle (Shift+X by default) is owned by the keybind runtime
   // (`appearance.toggleMode`) so it shows up in the hotkey map and is rebindable.

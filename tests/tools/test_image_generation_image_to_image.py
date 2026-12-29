@@ -128,6 +128,19 @@ class TestFalRouting:
         monkeypatch.setattr(image_tool, "fal_key_is_configured", lambda: True)
         monkeypatch.setattr(image_tool, "_resolve_managed_fal_gateway", lambda: None)
 
+    def test_model_whose_edit_needs_a_mask_refuses_a_source_image(self, cfg_home, monkeypatch):
+        """Ideogram V3 /edit answers 422 without mask_url, which image_generate has no input for (#149297)."""
+        import tools.image_generation_tool as image_tool
+
+        _write_cfg(cfg_home, {"image_gen": {"model": "fal-ai/ideogram/v3"}})
+        capture: dict = {}
+        self._patch_submit(monkeypatch, image_tool, capture)
+        edited = json.loads(image_tool.image_generate_tool("make the sign say OPEN", image_url="https://in/shop.png"))
+        assert edited["success"] is False and "edit-capable model" in edited["error"]
+        assert not capture
+        assert json.loads(image_tool.image_generate_tool("a shop sign"))["success"] is True
+        assert "enable_prompt_expansion" in capture["arguments"] and "expand_prompt" not in capture["arguments"]
+
     def test_text_to_image_uses_base_endpoint(self, cfg_home, monkeypatch):
         import tools.image_generation_tool as image_tool
 

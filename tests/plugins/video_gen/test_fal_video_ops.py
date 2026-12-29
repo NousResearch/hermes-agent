@@ -32,7 +32,7 @@ def _maximal_raw(op: video_ops.VideoOp) -> dict:
     if op.aspect_ratios:
         raw["aspect_ratio"] = op.aspect_ratios[-1]
     if op.durations:
-        raw["duration"] = (op.duration_enum or op.durations)[-1]
+        raw["duration"] = op.durations[-1]
     raw.update({k: v for ok, k, v in ((op.seed, "seed", 7), (op.negative, "negative_prompt", "blur"), (op.audio_key, "audio", True)) if ok})
     for kind, (_key, n) in op.references.items():
         raw[video_ops.REFERENCE_ARGS[kind]] = [f"https://example.com/{kind}{i}" for i in range(n)]
@@ -54,8 +54,6 @@ def test_every_operation_sends_only_fields_fal_publishes(family_id, name, op):
     vendor = VENDOR[op.endpoint]
     props = vendor["properties"]
     options = {key: _legal(schema) for key, schema in op.options.items()}
-    for a, _b in op.excludes:  # keep the maximal set legal
-        options.pop(a, None)
     checked = video_ops.check_request(op, _maximal_raw(op))
     if any(r[1] == "resolution" for r in op.requires):
         checked["resolution"] = next(r[2] for r in op.requires if r[1] == "resolution")
@@ -113,10 +111,6 @@ def test_clip_audio_and_hdr_are_never_silently_ignored():
         body("kling-o3", {}, audio="maybe")
     with pytest.raises(ValueError, match="conflicts"):
         body("kling-o3", {"keep_audio": True}, audio=False)
-    with pytest.raises(ValueError, match="720p"):
-        body("luma-ray-3.2", {"hdr": True})
-    with pytest.raises(ValueError, match="controls"):
-        body("luma-ray-3.2", {"controls": {"foo": 4}})
 
 
 def test_operation_choice_and_refusals():
@@ -138,13 +132,11 @@ def test_operation_choice_and_refusals():
     ("wan-2.7", "edit", {"reference_image_urls": ["a", "b"]}, None, "at most 1 item"),
     ("pixverse-v6", "extend", {"reference_image_urls": ["a"]}, None, "cannot be combined with video_url"),
     ("minimax-h3-max", "extend", {"aspect_ratio": "2:1"}, None, "aspect_ratio must be one of"),
-    ("luma-ray-3.2", "edit", {"duration": 7}, None, "one of 5, 10"),
     ("kling-o3", "edit", {"image_url": "https://example.com/i.png"}, None, "image_url cannot be combined"),
     ("pixverse-v6", "extend", {}, {"style": "noir"}, "style must be"),
     ("kling-o3", "edit", {}, {"keep_audio": 1}, "keep_audio must be true/false"),
     ("ltx-2.3", "extend", {}, {"num_frames": 482}, "num_frames must be"),
     ("ltx-2.3", "edit", {}, {"extend_direction": "forward"}, "not an option of"),
-    ("luma-ray-3.2", "edit", {}, {"auto_controls": True, "edit_strength": "flex_1"}, "cannot be combined"),
     ("happy-wan-prime", "extend", {"resolution": "1080p"}, {"hdr": True}, "needs resolution '4k'"),
 ])
 def test_requests_outside_the_schema_are_refused(family_id, operation, raw, options, error):
@@ -159,7 +151,6 @@ def test_duration_and_audio_use_each_endpoints_spelling():
         op = video_ops.VIDEO_OPS[family_id][operation]
         checked = video_ops.check_request(op, {"video_url": "https://example.com/c.mp4", **raw})
         return video_ops.build_payload(op, checked, prompt="p", model_options=None, managed=False, upload=False)
-    assert body("luma-ray-3.2", "edit", {"duration": 10})["duration"] == "10s"
     assert body("flux-3", "extend", {"duration": 12, "audio": False}) == {
         "prompt": "p", "video_url": "https://example.com/c.mp4", "duration": 12, "generate_audio": False}
     assert body("pixverse-v6", "extend", {"audio": True})["generate_audio_switch"] is True

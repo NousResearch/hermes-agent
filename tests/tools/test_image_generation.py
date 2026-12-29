@@ -209,10 +209,10 @@ class TestDefaults:
     def test_none_override_does_not_replace_default(self, image_tool):
         """None values from caller should be ignored (use default)."""
         p = image_tool._build_fal_payload(
-            "fal-ai/flux-2-pro", "hi", "square",
+            "fal-ai/qwen-image", "hi", "square",
             overrides={"num_inference_steps": None},
         )
-        assert p["num_inference_steps"] == image_tool.FAL_MODELS["fal-ai/flux-2-pro"]["defaults"]["num_inference_steps"]
+        assert p["num_inference_steps"] == image_tool.FAL_MODELS["fal-ai/qwen-image"]["defaults"]["num_inference_steps"]
 
 
 # ---------------------------------------------------------------------------

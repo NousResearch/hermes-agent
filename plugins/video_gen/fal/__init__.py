@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
+from datetime import UTC, date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.video_gen_provider import (
@@ -136,9 +137,6 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "seedance-2.0-fast": _family("Seedance 2.0 Fast", "~30-90s", "cheap", "ByteDance. Faster Seedance 2.0 tier, audio + lip-sync, 4-15s, 480p/720p.",
                                  "bytedance/seedance-2.0/fast/text-to-video", "bytedance/seedance-2.0/fast/image-to-video", aspect_ratios=_SIX_ASPECTS,
                                  resolutions=("480p", "720p"), durations=(4, 15), audio=True, end_image=True),
-    "seedance-1.5-pro": _family("Seedance 1.5 Pro", "~60-120s", "premium", "ByteDance. Audio + video in one pass, 4-12s, up to 1080p.",
-                                "fal-ai/bytedance/seedance/v1.5/pro/text-to-video", "fal-ai/bytedance/seedance/v1.5/pro/image-to-video",
-                                aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"), durations=(4, 12), audio=True, seed=True, end_image=True),
     "seedance-1.0-pro": _family("Seedance 1.0 Pro", "~60-120s", "premium", "ByteDance. Silent clips, 2-12s, up to 1080p.",
                                 "fal-ai/bytedance/seedance/v1/pro/text-to-video", "fal-ai/bytedance/seedance/v1/pro/image-to-video",
                                 aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"), durations=(2, 12), seed=True, end_image=True),
@@ -201,9 +199,6 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                            "lightricks/ltx-2.5/text-to-video/pro", "lightricks/ltx-2.5/image-to-video/pro", duration_int=True,
                            aspect_ratios=("16:9", "9:16"), resolutions=("720p", "1080p"), durations=(6, 10), duration_enum=(6, 8, 10), audio=True, end_image=True,
                            camera_param_key="camera_motion", camera_motions=_LTX_25_CAMERA_MOTIONS),
-    "luma-ray-3.2": _family("Luma Ray 3.2", "~60-180s", "cheap", "Luma. Cinematic silent clips, 5 or 10s, 540p-1080p, six aspects.",
-                            "luma/agent/ray/v3.2/text-to-video", "luma/agent/ray/v3.2/image-to-video", aspect_ratios=_SIX_ASPECTS,
-                            resolutions=("540p", "720p", "1080p"), durations=(5, 10), duration_enum=(5, 10), duration_suffix="s", end_image=True),
     # Kling 3.0 core tiers: t2v declares aspect_ratio, i2v derives it from `start_image_url`; string duration enum "3".."15";
     # generate_audio is a real toggle (default on, audio-on costs more); no resolution or seed keys in the v3 schemas.
     "kling-v3": _family("Kling 3.0 (Standard)", "~60-180s", "premium", "Kuaishou frontier core model. Cinematic motion, native audio, 3-15s.",
@@ -279,6 +274,26 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
 }
 
 DEFAULT_MODEL = "pixverse-v6"  # cheap, both modalities, sane defaults
+
+# family id -> (endpoint stem, first day fal no longer runs it, fal's replacement). fal can keep answering a retired id with the
+# replacement's clip (Seedance 1.5 Pro returns MiniMax H3), so a saved pick is refused by name, never rendered as another model.
+# Dates and replacements: ``retires_at`` / ``replacement`` in https://api.fal.ai/v1/models?endpoint_id=<id>.
+_RETIRED_FAMILIES: dict[str, tuple[str, date, Optional[str]]] = {
+    "luma-ray-3.2": ("luma/agent/ray/v3.2", date(2026, 12, 28), None),  # no notice: fal's API answers 404 since at least this day
+    "seedance-1.5-pro": ("fal-ai/bytedance/seedance/v1.5/pro", date(2026, 11, 11), "minimax-h3-max"),
+    "wan-2.2": ("fal-ai/wan/v2.2-a14b", date(2027, 1, 4), "minimax-h3-max"),
+    "wan-2.2-turbo": ("fal-ai/wan/v2.2-a14b", date(2027, 1, 4), "minimax-h3-max-turbo"),
+    "wan-2.2-5b": ("fal-ai/wan/v2.2-5b", date(2027, 1, 4), "minimax-h3-max-turbo"),
+}
+
+
+def _retirement(selected: str) -> Optional[tuple[date, Optional[str]]]:
+    """``(date, replacement)`` once fal has stopped running the selected family or endpoint, else None."""
+    key = (_normalize_family_key(selected) or selected).strip().rstrip("/")
+    for fid, (stem, gone, replacement) in _RETIRED_FAMILIES.items():
+        if (key == fid or key.endswith(f"/{fid}") or key == stem or key.startswith(f"{stem}/")) and datetime.now(UTC).date() >= gone:
+            return gone, replacement
+    return None
 
 
 def _clamp_duration(family: dict[str, Any], duration: Optional[int], resolution: Optional[str] = None) -> Optional[int]:
@@ -371,6 +386,11 @@ def _selected_family(explicit: Optional[str]) -> tuple[str, str]:
 def _resolve_family(explicit: Optional[str]) -> tuple[str, dict[str, Any]]:
     """Resolve the selected family; only an absent selection uses the default."""
     selected, source = _selected_family(explicit)
+    if retired := _retirement(selected):
+        gone, replacement = retired
+        raise ValueError(f"FAL video model {selected!r} (selected by {source}) was retired: fal no longer runs it as of {gone.isoformat()}. "
+                         + (f"fal's replacement is {replacement}. " if replacement else "")
+                         + "Choose a model in `hermes tools` → Video Generation.")
     fid = _normalize_family_key(selected)
     if not fid:
         raise ValueError(f"Unknown FAL video family {selected!r} selected by {source}. "
@@ -654,13 +674,18 @@ class FALVideoGenProvider(VideoGenProvider):
         # Per-model end-frame / camera / reference support (for the active route) so a capability-driven UI shows those
         # controls only where they apply.
         managed = _managed_route()
-        return [{"id": fid, **{k: meta[k] for k in ("display", "speed", "strengths", "price", "tier")}, "modalities": _modalities(meta, fid),
+        # A saved pick that has retired stays listed, marked, so leaving a picker unchanged never switches the user to another paid model.
+        saved = self.default_model() or ""
+        gone, replacement = _retirement(saved) or (None, None)
+        kept = [{"id": saved, "display": saved, "speed": "", "price": "", "tier": "", "modalities": [], "strengths": f"Retired by fal {gone.isoformat()}: "
+                 + (f"fal suggests {replacement}" if replacement else "pick another")}] if gone else []
+        return kept + [{"id": fid, **{k: meta[k] for k in ("display", "speed", "strengths", "price", "tier")}, "modalities": _modalities(meta, fid),
                  **({"min_duration": min(d), "max_duration": max(d)} if (d := meta["durations"]) else {}),
                  "supports_end_image": _takes_end_image(meta, managed=managed),
                  **({"camera_motions": list(c)} if (c := meta["camera_motions"]) else {}),
                  **({"default_duration": meta["default_duration"]} if meta.get("default_duration") else {}),
                  **_reference_capabilities(fid, meta, managed=managed), **video_ops.capability_fields(fid)}
-                for fid, meta in FAL_FAMILIES.items()]
+                for fid, meta in FAL_FAMILIES.items() if not _retirement(fid)]
 
     def default_model(self) -> Optional[str]:
         # Tool dispatch supplies this as an explicit model: retain even an invalid configured

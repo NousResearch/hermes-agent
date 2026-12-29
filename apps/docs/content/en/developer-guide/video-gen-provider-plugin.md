@@ -296,7 +296,7 @@ For an existing clip, use `video_url` with `model_options: {"operation": "edit"}
 | Operation | Families |
 |---|---|
 | Both | Grok Imagine and 1.5, FLUX 3, Happy Wan and Prime, LTX 2.3 (22B) |
-| Edit | Kling O3, Wan 2.7, Gemini Omni Flash, Happy Horse, Luma Ray 3.2 |
+| Edit | Kling O3, Wan 2.7, Gemini Omni Flash, Happy Horse |
 | Extend | MiniMax H3 Max and Max Turbo, PixVerse v6, Veo 3.1 (Veo clip only) |
 
 For Kling 3.0 Standard/Pro and 2.6 Pro motion transfer, provide the movement clip as `video_url`, one subject in `reference_image_urls`, and `model_options: {"operation": "motion", "character_orientation": "video"}`. Choose `image` orientation to follow the reference image (up to 10 seconds) or `video` to follow the clip (up to 30 seconds).

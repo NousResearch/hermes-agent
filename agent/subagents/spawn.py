@@ -64,7 +64,6 @@ from agent.subagents.toolsets import (
     DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, child_role,
     profile_tool_limits,
 )
-from agent.subagents.child_isolation import ChildErrorType
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
     session_reset_epoch,
@@ -555,11 +554,8 @@ def _run_single_child(
         _late_pending_steer = run.close_steering()
         logging.exception(f"[subagent-{task_index}] failed")
         # Entry status "error" (contract), progress event status "failed" (UI vocabulary).
-        entry = _fabricated_entry(task_index, "error", str(exc), child, run.elapsed())
-        entry["success"] = False
-        entry["error_type"] = ChildErrorType.CRASH.value
         return run.settle(run.finish_failed(
-            entry, _late_pending_steer,
+            _fabricated_entry(task_index, "error", str(exc), child, run.elapsed()), _late_pending_steer,
             preview=str(exc), summary=str(exc), status="failed",
         ))
     finally:

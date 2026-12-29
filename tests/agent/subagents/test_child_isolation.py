@@ -1,83 +1,68 @@
-"""Tests for child agent isolation — structured error types and _run_single_child integration.
+"""Tests for child agent isolation — typed outcome fields on child result entries.
 
-Ported from tools/delegate_tool.py to the current agent.subagents layout:
-``_run_single_child`` lives in ``agent.subagents.spawn`` and its timeout/error
-result entries are assembled in ``agent.subagents.child_run``.
+Every terminal entry built by ``_run_single_child`` (and fabricated entries
+from the batch aggregator) is stamped through
+``agent.subagents.child_isolation.apply_child_outcome`` so ``success`` and
+``error_type`` are consistent across completed, failed, interrupted, cancelled,
+blocked, timeout, and crash outcomes.
 """
 
-import json
 import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from agent.subagents.child_isolation import ChildErrorType, ChildResult, format_child_error
+from agent.subagents.child_isolation import ChildErrorType, apply_child_outcome
 
 
 # ---------------------------------------------------------------------------
-# ChildResult / ChildErrorType unit tests
+# ChildErrorType / apply_child_outcome unit tests
 # ---------------------------------------------------------------------------
-
-class TestChildResult:
-    def test_success_to_dict(self):
-        r = ChildResult(success=True, task_index=0, summary="done")
-        d = r.to_dict()
-        assert d["success"] is True
-        assert d["summary"] == "done"
-        assert "error" not in d  # None values stripped
-
-    def test_timeout_to_dict(self):
-        r = ChildResult(
-            success=False, task_index=1, status="timeout",
-            error="timed out", error_type="timeout",
-        )
-        d = r.to_dict()
-        assert d["success"] is False
-        assert d["error_type"] == "timeout"
-
-    def test_to_json_roundtrip(self):
-        r = ChildResult(success=True, task_index=0, summary="done")
-        data = json.loads(r.to_json())
-        assert data["success"] is True
-        assert data["summary"] == "done"
-
-    def test_child_role_in_dict(self):
-        r = ChildResult(success=True, child_role="leaf")
-        d = r.to_dict()
-        assert d["child_role"] == "leaf"
-
 
 class TestChildErrorType:
     def test_enum_values(self):
         assert ChildErrorType.TIMEOUT.value == "timeout"
         assert ChildErrorType.CRASH.value == "crash"
+        assert ChildErrorType.FAILED.value == "failed"
         assert ChildErrorType.INTERRUPTED.value == "interrupted"
-        assert ChildErrorType.DEPTH_LIMIT.value == "depth_limit"
+        assert ChildErrorType.CANCELLED.value == "cancelled"
+        assert ChildErrorType.BLOCKED.value == "blocked"
 
 
-class TestFormatChildError:
-    def test_timeout_message(self):
-        r = ChildResult(
-            success=False, status="timeout", error_type="timeout",
-            duration_seconds=120.0, error="timed out",
-        )
-        msg = format_child_error(r)
-        assert "120" in msg
-        assert "timed out" in msg.lower()
+class TestApplyChildOutcome:
+    def test_completed_entry_is_success(self):
+        entry = {"status": "completed", "error_type": "stale"}
+        assert apply_child_outcome(entry) is entry
+        assert entry["success"] is True
+        assert "error_type" not in entry
 
-    def test_crash_message_mentions_parent(self):
-        r = ChildResult(
-            success=False, status="error", error_type="crash",
-            error="Something broke",
-        )
-        msg = format_child_error(r)
-        assert "crashed" in msg.lower()
-        assert "parent" in msg.lower()
+    @pytest.mark.parametrize(("status", "expected"), [
+        ("timeout", "timeout"),
+        ("error", "crash"),
+        ("failed", "failed"),
+        ("interrupted", "interrupted"),
+        ("cancelled", "cancelled"),
+        ("blocked", "blocked"),
+    ])
+    def test_failure_statuses_map_to_error_type(self, status, expected):
+        entry = {"status": status}
+        apply_child_outcome(entry)
+        assert entry["success"] is False
+        assert entry["error_type"] == expected
 
-    def test_success_returns_empty(self):
-        r = ChildResult(success=True, status="completed")
-        assert format_child_error(r) == ""
+    def test_unknown_status_is_failure_without_invented_type(self):
+        entry = {"status": "mystery", "error_type": "crash"}
+        apply_child_outcome(entry)
+        assert entry["success"] is False
+        assert "error_type" not in entry
+
+    def test_idempotent(self):
+        entry = {"status": "failed"}
+        apply_child_outcome(entry)
+        snapshot = dict(entry)
+        apply_child_outcome(entry)
+        assert entry == snapshot
 
 
 # ---------------------------------------------------------------------------
@@ -164,32 +149,75 @@ def run_child(monkeypatch):
 
 
 class TestRunSingleChild:
-    def test_success_returns_child_role(self, run_child):
+    def test_success_returns_child_role_and_success_flag(self, run_child):
         child = _StubChild(role="orchestrator")
         result = run_child(child)
 
         assert result["status"] == "completed"
-        assert result.get("_child_role") == "orchestrator" or result.get("child_role") == "orchestrator"
+        assert result["success"] is True
+        assert "error_type" not in result
+        assert result.get("_child_role") == "orchestrator"
         assert child.closed is True
 
-    def test_timeout_returns_child_result_type(self, run_child):
+    def test_timeout_returns_typed_error(self, run_child):
         child = _StubChild(hang=5.0)
         result = run_child(child, cap=0.1)
 
         assert result["status"] == "timeout"
-        assert result["error_type"] == "timeout"
+        assert result["error_type"] == ChildErrorType.TIMEOUT.value
         assert result["success"] is False
         assert child.stop_signalled is True
         assert result["_child_role"] == "leaf"
 
-    def test_crash_returns_child_result_type(self, run_child):
+    def test_crash_returns_typed_error(self, run_child):
         child = _StubChild(error=RuntimeError("child exploded"))
         result = run_child(child)
 
         assert result["status"] == "error"
-        assert result["error_type"] == "crash"
+        assert result["error_type"] == ChildErrorType.CRASH.value
         assert result["success"] is False
         assert "child exploded" in result["error"]
+
+    def test_failed_result_returns_typed_error(self, run_child):
+        child = _StubChild(result={
+            "final_response": "provider rejected the request",
+            "failed": True,
+            "error": "provider rejected the request",
+            "completed": True,
+            "interrupted": False,
+            "api_calls": 1,
+            "messages": [],
+        })
+        result = run_child(child)
+
+        assert result["status"] == "failed"
+        assert result["error_type"] == ChildErrorType.FAILED.value
+        assert result["success"] is False
+        assert "provider rejected" in result["error"]
+
+    def test_interrupted_result_returns_typed_error(self, run_child):
+        child = _StubChild(result={
+            "final_response": "Operation interrupted.",
+            "completed": False,
+            "interrupted": True,
+            "api_calls": 1,
+            "messages": [],
+        })
+        result = run_child(child)
+
+        assert result["status"] == "interrupted"
+        assert result["error_type"] == ChildErrorType.INTERRUPTED.value
+        assert result["success"] is False
+
+    def test_cancelled_before_start_returns_typed_error(self, run_child, monkeypatch):
+        child = _StubChild()
+        monkeypatch.setattr("agent.subagents.spawn._claim_queued_start", lambda *_a, **_kw: False)
+        result = run_child(child)
+
+        assert result["status"] == "cancelled"
+        assert result["error_type"] == ChildErrorType.CANCELLED.value
+        assert result["success"] is False
+        assert result.get("not_started") is True
 
     def test_heartbeat_starts_and_stops(self, run_child):
         child = _StubChild()

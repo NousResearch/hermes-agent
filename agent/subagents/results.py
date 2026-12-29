@@ -440,7 +440,7 @@ def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> None:
     except Exception:
         invoke_hook = None
     for entry in results:
-        child_role = entry.pop("_child_role", None) or entry.pop("child_role", None)
+        child_role = entry.pop("_child_role", None)
         child = child_by_index.get(entry.get("task_index", -1))
         settle_child_cost(child, parent_agent, entry.pop("_child_cost_usd", 0.0))
         if invoke_hook is None:

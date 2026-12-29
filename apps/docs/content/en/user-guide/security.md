@@ -694,6 +694,8 @@ To allow both a workspace and Hermes home:
 export HERMES_WRITE_SAFE_ROOT=/path/to/project:/home/you/.hermes
 ```
 
+The path is checked first and written afterwards, by the same path. The safe root therefore confines the agent's own file tools, not other programs: a process outside Hermes that can already change directories inside a root can replace one with a symlink between the check and the write, and that write then lands where the link points. If other programs with write access to a root must not be able to redirect the agent's writes, run Hermes in a container or rely on OS permissions.
+
 Unset the variable to restore unrestricted writes (subject to the protected-path denylist). Full reference: [HERMES_WRITE_SAFE_ROOT](../reference/environment-variables.md#hermes_write_safe_root).
 
 ### Cron and other Hermes state

@@ -51,6 +51,7 @@ from agent.compaction._feasibility import (
 # budget helpers' runtime (model metadata, redaction, the transcript rules, persistence) must not ride along.
 
 if TYPE_CHECKING:
+    from agent.compaction.config import ModelCompression
     from agent.compaction.modes.prepared import PreparedCompaction, PreparedSummary
     from agent.compaction.context_compressor import ContextCompressor
 
@@ -1262,6 +1263,12 @@ class CompactionWindowMixin:
 
     if TYPE_CHECKING:
         # ContextCompressor owns these; the handoff, summary and prune mixins supply the methods.
+        model: str
+        provider: str
+        model_thresholds: dict[str, float]
+        _config_threshold_percent: float
+        _global_target_ratio: float
+        summary_target_ratio: float
         protect_first_n: int
         protect_last_n: int
         tail_token_budget: int
@@ -1282,10 +1289,24 @@ class CompactionWindowMixin:
         _strip_context_summary_handoff_message: Any
         _demote_tool_result_at: Any
 
+    model_compression: ModelCompression | None = None
     # Set by agent_init when compression.prepare_ahead is on; None leaves compress() inline as before.
     prepared_compaction: Optional[PreparedCompaction] = None
     # Set on delegated children (agent/subagents/spawn.py): their first user turn is the whole brief.
     pin_task_turn: bool = False
+
+    def _configured_trigger(self, model: str, provider: str) -> float:
+        override = self.model_compression
+        if override and override.threshold is not None and override.matches(model, provider):
+            return override.threshold
+        return resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
+
+    def _apply_model_target_ratio(self) -> None:
+        override = self.model_compression
+        ratio = self._global_target_ratio
+        if override and override.target_ratio is not None and override.matches(self.model, self.provider):
+            ratio = override.target_ratio
+        self.summary_target_ratio = max(0.10, min(ratio, 0.80))
 
     def _restart_handoff_probe_bounds(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
         """Return the bounded transcript region that can indicate restart decay."""

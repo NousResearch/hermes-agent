@@ -855,19 +855,6 @@ class ContextCompressor(
             logger.debug("compression cancellation check failed", exc_info=True)
             return False
 
-    def _configured_trigger(self, model: str, provider: str) -> float:
-        override = self.model_compression
-        if override and override.threshold is not None and override.matches(model, provider):
-            return override.threshold
-        return resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
-
-    def _apply_model_target_ratio(self) -> None:
-        override = self.model_compression
-        ratio = self._global_target_ratio
-        if override and override.target_ratio is not None and override.matches(self.model, self.provider):
-            ratio = override.target_ratio
-        self.summary_target_ratio = max(0.10, min(ratio, 0.80))
-
     def _derive_trigger(self, model: str, context_length: int, provider: str) -> tuple[float, float, int]:
         """``(base_percent, effective_percent, threshold_tokens)`` for a model/window, from the raw config
         value so a switch away from an overridden model falls back correctly. Pure: the one place the

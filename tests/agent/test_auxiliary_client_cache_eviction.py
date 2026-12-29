@@ -86,8 +86,11 @@ def test_pool_rotation_evicts_client_built_with_revoked_credential(monkeypatch):
 
 
 @pytest.mark.parametrize("async_mode", [False, True], ids=["sync", "async"])
-def test_codex_retry_replaces_timed_out_client(monkeypatch, async_mode):
+@pytest.mark.parametrize("state", ["closed-cached", "closed-evicted", "open", "closed-replaced"])
+def test_codex_retry_replaces_timed_out_client(monkeypatch, async_mode, state):
+    cache = {}
     created = []
+    attempts = []
 
     class ResponsesClient:
         api_key = "test-key"
@@ -96,7 +99,6 @@ def test_codex_retry_replaces_timed_out_client(monkeypatch, async_mode):
 
         def __init__(self):
             self.responses = SimpleNamespace(create=self.create)
-            created.append(self)
 
         def is_closed(self):
             return self.closed
@@ -106,6 +108,19 @@ def test_codex_retry_replaces_timed_out_client(monkeypatch, async_mode):
 
         def create(self, **kwargs):
             assert not self.closed, "retried with a closed Codex client"
+            attempts.append(self)
+            if len(attempts) == 1:
+                if state != "open":
+                    self.close()
+                if state == "closed-evicted":
+                    cache.clear()
+                elif state == "closed-replaced":
+                    key, (_, model, loop) = next(iter(cache.items()))
+                    cache[key] = (wrap(replacement, model), model, loop)
+                raise TimeoutError(
+                    "Codex auxiliary Responses stream produced no output within 1.0s "
+                    "(no-progress timeout, 1.0s elapsed)"
+                )
             return SimpleNamespace(
                 output=[SimpleNamespace(type="message", content=[
                     SimpleNamespace(type="output_text", text="summary"),
@@ -113,23 +128,25 @@ def test_codex_retry_replaces_timed_out_client(monkeypatch, async_mode):
                 status="completed", usage=None,
             )
 
+    def wrap(client, model):
+        sync = aux.CodexAuxiliaryClient(client, model)
+        return aux.AsyncCodexAuxiliaryClient(sync) if async_mode else sync
+
     def resolve(provider, model, async_mode, **kwargs):
         assert provider == "openai-codex"
-        client = aux.CodexAuxiliaryClient(ResponsesClient(), model)
-        return (aux.AsyncCodexAuxiliaryClient(client) if async_mode else client), model
+        created.append(ResponsesClient())
+        return wrap(created[-1], model), model
 
-    def start(guard):
-        if guard._client is created[0]:
-            guard._close_client_on_timeout()
-
-    monkeypatch.setattr(aux, "_client_cache", {})
+    replacement = ResponsesClient() if state == "closed-replaced" else None
+    monkeypatch.setattr(aux, "_client_cache", cache)
     monkeypatch.setattr(aux, "resolve_provider_client", resolve)
-    monkeypatch.setattr(aux, "_resolve_task_provider_model", lambda *args: ("openai-codex", "gpt-5.5", None, None, None))
-    monkeypatch.setattr(aux._CodexStreamGuard, "start", start)
     monkeypatch.setattr(aux, "_TRANSIENT_RETRY_BACKOFF_BASE", 0)
-    kwargs = {"task": "compression", "messages": [{"role": "user", "content": "summarize"}]}
+    kwargs = dict(task="compression", provider="openai-codex", model="gpt-5.5", api_key="test-key",
+                  messages=[{"role": "user", "content": "summarize"}])
     result = asyncio.run(aux.async_call_llm(**kwargs)) if async_mode else aux.call_llm(**kwargs)
 
     assert result.choices[0].message.content == "summary"
-    assert len(created) == 2
-    assert created[0].closed and not created[1].closed
+    assert len(created) == (2 if state in {"closed-cached", "closed-evicted"} else 1)
+    expected_retry = replacement if state == "closed-replaced" else created[-1]
+    assert attempts == [created[0], expected_retry]
+    assert next(iter(cache.values()))[0]._real_client is expected_retry

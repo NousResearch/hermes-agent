@@ -81,6 +81,7 @@ def _fresh_codex_retry_client(
     if (task == "vision" or not isinstance(client, (aux.CodexAuxiliaryClient, aux.AsyncCodexAuxiliaryClient))
             or not client._real_client.is_closed()):
         return client
+    aux._evict_cached_client_instance(client._real_client)
     try:
         fresh, _ = aux._get_cached_client(
             req.resolved_provider, req.resolved_model,

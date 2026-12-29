@@ -5860,6 +5860,16 @@ export const frOverrides = {
       loadingFullOutput: 'Chargement…',
       loadFullOutputFailed: 'Impossible de charger la sortie complète',
       retryLoadFullOutput: 'Réessayer',
+      inputLabel: 'Entrée',
+      outputLabel: 'Sortie',
+      noOutput: 'Aucune sortie.',
+      copyInput: 'Copier l’entrée',
+      inputTruncated: (shown, total) =>
+        `… (${shown} sur ${total} caractères affichés — utilisez Copier l’entrée pour la valeur complète)`,
+      usingIntegration: service => `Utilisation de ${service}`,
+      usedIntegration: service => `${service} utilisé`,
+      usedIntegrationsTwo: (first, second) => `${first} et ${second} utilisés`,
+      usedIntegrationsMore: (first, second, extra) => `${first}, ${second} et ${extra} de plus utilisés`,
       actions: {
         read: 'Lu',
         reading: 'Lecture en cours',

@@ -7,6 +7,7 @@ import { cronUndoJobs } from '@/components/assistant-ui/tool/cron-undo'
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
+import { useTranscriptMcpServerLogos } from '@/components/assistant-ui/tool/use-transcript-mcp-logos'
 import { ranOnUserDevice, UserDeviceMark } from '@/components/assistant-ui/tool/user-device-badge'
 import { WorkTaskList, type WorkTaskRowModel, workTaskStatus } from '@/components/assistant-ui/tool/work-task'
 import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
@@ -17,9 +18,13 @@ import { connectorTitle } from '@/lib/connector-tools'
 import { stripReasoningBlocks } from '@/lib/markdown-preprocess'
 import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
-import { formatIntegrationRunHeadline, toolServiceSubject } from '@/lib/tool-service-logo'
+import {
+  externalServiceIdentity,
+  formatIntegrationRunHeadline,
+  resolveEffectiveToolNames,
+  toolServiceSubject
+} from '@/lib/tool-service-logo'
 import { useSessionSlice } from '@/lib/use-session-slice'
-import { $mcpServerLogos } from '@/store/mcp-server-logos'
 import { $subagentsBySession } from '@/store/subagents'
 
 /**
@@ -69,6 +74,8 @@ export interface TurnWorkAction {
   id: string
   /** A settled, non-connection action's own words, from the run summarizer. */
   label: string
+  /** Resolved inner tool names when `toolName === 'tool_call'` wraps bridged calls. */
+  serviceToolNames?: string[]
   tasks?: TurnWorkTask[]
   toolName: string
 }
@@ -477,6 +484,8 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
   }
 
   const connection = connectionAction(part)
+  const effectiveNames = resolveEffectiveToolNames(toolName, part.args)
+  const serviceToolNames = effectiveNames.filter(name => Boolean(toolServiceSubject(name, undefined)))
   const label = connection
     ? ''
     : summarizeToolRun(
@@ -497,6 +506,7 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
     hasDetail,
     id,
     label: label || toolName,
+    ...(serviceToolNames.length > 0 ? { serviceToolNames } : {}),
     toolName
   }
 }
@@ -571,8 +581,12 @@ function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
       span.calls += 1
       span.userDevice ||= ranOnUserDevice(part)
 
-      if (part.toolName && toolServiceSubject(part.toolName, undefined)) {
-        ;(span.serviceToolNames ??= []).push(part.toolName)
+      if (part.toolName) {
+        for (const effective of resolveEffectiveToolNames(part.toolName, part.args)) {
+          if (toolServiceSubject(effective, undefined)) {
+            ;(span.serviceToolNames ??= []).push(effective)
+          }
+        }
       }
     } else {
       span.thought = true
@@ -823,27 +837,29 @@ function TurnActionLogo({
   action?: TurnWorkAction
   serviceToolNames?: readonly string[]
 }) {
-  const mcpServerLogos = useStore($mcpServerLogos)
+  const mcpServerLogos = useTranscriptMcpServerLogos()
+  const names = action ? (action.serviceToolNames?.length ? action.serviceToolNames : [action.toolName]) : serviceToolNames
 
-  if (action) {
-    const subject = toolServiceSubject(action.toolName, undefined, mcpServerLogos)
+  if (!names?.length) {
+    return null
+  }
+
+  if (action && names.length === 1) {
+    const subject = toolServiceSubject(names[0]!, undefined, mcpServerLogos)
 
     return subject ? <ToolServiceLogo fallback={null} size="0.875rem" subject={subject} /> : null
   }
 
-  if (!serviceToolNames?.length) {
-    return null
-  }
-
-  const subjects = []
+  const subjects: Array<{ key: string; subject: NonNullable<ReturnType<typeof toolServiceSubject>> }> = []
   const seen = new Set<string>()
 
-  for (const name of serviceToolNames) {
+  for (const name of names) {
     const subject = toolServiceSubject(name, undefined, mcpServerLogos)
+    const dedupeKey = externalServiceIdentity(name)?.key ?? subject?.name.toLowerCase()
 
-    if (subject && !subject.hermes && !seen.has(subject.name.toLowerCase())) {
-      seen.add(subject.name.toLowerCase())
-      subjects.push(subject)
+    if (subject && (action || !subject.hermes) && dedupeKey && !seen.has(dedupeKey)) {
+      seen.add(dedupeKey)
+      subjects.push({ key: dedupeKey, subject })
 
       if (subjects.length >= 3) {
         break
@@ -857,8 +873,8 @@ function TurnActionLogo({
 
   return (
     <span className="inline-flex shrink-0 items-center gap-1" data-slot="turn-run-service-logos">
-      {subjects.map(subject => (
-        <ToolServiceLogo fallback={null} key={subject.name} size="0.875rem" subject={subject} />
+      {subjects.map(({ key, subject }) => (
+        <ToolServiceLogo fallback={null} key={key} size="0.875rem" subject={subject} />
       ))}
     </span>
   )

@@ -4,16 +4,19 @@ import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { resolveBrandIconByName } from '@/lib/brand-icon'
 import { brandFor } from '@/lib/mcp-brands'
 import {
+  externalServiceIdentity,
   formatIntegrationRunHeadline,
   formatServiceToolLabels,
   formatServiceToolTitle,
   hermesNativeToolLabels,
   isHermesNativeTool,
   mcpToolName,
+  resolveEffectiveToolNames,
   toolInputEntries,
   toolPrimaryTarget,
   toolServiceSubject
 } from '@/lib/tool-service-logo'
+import { mcpServerLogoKey } from '@/store/mcp-server-logos'
 
 describe('mcpToolName', () => {
   it('parses server and action from mcp__<server>__<tool>', () => {
@@ -92,6 +95,7 @@ describe('formatServiceToolTitle', () => {
   it('formats connector and MCP tool names cleanly in present and past tense without MCP jargon', () => {
     expect(formatServiceToolLabels('connectors__slack__send_message')).toEqual({
       done: 'Slack · Sent message',
+      failed: 'Slack · Send message',
       pending: 'Slack · Sending message'
     })
     expect(formatServiceToolTitle('mcp__linear__list_issues')).toBe('Linear · Listed issues')
@@ -188,5 +192,44 @@ describe('unified brandFor lookup', () => {
     expect(resolveBrandIconByName('go')).toBeNull()
     expect(brandFor('x')).toBeNull()
     expect(brandFor('my-internal-daemon')).toBeNull()
+  })
+
+  it('excludes shared hosting endpoints and generic server names from brand attribution', () => {
+    expect(brandFor('my-app', 'https://acme.team.workers.dev/mcp')).toBeNull()
+    expect(brandFor('my-app', 'https://acme.vercel.app/mcp')).toBeNull()
+    expect(brandFor('my-app', 'https://acme.github.io/mcp')).toBeNull()
+    expect(brandFor('my-app', 'https://acme.pages.dev/mcp')).toBeNull()
+    expect(brandFor('my-app', 'https://acme.railway.app/mcp')).toBeNull()
+    expect(brandFor('dev')).toBeNull()
+    expect(brandFor('pages')).toBeNull()
+    expect(brandFor('workers')).toBeNull()
+    expect(brandFor('my-edge-mcp', 'https://mcp.cloudflare.com/sse')).not.toBeNull()
+  })
+
+  it('resolves sanitized hyphenated MCP server names, bridged tool_call wrappers, and distinct service identities', () => {
+    const servers = {
+      [mcpServerLogoKey('edge-prod')]: { url: 'https://mcp.cloudflare.com/mcp' }
+    }
+
+    expect(toolServiceSubject('mcp__edge_prod__query', undefined, servers)).toEqual({
+      iconUrl: undefined,
+      name: 'edge_prod',
+      title: 'Edge Prod',
+      url: 'https://mcp.cloudflare.com/mcp'
+    })
+
+    expect(
+      resolveEffectiveToolNames('tool_call', {
+        hermes_tool_labels: [
+          { app: 'Slack', kind: 'connector', name: 'connectors__slack__send_message', text: 'Send message' },
+          { app: 'Linear', kind: 'mcp', name: 'mcp__linear__list_issues', text: 'List issues' }
+        ]
+      })
+    ).toEqual(['connectors__slack__send_message', 'mcp__linear__list_issues'])
+
+    expect(externalServiceIdentity('mcp__acme__run')?.key).not.toBe(
+      externalServiceIdentity('mcp__acme_mcp__run')?.key
+    )
+    expect(formatIntegrationRunHeadline(['mcp__acme__run', 'mcp__acme_mcp__run'])).toBe('Used Acme and Acme')
   })
 })

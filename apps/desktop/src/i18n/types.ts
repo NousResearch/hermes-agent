@@ -4685,6 +4685,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       loadingFullOutput: string
       loadFullOutputFailed: string
       retryLoadFullOutput: string
+      inputLabel: string
+      outputLabel: string
+      noOutput: string
+      copyInput: string
+      inputTruncated: (shown: number, total: number) => string
+      usingIntegration: (service: string) => string
+      usedIntegration: (service: string) => string
+      usedIntegrationsTwo: (first: string, second: string) => string
+      usedIntegrationsMore: (first: string, second: string, extra: number) => string
       actions: {
         read: string
         reading: string

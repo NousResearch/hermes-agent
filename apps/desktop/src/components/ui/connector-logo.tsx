@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
-import { brandFor } from '@/lib/mcp-brands'
+import { curatedBrandFor, inferredBrandFor } from '@/lib/mcp-brands'
 import { cn } from '@/lib/utils'
 
 import { AvatarChip, monogramFor } from './avatar-chip'
@@ -77,8 +77,9 @@ export function connectorLogoSource(subject: ConnectorLogoSubject): string {
  */
 export function ConnectorLogo({ className, connector }: { className?: string; connector: ConnectorLogoSubject }) {
   const label = connector.title || connector.name
-  const brand = brandFor(connector.name, connector.url)
-  const icon = brand ? '' : (connector.iconUrl ?? '')
+  const curated = curatedBrandFor(connector.name)
+  const icon = curated ? '' : (connector.iconUrl ?? '')
+  const brand = curated ?? (icon ? null : inferredBrandFor(connector.name, connector.url))
   const site = brand || icon ? '' : connectorLogoSource(connector)
 
   return (
@@ -114,7 +115,7 @@ export function ToolServiceLogo({
   size?: number | string
   subject: ConnectorLogoSubject
 }) {
-  const brand = brandFor(subject.name, subject.url)
+  const curated = curatedBrandFor(subject.name)
   const [iconFailed, setIconFailed] = useState(false)
 
   useEffect(() => {
@@ -137,7 +138,7 @@ export function ToolServiceLogo({
     )
   }
 
-  if (brand) {
+  const renderBrand = (brand: NonNullable<ReturnType<typeof curatedBrandFor>>) => {
     const Glyph = brand.Icon
 
     return (
@@ -155,6 +156,10 @@ export function ToolServiceLogo({
         />
       </span>
     )
+  }
+
+  if (curated) {
+    return renderBrand(curated)
   }
 
   if (subject.iconUrl && !iconFailed) {
@@ -177,6 +182,12 @@ export function ToolServiceLogo({
     )
   }
 
+  const inferred = inferredBrandFor(subject.name, subject.url)
+
+  if (inferred) {
+    return renderBrand(inferred)
+  }
+
   const site = connectorLogoSource(subject)
 
   if (site) {
@@ -188,7 +199,7 @@ export function ToolServiceLogo({
         style={dimension}
         title={subject.title || subject.name}
       >
-        <Favicon fallback={fallback} url={site} />
+        <Favicon fallback={fallback} showSpinner={false} url={site} />
       </span>
     )
   }

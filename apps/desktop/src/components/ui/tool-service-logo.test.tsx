@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { ToolServiceLogo } from '@/components/ui/connector-logo'
+import { ConnectorLogo, ToolServiceLogo } from '@/components/ui/connector-logo'
 
 describe('ToolServiceLogo', () => {
   const fallback = <span data-testid="fallback-glyph">wrench</span>
@@ -71,5 +71,42 @@ describe('ToolServiceLogo', () => {
     )
 
     expect(screen.getByTestId('fallback-glyph')).toBeTruthy()
+  })
+
+  it('preserves explicit vendor iconUrl on Shopify/Trello connector cards instead of replacing with inferred monochrome glyphs', () => {
+    const { container } = render(
+      <ConnectorLogo
+        connector={{
+          iconUrl: 'https://logos.composio.dev/api/shopify',
+          name: 'shopify',
+          title: 'Shopify'
+        }}
+      />
+    )
+
+    const img = container.querySelector('img')
+    expect(img).not.toBeNull()
+    expect(img?.getAttribute('src')).toBe('https://logos.composio.dev/api/shopify')
+  })
+
+  it('keeps fallback glyph static without a spinner while Favicon lookup is pending on a finished row', () => {
+    const originalDesktop = window.hermesDesktop
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      resolveFavicon: () => new Promise<string>(() => {})
+    }
+
+    try {
+      const { container } = render(
+        <ToolServiceLogo
+          fallback={fallback}
+          subject={{ name: 'acme-custom', title: 'Acme Custom', url: 'https://mcp.acme-custom.example/mcp' }}
+        />
+      )
+
+      expect(screen.getByTestId('fallback-glyph')).toBeTruthy()
+      expect(container.querySelector('.animate-spin')).toBeNull()
+    } finally {
+      ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = originalDesktop
+    }
   })
 })

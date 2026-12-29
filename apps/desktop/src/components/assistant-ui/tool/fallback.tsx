@@ -54,7 +54,6 @@ import { toolResultRecord } from '@/lib/tool-result-metadata'
 import { toolInputEntries, type ToolInputEntry, toolPrimaryTarget, toolServiceSubject } from '@/lib/tool-service-logo'
 import { type EnterAnimationRef, useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
-import { $mcpServerLogos } from '@/store/mcp-server-logos'
 import { recordPreviewArtifact } from '@/store/preview-status'
 import { sessionCommandApprovalPending } from '@/store/prompts'
 import { usePortalShell } from '@/store/shell-variant'
@@ -101,6 +100,7 @@ import {
   type ToolTitleAction,
   type ToolView
 } from './fallback-model'
+import { MAX_TOOL_RENDER_CHARS } from './fallback-model/format'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 import {
   ToolOutputPreviewBar,
@@ -108,6 +108,7 @@ import {
   type ToolOutputPreviewState,
   useToolOutputPreview
 } from './tool-output-preview'
+import { useTranscriptMcpServerLogos } from './use-transcript-mcp-logos'
 import { ranOnUserDevice, UserDeviceBadge, UserDeviceMark } from './user-device-badge'
 
 // `true` when a ToolEntry is rendered inside an embedding wrapper that owns
@@ -279,13 +280,14 @@ function ToolGlyph({
   serviceSubject?: ConnectorLogoSubject | null
   status?: ToolStatus
 }) {
-  const defaultIcon = icon ? (
-    <ToolIcon
-      className={legendary ? 'text-(--tool-memory-legendary-icon)' : 'text-(--ui-text-tertiary)'}
-      name={icon}
-      size="0.875rem"
-    />
-  ) : null
+  const defaultIcon =
+    icon || serviceSubject ? (
+      <ToolIcon
+        className={legendary ? 'text-(--tool-memory-legendary-icon)' : 'text-(--ui-text-tertiary)'}
+        name={icon ?? 'tools'}
+        size="0.875rem"
+      />
+    ) : null
 
   const node = status ? (
     statusGlyph(status, copy, label)
@@ -397,7 +399,11 @@ function ToolTargetHint({ target, title }: { target: null | string; title: strin
   }
 
   return (
-    <span className={cn(SCAFFOLD_META_CLASS, 'max-w-44 truncate')} data-slot="tool-target" title={target}>
+    <span
+      className="min-w-0 max-w-44 shrink truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] text-(--ui-text-secondary)"
+      data-slot="tool-target"
+      title={target}
+    >
       {target}
     </span>
   )
@@ -681,7 +687,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   )
 
   const isPending = messageRunning && effectiveResult === undefined && completedAt === undefined
-  const mcpServerLogos = useStore($mcpServerLogos)
+  const mcpServerLogos = useTranscriptMcpServerLogos()
   const serviceSubject = useMemo(
     () => toolServiceSubject(toolName, innerToolName, mcpServerLogos),
     [innerToolName, mcpServerLogos, toolName]
@@ -1057,11 +1063,26 @@ interface ToolEntryBodyProps {
   view: ToolView
 }
 
+/** Format an input value for display without promising the output Copy button when clipped. */
+function clampInputDisplay(
+  value: string,
+  copy: ReturnType<typeof useI18n>['t']['assistant']['tool'],
+  max = MAX_TOOL_RENDER_CHARS
+): string {
+  if (value.length <= max) {
+    return value
+  }
+
+  return `${value.slice(0, max)}\n\n${copy.inputTruncated(max, value.length)}`
+}
+
 /** Compact monospace input key/value block so clicking a service tool shows what was queried or sent. */
 function ToolInputSection({
+  copy,
   entries,
   maxRenderChars
 }: {
+  copy: ReturnType<typeof useI18n>['t']['assistant']['tool']
   entries: readonly ToolInputEntry[]
   maxRenderChars?: number
 }) {
@@ -1069,18 +1090,36 @@ function ToolInputSection({
     return null
   }
 
+  const limit = maxRenderChars ?? MAX_TOOL_RENDER_CHARS
+  const hasClippedInput = entries.some(entry => entry.value.length > limit)
+  const fullInputText = entries.map(entry => `${entry.key}: ${entry.value}`).join('\n')
+
   return (
     <div
       className="max-w-full rounded-[0.25rem] border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-2 py-1.5"
       data-slot="tool-input-section"
     >
-      <p className={TOOL_SECTION_LABEL_CLASS}>Input</p>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <p className={cn(TOOL_SECTION_LABEL_CLASS, 'mb-0')}>{copy.inputLabel}</p>
+        {hasClippedInput && (
+          <CopyButton
+            appearance="inline"
+            className="h-5 gap-1 rounded-md px-1 text-[length:calc(0.65rem*var(--conversation-meta-scale,1))]"
+            iconClassName="size-3"
+            label={copy.copyInput}
+            showLabel
+            side="left"
+            stopPropagation
+            text={fullInputText}
+          />
+        )}
+      </div>
       <dl className="m-0 grid grid-cols-1 gap-1 font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-[1.45]">
         {entries.map(entry => (
           <div className={cn('min-w-0', entry.multiline ? 'space-y-0.5' : 'flex items-baseline gap-2')} key={entry.key}>
             <dt className="shrink-0 text-(--ui-text-tertiary)">{entry.key}</dt>
             <dd className="m-0 min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-(--ui-text-secondary)">
-              {clampForDisplay(entry.value, maxRenderChars)}
+              {clampInputDisplay(entry.value, copy, limit)}
             </dd>
           </div>
         ))}
@@ -1090,9 +1129,12 @@ function ToolInputSection({
 }
 
 function ToolOutputSection({
+  copy,
   detailSections,
   fullHeight,
+  hasInlineDiff,
   hasInputSection,
+  hasResult,
   hasSearchHits,
   isPending,
   maxRenderChars,
@@ -1101,9 +1143,12 @@ function ToolOutputSection({
   showPayload,
   view
 }: {
+  copy: ReturnType<typeof useI18n>['t']['assistant']['tool']
   detailSections: { body: string; summary: string }
   fullHeight: boolean
+  hasInlineDiff: boolean
   hasInputSection: boolean
+  hasResult: boolean
   hasSearchHits: boolean
   isPending: boolean
   maxRenderChars?: number
@@ -1117,11 +1162,11 @@ function ToolOutputSection({
   }
 
   if (showDetail) {
-    const showHeading = hasInputSection && view.status !== 'error' && !view.detailLabel
+    const showHeading = hasInputSection && hasResult && view.status !== 'error' && !view.detailLabel
 
     return (
       <div className="min-w-0">
-        {showHeading && <p className={TOOL_SECTION_LABEL_CLASS}>Output</p>}
+        {showHeading && <p className={TOOL_SECTION_LABEL_CLASS}>{copy.outputLabel}</p>}
         <ToolDetailBody
           detailSections={detailSections}
           fullHeight={fullHeight}
@@ -1133,10 +1178,10 @@ function ToolOutputSection({
     )
   }
 
-  if (hasInputSection && !isPending && !hasSearchHits && !view.imageUrl) {
+  if (hasInputSection && hasResult && !isPending && !hasInlineDiff && !hasSearchHits && !view.imageUrl) {
     return (
       <p className="m-0 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] italic text-(--ui-text-tertiary)">
-        No output.
+        {copy.noOutput}
       </p>
     )
   }
@@ -1191,7 +1236,7 @@ function ToolEntryBody({
       {part.toolName === 'terminal' && toolViewMode !== 'technical' && (
         <TerminalTranscript command={view.terminalCommand} exitCode={view.terminalExitCode} />
       )}
-      {hasInputSection && <ToolInputSection entries={inputEntries} maxRenderChars={maxRenderChars} />}
+      {hasInputSection && <ToolInputSection copy={copy} entries={inputEntries} maxRenderChars={maxRenderChars} />}
       {view.imageUrl && (
         <div className="max-w-72 overflow-hidden rounded-[0.25rem] border border-(--ui-stroke-tertiary)">
           <MarkdownImage alt={copy.outputAlt} src={view.imageUrl} />
@@ -1213,9 +1258,12 @@ function ToolEntryBody({
         <FileDiffPanel className="-mt-1.5" diff={view.inlineDiff} path={isFileEdit ? view.subtitle : undefined} />
       )}
       <ToolOutputSection
+        copy={copy}
         detailSections={detailSections}
         fullHeight={part.toolName === 'cronjob'}
+        hasInlineDiff={showInlineDiff}
         hasInputSection={hasInputSection}
+        hasResult={part.result !== undefined}
         hasSearchHits={hasSearchHits}
         isPending={isPending}
         maxRenderChars={maxRenderChars}

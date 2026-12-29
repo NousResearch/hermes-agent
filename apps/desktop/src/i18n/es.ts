@@ -5836,6 +5836,16 @@ export const esOverrides = {
       loadingFullOutput: 'Cargando…',
       loadFullOutputFailed: 'No se pudo cargar la salida completa',
       retryLoadFullOutput: 'Reintentar',
+      inputLabel: 'Entrada',
+      outputLabel: 'Salida',
+      noOutput: 'Sin salida.',
+      copyInput: 'Copiar entrada',
+      inputTruncated: (shown, total) =>
+        `… (se muestran ${shown} de ${total} caracteres — usa Copiar entrada para el valor completo)`,
+      usingIntegration: service => `Usando ${service}`,
+      usedIntegration: service => `Usó ${service}`,
+      usedIntegrationsTwo: (first, second) => `Usó ${first} y ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `Usó ${first}, ${second} y ${extra} más`,
       actions: {
         read: 'Leyó',
         reading: 'Leyendo',

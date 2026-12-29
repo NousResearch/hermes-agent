@@ -5853,6 +5853,16 @@ export const deOverrides = {
       loadingFullOutput: 'Wird geladen…',
       loadFullOutputFailed: 'Vollständige Ausgabe konnte nicht geladen werden',
       retryLoadFullOutput: 'Erneut versuchen',
+      inputLabel: 'Eingabe',
+      outputLabel: 'Ausgabe',
+      noOutput: 'Keine Ausgabe.',
+      copyInput: 'Eingabe kopieren',
+      inputTruncated: (shown, total) =>
+        `… (${shown} von ${total} Zeichen angezeigt — „Eingabe kopieren“ für vollständigen Wert)`,
+      usingIntegration: service => `Verwendet ${service}`,
+      usedIntegration: service => `${service} verwendet`,
+      usedIntegrationsTwo: (first, second) => `${first} und ${second} verwendet`,
+      usedIntegrationsMore: (first, second, extra) => `${first}, ${second} und ${extra} weitere verwendet`,
       actions: {
         read: 'Lesen',
         reading: 'Liest',

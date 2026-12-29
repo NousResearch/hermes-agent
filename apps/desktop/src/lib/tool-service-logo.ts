@@ -1,6 +1,7 @@
 import type { ConnectorLogoSubject } from '@/components/ui/connector-logo'
-import { connectorIconUrl, connectorTitle, connectorToolName } from '@/lib/connector-tools'
-import type { McpServerLogoInfo } from '@/store/mcp-server-logos'
+import { currentRuntimeLocale, translateNow } from '@/i18n'
+import { connectorIconUrl, connectorTitle, connectorToolName, toolLabels } from '@/lib/connector-tools'
+import { type McpServerLogoInfo, mcpServerLogoKey } from '@/store/mcp-server-logos'
 
 /** Parse an MCP tool name (`mcp__<server>__<tool>`), mirroring `connectorToolName`. */
 export function mcpToolName(name: string): { action: string; server: string } | null {
@@ -29,6 +30,8 @@ export function isHermesNativeTool(name: string): boolean {
 
 export interface ServiceToolLabels {
   done: string
+  /** Neutral / non-completed label used when the call errored or was rejected. */
+  failed?: string
   pending: string
 }
 
@@ -61,20 +64,70 @@ const HERMES_TOOL_LABELS: Readonly<Record<string, ServiceToolLabels>> = {
 }
 
 export function hermesNativeToolLabels(name: string): ServiceToolLabels | null {
+  if (currentRuntimeLocale() !== 'en') {
+    return null
+  }
+
   return HERMES_TOOL_LABELS[name] ?? null
 }
 
-/** Display name of the external integration a tool belongs to, or `null`. */
-export function externalServiceTitle(name: string): string | null {
+/** Format an MCP server slug cleanly for chat display without altering shared
+ *  `connectorTitle` behavior for settings cards or connection receipts. */
+function mcpDisplayTitle(server: string): string {
+  const stripped = server.replace(/[_-]+mcp$/i, '')
+
+  return connectorTitle(stripped || server)
+}
+
+export interface ExternalServiceIdentity {
+  /** Canonical identity (`connector:<slug>` or `mcp:<sanitized>`) so distinct
+   *  services with colliding display names (e.g. `acme` vs `acme_mcp`) never merge. */
+  key: string
+  title: string
+}
+
+/** Canonical identity and display name of the external integration a tool belongs to. */
+export function externalServiceIdentity(name: string): ExternalServiceIdentity | null {
   const connector = connectorToolName(name)
 
   if (connector) {
-    return connectorTitle(connector.connector)
+    return {
+      key: `connector:${connector.connector.toLowerCase()}`,
+      title: connectorTitle(connector.connector)
+    }
   }
 
   const mcp = mcpToolName(name)
 
-  return mcp ? connectorTitle(mcp.server) : null
+  if (mcp) {
+    return {
+      key: `mcp:${mcpServerLogoKey(mcp.server)}`,
+      title: mcpDisplayTitle(mcp.server)
+    }
+  }
+
+  return null
+}
+
+/** Display name of the external integration a tool belongs to, or `null`. */
+export function externalServiceTitle(name: string): string | null {
+  return externalServiceIdentity(name)?.title ?? null
+}
+
+/** Resolve the inner tool names wrapped by a bridged `tool_call` part so folded
+ *  turns and run summaries see the same service identity as expanded rows. */
+export function resolveEffectiveToolNames(toolName: string, args: unknown): string[] {
+  if (toolName === 'tool_call') {
+    const inner = toolLabels(args)
+      .map(label => label.name)
+      .filter(Boolean)
+
+    if (inner.length > 0) {
+      return inner
+    }
+  }
+
+  return toolName ? [toolName] : []
 }
 
 /** Common action verbs conjugated into natural present/past-tense states. */
@@ -128,7 +181,13 @@ function conjugateAction(phrase: string): ServiceToolLabels {
   const words = phrase.split(/\s+/).filter(Boolean)
 
   if (words.length === 0) {
-    return { done: '', pending: '' }
+    return { done: '', failed: '', pending: '' }
+  }
+
+  const neutral = phrase[0]!.toUpperCase() + phrase.slice(1)
+
+  if (currentRuntimeLocale() !== 'en') {
+    return { done: neutral, failed: neutral, pending: neutral }
   }
 
   const head = words[0]!.toLowerCase()
@@ -140,13 +199,12 @@ function conjugateAction(phrase: string): ServiceToolLabels {
 
     return {
       done: rest ? `${doneVerb} ${rest}` : doneVerb,
+      failed: neutral,
       pending: rest ? `${pendingVerb} ${rest}` : pendingVerb
     }
   }
 
-  const fallback = phrase[0]!.toUpperCase() + phrase.slice(1)
-
-  return { done: fallback, pending: fallback }
+  return { done: neutral, failed: neutral, pending: neutral }
 }
 
 /**
@@ -158,18 +216,18 @@ function conjugateAction(phrase: string): ServiceToolLabels {
 export function formatServiceToolLabels(name: string): ServiceToolLabels | null {
   const connector = connectorToolName(name)
   const parsed = connector
-    ? { action: connector.action, service: connector.connector }
+    ? { action: connector.action, service: connector.connector, title: connectorTitle(connector.connector) }
     : (() => {
         const mcp = mcpToolName(name)
 
-        return mcp ? { action: mcp.action, service: mcp.server } : null
+        return mcp ? { action: mcp.action, service: mcp.server, title: mcpDisplayTitle(mcp.server) } : null
       })()
 
   if (!parsed) {
     return null
   }
 
-  const serviceTitle = connectorTitle(parsed.service)
+  const serviceTitle = parsed.title
   const servicePrefix = `${parsed.service.replace(/[-_]+/g, ' ').toLowerCase()} `
   const rawAction = parsed.action.replace(/[-_]+/g, ' ').trim().toLowerCase()
   const trimmedAction = rawAction.startsWith(servicePrefix) ? rawAction.slice(servicePrefix.length).trim() : rawAction
@@ -177,6 +235,7 @@ export function formatServiceToolLabels(name: string): ServiceToolLabels | null 
 
   return {
     done: conjugated.done ? `${serviceTitle} · ${conjugated.done}` : serviceTitle,
+    failed: conjugated.failed ? `${serviceTitle} · ${conjugated.failed}` : serviceTitle,
     pending: conjugated.pending ? `${serviceTitle} · ${conjugated.pending}` : serviceTitle
   }
 }
@@ -317,13 +376,15 @@ export function toolPrimaryTarget(args: unknown): string | null {
  * (e.g. `Used Slack`, `Used Slack and Linear`, `Used Slack, Linear, and 4 more`).
  */
 export function formatIntegrationRunHeadline(toolNames: readonly string[]): string | null {
+  const seen = new Set<string>()
   const services: string[] = []
 
   for (const name of toolNames) {
-    const title = externalServiceTitle(name)
+    const identity = externalServiceIdentity(name)
 
-    if (title && !services.includes(title)) {
-      services.push(title)
+    if (identity && !seen.has(identity.key)) {
+      seen.add(identity.key)
+      services.push(identity.title)
     }
   }
 
@@ -332,14 +393,14 @@ export function formatIntegrationRunHeadline(toolNames: readonly string[]): stri
   }
 
   if (services.length === 1) {
-    return `Used ${services[0]}`
+    return translateNow('assistant.tool.usedIntegration', services[0]!)
   }
 
   if (services.length === 2) {
-    return `Used ${services[0]} and ${services[1]}`
+    return translateNow('assistant.tool.usedIntegrationsTwo', services[0]!, services[1]!)
   }
 
-  return `Used ${services[0]}, ${services[1]}, and ${services.length - 2} more`
+  return translateNow('assistant.tool.usedIntegrationsMore', services[0]!, services[1]!, services.length - 2)
 }
 
 export function formatServiceToolTitle(name: string): string | null {
@@ -378,12 +439,12 @@ export function toolServiceSubject(
   const mcp = mcpToolName(effective)
 
   if (mcp) {
-    const meta = mcpServers[mcp.server.toLowerCase()]
+    const meta = mcpServers[mcpServerLogoKey(mcp.server)] ?? mcpServers[mcp.server.toLowerCase()]
 
     return {
       iconUrl: meta?.iconUrl,
       name: mcp.server,
-      title: connectorTitle(mcp.server),
+      title: mcpDisplayTitle(mcp.server),
       url: meta?.url
     }
   }

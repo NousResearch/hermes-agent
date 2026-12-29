@@ -95,7 +95,6 @@ export function connectorTitle(slug: string): string {
   return (
     TITLES[slug] ??
     slug
-      .replace(/[_-]+mcp$/i, '')
       .replace(/[_-]+/g, ' ')
       .replace(/\b\w/g, letter => letter.toUpperCase())
       .trim()

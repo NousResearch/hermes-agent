@@ -1,7 +1,7 @@
 import { translateNow } from '@/i18n'
 import { summarizeShellCommand } from '@/lib/summarize-command'
 import { firstStringField } from '@/lib/text'
-import { externalServiceTitle } from '@/lib/tool-service-logo'
+import { externalServiceIdentity, resolveEffectiveToolNames } from '@/lib/tool-service-logo'
 
 import {
   compactPreview,
@@ -228,7 +228,7 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
 
   const byCategory = new Map<RunCategory, ToolCallLike[]>()
   const skillClauses: string[] = []
-  const integrationServices: string[] = []
+  const integrationServices = new Map<string, string>()
   const liveServices = new Set<string>()
 
   for (const tool of tools) {
@@ -240,15 +240,20 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
       continue
     }
 
-    const service = externalServiceTitle(tool.toolName)
+    const effectiveNames = resolveEffectiveToolNames(tool.toolName, tool.args)
+    const identities = effectiveNames
+      .map(name => externalServiceIdentity(name))
+      .filter((item): item is NonNullable<typeof item> => item !== null)
 
-    if (service) {
-      if (!integrationServices.includes(service)) {
-        integrationServices.push(service)
-      }
+    if (identities.length > 0) {
+      for (const identity of identities) {
+        if (!integrationServices.has(identity.key)) {
+          integrationServices.set(identity.key, identity.title)
+        }
 
-      if (live && tool === narrating) {
-        liveServices.add(service)
+        if (live && tool === narrating) {
+          liveServices.add(identity.key)
+        }
       }
 
       continue
@@ -264,10 +269,9 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
     }
   }
 
-  const integrationClauses = integrationServices.map(
-    service => `${liveServices.has(service) ? 'Using' : 'Used'} ${service}`
+  const integrationClauses = [...integrationServices.entries()].map(([key, title]) =>
+    translateNow(liveServices.has(key) ? 'assistant.tool.usingIntegration' : 'assistant.tool.usedIntegration', title)
   )
-
   const clauses = CATEGORY_ORDER.flatMap(category => {
     const group = byCategory.get(category)
 

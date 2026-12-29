@@ -130,13 +130,53 @@ export const MCP_BRAND_ICONS: Record<string, McpBrand> = {
  *  Engine`). Compare on letters and digits alone so none of them miss. */
 const squash = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, '')
 
+/** Multi-tenant hosting suffixes: an MCP server deployed on one of these hosts
+ *  belongs to the tenant, never to the hosting provider. */
+const SHARED_HOSTING_SUFFIXES = [
+  'workers.dev',
+  'pages.dev',
+  'vercel.app',
+  'netlify.app',
+  'github.io',
+  'gitlab.io',
+  'railway.app',
+  'fly.dev',
+  'onrender.com',
+  'herokuapp.com',
+  'appspot.com',
+  'azurewebsites.net',
+  'cloudfunctions.net',
+  'run.app',
+  'web.app',
+  'firebaseapp.com',
+  'deno.dev',
+  'replit.app',
+  'glitch.me',
+  'surge.sh',
+  'amplifyapp.com',
+  'cloudfront.net',
+  'amazonaws.com'
+] as const
+
+function isSharedHostingHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase()
+
+  return SHARED_HOSTING_SUFFIXES.some(suffix => host === suffix || host.endsWith(`.${suffix}`))
+}
+
 function brandFromUrl(url: null | string | undefined): McpBrand | null {
   if (!url) {
     return null
   }
 
   try {
-    const Icon = resolveBrandIcon(new URL(url).hostname)
+    const hostname = new URL(url).hostname
+
+    if (isSharedHostingHost(hostname)) {
+      return null
+    }
+
+    const Icon = resolveBrandIcon(hostname)
 
     return Icon ? { Icon, color: 'currentColor', monochrome: true } : null
   } catch {
@@ -144,26 +184,34 @@ function brandFromUrl(url: null | string | undefined): McpBrand | null {
   }
 }
 
-export const brandFor = (name: string, url?: null | string): McpBrand | null => {
+/** Curated service marks only (`MCP_BRAND_ICONS`) — high-confidence matches that
+ *  intentionally take precedence over generic vendor icon URLs. */
+export function curatedBrandFor(name: string): McpBrand | null {
   const target = squash(name)
 
-  if (target) {
-    const entries = Object.entries(MCP_BRAND_ICONS)
-    const curated =
-      entries.find(([key]) => squash(key) === target)?.[1] ??
-      entries.find(([key]) => target.includes(squash(key)))?.[1] ??
-      null
-
-    if (curated) {
-      return curated
-    }
+  if (!target) {
+    return null
   }
 
+  const entries = Object.entries(MCP_BRAND_ICONS)
+
+  return (
+    entries.find(([key]) => squash(key) === target)?.[1] ??
+    entries.find(([key]) => target.includes(squash(key)))?.[1] ??
+    null
+  )
+}
+
+/** Inferred service marks from an endpoint URL (excluding shared hosting) or an
+ *  unambiguous domain stem. Evaluated after explicit vendor/advertised icons. */
+export function inferredBrandFor(name: string, url?: null | string): McpBrand | null {
   const fromUrl = brandFromUrl(url)
 
   if (fromUrl) {
     return fromUrl
   }
+
+  const target = squash(name)
 
   if (target) {
     const fromDomain = resolveBrandIconByName(name)
@@ -175,3 +223,6 @@ export const brandFor = (name: string, url?: null | string): McpBrand | null => 
 
   return null
 }
+
+export const brandFor = (name: string, url?: null | string): McpBrand | null =>
+  curatedBrandFor(name) ?? inferredBrandFor(name, url)

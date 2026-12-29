@@ -4322,6 +4322,16 @@ export const ruOverrides = {
       loadingFullOutput: 'Загрузка…',
       loadFullOutputFailed: 'Не удалось загрузить полный вывод',
       retryLoadFullOutput: 'Повторить',
+      inputLabel: 'Ввод',
+      outputLabel: 'Вывод',
+      noOutput: 'Нет вывода.',
+      copyInput: 'Копировать ввод',
+      inputTruncated: (shown, total) =>
+        `… (показано ${shown} из ${total} симв. — используйте «Копировать ввод» для полного значения)`,
+      usingIntegration: service => `Использует ${service}`,
+      usedIntegration: service => `Использовал ${service}`,
+      usedIntegrationsTwo: (first, second) => `Использовал ${first} и ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `Использовал ${first}, ${second} и ещё ${extra}`,
       actions: {
         read: 'Чтение',
         reading: 'Читает',

@@ -290,6 +290,8 @@ function toolMeta(name: string): ToolMeta {
   if (hermesLabels) {
     return {
       done: hermesLabels.done,
+      failed: titleForTool(name),
+      icon: 'tools',
       pending: hermesLabels.pending,
       pendingAction: translateNow('assistant.tool.actions.running'),
       tone: 'agent'
@@ -301,6 +303,8 @@ function toolMeta(name: string): ToolMeta {
   if (serviceLabels) {
     return {
       done: serviceLabels.done,
+      failed: serviceLabels.failed,
+      icon: 'tools',
       pending: serviceLabels.pending,
       pendingAction: translateNow('assistant.tool.actions.running'),
       tone: 'default'
@@ -963,19 +967,21 @@ function fallbackDetailText(args: unknown, result: unknown): string {
   const argContext = contextValue(args)
   const resultContext = contextValue(result)
 
-  if (resultContext && resultContext !== argContext) {
-    return resultContext
-  }
-
-  if (argContext) {
-    return argContext
-  }
-
   if (result !== undefined) {
-    return formatToolResultSummary(result) || minimalValueSummary(result)
+    if (resultContext && resultContext !== argContext) {
+      return resultContext
+    }
+
+    const fromResult = formatToolResultSummary(result) || minimalValueSummary(result)
+
+    if (fromResult) {
+      return fromResult
+    }
+
+    return resultContext || ''
   }
 
-  return formatToolResultSummary(args) || minimalValueSummary(args)
+  return argContext || formatToolResultSummary(args) || minimalValueSummary(args)
 }
 
 function cronScalar(value: unknown): string {
@@ -1663,6 +1669,19 @@ export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; sta
   }
 }
 
+function resolveBaseToolTitle(part: ToolPart, meta: ToolMeta, status: ToolStatus): string {
+  if (part.result === undefined) {
+    return meta.pending
+  }
+
+  // Over-budget memory refusals stay amber — don't claim "Saved".
+  if (part.toolName === 'memory' && status !== 'success') {
+    return translateNow('assistant.tool.memoryWriteNoted')
+  }
+
+  return status === 'error' && meta.failed ? meta.failed : meta.done
+}
+
 export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
   const part = withRefusalFields(call)
   const argsRecord = parseMaybeObject(part.args)
@@ -1672,16 +1691,7 @@ export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
   // Skip residual error-heuristic text once status is success (stale isError
   // envelope over a landed memory write would otherwise foul the subtitle).
   const error = status === 'success' ? '' : toolErrorText(part, resultRecord)
-  // Over-budget memory refusals stay amber — don't claim "Saved".
-  const memoryMissed = part.toolName === 'memory' && part.result !== undefined && status !== 'success'
-
-  const baseTitle =
-    part.result === undefined
-      ? meta.pending
-      : memoryMissed
-        ? translateNow('assistant.tool.memoryWriteNoted')
-        : meta.done
-
+  const baseTitle = resolveBaseToolTitle(part, meta, status)
   const titleParts = dynamicTitle(
     part,
     argsRecord,

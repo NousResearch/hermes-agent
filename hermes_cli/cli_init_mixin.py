@@ -274,6 +274,10 @@ class CLIInitMixin:
             {"model": self.model, "provider": _startup_provider_override or None}
             if _startup_base_url_override and not (model or provider or base_url) else None)
 
+        try:
+            base_url_host_matches(base_url or "", "openrouter.ai")
+        except ValueError:  # an unclosed ``[``; never repeat the URL, it can hold a token
+            raise ValueError("--base-url must be an http(s) URL") from None
         # Resolved lazily at use-time via _ensure_runtime_credentials().
         self.requested_provider = (
             _moa_provider_override or provider or _startup_provider_override or _nested_provider

@@ -36,8 +36,18 @@ DESCRIPTION = "docker/podman run/create/exec --privileged (container with host-l
     # The usual multi-line spelling, and a value with a separator before the flag.
     "docker run -d \\\n  --name web \\\n  --privileged \\\n  nginx",
     "docker run -e 'GREETING=a;b' --privileged alpine id",
+    'docker run -e "FILTER=a|b" --privileged alpine id',
     'docker run "--privileged" alpine id',
     "cd /srv/app && docker run --privileged alpine id",
+    "docker pull alpine; docker run --privileged alpine id",
+    # A start named in an earlier value does not hide the real one.
+    "docker run --label note='docker run' --privileged alpine id",
+    "docker run docker run --privileged",
+    "bash -c 'docker run --privileged alpine id'",
+    'ssh build-host "docker run --privileged alpine id"',
+    # Values other than a plain false keep the option on.
+    "docker run --privileged=true alpine id",
+    "docker run --privileged=falsetto alpine id",
 ])
 def test_privileged_container_requires_approval(command):
     assert detect_dangerous_command(command) == (True, DESCRIPTION, DESCRIPTION), command
@@ -47,6 +57,19 @@ def test_privileged_container_requires_approval(command):
     "docker run --rm alpine true",
     "docker run --privileged=false alpine id",
     "docker run --privileged=0 alpine id",
+    "docker run --privileged=False alpine id",
+    'docker run --privileged="false" alpine id',
+    "docker run --privileged='0' alpine id",
+    "docker run --name web --privileged=false; ls",
+    "(docker create --privileged=false alpine)",
+    # The option of a later, unrelated command.
+    "docker run --help | grep -- --privileged",
+    "podman run --help | grep -- --privileged",
+    "docker compose exec --help | grep -- --privileged",
+    "docker run --rm alpine true && grep -rn -- --privileged deploy/",
+    "docker exec web ls /app\ngrep -rn -- --privileged .",
+    "docker run alpine true & grep -rn -- --privileged deploy/",
+    "docker run alpine true; grep -rn -- --privileged deploy/",
     "docker run --cap-add=NET_ADMIN alpine id",
     "docker run --security-opt no-new-privileges alpine id",
     "docker exec -it web sh",
@@ -99,6 +122,14 @@ assert detect_dangerous_command(f"docker {flags}run {flags}alpine id")[0] is Fal
 many = "docker run --rm alpine true; " * 400
 assert detect_dangerous_command(many)[0] is False
 assert detect_dangerous_command(many + "docker run --privileged alpine id")[0] is True
+# A quoted text that names thousands of starts: each start must not re-read the rest of it. CPU time
+# of a four times longer text stays near four times (re-reading makes it about sixteen).
+import time
+def spent(reps):
+    started = time.process_time()
+    assert detect_dangerous_command('echo "' + "docker run\\n" * reps + '"')[0] is False
+    return time.process_time() - started
+assert spent(8000) < 9 * spent(2000)
 '''
     env = {**os.environ, "PYTHONPATH": REPO_ROOT}
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=20, cwd=REPO_ROOT, env=env)
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60, cwd=REPO_ROOT, env=env)

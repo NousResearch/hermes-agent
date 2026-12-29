@@ -121,12 +121,7 @@ const promoteUnanimousLegacy = (record: string, legacy: string): void => {
   }
 }
 
-const profilePref = <T extends string>(
-  record: string,
-  legacy: string,
-  normalize: (v: string | null) => T,
-  isStock: (value: T) => boolean = () => false
-) => {
+const profilePref = <T extends string>(record: string, legacy: string, normalize: (v: string | null) => T) => {
   const stored = (profile: string): string | null => {
     promoteUnanimousLegacy(record, legacy)
 
@@ -158,16 +153,6 @@ const profilePref = <T extends string>(
         if (!mirror) {
           return
         }
-
-        if (isStock(value)) {
-          // Stock mirrored from another profile is no window-wide pick: the default profile would
-          // take it for its own. One the global slot already holds stays.
-          if (storedString(legacy) !== value) {
-            persistString(legacy, '')
-          }
-
-          return
-        }
       }
 
       const { default: overridden, ...rest } = storedStringRecord(record)
@@ -182,12 +167,7 @@ const profilePref = <T extends string>(
   }
 }
 
-export const skinPref = profilePref(
-  PROFILE_SKINS_KEY,
-  SKIN_KEY,
-  normalizeSkin,
-  name => name === defaultSkinName($portalShell.get())
-)
+export const skinPref = profilePref(PROFILE_SKINS_KEY, SKIN_KEY, normalizeSkin)
 export const modePref = profilePref(PROFILE_MODES_KEY, MODE_KEY, normalizeMode)
 
 // The bridge's local skin is only a fallback for the profile this window booted
@@ -213,8 +193,12 @@ const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()
 // An agent that only INHERITS the shell's stock theme has no pick either: its own
 // skin wins. Builds that saved a gateway's stock skin as the global pick left
 // that value behind, and it hid every agent's skin.
-const pickOver = (profile: string, saved: null | string, portalShell = $portalShell.get()): null | string =>
-  saved === defaultSkinName(portalShell) && !skinPref.own(profile) ? null : saved
+const pickOver = (profile: string, saved: null | string, portalShell = $portalShell.get()): null | string => {
+  // The redesign's stock theme reads as stock in classic too, which cannot paint it.
+  const stock = saved !== null && (saved === defaultSkinName(portalShell) || !skinInShell(saved, portalShell))
+
+  return stock && !skinPref.own(profile) ? null : saved
+}
 
 const effectiveSkin = (
   profile: string,

@@ -169,23 +169,12 @@ describe("an agent's own backend skin versus the window-wide pick", () => {
     expect(painted()).toBe('mono')
   })
 
-  it("does not count another agent's stock pick as the default agent's own", () => {
-    ingestBackendSkin({ name: 'mono', colors: {} }, { apply: false, profile: 'default' })
-    skinPref.assign('work', 'nous')
+  it('paints the agent skin in classic over the stock theme picked in the redesign', () => {
+    skinPref.assign('default', 'portal')
     mount()
-    expect(painted()).toBe('mono')
-
-    skinPref.assign('default', 'nous')
+    expect(painted()).toBe('nous')
     show('work')
-    expect(painted()).toBe('nous')
-    show('default')
-    expect(painted()).toBe('nous')
-
-    // Neither does it take the default agent's own stock pick away.
-    act(() => skinPref.assign('work', 'nous'))
-    show('work')
-    show('default')
-    expect(painted()).toBe('nous')
+    expect(painted()).toBe('forest')
   })
 
   it("keeps the saved theme of agents that are not on screen, a namesake's on another gateway included", () => {

@@ -85,8 +85,7 @@ describe('buildDesktopOverlay', () => {
     const neon = { name: 'agent-neon', colors: { background: '#262335', ui_accent: '#ff7edb', banner_text: '#f4eee4' } }
 
     try {
-      ingestBackendSkin(neon, { apply: true, background: true, profile: 'glam' })
-      skinPref.override('glam', neon.name)
+      ingestBackendSkin(neon, { apply: false, background: true, profile: 'glam' })
       expect(buildDesktopOverlay('glam').skin).toBe('agent-neon')
 
       // A pick whose theme was removed since is not a skin the archive carries.

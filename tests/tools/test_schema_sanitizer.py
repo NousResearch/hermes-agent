@@ -769,6 +769,14 @@ def test_a_cut_loop_keeps_the_other_fields_of_the_types_on_the_way_round():
         "B": {"type": "object", "properties": {"a": {}}, "required": ["a"]}}
 
 
+def test_a_cut_loop_keeps_a_definition_that_another_parameter_points_to():
+    out = cut_required_ref_loops([_tool("t", {
+        "type": "object", "required": ["v"],
+        "properties": {"v": {"$ref": "#", "$defs": {"x": {"type": "string"}}}, "w": {"$ref": "#/properties/v/$defs/x"}}})])
+    assert out[0]["function"]["parameters"]["properties"] == {
+        "v": {"$defs": {"x": {"type": "string"}}}, "w": {"$ref": "#/properties/v/$defs/x"}}
+
+
 def test_a_recursive_tool_keeps_parameters_named_like_schema_keywords_through_both_cleanups():
     """The Gemini loop cut and the format/pattern strip read schema positions only: names in a
     ``properties`` map and literal data are never keywords, in either order."""

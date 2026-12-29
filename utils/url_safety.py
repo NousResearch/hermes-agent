@@ -472,7 +472,8 @@ def refuse_cloud_metadata(httpx_mod: Any) -> Any:
     """httpx ``request`` hook for clients of *httpx_mod* (``httpx`` or ``httpx2``) that dial a configured
     or server-named URL: it never reaches a cloud metadata service. The address is checked on the open
     connection, before the request is sent, so a name that resolves there is refused too. Loopback, LAN
-    and other link-local servers stay reachable."""
+    and other link-local servers stay reachable. Behind a proxy only the host as named is checked: the
+    proxy resolves it."""
 
     async def hook(request: Any) -> None:
         def refuse(host: str) -> None:

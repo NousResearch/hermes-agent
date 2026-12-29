@@ -1,6 +1,6 @@
 """No MCP client request reaches a cloud metadata service, whoever named the address.
 
-``localhost`` stands in for the metadata host; the same loopback servers stay reachable as ``127.0.0.1``."""
+``localhost`` stands in for the metadata host by name; the resolved-address rows block ``127.0.0.1`` itself."""
 
 from __future__ import annotations
 

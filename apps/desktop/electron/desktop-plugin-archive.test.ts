@@ -139,6 +139,27 @@ describe('installing a plugin on a computer without git', () => {
     expect(JSON.parse(fs.readFileSync(installed(INSTALL_ORIGIN), 'utf8'))).toMatchObject({ sha: SHA })
   })
 
+  it('marks the page of a package as following the agent it is installed for', async () => {
+    const follower = JSON.stringify(['spark', 'default'])
+    serve(
+      () =>
+        new Response(
+          archive({
+            'accent/plugin.yaml': 'name: accent\nversion: 1.0.0\n',
+            'accent/__init__.py': 'def register(ctx): pass\n',
+            'accent/desktop/plugin.js': 'export default { id: "accent" }'
+          })
+        )
+    )
+
+    expect(await call('hermes:plugin:installDesktop', { sha: SHA, follower })).toMatchObject({ ok: true })
+    expect(JSON.parse(fs.readFileSync(installed(PACKAGE_MARKER), 'utf8'))).toMatchObject({
+      follows: follower,
+      package: 'accent',
+      sha: SHA
+    })
+  })
+
   it.each([
     ['another commit', () => archive({ 'accent/desktop/plugin.js': 'x' }, 'b'.repeat(40)), /not the commit/],
     ['a path out of the folder', () => archive({ 'accent/../../evil.js': 'x' }), /unsafe path/],

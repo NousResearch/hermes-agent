@@ -377,13 +377,24 @@ def _claim_result(result: dict, lock: threading.Lock, **values: Any) -> bool:
         return True
 
 
+def _state_mismatch(expected: str | None, got: str | None) -> bool:
+    """True when this flow knows its ``state`` and *got* is not it. Applies to error-shaped callbacks
+    too: a stray ``?error=x`` with a foreign state must not end the login. Bytes compare, so a
+    non-ASCII value misses instead of raising (``compare_digest`` on str refuses non-ASCII)."""
+    if expected is None:
+        return False
+    return got is None or not secrets.compare_digest(expected.encode(), got.encode())
+
+
 class _OAuthCallbackHandler(BaseHTTPRequestHandler):
     result_lock: threading.Lock
 
 
-def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
+def _make_callback_handler(expected_state: str | None = None) -> tuple[type[_OAuthCallbackHandler], dict]:
     """Fresh ``(HandlerClass, result_dict)`` per flow so concurrent flows don't stomp on each other. The
-    flow's writers share ``HandlerClass.result_lock``."""
+    flow's writers share ``HandlerClass.result_lock``. With *expected_state*, a callback carrying any
+    other state answers 400 and leaves the one-shot result unclaimed, so a stray or forged redirect
+    cannot end the login before the real one arrives."""
     result: dict[str, Any] = {"auth_code": None, "state": None, "error": None, "iss": None}
 
     class _Handler(_OAuthCallbackHandler):
@@ -400,6 +411,13 @@ def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
                 body = render_oauth_callback_page(
                     heading="Not found.",
                     subtitle="Return to Hermes Agent to continue.",
+                    status="error",
+                )
+            elif _state_mismatch(expected_state, parsed["state"]):
+                status = 400
+                body = render_oauth_callback_page(
+                    heading="This sign-in link is for a different or expired login.",
+                    subtitle="Return to Hermes Agent and finish the sign-in it is waiting for.",
                     status="error",
                 )
             elif not _claim_result(result, self.result_lock, auth_code=parsed["code"], state=parsed["state"],
@@ -468,45 +486,54 @@ def release_stdin() -> None:
         reader.join(timeout=2.0)
 
 
-def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, stop: threading.Event | None = None) -> None:
-    """Read one stdin line as an OAuth redirect (full URL, bare query, or a ``_SKIP_TOKENS`` word that
+def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, stop: threading.Event | None = None,
+                           expected_state: str | None = None) -> None:
+    """Read stdin lines as an OAuth redirect (full URL, bare query, or a ``_SKIP_TOKENS`` word that
     exits without auth) into *result*. Parse failures, EOF and interrupts are swallowed — best-effort
     fallback racing the HTTP listener, which stays primary. *lock* is the flow's handler ``result_lock``;
-    *stop* ends the wait once the flow is over."""
+    *stop* ends the wait once the flow is over. When *expected_state* is known (this flow's authorization
+    URL), a pasted callback of another login is refused and the reader keeps waiting for the matching
+    one instead of claiming success (#134964)."""
     lock, stop = lock or threading.Lock(), stop or threading.Event()
-    try:
-        while not _stdin_ready(0.1) and not stop.is_set():
-            pass
-        if stop.is_set():
+    while True:
+        try:
+            while not _stdin_ready(0.1) and not stop.is_set():
+                pass
+            if stop.is_set():
+                return
+            line = sys.stdin.readline()
+        except (KeyboardInterrupt, OSError, ValueError):
             return
-        line = sys.stdin.readline()
-    except (KeyboardInterrupt, OSError, ValueError):
-        return
-    line = (line or "").strip()
-    if not line or _result_taken(result):
-        return
-    if line.lower() in _SKIP_TOKENS:
-        if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
+        line = (line or "").strip()
+        if not line or _result_taken(result):
             return
-        print(
-            "  OAuth skipped. Run `hermes mcp login <server>` later to authenticate, "
-            "or set ``enabled: false`` on that server in config.yaml to disable persistently.",
-            file=sys.stderr)
+        if line.lower() in _SKIP_TOKENS:
+            if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
+                return
+            print(
+                "  OAuth skipped. Run `hermes mcp login <server>` later to authenticate, "
+                "or set ``enabled: false`` on that server in config.yaml to disable persistently.",
+                file=sys.stderr)
+            return
+        query = line.split("?", 1)[1] if "?" in line else line
+        try:
+            parsed = _parse_redirect_query(query.removeprefix("?"))
+        except (ValueError, TypeError):
+            print("  Could not parse pasted input as an OAuth redirect — ignoring.", file=sys.stderr)
+            continue
+        if not parsed["code"] and not parsed["error"]:
+            print("  Pasted input did not contain ``code=`` or ``error=`` — ignoring.", file=sys.stderr)
+            continue
+        if _state_mismatch(expected_state, parsed["state"]):
+            print("  This redirect belongs to a different or expired login, so it was ignored. "
+                  "Paste the one from the sign-in page opened above.", file=sys.stderr)
+            continue
+        if not _claim_result(result, lock, auth_code=parsed["code"], state=parsed["state"], error=parsed["error"],
+                             iss=parsed["iss"]):
+            return
+        if parsed["code"]:
+            print("  Got authorization code from paste — completing flow.", file=sys.stderr)
         return
-    query = line.split("?", 1)[1] if "?" in line else line
-    try:
-        parsed = _parse_redirect_query(query.removeprefix("?"))
-    except (ValueError, TypeError):
-        print("  Could not parse pasted input as an OAuth redirect — ignoring.", file=sys.stderr)
-        return
-    if not parsed["code"] and not parsed["error"]:
-        print("  Pasted input did not contain ``code=`` or ``error=`` — ignoring.", file=sys.stderr)
-        return
-    if not _claim_result(result, lock, auth_code=parsed["code"], state=parsed["state"], error=parsed["error"],
-                         iss=parsed["iss"]):
-        return
-    if parsed["code"]:
-        print("  Got authorization code from paste — completing flow.", file=sys.stderr)
 
 
 _SSH_HINT_PROXY = (
@@ -550,16 +577,20 @@ def _announce_authorization_url(
     print(f"  ({note})\n", file=sys.stderr)
 
 
-def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_host: str | None = None):
+def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_host: str | None = None,
+                           state_sink: dict | None = None):
     """Redirect handler closing over this flow's port (a closure keeps concurrent flows isolated).
     ``redirect_uri`` is a configured proxy callback (None for loopback) and only tailors the hint;
     ``redirect_host`` is the loopback hostname the provider will actually redirect to (see
     :func:`_resolve_redirect_uri`).
 
     Using a closure instead of a module-level port avoids cross-server state pollution
-    when multiple MCP servers run OAuth concurrently (fixes #44588).
+    when multiple MCP servers run OAuth concurrently (fixes #44588). ``state_sink``, shared with the
+    callback waiter, receives this flow's ``state`` from the authorization URL (#134964).
     """
     async def _redirect_handler(authorization_url: str) -> None:
+        if state_sink is not None:
+            state_sink["expected"] = _parse_redirect_query(urlparse(authorization_url).query)["state"]
         dashboard_flow = get_dashboard_oauth_flow()
         if dashboard_flow is not None:
             await dashboard_flow.publish_authorization_url(authorization_url)
@@ -651,7 +682,8 @@ async def _close_callback_server(server: HTTPServer) -> None:
         raise cancelled
 
 
-def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float = 300.0):
+def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float = 300.0,
+                          expected_state: dict | None = None):
     """Callback waiter bound to one flow's port. ``timeout`` is where ``oauth.timeout`` applies (mcp 2.0
     dropped the provider's own). ``cimd_url`` only tailors the timeout message: a server refusing the
     document aborts at the authorization endpoint, so no redirect arrives and a bare "timed out" would
@@ -668,7 +700,8 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
         _raise_if_non_interactive(
             "OAuth callback requires an interactive session but none is available (non-interactive/background "
             "context); skipping browser authorization without binding a callback listener.")
-        handler_cls, result = _make_callback_handler()
+        flow_state = expected_state.get("expected") if expected_state else None
+        handler_cls, result = _make_callback_handler(flow_state)
         server = _start_callback_server(port, handler_cls)
         # serve_forever/shutdown, not a bare handle_request thread: a thread parked in handle_request's
         # select() keeps the listening socket alive past server_close() (the kernel holds the file for
@@ -682,7 +715,7 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
                 "Type ``skip`` + Enter to continue without this server:",
                 file=sys.stderr, flush=True)
             reader = threading.Thread(
-                target=_paste_callback_reader, args=(result, handler_cls.result_lock, paste_done), daemon=True)
+                target=_paste_callback_reader, args=(result, handler_cls.result_lock, paste_done, flow_state), daemon=True)
             _paste_readers[reader] = paste_done
             reader.start()
         elapsed = 0.0
@@ -809,7 +842,7 @@ def _configure_callback_port(cfg: dict, storage: HermesTokenStorage | None = Non
     # A pre-registered client with a pinned ``redirect_port`` (no DCR; the vendor matches the registered
     # loopback URI exactly) keeps its loopback listener even under the dashboard/Desktop flow: the
     # dashboard's own callback URL was never registered with the vendor, so that flow could not complete.
-    pinned_loopback = bool(cfg.get("client_id") and cfg.get("redirect_port"))
+    pinned_loopback = bool(cfg.get("client_id") and cfg.get("redirect_port")) or cfg.get("_pinned_loopback", False)
     if dashboard_flow is not None and not pinned_loopback:
         cfg["_resolved_port"] = 0
         cfg["redirect_uri"] = cfg.get("redirect_uri") or dashboard_flow.redirect_uri
@@ -902,12 +935,39 @@ def _client_identity_changed(existing: Any, new_client_id: str, new_client_secre
     return existing["client_id"] != new_client_id or (existing.get("client_secret") or None) != (new_client_secret or None)
 
 
+def unset_client_refs(cfg: dict) -> list[str]:
+    """The ``${VAR}`` references in ``client_id`` / ``client_secret`` that name no set variable. A rendered
+    value says itself whether it resolved: a set variable may hold text that looks like a reference."""
+    from tools.mcp.transport import _ENV_VAR_PATTERN, _RenderedStr  # health: allow PLC0415 -- transport loads the MCP runtime
+    values = [value for key in ("client_id", "client_secret") if isinstance(value := cfg.get(key), str)
+              and not (isinstance(value, _RenderedStr) and not value.missed)]
+    return sorted({match.group(0) for value in values for match in _ENV_VAR_PATTERN.finditer(value)})
+
+
+def drop_unset_client(cfg: dict, server_name: str) -> dict:
+    """Drop the configured client from *cfg* when its id or secret references an unset variable.
+
+    A process that never loaded the profile's ``.env`` still sees the literal ``${VAR}``. That is not a
+    client: storing it would replace the registered one and discard its sign-in, and a login would send it
+    to the authorization server (#108253). Both keys go, because an id without its secret reads as a
+    changed client. A stored client keeps working; a new login takes the unconfigured path."""
+    if refs := unset_client_refs(cfg):
+        logger.warning("MCP OAuth '%s': oauth.client_id/client_secret reference %s, which is not set in this profile's "
+                       ".env or secret source; ignoring the configured client. A stored sign-in is kept.",
+                       server_name, ", ".join(refs))
+        # A card sign-in chose its callback receiver from the written config, before variables resolved.
+        cfg["_pinned_loopback"] = bool(cfg.get("client_id") and cfg.get("redirect_port"))
+        cfg.pop("client_id", None)
+        cfg.pop("client_secret", None)
+    return cfg
+
+
 def configured_client_drops_sign_in(storage: HermesTokenStorage, cfg: dict) -> bool:
     """True when the next connection discards *storage*'s tokens because the config now names another OAuth
     client (``_maybe_preregister_client``), so the stored sign-in is not one the user can keep using."""
     client_id = cfg.get("client_id")
     existing = _read_json(storage._client_info_path())
-    if not client_id or existing is None or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
+    if not client_id or existing is None or unset_client_refs(cfg) or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
         return False
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     issuer = existing.get("issuer") if existing.get("client_id") != client_id else None
@@ -1179,7 +1239,7 @@ async def _authorize(client, provider, cfg):
     if context.client_metadata.scope:
         data["scope"] = context.client_metadata.scope
     data.update(google_offline_access_params(context))
-    data, headers = context.prepare_token_auth(data, {})
+    data, headers = context.prepare_token_auth(data, {"Accept": "application/json"})  # GitHub: form-encoded otherwise
     response = await client.post(str(context.oauth_metadata.device_authorization_endpoint), data=data, headers=headers)
     authorization = _payload(response, "Device authorization")
     for key in ("device_code", "user_code", "verification_uri"):

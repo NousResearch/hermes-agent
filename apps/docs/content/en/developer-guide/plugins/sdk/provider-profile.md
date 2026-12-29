@@ -54,6 +54,7 @@ ProviderProfile(
     model_capabilities: dict[str, dict[str, Any]] = dict(),
     *,
     supports_streaming: bool | None = None,
+    recheck_signed_out: Callable[[Any], Any] | None = None,
     prompt_cache_max_ttl: str | None = None,
     prompt_cache_markers_from_catalog: bool = False,
     prompt_cache_spec: str | None = None,

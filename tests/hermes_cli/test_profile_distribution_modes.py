@@ -280,6 +280,11 @@ def test_update_keeps_entries_shared_with_a_team_in_the_teams_group(profile_env,
         path.chmod(0o755)
     (source.parent / "added/SKILL.md").write_text("new\n", encoding="utf-8")
     (source / "new/deep/b.md").write_text("new\n", encoding="utf-8")
+    # Linux gives a new file the folder's group only when the folder is setgid, macOS always does.
+    created = skills / "created-by-hand"
+    created.touch()
+    group_of_new_files = created.stat().st_gid
+    created.unlink()
 
     for _ in range(2):
         update_distribution("target")
@@ -289,8 +294,8 @@ def test_update_keeps_entries_shared_with_a_team_in_the_teams_group(profile_env,
         # The package is setgid, so what the update adds to it is the team's too.
         assert {path.stat().st_gid for path in (package / "new").rglob("*")} == {team_gid}
         assert [_mode(package / name) for name in ("new", "new/deep")] == [0o2755] * 2
-        in_team = (skills / "added/SKILL.md").stat().st_gid == team_gid
-        assert (in_team, _mode(skills / "added")) == ((True, 0o2755) if skills_mode & stat.S_ISGID else (False, 0o755))
+        assert (skills / "added/SKILL.md").stat().st_gid == group_of_new_files
+        assert _mode(skills / "added") == (0o2755 if skills_mode & stat.S_ISGID else 0o755)
 
 
 @pytest.mark.platforms("posix")

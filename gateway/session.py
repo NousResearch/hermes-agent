@@ -1662,6 +1662,14 @@ class SessionStore(
         with self._lock:
             return next((e for e in self._entries.values() if e.session_id == session_id), None)
 
+    def session_keys_for(self, session_id: str) -> list[str]:
+        """Every session key routed to *session_id*: ``/resume`` can put several chats on one conversation."""
+        if not session_id:
+            return []
+        self._ensure_loaded()
+        with self._lock:
+            return [e.session_key for e in self._entries.values() if e.session_id == session_id]
+
     def lookup_by_session_key(self, session_key: str) -> Optional[SessionEntry]:
         """Return the persisted routing entry for an exact session key."""
         if not session_key:

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, FrozenSet, Iterable, Optional
 
-from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, identity_of, receiving_bridge_home
 from gateway.whatsapp_identity import whatsapp_principals
 
 # Read-only floor every allowed user keeps under gating, so a non-admin can still discover what
@@ -270,6 +270,18 @@ def is_private_chat(source: Any) -> bool:
             and platform not in BROADCAST_DM_PLATFORMS)
 
 
+def primary_profile(runner: Any) -> str:
+    return getattr(runner, "_primary_profile_name", None) or "default"
+
+
+def authorizing_profile(runner: Any, source: Any) -> str:
+    """The profile whose config decides ``source``'s admins under ``multiplex_profiles``: the receiving
+    bot's. What an admin check opens must be scoped to this profile, not to the one running the turn."""
+    identity = identity_of(source)
+    owner = identity.transport_profile if identity is not None else getattr(source, "profile", None)
+    return owner or primary_profile(runner)
+
+
 def policy_for_runner_source(runner: Any, source: Any) -> SlashAccessPolicy:
     """Slash-gating policy from the profile whose bot received ``source``.
 
@@ -282,12 +294,8 @@ def policy_for_runner_source(runner: Any, source: Any) -> SlashAccessPolicy:
     config = getattr(runner, "config", None)
     if not getattr(config, "multiplex_profiles", False) or source is None:
         return policy_for_source(config, source)
-    from gateway.session_identity import identity_of
-
-    identity = identity_of(source)
-    owner = identity.transport_profile if identity is not None else getattr(source, "profile", None)
-    primary = getattr(runner, "_primary_profile_name", None) or "default"
-    if owner and owner != primary:
+    owner = authorizing_profile(runner, source)
+    if owner != primary_profile(runner):
         config = (getattr(runner, "_profile_configs", None) or {}).get(owner)
         if config is None:
             return _FAIL_CLOSED_POLICY

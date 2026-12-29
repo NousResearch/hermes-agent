@@ -164,23 +164,102 @@ def test_an_editor_save_does_not_work_in_a_folder_put_in_place_of_its_own(tmp_pa
 
 
 @pytest.mark.platforms("posix")
-def test_an_editor_save_drops_what_others_put_in_its_staging_folder(tmp_path):
-    """An ACL the parent hands down can let another account in until the folder is locked."""
-    folder, other, seen = tmp_path / "shared", tmp_path / "other.txt", tmp_path / "seen"
+def test_an_editor_save_changes_nothing_in_a_filled_folder_put_in_place_of_its_own(tmp_path):
+    """The account's own folder, moved there by somebody else: its "new" is not the save's to delete."""
+    folder, other = tmp_path / "shared", tmp_path / "other"
     folder.mkdir()
-    other.write_text("other\n", encoding="utf-8")
-    other.chmod(0o600)
+    other.mkdir()
+    other.chmod(0o755)
+    (other / "new").write_text("other\n", encoding="utf-8")
     shell, target = _RemoteShell(folder), folder / "notes.txt"
     target.write_text("old\n", encoding="utf-8")
-    target.chmod(0o755)
-    _spy(shell, tmp_path / "bin", "mkdir",
-         f'PATH="$REAL_PATH"; mkdir "$@" && chmod 777 "$1" && ln -s "{other}" "$1/new"; exit')
+    _spy(shell, tmp_path / "bin", "mkdir", f'PATH="$REAL_PATH"; mkdir "$@" && rmdir "$1" && mv "{other}" "$1"; exit')
+    assert _editor_save(shell, str(target), "new\n") == "EIO"
+    assert target.read_text(encoding="utf-8") == "old\n"
+    moved = next(folder.glob(".notes.txt.hermes-tmp-*"))
+    assert stat.S_IMODE(moved.stat().st_mode) == 0o755
+    assert (moved / "new").read_text(encoding="utf-8") == "other\n"
+
+
+@pytest.mark.platforms("posix")
+def test_an_editor_save_locks_a_staging_folder_that_others_may_enter(tmp_path):
+    """An ACL the parent hands down can let another account in until the folder is locked."""
+    folder, seen = tmp_path / "shared", tmp_path / "seen"
+    folder.mkdir()
+    shell, target = _RemoteShell(folder), folder / "notes.txt"
+    target.write_text("old\n", encoding="utf-8")
+    _spy(shell, tmp_path / "bin", "mkdir", 'PATH="$REAL_PATH"; mkdir "$@" && chmod 777 "$1"; exit')
     _spy(shell, tmp_path / "bin2", "wc", f'ls -ld "{folder}"/.notes.txt.hermes-tmp-* > "{seen}"')
     assert not _editor_save(shell, str(target), "new\n")
     assert seen.read_text(encoding="utf-8").replace("S", "-").startswith("drwx------")
-    assert other.read_text(encoding="utf-8") == "other\n"
-    assert stat.S_IMODE(other.stat().st_mode) == 0o600
+
+
+def _own_nothing(shell):
+    """A mount that reports one fixed owner for everything: no file is ever the account's own."""
+    run = shell.execute
+    shell.execute = lambda command, *args, **kwargs: run(
+        f'[() {{ builtin [ "$1" != -O ] && builtin [ "$@"; }}\n{command}', *args, **kwargs)
+
+
+def _no_dev_fd(shell):
+    """A chroot without /proc, where /dev/fd leads nowhere."""
+    run = shell.execute
+    shell.execute = lambda command, *args, **kwargs: run(
+        f'[() {{ builtin [ "${{@/#\\/dev\\/fd\\//{shell.cwd}/none/}}"; }}\n{command}', *args, **kwargs)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("host", [lambda shell: None, _own_nothing, _no_dev_fd])
+@pytest.mark.parametrize("kind", ["file", "link", "dangling link", "link to a pipe"])
+def test_an_editor_save_writes_only_to_a_file_it_created(tmp_path, host, kind):
+    """Somebody puts a "new" in the staging folder after the look inside, before the save's own."""
+    folder, other, seen = tmp_path / "shared", tmp_path / "other", tmp_path / "seen"
+    folder.mkdir()
+    shell, target = _RemoteShell(folder), folder / "notes.txt"
+    target.write_text("old\n", encoding="utf-8")
+    if kind != "dangling link":
+        other.write_text("other\n", encoding="utf-8")
+    plant = {
+        "file": "echo other > new",
+        "link to a pipe": f'mkfifo "{tmp_path}/pipe"; cat "{tmp_path}/pipe" > "{seen}" 2>/dev/null & ln -s "{tmp_path}/pipe" new',
+    }.get(kind, f'ln -s "{other}" new')
+    _spy(shell, tmp_path / "bin", "ls", f"{plant}\nexit")
+    host(shell)
+    assert _editor_save(shell, str(target), "text\n") == "EIO"
+    assert target.read_text(encoding="utf-8") == "old\n"
+    assert not target.is_symlink()
+    if kind == "dangling link":
+        assert not other.exists()
+    else:
+        assert other.read_text(encoding="utf-8") == "other\n"
+    assert not seen.exists() or not seen.read_text(encoding="utf-8")
+
+
+@pytest.mark.platforms("posix")
+def test_an_editor_save_works_where_the_account_owns_no_file(tmp_path):
+    """It saves, but gives no file away: whoever owns the staging folder could swap what is in it."""
+    folder, seen = tmp_path / "mount", tmp_path / "seen"
+    folder.mkdir()
+    shell, target = _RemoteShell(folder), folder / "notes.txt"
+    target.write_text("old\n", encoding="utf-8")
+    for program in ("chown", "chmod"):
+        _spy(shell, tmp_path / "bin", program, f'echo called > "{seen}"')
+    _own_nothing(shell)
+    assert not _editor_save(shell, str(target), "new\n")
+    assert not seen.exists()
     assert target.read_text(encoding="utf-8") == "new\n"
+    assert [p.name for p in folder.iterdir()] == ["notes.txt"]
+
+
+@pytest.mark.platforms("posix")
+def test_an_editor_save_works_without_dev_fd(tmp_path):
+    shell, target = _RemoteShell(tmp_path), tmp_path / "deploy.sh"
+    target.write_text("old\n", encoding="utf-8")
+    target.chmod(0o755)
+    _no_dev_fd(shell)
+    assert not _editor_save(shell, str(target), "new\n")
+    assert target.read_text(encoding="utf-8") == "new\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
 @pytest.mark.platforms("posix")

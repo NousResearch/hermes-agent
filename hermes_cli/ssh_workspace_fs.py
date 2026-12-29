@@ -341,22 +341,32 @@ trap 'rmdir "$stage" 2>/dev/null' EXIT HUP INT TERM
 cd -P -- "$stage" || exit 1
 # Not the shell's own pwd, which may answer from memory: a link put here meanwhile leads to another name.
 real=$(env pwd -P) && [ "${{real##*/}}" = "${{stage##*/}}" ] || exit 1
-trap 'rm -f new; rmdir "$stage" 2>/dev/null' EXIT HUP INT TERM
-# An ACL inherited from the parent may let others in, so lock the folder and drop what they put there.
+# The folder just made is empty; one that is not was moved here in its place, so change nothing in it.
+[ -z "$(ls -A)" ] || exit 1
+# An ACL inherited from the parent may let others in, so lock the folder.
 # Where that fails (a mount with fixed owners) the new file is saved without the old one's owner and mode.
 locked= meta=
-[ -O . ] && chmod go-rwx . 2>/dev/null && rm -f new && locked=1
+[ -O . ] && chmod go-rwx . 2>/dev/null && locked=1
 if [ -f "$target" ]; then
   # GNU, then BSD stat; a link gives its file's. Neither: no editor could open the file (reads need its size).
   meta=$(stat -L -c '%a %u:%g' "$target" 2>/dev/null || stat -L -f '%Mp%Lp %u:%g' "$target" 2>/dev/null) || exit 1
   mode=${{meta%% *}} owner=${{meta##* }}
   plain=$(printf %o $((0$mode & 0777)))
+  # The file that replaces a link goes to the linked file's owner: who could read and edit it still can.
   [ ! -L "$target" ] || mode=$plain
   # Created with the old file's readers and no others, so a refused chmod neither adds nor removes any.
   umask "$(printf %o $((0177 & ~0$mode)))"
 fi
+# Where the folder could not be locked, others may still put a "new" here. noclobber refuses a file or a
+# link to one, but opens a device or pipe: hence the look at what was opened, before any text goes to it.
+# A host with no /dev/fd (a chroot without /proc) can only look at the name.
+set -C
+{{
+  trap 'rm -f new; rmdir "$stage" 2>/dev/null' EXIT HUP INT TERM
+  if [ -e /dev/fd/1 ]; then [ -f /dev/fd/1 ]; else [ -f new ] && [ ! -L new ]; fi && cat
+}} > new || exit 1
 # A dropped connection looks like the end of the content to cat: swap only the whole of it.
-cat > new && [ "$(wc -c < new)" -eq {encoded_size} ] || exit 1
+[ "$(wc -c < new)" -eq {encoded_size} ] || exit 1
 if [ -n "$locked" ] && [ -n "$meta" ]; then
   # As far as the account may: the owner, else the group alone and no set-id bits, which would act for
   # another account than before. Mode last: a change of owner clears them.

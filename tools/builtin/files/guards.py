@@ -27,7 +27,7 @@ from approval import preapproved
 from agent.file_safety import (
     deny_key, deny_path_under, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path,
     write_approval_key)
-from agent.skill_utils import get_all_skills_dirs
+from agent.skill_utils import get_all_skills_dirs, get_skill_create_dir
 from approval.write_approval import MEMORY, SKILLS, write_approval_enabled
 from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home, named_profile_home
@@ -139,20 +139,32 @@ def _same_existing_file(path: str, other: str) -> bool:
 # terminal is not covered.
 _WRITE_APPROVAL_REFUSALS = {
     SKILLS: ("skills.write_approval is on, so write_file and patch cannot change skill files directly. Make the "
-             "change with skill_manage instead: it is held for the user's review. Don't work around it."),
+             "change with skill_manage instead: it is held for the user's review. Don't work around it; if that "
+             "tool cannot make the change, tell the user what you would change."),
     MEMORY: ("memory.write_approval is on, so write_file and patch cannot change MEMORY.md or USER.md directly. "
-             "Make the change with the memory tool instead: the user approves it first. Don't work around it."),
+             "Make the change with the memory tool instead: the user approves it first. Don't work around it; if "
+             "that tool cannot make the change, tell the user what you would change."),
 }
 _MEMORY_FILES = ("MEMORY.md", "USER.md")
 
 
 def _write_approval_store(candidates: tuple[str, ...]) -> str | None:
-    """The gated store (``SKILLS`` / ``MEMORY``) of the ACTIVE profile a write lands in, else None:
-    a skills directory (the profile's own and every configured one), or a built-in memory file."""
-    if any(deny_path_under(path, os.path.realpath(root)) for root in get_all_skills_dirs() for path in candidates):
-        return SKILLS
-    memory_files = {deny_key(os.path.realpath(get_hermes_home() / "memories" / name)) for name in _MEMORY_FILES}
-    return MEMORY if any(deny_key(path) in memory_files for path in candidates) else None
+    """The store (``SKILLS`` / ``MEMORY``) of the ACTIVE profile whose gate is ON and that a write lands
+    in, else None: a skills directory (the profile's own and every configured one), or a built-in
+    memory file. The settings are read first: with one off, its store is never looked up."""
+    gated = [store for store in (SKILLS, MEMORY) if write_approval_enabled(store)]
+    # Links are followed on the target as well as the store: a Windows path is anchored without resolving them.
+    paths = {*candidates, *(os.path.realpath(c) for c in candidates)}
+    if SKILLS in gated:
+        # skill_manage puts a new skill in create_dir, which the listing leaves out until it exists.
+        roots = [*get_all_skills_dirs(), *filter(None, [get_skill_create_dir()])]
+        if any(deny_path_under(path, os.path.realpath(root)) for root in roots for path in paths):
+            return SKILLS
+    if MEMORY in gated:
+        memory_files = {deny_key(os.path.realpath(get_hermes_home() / "memories" / name)) for name in _MEMORY_FILES}
+        if any(deny_key(path) in memory_files for path in paths):
+            return MEMORY
+    return None
 
 
 def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None:
@@ -203,7 +215,7 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     from tools.skill_lock import path_refusal
     if reason := path_refusal(candidates):
         return f"Refusing to write to {filepath}: {reason}"
-    if (store := _write_approval_store(candidates)) and write_approval_enabled(store):
+    if store := _write_approval_store(candidates):
         return f"Refusing to write to {filepath}: {_WRITE_APPROVAL_REFUSALS[store]}"
     return None
 

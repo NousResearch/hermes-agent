@@ -402,8 +402,9 @@ The gate covers writes made through the `memory` tool. While it is on, the gener
 file tools (`write_file`, `patch`) refuse to edit `MEMORY.md` / `USER.md` directly
 and point the agent to the `memory` tool. It is not a file-system lock: in a
 foreground turn the terminal can still edit those files. The background review
-cannot by default: its tool whitelist denies those write tools, so its saves
-reach the gate unless you name one in `auxiliary.background_review.extra_tools`
+cannot by default: its tool whitelist has no terminal, so its saves reach the
+gate unless `auxiliary.background_review.extra_tools` gives it a tool that
+writes files itself
 (see [below](#allowing-a-narrowly-scoped-extra-review-tool-extra_tools)).
 
 A staged `patch` or `remove` (the background review stages these even with the

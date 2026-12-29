@@ -969,3 +969,23 @@ def test_write_approval_gate_covers_configured_skill_dirs_and_the_active_profile
         assert "write_approval is on" not in (_j(write_file_tool(str(launch_skill), "x\n", task_id="tgate")).get("error") or "")
     finally:
         reset_hermes_home_override(token)
+
+
+def test_write_approval_gate_covers_a_create_dir_that_does_not_exist_yet(tmp_path, monkeypatch):
+    """skill_manage creates new skills in ``skills.create_dir``; the first one written there is held too."""
+    _bind_local(monkeypatch, tmp_path)
+    create_dir = tmp_path / "team-skills"
+    _write_approval_home(tmp_path / ".hermes", skills=True, memory=False, extra=f"  create_dir: '{create_dir}'\n")
+    refused = _j(write_file_tool(str(create_dir / "first" / "SKILL.md"), "changed\n", task_id="tgate"))
+    assert "skills.write_approval is on" in (refused.get("error") or ""), refused
+    assert not create_dir.exists()
+
+
+@pytest.mark.parametrize("broken", ['  external_dirs: ["bad\\0dir"]\n', '  create_dir: "bad\\0dir"\n'], ids=["external_dirs", "create_dir"])
+def test_write_approval_gate_off_never_reads_the_skill_directories(tmp_path, monkeypatch, broken):
+    """With both settings off, a skills setting that cannot be listed leaves every write as it was."""
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=False, memory=False, extra=broken)
+    for target in (tmp_path / "plain.txt", home / "skills/demo/notes.md"):
+        assert not _j(write_file_tool(str(target), "fine\n", task_id="tgate")).get("error"), target
+        assert target.read_text(encoding="utf-8") == "fine\n"

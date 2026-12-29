@@ -116,8 +116,10 @@ describe('MarkdownLink filesystem hrefs', () => {
   it('keeps a relative link inert in text not written in this chat, such as a room or report', () => {
     render(<MessageTextContent text="See [guide](docs/guide.md) and [report](/home/user/report.md)" />)
 
-    expect(screen.getAllByRole('button', { name: 'Open preview' })).toHaveLength(1)
-    expect(screen.getByText('guide')).toBeTruthy()
+    expect(screen.getByText('guide').closest('a, button')).toBeNull()
+    expect(screen.getByRole('link', { name: 'report' }).getAttribute('href')).toBe('/home/user/report.md')
+    expect(screen.getAllByRole('link')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Open preview' })).toBeNull()
   })
 
   // Cases proposed by @hierophantos in #126734.

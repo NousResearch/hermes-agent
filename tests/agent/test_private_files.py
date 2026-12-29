@@ -100,3 +100,15 @@ def test_a_trajectory_file_the_user_opened_up_stays_so(home):
     path.chmod(0o640)
     _trajectory(home)
     assert _mode(path) == 0o640 and len(path.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_the_tui_launcher_tells_the_client_which_rule_applies(home, monkeypatch):
+    """The TUI writes its ``/save`` file itself (``ui-tui/src/lib/sessionExport.ts``)."""
+    from hermes_cli.main_tui_launch import _apply_tui_python_env
+
+    env = {"HERMES_CWD": str(home)}
+    _apply_tui_python_env(env)
+    assert env["HERMES_TUI_OWNER_ONLY_FILES"] == "1"
+    monkeypatch.setenv("HERMES_MANAGED", "nixos")
+    _apply_tui_python_env(env)
+    assert env["HERMES_TUI_OWNER_ONLY_FILES"] == "0"

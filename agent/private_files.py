@@ -13,10 +13,14 @@ from pathlib import Path
 from hermes_constants import _container_or_chmod_skipped, get_managed_system
 
 
+def files_are_shared() -> bool:
+    """Whether this install shares its files between accounts."""
+    return get_managed_system() is not None or _container_or_chmod_skipped()
+
+
 def owner_only_opener(path: str, flags: int) -> int:
     """For ``open(..., opener=owner_only_opener)``."""
-    shared = get_managed_system() is not None or _container_or_chmod_skipped()
-    return os.open(path, flags, 0o666 if shared else 0o600)
+    return os.open(path, flags, 0o666 if files_are_shared() else 0o600)
 
 
 def write_private_text(path: Path, text: str) -> None:

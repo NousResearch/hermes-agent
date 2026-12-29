@@ -313,14 +313,17 @@ def _safe_tui_cwd(env: Optional[dict] = None) -> str:
 
 
 def _apply_tui_python_env(env: dict) -> None:
-    """Pin the TUI's Python helpers to this process's tree and interpreter; repair its cwd.
+    """Pin the TUI's Python helpers to this process's tree and interpreter; repair its cwd; tell it
+    whether the conversation files it writes itself are owner-only here.
 
     Inherited values name whatever shell launched us (a checkout's dev shell exports both),
     and the gateway child must run the code and interpreter of the Hermes that spawned it.
     """
+    from agent.private_files import files_are_shared
     from hermes_cli.main import PROJECT_ROOT
     env["HERMES_PYTHON_SRC_ROOT"] = str(PROJECT_ROOT)
     env["HERMES_PYTHON"] = sys.executable
+    env["HERMES_TUI_OWNER_ONLY_FILES"] = "0" if files_are_shared() else "1"
 
     cwd = str(env.get("HERMES_CWD") or "").strip()
     if not cwd or not Path(cwd).is_dir():

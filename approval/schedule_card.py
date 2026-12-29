@@ -61,7 +61,7 @@ def number_required_approvals(session_key: str) -> list[tuple[int, dict]]:
     that asks which one. An entry keeps its number and a session never gives one out twice, so a number read
     off an older list never names another command."""
     with _lock:
-        required = [e for e in _gateway_queues.get(session_key, []) if not is_optional_card(e.data)]
+        required = [e for e in live_entries(_gateway_queues.get(session_key, [])) if not is_optional_card(e.data)]
         for entry in required:
             if entry.typed_number is None:
                 entry.typed_number = _numbers_given[session_key] = _numbers_given.get(session_key, 0) + 1

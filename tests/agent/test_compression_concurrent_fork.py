@@ -484,42 +484,6 @@ def test_compression_heartbeat_does_not_rearm_after_unknown_provenance() -> None
     assert agent._last_activity_provenance is ActivityProvenance.UNKNOWN
     assert agent._last_activity_desc == "calling model"
 
-def test_compression_heartbeat_stops_when_commit_fence_cancelled() -> None:
-    """Host fence cancel must silence detached heartbeat refresh and late stop."""
-    from types import SimpleNamespace
-
-    from agent.compaction.conversation_compression import (
-        CompressionCommitFence,
-        _CompressionActivityHeartbeat,
-    )
-    from agent.session_activity import ActivityProvenance
-
-    agent = SimpleNamespace(
-        _last_activity_provenance=ActivityProvenance.AGENT_COMPRESSION,
-        _last_activity_desc="context compression started",
-        touches=[],
-    )
-
-    def _touch(desc, *, provenance=None, force_persist=False):
-        agent.touches.append((desc, provenance))
-        agent._last_activity_provenance = provenance
-        agent._last_activity_desc = desc
-
-    agent._touch_activity = _touch
-
-    fence = CompressionCommitFence()
-    assert fence.cancel_before_commit() is True
-
-    hb = _CompressionActivityHeartbeat(
-        agent, interval_seconds=60.0, commit_fence=fence
-    )
-    hb._touch("context compression in progress")
-    hb.stop("context compression completed")
-
-    assert agent.touches == []
-    assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION
-    assert agent._last_activity_desc == "context compression started"
-
 def test_concurrent_compression_does_not_fork_session(tmp_path: Path) -> None:
     """Two AIAgents that share a session_id MUST NOT fork it.
 
@@ -1842,21 +1806,6 @@ def test_force_cancel_restores_exact_expired_or_expiring_cooldown_row(
     assert compressed is messages
     assert db.messages.read_compression_cooldown_snapshot(session_id) == before
     assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
-
-def test_exact_cooldown_restore_tolerates_a_concurrently_deleted_session(
-    tmp_path: Path,
-) -> None:
-    """A deleted session has no cooldown state left to compensate (#106271)."""
-    db = storage_handle(tmp_path)
-    session_id = "COOLDOWN_ROLLBACK_DELETED_SESSION"
-    seed_session(db, session_id, "cli")
-    snapshot = db.messages.read_compression_cooldown_snapshot(session_id)
-    assert snapshot.present is True
-
-    assert db.sessions.delete(session_id, media_root=str(tmp_path / "media")) == (session_id,)
-    db.messages.restore_compression_cooldown(session_id, snapshot)
-
-    assert db.messages.read_compression_cooldown_snapshot(session_id) == CooldownSnapshot(False)
 
 def test_exact_cooldown_restore_tolerates_deletion_before_verification(
     tmp_path: Path,

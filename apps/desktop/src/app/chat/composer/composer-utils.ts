@@ -222,6 +222,8 @@ export interface TriggerAcceptInput {
   key: string
   kind: TriggerState['kind']
   query: string
+  /** Shift is held: the keystroke belongs to the editor (Shift+Enter newline, Shift+Space space). */
+  shiftKey?: boolean
 }
 
 /**
@@ -234,16 +236,25 @@ export interface TriggerAcceptInput {
  * pre-highlighted row would swap the prose the user is mid-sentence on for a
  * subcommand they never chose. Enter still accepts once the user has arrowed
  * to a row deliberately, so the highlight never lies about what Enter will do.
+ * Shifted Enter/Space (newline, literal space) always belong to the editor.
  */
 export function acceptsTriggerCompletion({
   activeExplicit,
   freeTextArgStage,
   key,
   kind,
-  query
+  query,
+  shiftKey = false
 }: TriggerAcceptInput): boolean {
   if (key === 'Tab') {
     return true
+  }
+
+  // Shift+Enter is the composer's newline and Shift+Space a literal space: the
+  // editor must get them, never the highlighted row, even when the user has
+  // arrowed to it or is past a free-text argument.
+  if (shiftKey) {
+    return false
   }
 
   if (key === 'Enter') {

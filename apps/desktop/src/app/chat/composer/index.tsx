@@ -1218,7 +1218,8 @@ export const ChatBar = memo(function ChatBar({
         freeTextArgStage: slashFreeTextArgStage,
         key: event.key,
         kind: trigger.kind,
-        query: trigger.query
+        query: trigger.query,
+        shiftKey: event.shiftKey
       })
 
       if (accept) {

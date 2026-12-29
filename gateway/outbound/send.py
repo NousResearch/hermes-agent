@@ -10,6 +10,7 @@ import re
 
 logger = logging.getLogger(__name__)
 
+from gateway.outbound.policy import outbound_send_block
 from gateway.outbound.targets import (
     _HOME_CHANNEL_ENV_OVERRIDES, resolve_send_target, unknown_platform_error,
 )
@@ -207,8 +208,11 @@ def _handle_send(args):
     # REST target, so an attested parent must not vouch for an arbitrary thread.
     _relay_denial = _authorize_relay_target(platform_name, chat_id, thread_id,
                                             native_token=getattr(pconfig, "token", None))
-    if _relay_denial:
-        return tool_error(_relay_denial)
+    # Then pre_outbound_send_policy, on that resolved and authorized destination, before any send lane.
+    blocked = not _relay_denial and outbound_send_block(
+        "send", platform_name, chat_id, thread_id, cleaned_message, media_files)
+    if _relay_denial or blocked:
+        return tool_error(_relay_denial or f"Blocked by policy: {blocked}")
 
     try:
         # Only custom plugin handlers receive the complete typed request. ``mentions`` is only for platforms

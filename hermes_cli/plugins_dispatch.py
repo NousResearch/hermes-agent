@@ -57,10 +57,11 @@ _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "pre_background_review": ("session_id",),
     "pre_command": ("session_key",), "post_compaction": ("session_id",), "on_session_open": ("session_id",),
     "pre_model_call_policy": ("api_request_id", "session_id"),
+    "pre_outbound_send_policy": ("send_id",),
 }
 
-# Policy hooks: timeout / still-running must fail closed (block the tool or the model request).
-_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call", "pre_model_call_policy"}
+# Policy hooks: timeout / still-running must fail closed (block the tool, the model request or the send).
+_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call", "pre_model_call_policy", "pre_outbound_send_policy"}
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
 _HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.

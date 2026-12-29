@@ -18,6 +18,8 @@ _MOVED = [f for f in LEFT_CORE if f.platform and f.platform not in Platform._val
 def _no_discovery(monkeypatch):
     # The test home has no plugins; discovery must not register (or drop) the stand-in entry below.
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda *a, **k: None)
+    # Nor may the lazy discovery behind a hook check run: every corpus case is a home it has not seen.
+    monkeypatch.setattr("hermes_cli.plugins.PluginManager.discover_and_load", lambda *a, **k: None)
 
 
 def _config(name=None):

@@ -1961,9 +1961,10 @@ def _deliver_result(
             reached += not local_error
             continue
 
+        if _preflight.target_blocked_by_policy(job, target, cleaned_delivery_content, media_files, delivery_errors):
+            continue  # final for this target: neither send lane runs, nothing is queued for redelivery
         t = _prepare_target_delivery(
-            job, target, adapters=adapters, loop=loop, config=config,
-            notify_delivery=notify_delivery,
+            job, target, adapters=adapters, loop=loop, config=config, notify_delivery=notify_delivery,
             mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors)
         if t is None:
             continue
@@ -1993,8 +1994,7 @@ from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
 from cron.scheduler_delivery_media import _send_media_via_adapter
-from cron import scheduler_preflight as _preflight
-from cron import scheduler_script as _script
+from cron import scheduler_preflight as _preflight, scheduler_script as _script
 from cron.scheduler_delivery_standalone import (
     _queue_for_live_reconnect, _standalone_send)
 from cron import scheduler_delivery_unloaded as _unloaded

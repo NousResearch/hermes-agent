@@ -39,6 +39,7 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 import { resetSidebarMessagingStateForTests } from '@/store/sidebar-messaging'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { makeSessionInfo } from '@/test/session-info'
+import type { SessionInfo } from '@/types/hermes'
 
 import { type AppView, ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
 
@@ -291,6 +292,85 @@ describe('ChatSidebar pinned empty state under filters', () => {
 
     expect(screen.queryByText('Shift-click a chat to pin')).toBeNull()
     expect(screen.getAllByText('No sessions match these filters')).toHaveLength(2)
+  })
+})
+
+// #159024: Pinned follows the project filter, and a pin files where the tree says it does. The
+// tree names every pin, so a home-dir pin and a real non-git folder's pin read apart.
+describe('ChatSidebar pinned rows under a project filter', () => {
+  const pin = (id: string, title: string, cwd: string, extra: Partial<SessionInfo> = {}) =>
+    makeSessionInfo({
+      cwd,
+      id,
+      last_active: 2,
+      message_count: 3,
+      pinned: true,
+      profile: 'work',
+      started_at: 1,
+      title,
+      ...extra
+    })
+
+  const rows = [
+    pin('home', 'Home pin', '/home/me'),
+    pin('notes', 'Notes pin', '/data/notes'),
+    // Detached after the tree was read, so no owner names it yet.
+    pin('detached', 'Detached pin', '/data/notes', { project_id: '' })
+  ]
+
+  const visible = () => ['Home pin', 'Notes pin', 'Detached pin'].filter(title => screen.queryByText(title))
+
+  beforeEach(() => {
+    $profiles.set([
+      { name: 'default', is_default: true },
+      { name: 'work', is_default: false }
+    ] as typeof $profiles.value)
+    setShowAllProfiles(true)
+    $projectTree.set([
+      {
+        id: '__no_project__',
+        isNoProject: true,
+        label: 'Home',
+        path: null,
+        repos: [],
+        sessionCount: 1,
+        sessionIds: ['home']
+      },
+      {
+        id: '/data/notes',
+        isAuto: true,
+        label: 'notes',
+        path: '/data/notes',
+        repos: [],
+        sessionCount: 1,
+        sessionIds: ['notes']
+      }
+    ])
+    $sessions.set(rows)
+    $pinnedSessionIds.set(rows.map(row => row.id))
+    $sessionsLoading.set(false)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $sidebarProjectFilter.set([])
+    $pinnedSessionIds.set([])
+    $projectTree.set([])
+    $sessions.set([])
+    $sessionsLoading.set(true)
+    setShowAllProfiles(false)
+    $profiles.set([])
+  })
+
+  it.each([
+    ['Home', '__no_project__', ['Home pin', 'Detached pin']],
+    ['a non-git folder', '/data/notes', ['Notes pin']]
+  ])('narrowed to %s, shows its pins and no others', (_label, id, expected) => {
+    $sidebarProjectFilter.set([id])
+
+    renderSidebar('/', 'chat')
+
+    expect(visible()).toEqual(expected)
   })
 })
 

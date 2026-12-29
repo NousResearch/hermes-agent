@@ -2182,9 +2182,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     def _is_sender_authorized(self, user_id: Optional[str], chat_type: Optional[str] = None,
                               chat_id: Optional[str] = None, *, is_bot: bool = False,
                               thread_id: Optional[str] = None) -> Optional[bool]:
-        """True/False from the registered check, or None when no check exists ("trust unknown",
-        legacy). ``is_bot``/``thread_id`` are forwarded as keywords only when set so legacy
-        three-positional callbacks keep working. Only literal booleans propagate: a truthy
+        """True/False from the registered check, or None when no check exists ("trust unknown", legacy). A config
+        outage is False: callers hand None to weaker checks. ``is_bot``/``thread_id`` are forwarded as keywords only
+        when set so legacy three-positional callbacks keep working. Only literal booleans propagate: a truthy
         non-boolean is "unknown", never an authorization that gates a credentialed side effect."""
         if not user_id or self._authorization_check is None:
             return None
@@ -2195,10 +2195,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             extra["thread_id"] = thread_id
         try:
             result = self._authorization_check(user_id, chat_type, chat_id, **extra)
-        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the outage is a SystemExit: it would end the gateway loop
-            logger.warning("[%s] Authorization check raised for user %s; treating as unknown",
-                           self.name, user_id, exc_info=True)
-            return None
+        except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- the outage is a SystemExit: it would end the gateway loop
+            outage = isinstance(exc, ConfigBackendUnavailable)
+            logger.warning("[%s] Authorization check raised for user %s; treating as %s", self.name, user_id, "denied" if outage else "unknown", exc_info=True)
+            return False if outage else None
         if result is True or result is False:
             return result
         logger.warning("[%s] Authorization check returned %s for user %s; treating as unknown",

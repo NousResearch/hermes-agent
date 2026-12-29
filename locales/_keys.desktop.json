@@ -4818,6 +4818,8 @@
     "settings.appearance.embedsOff",
     "settings.appearance.embedsReset",
     "settings.appearance.embedsTitle",
+    "settings.appearance.expandTextDiagramsDesc",
+    "settings.appearance.expandTextDiagramsTitle",
     "settings.appearance.fileBrowserDesc",
     "settings.appearance.fileBrowserTitle",
     "settings.appearance.hideCodeDiffsDesc",

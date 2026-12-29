@@ -362,6 +362,11 @@ export const SETTINGS_MANIFEST = {
       'reasoningCollapsed',
       'collapseThinking'
     ),
+    expandTextDiagrams: appearanceSetting(
+      'chat-display',
+      ['ascii', 'diagram', 'chart', 'flowchart', 'tree', 'code block', 'expand', 'collapse'],
+      'expandTextDiagrams'
+    ),
     embeds: redesignedAppearanceSetting(
       'chat-display',
       ['external content', 'privacy', 'inline embeds', 'inline', 'embeds', 'link previews', 'links', 'previews'],

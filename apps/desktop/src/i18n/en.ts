@@ -1064,6 +1064,8 @@ export const en: Translations = {
       hideCodeDiffsDesc: 'Show file edits as inline tool rows with added/removed line counts, without the code.',
       hideThreadTimelineTitle: 'Hide thread timeline bars',
       hideThreadTimelineDesc: 'Hide the navigation bars along the right edge of each conversation.',
+      expandTextDiagramsTitle: 'Expand text diagrams by default',
+      expandTextDiagramsDesc: 'Show text-based charts, trees and diagrams in full. You can still collapse each one.',
       reasoningCollapsedTitle: 'Collapse thinking by default',
       reasoningCollapsedDesc: 'Keep streamed reasoning available without expanding it until you open it.',
       uiScaleTitle: 'UI Scale',

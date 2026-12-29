@@ -355,6 +355,8 @@ export const zhHantSettings = {
       hideCodeDiffsDesc: '將檔案編輯顯示為附有新增和刪除行數的行內工具列，不顯示程式碼。',
       hideThreadTimelineTitle: '隱藏對話時間軸列',
       hideThreadTimelineDesc: '隱藏每個對話右側邊緣的導覽列。',
+      expandTextDiagramsTitle: '預設展開文字圖表',
+      expandTextDiagramsDesc: '完整顯示用字元繪製的長條圖、樹狀圖和流程圖。你仍可單獨收合每張圖。',
       reasoningCollapsedTitle: '預設摺疊推理過程',
       reasoningCollapsedDesc: '保留串流推理內容，但在您開啟前維持摺疊。',
       uiScaleTitle: '介面縮放',

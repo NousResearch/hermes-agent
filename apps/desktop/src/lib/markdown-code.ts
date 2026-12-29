@@ -2,6 +2,55 @@ import { normalize } from '@/lib/text'
 
 const VALID_LANGUAGE_RE = /^[a-z0-9][a-z0-9+#-]*$/i
 const NON_CODE_FENCE_LANGUAGES = new Set(['', 'text', 'plain', 'plaintext', 'md', 'markdown'])
+const DIAGRAM_LANGUAGES = new Set(['', 'text', 'txt', 'plain', 'plaintext', 'ascii', 'console'])
+
+function isBarRow(line: string): boolean {
+  const blocks = /[▀-▟■▪]{2,}/u.test(line)
+  const hashes = /\S\s+#{3,}(?:\s|$)/.test(line) && /\d/.test(line)
+  const progress = /^(downloading|uploading|installing|progress)\b|(?:it|[KMGT]i?B)\/s\b|%\s*\|/i
+
+  return (blocks || hashes) && !progress.test(line)
+}
+
+/** Plain text alone is too broad: logs and configuration examples use the same fences. */
+export function isTextDiagram(language: string | undefined, body: string): boolean {
+  if (!DIAGRAM_LANGUAGES.has(language?.trim().toLowerCase() ?? '')) {
+    return false
+  }
+
+  let bars = 0
+  let connectors = 0
+  let labels = 0
+  let borders = 0
+  let cells = false
+
+  for (const raw of body.split('\n')) {
+    const line = raw.trim()
+
+    if (/[\p{L}\p{N}]/u.test(line)) {
+      labels++
+      if (isBarRow(line)) {
+        bars++
+      }
+    }
+
+    if (/^[↓▼⇓\s]+$/.test(line)) {
+      connectors += line.replace(/\s/g, '').length
+    } else if (/^[│\s]*[├└]─+/.test(line)) {
+      connectors++
+    }
+    if (/^[┌└╭╰╔╚+][─━═-]{2,}/.test(line)) {
+      borders++
+    }
+    cells ||= /^[│┃║|].+[│┃║|]$/.test(line)
+
+    if (bars >= 2 || (connectors >= 2 && labels >= 2) || (borders >= 2 && cells)) {
+      return true
+    }
+  }
+
+  return false
+}
 
 const COMMON_CODE_LANGUAGES = new Set([
   'bash',

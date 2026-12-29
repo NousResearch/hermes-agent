@@ -40,6 +40,7 @@ import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
+import { $expandTextDiagrams } from '@/store/text-diagrams'
 import { $textDirection, setTextDirection, TEXT_DIRECTIONS, type TextDirection } from '@/store/text-direction'
 import { $hideThreadTimeline, setHideThreadTimeline } from '@/store/thread-timeline'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
@@ -1147,6 +1148,21 @@ function CollapseThinkingRow({ copy }: RowProps) {
   )
 }
 
+function ExpandTextDiagramsRow() {
+  const { t } = useI18n()
+  const expanded = useStore($expandTextDiagrams)
+
+  return (
+    <ToggleRow
+      checked={expanded}
+      description={t.settings.appearance.expandTextDiagramsDesc}
+      id={settingElementId(ids.expandTextDiagrams)}
+      label={t.settings.appearance.expandTextDiagramsTitle}
+      onChange={on => $expandTextDiagrams.set(on)}
+    />
+  )
+}
+
 function LinkPreviewsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1194,6 +1210,7 @@ function AppearanceChatInteractionSettings() {
       <ToolCallsRow />
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
+      <ExpandTextDiagramsRow />
       <LinkPreviewsRow />
     </>
   )
@@ -1443,6 +1460,7 @@ export function AppearanceAdvancedSettings() {
           <ToolCallsRow copy={copy.toolCalls} />
           <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
           <CollapseThinkingRow copy={copy.collapseThinking} />
+          <ExpandTextDiagramsRow />
           <LinkPreviewsRow copy={copy.linkPreviews} />
           <ReactionsRow copy={copy.reactions} />
           {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}

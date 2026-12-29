@@ -102,6 +102,17 @@ describe('Appearance overview composer autopredict', () => {
 })
 
 describe('Appearance overview flattened settings', () => {
+  it('keeps text diagrams collapsed by default and persists both choices', () => {
+    const { container } = renderOverview()
+    const toggle = within(container).getByRole('switch', { name: 'Expand text diagrams by default' })
+
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    expect(localStorage.getItem('hermes.desktop.expandTextDiagrams')).toBe('true')
+    fireEvent.click(toggle)
+    expect(localStorage.getItem('hermes.desktop.expandTextDiagrams')).toBe('false')
+  })
+
   it('lands every searchable appearance row on the page', () => {
     const { container } = renderOverview()
 

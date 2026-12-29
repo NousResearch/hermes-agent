@@ -9,14 +9,14 @@ tagline: >
   segment becomes a frame observation you can browse, compare and export.
 
 repo: https://github.com/LuuMoss/video-xray
-sha: ad60caa9a486adcf7c3a4c58dbc47dbb7fac7ba3
+sha: 575ea3b11749e0e4563a7907cf69182c68625f3f
 
 description: >
   Video/audio content analysis for the Hermes desktop composer. Drop a video file in and the plugin splits it into segments, transcribes the audio track, and hands every frame to your configured vision-capable chat model as a structured observation; results land in a browsable gallery with transcript and prompt export. Speech recognition runs on a short-lived Confucius4-R2T2 worker (whole-group CPU capped at 50%, low process priority, VRAM released on exit) or on faster-whisper, or on an OpenAI-compatible cloud ASR endpoint you configure (off unless configured).
 
   What ships in the package: plugin code plus the engine worker source — no binaries and no models are bundled.
 
-  Optional one-click runtime installers are fetched from this plugin's own GitHub Releases (r2t2-runtime-cpu / r2t2-runtime-cuda / whisper-runtime, roughly 52 MB / 643 MB / 107 MB on Windows x64). Each pack is built from pinned upstream source by this repo's public GitHub Actions and carries a GitHub build attestation (verifiable with gh attestation verify); each archive's SHA-256 is pinned in the plugin and verified after download. Archives are fetched from GitHub's official source directly — no third-party mirror — and a custom URL can be pinned per variant with the VA_XRAY_INSTALL_URL_* environment variables. Downloads are staged in the user's own temp directory, then extracted into the plugin's managed engine directory (plugin data under HERMES_HOME), merging over the previous runtime contents in place. A custom registered destination is shown and explicitly confirmed before anything is overwritten.
+  Optional one-click runtime installers are fetched from this plugin's own GitHub Releases (r2t2-runtime-cpu / r2t2-runtime-cuda / whisper-runtime, roughly 52 MB / 643 MB / 107 MB on Windows x64). Each pack is built from pinned upstream source by this repo's public GitHub Actions and carries a GitHub build attestation (verifiable with gh attestation verify); each archive's SHA-256 is pinned in the plugin and verified after download. Archives are fetched from GitHub's official source directly — no third-party mirror — and a custom URL can be pinned per variant with the VA_XRAY_INSTALL_URL_* environment variables. Downloads are staged in the user's own temp directory, then extracted into the plugin's managed engine directory (plugin data under HERMES_HOME), merging over the previous runtime contents in place. A custom registered destination is shown and explicitly confirmed before anything is overwritten, and the install is bound to that confirmed folder: if the registered folder changes while the confirmation is open, the install is refused and the confirmation is shown again with the new destination.
 
   Optional model-weight downloads (in-panel wizard) fetch from modelscope.cn, hf-mirror.com and huggingface.co, probing hosts by latency and resuming partial files across sources: R2T2 GGUF weights from the official netease-youdao/Confucius4-R2T2-GGUF repository (q4/q8 quantizations), the FireRed VAD ONNX export from t8star/Confucius-R2t2-Comfy, and faster-whisper models from the official Systran/faster-whisper-* repositories. These repositories are followed at their main/master branch and are not commit-pinned; SHA-256 checksums come from the serving site's metadata when the site publishes one (ModelScope file API / Hugging Face LFS oid) and are verified after download — files the sites publish without a checksum are verified by size only. Weights are stored under the plugin's engine directory; the destination folder is user-selectable in the wizard.
 
@@ -27,8 +27,8 @@ maintainer: LuuMoss
 tier: community
 category: desktop
 homepage: https://github.com/LuuMoss/video-xray
-docs_url: https://github.com/LuuMoss/video-xray/blob/v0.3.5/README.md
-version: 0.3.5
+docs_url: https://github.com/LuuMoss/video-xray/blob/v0.3.6/README.md
+version: 0.3.6
 requires_hermes: ">=0.22.1"
 platforms: [windows]
 tags: [video, asr, transcription, vision, analysis, gallery, export, desktop-panel]
@@ -44,11 +44,11 @@ source: community
 trust: community
 hidden: false
 
-image: https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.5/docs/screenshots/banner.png
+image: https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.6/docs/screenshots/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.5/docs/screenshots/02-panel-main-v030.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.5/docs/screenshots/03-panel-presets.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.5/docs/screenshots/12-download-wizard.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.5/docs/screenshots/11-gallery-frames-strip.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.5/docs/screenshots/06-r2t2-settings.png
-  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.5/docs/screenshots/10-cloud-asr.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.6/docs/screenshots/02-panel-main-v030.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.6/docs/screenshots/03-panel-presets.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.6/docs/screenshots/12-download-wizard.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.6/docs/screenshots/11-gallery-frames-strip.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.6/docs/screenshots/06-r2t2-settings.png
+  - https://raw.githubusercontent.com/LuuMoss/video-xray/v0.3.6/docs/screenshots/10-cloud-asr.png

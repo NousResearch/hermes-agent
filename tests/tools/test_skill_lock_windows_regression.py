@@ -57,6 +57,8 @@ def test_copy_from_locked_skill_is_allowed(locked_home):
     'powershell -Command "Remove-Item -Recurse {skill}"',
     'pwsh -c "Set-Content -Path {target} -Value x"',
     'cmd //c "del {target}"',
+    'powershell.exe -NoProfile -Command "Remove-Item -Recurse {skill}"',
+    'cmd.exe /c "del {target}"',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     skills = locked_home / 'skills'
@@ -71,6 +73,7 @@ def test_windows_write_forms_refused(locked_home, command):
     'Copy-Item -Destination outside -Path {skill}',
     'robocopy {skill} outside /E',
     'powershell -Command "Get-Content {skill}/SKILL.md"',
+    'powershell.exe -Command "Get-Content {skill}/SKILL.md"',
 ])
 def test_windows_reads_from_locked_skill_allowed(locked_home, command):
     skill = (locked_home / 'skills' / 'locked').as_posix()

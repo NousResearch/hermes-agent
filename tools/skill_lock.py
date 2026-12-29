@@ -510,9 +510,8 @@ _ARGV_CHECKS = (_check_unlock, _check_file_verbs, _check_inplace, _check_find, _
 def _argv_refusal(argv: list[str], cwd: str, locked, record, depth: int,
                   env: dict[str, str] | None = None) -> str | None:
     scope = _Scope(cwd, locked, record, depth, env)
-    verb = os.path.basename(argv[0]).lower()
-    if os.name == "nt" and verb.endswith(".exe"):
-        verb = verb[:-4]
+    # WSL and Git Bash start Windows programs by their file name (powershell.exe, cmd.exe).
+    verb = os.path.basename(argv[0]).lower().removesuffix(".exe")
     return next((r for check in _ARGV_CHECKS if (r := check(verb, argv[1:], scope))), None)
 
 

@@ -250,8 +250,8 @@ def refresh_agent_mcp_tools(
     request prefix and any moved byte re-prefills the whole history — existing tools keep their
     slot and the schema bytes already sent (a refreshed description is rendered ahead of the
     conversation), a still-registered tool whose ``check_fn`` merely flapped is carried forward
-    (``check_fn`` gates exposure, never invocation), a deregistered tool is dropped, new tools
-    append at the tail, unless neither the registry generation nor the toolset selection moved since
+    (``check_fn`` gates exposure, never invocation), a deregistered tool, or one a changed toolset
+    selection leaves out, is dropped, new tools append at the tail, unless neither the registry generation nor the toolset selection moved since
     the last snapshot: then only a ``check_fn`` flip can bring a name in, and tools[] stays frozen for
     it (bridge tools included). The caller owns the prompt-cache contract.
 
@@ -268,6 +268,7 @@ def refresh_agent_mcp_tools(
     from tools.registry import registry
     from tools.toolsets import agent_tool_surface, tool_selection_key
     enabled, disabled = _resolve_refresh_toolsets(agent, enabled_override, disabled_override)
+    selection = tool_selection_key(enabled, disabled)
     # Generation captured BEFORE the slow get_tool_definitions call (a slower caller holding an
     # OLDER set must not clobber a newer one); definitions computed OUTSIDE the lock.
     snapshot_generation = registry._generation
@@ -283,7 +284,10 @@ def refresh_agent_mcp_tools(
     prefix_registered: Optional[set] = None
     if preserve_prefix:
         try:
-            prefix_registered = {entry.name for entry in registry.get_all_entries()}
+            registered = {entry.name for entry in registry.get_all_entries()}
+            if getattr(agent, "_tool_snapshot_selection", selection) != selection:
+                registered = _still_selected_names(agent, registered, new_defs)
+            prefix_registered = registered
         except Exception:
             pass  # fail open to the plain rebuild
     else:
@@ -294,7 +298,7 @@ def refresh_agent_mcp_tools(
     built_generation = registry._generation
     added, repin = _publish_tool_snapshot(
         agent, new_defs, new_names, snapshot_generation=snapshot_generation, built_generation=built_generation,
-        selection=tool_selection_key(enabled, disabled), staged_engine_names=staged_engine_names,
+        selection=selection, staged_engine_names=staged_engine_names,
         staged_memory_names=staged_memory_names,
         content_aware=content_aware, prefix_registered=prefix_registered, built_backend=built_backend, undo=undo)
     if repin:
@@ -433,6 +437,16 @@ def _drop_gated_carried_tools(merged: list, carried: set) -> list:
     available = {_def_name(t) for t in merged}
     return [t for t in merged if _def_name(t) not in carried or _def_name(t) not in _DYNAMIC_SCHEMA_REWRITERS
             or _DYNAMIC_SCHEMA_REWRITERS[_def_name(t)](t, available) is not None]
+
+
+def _still_selected_names(agent, registered: set, new_defs: list) -> set:
+    """The *registered* names a refresh may carry forward after the toolset selection changed: a tool the new
+    selection leaves out was switched off, not flapping, and one whose schema gate then fails goes with it."""
+    allowed = registered & _config_permitted_names(agent)
+    fresh = {_def_name(t) for t in new_defs}
+    carried = [t for t in _agent_tool_defs(agent) if _def_name(t) in allowed - fresh]
+    names = {_def_name(t) for t in carried}
+    return allowed - (names - {_def_name(t) for t in _drop_gated_carried_tools([*new_defs, *carried], names)})
 
 
 def _pinned_tool_defs(saved, fresh, keep_bytes=False) -> tuple:

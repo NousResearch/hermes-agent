@@ -255,16 +255,17 @@ def local_taken_forms(home: Path) -> set[str]:
     return set(names) | {_handle(name, names) for name in names} | set(local_alias_map(root))
 
 
-def _remote_paragraph(root: Path) -> str:
+def _remote_paragraph(root: Path, roster: list[dict] | None = None) -> str:
     """Addendum for agents on OTHER connected machines; only when the relay roster is non-empty."""
-    roster = _remote_roster(root)
+    if roster is None:
+        roster = _remote_roster(root)
     if not roster:
         return ""
-    from bots.relay import remote_target_forms
+    from bots.relay import preferred_remote_forms  # health: allow PLC0415 -- relay imports alias_forms from this module
 
     lines = [
         _bullet(f"@{form}", f"on {row['connection_label'] or row['connection_id']}", row["title"], row["description"])
-        for row, form in zip(roster, remote_target_forms(roster, local_taken_forms(root)))
+        for row, form in preferred_remote_forms(roster, local_taken_forms(root))
     ]
     return (
         "\n\nTeammates on OTHER connected machines (reachable through the "
@@ -477,9 +478,10 @@ def capability_fingerprint(home: str | os.PathLike | None = None) -> str:
     # Peer gateways and the Desktop relay roster are part of the messaging
     # surface too: registering a peer or (dis)connecting a machine must show up.
     surface["peers"] = _peers(root)
-    surface["remote_roster"] = sorted(
-        f"{r['connection_id']}:{r['profile']}:{r['title']}" for r in _remote_roster(resolved)
-    )
+    remote = _remote_roster(resolved)
+    surface["remote_roster"] = sorted((r["connection_id"], r["profile"], r["title"]) for r in remote)
+    # A changed install can split one displayed agent into two without changing route names.
+    surface["remote_paragraph"] = sorted(_remote_paragraph(resolved, remote).splitlines())
     return _swallow(
         lambda: hashlib.sha256(json.dumps(surface, sort_keys=True).encode("utf-8")).hexdigest()[:12],
         "unavailable",

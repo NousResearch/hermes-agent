@@ -435,3 +435,29 @@ def test_probe_does_not_ask_a_proxy_for_a_metadata_name(model_server, monkeypatc
     assert resp is None and model_server.seen == []
     _, resp = asyncio.run(mod._probe_openai_compatible_models("http://models.example.com/v1", None))
     assert resp.status_code == 200 and model_server.seen == ["http://models.example.com/v1/models"]
+
+
+def test_refused_connection_is_closed():
+    """The HTTP pool does not own the connection yet when it is refused, so nothing else closes it."""
+    import httpx
+
+    from hermes_cli.web_routers.config_env import _refuse_metadata_service
+
+    class _Stream:
+        closed = False
+
+        def get_extra_info(self, name):
+            return ("169.254.169.254", 80) if name == "server_addr" else None
+
+        async def aclose(self):
+            self.closed = True
+
+    async def connect(stream):
+        request = httpx.Request("GET", "http://models.example.com/v1/models")
+        await _refuse_metadata_service(request)
+        await request.extensions["trace"]("connection.connect_tcp.complete", {"return_value": stream})
+
+    stream = _Stream()
+    with pytest.raises(httpx.ConnectError):
+        asyncio.run(connect(stream))
+    assert stream.closed

@@ -786,7 +786,7 @@ class TestDefaultUserAgent:
 
 @pytest.mark.parametrize("host, metadata", [
     ("169.254.169.254", True), ("169.254.170.2", True), ("100.100.100.200", True), ("fd00:ec2::254", True),
-    ("::ffff:169.254.169.254", True), ("Metadata.Google.Internal.", True),
+    ("::ffff:169.254.169.254", True), ("64:ff9b::a9fe:a9fe", True), ("2002:a9fe:a9fe::1", True), ("Metadata.Google.Internal.", True),
     # Podman's host.containers.internal, a direct link between two machines, LAN, loopback, Tailscale.
     ("169.254.1.2", False), ("fe80::1", False), ("192.168.1.20", False), ("127.0.0.1", False),
     ("100.100.1.2", False), ("api.example.com", False), ("", False),

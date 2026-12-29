@@ -460,3 +460,22 @@ def test_a_rebind_that_stores_an_unsaved_commit_is_not_counted_again(tmp_path):
             assert cc.compression_count == db.lineage.compression_count("s") == 2
         finally:
             store._outbox_owner.close()
+
+
+@_SETTINGS
+@given(stored=st.integers(min_value=0, max_value=50))
+def test_a_canonical_compress_after_a_restart_counts_from_the_stored_row(stored):
+    """A restart leaves the live count cold (0): the canonical receipt's commit counts from the row it names."""
+    from types import SimpleNamespace
+
+    from gateway.session_usage import note_compression
+
+    with tempfile.TemporaryDirectory() as tmp, _store(Path(tmp)) as store:
+        seed_session(store, "s1", "cli")
+        seed_session(store, "current", "cli")
+        store.lineage.set_compression_count("current", stored)
+        session = SimpleNamespace(compression_count=0)
+        note_compression(SimpleNamespace(persistence=store), SimpleNamespace(session_id="s1"), session,
+                         SimpleNamespace(context_compressor=None), committed_target="current")
+        assert session.compression_count == store.lineage.compression_count("current") == stored + 1
+        assert store.lineage.compression_count("s1") == 0

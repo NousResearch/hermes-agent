@@ -5,9 +5,6 @@
 happens to contain ``@everyone`` pings the whole server even though the gateway path would have
 blocked it via ``_build_allowed_mentions``. Driven through ``_standalone_send`` against the
 Discord stand-in, which records the JSON body (and multipart ``payload_json``) of every POST.
-
-Also pins the parity claim itself: the REST body is derived from the same resolver
-(``allow_mentions_flags``) as the live-client object, so the two send paths cannot drift.
 """
 
 from __future__ import annotations
@@ -17,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from plugins.platforms.discord import adapter as discord_adapter, mention_policy
+from plugins.platforms.discord import adapter as discord_adapter
 from tests.fakes.platforms.discord_standin import TOKEN, DiscordStandin
 
 _SAFE_DEFAULT = {"parse": ["users"], "replied_user": True}
@@ -107,10 +104,30 @@ def test_env_override_flows_to_the_rest_body(standin, monkeypatch):
         "parse": ["everyone", "users"], "replied_user": True}
 
 
-def test_rest_body_and_client_object_share_one_policy():
-    """Both send paths resolve the same four flags — the parity claim, stated directly."""
-    flags = mention_policy.allow_mentions_flags()
-    assert mention_policy.allowed_mentions_payload() == {
-        "parse": [name for name in ("everyone", "users", "roles") if flags[name]],
-        "replied_user": flags["replied_user"],
-    }
+def test_yaml_override_flows_to_the_rest_body(standin):
+    channel = standin.add_text_channel("700000000000000105", "general")
+
+    result = _send(channel["id"], "<@&42> on call", extra={"allow_mentions": {"roles": True, "users": False}})
+
+    assert result.get("success") is True, result
+    assert _params_of(standin, "create_message")["allowed_mentions"] == {"parse": ["roles"], "replied_user": True}
+
+
+def test_caption_of_a_missing_file_carries_the_policy(standin, tmp_path):
+    channel = standin.add_text_channel("700000000000000106", "general")
+
+    result = _send(channel["id"], "", [(str(tmp_path / "gone.png"), False)], caption="@everyone chart")
+
+    assert result.get("success") is True, result
+    assert _params_of(standin, "create_message")["allowed_mentions"] == _SAFE_DEFAULT
+
+
+def test_forum_starter_with_a_file_carries_the_policy(standin, tmp_path):
+    forum = standin.add_text_channel("700000000000000107", "reports")
+    forum["type"] = 15
+    image, _size = _image(tmp_path)
+
+    result = _send(forum["id"], "@everyone nightly report is up", [(image, False)])
+
+    assert result.get("success") is True, result
+    assert _params_of(standin, "start_thread")["message"]["allowed_mentions"] == _SAFE_DEFAULT

@@ -131,3 +131,18 @@ def test_xai_profile_falling_back_to_the_root_login_saves_no_credential(monkeypa
     saved = (profile / "auth.json").read_text()
     assert "was revoked" in json.loads(saved)["providers"]["xai-oauth"]["last_auth_error"]["message"]
     assert ACCESS not in saved and REFRESH not in saved
+
+
+@pytest.mark.parametrize("provider, code", [("openai-codex", "codex_refresh_failed"), ("xai-oauth", "xai_refresh_failed")])
+def test_pool_masks_the_access_token_it_deletes(provider, code):
+    """The saved login shares the row's refresh token but holds another access token; a kept row records the error too."""
+    row = {"access_token": "opaquerowaccess3Hc8yRt5", "refresh_token": REFRESH}
+    _seed(provider, {"tokens": {"access_token": ACCESS, "refresh_token": REFRESH}},
+          [{"id": "m", "label": "mine", "auth_type": "oauth", "source": "manual:device_code", **row}])
+    pool = load_pool(provider)
+    entry = next(e for e in pool.entries() if e.id == "m")
+    assert pool._recover_failed_refresh(entry, _rejected(provider, code)) is None
+    assert "was revoked" in _saved_state(provider)["last_auth_error"]["message"]
+    kept = next(e for e in pool.entries() if e.id == "m")
+    assert "was revoked" in kept.last_error_message
+    assert ACCESS not in (get_hermes_home() / "auth.json").read_text()

@@ -244,10 +244,14 @@ def _bundled_dirs() -> dict[str, str]:
 
 @cache
 def _shipped_plugins(root: Path) -> dict[str, str]:
+    found: dict[str, str] = {}
     try:
-        return {name: tree.relative_to(root).as_posix() for tree, _key, name in _walk(root)}
+        for tree, _key, name in _walk(root):  # ``fal`` is two of them: image_gen/fal and video_gen/fal
+            path = tree.relative_to(root).as_posix()
+            found[name] = f"{found[name]}, {path}" if name in found else path
     except ValueError:
-        return {}
+        pass
+    return found
 
 
 def shipped_plugin(name: str) -> Optional[str]:

@@ -111,15 +111,16 @@ def test_catalog_platform_mismatch_refuses_before_install(world):
     assert not (world["plugins_dir"] / "cat-plugin").exists()
 
 
-@pytest.mark.parametrize("shipped", ["cron_providers/cat-plugin", "cat-plugin", None])
+@pytest.mark.parametrize("shipped", [
+    "cron_providers/cat-plugin", "cat-plugin", "image_gen/cat-plugin, video_gen/cat-plugin", None])
 def test_a_catalog_entry_named_like_a_shipped_plugin_says_so_on_every_surface(
         world, tmp_path, monkeypatch, capsys, shipped):
     """One name for two plugins: `cron.provider` and `plugins disable` may mean the shipped one, so the user
     reads about both before and after the install. Providers with their own discovery count too."""
     bundled = tmp_path / "bundled"
-    folder = bundled / (shipped or "other")
-    folder.mkdir(parents=True)
-    (folder / "plugin.yaml").write_text(f"name: {'cat-plugin' if shipped else 'other'}\nversion: 1.0.0\n")
+    for path in (shipped or "other").split(", "):
+        (bundled / path).mkdir(parents=True)
+        (bundled / path / "plugin.yaml").write_text(f"name: {'cat-plugin' if shipped else 'other'}\nversion: 1.0.0\n")
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
     from rich.console import Console
     monkeypatch.setattr(pc, "_console", Console)

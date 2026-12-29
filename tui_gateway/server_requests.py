@@ -54,6 +54,7 @@ class ServerRequest:
     __slots__ = (
         "answered",
         "created_at",
+        "deadline",
         "declined",
         "error",
         "event",
@@ -66,6 +67,7 @@ class ServerRequest:
         "replayable",
         "result",
         "sid",
+        "timeout_s",
         "transport",
         "withdrawn",
         "writing",
@@ -83,6 +85,10 @@ class ServerRequest:
         self.error: dict | None = None
         self.answered = False
         self.created_at = time.time()
+        # Deadline = last interaction + timeout (``touch`` / ``touch_open`` push it; the wait re-reads
+        # it on every slice). None = unlimited; a timeout <= 0 never gets one either.
+        self.timeout_s: float | None = None
+        self.deadline: float | None = None
         # Batch clarify: question ids still to lock, and the answers locked so far.
         self.qids = list(qids) if qids else None
         self.locked: dict[str, str | None] = {}
@@ -110,6 +116,8 @@ class ServerRequest:
 
 _lock = threading.Lock()
 _open: dict[str, ServerRequest] = {}
+# How often a blocked ``send`` re-reads its mutable deadline (also its cancel/decline cadence).
+_POLL_S = 0.25
 
 
 def can_replay_request(method: str, params: dict) -> bool:
@@ -226,9 +234,12 @@ def send(method: str, sid: str, params: dict, *, timeout: float | None,
         return None
     req = ServerRequest(sid, method, params, qids=qids)
     req.transport = transport
+    if timeout is not None:
+        req.timeout_s = float(timeout) if timeout > 0 else None
+        req.deadline = time.monotonic() + max(0.0, float(timeout))
     _register(req)
     try:
-        req.event.wait(timeout)
+        _wait_for(req)
     except BaseException:
         # The wait itself died (KeyboardInterrupt, SystemExit, injected error): withdraw the request
         # or it stays in _open forever — replayed to every reconnecting client and reported by
@@ -254,6 +265,48 @@ def send(method: str, sid: str, params: dict, *, timeout: float | None,
         if req.qids is not None:
             return settle_batch(locked, ended="timed_out")
     return None
+
+
+def _wait_for(req: ServerRequest) -> None:
+    """Block until *req* settles or its mutable ``deadline`` passes. Wakes every ``_POLL_S`` so a
+    :func:`touch` extension is read; ``deadline`` None waits until settled."""
+    while True:
+        now = time.monotonic()
+        if req.deadline is None:
+            slice_s = _POLL_S
+        else:
+            slice_s = req.deadline - now
+            if slice_s <= 0:
+                return
+            slice_s = min(slice_s, _POLL_S)
+        if req.event.wait(slice_s):
+            return
+
+
+def touch(request_id: str) -> bool:
+    """Push one open request's deadline to ``now + the timeout it was asked with`` (the user is still
+    interacting with its card). False for unknown/settled ids and for a request with no deadline
+    (``timeout`` None or <= 0 stays unlimited)."""
+    with _lock:
+        req = _open.get(request_id)
+        if req is None or req.deadline is None or not req.timeout_s:
+            return False
+        req.deadline = time.monotonic() + req.timeout_s
+        return True
+
+
+def touch_open(sids, method: str = "clarify") -> int:
+    """Extend every open *method* request of the sessions in *sids* (the same rule as :func:`touch`).
+    Unknown or settled ids are a no-op. Returns how many requests were extended."""
+    wanted = set(sids)
+    now = time.monotonic()
+    with _lock:
+        touched = 0
+        for req in _open.values():
+            if req.method == method and req.sid in wanted and req.deadline is not None and req.timeout_s:
+                req.deadline = now + req.timeout_s
+                touched += 1
+        return touched
 
 
 def send_async(method: str, sid: str, params: dict, on_result: Callable[[dict | None], None]) -> Callable[[str], None]:

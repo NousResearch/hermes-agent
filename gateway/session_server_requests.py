@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+import time
 import uuid
 
 from approval.clarify_batch import settle_batch
@@ -31,13 +32,17 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("addressed", "answered_by", "declined", "error", "event", "events", "locked", "method", "params",
-                 "qids", "recipients", "replay", "result", "session_id", "target", "value")
+    __slots__ = ("addressed", "answered_by", "declined", "deadline", "error", "event", "events", "locked", "method",
+                 "params", "qids", "recipients", "replay", "result", "session_id", "target", "timeout_s", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
         self.session_id = session_id
         self.method = method
+        # Deadline = last interaction + timeout: an activity report pushes it (``touch_open``), and
+        # the wait re-reads it on every slice. ``timeout_s`` None or <= 0 never gets a deadline.
+        self.timeout_s = None
+        self.deadline = None
         # The frame's params as sent, so a viewer that reconnects gets the request again; ``replay`` False
         # for an automatic window request (a preview click), which a second delivery would run twice.
         self.params = params or {}
@@ -235,6 +240,22 @@ def withdraw(events, session_id, method) -> int:
     return len(settled)
 
 
+def touch_open(session_ids, method="clarify") -> int:
+    """Restart the timeout clock of every open *method* request on *session_ids*: deadline = now +
+    the timeout it was asked with. Requests without a deadline (``timeout`` None or <= 0) are left
+    unlimited; unknown or settled ids are a no-op. Returns how many requests were extended."""
+    ids = set(session_ids)
+    now = time.monotonic()
+    with _lock:
+        touched = 0
+        for pending in _open.values():
+            if (pending.method == method and pending.session_id in ids and pending.deadline is not None
+                    and pending.timeout_s):
+                pending.deadline = now + pending.timeout_s
+                touched += 1
+        return touched
+
+
 def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id, events: False):
     """Lock one answer of an open batch request (``clarify.lock``; editable until the last lock;
     ``None`` = skipped). Returns the question ids still unanswered; the lock that empties it settles
@@ -265,6 +286,9 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         return None
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
     pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay, target)
+    if timeout is not None:
+        pending.timeout_s = float(timeout) if timeout > 0 else None
+        pending.deadline = time.monotonic() + max(0.0, float(timeout))
     if recipients is not None:
         pending.addressed, pending.recipients = True, frozenset(recipients)
     with _lock:
@@ -284,14 +308,20 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         events.fanout.write(frame)
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
-    waited = 0.0
     reason = "timeout"
-    while not pending.event.wait(_POLL_S):
-        waited += _POLL_S
+    while True:
+        now = time.monotonic()
+        if pending.deadline is None:
+            slice_s = _POLL_S
+        else:
+            slice_s = pending.deadline - now
+            if slice_s <= 0:
+                break
+            slice_s = min(slice_s, _POLL_S)
+        if pending.event.wait(slice_s):
+            break
         if cancelled():
             reason = "interrupted"
-            break
-        if timeout is not None and waited >= timeout:
             break
         if target is not None and getattr(target, "closed", False):
             reason = "interrupted"  # its one answerer is gone: nothing can settle it now

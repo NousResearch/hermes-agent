@@ -34,6 +34,11 @@ it never counts for another profile's same-id session attached later.
 A record is read only while its connection is attached to that session (``viewers``), so a detached
 or closed client is never a viewer. Nothing is persisted: a restarted owner knows nobody. No
 permission, prompt or toolset reads any of it.
+
+An applied non-``away`` report also pushes the timeout clock of the open clarify requests of the
+sessions it names to ``now + clarify_timeout`` (:func:`_touch_clarify`), so the wait is measured
+from the user's last interaction, not from when the question went out. ``away`` reports clear
+presence and never extend a deadline.
 """
 from __future__ import annotations
 
@@ -133,21 +138,22 @@ class ClientPresence:
                 self._client_seen = _Record(at, 'input')
 
     def reported(self, session_ids, at, basis, can_alert, *, connection_active=None,
-                 reported_at: float | None = None, away: bool = False):
+                 reported_at: float | None = None, away: bool = False) -> bool:
         """Apply a report: input at *at* for each of *session_ids*, replacing only previously
         reported ``(_REPORTED, *)`` entries (never erasing owner-seen records). Explicit
         ``away=True`` delegates to :meth:`clear` bounded by *reported_at*. Out-of-order reports
-        older than the latest receipt are ignored."""
+        older than the latest receipt are ignored. Returns whether input was applied (False for a
+        stale report or an ``away`` clear)."""
         if away:
             self.clear(reported_at=reported_at)
-            return
+            return False
         listed = set(session_ids)
         with self._lock:
             if (reported_at is not None and self._last_reported_at is not None
                     and reported_at < self._last_reported_at):
                 _log.debug('client.activity stale report ignored reported_at=%.3f last=%.3f',
                            reported_at, self._last_reported_at)
-                return
+                return False
             if reported_at is not None:
                 self._last_reported_at = reported_at
             for key in [k for k in self._records if k[0] is _REPORTED and k[1] not in listed]:
@@ -160,6 +166,7 @@ class ClientPresence:
             action = self._apply_client_report(session_ids, at, basis, can_alert, connection_active, reported_at)
             _log.debug('client.activity %s sessions=%d basis=%s can_alert=%s reported_at=%s',
                        action, len(session_ids), basis, can_alert, reported_at)
+            return True
 
     def _apply_client_report(self, session_ids, at, basis, can_alert, connection_active, reported_at) -> str:
         if session_ids:
@@ -330,7 +337,7 @@ def report(transport, params, *, now: float | None = None) -> str | None:
     can_alert = raw_can_alert if has_can_alert else True
     # Tri-state for empty reports: True / False (explicit) vs None (omitted/null legacy withdrawal).
     connection_active = raw_can_alert if has_can_alert else None
-    presence.reported(
+    applied = presence.reported(
         params['sessions'],
         receipt - params['idle_seconds'],
         params['basis'],
@@ -338,7 +345,28 @@ def report(transport, params, *, now: float | None = None) -> str | None:
         connection_active=connection_active,
         reported_at=receipt,
     )
+    if applied:
+        _touch_clarify(params['sessions'])
     return None
+
+
+def _touch_clarify(session_ids) -> None:
+    """Push the deadline of the open clarify requests of *session_ids* to ``now + clarify_timeout``.
+
+    A hook, not an RPC: both request registries (the owner's ``gateway/session_server_requests`` and
+    the standalone sidecar's ``tui_gateway/server_requests``) read their deadline again on every
+    slice, so an open card survives as long as the user is typing in it. Imported lazily: the
+    registries import this module, and a report must never fail because nothing could be extended.
+    """
+    if not session_ids:
+        return
+    try:
+        from gateway.session_server_requests import touch_open as touch_gateway
+        from tui_gateway.server_requests import touch_open as touch_sidecar
+        touch_gateway(session_ids)
+        touch_sidecar(session_ids)
+    except Exception:  # health: allow BLE001 -- observing activity never fails the report it arrived in
+        _log.debug('clarify deadline touch failed', exc_info=True)
 
 
 def _attached(authority, transport, session_id):

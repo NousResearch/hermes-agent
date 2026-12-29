@@ -19,7 +19,7 @@ def _make_httpx_mock():
     class MockResp:
         status_code = 200
         def json(self):
-            return {"timestamp": 1234567890}
+            return {"result": {"timestamp": 1234567890}}
         def raise_for_status(self):
             pass
 

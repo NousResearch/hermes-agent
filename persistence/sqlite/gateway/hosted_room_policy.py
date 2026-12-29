@@ -82,13 +82,18 @@ _PREPARED_LOCK = threading.Lock()
 
 # The room event columns every event read here selects.
 _ROOM_EVENT_COLUMNS = "room_id, seq, event_id, kind, actor_json, authority_epoch, payload_json, created_at"
+_LOG_COLUMNS = ", ".join("events." + column for column in _ROOM_EVENT_COLUMNS.split(", "))
+_ACTIVE_EVENTS_SQL = f"""SELECT {_LOG_COLUMNS}, active.thread_id, CAST(active.event_json AS BLOB) AS cached
+    FROM hosted_room_policy_events AS active
+    LEFT JOIN hosted_room_events AS events ON events.room_id=active.room_id AND events.seq=active.seq
+    WHERE active.room_id=? AND active.discussion_event_id=? ORDER BY active.seq LIMIT ?"""
 _DELETE_ACTIVE_EVENTS_SQL = ("DELETE FROM hosted_room_policy_events WHERE room_id=? AND discussion_event_id=?")
 _TRANSCRIPT_EVENTS_SQL = f"""WITH transcript_events(seq) AS (
         SELECT seq FROM hosted_room_policy_transcript WHERE room_id=? AND thread_id=?
         UNION ALL
         SELECT settled_seq FROM hosted_room_policy_transcript
          WHERE room_id=? AND thread_id=? AND settled_seq IS NOT NULL)
-    SELECT {", ".join("events." + column for column in _ROOM_EVENT_COLUMNS.split(", "))}
+    SELECT {_LOG_COLUMNS}
     FROM transcript_events
     JOIN hosted_room_events AS events ON events.room_id=? AND events.seq=transcript_events.seq
     ORDER BY events.seq LIMIT ?"""
@@ -215,19 +220,20 @@ def _discussion_events(
     max_active_events: int,
 ) -> list[dict[str, Any]]:
     """Merge the thread transcript with the active projection, ordered by seq."""
-    # Decode once, before classifying retries. SQLite's json_extract would treat a
-    # malformed checkpoint event as a database error instead of a projection failure.
+    # Only the log is authoritative. Compare the checkpoint to the writer's
+    # canonical bytes so even invalid UTF-8 TEXT cannot fail during row conversion.
     active_events = []
     retries = 0
     limit = min(2**63 - 1, max_active_events + MAX_ACTIVE_RETRY_RECEIPTS + 1)
-    for row in conn.execute("""SELECT event_json FROM hosted_room_policy_events
-               WHERE room_id=? AND discussion_event_id=? ORDER BY seq LIMIT ?""",
-            (room_id, discussion_event_id, limit)):
-        try:
-            event = json.loads(row["event_json"])
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise PolicyProjectionError("invalid active room policy event") from exc
-        if not isinstance(event, dict) or not isinstance(event.get("kind"), str) or not isinstance(event.get("seq"), int):
+    for row in conn.execute(_ACTIVE_EVENTS_SQL, (room_id, discussion_event_id, limit)):
+        if row["seq"] is None or row["thread_id"] != thread_id:
+            raise PolicyProjectionError("invalid active room policy event")
+        event = _event_from_room_row(row)
+        payload = event["payload"]
+        if not isinstance(payload, dict) or row["cached"] != compact_json(event).encode("utf-8"):
+            raise PolicyProjectionError("invalid active room policy event")
+        source = event["event_id"] if event["kind"] == "message.user" else _text(payload, "discussion_event_id")
+        if source != discussion_event_id or _text(payload, "thread_id") != thread_id:
             raise PolicyProjectionError("invalid active room policy event")
         if event["kind"] == "turn.deferred":
             retries += 1

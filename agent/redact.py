@@ -32,6 +32,7 @@ from agent.redaction.gates import (
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
+from agent.redaction.presigned_url import outside_presigned_key_ids
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1520,17 +1521,19 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # Key blocks first: a body line holding a token prefix (``gAAAA``) would otherwise be masked into
     # ``gAAAAh...Y2Nj`` and end the partial-key run there, leaving the lines past it visible.
     text = _redact_private_key_blocks(text)
-    # Control/zero-width chars can split a token body so _PREFIX_RE alone misses it.
     if _has_known_prefix_substring(text):
         _prefix_sub = _mask_token_nonreusable if file_read else _mask_token
-        # Control/zero-width chars (\\n, \\r, ESC, U+200B, …) split a token body so _PREFIX_RE cannot match
-        # across them — a secret smuggled as ``sk-abc\\x1bdef…`` leaks verbatim (issue #77484). Mask such
-        # runs by first matching on a control-stripped copy, then re-masking the corresponding span in the
-        # original (the stripped copy and the original are aligned 1:1 for non-control chars).
-        text = mask_control_split_tokens(text, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier,
-                                         may_match=_may_start_prefixed_token)
-        if _may_start_prefixed_token(text):
-            text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier)
+
+        def _mask_prefixes(part: str) -> str:
+            # Control/zero-width chars (\\n, \\r, ESC, U+200B, …) split a token body so _PREFIX_RE cannot match
+            # across them — a secret smuggled as ``sk-abc\\x1bdef…`` leaks verbatim (issue #77484). Mask such
+            # runs by matching on a control-stripped copy, then masking the span it came from in the original.
+            part = mask_control_split_tokens(part, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier,
+                                             may_match=_may_start_prefixed_token)
+            if not _may_start_prefixed_token(part):
+                return part
+            return mask_prefix_matches(part, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier)
+        text = outside_presigned_key_ids(text, _mask_prefixes)
 
     if "." in text:
         _mask = _mask_token_nonreusable if file_read else _mask_token

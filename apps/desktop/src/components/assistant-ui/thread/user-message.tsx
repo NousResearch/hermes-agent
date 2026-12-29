@@ -283,7 +283,7 @@ interface UserBubbleActionsProps {
   fullText: string
   messageId: string
   onCancel?: () => Promise<void> | void
-  onReply?: () => void
+  onReply?: (selected?: ReplyTarget) => void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
   runtimeUserOrdinal: RestoreMessageTarget['userOrdinal']
   showRestore: boolean
@@ -687,7 +687,8 @@ export const UserMessage: FC<{
   const pinnable = usePromptPinOffered()
 
   const startReply = useCallback(
-    () => startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, target: scope.target, text: messageText }),
+    (selected?: ReplyTarget) =>
+      startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, selected, target: scope.target, text: messageText }),
     [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)

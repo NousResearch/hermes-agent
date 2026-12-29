@@ -1,6 +1,7 @@
-import { type FC } from 'react'
+import { type FC, type SyntheticEvent, useRef } from 'react'
 
 import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { selectedReplyTarget } from '@/app/context-menu/target'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { Translations } from '@/i18n/types'
@@ -43,8 +44,8 @@ export function replyGate(
   readOnly: boolean,
   scopeKey: null | string | undefined,
   text: string,
-  startReply: () => void
-): { canReply: boolean; contentAttrs: Record<string, string>; onReply: (() => void) | undefined } {
+  startReply: (selected?: ReplyTarget) => void
+): { canReply: boolean; contentAttrs: Record<string, string>; onReply: typeof startReply | undefined } {
   const canReply = !readOnly && Boolean(scopeKey) && Boolean(replyExcerpt(text))
 
   return {
@@ -54,13 +55,38 @@ export function replyGate(
   }
 }
 
-/** Install a message as the composer's pending quote; shared by user and assistant actions. */
+/** The text selected when a Reply control (or the menu holding it) was pressed. It is read on the
+ *  press: a touch browser drops the selection before the click, and an open menu takes the focus. */
+export function useSelectionAtPress() {
+  const selected = useRef<ReplyTarget | undefined>(undefined)
+
+  const capture = (event: SyntheticEvent<HTMLElement>) => {
+    // A menu's rows are React children of the control but sit in a portal; pressing one is not a new press.
+    if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+      selected.current = selectedReplyTarget(event.currentTarget)
+    }
+  }
+
+  return {
+    pressProps: { onKeyDownCapture: capture, onPointerDownCapture: capture },
+    takeSelected: () => {
+      const reply = selected.current
+      selected.current = undefined
+
+      return reply
+    }
+  }
+}
+
+/** Install a message, or the text selected in it, as the composer's pending quote; shared by user and
+ *  assistant actions. */
 export function startReplyToMessage({
   author,
   messageId,
   readOnly,
   rowId,
   scopeKey,
+  selected,
   target,
   text
 }: {
@@ -69,6 +95,7 @@ export function startReplyToMessage({
   readOnly: boolean
   rowId: number | undefined
   scopeKey: null | string | undefined
+  selected?: ReplyTarget
   target: Parameters<typeof requestComposerFocus>[0]
   text: string
 }): boolean {
@@ -83,12 +110,7 @@ export function startReplyToMessage({
   }
 
   triggerHaptic('selection')
-  setReplyTarget(scopeKey, {
-    messageId,
-    author,
-    excerpt,
-    ...(rowId !== undefined ? { rowId } : {})
-  })
+  setReplyTarget(scopeKey, selected ?? { messageId, author, excerpt, ...(rowId !== undefined ? { rowId } : {}) })
   requestComposerFocus(target)
 
   return true
@@ -123,27 +145,32 @@ export const UserReplyHeader: FC<{ copy: ThreadCopy; reply?: ReplyTarget }> = ({
 }
 
 /** The Reply affordance in a user bubble's action tail (desktop hover and touch). */
-export const UserReplyActionButton: FC<{ label: string; onReply: () => void; touch: boolean }> = ({
-  label,
-  onReply,
-  touch
-}) => (
-  <Tip label={label}>
-    <button
-      aria-label={label}
-      className={cn('pointer-events-auto', touch ? 'size-8' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
-      onClick={event => {
-        event.preventDefault()
-        event.stopPropagation()
-        onReply()
-      }}
-      onPointerDown={event => {
-        event.preventDefault()
-        event.stopPropagation()
-      }}
-      type="button"
-    >
-      <Codicon name="reply" size={USER_ACTION_ICON_SIZE} />
-    </button>
-  </Tip>
-)
+export const UserReplyActionButton: FC<{
+  label: string
+  onReply: (selected?: ReplyTarget) => void
+  touch: boolean
+}> = ({ label, onReply, touch }) => {
+  const { pressProps, takeSelected } = useSelectionAtPress()
+
+  return (
+    <Tip label={label}>
+      <button
+        {...pressProps}
+        aria-label={label}
+        className={cn('pointer-events-auto', touch ? 'size-8' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+        onClick={event => {
+          event.preventDefault()
+          event.stopPropagation()
+          onReply(takeSelected())
+        }}
+        onPointerDown={event => {
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+        type="button"
+      >
+        <Codicon name="reply" size={USER_ACTION_ICON_SIZE} />
+      </button>
+    </Tip>
+  )
+}

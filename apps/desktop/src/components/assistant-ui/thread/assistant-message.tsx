@@ -44,7 +44,7 @@ import { tailReply } from '@/components/assistant-ui/thread/turn-activity'
 import { FoldedMessageMark, noteFolded, TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
-import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
+import { startReplyToMessage, useSelectionAtPress } from '@/components/assistant-ui/thread/user-reply-header'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
 import { CronUndoOnReply } from '@/components/assistant-ui/tool/cron-undo'
 import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
@@ -1593,6 +1593,8 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const reloadDisabled = actionBarReloadDisabled || !canRerun || surface?.toolsMayHaveRun === true
   const touch = useStore($touchPointer)
 
+  const { pressProps, takeSelected } = useSelectionAtPress()
+
   const startReply = () => {
     startReplyToMessage({
       author: 'assistant',
@@ -1600,6 +1602,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
       readOnly,
       rowId: replyRowId,
       scopeKey: scope.sessionKey,
+      selected: takeSelected(),
       target: scope.target,
       text: getMessageText()
     })
@@ -1662,6 +1665,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
         </span>
       )}
       <ActionBarPrimitive.Root
+        {...pressProps}
         className={
           // NOTE: intentionally NOT `hideWhenRunning`. That prop unmounts the
           // bar while the thread streams, which collapses every completed

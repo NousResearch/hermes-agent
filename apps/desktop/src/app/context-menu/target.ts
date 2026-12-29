@@ -94,6 +94,23 @@ function replyMenuTarget(element: Element | null, selectionText: string): ReplyM
   }
 }
 
+/** The quote a Reply control takes when text is selected in the response (or prompt) it acts on:
+ *  the message holding the selection, and only the selected words, like the right-click Reply. */
+export function selectedReplyTarget(control: Element): ReplyTarget | undefined {
+  const selection = window.getSelection()
+  const text = selection?.toString().trim()
+
+  if (!selection?.rangeCount || !text) {
+    return undefined
+  }
+
+  const node = selection.getRangeAt(0).commonAncestorContainer
+  const element = node instanceof Element ? node : node.parentElement
+  const acted = control.closest('[data-slot="aui_response-group"]') ?? control.closest('[data-reply-message-id]')
+
+  return acted?.contains(element) ? replyMenuTarget(element, text)?.reply : undefined
+}
+
 export function resolveDomTarget(element: Element | null): ContextMenuDomTarget {
   const anchor = element?.closest('a[href]')
   const dialogContent = element?.closest('[data-slot="dialog-content"]')

@@ -370,7 +370,7 @@ def test_browser_exec_runs_in_sandbox_and_never_on_host(no_host_harness, monkeyp
                         lambda key, targets, cdp_url: recorded.append((key, targets, cdp_url)))
     out = json.loads(bu_cli.browser_exec("print('hi')", session="r7k2", task_id="t"))
     assert out["success"] and out["harness"] == "sandbox" and out["session"] == "r7k2" and "hi" in out["output"]
-    assert seen["code"].endswith("print('hi')") and seen["session"] == "r7k2"
+    assert seen["code"] == bu_cli._OWN_TAB_PREAMBLE + "print('hi')" and seen["session"] == "r7k2"
     assert "shot.install(" in seen["launcher_source"]
     assert recorded == [(bu_cli._backend_cache_key("t", "r7k2"), ["T1"], "ws://host-forward")]
 
@@ -494,9 +494,10 @@ def test_a_config_that_cannot_be_opened_is_refused_on_an_isolated_backend(config
 def test_the_config_template_comment_is_not_a_setting(config_file):
     """Every new config.yaml starts from the template, which names the key in a comment: such a file,
     broken, still reads as host for someone who never set the option."""
-    config_file("browser:\n  # harness_placement: host\n  headed: false  # not harness_placement\n" + _BROKEN)
+    config_file("browser:\n  # harness_placement: host\n  headed: false\n" + _BROKEN)
     assert hs.placement(bu_cli._placement_cfg()) == hs.HOST
-    config_file("browser:\n  harness_placement: sandbox  # opted in\n" + _BROKEN)
+    # Only a whole comment line is skipped: a "#" inside a value does not hide a setting after it.
+    config_file('browser: {note: "#1", harness_placement: sandbox}\n' + _BROKEN)
     with pytest.raises(hs.SandboxHarnessError, match="could not be read"):
         bu_cli._placement_cfg()
 
@@ -651,10 +652,16 @@ def test_a_sandbox_that_is_gone_is_an_error_not_a_host_run(routes, no_host_harne
 
 
 def test_an_exec_that_never_returns_is_reported_as_a_timeout(sandboxed_exec, monkeypatch):
+    """Its tabs are still recorded: the wrapper had printed them before the exec was given up on."""
+    recorded = []
+    monkeypatch.setattr(bu_cli, "record_session_created_targets", lambda key, targets, cdp_url: recorded.append(targets))
+
     def hangs(env, argv, **kw):
-        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        raise subprocess.TimeoutExpired(argv, kw["timeout"], output=b"partial",
+                                        stderr=hs._TARGETS_MARKER.encode() + b"\nT7\n")
     monkeypatch.setattr(streams, "run_in", hangs)
     assert "timed out after 5s" in json.loads(bu_cli.browser_exec("print(1)", task_id="t", timeout_s=5))["error"]
+    assert recorded == [["T7"]]
 
 
 def test_no_browser_is_started_for_a_route_the_sandbox_cannot_serve(sandboxed_exec, routes, monkeypatch):

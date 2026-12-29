@@ -4,8 +4,8 @@ By default the Python ``code`` a browser_exec call carries runs in ``python -m b
 Hermes host, even when Bot Desktop places the browser itself in the terminal sandbox (#166881): Chromium is
 confined, the agent's Python is not. With ``harness_placement: sandbox`` the harness runs next to that
 Chromium instead, through the sandbox's exec stream, against the browser's sandbox-loopback DevTools port
-(no host forward involved), so the code sees the sandbox's filesystem, network and credentials, never the
-host's.
+(no host forward involved), so the code sees what a terminal command in that sandbox sees (its filesystem
+and network, plus what the operator mounts or forwards into it) and nothing else of the host.
 
 Fail-closed by construction: this mode never falls back to a host harness. It needs the browser in the
 sandbox (Bot Desktop ``placement`` resolving to the terminal backend) and refuses routes that would put the
@@ -178,16 +178,20 @@ def run(code: str, info: dict[str, Any], *, session: str, task_id: Optional[str]
     elif owner:
         child_env["BH_OWNER"] = owner
     argv = ["bash", "-c", _WRAPPER, "hermes-browser-exec", leaf, str(int(timeout)), launcher_source]
+    exec_timed_out = False
     try:
         proc = streams.run_in(env, argv, child_env=child_env, user=user, timeout=timeout + 30,
                               stdin=code.encode("utf-8"))
+        raw_out, raw_err, returncode = proc.stdout, proc.stderr, proc.returncode
     except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(str(exc)) from exc
+        # The exec outlived the wrapper's own limit (a child of the script kept its pipes open, say). What
+        # the wrapper had printed by then still names the tabs to record.
+        raw_out, raw_err, returncode, exec_timed_out = exc.stdout or b"", exc.stderr or b"", 124, True
     except (OSError, RuntimeError) as exc:
         raise SandboxHarnessError(f"browser_exec could not run in the terminal sandbox: {exc}") from exc
-    stdout = proc.stdout.decode("utf-8", "replace")
+    stdout = raw_out.decode("utf-8", "replace")
     # The wrapper prints its list last: a marker the script printed itself is part of the script's stderr.
-    stderr, marker, targets = proc.stderr.decode("utf-8", "replace").rpartition(_TARGETS_MARKER)
+    stderr, marker, targets = raw_err.decode("utf-8", "replace").rpartition(_TARGETS_MARKER)
     if not marker:  # the wrapper stopped before the harness ran
         stderr, targets = targets, ""
     stderr, status = _split_status(stderr)
@@ -199,8 +203,8 @@ def run(code: str, info: dict[str, Any], *, session: str, task_id: Optional[str]
     if status == _STATUS_WORKSPACE:
         raise SandboxHarnessError("browser_exec could not create its workspace in the terminal sandbox.")
     return {
-        "timed_out": status == _STATUS_TIMEOUT,
-        "stdout": stdout, "stderr": stderr.rstrip("\n"), "returncode": proc.returncode,
+        "timed_out": exec_timed_out or status == _STATUS_TIMEOUT,
+        "stdout": stdout, "stderr": stderr.rstrip("\n"), "returncode": returncode,
         "workspace": f"~/.hermes/browser-use/workspace/{leaf}",
         "created_targets": list(dict.fromkeys(t.strip() for t in targets.splitlines()
                                               if _TARGET_ID_RE.fullmatch(t.strip()))),

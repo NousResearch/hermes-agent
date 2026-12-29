@@ -287,14 +287,14 @@ def _placement_cfg() -> dict:
 
 
 def _config_may_set_placement() -> bool:
-    """Whether the config.yaml that failed to load sets ``harness_placement`` somewhere outside a comment (the
+    """Whether the config.yaml that failed to load names ``harness_placement`` outside a comment line (the
     config template every install starts from names it in one); a file that cannot be read at all may."""
     from hermes_cli.config import get_config_path  # health: allow PLC0415 -- needed only after a failed config read
     try:
         text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — the text of a file that did not parse: only whether it names the key
     except OSError:
         return True
-    return any("harness_placement" in line.partition("#")[0] for line in text.splitlines())
+    return any("harness_placement" in line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
 def _terminal_backend() -> str:
@@ -1322,7 +1322,6 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             harness_lease.release(lease)
 
     if bot_desktop_browser:
-        from browser.session import run_fenced
         dispatched = run_fenced({"features": {"local": True}}, dispatch)
     else:
         dispatched = dispatch()
@@ -1417,8 +1416,6 @@ def _browser_exec_in_sandbox(code: str, verdict: _CodeUrlVerdict, session: str, 
         # browser is the one on that screen, so a person who took it over fences every call.
         info = harness_sandbox.browser_session(cache_key)
         dispatched = run_fenced(info, dispatch)
-    except TimeoutError:
-        return tool_error(_timeout_message(timeout))
     except Exception as exc:  # health: allow BLE001 -- tool boundary: report, never crash the agent loop
         if not isinstance(exc, harness_sandbox.SandboxHarnessError):
             logger.warning("browser_exec: sandbox harness failed", exc_info=True)

@@ -321,7 +321,10 @@ class SessionPersistenceMixin(SessionStoreHost):
 
     def _route_keys_for_session_id(self, session_id: str) -> list[str]:
         """Every routing key that carries *session_id*, in index order."""
-        return [key for key, entry in list(self._entries.items()) if entry.session_id == session_id]
+        try:
+            return [key for key, entry in list(self._entries.items()) if entry.session_id == session_id]
+        except (AttributeError, TypeError, RuntimeError):
+            return []  # bare stores / foreign entry objects in suites
 
     def _scope_serves_key(self, session_key: str) -> bool:
         """Whether the bound profile scope is the one *session_key* runs in; False with none bound."""

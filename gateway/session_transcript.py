@@ -188,6 +188,7 @@ class SessionTranscriptMixin(SessionStoreHost):
         """Queue *message* (retry lock held); evicts + spools the oldest past the cap."""
         pending = self._dirty_transcripts.setdefault(session_id, [])
         queued = dict(message)
+        queued.pop("_route_key", None)
         if len(self._route_keys_for_session_id(session_id)) > 1:
             # Another profile's turn may drain this queue: keep the store this turn resolved.
             queued["_route_key"] = self._owner_key_for_session_id(session_id)

@@ -55,6 +55,7 @@ from agent.codex_headers import (
 )
 from agent.codex_runtime import _codex_event_has_content
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from hermes_cli.timeouts import FloorTimeout
 
 # `openai.OpenAI` is imported lazily (~240 ms cold); `OpenAI` below is a proxy
 # so in-module calls, `auxiliary_client.OpenAI` reads and
@@ -309,15 +310,10 @@ class _AuxiliaryCancellationDecision:
 _aux_progress = threading.local()
 _aux_dispatch = threading.local()
 _aux_provider_response = threading.local()
-# Absolute monotonic deadline of the waiting HOST. The stream's own ceiling
-# (_aux_stream_total_ceiling, >= the host's and started later) would otherwise leave an
-# orphaned stream still billing after every host-ceiling timeout.
-# Absolute wall-clock deadline (time.monotonic) of the HOST waiting for this auxiliary call, when it has one
-# (#99692). Liveness alone is not enough: a host also stops waiting at its own total ceiling, and the
-# streamed consumer below bounds itself only by _aux_stream_total_ceiling() — a budget derived from the aux
-# request timeout, which is >= the host ceiling for every configured value AND starts counting later. So the
-# stream that outlives its abandoned host is not an edge case; it is the guaranteed outcome of every
-# total-ceiling timeout.
+# Absolute monotonic deadline (time.monotonic) of the HOST waiting for this auxiliary call, when it has
+# one (#99692). A host also stops waiting at its own total ceiling, while the stream consumer bounds itself
+# only by _aux_stream_total_ceiling(), which is >= the host's ceiling and starts later: without this an
+# abandoned summary keeps streaming (and billing) after every total-ceiling timeout.
 _aux_stream_deadline = threading.local()
 
 
@@ -427,19 +423,18 @@ def _current_aux_stream_deadline() -> Optional[float]:
     return value() if callable(value) else value
 
 
+def _host_deadline_passed() -> bool:
+    """The waiting host stopped waiting: no retry, repair or fallback may start another billable request."""
+    return (deadline := _current_aux_stream_deadline()) is not None and time.monotonic() >= deadline
+
+
 @contextlib.contextmanager
 def aux_stream_deadline(deadline: float | Callable[[], float | None] | None):
     """Publish the host's absolute ``time.monotonic()`` deadline to the stream consumer.
 
-    ``None`` is a passthrough; re-entrant-safe. Host->worker return leg of the progress hook:
-    without it the isolated provider daemon streams to its own ceiling after the host stopped
-    waiting, billing a summary the commit fence refuses.
-
-    ``8207862212`` releases the compression OWNER when the fence is cancelled, but the isolated provider
-    daemon (:func:`_run_protected_sync_provider_call`) that holds the socket keeps streaming to its own
-    ``_aux_stream_total_ceiling`` budget — >= the host's ceiling by construction — billing an abandoned
-    summary the commit fence is already guaranteed to refuse, and stacking one fresh orphan per turn on a
-    session that compression never managed to shrink. See #99692.
+    ``None`` is a passthrough; re-entrant-safe. Host->worker return leg of the progress hook: without it a
+    provider worker streams to its own ``_aux_stream_total_ceiling`` after the host stopped waiting, billing
+    a summary the commit fence refuses, one fresh orphan per turn (#99692).
     """
     previous = getattr(_aux_stream_deadline, "value", None)
     _aux_stream_deadline.value = deadline if isinstance(deadline, (int, float)) or callable(deadline) else previous
@@ -447,6 +442,24 @@ def aux_stream_deadline(deadline: float | Callable[[], float | None] | None):
         yield
     finally:
         _aux_stream_deadline.value = previous
+
+
+def _bind_aux_worker_hooks(call: Callable[[], Any], cancel_check: Optional[Callable[[], Any]]) -> Callable[[], Any]:
+    """Carry this thread's aux hooks and host deadline (#99692) to *call* on a worker: ContextVars cross a
+    thread hop (``copy_context``, ``asyncio.to_thread``), these thread-locals do not."""
+    progress = getattr(_aux_progress, "hook", None)
+    dispatch = getattr(_aux_dispatch, "hook", None)
+    response = getattr(_aux_provider_response, "hook", None)
+    deadline = getattr(_aux_stream_deadline, "value", None)
+    reading = current_prompt_reading_hook()
+    protected = _aux_interrupt_protected()
+
+    def run() -> Any:
+        with (aux_progress_hook(progress), _aux_thread_local_hook(_aux_dispatch, dispatch),
+              _aux_thread_local_hook(_aux_provider_response, response), aux_stream_deadline(deadline),
+              prompt_reading_hook(reading), aux_interrupt_protection(protected, cancel_check=cancel_check)):
+            return call()
+    return run
 
 
 def _run_protected_sync_provider_call(callback: Callable[[dict[str, Any]], Any], kwargs: dict[str, Any]) -> Any:
@@ -465,30 +478,14 @@ def _run_protected_sync_provider_call(callback: Callable[[dict[str, Any]], Any],
     cancel_check = _AuxiliaryCancellationDecision(source_cancel_check)
     if cancel_check():
         raise AuxiliaryExplicitCancellation()
-    # Thread-locals do not cross into the daemon: timing hooks fire from the thread running
-    # the callback, and the host deadline is inert unless carried along.
-    progress_hook = getattr(_aux_progress, "hook", None)
-    dispatch_hook = getattr(_aux_dispatch, "hook", None)
-    provider_response_hook = getattr(_aux_provider_response, "hook", None)
-    host_deadline = getattr(_aux_stream_deadline, "value", None)
-    reading_hook = current_prompt_reading_hook()
-    # #99692: the stream is consumed on the daemon below, and thread-locals do not cross that boundary — an
-    # owner-thread-only deadline would leave the fix inert on exactly the path large-session compression
-    # takes (protected call + hard-cancel source installed).
+    run_provider = _bind_aux_worker_hooks(lambda: callback(kwargs), cancel_check)
     provider_context = contextvars.copy_context()
     done = threading.Event()
     outcome: dict[str, Any] = {}
 
     def _provider_worker() -> None:
         try:
-            with (
-                aux_progress_hook(progress_hook),
-                _aux_thread_local_hook(_aux_dispatch, dispatch_hook),
-                _aux_thread_local_hook(_aux_provider_response, provider_response_hook),
-                aux_stream_deadline(host_deadline), prompt_reading_hook(reading_hook),
-                aux_interrupt_protection(cancel_check=cancel_check),
-            ):
-                outcome["result"] = callback(kwargs)
+            outcome["result"] = run_provider()
         except BaseException as exc:
             outcome["exception"] = exc
         finally:
@@ -1211,14 +1208,11 @@ class _CodexStreamGuard:
             # returned one, else rely on the bounded SDK timeout.
             self.close_attempt_stream("cancelled attempt stream close during timeout failed")
             return
-        # FD-ownership contract: only the thread driving the request may ``close()`` this
-        # client's FDs. From a stranger thread (the watchdog Timer) only ``shutdown()`` is
-        # FD-safe — ``close()`` releases the raw TLS fd while the owner's OpenSSL BIO still
-        # caches it, the kernel recycles it (e.g. into a SQLite handle), and the owner's TLS
-        # flush corrupts that file. The owner does the real close in its ``finally``.
-        # This callback has two callers — ``_check_cancelled`` on the owning thread, and the daemon watchdog
-        # ``threading.Timer``, which is a stranger thread. The owning thread performs the real close in the
-        # ``finally`` below, which is where the FD release belongs. See #70773.
+        # FD-ownership contract (#70773): only the thread driving the request may ``close()`` this client's FDs.
+        # This runs on the owner (``_check_cancelled``) or on the watchdog Timer, a stranger thread, where only
+        # ``shutdown()`` is FD-safe: ``close()`` releases the raw TLS fd while the owner's OpenSSL BIO still caches
+        # it, the kernel recycles it (e.g. into a SQLite handle), and the owner's TLS flush corrupts that file.
+        # The owner does the real close in its ``finally``.
         self.timeout_release_pending.set()
         if threading.get_ident() == self._owner_tid:
             _close_quietly(self._client, "client close during timeout failed")
@@ -1546,14 +1540,17 @@ class _ChatShim:
 
 
 class _AsyncCompletionsAdapter:
-    """Async adapter: runs the sync adapter's ``create`` via asyncio.to_thread()."""
+    """Async adapter: runs the sync adapter's ``create`` via asyncio.to_thread(), optionally under the caller's hooks."""
 
-    def __init__(self, sync_adapter: Any):
+    def __init__(self, sync_adapter: Any, bind_worker_hooks: bool = False):
         self._sync = sync_adapter
+        self._bind_worker_hooks = bind_worker_hooks
 
     async def create(self, **kwargs) -> Any:
         import asyncio
-        return await asyncio.to_thread(self._sync.create, **kwargs)
+        call = functools.partial(self._sync.create, **kwargs)
+        hooked = _bind_aux_worker_hooks(call, _capture_aux_cancel_check()) if self._bind_worker_hooks else call
+        return await asyncio.to_thread(hooked)
 
 
 class _AsyncAuxiliaryClientBase:
@@ -1563,16 +1560,14 @@ class _AsyncAuxiliaryClientBase:
     leaf OpenAI client drops this async entry too instead of reusing a closed transport.
     """
 
+    _BIND_WORKER_HOOKS = False
+
     def __init__(self, sync_wrapper: Any):
-        self.chat = _ChatShim(_AsyncCompletionsAdapter(sync_wrapper.chat.completions))
+        self.chat = _ChatShim(_AsyncCompletionsAdapter(sync_wrapper.chat.completions, self._BIND_WORKER_HOOKS))
         self.api_key = sync_wrapper.api_key
         self.base_url = sync_wrapper.base_url
         if hasattr(sync_wrapper, "_real_client"):
-            # Mirror the sync wrapper's _real_client so cache eviction by leaf OpenAI client (e.g.
-            # _close_client_on_timeout in #23482) drops this async entry too. Without this, sync and async
-            # cache entries diverge on poisoning: the sync entry is evicted but the async entry keeps
-            # reusing the closed transport, failing every subsequent async aux call with 'Connection error'
-            # until the gateway restarts.
+            # Mirrored so evicting a poisoned sync entry also drops this async one, never reused closed (#23482).
             self._real_client = sync_wrapper._real_client
 
 
@@ -1746,6 +1741,15 @@ class AsyncAnthropicAuxiliaryClient(_AsyncAuxiliaryClientBase):
     pass
 
 
+def _bedrock_aux_progress(has_content: bool) -> None:
+    """Per ConverseStream frame: stop on host cancel or deadline, then tick progress (content) or timing (framing)."""
+    if _aux_interrupt_cancel_requested():
+        raise AuxiliaryExplicitCancellation()
+    if _host_deadline_passed():
+        raise TimeoutError("Bedrock auxiliary stream timed out at the host compression deadline")
+    (_notify_aux_provider_response if has_content else _notify_aux_timing_response)()
+
+
 class _BedrockCompletionsAdapter:
     """Translates ``chat.completions.create(**kwargs)`` into Bedrock Converse."""
 
@@ -1761,28 +1765,22 @@ class _BedrockCompletionsAdapter:
         stop = kwargs.get("stop")
         if isinstance(stop, str):
             stop = [stop]
-        if kwargs.get("tool_choice") is not None:
-            # Converse toolChoice isn't wired through call_converse(); surface the drop.
-            logger.debug(
-                "BedrockAuxiliaryClient: tool_choice=%r not supported by the "
-                "Converse shim — ignored.", kwargs.get("tool_choice"),
-            )
-        if kwargs.get("stream"):
-            # Converse streaming isn't wired here; call_llm's streaming consumer
-            # detects a final object and downgrades to non-live output.
-            logger.debug(
-                "BedrockAuxiliaryClient: stream=True requested for %s — returning a complete response "
-                "(Converse shim does not stream); caller downgrades to non-streaming.", model,
-            )
+        if kwargs.get("tool_choice") is not None:  # Converse toolChoice isn't wired through call_converse()
+            logger.debug("BedrockAuxiliaryClient: tool_choice=%r not supported by the Converse shim — ignored.",
+                         kwargs.get("tool_choice"))
+        # The summary's own idle budget replaces chat's 60 s SDK default and streams; passed as-is, so a
+        # ``FloorTimeout`` (only the floor chose it) still yields to a longer providers.bedrock timeout.
+        summary = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task") == "compression"
+        budget = kwargs.get("timeout") if summary and _coerce_positive_timeout(kwargs.get("timeout")) else None
         response = call_converse(
             region=self._region, model=model, messages=kwargs.get("messages", []), tools=kwargs.get("tools"),
             # None lets build_converse_kwargs send Claude's ceiling (Bedrock's own default is 4096).
             # Truthiness mirrors the Anthropic shim: explicit 0 means omit.
             max_tokens=int(max_tokens) if max_tokens else None, temperature=kwargs.get("temperature"),
-            top_p=kwargs.get("top_p"), stop_sequences=stop,
+            top_p=kwargs.get("top_p"), stop_sequences=stop, read_timeout=budget,
+            on_progress=_bedrock_aux_progress if summary or _aux_progress_active() else None,
         )
-        # Converse is complete-response here: mark provider progress only after
-        # return so TTFP reflects real Bedrock latency, not dispatch/setup.
+        # A non-streamed Converse reports progress only on return, so TTFP reflects real Bedrock latency.
         _notify_aux_provider_response()
         return response
 
@@ -1802,7 +1800,7 @@ class BedrockAuxiliaryClient:
 
 
 class AsyncBedrockAuxiliaryClient(_AsyncAuxiliaryClientBase):
-    pass
+    _BIND_WORKER_HOOKS = True  # the summary streams on the to_thread worker: carry hooks and host deadline
 
 
 def _endpoint_speaks_anthropic_messages(base_url: str) -> bool:
@@ -3258,13 +3256,10 @@ def _without_reasoning_fields(kwargs: dict) -> Optional[dict]:
     return retry_kwargs if changed else None
 
 
-# Tasks on a user-visible critical path (compression blocks resuming an oversized session; vision
-# stalls the serialised turn queue). A same-provider retry after a full-budget timeout costs another
-# whole ``timeout`` window, so they skip straight to fallback; fast blips still retry.
-# Fast blips (a streaming-close or a 5xx) still retry, since those are cheap. See issue #54465 for the
-# compression case. Title generation joins them because its retries multiplied the user's
-# ``auxiliary.title_generation.timeout`` (~4x: three full windows plus backoff) on a slow local
-# model, and the auto-title thread outlived the deadline the user thought they had set (#89445, #66251).
+# Tasks on a user-visible critical path (compression blocks resuming an oversized session; vision stalls the
+# serialised turn queue): a same-provider retry after a full-budget timeout costs another whole ``timeout``
+# window, so they skip straight to fallback, while cheap blips (a streaming-close, a 5xx) still retry (#54465).
+# Title generation joins them: its retries outlived the user's title timeout ~4x on a slow model (#89445, #66251).
 _TIMEOUT_NO_RETRY_TASKS = frozenset({"compression", "vision", "title_generation"})
 
 
@@ -5927,14 +5922,9 @@ def _resolve_task_provider_model(
 
 _DEFAULT_AUX_TIMEOUT = 30.0
 
-# Reasoning compression models can exceed the default 120 s config timeout, falling back to the
-# deterministic marker. Bounded *floor* for config-derived compression timeouts only; never
-# overrides an explicit per-call timeout.
-# Compression summarises large conversation histories; a reasoning auxiliary model (e.g. Codex / GPT-5.5)
-# can legitimately take longer than the default ``auxiliary.compression.timeout`` (120 s), causing the
-# stream to time out and the compressor to fall back to the deterministic context marker (#54915). A floor
-# is harmless for fast compression models (they finish before the deadline) and is a minimum, so a higher
-# config value is kept unchanged.
+# A reasoning summary model can outlast the default 120 s ``auxiliary.compression.timeout`` and drop to the
+# deterministic marker (#54915). A *floor* for config-derived compression timeouts only: a higher config value
+# or an explicit per-call timeout is kept, and Bedrock still honors a longer providers.bedrock timeout.
 _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 
 
@@ -6041,11 +6031,13 @@ def _get_task_timeout(task: str, default: float = _DEFAULT_AUX_TIMEOUT) -> float
 
 def _effective_aux_timeout(task: str, timeout: Optional[float]) -> float:
     """Explicit ``timeout`` wins, else config; compression gets a floor so a reasoning model
-    summarising a large context isn't cut off."""
+    summarising a large context isn't cut off (a ``FloorTimeout``: only the floor chose it)."""
     if timeout is not None:
         return timeout
     effective = _get_task_timeout(task)
-    return max(effective, _COMPRESSION_TIMEOUT_FLOOR_SECONDS) if task == "compression" else effective
+    if task == "compression" and effective < _COMPRESSION_TIMEOUT_FLOOR_SECONDS:
+        return FloorTimeout(_COMPRESSION_TIMEOUT_FLOOR_SECONDS)
+    return effective
 
 
 def _with_custom_endpoint_extra_body(
@@ -6678,8 +6670,8 @@ def _aux_stream_total_ceiling(effective_timeout: Optional[float]) -> float:
 
 
 def _client_streams_internally(client: Any) -> bool:
-    """Adapters that stream inside .create() tick the hook themselves (Codex, Anthropic) or
-    cannot stream (Bedrock); none accept ``stream=True`` from us."""
+    """Adapters that consume their own stream inside .create() and tick the hook themselves
+    (Codex, Anthropic, Bedrock ConverseStream); none accept ``stream=True`` from us."""
     return isinstance(client, (CodexAuxiliaryClient, AnthropicAuxiliaryClient, BedrockAuxiliaryClient))
 
 
@@ -7160,14 +7152,15 @@ def _prepare_aux_request(
         resolved_base_url=resolved_base_url, resolved_api_key=resolved_api_key,
         resolved_api_mode=resolved_api_mode, main_runtime=main_runtime, async_mode=async_mode,
     )
-    effective_timeout = _effective_aux_timeout(task, timeout)
+    request_provider = effective_provider or resolved_provider
+    # A fallback entry standing in for a credential-less primary keeps its own ``timeout``, unless the caller set one (#62452).
+    effective_timeout = (_fallback_entry_timeout(task, request_provider) if timeout is None else None) or _effective_aux_timeout(task, timeout)
     # Codex-Responses-only: real SDK clients reject an unrecognized ``no_progress_timeout``
     # kwarg, so only resolve/forward it when the route is actually a Codex stream (#108104).
     no_progress_timeout = (
         _get_task_no_progress_timeout(task)
         if isinstance(client, (CodexAuxiliaryClient, AsyncCodexAuxiliaryClient)) else None
     )
-    request_provider = effective_provider or resolved_provider
     if not async_mode:
         compression_config = _get_auxiliary_task_config(task) if task == "compression" else {}  # authoritative: no aux route
         _, effective_extra_body = _compression_fast_lane_controls(
@@ -7593,11 +7586,9 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
             resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
-    # Ordered walk: a candidate that returns None was quarantined (dead credential or a capacity error such as
-    # a quota 429), so re-walking the CONFIGURED chains first lands on the next entry, then discovery where the
-    # selection policy allows it (#106367). The selectors pass over tried lanes, so an entry whose refresh moved
-    # its quarantine to another model cannot hide later ones; bounded: ≤1 try per lane, a repeat ends the walk.
-    # Candidates overwrite route_info; on exhaustion the PRIMARY error is raised, so restore its route.
+    # Ordered walk (#106367): a candidate returning None was quarantined (dead credential, capacity error such as a 429),
+    # so re-walking the CONFIGURED chains reaches the next entry, then discovery; selectors skip tried lanes (a moved
+    # quarantine cannot hide later entries), a repeat lane ends it. Exhaustion raises the PRIMARY error: restore its route.
     tried_lanes: set = set()
     primary_route = dict(route.route_info) if route.route_info is not None else None
     while fb_client is not None:
@@ -7612,6 +7603,8 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
                 route.route_info.update(failed_model=route.final_model or "", failure=f"{reason}: {first_err}",
                                         fallback_label=fb_label)
             return fb_resp
+        if _host_deadline_passed():  # the host stopped waiting: resolve, probe or send no further entry
+            break
         fb_client, fb_model, fb_label = _next_fallback_after_quarantine(
             task, resolved_provider, is_auto, route, _chain_failed_model, _chain_failure_scope,
             task_chain_only=explicit_auth_with_task_chain, skip_lanes=tried_lanes)
@@ -7640,8 +7633,11 @@ def _aux_recovery_ladder(
         client, task, tag, async_mode, base_info, resolved_provider, resolved_model,
         resolved_base_url, resolved_api_key, resolved_api_mode, final_model, main_runtime, route_info,
         kwargs.get("timeout"))
-    resp, first_err, kwargs, repairs = yield from _ladder_parameter_rungs(
-        _failure(route, first_err), route, kwargs, max_tokens)
+    failure = _failure(route, first_err)
+    if _host_deadline_passed():  # e.g. a summary stream stopped at the host deadline: surface it, send nothing
+        _note_relay_auxiliary_error(failure.error, failure)
+        raise failure.error
+    resp, first_err, kwargs, repairs = yield from _ladder_parameter_rungs(failure, route, kwargs, max_tokens)
     if first_err is None:
         return resp
     client_is_nous = (resolved_provider == "nous"
@@ -7661,13 +7657,8 @@ def _aux_recovery_ladder(
     resp = yield from _ladder_provider_fallback(first_err, route, rung_spent=bool(repairs))
     if resp is not None:
         return resp
-    # Connection/timeout errors poison the cached client (closed transport, half-read
-    # stream); evict so the next aux call rebuilds a fresh one.
-    # Reached only when no fallback answered, so the next auxiliary call rebuilds a fresh
-    # client instead of reusing the dead one. ``first_err`` is the narrowed error from the
-    # rungs above, not necessarily the original one. See issue #23432.
-    # Mirror the sync path: drop poisoned clients on connection/timeout so the next aux call rebuilds. See
-    # issue #23432.
+    # Reached only when no fallback answered. Connection/timeout errors poison the cached client (closed
+    # transport, half-read stream): evict it so the next aux call rebuilds a fresh one (#23432).
     if first_err.verdict.error_context.get("transport"):
         try:
             _evict_cached_client_instance(client)
@@ -7680,29 +7671,38 @@ def _aux_recovery_ladder(
     raise first_err.error
 
 
+def _stop_abandoned_ladder(ladder, step: _LadderStep, failed: Optional[BaseException]) -> None:
+    """Before each recovery request: once the host's deadline passed, the last failure (else a timeout) surfaces."""
+    if step.kind != "wait" and _host_deadline_passed():
+        ladder.close()
+        raise failed or TimeoutError("auxiliary recovery stopped: the host deadline timed out")
+
+
 def _drive_ladder(ladder, perform: Callable[[_LadderStep], Any]) -> Any:
     """Run a ladder generator, feeding each step's result (or exception) back in; a ``wait`` step sleeps."""
-    resume, value = ladder.send, None
+    resume, value, failed = ladder.send, None, None
     while True:
         try:
             step = resume(value)
         except StopIteration as stop:
             return stop.value
+        _stop_abandoned_ladder(ladder, step, failed)
         value, exc = _outcome(time.sleep, step.args[0]) if step.kind == "wait" else _outcome(perform, step)
-        resume, value = (ladder.send, value) if exc is None else (ladder.throw, exc)
+        resume, value, failed = (ladder.send, value, failed) if exc is None else (ladder.throw, exc, exc)
 
 
 async def _drive_ladder_async(ladder, perform: Callable[[_LadderStep], Any]) -> Any:
     """Async twin of :func:`_drive_ladder` (``perform`` is awaited)."""
     import asyncio
-    resume, value = ladder.send, None
+    resume, value, failed = ladder.send, None, None
     while True:
         try:
             step = resume(value)
         except StopIteration as stop:
             return stop.value
+        _stop_abandoned_ladder(ladder, step, failed)
         value, exc = await _aoutcome(asyncio.sleep(step.args[0]) if step.kind == "wait" else perform(step))
-        resume, value = (ladder.send, value) if exc is None else (ladder.throw, exc)
+        resume, value, failed = (ladder.send, value, failed) if exc is None else (ladder.throw, exc, exc)
 
 
 def _elapsed_ms(started_at: float, now: Optional[float] = None) -> int:
@@ -7815,10 +7815,9 @@ def _plan_aux_call(
 
 
 def _should_retry_same_provider(task: Optional[str], failure: aux_errors.Failure, tag: str) -> bool:
-    """True when ``failure`` is a transient blip worth a same-provider retry; critical-path
-    tasks skip it on a full-budget timeout (``_should_skip_same_provider_retry``) and go straight
-    to fallback."""
-    if not aux_errors.same_provider_retry(failure.verdict):
+    """True when ``failure`` is a transient blip worth a same-provider retry before the host's deadline;
+    critical-path tasks skip it on a full-budget timeout (``_should_skip_same_provider_retry``)."""
+    if not aux_errors.same_provider_retry(failure.verdict) or _host_deadline_passed():
         return False
     if _should_skip_same_provider_retry(task, failure):
         logger.info("Auxiliary %s%s: timeout on the critical path; "
@@ -7892,17 +7891,9 @@ def _call_llm_impl(
         return open_stream_with_pool_recovery(req, retry_kwargs, task=task)
 
     def _primary() -> Any:
-        # Retry on the same provider for a transient transport blip (connection reset / streaming-close /
-        # incomplete chunked read / 5xx / 408) before the except-chain below escalates to provider/model
-        # fallback. A dropped connection shouldn't abandon an otherwise-healthy provider — this especially
-        # matters for pinned auxiliary calls like MoA reference advisors, where "fallback to another
-        # provider" is not a meaningful recovery (the advisor is a specific model), so a transient blip that
-        # isn't retried simply loses that advisor for the turn (root of the run2 double-advisor "Connection
-        # error" collapse — a genuine upstream blip hitting both parallel advisors at once). Attempts are
-        # bounded and use exponential backoff. Count is configurable via auxiliary.transient_retries
-        # (default 2 retries → 3 total attempts); a second/third failure or any non-transient error falls
-        # through to ``first_err`` and the existing fallback handling unchanged. Unified home for the
-        # transient retry every auxiliary task shares. (PR #16587)
+        # Retried on the same provider below for a transient transport blip (reset, incomplete read, 5xx, 408)
+        # before fallback: a pinned call such as a MoA advisor has no meaningful fallback, so an unretried blip
+        # loses it for the turn. Bounded backoff, ``auxiliary.transient_retries`` (default 2). (PR #16587)
         return _validate_llm_response(
             _relay_sync_completion(
                 client, kwargs, provider=request_provider, api_mode=req.resolved_api_mode,
@@ -7927,6 +7918,8 @@ def _call_llm_impl(
                         "retrying same provider after %.1fs before fallback: %s",
                         task or "call", _attempt, _max_transient_retries, _backoff, failure.error)
             time.sleep(_backoff)
+            if _host_deadline_passed():  # the host stopped waiting during the backoff: the ladder surfaces it
+                break
             resp, exc = _outcome(_primary)
             if exc is None:
                 return resp

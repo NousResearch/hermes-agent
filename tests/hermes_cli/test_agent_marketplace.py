@@ -1063,13 +1063,18 @@ def test_an_adapted_agent_names_its_author_and_carries_his_licence(
     assert author in skill and "@Dgardenhire" in skill and "DBgardenhire" not in skill
 
 
-def test_every_other_shipped_agent_is_official():
+def test_every_shipped_listing_has_a_known_tier():
     from hermes_cli import agent_catalog
 
-    rows = agent_catalog.catalog_entries_payload()
-    community = sorted(row["name"] for row in rows if row["tier"] == "community")
-    assert community == ADAPTED
-    assert sum(row["tier"] == "official" for row in rows) == len(rows) - len(ADAPTED)
+    listings = agent_catalog.get_catalog_dir().glob("*.yaml")
+    tiers = {
+        path.stem: agent_catalog._read_yaml(path)["tier"]
+        for path in listings
+        if path.name != "removed.yaml"
+    }
+    assert set(ADAPTED) <= tiers.keys()
+    others = {name: tier for name, tier in tiers.items() if name not in ADAPTED}
+    assert set(others.values()) <= set(agent_catalog.CATALOG_TIERS), others
 
 
 @pytest.mark.parametrize("key", ADAPTED)

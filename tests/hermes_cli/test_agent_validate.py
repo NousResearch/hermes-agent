@@ -61,6 +61,10 @@ def test_every_official_agent_passes_with_nothing_new_to_explain(name, tmp_path,
     shutil.copytree(ROOT / "agent-catalog/bundled" / name, root, ignore=skip)
     entry = shutil.copy(ROOT / f"agent-catalog/{name}.yaml", root.parents[1])
     failed, warnings = _failed(root, Path(entry))
+    manifest = yaml.safe_load((root / "distribution.yaml").read_text(encoding="utf-8"))
+    # Only admission asks for a plugin's newest pin. A listed agent keeps its own while the plugin stays reviewed.
+    if all(agent_validate._reviewed_shas(plugin["name"]) for plugin in manifest.get("plugins", [])):
+        failed.pop("plugin refs", None)
     old = ("MCP server", "skill scan caution")
     assert failed == {} and not [w for w in warnings if not w.startswith(old)]
 

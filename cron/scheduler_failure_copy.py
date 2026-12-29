@@ -281,6 +281,19 @@ def script_failure_summary(text: str) -> str:
     return head.group(1) if head else "The script did not finish successfully."
 
 
+def source_failure_for_model(job_id: str, text: str) -> Optional[str]:
+    """What the model may read of a stored script/monitor runner failure, or None when ``text`` is
+    not one. A job listing or a manual-run result reaches the model, and through its reply a chat,
+    so the captured output stays behind; `hermes cron list` and the run log keep the full text."""
+    text = text.strip()
+    if not text.lower().startswith(("script timed out", *_SOURCE_FAILURE_PREFIXES)):
+        return None
+    head = _RUNNER_HEAD.match(text)
+    summary = _vetted_detail(text) or (
+        head.group(1) if head else "The script or monitor source did not finish successfully")
+    return f"{summary.rstrip('.')}. The captured output stays on the host: `hermes cron runs {job_id}`."
+
+
 def source_failure_notice(job_name: str, job_id: str, text: str) -> Optional[str]:
     """Notice for a script/monitor runner failure, or None when ``text`` is not one."""
     lower = text.lower()

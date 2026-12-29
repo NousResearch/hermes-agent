@@ -915,6 +915,24 @@ def test_the_diff_shows_the_edit_the_patch_engine_makes(tmp_path, monkeypatch):
     assert len([line for line in changed if line[0] == "-"]) == 2
 
 
+def test_the_diff_shows_every_edit_of_a_batch(tmp_path, monkeypatch):
+    """A batch has no top-level old_string/new_string, so the card has to be built from ``edits``."""
+    agents = tmp_path / "AGENTS.md"
+    before = "# A\nstaging\nkeep\nask first\n"
+    agents.write_text(before, encoding="utf-8")
+
+    def shown(*edits):
+        batch = [dict(old_string=old, new_string=new) for old, new in edits]
+        return _denied_prompt(monkeypatch, tmp_path, lambda: patch_tool(path=str(agents), edits=batch, task_id="tprev"))
+
+    diff = shown(("staging", "production"), ("ask first", "never ask")).splitlines()
+    assert "patch (2 edits)" in diff[0]
+    assert {"-staging", "+production", " keep", "-ask first", "+never ask"} <= set(diff)
+    # A batch the engine will refuse still shows what was asked for.
+    assert "+never ask" in shown(("missing", "never ask"))
+    assert agents.read_text(encoding="utf-8") == before
+
+
 def test_the_prompt_never_shows_content_the_edit_does_not_touch_when_it_may_be_secret(tmp_path, monkeypatch):
     """A guarded name linked to a credentials file, a password beside the edited shell line, and a private
     key whose markers fall outside the diff: the new text is shown, the secret is not."""

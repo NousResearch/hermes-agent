@@ -234,14 +234,15 @@ def _remove_entry(entry: Path) -> str | None:
     return None
 
 
-def _remove_folder(folder: _Folder) -> list[str]:
+def _remove_folder(folder: _Folder, held_lock: Path) -> list[str]:
     ours, _ = folder.entries()
     trees = [entry for entry in ours if entry.is_dir()]
     kept = [f"{entry}: {reason}" for entry in trees if (reason := _remove_entry(entry))]
     if not any(entry.exists() for entry in trees if not entry.name.startswith(".reclaim-")):
         # The records go only once nothing they describe is left.
         # Listed again: reclaiming an environment leaves a lease file.
-        records = [entry for entry in folder.entries()[0] if not entry.is_dir()]
+        records = [entry for entry in folder.entries()[0] if not entry.is_dir()
+                   and not (os.name == "nt" and entry == held_lock)]  # Windows: once it is released
         kept += [f"{entry}: {reason}" for entry in records if (reason := _remove_entry(entry))]
     with contextlib.suppress(OSError):
         folder.path.rmdir()
@@ -251,7 +252,7 @@ def _remove_folder(folder: _Folder) -> list[str]:
 @contextlib.contextmanager
 def _store_lock(store: Path) -> Iterator[bool]:
     """Hold the store's install lock; False when another PM operation keeps it."""
-    if not store.is_dir():
+    if not store.is_dir() or _is_link(store):  # a linked store is neither written to nor removed
         yield True
         return
     fd = lock_path(store / ".install.lock", timeout=_STORE_LOCK_SECONDS)
@@ -288,7 +289,8 @@ def remove(plan: RuntimeRemoval) -> tuple[list[Path], list[str]]:
         else:
             removed.append(state)
     folders = [folder for folder in _shared_folders(root) if folder.path in planned]
-    with _store_lock(root / "tools") as locked:
+    store_lock = root / "tools" / ".install.lock"
+    with _store_lock(store_lock.parent) as locked:
         going, users = _states(root, plan.project_root)
         back = [state for state in going if state not in cleared or (state / "facts.json").exists()]
         for folder in folders:
@@ -296,9 +298,13 @@ def remove(plan: RuntimeRemoval) -> tuple[list[Path], list[str]]:
                 reason = users[0] if users else "a running Hermes process may still use it"
                 kept.append(f"{folder.path}: {reason}")
             elif not _behind_link(folder.path, root):
-                stuck = _remove_folder(folder)
+                stuck = _remove_folder(folder, store_lock)
                 kept += stuck
                 removed += [] if stuck else [folder.path]
+    if os.name == "nt" and store_lock.parent in removed:
+        with contextlib.suppress(OSError):  # an install that already waits for it keeps it
+            store_lock.unlink()
+            store_lock.parent.rmdir()
     for parent in ("installs", "environments"):
         with contextlib.suppress(OSError):
             if not _is_link(root / parent):

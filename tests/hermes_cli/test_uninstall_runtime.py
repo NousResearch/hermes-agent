@@ -190,6 +190,7 @@ def test_the_uninstaller_does_not_wait_for_its_own_environment(install):
 @pytest.mark.parametrize("linked", ["tools", "cache", "cache/uv", "installs", "environments"])
 def test_linked_folders_are_neither_followed_nor_removed(install, tmp_path, linked):
     folder, target = install.home / linked, tmp_path / "bigdisk"
+    (install.home / "tools" / ".install.lock").unlink()
     folder.rename(target)
     folder.symlink_to(target, target_is_directory=True)
     before = _files(target)

@@ -78,7 +78,7 @@ def _remote_command(rest: str) -> str | None:
 
 def _only_data_commands(remote: str, word_spans) -> bool:
     """Every command word is a bare data command or one under a system bin dir (`./echo` is a script)."""
-    words = [word.strip("\"'") for _, _, word in word_spans(remote)]
+    words = [word.strip("\"'") for _, _, word, _ in word_spans(remote)]
     return bool(words) and all(
         word.rpartition("/")[2] in _DATA_COMMANDS and word.rpartition("/")[0] in _SYSTEM_BIN_DIRS for word in words)
 
@@ -113,11 +113,11 @@ class SshRemotePowerMatcher:
         if "ssh" not in text.translate(_QUOTE_CHARS) or not _names_power_word(text):
             return None
         checks = [0, 0] if checks is None else checks  # [reads, chars] for the whole command, nested ssh too
-        for _, end, word in _iter_shell_command_word_spans(text):
+        for _, end, word, bound in _iter_shell_command_word_spans(text):
             name = _deobfuscate_shell_word_for_detection(re.split(r"[\\/]", word)[-1]).strip("\"'").lower()
             if name.removesuffix(".exe") != "ssh":
                 continue
-            segment = _shell_command_segment(text, end)
+            segment = _shell_command_segment(text[:bound], end)
             remote = _remote_command(segment)
             if remote == UNREADABLE:
                 if _names_power_word(segment):

@@ -28,8 +28,9 @@ import threading
 from approval.detection.ansi_c import _is_shell_comment_start
 
 # Scanner steps allowed per detection call: one per character lexed, or handed to shlex by a word
-# pass; ~3.5M steps run per second. A fixed ~1 s plus a linear allowance per command char: ordinary
-# scripts cost under ~10 steps per char (a 90 KB loop script: ~0.8M), and even quote shapes whose
+# pass (a quarter for a program's token read); ~3.5M steps run per second. A fixed ~1 s plus a linear
+# allowance per command char: ordinary scripts cost under ~10 steps per char (a 90 KB loop script:
+# ~0.8M), and even quote shapes whose
 # normalized text never closes a `$(` (one `\"` per line) stay inside it for ~300 lines. Only the
 # super-linear rescans the #7485 stalls need (thousands of steps per char) run it out.
 MAX_SCAN_UNITS, SCAN_UNITS_PER_CHAR = 4_000_000, 16
@@ -42,10 +43,13 @@ class ParserBudgetExceeded(Exception):
 
 
 class _Budget:
-    __slots__ = ("memo", "remaining")
+    __slots__ = ("memo", "nested_backticks", "remaining")
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, nested_backticks: bool = False) -> None:
         self.remaining = limit
+        # Normalization drops the backslash of a nested backtick, so in the scanned text the outer body
+        # seems to end where the inner one opens.
+        self.nested_backticks = nested_backticks
         # (fn, *args) -> result of a pure scanner call: every command-start and word pass re-asks
         # for the same substitution ends and command words, and only a fresh call is real work.
         self.memo: dict[tuple, object] = {}
@@ -62,7 +66,7 @@ def parser_budget(command: str):
     if _active.get() is not None:
         yield
         return
-    token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command)))
+    token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command), "\\`" in command))
     try:
         yield
     finally:

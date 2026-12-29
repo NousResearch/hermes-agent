@@ -160,7 +160,7 @@ def unquoted_word_variant(command: str, command_word_spans, normalize, mark_star
 
     def command_words() -> frozenset[int]:
         if not words:
-            words.append(frozenset(word_start for word_start, _, _ in command_word_spans(scanned)))
+            words.append(frozenset(word_start for word_start, *_ in command_word_spans(scanned)))
         return words[0]
 
     pieces: list[str] = []

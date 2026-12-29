@@ -18,6 +18,8 @@ Positive cases must be flagged; the argument-not-promoted negative cases guard
 against the command-name deobfuscation over-reaching into ordinary data.
 """
 
+import time
+
 import pytest
 
 from approval.gate import detect_dangerous_command, detect_hardline_command
@@ -127,6 +129,13 @@ class TestEscapedTextPipedToShell:
         r"printf '\x74ouch marker' | bash -es arg",
         r"printf '\x74ouch marker' | sh # run it",
         r"p\rintf '\x74ouch marker' | sh",
+        r"printf 'touch\x20marker' | sh",
+        r"printf '\x74ouch marker' | bash > >(tee log) 2>&1",
+        r"printf '\x74ouch marker' | bash > 'my log'",
+        r"printf '\x74ouch marker' | bash > $(date +%F).log",
+        r"printf '\x74ouch marker' | bash 3<a --rcfile 'a b'",
+        r"printf '\x74ouch marker' | sh /dev/stdin",
+        """ssh host "printf '\\x74ouch marker' | sh" && echo "done" """,
         "printf '\\x74ouch marker' | sh\necho done",
         "printf '\\x74ouch marker' \\\n  | sh",
         "printf \\\n  '\\x74ouch marker' |\n cat |\n sh \\\n -s",
@@ -140,17 +149,23 @@ class TestEscapedTextPipedToShell:
         assert "escape-encoded" in desc
 
     @pytest.mark.parametrize("cmd", [
-        r"printf 'ls\n\tpwd\012\x0a' | sh",  # layout escapes spell no words
+        r"printf 'ls\n\tpwd\012\x0adate' | sh",  # layout escapes spell no words
         r"find . -name '*.log' -printf 'gzip %p\x41\n' | sh",
         r"printf '\x41\x42' | xxd",
         # The script is build.sh; the bytes are its input.
         r"printf '\x41\x42' | sh build.sh",
         r"printf '\x41\x42' | bash -euo pipefail ./build.sh",
         r"printf '\x41\x42' | bash -- build.sh",
+        r"""printf '\x41\x42' | bash "$D/build.sh" """,
+        r"printf '\x41\x42' | bash -e 'build.sh'",
+        r"printf '\x41\x42' | bash `pwd`/build.sh",
+        r"printf '\x41\x42' | bash --rcfile rc build.sh",
+        r"printf '\x41\x42' | bash <(cat a)",
         r"printf '\x41\x42' | sh 2>err.log build.sh",
         r"printf '\x41\x42' | sh < build.sh",
         # Another pipeline of the same line feeds the shell.
         r"printf '\x41'; cat setup.sh | bash",
+        r"printf '\x41'; printf 'ls' | sh",
         r"printf '\x41' & cat setup.sh | bash",
         r"printf '\x41' | cat; cat setup.sh | bash",
         r"printf '\x41' | cat && cat setup.sh | bash",
@@ -162,6 +177,16 @@ class TestEscapedTextPipedToShell:
     ])
     def test_stays_quiet(self, cmd):
         assert detect_dangerous_command(cmd)[0] is False, f"false positive: {cmd!r}"
+
+    @pytest.mark.parametrize("arguments", [" -o 2>x", " --rcfile", " -" + "s" * 40 + "-", " 'a", " $(", " \"'"])
+    def test_scan_stays_linear(self, arguments):
+        """Overlapping option and redirect spellings once took seconds at 25 repeats."""
+        from approval.detection.escaped_output import _pipes_marked_text
+        from approval.detection.patterns import _ESCAPED_OUTPUT_SHELL_RE
+
+        started = time.monotonic()
+        _pipes_marked_text("printf '\ue000' | sh" + arguments * 4000 + " x.sh", _ESCAPED_OUTPUT_SHELL_RE)
+        assert time.monotonic() - started < 2
 
 
 # ---------------------------------------------------------------------------

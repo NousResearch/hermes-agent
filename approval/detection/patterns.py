@@ -20,7 +20,7 @@ from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quo
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
-from approval.detection.escaped_output import escaped_output_findings, shell_reads_stdin_re
+from approval.detection.escaped_output import escaped_output_findings
 from approval.detection.fetch_exec import (
     _PIPE_PATH_PREFIX_RE,
     _PIPE_WRAPPERS_RE,
@@ -303,7 +303,8 @@ _PIPE_SINK_RE = re.compile(
     rf"(?:\|&?\s*|>\(\s*)(?:[({{]\s*+)*+{_PIPE_WRAPPERS_RE}(?:{_PIPE_SHELL_TOKEN_RE}|{_PIPE_INTERPRETER_TOKEN_RE})",
     re.IGNORECASE,
 )
-_ESCAPED_OUTPUT_SINK_RE = shell_reads_stdin_re(_PIPE_SHELL_TOKEN_RE)
+_ESCAPED_OUTPUT_SHELL_RE = re.compile(
+    rf"(?:[({{]\s*+)*+{_PIPE_WRAPPERS_RE}(?P<quote>['\"])?{_PIPE_SHELL_TOKEN_RE}(?(quote)(?P=quote))", re.IGNORECASE)
 _PIPE_FETCH_RE = re.compile(r"\b(?:curl|wget)\b", re.IGNORECASE)
 _PIPE_OPERATOR_RE = re.compile(r"\|&?\s*|>\(\s*")
 # The widened sink skips `||` (an or-list, not a pipe); main's raw sink keeps the old operator.
@@ -1932,7 +1933,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
-    yield from escaped_output_findings(command, _command_detection_variants, _ESCAPED_OUTPUT_SINK_RE)
+    yield from escaped_output_findings(command, _command_detection_variants, _ESCAPED_OUTPUT_SHELL_RE)
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):
         yield _INVISIBLE_UNICODE_DESCRIPTION
 

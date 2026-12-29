@@ -44,6 +44,14 @@ DESCRIPTION = "docker/podman run/create/exec --privileged (container with host-l
     "docker run --label note='docker run' --privileged alpine id",
     "docker run docker run --privileged",
     "docker run --name mydocker run --privileged alpine id",
+    # An earlier value that ends in a program name, with a verb word after the image.
+    "docker run -v dind:/var/lib/docker --privileged myimage run",
+    "docker run -v /usr/bin/docker:/usr/bin/docker -it --privileged ubuntu exec bash",
+    "docker exec -w /srv/docker --privileged web run tests",
+    "docker run -u podman --privileged=true img create x",
+    "docker run --name docker -e CMD='npm run build' --privileged alpine id",
+    "docker run -v dind:/var/lib/docker --rm img run --privileged",
+    "docker compose -p compose exec --privileged web sh",
     "docker --log-level warn compose --ansi never exec --privileged web sh",
     "bash -c 'docker run --privileged alpine id'",
     'ssh build-host "docker run --privileged alpine id"',
@@ -137,15 +145,19 @@ assert detect_dangerous_command(many + "docker run --privileged alpine id")[0] i
 # the rest of the text. CPU time of a four times longer text stays near four times (re-reading makes it
 # sixteen times or more).
 import time
-def spent(line, reps):
+def spent(text):
     started = time.process_time()
-    assert detect_dangerous_command('echo "' + line * reps + '"')[0] is False
+    assert detect_dangerous_command(text)[0] is False
     return time.process_time() - started
-for line, reps, limit in (("docker run\\n", 2000, 10), ("docker compose run web\\n", 1250, 10),
-                          ("podman --debug create x\\n", 1250, 10),
-                          # The older container rows re-read an option run once (about nine times here); twice is 40+.
-                          ("-a docker -b compose\\n", 285, 25)):
-    assert spent(line, 4 * reps) < limit * spent(line, reps), line
+for before, line, reps, factor, after, limit in (
+        ('echo "', "docker run\\n", 2000, 4, '"', 10), ('echo "', "docker compose run web\\n", 1250, 4, '"', 10),
+        ('echo "', "podman container create x\\n", 1000, 4, '"', 10),
+        ('echo "', "docker-compose exec web true\\n", 1000, 4, '"', 10),
+        # Group words without end: one start may read three of them, not the whole run (which costs 25 times).
+        ("echo x\\ndocker run ", "-a docker compose ", 800, 8, "x", 16),
+        # The older container rows re-read an option run once (about nine times here); twice is 40+.
+        ('echo "', "-a docker -b compose\\n", 285, 4, '"', 25)):
+    assert spent(before + line * factor * reps + after) < limit * spent(before + line * reps + after), line
 '''
     env = {**os.environ, "PYTHONPATH": REPO_ROOT}
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=60, cwd=REPO_ROOT, env=env)
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120, cwd=REPO_ROOT, env=env)

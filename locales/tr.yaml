@@ -678,7 +678,7 @@ gateway:
     channel_deps_missing: "Ses bağımlılıkları eksik (PyNaCl / davey). Çalıştırın: `{hint}`"
     channel_join_permissions: "Ses kanalına katılınamadı. Bot izinlerini kontrol edin (Connect + Speak)."
     channel_joined: "**{name}** ses kanalına katıldım.\nYanıtlarımı sesli söyleyip sizi dinleyeceğim. Bağlantıyı kesmek için /voice leave kullanın."
-    channel_pipeline_supervisor: "Ses hattı: **gerçek zamanlı yönetici (grok)** — anında yanıtlar, asıl iş Hermes'e devredilir."
+    channel_pipeline_supervisor: "Ses hattı: **gerçek zamanlı yönetici ({provider})** — anında yanıtlar, asıl iş Hermes'e devredilir."
     channel_pipeline_classic: "Ses hattı: **klasik transkripsiyon** (kayıt → STT → ajan → TTS)."
     channel_not_joined: "Bir ses kanalında değilim."
     channel_left: "Ses kanalından ayrıldım."

@@ -38,6 +38,16 @@ VOICE_DEFAULTS = {
         "instructions": "",
         # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
     },
+    # Discord only. Independent of Desktop's GPT-Live sign-in and voice_chat_mode.
+    "openai_realtime": {
+        "discord": False,
+        "model": "gpt-realtime-2",
+        "voice": "marin",
+        "instructions": "",
+        "require_wake_name": "auto",
+        "wake_names": [],
+        "discord_text_mirror": False,
+    },
     "grok_live": {
         # auto (your SuperGrok / X Premium+ sign-in first, then the xAI API key when the plan
         # refuses or its allowance is used up) | subscription (hermes auth add xai-oauth) | api_key

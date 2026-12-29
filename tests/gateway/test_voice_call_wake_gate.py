@@ -222,3 +222,20 @@ def test_one_speakers_late_wake_name_never_releases_another_speakers_hand_off():
     asyncio.run(calls._on_transcript(GUILD, "check the build", "item_2002"))
     assert fired == []
     assert [(c, o["status"]) for c, o, _r in session.outputs] == [("c-bob", "ignored")]
+
+
+def test_discord_realtime_is_opt_in_and_uses_the_selected_profiles_wake_policy(tmp_path, monkeypatch):
+    from gateway.voice_realtime.calls import voice_channel_config
+
+    assert voice_channel_config({"voice_chat_mode": "gpt-live"}) is None
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "voice:\n  openai_realtime:\n    discord: true\n    wake_names: [Orion]\n"
+        "    require_wake_name: true\n    discord_text_mirror: true\n", encoding="utf-8")
+    cfg = GrokVoiceCalls.load_config()
+    assert cfg is not None and cfg.provider == "openai"
+    assert cfg.full_duplex and not cfg.idle_pause_seconds
+    assert cfg.require_wake_name == "true" and cfg.wake_names == ("Orion",)
+    assert cfg.discord_text_mirror
+    assert voice_channel_config({"grok_live": {"discord": True}}).provider == "grok"
+    assert voice_channel_config({"grok_live": {"discord": True}, "openai_realtime": {"discord": True}}) is None

@@ -1,4 +1,5 @@
-"""Grok Voice for the CLI and Discord voice channels: the Python client of the Grok Voice engine.
+"""Realtime speech for CLI and Discord. Grok Voice is the default protocol; Discord also
+injects OpenAI Realtime (openai_realtime.py) into the same call lifecycle.
 
 The Desktop drives Grok Voice from the renderer (``apps/desktop/src/lib/grok-live.ts``); surfaces
 that own their audio in Python (``/voice on`` in the interactive CLI, a Discord voice channel)
@@ -69,7 +70,7 @@ class GrokVoiceError(RuntimeError):
 
 
 class GrokVoiceRejected(GrokVoiceError):
-    """xAI refused the session (no or bad credential, a refused mint or connection): redialling
+    """The provider refused the session (no or bad credential, a refused mint or connection): redialling
     with the same request cannot help, so the session gives up at once instead of backing off."""
 
 
@@ -91,26 +92,27 @@ def _number(raw: Any, default: float, accept: Callable[[float], bool]) -> float:
 @dataclass(frozen=True)
 class GrokVoiceSurfaceConfig:
     """The surface-side ``voice`` settings, parsed once. The engine-side ones (model, voice,
-    instructions, credentials) stay in ``voice.grok_live`` and are read by ``speech.voice.grok_live``."""
+    instructions, credentials) are read by the selected protocol on the network thread."""
 
     voice: dict  # the profile's whole ``voice:`` section, handed to the engine at every mint
     full_duplex: bool = False  # voice.grok_live.full_duplex: mic stays hot while the voice speaks
     barge_in: bool = True  # voice.barge_in
     barge_multiplier: float = 3.0  # voice.barge_in_threshold_multiplier
     idle_pause_seconds: float = 120.0  # voice.grok_live.idle_pause_seconds; 0 disables
-    discord: bool = False  # voice.grok_live.discord
+    provider: str = "grok"
+    discord: bool = False
     require_wake_name: WakeNamePolicy = "auto"  # voice.grok_live.require_wake_name
     wake_names: tuple[str, ...] = ()  # voice.grok_live.wake_names
     discord_text_mirror: bool = False  # voice.grok_live.discord_text_mirror
 
 
-def load_surface_config(voice_cfg: Any) -> GrokVoiceSurfaceConfig:
+def load_surface_config(voice_cfg: Any, *, provider: str = "grok") -> GrokVoiceSurfaceConfig:
     voice = voice_cfg if isinstance(voice_cfg, dict) else {}
-    raw_section = voice.get("grok_live")
+    raw_section = voice.get({"grok": "grok_live", "openai": "openai_realtime"}[provider])
     section: dict = raw_section if isinstance(raw_section, dict) else {}
     names = section.get("wake_names")
     return GrokVoiceSurfaceConfig(
-        voice=voice,
+        voice=voice, provider=provider,
         full_duplex=is_truthy_value(section.get("full_duplex"), default=False),
         barge_in=is_truthy_value(voice.get("barge_in"), default=True),
         barge_multiplier=_number(voice.get("barge_in_threshold_multiplier"), 3.0, lambda m: m > 1.0),
@@ -402,8 +404,28 @@ def _rms(frame: bytes) -> int:
         return 0
 
 
+@dataclass(frozen=True)
+class RealtimeProtocol:
+    """The provider-specific parts of an otherwise shared Realtime connection."""
+    input_rate: int
+    grant: Callable[[dict, Optional[list]], dict]
+    connect: Callable[[str, str], Any]
+    read_aloud: Callable[[str], dict]
+
+
+def _force_message(text: str) -> dict:
+    return {
+        "type": "conversation.item.create",
+        "item": {"type": "force_message", "role": "assistant", "interruptible": True,
+                 "content": [{"type": "output_text", "text": text}]},
+    }
+
+
+GROK_REALTIME = RealtimeProtocol(INPUT_SAMPLE_RATE, grok_live.create_grok_session, _default_connect, _force_message)
+
+
 class GrokVoiceSession:
-    """One Grok Voice call: microphone → socket → server VAD, the voice's speech → speaker.
+    """One realtime voice call: microphone → socket → server VAD, the voice's speech → speaker.
 
     Callbacks fire on session threads; keep them fast and thread-safe:
 
@@ -434,6 +456,7 @@ class GrokVoiceSession:
         activity_hold: Optional[Callable[[], bool]] = None,
         on_function_call: Optional[Callable[[str, str, str], Any]] = None,
         history: Optional[Callable[[], Optional[list]]] = None,
+        protocol: RealtimeProtocol = GROK_REALTIME,
         connect_fn: Optional[Callable[[str, str], Any]] = None,
         mint_fn: Optional[Callable[[dict, Optional[list]], dict]] = None,
         mic_factory: Optional[Callable[[Callable[[bytes], None]], Any]] = None,
@@ -452,8 +475,9 @@ class GrokVoiceSession:
         self._activity_hold = activity_hold
         self._on_function_call = on_function_call
         self._history = history
-        self._connect_fn = connect_fn or _default_connect
-        self._mint_fn = mint_fn or grok_live.create_grok_session
+        self._protocol = protocol
+        self._connect_fn = connect_fn or protocol.connect
+        self._mint_fn = mint_fn or protocol.grant
         self._mic_factory = mic_factory if mic_factory is not None else _SounddeviceMic
         self._playout_sink_factory = playout_sink_factory or _SounddevicePlayoutSink
 
@@ -573,7 +597,7 @@ class GrokVoiceSession:
             self._pump_thread.start()
         except RuntimeError as exc:  # the interpreter cannot start another thread
             self.stop()
-            raise GrokVoiceError(f"could not start Grok Voice: {exc}") from exc
+            raise GrokVoiceError(f"could not start realtime voice: {exc}") from exc
 
     def stop(self) -> None:
         """Tear down mic, socket and threads. Idempotent."""
@@ -617,7 +641,7 @@ class GrokVoiceSession:
         self.clear_playout()
 
     def speak_verbatim(self, text: str) -> bool:
-        """Say exact text in the voice (xAI ``force_message``), after whatever is being said. True
+        """Request a reading of the supplied text, after whatever is being said. True
         when accepted: during a reconnect it waits for the next connection, and while listening is
         paused (its audio would be dropped) it waits for the resume; ``take_unsaid`` hands back
         what never got said. False only for empty text or a session that has ended."""
@@ -698,11 +722,7 @@ class GrokVoiceSession:
             self._pending_response = False
             self._reserve_slot_locked()
         if text is not None:
-            sent = self._send_event({
-                "type": "conversation.item.create",
-                "item": {"type": "force_message", "role": "assistant", "interruptible": True,
-                         "content": [{"type": "output_text", "text": text}]},
-            })
+            sent = self._send_event(self._protocol.read_aloud(text))
         else:
             sent = self._send_event({"type": "response.create"})
         if not sent:  # a socket that just dropped: the turn waits for the next connection
@@ -775,7 +795,7 @@ class GrokVoiceSession:
         try:
             callback(*args)
         except Exception:
-            logger.warning("Grok Voice surface callback failed", exc_info=True)
+            logger.warning("Realtime voice surface callback failed", exc_info=True)
 
     def _enqueue_frame(self, frame: bytes) -> None:
         try:
@@ -797,7 +817,7 @@ class GrokVoiceSession:
         keep-alive zeros at one frame per FRAME_MS. A single empty poll of a local mic is callback
         jitter, not silence, and gets nothing.
         """
-        silence = b"\x00" * (FRAME_SAMPLES * 2)
+        silence = b"\x00" * (self._protocol.input_rate * FRAME_MS // 1000 * 2)
         frame_s = FRAME_MS / 1000.0
         last_fed = time.monotonic()
         while not self._stop.is_set():
@@ -876,11 +896,11 @@ class GrokVoiceSession:
             try:
                 ws = self._open_session()
             except Exception as exc:  # any failure to connect is retried, then reported dead
-                logger.debug("Grok Voice connect attempt failed", exc_info=True)
+                logger.debug("Realtime voice connect attempt failed", exc_info=True)
                 if self._stop.is_set():
                     return
                 if isinstance(exc, GrokVoiceRejected) or attempt >= len(RECONNECT_DELAYS):
-                    logger.warning("Grok Voice connection failed permanently: %s", exc)
+                    logger.warning("%s realtime connection failed permanently: %s", self._cfg.provider, exc)
                     self._dead.set()
                     self._emit(self._on_state, "dead", str(exc))
                     return
@@ -893,8 +913,12 @@ class GrokVoiceSession:
             connected_at = time.monotonic()
             try:
                 self._recv_loop(ws)
+            except GrokVoiceRejected as exc:
+                self._dead.set()
+                self._emit(self._on_state, "dead", str(exc))
+                return
             except Exception:  # a dropped connection ends the loop; the session reconnects
-                logger.debug("Grok Voice receive loop ended", exc_info=True)
+                logger.debug("Realtime voice receive loop ended", exc_info=True)
             finally:
                 with self._speech_lock:
                     # The next connection starts with no turn asked, no response running and
@@ -980,7 +1004,7 @@ class GrokVoiceSession:
                 ws.send(json.dumps(event))
             return True
         except Exception:  # a closing socket; the net loop reconnects
-            logger.debug("Grok Voice send failed", exc_info=True)
+            logger.debug("Realtime voice send failed", exc_info=True)
             return False
 
     def _close_ws(self) -> None:
@@ -1006,7 +1030,7 @@ class GrokVoiceSession:
         try:
             sink = self._playout_sink_factory()
         except Exception:  # no speaker device, or a surface sink that failed to open
-            logger.warning("Grok Voice playback unavailable", exc_info=True)
+            logger.warning("Realtime voice playback unavailable", exc_info=True)
             return
         self._playout_sink = sink
         set_active = getattr(sink, "set_active", None)
@@ -1033,7 +1057,7 @@ class GrokVoiceSession:
                 self._heard.played(item_id, len(chunk) / (2 * OUTPUT_SAMPLE_RATE), time.monotonic())
                 sink.write(chunk)
         except Exception:  # a sink write failure ends playback; the next audio respawns the loop
-            logger.warning("Grok Voice playback stopped", exc_info=True)
+            logger.warning("Realtime voice playback stopped", exc_info=True)
         finally:
             _mark(False)
             self._playout_sink = None
@@ -1138,7 +1162,7 @@ class GrokVoiceSession:
                 self._enqueue_playout(str(event.get("item_id") or ""), int(event.get("content_index") or 0),
                                       base64.b64decode(b64))
             except (ValueError, TypeError):
-                logger.debug("Grok Voice: bad base64 audio delta")
+                logger.debug("Realtime voice: bad base64 audio delta")
 
     def _evt_function_call_arguments_done(self, event: dict[str, Any]) -> None:
         self._tool_calls.arguments_done(event, str(event.get("response_id") or ""))
@@ -1147,7 +1171,13 @@ class GrokVoiceSession:
         self._tool_calls.item_done(event.get("item"))
 
     def _evt_error(self, event: dict[str, Any]) -> None:
-        logger.warning("Grok Voice server error: %s", event.get("error") or event.get("message") or event)
+        # An invalid session.update can leave the socket open with default instructions
+        # and no hand-off tools. Never keep a call running in that state.
+        if not self._ready:
+            raise GrokVoiceRejected(f"{self._cfg.provider} rejected realtime session setup")
+        error = event.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        logger.warning("%s realtime server error: %s", self._cfg.provider, code or "unknown")
 
     _EVENT_HANDLERS: dict[str, Callable[[GrokVoiceSession, dict[str, Any]], None]] = {
         "session.updated": _evt_session_updated,
@@ -1167,10 +1197,12 @@ class GrokVoiceSession:
 
 
 __all__ = [
+    "GROK_REALTIME",
     "GrokVoiceError",
     "GrokVoiceRejected",
     "GrokVoiceSession",
     "GrokVoiceSurfaceConfig",
+    "RealtimeProtocol",
     "check_requirements",
     "cli_grok_voice_selected",
     "load_surface_config",

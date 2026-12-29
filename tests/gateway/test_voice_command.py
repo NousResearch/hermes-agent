@@ -467,7 +467,11 @@ class TestVoiceChannelCommands:
 
         mock_adapter.voice_realtime_session = MagicMock(return_value=object())
         result = await runner._handle_voice_channel_join(event)
-        assert "realtime supervisor" in result
+        assert "realtime supervisor (grok)" in result
+
+        mock_adapter.voice_realtime_session.return_value = SimpleNamespace(config=SimpleNamespace(provider="openai"))
+        result = await runner._handle_voice_channel_join(event)
+        assert "realtime supervisor (openai)" in result
 
         mock_adapter.voice_realtime_session = MagicMock(return_value=None)
         result = await runner._handle_voice_channel_join(event)

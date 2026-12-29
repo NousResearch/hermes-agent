@@ -678,7 +678,7 @@ gateway:
     channel_deps_missing: "Tá spleáchais ghutha ar iarraidh (PyNaCl / davey). Rith: `{hint}`"
     channel_join_permissions: "Theip ar dhul isteach sa chainéal gutha. Seiceáil ceadanna an bhota (Connect + Speak)."
     channel_joined: "Chuaigh mé isteach sa chainéal gutha **{name}**.\nLabhróidh mé mo fhreagraí agus éistfidh mé leat. Úsáid /voice leave chun dícheangal."
-    channel_pipeline_supervisor: "Píblíne gutha: **maoirseoir fíor-ama (grok)** — freagraí láithreacha, tarmligtear an fíorobair chuig Hermes."
+    channel_pipeline_supervisor: "Píblíne gutha: **maoirseoir fíor-ama ({provider})** — freagraí láithreacha, tarmligtear an fíorobair chuig Hermes."
     channel_pipeline_classic: "Píblíne gutha: **traschríobh clasaiceach** (taifeadadh → STT → gníomhaire → TTS)."
     channel_not_joined: "Níl mé i gcainéal gutha."
     channel_left: "D'fhág mé an cainéal gutha."

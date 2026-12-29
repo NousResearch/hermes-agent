@@ -678,7 +678,7 @@ gateway:
     channel_deps_missing: "اعتماديات الصوت مفقودة (PyNaCl / davey). شغّل: `{hint}`"
     channel_join_permissions: "فشل الانضمام إلى القناة الصوتية. تحقّق من صلاحيات البوت (Connect + Speak)."
     channel_joined: "انضممت إلى القناة الصوتية **{name}**.\nسأنطق ردودي وأستمع إليك. استخدم /voice leave لقطع الاتصال."
-    channel_pipeline_supervisor: "مسار الصوت: **المشرف الفوري (grok)** — ردود فورية، والعمل الفعلي يُفوَّض إلى Hermes."
+    channel_pipeline_supervisor: "مسار الصوت: **المشرف الفوري ({provider})** — ردود فورية، والعمل الفعلي يُفوَّض إلى Hermes."
     channel_pipeline_classic: "مسار الصوت: **النسخ التقليدي** (تسجيل → STT → الوكيل → TTS)."
     channel_not_joined: "لست في قناة صوتية."
     channel_left: "خرجت من القناة الصوتية."

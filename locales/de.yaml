@@ -678,7 +678,7 @@ gateway:
     channel_deps_missing: "Sprach-Abhängigkeiten fehlen (PyNaCl / davey). Führen Sie aus: `{hint}`"
     channel_join_permissions: "Beitritt zum Sprachkanal fehlgeschlagen. Prüfen Sie die Bot-Berechtigungen (Verbinden + Sprechen)."
     channel_joined: "Sprachkanal **{name}** beigetreten.\nIch spreche meine Antworten und höre Ihnen zu. Verwenden Sie /voice leave zum Trennen."
-    channel_pipeline_supervisor: "Sprach-Pipeline: **Echtzeit-Supervisor (grok)** — sofortige Antworten, die eigentliche Arbeit übernimmt Hermes."
+    channel_pipeline_supervisor: "Sprach-Pipeline: **Echtzeit-Supervisor ({provider})** — sofortige Antworten, die eigentliche Arbeit übernimmt Hermes."
     channel_pipeline_classic: "Sprach-Pipeline: **klassische Transkription** (Aufnahme → STT → Agent → TTS)."
     channel_not_joined: "Nicht in einem Sprachkanal."
     channel_left: "Sprachkanal verlassen."

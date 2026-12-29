@@ -682,7 +682,7 @@ gateway:
     channel_deps_missing: "Voice dependencies are missing (PyNaCl / davey). Run: `{hint}`"
     channel_join_permissions: "Failed to join voice channel. Check bot permissions (Connect + Speak)."
     channel_joined: "Joined voice channel **{name}**.\nI'll speak my replies and listen to you. Use /voice leave to disconnect."
-    channel_pipeline_supervisor: "Voice pipeline: **realtime supervisor (grok)** — instant replies, real work delegated to Hermes."
+    channel_pipeline_supervisor: "Voice pipeline: **realtime supervisor ({provider})** — instant replies, real work delegated to Hermes."
     channel_pipeline_classic: "Voice pipeline: **classic transcription** (record → STT → agent → TTS)."
     channel_not_joined: "Not in a voice channel."
     channel_left: "Left voice channel."

@@ -1,4 +1,4 @@
-"""Audio bridges between Discord voice channels and the Grok Voice session.
+"""Audio bridges between Discord voice channels and realtime sessions.
 
 The session (:mod:`speech.voice.grok_live_client`) is transport-agnostic: it
 takes a ``mic_factory`` (frames in) and a ``playout_sink_factory`` (speech
@@ -6,14 +6,13 @@ out). This module supplies the Discord implementations:
 
 * :class:`DiscordMicBridge` — fed continuously by the adapter's voice-receive
   drain (48 kHz stereo, Discord-native), sums simultaneous speakers into one
-  signal and downsamples to the session's 16 kHz mono input format.
+  signal and downsamples to the session's 16 or 24 kHz mono input format.
 * :class:`MixerPlayoutSink` — receives the supervisor's 24 kHz mono speech,
   upsamples to 48 kHz stereo, and streams it through the guild's continuous
   :class:`~voice_mixer.VoiceMixer` so it ducks the ambient bed and mixes over
   it like any other speech.
 
-Sample-rate notes: 48 kHz / 16 kHz is an exact 3:1 decimation (mix L/R
-to 48 kHz mono, then average each 3 samples to 16 kHz). Playback is a
+Input uses integer decimation (3:1 for Grok, 2:1 for OpenAI). Playback is a
 linear 24 kHz → 48 kHz upsample (insert the midpoint between samples)
 then dual-mono stereo. Both stay integer-ratio numpy resamples — no
 scipy/ffmpeg per frame.
@@ -25,8 +24,6 @@ from typing import Any, Callable, Optional, Sequence
 
 from plugins.platforms.discord.voice_mixer import StreamSpeechChild, _require_numpy
 
-# 3 stereo int16 frames (L,R × 3) collapse into one mono output sample.
-_DOWNSAMPLE_GROUP_BYTES = 12
 
 
 def mix_pcm16(chunks: Sequence[bytes]) -> bytes:
@@ -53,23 +50,16 @@ def mix_pcm16(chunks: Sequence[bytes]) -> bytes:
     return np.clip(acc, -32768, 32767).astype(np.int16).tobytes()
 
 
-def downsample_48k_stereo_to_16k_mono(pcm: bytes) -> tuple[bytes, bytes]:
-    """Return ``(mono_16k_pcm, remainder)`` for Discord-native input PCM.
-
-    ``remainder`` is the trailing sub-group slice (< 12 bytes) the caller
-    must prepend to the next chunk so decimation stays sample-aligned
-    across drains.
-    """
-    usable = len(pcm) - (len(pcm) % _DOWNSAMPLE_GROUP_BYTES)
-    if usable <= 0:
+def downsample_48k_stereo_to_mono(pcm: bytes, input_rate: int) -> tuple[bytes, bytes]:
+    """Average each integer group of stereo frames, carrying partial groups across drains."""
+    group = {16_000: 3, 24_000: 2}[input_rate]
+    usable = len(pcm) - len(pcm) % (4 * group)
+    if not usable:
         return b"", pcm
-    remainder = pcm[usable:]
     np = _require_numpy()
     stereo = np.frombuffer(pcm[:usable], dtype=np.int16).astype(np.float32)
-    # Mix L/R to 48 kHz mono, then average each 3 samples to 16 kHz.
-    mono_48k = stereo.reshape(-1, 2).mean(axis=1)
-    out = mono_48k.reshape(-1, 3).mean(axis=1)
-    return out.astype(np.int16).tobytes(), remainder
+    out = stereo.reshape(-1, 2 * group).mean(axis=1)
+    return out.astype(np.int16).tobytes(), pcm[usable:]
 
 
 def upsample_24k_mono_to_48k_stereo(pcm: bytes) -> bytes:
@@ -104,10 +94,11 @@ class DiscordMicBridge:
     freshly drained 48 kHz stereo PCM (already allowlist-filtered). The
     chunks are summed into one signal (:func:`mix_pcm16`) so the session
     hears simultaneous speakers the way a shared microphone would, and a
-    carry keeps the 3:1 decimation aligned between drains.
+    carry keeps the decimation aligned between drains.
     """
 
-    def __init__(self, on_frame: Callable[[bytes], None]):
+    def __init__(self, on_frame: Callable[[bytes], None], *, input_rate: int = 16_000):
+        self._input_rate = input_rate
         self._on_frame = on_frame
         self._carry = b""
         self._closed = False
@@ -118,7 +109,7 @@ class DiscordMicBridge:
         mixed = mix_pcm16(chunks)
         if not mixed:
             return
-        frame, self._carry = downsample_48k_stereo_to_16k_mono(self._carry + mixed)
+        frame, self._carry = downsample_48k_stereo_to_mono(self._carry + mixed, self._input_rate)
         if frame:
             self._on_frame(frame)
 
@@ -179,7 +170,7 @@ class MixerPlayoutSink:
 __all__ = [
     "DiscordMicBridge",
     "MixerPlayoutSink",
-    "downsample_48k_stereo_to_16k_mono",
+    "downsample_48k_stereo_to_mono",
     "mix_pcm16",
     "upsample_24k_mono_to_48k_stereo",
 ]

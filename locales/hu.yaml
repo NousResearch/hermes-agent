@@ -681,7 +681,7 @@ gateway:
     channel_deps_missing: "Hiányoznak a hangfüggőségek (PyNaCl / davey). Futtasd: `{hint}`"
     channel_join_permissions: "Nem sikerült csatlakozni a hangcsatornához. Ellenőrizd a bot jogosultságait (Connect + Speak)."
     channel_joined: "Csatlakoztam a(z) **{name}** hangcsatornához.\nFelolvasom a válaszaimat, és hallgatlak. Kilépéshez használd a /voice leave parancsot."
-    channel_pipeline_supervisor: "Hangfeldolgozás: **valós idejű felügyelő (grok)** — azonnali válaszok, a tényleges munkát a Hermes végzi."
+    channel_pipeline_supervisor: "Hangfeldolgozás: **valós idejű felügyelő ({provider})** — azonnali válaszok, a tényleges munkát a Hermes végzi."
     channel_pipeline_classic: "Hangfeldolgozás: **klasszikus átírás** (felvétel → STT → ügynök → TTS)."
     channel_not_joined: "Nem vagyok hangcsatornában."
     channel_left: "Kiléptem a hangcsatornából."

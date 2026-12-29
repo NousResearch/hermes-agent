@@ -571,13 +571,33 @@ You must be in a voice channel before running `/voice join`. The bot joins the s
 
 ### How It Works
 
-When the bot joins a voice channel, it:
+By default the bot uses classic transcription. In this mode it:
 
 1. **Listens** to each user's audio stream independently
 2. **Detects silence** — 1.5s of silence after at least 0.5s of speech triggers processing
 3. **Transcribes** the audio via Whisper STT (local, Groq, or OpenAI)
 4. **Processes** through the full agent pipeline (session, tools, memory)
 5. **Speaks** the reply back in the voice channel via TTS
+
+### OpenAI Realtime in voice channels
+
+To use OpenAI for live conversation, set `VOICE_TOOLS_OPENAI_KEY` or `OPENAI_API_KEY` in the gateway profile's `.env`. This uses the metered OpenAI API independently of Desktop GPT-Live and ChatGPT sign-in. Enable it in `config.yaml` and run `/voice join` after joining a Discord voice channel.
+
+```yaml
+voice:
+  openai_realtime:
+    discord: true
+    model: gpt-realtime-2
+    voice: marin
+    instructions: ""            # optional speaking style
+    require_wake_name: auto     # require a name for new tasks with two or more people
+    wake_names: []              # extra names alongside Hermes and the bot's name
+    discord_text_mirror: false  # true also posts Hermes' answers in the bound text channel
+```
+
+The gateway streams mixed audio from allowed speakers to OpenAI while connected. The wake name controls task delegation, so audio still goes to OpenAI before anyone says the name. OpenAI detects turns, transcribes them for the wake check and handles interruptions. Hermes runs delegated tasks in the bound text session with its usual tools and approvals. The voice model is asked to read the result aloud and may rephrase it.
+
+Enable only one realtime provider per profile. If both Discord switches are on, Hermes uses classic transcription. The join message identifies the selected mode. A missing key, rejected session or exhausted reconnects also return the call to classic transcription. Use `/voice leave` to disconnect before changing providers.
 
 ### Grok Voice in voice channels
 
@@ -596,7 +616,7 @@ With two or more people in the channel, only an utterance that starts or ends wi
 
 ### Text Channel Integration
 
-When the bot is in a voice channel:
+In classic transcription mode:
 
 - Transcripts appear in the text channel: `[Voice] @user: what you said`
 - Agent responses are sent as text in the channel AND spoken in the VC

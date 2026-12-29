@@ -36,13 +36,14 @@ def test_voice_speech_plays_through_the_mixer_and_a_barge_in_silences_it():
     assert mixer.read() == SILENCE_FRAME
 
 
-def test_two_speakers_reach_the_voice_as_one_16k_mono_stream():
+@pytest.mark.parametrize("rate", [16000, 24000])
+def test_two_speakers_reach_the_voice_as_one_mono_stream(rate):
     frames: list[bytes] = []
-    bridge = DiscordMicBridge(frames.append)
+    bridge = DiscordMicBridge(frames.append, input_rate=rate)
     window = 0.1
     bridge.feed([_tone(48000, window, channels=2), _tone(48000, window, channels=2, amp=4000)])
     pcm = b"".join(frames)
-    assert len(pcm) == int(16000 * window) * 2  # one window of 16 kHz mono int16, not two
+    assert len(pcm) == int(rate * window) * 2
     assert np.abs(np.frombuffer(pcm, dtype=np.int16)).max() > 8000  # summed, not concatenated
 
 

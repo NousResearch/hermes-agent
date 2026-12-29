@@ -1876,6 +1876,16 @@ stt:
 # voice:
 #   voice_chat_mode: grok-live   # /voice on in the CLI talks to Grok Voice
 #                                # (auto stays on the chained pipeline in the CLI)
+#   # For Discord, enable only one live provider. OpenAI uses the profile's
+#   # VOICE_TOOLS_OPENAI_KEY or OPENAI_API_KEY and streams permitted speakers' audio.
+#   openai_realtime:
+#     discord: false
+#     model: gpt-realtime-2
+#     voice: marin
+#     instructions: ""
+#     require_wake_name: auto
+#     wake_names: []
+#     discord_text_mirror: false
 #   grok_live:
 #     voice: ara                 # ara | eve | rex | sal | leo
 #     full_duplex: false         # true = mic stays hot while it speaks (headphones)

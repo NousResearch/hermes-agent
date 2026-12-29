@@ -137,15 +137,23 @@ def test_a_crashed_monitor_script_is_trimmed_the_same_way():
     assert "JOB OUTPUT" not in done["summary"] and "zq-internal-TEST-0000" not in done["summary"], done
 
 
-def test_an_agents_own_failure_report_keeps_its_text_and_its_output():
+@pytest.mark.parametrize("reason", [
+    "Script exited with code 2 in the backup subagent: the target volume is full. 3 of 9 databases were not copied.",
+    "Script exited with code 2. The target volume is full; free 40 GB on /backup and re-run.",
+    "Script timed out after 600s in the backup subagent while copying orders.db; 3 of 9 databases were not copied.",
+    "Script cancelled by the backup subagent because the target volume is full. Free 40 GB on /backup.",
+    "Script execution failed in the backup subagent: the target volume is full. Free 40 GB on /backup.",
+])
+def test_an_agents_own_failure_report_keeps_its_text_and_its_output(reason):
     """Only script and monitor runner failures are trimmed. An agent that reports its own failure
-    has its prose stored in the same field; it stays whole even when it opens like the runner's
-    line, and the model still gets the run's output (``last_error`` in listings is deliberate)."""
+    has its prose stored in the same field; it stays whole even when it opens like a runner's
+    line, and the model still gets the run's output, whose prompt may quote a status line
+    (``last_error`` in listings is deliberate)."""
     job = jobs.create_job(prompt="run the nightly backup and report", schedule="every 1h", deliver="local")
-    reason = ("Script exited with code 2 in the backup subagent: the target volume is full. "
-              "3 of 9 databases were not copied; free 40 GB on /backup and re-run.")
     final = f"[CRON_FAILURE]\n{reason}"
-    with patch("cron.scheduler.run_job", return_value=(True, f"# Cron Job\n\n## Response\n\n{final}\n", final, None)):
+    doc = ("# Cron Job: backup\n\n**Job ID:** x\n\n## Prompt\n\nList runs whose file says\n"
+           f"**Status:** script failed\n\n## Response\n\n{final}\n")
+    with patch("cron.scheduler.run_job", return_value=(True, doc, final, None)):
         ran = _model({"action": "run", "job_id": job["id"]})["job"]
         text = _completion_text(_background_run(job["id"]))
     assert jobs.get_job(job["id"])["last_error"] == reason
@@ -154,8 +162,38 @@ def test_an_agents_own_failure_report_keeps_its_text_and_its_output():
     assert f"FAILED — {reason}" in text and "--- JOB OUTPUT ---" in text, text
 
 
+def test_a_successful_script_that_prints_a_status_line_keeps_its_output():
+    """Only the run header says a run failed; a digest script may relay another job's status."""
+    body = "print('Nightly digest')\nprint('## db-backup')\nprint('**Status:** script failed')\n"
+    job = jobs.create_job(prompt="digest", schedule="every 1h", script=_script("digest.py", body),
+                          no_agent=True, deliver="local")
+    text = _completion_text(_background_run(job["id"]))
+    assert "Result: ok" in text and "Nightly digest" in text and "**Status:** script failed" in text, text
+
+
+def test_the_runners_own_timeout_and_cancel_lines_are_recognised(monkeypatch):
+    """The stored text comes from the real runner, so a reworded line cannot slip past the trim."""
+    import threading
+
+    from cron import scheduler_script
+
+    _script("slow.py", "import threading\nthreading.Event().wait(60)\n")
+    monkeypatch.setattr(scheduler_script, "_get_script_timeout", lambda: 1)
+    ok, timed_out = scheduler_script._run_job_script("slow.py")
+    assert ok is False and "slow.py" in timed_out, timed_out
+    assert source_failure_for_model("ab12cd34", timed_out).startswith("Script timed out after 1s. "), timed_out
+    stop = threading.Event()
+    stop.set()
+    ok, cancelled = scheduler_script._run_job_script("slow.py", cancel_event=stop)
+    assert ok is False and source_failure_for_model("ab12cd34", cancelled).startswith("Script cancelled. "), cancelled
+
+
 @pytest.mark.parametrize("stored, head", [
+    ("Script exited with code 1", "Script exited with code 1."),
+    ("Script exited with code 1\nstdout:\nzq-internal-TEST-0000", "Script exited with code 1."),
+    ("Script exited with code -9\nstdout:\nzq-internal-TEST-0000", "Script exited with code -9."),
     ("Script timed out after 30s: /h/.hermes/scripts/a b --token zq-internal-TEST-0000", "Script timed out after 30s."),
+    ("Script cancelled: zq-internal-TEST-0000", "Script cancelled."),
     ("Script execution failed: [Errno 8] Exec format error: 'zq-internal-TEST-0000'", "did not finish successfully."),
     ("monitor_url fetch failed: 403 for https://u:zq-internal-TEST-0000@example.test/x", "did not finish successfully."),
     ("Script not found: /h/.hermes/scripts/x.py. Cron scripts are looked up only here.", "Script not found: /h/.hermes/scripts/x.py."),

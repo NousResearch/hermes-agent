@@ -270,9 +270,13 @@ def _vetted_detail(text: str) -> str:
 
 # Leading runner shapes whose text up to here is fixed; anything after is captured output or a path.
 _RUNNER_HEAD = re.compile(r"^(Script exited with code -?\d+|Script timed out after \d+s|Script cancelled)")
-# The whole exit failure as the runner writes it. An agent's own failure report is stored in the
-# same field and may open with the same words, followed by its prose instead of a stream label.
-_RUNNER_EXIT = re.compile(r"Script exited with code -?\d+(?:\n(?:stderr|stdout):\n.*)?", re.DOTALL)
+# The runner's free-text failures, whole, in its own punctuation. An agent's own failure report is
+# stored in the same field and may open with the same words, followed by its prose.
+_RUNNER_FREE_TEXT_HEADS = (
+    "script exited with code", "script timed out", "script cancelled", "script execution failed")
+_RUNNER_FREE_TEXT = re.compile(
+    r"Script exited with code -?\d+(?:\n(?:stderr|stdout):\n.*)?|Script timed out after \d+s: .*"
+    r"|Script cancelled: .*|Script execution failed: .*", re.DOTALL)
 
 
 def script_failure_summary(text: str) -> str:
@@ -292,7 +296,7 @@ def source_failure_for_model(job_id: str, text: str) -> Optional[str]:
     lower = text.lower()
     if not lower.startswith(("script timed out", *_SOURCE_FAILURE_PREFIXES)):
         return None
-    if lower.startswith("script exited with code") and not _RUNNER_EXIT.fullmatch(text):
+    if lower.startswith(_RUNNER_FREE_TEXT_HEADS) and not _RUNNER_FREE_TEXT.fullmatch(text):
         return None
     head = _RUNNER_HEAD.match(text)
     summary = _vetted_detail(text) or (

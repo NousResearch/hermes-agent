@@ -596,7 +596,9 @@ def _manual_run_completion(
         excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
     # The newest saved file can be a failed script or monitor run's, this run's or (after a
     # cancelled or interrupted one) an earlier run's: that document is the captured output itself.
-    if excerpt and not _SOURCE_FAILED_DOC.search(excerpt):
+    # Only the run header says so; a script's output or an agent's prompt can quote the line.
+    header = (excerpt or "").split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
+    if excerpt and not _SOURCE_FAILED_DOC.search(header):
         lines += ["--- JOB OUTPUT ---", excerpt]
     return {
         "status": "completed" if res.get("success") else "error", "summary": "\n".join(lines),

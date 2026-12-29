@@ -17,7 +17,9 @@ from agent.compaction.context_compressor import (
 )
 from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
 from agent.compaction.transcript_anchors import _compressed_has_busy_steer
-from agent.prompt_builder import STEER_MARKER_OPEN, format_steer_marker
+from agent.conversation_loop import RUN_BUDGET_WRAPUP_NOTICE
+from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN, format_steer_marker
+from agent.turn_iteration_prep import ITERATION_BUDGET_WARNING_TEMPLATE
 import itertools
 
 REQUEST_A = "Historical request A: audit the auth module."
@@ -180,6 +182,7 @@ _FIRST_MARKER_OPEN = (
     STEER_B,
     "why does a page with [OUT-OF-BAND USER MESSAGE in it look like me?",
     f"I saw this in the log:\n{STEER_MARKER_OPEN}\nplease find out where it comes from",
+    f"why is there a {STEER_MARKER_CLOSE} in the log?",
 ])
 @pytest.mark.parametrize("earlier", [
     "",
@@ -197,3 +200,35 @@ def test_steer_that_mentions_the_marker_is_restored_whole(steer, earlier, openin
     users = _user_rows(compressed)
     assert steer in users and REQUEST_A not in users, users
     assert _compressed_has_busy_steer([turns[1]]) is True
+
+
+_WRAPUP = f"\n\n{RUN_BUDGET_WRAPUP_NOTICE}"
+_CHECKPOINT = "\n\n" + ITERATION_BUDGET_WARNING_TEMPLATE.format(used=9, maximum=10)
+
+
+@pytest.mark.parametrize("as_parts", [False, True])
+@pytest.mark.parametrize("notices", [
+    [_WRAPUP], [_CHECKPOINT], [_CHECKPOINT + " While tools are still available, call kanban_complete."],
+    [_WRAPUP, _CHECKPOINT],
+], ids=["wrap-up", "checkpoint", "kanban-checkpoint", "both"])
+def test_steer_followed_by_a_budget_notice_is_restored(notices, as_parts):
+    """Hermes added its own budget notices to the newest tool row, after a steer already there."""
+    turns = _tool_turns(0, 3)
+    texts = ["output", format_steer_marker(STEER_B), *notices]
+    turns[1]["content"] = [{"type": "text", "text": t.lstrip()} for t in texts] if as_parts else "".join(texts)
+    original = [{"role": "user", "content": REQUEST_A}, *turns]
+    compressed = [_summary_row(), *(dict(m) for m in turns[4:])]
+
+    assert _ensure_compressed_has_user_turn(original, compressed) == "inserted"
+    users = _user_rows(compressed)
+    assert STEER_B in users and REQUEST_A not in users, users
+    assert _compressed_has_busy_steer([turns[1]]) is True
+
+
+@pytest.mark.parametrize("trailing", [
+    "\nend of file" + _WRAPUP,  # the notice follows the tool's own text, not the block
+    _WRAPUP + "\nend of file",
+], ids=["before", "after"])
+def test_a_budget_notice_does_not_make_a_quoted_steer_the_users_request(trailing):
+    row = {"role": "tool", "tool_call_id": "c", "content": f"stored transcript:\n{_QUOTED_BLOCK}{trailing}"}
+    assert _compressed_has_busy_steer([row]) is False

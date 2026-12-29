@@ -66,22 +66,25 @@ def _is_real_user_message(message: Any) -> bool:
 
 # A delivered marker opens on a line of its own, in whatever wording its version used; a mention inside a line does not.
 _STEER_OPENING_LINE_RE = re.compile(r"^" + re.escape(_STEER_MARKER_LEAD) + r".*\]$", re.MULTILINE)
+# The budget notices the agent loop adds to the newest tool row, each one line; it once added them after a steer.
+_BUDGET_NOTICES_RE = re.compile(
+    r"(?:\n{1,2}\[SYSTEM NOTICE — (?:run time budget nearly exhausted|iteration budget checkpoint)\] [^\n]*)*")
 
 
 def _tool_row_steer_text(message: Any) -> Optional[str]:
     """The user's words in a busy steer delivered inside a ``role=tool`` row, else None.
     Steer follow-ups are now their own ``role=user`` rows (caught by ``_is_real_user_message``); transcripts
-    persisted before that hold them at the very end of a tool result, so only a marker block that closes the row
-    counts. Anywhere else it is text the tool returned, e.g. another session's steer quoted by ``session_search``
-    (#161043). New results cannot hold the marker at all (``agent.steer_marker``)."""
+    persisted before that hold them at the very end of a tool result, so only a marker block that closes the row,
+    budget notices aside, counts. Anywhere else it is text the tool returned, e.g. another session's steer quoted
+    by ``session_search`` (#161043). New results cannot hold the marker at all (``agent.steer_marker``)."""
     if not isinstance(message, dict) or message.get("role") != "tool":
         return None
     text = _message_text(message).rstrip()
-    if not text.endswith(STEER_MARKER_CLOSE):
+    end = text.rfind(STEER_MARKER_CLOSE)
+    if end == -1 or not _BUDGET_NOTICES_RE.fullmatch(text, end + len(STEER_MARKER_CLOSE)):
         return None
-    # Skip earlier complete quotes, but keep marker mentions inside the final steer.
-    end = len(text) - len(STEER_MARKER_CLOSE)
-    previous = text.rfind(STEER_MARKER_CLOSE, 0, end)
+    # Skip earlier complete quotes, whose closing marker starts a line, but keep marker mentions inside the final steer.
+    previous = text.rfind("\n" + STEER_MARKER_CLOSE, 0, end)
     opening = _STEER_OPENING_LINE_RE.search(text, previous + 1, end)
     return text[opening.end():end].strip() or None if opening else None
 

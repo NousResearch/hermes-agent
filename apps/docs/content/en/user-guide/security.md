@@ -1152,8 +1152,9 @@ destructive-verb list misses:
 - A `curl`/`wget` request body that carries a secret: a secret-named variable
   (`-d "k=$OPENAI_API_KEY"`) or a credential file (`-F file=@.env`,
   `-T ~/.ssh/id_rsa`, `--post-file=/etc/passwd`), or a credential file piped into
-  an uploading `curl`/`wget`. An `Authorization` header is ordinary API use and
-  is not flagged.
+  an uploading `curl`/`wget`. Hermes' own sign-ins and tokens
+  (`~/.hermes/auth.json`, `mcp-tokens/`, also inside a profile) count too. An
+  `Authorization` header is ordinary API use and is not flagged.
 - Invisible or bidirectional Unicode control characters (zero-width spaces,
   right-to-left overrides, isolates, and variation selectors that do not follow
   an emoji), which make the command you approve differ from the one that runs.

@@ -31,6 +31,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.infisical import mask_infisical_tokens
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher, key_spans_after_escapes
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -228,12 +229,6 @@ _PREFIX_PATTERNS = [
     r"glsa_[A-Za-z0-9]{10,}(?:_[A-Fa-f0-9]{8})?",  # Grafana service-account token (+ hex checksum)
     r"glc_eyJ[A-Za-z0-9+/]{29,}={0,3}",  # Grafana Cloud token: base64 of a JSON object, so "eyJ"
     r"pk-lf-[A-Za-z0-9\-]{8,}",         # Langfuse public key (sk-lf- already covered by sk- pattern)
-    # Infisical static service token: ``st.<uuid>.<32 hex>.<32 hex>`` (105 chars). The full dotted
-    # shape — not a bare ``st.`` + length — is the discriminator: a broad ``st\.``-prefixed body
-    # rule matched 410 benign strings in a ~503k-file walk (mostly URL hosts like
-    # ``247wallst.com``) while this anchored shape matched zero (#135822).
-    r"st\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-    r"\.[0-9a-fA-F]{32}\.[0-9a-fA-F]{32}",
 ]
 
 # ENV assignment: KEY=value where KEY carries a secret-like name. Uppercase keys
@@ -1545,6 +1540,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
             text = _ZHIPU_API_KEY_RE.sub(lambda m: _mask(m.group(1)), text)
         if DISCORD_GATE_RE.search(text):
             text = _redact_discord_tokens(text, _mask)
+        text = mask_infisical_tokens(text, _mask)
 
     # Store lines first: the assignment passes would mask only the first word of ``password=a b``.
     aws_command_lines = []

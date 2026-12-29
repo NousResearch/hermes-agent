@@ -8,7 +8,36 @@ https://developers.openai.com/api/docs/guides/data-residency
 https://developers.openai.com/api/docs/guides/fast-mode#is-fast-mode-compatible-with-data-residency-zero-data-retention-and-a-baa
 """
 
-from typing import Optional
+import logging
+from typing import Any, Callable, Optional
+
+logger = logging.getLogger(__name__)
+
+def provider_tier_gate(provider: Optional[str], *, bedrock: bool = True) -> Optional[Callable[..., Any]]:
+    """The tier gate a provider owns in place of the first-party gates: ``(model, base_url, tier) -> overrides |
+    None``, or None. Bedrock keeps its own capability matrix; a provider plugin declares
+    ``ProviderProfile.service_tier_overrides``. ``tier=None`` asks for the provider's Fast tier (``priority``)."""
+    from agent.bedrock_service_tiers import bedrock_fast_mode_overrides
+    from hermes_cli.models import normalize_provider
+    from providers import get_provider_profile
+
+    if not provider:
+        return None
+    if normalize_provider(provider) == "bedrock":
+        return bedrock_fast_mode_overrides if bedrock else None
+    hook = getattr(get_provider_profile(provider), "service_tier_overrides", None)
+    if not callable(hook):
+        return None
+
+    def gate(model_id: Optional[str], base_url: Optional[str], tier: Optional[str]) -> Optional[dict]:
+        try:
+            overrides = hook(str(model_id or ""), tier=tier or "priority", base_url=base_url)
+        except Exception:  # health: allow BLE001 -- a plugin's tier lookup must never fail a turn build: unknown = no tier
+            logger.debug("%s: service_tier_overrides failed", provider, exc_info=True)
+            return None
+        return dict(overrides) if overrides else None
+    return gate
+
 
 # Host -> documented Fast models; None = every model the global endpoint accepts.
 _FAST_REGION_MODELS: dict[str, Optional[frozenset[str]]] = {

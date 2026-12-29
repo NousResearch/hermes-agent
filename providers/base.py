@@ -280,6 +280,12 @@ class ProviderProfile:
     refresh_credential: Callable[[Any], Any] | None = None
     recheck_signed_out: Callable[[Any], Any] | None = field(default=None, kw_only=True)
     classify_api_error: Callable[..., Any] | None = None
+    # ``service_tier_overrides(model, *, tier, base_url) -> Mapping | None``: the request overrides THIS
+    # provider's own route sends for a pinned tier (``tier``: ``priority`` | ``ultrafast`` | ``flex``), or None
+    # when the model or endpoint lacks it. It replaces the first-party gates for this provider in
+    # ``hermes_cli.models.resolve_fast_mode_overrides``, so /fast, the speed pickers, delegation and turn
+    # routes all read it. Keys land top-level in ``request_overrides``; the provider's client receives them.
+    service_tier_overrides: Callable[..., Any] | None = field(default=None, kw_only=True)
 
     # ── Vision support ────────────────────────────────────────
     # True when the provider's API accepts image content inside

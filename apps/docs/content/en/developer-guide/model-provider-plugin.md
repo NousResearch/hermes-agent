@@ -149,6 +149,7 @@ Full definition in `providers/base.py`. The most useful ones:
 | `auth_handler` | `Callable \| None` | Provider-owned `hermes auth add/status/logout/refresh <name>` — see [Provider-owned auth](#provider-owned-auth-auth_handler-refresh_credential) |
 | `refresh_credential` | `Callable \| None` | Provider-owned rotation of a pooled OAuth row — same section |
 | `classify_api_error` | `Callable \| None` | Provider-scoped error-classification override — see [Recovery and error classification](#recovery-and-error-classification) |
+| `service_tier_overrides` | `Callable \| None` | Which pinned service tiers this provider's route sends, per model — see [Service tiers](#service-tiers) |
 | `fallback_models` | `tuple[str, ...]` | Curated list shown when live catalog fetch fails — in the `/model` picker AND the first-time `hermes setup` / `hermes model` API-key flow, which resolve the catalog the same way (`fetch_models()` merged curated-first with `fallback_models`; `fallback_models` alone when the fetch returns `None` or raises) |
 | `supports_vision` | bool | Declares the provider's API accepts image content inside **tool-result** messages (a provider-wide wire capability). Per-model user-image routing comes from `model_capabilities` / models.dev, not from this flag |
 | `model_capabilities` | `dict[str, dict[str, Any]]` | Per-model capability declarations in the `model_overrides` schema — see [Declaring model capabilities](#declaring-model-capabilities) |
@@ -300,6 +301,7 @@ meaning says otherwise.
 | `refresh_credential` | Rotates a pooled OAuth row and returns the rotated fields | `None` |
 | `recheck_signed_out` | For an `external_process` provider whose pooled rows name logins the CLI keeps: whether a signed-out row is signed in again. Asked before Hermes refuses a pool whose every login is out, at most once per row every 5 minutes; `True` puts the row back in rotation, `False` or an exception leaves it out. A lookup on the gateway's event loop does not wait: it refuses, and the check runs in a background thread for the next one. Give the check its own time limit | `None` |
 | `classify_api_error` | Error classification for this provider's failures, before the built-in pipeline | `None` |
+| `service_tier_overrides` | The request overrides a pinned tier sends on this provider's route, or `None` when the model lacks it | `None` |
 | `supports_vision` | API accepts images inside tool-result messages | `False` |
 | `supports_vision_tool_messages` | API accepts list-type (multipart) tool message content | `True` |
 | `supports_prompt_cache_key` | Chat Completions endpoint documents `prompt_cache_key` | `False` |
@@ -745,6 +747,38 @@ A confidential client whose secret lives behind your own broker sets `token_requ
 `refresh_token` when the response omits one. Raise `AuthError(..., relogin_required=True)` for a grant
 the broker reports dead. Rows rotate ahead of their stored `expires_at_ms`, so opaque (non-JWT) access
 tokens refresh on time; the auxiliary client (compression, titles) leases the same pooled row.
+
+## Service tiers
+
+A provider whose API has its own speed or cost tiers declares `service_tier_overrides(model, *, tier, base_url)`.
+Hermes calls it for **this provider's routes only**, in place of the first-party gates in
+`hermes_cli.models.resolve_fast_mode_overrides`, so `/fast`, the speed pickers, the Fast label, delegation
+`service_tier` and the CLI/gateway/TUI turn routes all follow it. `tier` is a pinned tier word
+(`priority`, `ultrafast` and any other the running core parses; `/fast` on asks for `priority`). Return the
+keys to merge top-level into `request_overrides` (for example `{"service_tier": "priority"}`), which reach your
+client as keyword arguments on every request, or `None` when the model or `base_url` does not offer the tier.
+Gate by the models your API documents: an unsupported tier can fail the whole request. Exceptions are logged
+at DEBUG and read as `None`.
+
+```python
+def gemini_tiers(model, *, tier, base_url):
+    if tier in ("priority", "flex") and model in DOCUMENTED_TIER_MODELS and is_native_endpoint(base_url):
+        return {"service_tier": tier}
+    return None
+
+register_provider(ProviderProfile(name="example", ..., service_tier_overrides=gemini_tiers))
+```
+
+The field is keyword-only and recent: an older core's `ProviderProfile` rejects it with a `TypeError`. To keep
+loading on those cores, pass it only when the field exists (they then offer no tiers for your provider), or raise
+`requires_hermes` to a release that has it:
+
+```python
+from dataclasses import fields
+tier_hook = ({"service_tier_overrides": gemini_tiers}
+             if "service_tier_overrides" in {f.name for f in fields(ProviderProfile)} else {})
+register_provider(ProviderProfile(name="example", ..., **tier_hook))
+```
 
 ## Recovery and error classification
 

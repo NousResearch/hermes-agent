@@ -95,6 +95,9 @@ def test_windows_branch_matches_the_other_platforms_for_the_same_intent():
     "systemctl disable --now " * 2600,
     "hermes_gateway | " * 3800,
     "-m hermes_cli -p x " * 3000,
+], ids=[
+    # Short ids: pytest puts the id in an environment variable, and Windows refuses one over 32,767 characters.
+    "schtasks", "systemctl", "pipes", "module",
 ])
 def test_long_line_without_a_match_is_scanned_quickly(line):
     """The scan holds the GIL, so it must not go cubic on a line within the 64 KiB budget."""

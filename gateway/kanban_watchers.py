@@ -16,7 +16,6 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from gateway.kanban_artifacts import without_credential_files
 from gateway.kanban_watchers_common import (
     _acquire_singleton_lock,
     _kanban_dispatch_allowed,
@@ -178,11 +177,14 @@ class GatewayKanbanWatchersMixin:
             expanded = os.path.expanduser(path) if path else ""
             if expanded and expanded not in candidates and os.path.isfile(expanded):
                 candidates.append(expanded)
-        candidates = await asyncio.to_thread(without_credential_files, candidates)
         if not candidates:
             return
 
+        # Late: a process still holding an older ``agent.file_safety`` must be able to import this module. A failed
+        # import here sends nothing.
+        from gateway.kanban.artifacts import without_credential_files
         from gateway.platforms.base import BasePlatformAdapter
+        candidates = await asyncio.to_thread(without_credential_files, candidates)
         candidates = BasePlatformAdapter.filter_local_delivery_paths(candidates)
         if not candidates:
             return

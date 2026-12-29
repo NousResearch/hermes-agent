@@ -1,4 +1,4 @@
-"""`hermes config set|unset` approval-policy invocation pattern for :mod:`approval.detection.patterns`."""
+"""`hermes config set|unset` invocation patterns (approval, security and hook keys) for :mod:`approval.detection.patterns`."""
 
 # Top-level `hermes` flags that consume a SEPARATE word (`--profile work`): the value-taking subset
 # of `hermes_cli._parser.top_level_value_flag_sets`, so `hermes --profile work config set ...` does

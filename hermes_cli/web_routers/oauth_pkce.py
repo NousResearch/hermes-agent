@@ -318,9 +318,11 @@ def disconnect_account(
         kind, message = refused
         raise HTTPException(400, message) if kind == "inherited_from_default" else http_error(409, provider_name)
     removed_subs = outcome.get("removed_subs") or []
+    if revoke_error := outcome.get("revoke_error"):
+        revoke_error = sign_in_error(revoke_error)
     _log.info("oauth/disconnect: %s (mode=%s, revoked=%s)", provider_id, action_mode, outcome.get("revoked"))
     return {
         "ok": True, "provider": provider_id, "mode": outcome.get("mode", action_mode),
-        "revoked": bool(outcome.get("revoked", False)), "revoke_error": outcome.get("revoke_error"),
+        "revoked": bool(outcome.get("revoked", False)), "revoke_error": revoke_error,
         "connections_url": outcome.get("connections_url"), "removed_subs": list(removed_subs),
     }

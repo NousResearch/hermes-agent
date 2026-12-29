@@ -383,7 +383,9 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
     """Dispatch to the right status helper for an OAuth provider entry."""
     try:
         if status_fn is not None:
-            return status_fn()
+            status = status_fn()
+            # A plugin may report its failure in the status instead of raising it.
+            return {**status, "error": sign_in_error(status["error"])} if status and status.get("error") else status
         from hermes_cli import auth as hauth
         entry = _PROVIDER_STATUS.get(provider_id)
         if entry is not None:
@@ -468,7 +470,7 @@ async def _start_nous_device_code(profile: Optional[str]) -> dict[str, Any]:
         with contextlib.suppress(Exception):
             gen.close()
         _drop_oauth_session(sid)
-        raise HTTPException(400, detail=first.copy_terminal)
+        raise HTTPException(400, detail=sign_in_error(first.copy_terminal))
     with _oauth_sessions_lock:
         # ``device_code`` stays present because other routes read it; the generator owns the real one.
         sess.update(dict(

@@ -371,6 +371,12 @@ class VaultStore:
             ref = kc.new_ref(self._base)
             try:
                 kc.store_key(ref, key)
+            except kc.KeychainNoAnswer as exc:
+                # The write may have landed: never put the key in a file the user opted out of. The saved
+                # pointer lets a retry read that entry, or make a new one if it is not there.
+                with suppress(OSError):
+                    kc.write_ref(self._keyref_path, ref)
+                raise VaultError(f"The vault could not be created: {exc}.") from exc
             except kc.KeychainUnavailable as exc:
                 # Headless boxes (no Secret Service), and installs without the keychain extra, keep
                 # working: the key goes to the 0600 file exactly as it always has.

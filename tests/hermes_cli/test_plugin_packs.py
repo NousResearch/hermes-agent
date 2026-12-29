@@ -615,6 +615,70 @@ def _export_real_install(entry, sources=("https://github.com/owner/demo.git",)):
     return text, parse_pack(text)
 
 
+def test_export_masks_cookie_headers_whatever_the_value_shape():
+    """A literal under a ``Cookie`` / ``Set-Cookie`` key is the credential in any shape: plain,
+    in a list, or mixed with a reference. A whole ``${VAR}`` and unrelated keys are kept."""
+    typed = "opaque" + "Cookie4711Value"
+    text, pack = _export_real_install({
+        "headers": {"Cookie": f"session={typed}", "Set-Cookie": f"sid={typed}; HttpOnly",
+                    "cookie": [f"session={typed}", typed, 48151623]},
+        "defaults": {"COOKIE": "${MY_COOKIE:-" + typed + "}", "set_cookie": "${MY_COOKIE}" + typed,
+                     "Cookie": "${NAME:-" + typed + "}=${MY_COOKIE}"},
+        "kept": {"Cookie": "${MY_COOKIE}", "cookie": ["session=${MY_SESSION}; theme=${THEME};", True], "set-cookie": ""},
+        "cookie_policy": "strict",
+    })
+    assert typed not in text
+    seed = pack.config["demo"]
+    assert seed["headers"] == {"Cookie": "***", "Set-Cookie": "***", "cookie": ["***", "***", "***"]}
+    assert seed["defaults"] == {"COOKIE": "***", "set_cookie": "***", "Cookie": "***"}
+    assert seed["kept"] == {
+        "Cookie": "${MY_COOKIE}", "cookie": ["session=${MY_SESSION}; theme=${THEME};", True], "set-cookie": ""}
+    assert seed["cookie_policy"] == "strict"
+
+
+def test_export_masks_credentials_in_mapping_keys():
+    """A URL used as a mapping key is masked like the same URL as a value, and two keys that mask
+    to the same text stay two entries. Ordinary keys, phone numbers included, are unchanged."""
+    typed = "typed" + "-pass-4711"
+    text, pack = _export_real_install({"routes": {
+        f"https://alice:{typed}@svc.example.com/x": "first",
+        f"https://bob:{typed}@svc.example.com/x": "second",
+        "+15551234567": "pager", "room-a": "plain",
+    }})
+    assert typed not in text
+    assert pack.config["demo"]["routes"] == {
+        "https://***:***@svc.example.com/x": "first", "https://***:***@svc.example.com/x~": "second",
+        "+15551234567": "pager", "room-a": "plain"}
+
+
+def test_export_keeps_phone_numbers_and_references_used_as_a_whole_value():
+    """A phone number is a setting, and ``key=${VAR}`` in a connection or query string reaches the
+    recipient as a reference. A literal in the same place, or next to the reference, is masked."""
+    typed = "typed" + "-pass-4711"
+    kept = {
+        "notify": "+15551234567",
+        "database": "Host=db.example.com;Password=${DB_PASS};Database=app",
+        "endpoint": "https://svc.example.com/x?token=${SVC_TOKEN}&room=a",
+        "several": "Host=${DB_HOST};Username=${DB_USER};Password=${DB_PASS}",
+    }
+    text, pack = _export_real_install({
+        **kept,
+        "literal": f"Host=db.example.com;Password={typed}",
+        "with_default": "Host=db.example.com;Password=${DB_PASS:-" + typed + "}",
+        "with_tail": "Host=db.example.com;Password=${DB_PASS}" + typed,
+        "mixed": f"https://bob:{typed}@svc.example.com/x?key=${{SVC_TOKEN}}",
+        "header_line": "Cookie: a=${A}; b=" + typed,
+        "own_key_masked": ["Cookie: session=${A}", f"Host=db.example.com;Password={typed}=${{DB_PASS}}",
+                           f"API_KEY={typed};KEY=${{SVC_TOKEN}}"],
+    })
+    assert typed not in text
+    seed = pack.config["demo"]
+    assert {name: seed[name] for name in kept} == kept
+    assert seed["literal"] == seed["with_default"] == seed["with_tail"] == "Host=db.example.com;Password=***"
+    assert seed["mixed"] == "https://***:***@svc.example.com/x?key=${SVC_TOKEN}"
+    assert seed["own_key_masked"] == ["Cookie: ***", "Host=db.example.com;Password=***", "API_KEY=***"]
+
+
 def test_export_drops_clone_url_passwords_and_queries():
     """A password in a non-http clone URL and a query on an http(s) one stay out of the pack; the
     user name an ssh clone needs, the port and the subfolder are kept."""

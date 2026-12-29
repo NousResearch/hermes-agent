@@ -10,6 +10,7 @@ import logging
 import re
 import sys
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, List, Optional
 from urllib.parse import urlsplit
@@ -453,19 +454,62 @@ def _source_to_repo_subdir(source: str) -> tuple[Optional[str], Optional[str]]:
     return base or None, subdir
 
 
-def _redact_string_leaves(value: Any) -> Any:
-    """Force-redact string leaves at every depth: belt-and-braces for a secret hardcoded directly in
-    config.yaml rather than referenced via ``${VAR}``. URL logins and credential query params are
-    masked too: a pack is shared, so no URL in it has to keep working with the exporter's login."""
+# A whole ``${VAR}`` / ``${env:VAR}`` names where a value lives and holds no secret bytes; a
+# ``${VAR:-default}`` or a reference with text around it can, so neither counts.
+_REF = r"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}"
+# The reference as the value of a ``key=`` assignment (connection string, query string).
+_ASSIGNED_REF_RE = re.compile(rf"(?<==){_REF}")
+_ASSIGNMENT_BREAK_RE = re.compile(r"[;&?\s]")
+_COOKIE_REF_PIECE_RE = re.compile(rf"\s*(?:[\w.-]+=)?{_REF}\s*")
+# Header names whose value is the credential whatever its shape; the redactor sees only the value
+# and cannot tell. Matched whole: ``cookie_policy`` is an ordinary setting.
+_COOKIE_KEYS = frozenset({"cookie", "set-cookie"})
+
+
+def _redact_seed_text(text: str, *, cookie: bool = False) -> str:
+    """One exported string, force-redacted. URL logins and credential query params are masked too:
+    a pack is shared, so no URL in it has to keep working with the exporter's login. Phone numbers
+    are settings here (a destination), not credentials, and stay."""
     from agent.redact import redact_sensitive_text
 
+    if cookie:
+        pieces = [piece for piece in text.split(";") if piece.strip()]
+        return text if all(_COOKIE_REF_PIECE_RE.fullmatch(piece) for piece in pieces) else "***"
+    redact = partial(redact_sensitive_text, force=True, redact_url_credentials=True, keep_phone_numbers=True)
+    masked = redact(text)
+    refs = _ASSIGNED_REF_RE.findall(text)
+    # ``Password=${VAR}`` must reach the recipient as a reference, or their own VAR cannot fill it
+    # in. The text before each reference's own ``key=`` and the text after the last one are masked
+    # on their own, and the references go back only when that is the full mask everywhere but at
+    # the references. Any other difference means the mask hid more than the reference, or a literal
+    # needed it as context: full mask.
+    *parts, last = _ASSIGNED_REF_RE.split(text)
+    keys = [_ASSIGNMENT_BREAK_RE.split(part)[-1] for part in parts]
+    heads = [redact(part.removesuffix(key)) + key for part, key in zip(parts, keys)]
+    shape = "".join(re.escape(head) + rf"(?:\*\*\*|{re.escape(ref)})" for head, ref in zip(heads, refs))
+    if not re.fullmatch(shape + re.escape(redact(last)), masked):
+        return masked
+    return "".join(head + ref for head, ref in zip(heads, refs)) + redact(last)
+
+
+def _redact_string_leaves(value: Any, *, cookie: bool = False) -> Any:
+    """Force-redact strings at every depth, mapping keys included: belt-and-braces for a secret
+    hardcoded directly in config.yaml rather than referenced via ``${VAR}``."""
     if isinstance(value, dict):
-        return {key: _redact_string_leaves(child) for key, child in value.items()}
+        out: dict[str, Any] = {}
+        for key, child in value.items():
+            masked = _redact_seed_text(key)
+            while masked in out:  # two keys that mask to the same text stay two entries
+                masked += "~"
+            out[masked] = _redact_string_leaves(
+                child, cookie=cookie or key.lower().replace("_", "-") in _COOKIE_KEYS)
+        return out
     if isinstance(value, list):
-        return [_redact_string_leaves(child) for child in value]
+        return [_redact_string_leaves(child, cookie=cookie) for child in value]
     if isinstance(value, str):
-        return redact_sensitive_text(value, force=True, redact_url_credentials=True)
-    return value
+        return _redact_seed_text(value, cookie=cookie)
+    # An all-digit cookie typed without quotes is read as a number.
+    return "***" if cookie and isinstance(value, (int, float)) and not isinstance(value, bool) else value
 
 
 def _sanitized_entry_config(plugin_id: str) -> dict[str, Any]:

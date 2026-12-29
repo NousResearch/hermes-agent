@@ -1,0 +1,21 @@
+name: beamfar
+title: Beamfar
+repo: https://github.com/Beamfar/integrations
+sha: 166d96e674d055c7db63e22f3e585a4436926086
+version: "1.4.1"
+description: "Ask if any public website is down, when its certificate or its domain ends, and what its DNS, e-mail records, search settings and security headers say: nine tools, no account. For the websites that a team watches with Beamfar, 17 more tools read uptime, incidents and what changed just before them. Portable Agent Plugins v1 package (plugin.json, two Streamable HTTP servers in mcp.json, six skills), submitted by Beamfar, which runs the service. Disclosure — no local executable code; every tool call goes to Beamfar's hosted, closed-source servers: https://api.beamfar.com/mcp/check without a sign-in, and https://api.beamfar.com/mcp with a Beamfar account (the Free plan is enough; `hermes mcp login beamfar` opens the browser, Hermes stores the token); all 26 tools are annotated readOnlyHint and change nothing; a check sends the address that the agent passes to Beamfar, whose server in Germany then looks at that public website; text from checked websites comes back marked as untrusted; tool results reach the user's model provider; the tools are served at run time and are not covered by the pinned commit; no telemetry, no background process, no self-update."
+maintainer: Beamfar
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://beamfar.com/mcp-server
+image: https://raw.githubusercontent.com/Beamfar/integrations/166d96e674d055c7db63e22f3e585a4436926086/assets/banner.png
+readme: true
+platforms: []
+known_issues:
+  - "The server `beamfar` reads the websites that you watch with Beamfar. Until you sign in with `hermes mcp login beamfar` it answers 401, and only the account-free server `beamfar-check` works."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

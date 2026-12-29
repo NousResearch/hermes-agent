@@ -785,6 +785,24 @@ def clear_row_recall_origin(agent: Any, msg: dict[str, Any]) -> None:
             persist_recall_origin(agent, store.messages, row_id, None)
 
 
+_TAG_RE = re.compile(r"<\s{0,8}(/?)\s{0,8}memory-context\s{0,8}>", re.IGNORECASE)
+_TAG_LINE_RE = re.compile(rf"^[ \t]*{_TAG_RE.pattern}[ \t]*\r?$", re.IGNORECASE | re.MULTILINE)
+_NOTE_LEAD_RE = re.compile(r"\[System note:\s*(?=The following is recalled memory context\b)", re.IGNORECASE)
+
+
+def relabel_imitated_memory_block(text: str) -> str:
+    """``text`` of a user message with a block shaped like the recalled-memory one marked as quoted.
+
+    Recalled memory rides inside the user turn, so the model cannot tell the real block from one that arrived in
+    the message (a webhook payload, a paste). Only the tag names and the note's lead change; no word is dropped.
+    A tag mentioned in a sentence is not a block (neither alone on its line nor an open/close pair) and stays."""
+    text, notes = _NOTE_LEAD_RE.subn("[Quoted in the message, not recalled by Hermes: ", text)
+    slashes = "".join(m[1] or "<" for m in _TAG_RE.finditer(text))
+    if notes or "</" in slashes or _TAG_LINE_RE.search(text):
+        text = _TAG_RE.sub(r"<\1quoted-memory-context>", text)
+    return text
+
+
 def build_memory_context_block(raw_context: str) -> str:
     """Wrap prefetched memory in a fenced block with system note."""
     if not raw_context or not raw_context.strip():
@@ -819,12 +837,15 @@ def compose_user_api_content(
     """Compose the API-bound content of the current turn's string user message.
 
     Single source for the ``api_content`` sidecar and the wire bytes so they never drift
-    (what turn N sends is what turn N+1 replays). ``None`` when nothing is injected or the
-    content is not a string (list content takes the text-part path)."""
+    (what turn N sends is what turn N+1 replays). ``None`` when the content goes out as it is (nothing
+    injected, no imitated memory block) or is not a string (list content takes the text-part path)."""
     if not isinstance(content, str):
         return None
     injection = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context)
-    return None if injection is None else content + "\n\n" + injection
+    sent = relabel_imitated_memory_block(content)
+    if injection is None:
+        return None if sent == content else sent
+    return sent + "\n\n" + injection
 
 
 def with_ephemeral_context(content: Any, ext_prefetch_cache: str, plugin_user_context: str) -> Any:

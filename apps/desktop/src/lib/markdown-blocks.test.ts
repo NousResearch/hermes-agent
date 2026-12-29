@@ -488,6 +488,60 @@ describe('referenceBlocks', () => {
     expect(parseMarkdownIntoBlocksCached(reply, false).length).toBeGreaterThan(4)
   })
 
+  it('resolves reference labels that wrap inside a blockquote, streaming and settled (#170322)', () => {
+    type Node = { children?: Node[]; identifier?: string; type: string; url?: string }
+    // Each link reference's URL as one Markdown document resolves it, in order.
+    const resolvedUrls = (doc: string): (string | undefined)[] => {
+      const urls = new Map<string, string>()
+      const refs: string[] = []
+      const visit = (node: Node) => {
+        if (node.type === 'definition' && !urls.has(node.identifier!)) {
+          urls.set(node.identifier!, node.url!)
+        }
+        if (node.type === 'linkReference') {
+          refs.push(node.identifier!)
+        }
+        node.children?.forEach(visit)
+      }
+
+      visit(referenceParser.parse(doc) as Node)
+
+      return refs.map(id => urls.get(id))
+    }
+
+    const definition = '\n\n[user guide]: https://example.org\n'
+
+    const replies = [
+      '> See [manual][user\n> guide].',
+      '> See [manual][user\n>guide].',
+      '> > See [manual][user\n> > guide].',
+      '> - See [manual][user\n>   guide].',
+      '- > See [manual][user\n  > guide].',
+      '> See [manual][user\n>\tguide] and [user\n>  guide].',
+      '> See [manual][user\nguide].'
+    ].map(body => body + definition)
+
+    replies.push('> See [manual][user\r\n> guide].\r\n\r\n[user guide]: https://example.org\r\n')
+
+    for (const reply of replies) {
+      // The whole-document parser links the wrapped label (positive control).
+      expect(resolvedUrls(reply)).toContain('https://example.org')
+
+      for (let end = reply.indexOf('[user guide]:'); end <= reply.length; end += 3) {
+        const text = reply.slice(0, end)
+        const streaming = parseMarkdownIntoBlocksCached(text)
+
+        expect(referenceBlocks(streaming).flatMap(resolvedUrls)).toEqual(resolvedUrls(text))
+      }
+
+      const settled = parseMarkdownIntoBlocksCached(reply, false)
+
+      // The definition lives in another block, so only borrowing can link it.
+      expect(settled.length).toBeGreaterThan(1)
+      expect(referenceBlocks(settled).flatMap(resolvedUrls)).toEqual(resolvedUrls(reply))
+    }
+  })
+
   it('re-decorates cached blocks when the definition they borrow changes', () => {
     const body = 'Cached block [on the manual][m] stays.\n\nAnother [on the manual][m].\n\n'
     const first = referenceBlocks(parseMarkdownIntoBlocksCached(`${body}[m]: https://one.test\n`, false))

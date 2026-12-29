@@ -327,6 +327,8 @@ type ReferenceNode = ReferenceRoot | ReferenceRoot['children'][number]
 const DEFINITION_HINT_RE = /\]:/
 // Bracketed spans a reference could name; CommonMark caps labels at 999.
 const BRACKET_LABEL_RE = /\[((?:[^[\]\\]|\\.){1,999})\]/g
+// Blockquote markers (nested, or under a list indent) opening a continuation line.
+const QUOTE_CONTINUATION_RE = /([\n\r])(?:[\t ]*>)+/g
 
 // CommonMark label matching, the renderer's `normalizeIdentifier` exactly:
 // collapse and trim ASCII whitespace only, then case-fold. `\s` and `trim()`
@@ -464,6 +466,17 @@ function blockReferenceInfo(block: string): BlockReferenceInfo {
 
     if (key) {
       labels.add(key)
+    }
+
+    // In a blockquote a wrapped label's continuation markers are not part of
+    // it: the parser reads `[user\n> guide]` as `USER GUIDE`. Keep both keys;
+    // decorateBlock appends only what the block's own parse really uses.
+    if (/[\n\r]/.test(match[1])) {
+      const unquoted = normalizeLabel(match[1].replace(QUOTE_CONTINUATION_RE, '$1'))
+
+      if (unquoted) {
+        labels.add(unquoted)
+      }
     }
   }
 

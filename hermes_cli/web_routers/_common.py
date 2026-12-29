@@ -46,8 +46,10 @@ _SIGN_IN_VALUE_RE = re.compile(
     rf"""|(?<=[?&])code)((?>{_SIGN_IN_ASSIGN}(?:b?\\*["'])?)){_SIGN_IN_VALUE}""",
     re.IGNORECASE)
 # Elsewhere ``code`` may as well be an error identifier or a status (``"code": "E1001"``, ``exit code: 1``): it is
-# the authorization code only next to another field of the token request, quoted or as a form field.
-_TOKEN_REQUEST_RE = re.compile(r"\b(?:grant_type|redirect_uri|code_verifier)\b", re.IGNORECASE)
+# the authorization code only when the text also quotes another field of the token request with its value, not when
+# it just names one (``redirect_uri does not match``).
+_TOKEN_REQUEST_RE = re.compile(
+    r"""\b(?:grant_type|redirect_uri|code_verifier)(?:\s*=|\\*["']\s*:|:\s*\\*["'])""", re.IGNORECASE)
 _REQUEST_CODE_RE = re.compile(
     rf"""\b(code)((?>{_SIGN_IN_ASSIGN}b?\\*["']|=(?=[^\s&]{{1,2048}}&))){_SIGN_IN_VALUE}""", re.IGNORECASE)
 

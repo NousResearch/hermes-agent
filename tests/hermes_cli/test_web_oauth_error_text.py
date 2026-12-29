@@ -140,6 +140,9 @@ def test_pending_poll_has_no_error_message(session):
     "HTTP 400 body: code=E1001&message=refused",
     """HTTP 400: {'grant_type': 'authorization_code', 'code': 'invalid_grant'}, exit code: 1""",
     """HTTP 400: {"code": 400, "message": "redirect_uri does not match"}""",
+    """HTTP 400: {"code": "E1001", "message": "redirect_uri does not match"}""",
+    """HTTP 400: {"code": "400", "message": "Unsupported grant_type"}""",
+    """HTTP 400: {"code": "E1001", "message": "code_verifier: mismatch"}""",
     r"""HTTP 400: {"error": "{\"device_code\": \"expired\"}"}""",
     "HTTP 400: {'device_code': ['expired'], 'code_verifier': b'mismatch'}",
 ])

@@ -174,7 +174,7 @@ def test_hard_interrupt_suppresses_the_fallback_attempt():
     worker = _StalledSummaryWorker([{"role": "user", "content": "unused"}])
     stopped = threading.Event()
     stopped.set()
-    agent = SimpleNamespace(_hard_interrupt_requested=stopped)
+    agent = SimpleNamespace(_hard_interrupt_requested=stopped, context_compressor=None)
     timeouts = []
 
     try:

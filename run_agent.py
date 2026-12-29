@@ -120,6 +120,7 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
 from agent.turn_surface_tools import TurnSurfaceToolsMixin
@@ -229,8 +230,8 @@ class _StreamErrorEvent(Exception):
 class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
-    SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
-    TurnSurfaceToolsMixin,
+    SessionPersistenceMixin, CompressionFacadeMixin, CompactionHostDefaults, TurnFacadeMixin, VisionMessagePrepMixin,
+    ReasoningParamsMixin, TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
 

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,6 +19,7 @@ import pytest
 
 from agent.compaction.ui import display as compaction_events
 from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.conversation_compression import CompressionCommitFence, compress_context
 from agent.compaction.persistence.store import CompressionCheckpointUnavailable
 from agent.transports.codex_app_server_session import TurnResult
@@ -53,7 +55,7 @@ class _TodoStore:
         return ""
 
 
-class _Agent:
+class _Agent(CompactionHostDefaults):
     def __init__(self, compressor):
         self.context_compressor = compressor
         self.session_id = "session-events-test"
@@ -62,10 +64,17 @@ class _Agent:
         self.provider = "test-provider"
         self.tools = []
         self._compression_feasibility_checked = True
+        self._compression_feasibility_route = None
         self._memory_manager = None
         self._session_db = None
         self._todo_store = _TodoStore()
         self._cached_system_prompt = None
+        self.api_mode = "chat_completions"
+        # Always set on a real AIAgent (agent_init); the rest come from CompactionHostDefaults like AIAgent's.
+        self._hard_interrupt_requested = threading.Event()
+        self.compression_checkpoint_required = False
+        self._persist_disabled = False
+        self._persist_user_message_idx = None
 
     def _emit_status(self, _message):
         pass
@@ -224,7 +233,7 @@ def test_gate_blocked_attempt_publishes_exactly_one_blocked_attempt_mark(publish
 def _codex_agent(result, auto_mode):
     agent = SimpleNamespace(
         api_mode="codex_app_server", codex_app_server_auto_compaction=auto_mode, session_id="codex-session",
-        platform="cli", model="gpt-test", provider="openai-codex", _cached_system_prompt="cached prompt",
+        compression_checkpoint_required=False, platform="cli", model="gpt-test", provider="openai-codex", _cached_system_prompt="cached prompt",
         _codex_session=SimpleNamespace(compact_thread=lambda: result, close=lambda: None),
         _compression_activity_heartbeat_interval=0.1,
         context_compressor=ContextCompressor(model="gpt-test", config_context_length=100_000, quiet_mode=True),
@@ -318,6 +327,7 @@ def _prune_after_tool_results(persist_disabled):
     agent = SimpleNamespace(
         context_compressor=compressor, compression_enabled=True, session_id="prune-session", tools=[],
         _persist_disabled=persist_disabled, _usage_anchor=None, _compression_feasibility_checked=True,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
         _warn_context_overflow_blocked=lambda *_args: None,
     )
     msgs = [{"role": "system", "content": "sys"}]

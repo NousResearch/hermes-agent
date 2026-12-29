@@ -312,6 +312,7 @@ def _format_task_failure_notice(evt: dict, deleg_id: str) -> str:
         f"Task: {goal}" if goal else "",
         f"Status: {r.get('status', '?')}   Duration: {r.get('duration_seconds', '?')}s" + (f"\nError: {err}" if err else ""),
     ]
+    lines.extend(_missed_steer_lines(r))
     if r.get("live_transcript"):
         lines.append(f"Live transcript: {r['live_transcript']}")
     return "\n".join(line for line in lines if line)

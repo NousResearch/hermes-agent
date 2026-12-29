@@ -1257,8 +1257,10 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
         record["_approval_lease"] = lease
 
     def _worker() -> None:
+        from terminal_backends.process_owner import pin_conversation_home
         result: dict[str, Any] = {}
         status = "error"
+        pin_conversation_home()  # this thread's own context: the unit may outlive a rename of its profile
         with _records_lock:
             rec = _records.get(delegation_id)
             if rec is not None:

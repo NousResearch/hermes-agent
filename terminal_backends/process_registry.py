@@ -38,7 +38,7 @@ from agent.completion_notices.rendering import (
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
-from terminal_backends.process_owner import conversation_home_key, started_in_this_profile
+from terminal_backends.process_owner import conversation_home, started_in_this_profile
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import (
@@ -683,7 +683,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
             owner_task_id=owner_task_id, session_key=session_key, cwd=cwd, sandbox_key=current_sandbox_key(),
-            owner_home=conversation_home_key(), parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
+            owner_home=conversation_home(), parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
             wsl_chain=_is_wsl_launcher_command(command), started_at=time.time(), **extra)
 
     @staticmethod

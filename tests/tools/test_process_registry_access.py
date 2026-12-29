@@ -6,6 +6,7 @@ its gateway session_key, or is that session_key's compression continuation.
 """
 
 import json
+import os
 import shlex
 import sys
 from unittest.mock import MagicMock
@@ -13,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import approval.context as ac
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools import process_manage_tool as pm
 from terminal_backends import process_registry as pr
 from terminal_backends import process_registry_results as results
@@ -317,16 +319,121 @@ def test_job_of_a_child_routed_to_another_profile_stays_the_conversations(reg, m
             reg.kill_process(sess.id)
 
 
-def test_a_renamed_profile_keeps_its_running_jobs(reg, monkeypatch, two_profiles):
+def _status(monkeypatch, *sessions):
+    return [_call(monkeypatch, "poll", "conv", "conv", session_id=s.id)["status"] for s in sessions]
+
+
+@pytest.mark.parametrize("old_name_reused", [False, True])
+def test_a_renamed_profile_keeps_its_jobs(reg, monkeypatch, two_profiles, old_name_reused):
+    """The jobs follow the directory, also once the old name belongs to a new profile; a conversation
+    with the same ids there gets none of them."""
+    with two_profiles("old") as old:
+        running = reg.spawn_local(_WAITS, task_id="conv", session_key="conv")
+        done = reg.spawn_local("true", task_id="conv", session_key="conv")
+        reg.wait(done.id, timeout=30)
+    try:
+        old.rename(old.with_name("new"))
+        if old_name_reused:
+            with two_profiles("old"):
+                assert _status(monkeypatch, running, done) == ["not_found", "not_found"]
+                assert _call(monkeypatch, "list", "conv", "conv")["processes"] == []
+        else:  # work that outlived the rename still runs under the old path, which is gone
+            token = set_hermes_home_override(str(old))
+            try:
+                assert _status(monkeypatch, running, done) == ["running", "exited"]
+            finally:
+                reset_hermes_home_override(token)
+        with two_profiles("new"):
+            assert _status(monkeypatch, running, done) == ["running", "exited"]
+            listed = {p["session_id"] for p in _call(monkeypatch, "list", "conv", "conv")["processes"]}
+            assert listed == {running.id, done.id}
+            assert _call(monkeypatch, "kill", "conv", "conv", session_id=running.id)["status"] == "killed"
+    finally:
+        reg.kill_process(running.id)
+
+
+def test_filesystem_without_directory_ids_goes_by_the_path(reg, monkeypatch, two_profiles):
+    """No id to compare: profiles are still told apart, and a renamed one keeps its jobs."""
+    from types import SimpleNamespace
+
+    from terminal_backends import process_owner
+
+    numberless = lambda path: SimpleNamespace(st_dev=os.stat(path).st_dev, st_ino=0)  # noqa: E731
+    monkeypatch.setattr(process_owner, "os", SimpleNamespace(stat=numberless, path=os.path))
     with two_profiles("old") as old:
         sess = reg.spawn_local(_WAITS, task_id="conv", session_key="conv")
     try:
+        with two_profiles("other"):
+            assert _status(monkeypatch, sess) == ["not_found"]
         old.rename(old.with_name("new"))
         with two_profiles("new"):
-            assert _call(monkeypatch, "poll", "conv", "conv", session_id=sess.id)["status"] == "running"
-            assert [p["session_id"] for p in _call(monkeypatch, "list", "conv", "conv")["processes"]] == [sess.id]
+            assert _status(monkeypatch, sess) == ["running"]
     finally:
         reg.kill_process(sess.id)
+
+
+@pytest.mark.parametrize("managed_worker", [False, True])
+def test_job_read_back_from_the_checkpoint_after_a_rename(reg, monkeypatch, two_profiles, managed_worker):
+    """The checkpoint moves with the home: after a gateway crash, and in the session's next managed worker,
+    the job is still the renamed profile's and not the new profile's that took the old name."""
+    monkeypatch.setattr("agent.runtime_session_store.is_worker_process", lambda: managed_worker)
+    with two_profiles("old") as old:
+        sess = reg.spawn_local(_WAITS, task_id="conv", session_key="conv")
+        reg._write_checkpoint()
+    try:
+        old.rename(old.with_name("new"))
+        with two_profiles("old"), two_profiles("new"):  # the old name is a new profile now
+            restarted = ProcessRegistry()
+            assert restarted.recover_from_checkpoint() == 1
+        _install(monkeypatch, restarted)
+        with two_profiles("old"):
+            assert _status(monkeypatch, sess) == ["not_found"]
+        with two_profiles("new"):
+            assert _status(monkeypatch, sess) == ["running"]
+    finally:
+        reg.kill_process(sess.id)
+
+
+@pytest.mark.parametrize("old_name_reused", [False, True])
+def test_background_subagent_keeps_its_job_when_its_profile_is_renamed(reg, monkeypatch, two_profiles,
+                                                                       old_name_reused):
+    """A background unit outlives the rename of its profile and still runs under the old path."""
+    import threading
+
+    from agent.subagents import background
+
+    started, renamed, ended, seen = threading.Event(), threading.Event(), threading.Event(), {}
+
+    def unit():
+        try:
+            sess = reg.spawn_local(_WAITS, task_id="conv", session_key="conv")
+            seen["session"] = sess
+            started.set()
+            assert renamed.wait(60)
+            seen["poll"] = _status(monkeypatch, sess)
+            seen["list"] = [p["session_id"] for p in _call(monkeypatch, "list", "conv", "conv")["processes"]]
+            seen["kill"] = _call(monkeypatch, "kill", "conv", "conv", session_id=sess.id)["status"]
+            return {"status": "completed", "summary": "ok"}
+        finally:
+            ended.set()
+
+    with two_profiles("old") as old:
+        got = background.dispatch_async_delegation(goal="g", context=None, toolsets=None, role="leaf", model=None,
+                                                   session_key="conv", parent_session_id="conv", runner=unit)
+    assert got["status"] == "dispatched", got
+    try:
+        assert started.wait(60)
+        old.rename(old.with_name("new"))
+        if old_name_reused:
+            with two_profiles("old"):
+                assert _status(monkeypatch, seen["session"]) == ["not_found"]
+        with two_profiles("new"):  # the conversation that dispatched the unit
+            assert _status(monkeypatch, seen["session"]) == ["running"]
+    finally:
+        renamed.set()
+        assert ended.wait(60)
+        reg.kill_process(seen["session"].id)
+    assert (seen["poll"], seen["list"], seen["kill"]) == (["running"], [seen["session"].id], "killed")
 
 
 def test_internal_callers_and_plain_lists_still_see_every_profile(reg, monkeypatch, two_profiles):

@@ -246,10 +246,10 @@ def _set_fast(rid, params, key, value, session):
         current_tier = session["create_service_tier_override"] or None  # pre-build pin beats global
     else:
         current_tier = _load_service_tier()
-    from agent.fast_mode import STATIC_TIERS, service_tier_word
+    from agent.fast_mode import FAST_TIERS, service_tier_word
     if raw == "status":
         return _kv(rid, key, service_tier_word(current_tier))
-    nv = _FAST_WORDS.get(raw, ("normal" if current_tier in STATIC_TIERS else "fast") if raw in {"", "toggle"} else None)
+    nv = _FAST_WORDS.get(raw, ("normal" if current_tier in FAST_TIERS else "fast") if raw in {"", "toggle"} else None)
     if nv is None:
         return _err(rid, 4002, f"unknown fast mode: {value}")
     overrides = None

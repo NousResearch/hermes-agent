@@ -489,7 +489,7 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, tuple[dict, d
         except ValueError:
             parsed = None
         if parsed is None or (parsed and parsed not in STATIC_TIERS):
-            raise _bad_request(f"{label}: unknown service tier {tier!r}. Use normal, fast or ultrafast.")
+            raise _bad_request(f"{label}: unknown service tier {tier!r}. Use normal, fast, ultrafast or flex.")
         row["service_tier"] = tier
     # Route fields the editor never touches (request_overrides, label, profile) round-trip as stored.
     validated = {*_OPTION_TEXT_KEYS, "api_key", "reasoning_effort", "service_tier", "fallback_providers"}

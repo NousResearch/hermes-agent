@@ -1432,7 +1432,8 @@ agent:
   #   "fast"        - every request
   #   "auto"        - only the first fast_auto_seconds of every turn
   #   "cold"        - that window on the first turn of a session only
-  # Also: /fast normal|fast|auto|cold [--global]
+  #   "flex"        - OpenAI Flex: half price, slower (first-party OpenAI, listed models)
+  # Also: /fast normal|fast|auto|cold [--global] (flex is config-only)
   service_tier: ""
   fast_auto_seconds: 60
 

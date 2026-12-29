@@ -50,7 +50,7 @@ def task_service_tier(word: str, creds: dict[str, Any], parent_agent) -> dict[st
     except ValueError:
         tier = None
     if tier is None or (tier and tier not in STATIC_TIERS):
-        raise ValueError(f"Unknown service_tier '{word}'. Use normal, fast, or ultrafast.")
+        raise ValueError(f"Unknown service_tier '{word}'. Use normal, fast, ultrafast, or flex.")
     # Same bundle rule as _resolve_child_runtime: a pinned provider/endpoint owns the route, else the parent's.
     pinned = bool(creds.get("provider") or creds.get("base_url"))
     provider = creds.get("provider") or getattr(parent_agent, "provider", None)

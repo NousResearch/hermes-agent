@@ -582,6 +582,18 @@ def _openai_served_tier_entry(model: str, tier: Optional[str]) -> Optional[Prici
     return replace(entry, **rates, pricing_version=f"{entry.pricing_version}-{tier}-{multiplier}x")
 
 
+def _openai_flex_entry(model: str, entry: PricingEntry) -> PricingEntry:
+    """Flex bills at Batch API rates, half of Standard on every bucket including cached input
+    (https://developers.openai.com/api/docs/pricing?latest-pricing=flex). A model OpenAI does not
+    list for Flex keeps its Standard entry rather than a guessed discount."""
+    from hermes_cli.models_fast_regions import model_supports_flex
+    if not model_supports_flex(model):
+        return entry
+    rates = {field.name: value / 2 for field in fields(PricingEntry)
+             if "cost_per_million" in field.name and (value := getattr(entry, field.name)) is not None}
+    return replace(entry, **rates, pricing_version=f"{entry.pricing_version}-flex-0.5x")
+
+
 def _served_fast(usage: CanonicalUsage) -> bool:
     """Anthropic names the speed that served a fast-mode request in ``usage.speed``."""
     return isinstance(usage.raw_usage, dict) and usage.raw_usage.get("speed") == "fast"
@@ -958,6 +970,8 @@ def estimate_usage_cost(
             entry = served_entry
         elif served_tier == "ultrafast":
             return _unknown_cost("official_docs_snapshot", "ultrafast pricing unavailable for model")
+    if route.provider == "openai" and served_tier == "flex" and entry:
+        entry = _openai_flex_entry(route.model, entry)
     if not entry:
         return _unknown_cost("none")
 

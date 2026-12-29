@@ -89,48 +89,76 @@ package can already emit warnings, so only NEW warnings are yours.
   the tree does NOT ship is a hard fail. Every skill name your new reference
   files mention must be checked against the shipped set, because a locally
   known name that upstream never shipped is a dangling instruction.
-- **Code-health ratchet** (`scripts/code_health`) — BLOCKING, and it judges
-  the changed files against the base revision, so a ported script is new code
-  and must meet every target on its own. See the section below.
 
-## The code-health ratchet is blocking, and it judges NEW code strictly
+## The repo has THREE gate layers, and passing one proves nothing about the next
 
-`scripts/check --only health` is not advisory: CI runs it on every PR
-(`.github/workflows/lint.yml`) and the pre-push hook runs it on the changed
-files. Each function and file has its own cap — its value on the base
-revision if it is already over target, otherwise the target — and NEW code
-must MEET the target. A ported script is new code, so a script that was fine
-in a profile tree can fail here.
+The gates are not one list - they are three lists, run at three moments, and
+they do not contain the same checks:
 
-The rules that bite most often when porting profile-local scripts:
+| Layer | When | Runs |
+|---|---|---|
+| pre-commit | `git commit` | the lint jobs (ruff over the staged files, shim moves) |
+| pre-push | `git push` | the code-health ratchet plus fast guards |
+| CI | on the PR | the same health ratchet, measured against the PR base |
 
-- **CC (cyclomatic complexity, target 20)** — measured PER FUNCTION. A
-  long function that was fine locally fails here. Fix by extracting phases
-  into named helpers, or by replacing a branch ladder with a
-  dict/table -> handler. The remedy is to SPLIT the function, not to
-  suppress the finding.
-- **BLE001 (blind `except Exception`)** — catch the exceptions the code can
-  actually raise. Where a broad catch is a genuine diagnostic boundary (the
-  code under test is third-party), waive it on that line with
-  `# health: allow BLE001 -- <why>` and say WHY in the reason. `# noqa` is
-  ignored by this gate.
-- **HX006 (subprocess/urlopen without timeout)** — every `subprocess.run`
-  needs an explicit `timeout=`. A child that never answers wedges the run
-  otherwise.
-- **FILE_LINES (2000)** — a file over the cap must become a `<stem>/`
-  package.
+So a commit that hooks cleanly is not a pushable branch, and a pushed branch
+is not a mergeable PR. Run the NEXT layer yourself rather than discovering it
+at the far end - the local hook returns the failure in seconds, CI returns it
+in minutes.
 
-`scripts/check` also runs `ty` (types), `no-tmp` (literal scratch paths),
-`line-endings`, `shebangs` and several guards. A literal scratch path
-inside a TEST FIXTURE string still trips `no-tmp`; mark that line
-`# no-tmp: ok — <why>`.
+**The code-health ratchet is the strictest layer, and it enforces rules the
+linter does not.** Its blocking rules include per-function complexity (CC,
+target 20 -- new code must meet the target outright), no blind
+`except Exception` (BLE001), a `timeout=` on every `subprocess`/`urlopen`
+(HX006), and a file-length cap (FILE_LINES, 2000 -- an over-cap file
+becomes a `<stem>/` package). It measures NEW files against the base
+revision, so inherited debt is not yours but new code is held to the target
+from its first commit.
 
-**Verify a behavioural rewrite, do not eyeball it.** Converting `%`-format
-to f-strings and splitting a function to meet CC both look mechanical and
-both can change behaviour silently. Run the pre-change and post-change
-copies of every script over the SAME inputs and compare stdout, stderr and
-exit status byte for byte. Set `PYTHONHASHSEED=0` first, or set iteration
-order will produce diffs that are not real.
+**Two more blocking checks sit beside it.** `ty` (types) fails the PR on a
+NEW type error, and `no-tmp` fails it on a literal scratch path -- including
+one inside a TEST FIXTURE string, which is waived per line with
+`# no-tmp: ok -- <why>`. `scripts/check` runs all of them locally.
+
+**Waiving a health finding has its own syntax, and `# noqa` is not it.** The
+ratchet ignores `# noqa`; the waiver is an inline comment naming the rule
+and a reason: `# health: allow BLE001 -- <why>`.
+
+**Activate the dev environment before committing or pushing.** The hooks
+refuse to run without it and say so themselves; source the checkout's
+activation script at the repo root (`source ./activate`) in the SAME shell
+that runs `git commit` or `git push`, or run the hook command through that
+activated shell.
+
+**The hook lints the INDEX, not the working tree.** After fixing a finding
+you must re-stage the fixed files, or the hook re-reads the stale staged
+content, re-reports the same finding, and the fix looks like it had no
+effect. Re-stage, then commit.
+
+**Baseline a new gate against the repo's OWN comparable files before treating
+its findings as yours.** Run the gate over the repo's existing sibling
+packages first: files the project already ships are the baseline the gate
+accepts, so a finding that fires on your files and not on theirs is yours.
+This is the same discipline as baselining an advisory gate, applied to a
+blocking one.
+
+## Mechanical rewrites must be proven behaviour-preserving
+
+A port that has to satisfy a stricter lint regime than the code was written
+against - percent-formatting to f-strings, `os.popen` to `subprocess`, a
+weakened hash - is a semantic change wearing a mechanical costume. Prove it:
+
+1. Keep the pre-rewrite copy.
+2. Run BOTH copies over the SAME inputs, with the same arguments.
+3. Compare stdout, stderr and exit status byte for byte.
+
+Two sources of diff are noise, not behaviour: **set and dict iteration
+order** (run both sides with `PYTHONHASHSEED=0`) and **random temporary-path
+names** that appear in stderr (normalise them before calling a run
+different). Verify against the artefacts the script actually PRODUCES - a
+report written over a real tree - not only against its self-test, because a
+self-test exercises the happy path and can stay green while the report path
+changed.
 
 ## Git mechanics
 
@@ -154,12 +182,6 @@ text fails on the first binary blob and can abort with a decode error.
 across all history can exceed the command timeout; bound it to the path and
 the revision range you actually need.
 
-**The pre-commit and pre-push hooks need the dev environment.** Both abort
-with `git hook needs the Hermes dev environment: run 'source ./activate' at
-the checkout root, then retry` unless the checkout's `activate` has been
-sourced. Source it in the same shell that runs `git commit` / `git push`;
-the hook then runs the repo's real gates rather than skipping them.
-
 **Stage by path, never the whole tree.** Unrelated workspace churn —
 lockfiles, workspace manifests — belongs to other work, and a blanket add
 sweeps it into the commit. List the paths you mean.
@@ -167,6 +189,14 @@ sweeps it into the commit. List the paths you mean.
 **Check push access before promising a PR.** Read the repository's push
 permission and whether a fork exists. Report the access fact; do not create
 a public fork unprompted.
+
+**Create the fork with `gh repo fork <owner>/<repo> --clone=false`.** The
+`--remote` flag is REJECTED when a repository argument is given, so a
+combined "fork and wire the remote" invocation fails on flag parsing rather
+than on permissions - read the flag error before concluding the auth is
+wrong. Add the remote as a separate step (`git remote add fork <url>`), push
+the branch to it, and open the PR against the UPSTREAM repo with
+`--head <fork-owner>:<branch>`.
 
 ## Report the commit by what it contains
 
@@ -196,8 +226,12 @@ a public fork unprompted.
   change.
 - **A reference file naming a skill upstream does not ship is a hard fail.**
   Check every name your new files mention against the shipped set.
-- **The code-health ratchet judges ported code as NEW code.** Split long
-  functions, time out every subprocess, and waive a blind except only with a
-  stated reason.
-- **A hook that says "run source ./activate" is a gate, not an obstacle.**
-  Source it and let the gate run.
+- **A clean pre-commit is not a pushable branch.** The pre-push hook runs a
+  different, stricter gate set than the pre-commit hook, and CI runs that
+  same ratchet - run each layer before calling the branch done.
+- **The hook lints the INDEX, so a fix that was not re-staged is not seen.**
+  Re-stage after every fix, or the hook re-reports the finding you just
+  fixed.
+- **A mechanical lint rewrite is a semantic change until proven otherwise.**
+  Run the pre- and post-rewrite copies over the same inputs and compare
+  stdout, stderr and exit status byte for byte.

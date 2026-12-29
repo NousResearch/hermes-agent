@@ -1,0 +1,19 @@
+name: agentstatus-kulikulifoods
+title: "Kuli Kuli Foods: Moringa Superfood Products"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: e479cdd6f43e456064c87c0d3c3e9f55eed92c27
+subdir: plugins/kulikulifoods
+version: "1.0.0"
+description: "Public MCP for Kuli Kuli Foods: Moringa Superfood Products, hosted by AgentStatus at https://kulikulifoods.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://kulikulifoods.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

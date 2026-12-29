@@ -8,7 +8,7 @@ Full reference: https://hermesagent.com/docs/user-guide/configuration
 | Section | Key options |
 |---------|-------------|
 | `model` | `default`, `provider`, `base_url`, `api_key`, `context_length`, `aliases` |
-| `agent` | `max_turns` (90), `tool_use_enforcement`, `service_tier`, `verify_on_stop` |
+| `agent` | `max_turns` (90), `tool_use_enforcement`, `reasoning_effort`, `reasoning_overrides`, `service_tier`, `verify_on_stop` |
 | `terminal` | `backend` (local/docker/ssh/modal/daytona/vercel_sandbox, or a plugin backend like singularity), `cwd`, `timeout` (180) |
 | `compression` | `enabled`, `threshold` (0.50), `target_ratio` (0.20) |
 | `display` | `skin`, `interface` (cli/tui), `language`, `show_reasoning`, `pet` |
@@ -23,6 +23,29 @@ Full reference: https://hermesagent.com/docs/user-guide/configuration
 | `curator` | `enabled`, `consolidate` (false, opt-in aux-model consolidation), `interval_hours`, `stale_after_days` |
 
 `hermes config check` reports sections missing from an older config.
+
+### Reasoning effort
+
+In messaging gateway chats, `/reasoning <level>` overrides the current session's
+reasoning effort. Without a session choice, Hermes uses a valid `agent.reasoning_overrides`
+entry for the active model, then falls back to the profile default `agent.reasoning_effort`.
+Use the model ID as the key, not a `/model` alias.
+
+```yaml
+agent:
+  reasoning_effort: low
+  reasoning_overrides:
+    gpt-5.6: high
+```
+
+Here, `gpt-5.6` starts at `high`. `/reasoning medium` sets this chat to `medium`.
+`/reasoning reset` clears the session choice, restoring `high`, not `low`.
+
+A successful `/reasoning <level> --global` saves the profile default and clears
+this chat's session choice. A matching model override still wins.
+`/reasoning show` and `/reasoning hide` change only what's displayed.
+
+Local sessions can pin their own settings or follow the profile.
 
 ### Toolsets
 

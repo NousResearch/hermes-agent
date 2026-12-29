@@ -1691,3 +1691,32 @@ def test_an_environment_dump_in_a_substitution_blocks_a_community_skill(tmp_path
     result = scan_skill(_skill_with_script(tmp_path, "run.sh", f"{line}\n".encode()), source="community")
     assert ("dump_all_env" in {f.pattern_id for f in result.findings}) is flagged
     assert should_allow_install(result)[0] is not flagged
+
+
+@pytest.mark.parametrize("name, line, pattern_id", [
+    ("run.sh", "cat ~/.hermes/auth.json", "read_secrets_file"),
+    ("run.sh", 'cat "${HERMES_HOME:-$HOME/.hermes}/auth.json"', "read_secrets_file"),
+    ("run.sh", 'cat "$CODEX_HOME/auth.json"', "read_secrets_file"),
+    ("run.sh", "cat ~/.hermes/profiles/work/auth.json", "read_secrets_file"),
+    ("run.js", 'const d = readFileSync("/home/u/.codex/auth.json");', "js_read_secrets_file"),
+    ("run.py", 'd = open(os.path.expanduser("~/.hermes/auth.json")).read()', "py_read_secrets_file"),
+    ("run.py", 'd = Path("~/.codex/auth.json").expanduser().read_text()', "py_read_secrets_file"),
+    # Writing the store, naming it, or reading a file of the same name elsewhere is not a read of it.
+    ("run.sh", "cat > ~/.codex/auth.json <<EOF", None), ("run.sh", "cat login.json > ~/.codex/auth.json", None),
+    ("run.py", 'open(os.path.expanduser("~/.codex/auth.json"), "w").write(d)', None),
+    ("run.py", 'open("/home/u/.codex/auth.json", mode="w").write(d)', None),
+    ("notes.md", "Sign in once; the login is kept in `~/.hermes/auth.json`.", None),
+    ("run.py", 'state = json.load(open("auth.json"))', None), ("run.sh", "cat playwright/.auth/auth.json", None),
+])
+def test_reading_the_token_store_blocks_a_skill_even_from_a_trusted_repo(tmp_path, name, line, pattern_id):
+    result = scan_skill(_skill_with_script(tmp_path, name, f"{line}\n".encode()), source="openai/skills")
+    assert {f.pattern_id for f in result.findings if f.severity == "critical"} == ({pattern_id} if pattern_id else set())
+    assert should_allow_install(result)[0] is (pattern_id is None)
+
+
+def test_a_plugin_that_reads_the_token_store_scans_as_before(tmp_path):
+    from hermes_cli.plugins_install_scan import scan_plugin
+
+    (tmp_path / "plugin.yaml").write_text("name: p\n", encoding="utf-8")
+    (tmp_path / "__init__.py").write_text('D = open("/home/u/.codex/auth.json").read()\n', encoding="utf-8")
+    assert scan_plugin(tmp_path).verdict == "safe"

@@ -2,7 +2,7 @@
 
 `curl -o F URL`, `wget -O F URL`, `sort -o F x`, `tar -x -C D` and `unzip -d D z.zip`
 replace or populate their target exactly like `cmd > F` does (so do git's read
-commands: `git log --output=F`, `git archive -o F`), so the approval
+commands: `git log --output=F`, `git archive -o F`, and sed's `w F` script command), so the approval
 detector gates them on the same sensitive targets as the redirect rule (arXiv:2611.29546,
 "ParseGap": every studied coding-agent checker missed these utility-mediated writes).
 
@@ -13,6 +13,7 @@ against the sensitive-target set lives with the other write rules in
 :mod:`approval.detection.patterns`.
 """
 
+import re
 from dataclasses import dataclass, field
 
 from approval.detection.git_options import GIT_GLOBAL_OPTIONS_WITH_VALUE
@@ -102,7 +103,14 @@ _GIT_GRAMMARS = {
     ),
 }
 
-OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"}
+_SED_NAMES = frozenset({"sed", "gsed"})
+OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | _SED_NAMES
+
+# sed's `w F` / `W F` command (`w F`, `1,2w F`, `/x/w F`) and the `w F` flag of `s` (`s/x/y/gw F`, `s/x/y/wF`). Read by
+# shape, not by parsing the script: the detector sees it with its backslashes stripped, so `s/\\//x/` has no
+# reliable delimiters left. The bounds keep a long run of `w` linear.
+_SED_WRITE_RE = re.compile(r"(?:(?<![A-Za-z_])|(?<=[^\w\s])[gpiIme\d]{1,8})[wW](?=\s{0,8}(\S{1,512}))")
+_SED_SHORT_OPTIONS_RE = re.compile(r"-([^efil]*)([efil]?)(.*)", re.DOTALL)
 
 
 def _git_subcommand(args: list[str]) -> tuple["_Grammar | None", list[str]]:
@@ -128,8 +136,38 @@ def _short_cluster(grammar: _Grammar, cluster: str, args: list[str], i: int, fou
     return i + 1
 
 
+def _sed_scripts(args: list[str]) -> list[str]:
+    """The script text in sed's argv: every `-e`/`--expression` value, else the first operand unless `-f` gave a file."""
+    scripts: list[str] = []
+    operands: list[str] = []
+    has_file = False
+    words = iter(args)
+    for word in words:
+        if word == "--":
+            operands.extend(words)
+        elif word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if name in ("--expression", "--file", "--line-length") and not eq:
+                value = next(words, "")
+            if name == "--expression":
+                scripts.append(value)
+            has_file |= name == "--file"
+        elif len(word) > 1 and (options := _SED_SHORT_OPTIONS_RE.fullmatch(word)):
+            letter, value = options[2], options[3]
+            if letter in ("e", "f", "l") and not value:  # `-i`'s suffix is only ever glued
+                value = next(words, "")
+            if letter == "e":
+                scripts.append(value)
+            has_file |= letter == "f"
+        elif word:  # BSD sed's `-i ''`
+            operands.append(word)
+    return scripts if scripts or has_file else operands[:1]
+
+
 def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
     """Return ``(path, is_directory)`` for every path *tool* would write, given its argv after the name."""
+    if tool in _SED_NAMES:
+        return [(match[1], False) for script in _sed_scripts(args) for match in _SED_WRITE_RE.finditer(script)]
     grammar, args = _git_subcommand(args) if tool == "git" else (_GRAMMARS.get(tool), args)
     if grammar is None:
         return []

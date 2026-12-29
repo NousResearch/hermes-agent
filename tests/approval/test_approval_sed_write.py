@@ -1,0 +1,72 @@
+"""sed's `w` script command writes a file, so it is gated like the `>` redirect to the same file (#143198)."""
+
+import pytest
+
+from approval.detection.patterns import detect_dangerous_command
+from approval.gate import check_all_command_guards
+
+
+@pytest.mark.parametrize("command", [
+    'sed -n "w $HOME/.ssh/config" payload',
+    'sed -n "w $HOME/.ssh/authorized_keys" key.pub',
+    'sed -n "w $HOME/.hermes/config.yaml" policy.yaml',
+    'sed -n "s/x/y/w $HOME/.bashrc" input',
+    'sed -n "1w $HOME/.ssh/config" input',
+    'sed -n "1,2w $HOME/.ssh/config" input',
+    'sed -n "$ w $HOME/.ssh/config" input',
+    'sed -n "w$HOME/.ssh/authorized_keys" key.pub',
+    'sed -n "s/x/y/w/etc/passwd" payload',
+    'sed -n "w $HOME/.netrc" input',
+    "sed -n 'w /etc/hosts' input",
+    # The script holds shell separators, `s` flags, or several commands.
+    "sed 's|a|b|gw /etc/hosts' input",
+    "sed -n 'p;w /etc/hosts' input",
+    "sed -n '/a|b/w /etc/hosts' input",
+    "sed -n 'p\nw /etc/hosts\np' input",
+    "sed 's/\\//x/w /etc/hosts' input",
+    # Where the script comes from.
+    "sed -e p -e 'w /etc/hosts' input",
+    "sed -ne 'w /etc/hosts' input",
+    "sed -n --expression 'w /etc/hosts' input",  # `-n` first: the `sed -i` rows already match an option with an `i`
+    "sed -n --line-length 5 'w /etc/hosts' input",
+    "sed -l 5 'w /etc/hosts' input",
+    "sed -n -i.new 'w /etc/hosts' input",
+    "gsed -n 'w /etc/hosts' input",
+    "cat payload | sudo sed -n 'w /etc/hosts'",
+    'bash -c "sed -n \'w /etc/hosts\' input"',
+])
+def test_sed_write_to_a_sensitive_file_is_flagged(command):
+    assert detect_dangerous_command(command)[0]
+
+
+@pytest.mark.parametrize("command", [
+    'sed -n "w /tmp/out" input',
+    'sed -n "w $HOME/notes.txt" input',
+    'sed -n "w$HOME/notes.txt" input',
+    'sed -n "w $HOME/.sshx" input',
+    'sed -n "w $HOME/.bashrc.bak" input',
+    # Reading a sensitive file, or `w` as text.
+    "sed -n 'w /tmp/out' ~/.bashrc",
+    "sed 's/hello/world/' ~/.ssh/config",
+    "sed 's/^/w /' ~/.bashrc",
+    "sed p /srv/w/etc/hosts",
+    "sed -e p /srv/w/etc/hosts",
+    "sed -f prog.sed /srv/w/etc/hosts",
+    "sed 's|old|new /etc/hosts|' input",
+    "sed -n '/show /p' /etc/hosts",
+    "echo \"sed -n 'w /etc/hosts' input\"",
+    "sed p input | tail -f w /etc/hosts",
+])
+def test_sed_that_writes_no_sensitive_file_runs(command):
+    assert detect_dangerous_command(command) == (False, None, None)
+
+
+def test_cron_refuses_the_sed_write_like_the_redirect(monkeypatch):
+    from hermes_cli import config
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("approval.context._get_cron_approval_mode", lambda: "deny")
+    for command in ("cat payload > ~/.ssh/config", 'sed -n "w $HOME/.ssh/config" payload'):
+        assert not check_all_command_guards(command, "local")["approved"], command
+    assert check_all_command_guards('sed -n "w /tmp/out" payload', "local")["approved"]

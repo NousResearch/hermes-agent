@@ -444,6 +444,7 @@ from gateway.platforms.base_streaming_tts import (
 from agent.secret_scope import is_multiplex_active
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, abandon_processing, closing_turn, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
@@ -2194,7 +2195,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             extra["thread_id"] = thread_id
         try:
             result = self._authorization_check(user_id, chat_type, chat_id, **extra)
-        except Exception:
+        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the outage is a SystemExit: it would end the gateway loop
             logger.warning("[%s] Authorization check raised for user %s; treating as unknown",
                            self.name, user_id, exc_info=True)
             return None
@@ -4326,8 +4327,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)
             logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)
             await self._notify_turn_error(event, e)
-            from hermes_cli.config_backend import ConfigBackendUnavailable as _outage  # this turn only
-            if isinstance(e, (SystemExit, KeyboardInterrupt)) and not isinstance(e, _outage):  # rest contained
+            if isinstance(e, (SystemExit, KeyboardInterrupt)) and not isinstance(e, ConfigBackendUnavailable):  # an outage ends this turn only; rest contained
                 raise
         finally:
             cleanup.close()

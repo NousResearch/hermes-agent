@@ -88,3 +88,18 @@ async def test_messages_waiting_for_the_policy_are_dispatched_in_arrival_order(t
 
     assert dispatched == [OWNER, GUEST]
     assert adapter._last_sender_by_chat["spaces/S"] == GUEST
+
+
+@pytest.mark.asyncio
+async def test_a_config_outage_in_the_sender_check_does_not_leave_the_message_task(tmp_path):
+    """``ConfigBackendUnavailable`` is a ``SystemExit``: out of a task it ends the event loop, and so
+    every profile's bots. The verdict is unknown instead, and the runner decides."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    adapter = _adapter(tmp_path)
+    adapter.set_authorization_check(MagicMock(side_effect=ConfigBackendUnavailable("refused"), spec=["__call__"]))
+    adapter.handle_message = AsyncMock()
+
+    await adapter._dispatch_message(*_group_message(GUEST))
+
+    adapter.handle_message.assert_awaited_once()

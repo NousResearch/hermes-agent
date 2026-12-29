@@ -363,3 +363,90 @@ def test_headless_process_with_the_key_is_not_asked(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     _keys(monkeypatch, execute_code=True)
     assert A.check_execute_code_guard("import os", "local")["approved"] is True
+
+
+@pytest.mark.platforms("posix")
+@LOCAL_SOURCES
+def test_local_turn_with_the_key_runs_the_script_only_after_approval(child_env, turn, monkeypatch, source):
+    """Through the real tool: a script whose subprocess call no terminal() guard sees does not start when the
+    viewer denies it, and runs once the viewer allows it. The card carries the script to its last line."""
+    _keys(monkeypatch, execute_code=True)
+    victim = child_env / "victim"
+    victim.mkdir()
+    prompts = turn(source=source)  # every prompt is denied
+    code, result = _run_unguarded_rm(victim)
+    assert result.get("error") == _DENIED_SCRIPT, result
+    assert "ran" not in result.get("output", "") and victim.is_dir()
+    assert [p["command"] for p in prompts] == [f"execute_code <<'PY'\n{code}\nPY"]
+    turn(source=source, execute_code="once")
+    _code, result = _run_unguarded_rm(victim)
+    assert "ran" in result.get("output", "") and not victim.exists(), result
+    assert [p["pattern_key"] for p in prompts] == ["execute_code", "execute_code"]
+
+
+def test_each_script_tool_has_its_own_entry(turn, monkeypatch):
+    _keys(monkeypatch, browser_exec=True)
+    prompts = turn(source="gui")  # every prompt is denied
+    assert A.check_execute_code_guard("import os", "local")["approved"] is True
+    assert A.check_execute_code_guard("import os", "local", tool="browser_exec")["approved"] is False
+    assert [p["pattern_key"] for p in prompts] == ["browser_exec"]
+    _keys(monkeypatch, execute_code=True)
+    assert A.check_execute_code_guard("import os", "local", tool="browser_exec")["approved"] is True
+    assert [p["pattern_key"] for p in prompts] == ["browser_exec"]
+
+
+@pytest.mark.parametrize("bypass", ["mode-off", "allowlisted", "single-query-approve"])
+def test_the_key_adds_no_prompt_where_the_script_is_already_decided(turn, monkeypatch, bypass):
+    """``mode: off``, an ``execute_code`` entry in ``command_allowlist`` and a ``-q`` turn decide the script as
+    they decide a messaging turn's: the key puts no card in front of them."""
+    _keys(monkeypatch, execute_code=True)
+    prompts = turn(source="cli")
+    if bypass == "mode-off":
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
+    elif bypass == "allowlisted":
+        A.approve_permanent("execute_code")
+    else:
+        for module in (A, approval_context):
+            monkeypatch.setattr(module, "_is_single_query_approval_context", lambda: True)
+            monkeypatch.setattr(module, "_get_single_query_approval_mode", lambda: "approve", raising=False)
+    assert A.check_execute_code_guard("import os", "local")["approved"] is True
+    assert prompts == []
+
+
+@pytest.fixture
+def config_files(tmp_path, monkeypatch):
+    """The real loader over a profile's config.yaml and an administrator's managed one."""
+    import hermes_cli.config as cfg
+    from hermes_cli import managed_scope
+    home, managed = tmp_path / "home", tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+
+    def write(**blocks):
+        for name, block in blocks.items():
+            ({"user": home, "managed": managed}[name] / "config.yaml").write_text(
+                f"approvals:\n  mode: manual\n{block}", encoding="utf-8")
+        cfg._LOAD_CONFIG_CACHE.clear()
+        cfg._RAW_CONFIG_CACHE.clear()
+        managed_scope.invalidate_managed_cache()
+
+    yield write
+    cfg._LOAD_CONFIG_CACHE.clear()
+    cfg._RAW_CONFIG_CACHE.clear()
+    managed_scope.invalidate_managed_cache()
+
+
+ON, OFF = "  ask_in_local_turns:\n    execute_code: true\n", "  ask_in_local_turns:\n    execute_code: false\n"
+
+
+@pytest.mark.parametrize("files,asks", [
+    ({"user": ""}, False), ({"user": OFF}, False), ({"user": ON}, True),
+    ({"user": "  ask_in_local_turns: true\n"}, False),
+    ({"user": OFF, "managed": ON}, True), ({"user": ON, "managed": OFF}, False),
+], ids=["unset", "off", "on", "bare-true", "managed-on-wins", "managed-off-wins"])
+def test_the_key_is_read_from_config_yaml_and_the_managed_scope_pins_it(config_files, files, asks):
+    config_files(**files)
+    assert approval_context.asks_in_local_turns("execute_code") is asks
+    assert approval_context.asks_in_local_turns("browser_exec") is False

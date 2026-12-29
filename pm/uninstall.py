@@ -22,9 +22,9 @@ import time
 import uuid
 
 from hermes_cli.runtime_state import leased_by_others
-from hermes_constants import get_default_hermes_root
-from pm.defaults import RETIRED_DEFAULTS
-from pm.environments import install_key, store_root
+from pm.defaults import DECLINED_FILENAME, RETIRED_DEFAULTS
+from pm.environments import dependency_home_root, install_key, store_root
+from pm.extras import DECLINED_EXTRAS_FILENAME
 from pm.filesystem import is_junction, lock_path, long_root, remove_tree
 from pm.install_states import _install_lock, _is_orphan, _remove_contents, _unlink_locks
 from pm.operations import _reclaim, _selection
@@ -35,7 +35,9 @@ from pm.store import ALL_TARGETS
 _STATE = re.compile(r"[0-9a-f]{16}")
 _GENERATION = re.compile(r"gen-[0-9a-f]{32}")
 _ASIDE = r"\.reclaim-[0-9a-f]{32}"
-_POOL = re.compile(r"(\.trash-)?gen-[0-9a-f]{32}(\.lease|\.lock|-[0-9a-f]{8})?")
+_POOL = re.compile(r"gen-[0-9a-f]{32}(\.lease|\.lock)?|\.trash-gen-[0-9a-f]{32}-[0-9a-f]{8}")
+# What the user chose not to install. A reinstall at the same path reads it, so it is data.
+_CHOICES = frozenset({DECLINED_FILENAME, DECLINED_EXTRAS_FILENAME})
 _SIDE_ENVIRONMENT = re.compile(r"active\.json|\.install\.lock|" + _POOL.pattern)
 _UV_CACHE = re.compile(
     r"(archive|binaries|builds|environments|flat-index|git|interpreter|python|sdists|simple|wheels)-v\d+"
@@ -179,6 +181,14 @@ def _judge(state: Path, root: Path, project_root: Path, *, checkout_removed: boo
         raise _OtherInstall(recorded)
 
 
+def _only_choices(state: Path) -> bool:
+    """Whether all that is left of a state is what an earlier uninstall kept of it."""
+    if _is_link(state) or not state.is_dir():
+        return False
+    names = {child.name for child in state.iterdir()}
+    return bool(names) and names <= _CHOICES
+
+
 def _states(root: Path, project_root: Path, *, checkout_removed: bool) -> tuple[list[Path], list[str], list[str]]:
     """The states that go, the installs that stay, and a note for each state that cannot be judged."""
     installs = root / "installs"
@@ -188,7 +198,7 @@ def _states(root: Path, project_root: Path, *, checkout_removed: bool) -> tuple[
     if link := _behind_link(installs, root):
         return [], [], [f"{installs}: {link} is a link"]
     for state in sorted(installs.iterdir()) if installs.is_dir() else ():
-        if not _STATE.fullmatch(state.name):
+        if not _STATE.fullmatch(state.name) or _only_choices(state):
             continue
         try:
             _judge(state, root, project_root, checkout_removed=checkout_removed)
@@ -207,14 +217,16 @@ def _why_shared(others: list[str], unclear: list[str]) -> str:
     return "an install that could not be checked may use it" if unclear else ""
 
 
-def plan_removal(project_root: Path, home: Path) -> RuntimeRemoval:
-    """What uninstalling *project_root* takes from the data root of *home*. Changes nothing."""
-    root = get_default_hermes_root(home=home).resolve()
+def plan_removal(project_root: Path) -> RuntimeRemoval:
+    """What uninstalling *project_root* takes from the data root PM uses here. Changes nothing."""
+    root = dependency_home_root().resolve()
     plan = RuntimeRemoval(root, Path(project_root).resolve())
     shared: list[Path] = []
     try:
         states, others, unclear = _states(root, plan.project_root, checkout_removed=False)
-        keep = [*unclear]
+        own = root / "installs" / install_key(plan.project_root)
+        keep = [*unclear, *(f"{own / name}: what you chose not to install" for name in sorted(_CHOICES)
+                            if own in states and (own / name).is_file())]
         store = store_root(plan.project_root)
         if store != root / "tools" and store.is_dir() and not store.is_relative_to(plan.project_root):
             keep.append(f"{store}: this tool folder is not the default one")
@@ -262,7 +274,8 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
             raise _Stays("a running Hermes process still uses it")
         # First: a selection that outlived part of its environment would stop a later reinstall.
         (state / "facts.json").unlink(missing_ok=True)
-        emptied = _remove_contents(state)
+        choices = _CHOICES if state.name == install_key(plan.project_root) else frozenset()
+        emptied = _remove_contents(state, choices)
         if emptied:
             shutil.rmtree(long_root(state / "inputs"), ignore_errors=True)
         if os.name != "nt":
@@ -271,7 +284,9 @@ def _remove_state(state: Path, plan: RuntimeRemoval) -> str | None:
         _unlink_locks(state)
     with contextlib.suppress(OSError):
         state.rmdir()
-    return "a few files were still open; you can delete it once Hermes has exited" if state.exists() else None
+    if not state.exists() or _only_choices(state):
+        return None
+    return "a few files were still open; you can delete it once Hermes has exited"
 
 
 def _remove_entry(entry: Path) -> str | None:
@@ -282,10 +297,11 @@ def _remove_entry(entry: Path) -> str | None:
     """
     try:
         if _GENERATION.fullmatch(entry.name):
+            earlier = set(entry.parent.glob(f".trash-{entry.name}-*"))
             _reclaim(entry)  # leaves one a running process holds
             if entry.exists():
                 return "a running process still uses it"
-            left = next(entry.parent.glob(f".trash-{entry.name}-*"), None)
+            left = next((path for path in entry.parent.glob(f".trash-{entry.name}-*") if path not in earlier), None)
             return f"still in use; you can delete {left} once Hermes has exited" if left else None
         if not entry.is_dir():
             entry.unlink(missing_ok=True)

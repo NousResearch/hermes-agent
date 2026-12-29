@@ -1099,7 +1099,7 @@ def _runtime_removal_plan(project_root: Path, hermes_home: Path, full_uninstall:
     """The downloaded tools and environments to remove; None when the whole data root goes anyway."""
     if full_uninstall and _is_default_hermes_home(hermes_home):
         return None
-    return plan_removal(project_root, hermes_home)
+    return plan_removal(project_root)
 
 
 def _remove_runtime_step(plan: RuntimeRemoval) -> None:

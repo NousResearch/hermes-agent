@@ -962,7 +962,9 @@ def _restart_macos_launchd_gateways(
     from hermes_cli.update_cmd_posix_pause import already_restarted, is_left_pending
     current_label = get_launchd_label()
     resumed = already_restarted()["labels"]  # paused for the update, restarted on the new code
-    _restarted, _failed = ([], []) if current_label in resumed else _restart_launchd_gateway_after_update(
+    settled = already_restarted()["pids"]  # and those --force found on it already
+    _current_done = current_label in resumed or (settled and _locate_launchd_gateway_service(current_label)[1] in settled)
+    _restarted, _failed = ([], []) if _current_done else _restart_launchd_gateway_after_update(
         supervision_verify=True, self_restart_pending=self_restart_pending)
     restarted_services.extend(_restarted)
     failed_or_stale_units.extend(_failed)
@@ -993,6 +995,8 @@ def _restart_macos_launchd_gateways(
                 if require_supervision and get_launchd_plist_path().with_name(f"{label}.plist").exists():
                     failed_or_stale_units.append(label)
                 continue  # A profile without an installed job has no restart target.
+            if old_pid in settled:
+                continue
             graceful_ok = False
             born = _signalled_identity(old_pid) if old_pid else None
             if old_pid is not None and old_pid > 0 and not is_left_pending(old_pid):
@@ -1481,7 +1485,8 @@ def _restart_systemd_gateway_units(
     from hermes_cli.update_cmd_posix_pause import already_restarted, unit_kept_live_isolated
     for key in keys:
         scope, scope_cmd, svc_name = targets[key]
-        if key in already_restarted()["units"]:  # paused for the update, restarted on the new code
+        if key in already_restarted()["units"] or (  # restarted on the new code, or found on it by --force
+                (settled := already_restarted()["pids"]) and _unit_main_pid(scope_cmd, svc_name) in settled):
             restarted_scoped_units.add(key)
             continue
         if unit_kept_live_isolated(key, lambda _c=scope_cmd, _n=svc_name: _unit_main_pid(_c, _n)):

@@ -110,6 +110,16 @@ def _settle_idle_on_demand_gone(restart, runtimes, outcomes) -> None:
             outcome["outcome"] = "stopped"
 
 
+def _settle_left_on_current_code(fleet_rows, runtimes, outcomes) -> None:
+    """A planned gateway ``--force`` left running because it already ran this checkout's code, and that the
+    probe after the restart phase still finds on it: nothing is owed (``current``)."""
+    from hermes_cli.update_cmd_posix_pause import already_restarted
+    proven = already_restarted()["pids"] & {row.get("pid") for row in fleet_rows if row.get("state") == "current"}
+    for runtime, outcome in zip(runtimes, outcomes):
+        if outcome["outcome"] == "unaccounted" and getattr(runtime, "kind", None) == "gateway" and runtime.pid in proven:
+            outcome["outcome"] = "current"
+
+
 def _fleet_row_identity_pending(row: dict, pre_restart_pids) -> bool:
     """An ``unknown`` row with no sha from a pid that did not exist at update start: a relaunched
     gateway still booting, not a gateway that predates version stamping. A surviving pre-restart pid
@@ -473,6 +483,7 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
             from hermes_cli.update_serve_obligations import defer_manual_serve
 
             _settle_idle_on_demand_gone(restart, _pre_update_plan.runtimes, _runtime_outcomes)
+            _settle_left_on_current_code(_fleet_snapshot, _pre_update_plan.runtimes, _runtime_outcomes)
             for runtime, outcome in zip(_pre_update_plan.runtimes, _runtime_outcomes):
                 if outcome["outcome"] == "unaccounted" and defer_manual_serve(asdict(runtime), require_alive=True):
                     outcome["outcome"] = "deferred"

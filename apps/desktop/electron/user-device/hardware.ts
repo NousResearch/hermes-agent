@@ -83,7 +83,12 @@ function amdGpus(host: HardwareHost): string[] {
     .filter(card => /^card\d+$/.test(card))
     .map(card => `${DRM}/${card}/device`)
     .filter(device => attempt(() => host.readText(`${device}/vendor`).trim() === AMD_VENDOR, false))
-    .map(device => withMemory('AMD GPU', attempt(() => Number(host.readText(`${device}/mem_info_vram_total`)), 0)))
+    .map(device =>
+      withMemory(
+        'AMD GPU',
+        attempt(() => Number(host.readText(`${device}/mem_info_vram_total`)), 0)
+      )
+    )
 }
 
 /** A fact that cannot be read is left out; it never stops the computer from being offered. */

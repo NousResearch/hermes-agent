@@ -66,11 +66,7 @@ export function patchProjectTreeSessions(apply: (rows: SessionInfo[]) => Session
       return { ...repo, groups }
     })
 
-    if (
-      preview === project.previewSessions &&
-      shelf === project.shelfSessions &&
-      !reposChanged
-    ) {
+    if (preview === project.previewSessions && shelf === project.shelfSessions && !reposChanged) {
       return project
     }
 

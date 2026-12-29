@@ -187,9 +187,9 @@ function SidebarSessionRowImpl({
 
   // Tokens and age share one figure rather than each claiming a column:
   // several switched on read as one number, not as a widening gutter.
-  const figures = [
-    rowMeta.includes('tokens') && totalTokens > 0 ? compactNumber(totalTokens) : null
-  ].filter(Boolean) as string[]
+  const figures = [rowMeta.includes('tokens') && totalTokens > 0 ? compactNumber(totalTokens) : null].filter(
+    Boolean
+  ) as string[]
 
   // Everything the Show menu puts after the title shares ONE right-aligned
   // slot, in reading order: identity chips, then the figures. The kebab covers
@@ -457,7 +457,8 @@ function SidebarSessionRowImpl({
           {...middleClickHandlers(() => {
             triggerHaptic('selection')
             openSession(session.id, () => undefined, 'tab', {
-              workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+              workspaceMode: 'sessions',
+              ownerRoute: sessionOwnerRouteFromRow(session)
             })
           })}
           onClick={event => {
@@ -491,11 +492,13 @@ function SidebarSessionRowImpl({
               onPin()
             } else if (action === 'newTab') {
               openSession(session.id, () => undefined, 'tab', {
-                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+                workspaceMode: 'sessions',
+                ownerRoute: sessionOwnerRouteFromRow(session)
               })
             } else {
               openSession(session.id, () => undefined, 'window', {
-                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+                workspaceMode: 'sessions',
+                ownerRoute: sessionOwnerRouteFromRow(session)
               })
             }
           }}

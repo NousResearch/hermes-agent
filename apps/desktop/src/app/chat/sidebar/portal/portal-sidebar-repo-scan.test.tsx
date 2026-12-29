@@ -26,7 +26,9 @@ vi.mock('@/store/projects', async importOriginal => {
 
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))
 vi.mock('@/plugins/hermes-bots/create-dialog', () => ({ CreateGroupChatDialog: () => null }))
-vi.mock('@/plugins/hermes-bots/i18n', async original => (await import('@/test/bots-screen-mocks')).botsI18nMock(original))
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
 
 import { PortalSidebar } from './portal-sidebar'
 
@@ -87,9 +89,7 @@ describe('PortalSidebar repo discovery warm-up', () => {
 
     // Even when $projectTree already holds items from the previous profile,
     // switching profiles warms and scans the newly focused profile.
-    $projectTree.set([
-      { id: '/srv/old', isAuto: true, label: 'old', path: '/srv/old', repos: [], sessionCount: 0 }
-    ])
+    $projectTree.set([{ id: '/srv/old', isAuto: true, label: 'old', path: '/srv/old', repos: [], sessionCount: 0 }])
 
     await act(async () => {
       $activeGatewayProfile.set('coder')

@@ -57,6 +57,22 @@ def test_img_emoticon_flag_is_kept_without_value():
     assert out == '<img src="mxc://example.org/e" data-mx-emoticon>'
 
 
+def test_img_keeps_small_plain_dimensions():
+    out = _sanitize_matrix_html(
+        '<img src="mxc://example.org/e" width="32" height="32" data-mx-emoticon>')
+    assert out == '<img src="mxc://example.org/e" width="32" height="32" data-mx-emoticon>'
+    out = _sanitize_matrix_html(
+        '<img src="mxc://example.org/e" width="512" height="512">')
+    assert out == '<img src="mxc://example.org/e" width="512" height="512">'
+
+
+def test_img_rejects_non_plain_or_oversized_dimensions():
+    for value in ["0", "-32", "32px", "abc", "513", "9999", "1.5"]:
+        out = _sanitize_matrix_html(
+            f'<img src="mxc://example.org/e" width="{value}" height="32">')
+        assert out == '<img src="mxc://example.org/e" height="32">', value
+
+
 def test_scripts_are_still_dropped():
     assert _sanitize_matrix_html("<script>alert(1)</script>") == ""
     out = _sanitize_matrix_html('<details><summary>x</summary><script>evil()</script>ok</details>')

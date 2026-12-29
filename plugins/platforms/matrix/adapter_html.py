@@ -96,6 +96,7 @@ class _MatrixHtmlSanitizer(HTMLParser):
         "h4", "h5", "h6", "hr", "i", "img", "li", "ol", "p", "pre", "s", "span", "strike", "strong",
         "sub", "summary", "sup", "table", "tbody", "td", "th", "thead", "tr", "u", "ul"}
     _VOID_TAGS = {"br", "hr", "img"}
+    _MAX_IMG_DIMENSION = 512
 
     def __init__(self, tex_store: list[tuple[str, str]] | None = None) -> None:
         super().__init__(convert_charrefs=False)
@@ -133,6 +134,9 @@ class _MatrixHtmlSanitizer(HTMLParser):
                     has_safe_src = True
                 elif attr in {"alt", "title"}:
                     safe.append(f' {attr}="{_html_escape(raw_value, quote=True)}"')
+                elif attr in {"width", "height"}:
+                    if re.fullmatch(r"[1-9][0-9]{0,3}", raw_value) and int(raw_value) <= self._MAX_IMG_DIMENSION:
+                        safe.append(f' {attr}="{raw_value}"')
                 elif attr == "data-mx-emoticon":
                     safe.append(" data-mx-emoticon")
         return "".join(safe), has_safe_src

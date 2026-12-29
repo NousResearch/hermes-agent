@@ -182,6 +182,18 @@ async def _resume_latest(client, args):
                                  "or list sessions with `hermes sessions list`.") from None
 
 
+def _with_output_contract(query, output_schema, oneshot):
+    """``--output-schema`` (loaded at launch): the query with the machine-validated output contract
+    appended; refused outside a one-shot run, where nothing would check the answer."""
+    if output_schema is None:
+        return query
+    if not (oneshot and query):
+        raise GatewayClientError("Unsupported: --output-schema needs a one-shot run "
+                                 "(-z, or chat -q with -Q, --oneshot or --format stream-json)")
+    from agent.subagents.output_schema import append_output_contract
+    return append_output_contract(query, output_schema)
+
+
 async def run_gateway_chat(args, emitter=None):
     from hermes_cli.gateway_chat_view import GatewayChatView
     query = getattr(args, "query", None) or getattr(args, "q", None)
@@ -192,6 +204,8 @@ async def run_gateway_chat(args, emitter=None):
     # Finite: answer one prompt and exit (-z, --oneshot, -Q, stream-json, or -q off a TTY).
     oneshot = bool(oneshot_prompt or getattr(args, "oneshot_exit", False) or quiet or
                    (query and not (sys.stdin.isatty() and sys.stdout.isatty())))
+    output_schema = getattr(args, "output_schema_contract", None)
+    query = _with_output_contract(query, output_schema, oneshot)
     # A finite run starting the gateway itself wakes no bot or cron ticker the user never asked for.
     async with connect_gateway(sessions_only=oneshot) as client:
         description = await client.rpc("runtime.describe")
@@ -261,6 +275,7 @@ async def run_gateway_chat(args, emitter=None):
                                program_resume=program_resume_enabled(args), resume_flags=bypass_flags(args))
         view.launch_api_key = getattr(args, "api_key", None)  # /new keeps this launch's key
         view.unattended = isinstance(oneshot_prompt, str)
+        view.output_schema = output_schema
         view.resume_footer = oneshot and not quiet
         if (getattr(args, "resume", None) or title or latest) and not quiet:
             from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
@@ -375,6 +390,11 @@ def launch_from_args(args) -> int:
 
     try:
         validate_options(args)
+        from hermes_cli.oneshot import load_output_schema
+        # Checked before any provider setup or turn: a bad schema spends no tokens.
+        args.output_schema_contract, schema_error = load_output_schema(getattr(args, "output_schema", None))
+        if schema_error:
+            return failed(schema_error, 2)
         if getattr(args, "list_tools", False) or getattr(args, "list_toolsets", False):
             # A catalog listing needs no session and no gateway (main printed it and exited).
             from hermes_cli.gateway_chat_listing import print_tool_listing

@@ -516,6 +516,80 @@ it('drops the remembered tab when the sidebar picks main without moving the URL'
   }
 })
 
+it('drops the remembered tab when the user clicks back into the main chat', async () => {
+  const dispose = registry.registerMany(boardContributions())
+
+  try {
+    seedChat(splitChat(), [tileTab()])
+    noteActiveTreeGroup('side')
+    at(MAIN_ROUTE)
+    mountReturn()
+
+    // Clicking the main chat changes the pane, not the route: the split tab is no longer the choice.
+    act(() => noteActiveTreeGroup('primary'))
+    await waitFor(() => expect($focusedStoredSessionId.get()).toBe('main'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
+    await waitFor(() => expect(routeText()).toBe(BOARD_ROUTE))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
+    await waitFor(() => expect(routeText()).toBe(MAIN_ROUTE))
+    expect($focusedStoredSessionId.get()).toBe('main')
+    expect(window.history.state?.usr?.[SESSION_VISIT_STATE_KEY]).toBeUndefined()
+  } finally {
+    dispose()
+  }
+})
+
+it('drops the remembered tab when main was clicked before a non-rail page visit', async () => {
+  const dispose = registry.registerMany(boardContributions())
+
+  try {
+    seedChat(splitChat(), [tileTab()])
+    noteActiveTreeGroup('side')
+    at(MAIN_ROUTE)
+    mountReturn()
+
+    act(() => noteActiveTreeGroup('primary'))
+    await waitFor(() => expect($focusedStoredSessionId.get()).toBe('main'))
+
+    act(() => goTo?.(BOARD_ROUTE))
+    await waitFor(() => expect(routeText()).toBe(BOARD_ROUTE))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
+    await waitFor(() => expect(routeText()).toBe(MAIN_ROUTE))
+    expect($focusedStoredSessionId.get()).toBe('main')
+  } finally {
+    dispose()
+  }
+})
+
+it('keeps a re-selected split tab through a page visit', async () => {
+  const dispose = registry.registerMany(boardContributions())
+
+  try {
+    seedChat(splitChat(), [tileTab()])
+    noteActiveTreeGroup('side')
+    at(MAIN_ROUTE)
+    mountReturn()
+
+    // Re-selecting the tab already in front moves neither pane nor route; only its open revision
+    // moves, and that must not read as a different chat choice.
+    act(() => openSession('ideation', goTo!, 'sidebar', { workspaceMode: 'sessions' }))
+    await waitFor(() => expect($focusedStoredSessionId.get()).toBe('ideation'))
+    expect(routeText()).toBe(MAIN_ROUTE)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
+    await waitFor(() => expect(routeText()).toBe(BOARD_ROUTE))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
+    await waitFor(() => expect(routeText()).toBe(MAIN_ROUTE))
+    expect($focusedStoredSessionId.get()).toBe('ideation')
+  } finally {
+    dispose()
+  }
+})
+
 it('restores a cross-machine tab with an exact owner when the foreground machine changes', async () => {
   const dispose = registry.registerMany(boardContributions())
 

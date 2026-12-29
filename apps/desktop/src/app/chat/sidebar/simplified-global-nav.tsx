@@ -15,6 +15,7 @@ import { useLocation, useNavigate } from 'react-router'
 
 import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
+import { $activeTreeGroup } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
@@ -48,6 +49,7 @@ import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
+import { $userSessionOpenRevision } from '@/store/session-open-intent'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
 import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
@@ -57,12 +59,14 @@ import { $widthClass } from '../../redesign/breakpoints'
 import { PortalSettingsMenu } from '../../redesign/portal-settings-menu'
 import { PortalUpdateRow } from '../../redesign/portal-update-row'
 import {
+  $workspaceIsPage,
   appViewForPath,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
   CONNECTIONS_ROUTE,
   CRON_ROUTE,
   isOverlayView,
+  isWorkspaceRevealInProgress,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   sessionRoute,
@@ -76,7 +80,7 @@ import { navigateToSessionVisit } from '../../shell/session-history'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
-import { type ChatReturn, focusedTile, noteTileFocus, rememberChat, restoreChat } from './chat-return'
+import { type ChatReturn, focusedTile, noteTileFocus, refreshTileFocus, rememberChat, restoreChat } from './chat-return'
 import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
@@ -84,6 +88,41 @@ import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 interface SimplifiedGlobalNavProps {
   onNavigate: (item: SidebarNavItem) => void
   footer?: ReactNode
+}
+
+/** Follow the pane and explicit opens between renders. A `session-tile` pane is a chat choice, and
+ *  so is the workspace pane while a chat route shows — a page's own reveal fronts it for the stage,
+ *  which is not the user picking main. Re-selecting the tab already in front moves neither pane nor
+ *  route, so its open revision is the only signal that it happened. */
+function trackChatReturn(returnToChat: { current: ChatReturn | null }): () => void {
+  const stopPane = $focusedTreePaneId.listen(pane => {
+    const tile = focusedTile(pane)
+
+    if (!tile) {
+      const chat = returnToChat.current
+      // A click lands on the workspace tab; programmatic fronts (a sidebar pick of main, a new
+      // draft) drop the tracker instead. Both mean main is the chat in front.
+      const mainInFront = pane === 'workspace' || (pane === undefined && $activeTreeGroup.get() === null)
+
+      if (chat?.tile && mainInFront && !$workspaceIsPage.get() && !isWorkspaceRevealInProgress()) {
+        delete chat.tile
+      }
+
+      return
+    }
+
+    const id = $selectedStoredSessionId.get()
+
+    returnToChat.current ??= rememberChat(id ? sessionRoute(id) : NEW_CHAT_ROUTE)
+    noteTileFocus(returnToChat.current, tile)
+  })
+
+  const stopOpen = $userSessionOpenRevision.listen(() => refreshTileFocus(returnToChat.current))
+
+  return () => {
+    stopPane()
+    stopOpen()
+  }
 }
 
 /** Only Chats keeps a list panel beside the stage (HADESK-265 §6). */
@@ -957,8 +996,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const primaryItems = items.slice(0, pluginSplit)
   const pluginItems = items.slice(pluginSplit)
 
-  // Remember the chat the window is working in while the route shows one. A page fronts the
-  // workspace without changing this route, so leaving the route is not when it should be captured.
+  // Remember the chat the chat route names; a page fronts the workspace without changing it, so
+  // leaving the route is not when the chat should be captured.
   useLayoutEffect(() => {
     if (routeView === 'chat') {
       returnToChat.current = rememberChat(pathname, search, hash)
@@ -966,24 +1005,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   }, [routeView, pathname, search, hash])
 
   // What is in front can move without this component rendering (a sidebar click, a split drag), and
-  // a deep link can open a page before any main chat was shown. Follow the pane itself: a page
-  // fronting the workspace is not a chat choice, only a `session-tile:` pane is.
-  useEffect(
-    () =>
-      $focusedTreePaneId.listen(pane => {
-        const tile = focusedTile(pane)
-
-        if (!tile) {
-          return
-        }
-
-        const id = $selectedStoredSessionId.get()
-
-        returnToChat.current ??= rememberChat(id ? sessionRoute(id) : NEW_CHAT_ROUTE)
-        noteTileFocus(returnToChat.current, tile)
-      }),
-    []
-  )
+  // a deep link can open a page before any main chat was shown: follow the stores, not renders.
+  useEffect(() => trackChatReturn(returnToChat), [])
 
   const renderRailItem = (item: (typeof items)[number]) => (
     <RailButton

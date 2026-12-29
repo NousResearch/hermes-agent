@@ -89,6 +89,23 @@ export function noteTileFocus(chat: ChatReturn, tile: SessionTile): void {
   chat.userOpen = currentUserSessionOpen()
 }
 
+/** Re-record the revision when an explicit open targets the tab already in front.
+ *
+ *  Selecting that tab changes neither the pane nor the route, so no other capture sees the open:
+ *  without this the remembered revision lags, and `restoreTile` reads the still-open tab as one a
+ *  later chat choice superseded. Another chat's open leaves the revision test intact. */
+export function refreshTileFocus(chat: ChatReturn | null): void {
+  if (!chat?.tile) {
+    return
+  }
+
+  const live = liveTile(chat.tile)
+
+  if (live && focusedTile() === live) {
+    chat.userOpen = currentUserSessionOpen()
+  }
+}
+
 export function restoreChat(chat: ChatReturn | null): ChatReturnTarget {
   if (!chat) {
     return { route: null, tile: null }

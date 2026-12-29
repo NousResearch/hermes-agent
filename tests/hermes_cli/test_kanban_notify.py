@@ -844,7 +844,7 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
     named like credentials, also when the board renumbered the name or a link hides it."""
     from hermes_cli import kanban_db_workspace as kbw
     from gateway.kanban_watchers import GatewayKanbanWatchersMixin
-    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.platforms.base import BasePlatformAdapter, SendResult
 
     numbered = ("auth (1).json", "auth (100).json", "auth_1 (1).json", "auth (1)_1.json")
     outside = {name: tmp_path / name for name in ("linked.txt", "deploy.pem", "google_token.json", "blob", *numbered)}
@@ -876,8 +876,11 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
     assert len(stored) == len(withheld) + len(ordinary)
     assert "auth_1.json" in stored
 
+    # Adapters raise or report a failed send; either is logged and must not stop the uploads.
+    failure = {"side_effect": RuntimeError("chat is busy")} if handoff == "completed" else {
+        "return_value": SendResult(success=False, error="chat is busy")}
     adapter = MagicMock(extract_local_files=BasePlatformAdapter.extract_local_files, send_document=AsyncMock(),
-                        send=AsyncMock(side_effect=RuntimeError("chat is busy")))  # must not stop the uploads
+                        send=AsyncMock(**failure))
     await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
         None, adapter=adapter, chat_id="chat1", metadata={"thread_id": "7"}, event_payload=event.payload, task=None)
 
@@ -888,6 +891,8 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
     assert uploaded == set(ordinary)
     skipped = [r.getMessage() for r in caplog.records if "not uploading" in r.getMessage()]
     assert len(skipped) == len(withheld) + len(numbered) + 3  # and the two links, and the summary's
+    assert sum("notice failed" in r.getMessage() for r in caplog.records) == 1
+    assert "chat is busy" in caplog.text
 
 
 @pytest.mark.asyncio

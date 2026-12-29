@@ -189,7 +189,9 @@ class GatewayKanbanWatchersMixin:
         allowed = await asyncio.to_thread(without_credential_files, candidates)
         if len(allowed) < len(candidates):
             try:
-                await adapter.send(chat_id, t("gateway.kanban.ping.withheld_files"), metadata=metadata)
+                notice = await adapter.send(chat_id, t("gateway.kanban.ping.withheld_files"), metadata=metadata)
+                if getattr(notice, "success", True) is False:
+                    logger.warning("kanban notifier: withheld-files notice failed: %s", getattr(notice, "error", None) or "unknown error")
             except Exception:  # health: allow BLE001 -- adapters raise their own errors; the other files must still go out
                 logger.warning("kanban notifier: withheld-files notice failed", exc_info=True)
         candidates = BasePlatformAdapter.filter_local_delivery_paths(allowed)

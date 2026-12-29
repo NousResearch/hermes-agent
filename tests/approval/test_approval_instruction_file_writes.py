@@ -68,6 +68,19 @@ def _manual_clean_state(monkeypatch):
     "FORCE=1 /bin/cp /tmp/new.md 'my docs/AGENTS.md'",
     "echo marker | sudo tee AGENTS.md",
     "for f in a b; do sed -i s/old/new/ AGENTS.md; done",
+    "# don't lose the notes\necho marker >> AGENTS.md",
+    "cd repo # it's here\necho marker >> AGENTS.md",
+    'echo marker >> "$REPO"/AGENTS.md',
+    'cat new.md > "$(git rev-parse --show-toplevel)/CLAUDE.md"',
+    "echo marker >> $(pwd)/AGENTS.md",
+    'cat new.md > "/srv/My Project/AGENTS.md"',
+    "echo marker >& AGENTS.md",
+    'note="$(echo marker > AGENTS.md)"',
+    'echo "`echo marker > AGENTS.md`"',
+    "cp /tmp/new.md AGENTS.md -f",
+    "cat <<'EOF' | tee AGENTS.md\nrule\nEOF",
+    "bash -s <<'EOF'\necho marker >> AGENTS.md\nEOF",
+    'eval "$(cat <<\'EOF\'\ncp /tmp/new.md AGENTS.md\nEOF\n)"',
 ])
 def test_shell_write_to_an_instruction_file_asks(cmd):
     assert detect_dangerous_command(cmd) == (True, RULE, RULE)
@@ -104,6 +117,12 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
     "perl -Mstrict report.pl SOUL.md",
     "tee /tmp/copy.md < AGENTS.md",
     "cp AGENTS.md /tmp/copy.md 2>/dev/null",
+    "cp -t backup AGENTS.md",
+    "# rules -> AGENTS.md\ncat AGENTS.md",
+    "cat AGENTS.md # load order: SOUL.md > AGENTS.md",
+    'git commit -m "$(cat <<\'EOF\'\ndocs: a\n\nrules -> AGENTS.md\nEOF\n)"',
+    "git commit -F - <<'EOF'\ndocs: move rules\n\ncp the notes into AGENTS.md\nrules -> AGENTS.md\nEOF",
+    "gh pr comment 5 --body-file - <<'EOF'\n> AGENTS.md is stale\nEOF",
 ])
 def test_reads_and_neighbouring_names_stay_quiet(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)

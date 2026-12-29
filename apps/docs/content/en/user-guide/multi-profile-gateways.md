@@ -701,7 +701,8 @@ run under another agent's sandbox policy. The media-delivery credential
 guard (the denylist behind `MEDIA:` attachments — `.env`, `auth.json`,
 `config.yaml`, `state.db`, session transcripts, OAuth token stores) covers every
 agent under `profiles/`, so no agent's turn can attach another agent's
-secrets or chat history to a reply. Authorization is per agent too:
+secrets or chat history to a reply. The one exception is yours to make: transcripts are attached when
+`gateway.media_delivery_allow_dirs` lists their folder itself, such as `~/.hermes/sessions`. Authorization is per agent too:
 `GATEWAY_ALLOW_ALL_USERS`, `GATEWAY_ALLOWED_USERS` and every platform allowlist
 or allow-all opt-in are read from the owning agent's `.env` — the default
 agent opting into open access never opens a secondary agent's bot, and a

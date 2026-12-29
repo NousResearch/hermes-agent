@@ -17,12 +17,22 @@ WITHHELD = {
     "USERS_DB_URL": "postgres://app:hunter2TEST@db/app", "HOME_DB": "postgresql+psycopg://app:p%40TEST@db/app",
     "USER_CACHE": "redis://:hunter2TEST@cache:6379/0", "USER_MONGO": "mongodb+srv://u:hunter2TEST@c.example/d",
     "TERM_QUEUE": "AMQPS://u:hunter2TEST@mq/vhost", "USER_ODD": "mysql://u:p@TEST:x@db/app",
+    "HOME_DB_FIELD": "postgresql://db/app?user=app&password=hunter2TEST", "USER_DB_SQLSERVER": "jdbc:sqlserver://db:1433;user=sa;Password=hunter2TEST",
+    "HOME_DB_SLASH": "postgresql://app:hunter2/TEST@db/app", "HOME_DB_MARKS": "postgresql://app:hunter2?TE#ST@db/app",
+    "USER_DB_AZURE": "postgresql://admin@myserver:hunter2TEST@myserver.example/db", "USER_DB_QUOTED": "'mysql://u:hunter2TEST@db/app'",
+    "USER_DB_MSSQL": "mssql+pyodbc://u:hunter2TEST@db/app", "USER_DB_COCKROACH": "cockroachdb://u:hunter2TEST@db/app",
+    "USER_DB_CLICKHOUSE": "clickhouse://u:hunter2TEST@db/app", "USER_DB_ORACLE": "oracle://u:hunter2TEST@db/app", "USER_DB_JDBC": "jdbc:mysql://u:hunter2TEST@db/app",
+    "HOME_DB_SLASH_FIRST": "postgresql://app:/hunter2TEST@db/app", "USER_DB_RAILS": "mysql2://u:hunter2TEST@db/app",
+    "USER_DB_GIS": "postgis://u:hunter2TEST@db/app", "USER_DB_STORE": "mongodb://db/app?tls=true&tlsCertificateFilePassword=hunter2TEST",
 }
 KEPT = {
     "USER": "alice", "HOME_COMPASS_DIR": "/srv/compass", "TERMINAL_PASSTHROUGH": "on", "USER_PASSENGER_HOST": "h",
     "USERS_DB_URL_RO": "postgres://db.example/app", "USER_CACHE_URL": "redis://cache:6379/0",
     "HOME_DB_PEER": "postgres://app@db:5432/app", "USER_DB_QUERY": "postgres://db:5432?application_name=a@b",
     "HOME_DOCS": "https://docs.example/?example=postgres://u:p@db/app", "CONDA_CHANNEL_ALIAS": "https://u:login@conda.example/ch",
+    "HOME_DB_IPV6": "postgres://app@[::1]:5432/app?application_name=a@b", "HOME_DB_HOSTS": "postgres://h1:5432,[::1]:5433/app?application_name=a@b",
+    "HOME_DB_NO_PORT": "postgres://db/app?options=a:b@c&password=", "USER_DB_JDBC_URL": "jdbc:postgresql://db:5432/app?user=app",
+    "HOME_DB_AZURE_LOGIN": "jdbc:sqlserver://db:1433;user=me@srv;authentication=ActiveDirectoryIntegrated",
 }
 
 

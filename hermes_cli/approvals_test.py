@@ -164,6 +164,12 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
                    f"{pattern_key!r})",
         )
 
+    from approval.detection.interactive_installs import INSTALL_DESCRIPTION, detect_interactive_install  # health: allow PLC0415 -- dry-run detector only needed for a terminal query
+    if detect_interactive_install(command):
+        return result("ask-approval", rule=INSTALL_DESCRIPTION,
+                      detail="interactive-only package-install advisory; asks a person once when an approver can answer, "
+                             "otherwise leaves existing unattended policy unchanged")
+
     return result("allow", detail="no guard matched; would run without a prompt")
 
 

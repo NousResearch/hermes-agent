@@ -304,6 +304,28 @@ class TestMemoryFileLockPermissions:
         assert outside.read_text(encoding="utf-8") == "do not touch"
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shared, managed, mode", [(False, None, 0o600), (True, None, 0o644), (False, "nixos", 0o644)])
+def test_new_memory_files_and_snapshots_are_owner_only(store, monkeypatch, shared, managed, mode):
+    """The first write and a drift snapshot hold private notes. Containers and managed installs share their files
+    between accounts, so there the umask still decides."""
+    monkeypatch.setattr("tools.memory_tool_store._container_or_chmod_skipped", lambda: shared)
+    monkeypatch.setattr("tools.memory_tool_store.get_managed_system", lambda: managed)
+    previous_umask = os.umask(0o022)
+    try:
+        assert store.add("memory", "Prefers brevity.")["success"]
+        assert store.add("user", "Lives in UTC+8.")["success"]
+        path = store._path_for("memory")
+        modes = {stat.S_IMODE(store._path_for(target).stat().st_mode) for target in ("memory", "user")}
+        path.write_text("glued text " * 100, encoding="utf-8")
+        snapshot = Path(store.replace("memory", "glued", "shorter")["drift_backup"])
+    finally:
+        os.umask(previous_umask)
+    assert modes == {mode}
+    assert snapshot.read_text(encoding="utf-8") == path.read_text(encoding="utf-8")
+    assert stat.S_IMODE(snapshot.stat().st_mode) == mode
+
+
 class TestMemoryStoreAdd:
     def test_add_entry(self, store):
         result = store.add("memory", "Python 3.12 project")

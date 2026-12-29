@@ -245,7 +245,7 @@ func TestMemoryLifecycle(t *testing.T) {
 		return []float32{v[0] / n, v[1] / n}
 	}
 	c, _ := login(t, a, base, "Ana")
-	say := func(s conversation.Session, msg string) string {
+	as := func(c client, s conversation.Session, msg string) string {
 		t.Helper()
 		events := c.stream("POST", "/v1/sessions/"+s.ID.String()+"/runs", map[string]any{"message": msg, "stream": true}, nil)
 		if status(events) != "run_status:succeeded" {
@@ -253,6 +253,7 @@ func TestMemoryLifecycle(t *testing.T) {
 		}
 		return text(events)
 	}
+	say := func(s conversation.Session, msg string) string { t.Helper(); return as(c, s, msg) }
 	first := c.session()
 	say(first, "remember where my bicycle is")
 	var mem struct{ Data []memory.Memory }
@@ -295,6 +296,11 @@ func TestMemoryLifecycle(t *testing.T) {
 	other.do("GET", "/v1/memories/search?q=bicycle", nil, 200, &mem)
 	if len(mem.Data) != 0 {
 		t.Error("another user's memories were found")
+	}
+	as(other, other.session(), "what did I say before?")
+	seen = m.Seen()
+	if found := seen[len(seen)-1].Last().Content; strings.Contains(found, "my bicycle is") {
+		t.Errorf("another user's conversation was found: %s", found)
 	}
 	c.do("GET", "/v1/memories/search?kind=fact&q=onde+est%C3%A1+a+b%C3%ADcycle", nil, 200, &mem)
 	if len(mem.Data) != 1 {

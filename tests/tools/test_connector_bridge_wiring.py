@@ -110,6 +110,27 @@ def test_resolve_unknown_name_points_at_tool_search_not_direct_call():
     assert "directly-listed tool" in err and "not a known tool" not in err
 
 
+@pytest.mark.parametrize("wrong", ["mcp__blender__render_thumbnai_to_path", "render_thumbnail_to_path"])
+def test_wrong_deferred_name_suggests_only_tools_this_session_can_call(wrong):
+    """The rejection names the closest tools tool_call would accept here, and runs none of them."""
+    from tools.registry import registry
+
+    mine, other = "mcp__blender__render_thumbnail_to_path", "mcp__blendr__render_thumbnail_to_path"
+    for name in (mine, other):
+        registry.register(name=name, toolset=name.rsplit("__", 1)[0].replace("mcp__", "mcp-"), handler=lambda a, **kw: "{}",
+                          schema={"name": name, "description": "x", "parameters": {"type": "object", "properties": {}}})
+    try:
+        name, _, err = resolve_underlying_call({"name": wrong, "arguments": {}}, {mine, "read_file"})
+        _, _, unreachable = resolve_underlying_call({"name": wrong, "arguments": {}}, {"read_file"})
+        _, _, unrelated = resolve_underlying_call({"name": "mcp__other__send_email", "arguments": {}}, {mine})
+    finally:
+        registry.deregister(mine)
+        registry.deregister(other)
+    assert name is None and f"Did you mean {mine!r}?" in err
+    for hint in (unreachable, unrelated):
+        assert "Did you mean" not in hint and "Use tool_search" in hint
+
+
 def test_resolve_legacy_connector_single_shape_routes_to_sentinel():
     name, args, err = resolve_underlying_call(
         {"name": "connectors__gmail__CREATE_EMAIL_DRAFT", "arguments": {}}

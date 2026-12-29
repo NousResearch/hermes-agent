@@ -18,6 +18,7 @@ The catalog the bridge searches and lists (coverage ranking, the budgeted listin
 from __future__ import annotations
 
 import copy
+import difflib
 import functools
 import json
 import logging
@@ -275,12 +276,15 @@ def not_deferrable_error(name: str, session_tool_names: Optional[Iterable[str]] 
             return unavailable_in_session_reason(name)
         return (f"'{name}' is a directly-listed tool, not a deferred one. "
                 "Call it directly instead of via tool_call.")
-    suffix = f"__{name}"
-    try:
+    if session_tool_names is None:
         from tools.registry import registry
-        candidates = sorted(n for n in registry.get_all_tool_names() if n.endswith(suffix))
-    except Exception:
-        candidates = []
+        session_tool_names = registry.get_all_tool_names()
+    # Only names tool_call accepts here (``scoped_deferrable_names``): a hint for a tool this session lacks
+    # is refused too. A near miss is named, never run: it can be a sibling with the opposite effect.
+    defer_tools = load_config_readonly().effective_defer_tools
+    callable_names = sorted(n for n in session_tool_names if is_deferrable_tool_name(n, defer_tools))
+    candidates = ([n for n in callable_names if n.endswith(f"__{name}")]
+                  or difflib.get_close_matches(name, callable_names, n=3, cutoff=0.8))
     hint = (f" Did you mean {', '.join(repr(c) for c in candidates)}?" if candidates
             else " Use tool_search to find the exact name.")
     return (f"'{name}' is not a known tool name. Deferred tools must be invoked through tool_call "

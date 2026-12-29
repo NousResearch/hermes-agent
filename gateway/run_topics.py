@@ -311,8 +311,9 @@ class GatewayTopicThreadsMixin:
             holds = await self._follow_telegram_topic_switch(dest.source, entry, reason="handoff",
                                                              departed=prior, move=True)
         # A /new that switched while the bind ran waits on its lock and binds last: the handoff lost.
-        if not holds or (await asyncio.to_thread(self._is_telegram_topic_lane, dest.source) and await asyncio.to_thread(
-                self.session_store.peek_session_id, entry.session_key) != entry.session_id):
+        peek = self.session_store.peek_session_id  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if not holds or (await asyncio.to_thread(self._is_telegram_topic_lane, dest.source)
+                         and await asyncio.to_thread(peek, entry.session_key) != entry.session_id):
             raise RuntimeError("the destination topic switched to another session during the handoff")
 
     async def _handoff_source_session_id(self, row: dict, profile_name: Optional[str]) -> str:

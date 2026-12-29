@@ -312,6 +312,29 @@ it('cancels a download in flight without leaving files, and can try again', asyn
   expect(request).toHaveBeenCalledTimes(2)
 })
 
+it('announces its unpacked Git at once, and holds no agent for the download that follows', async () => {
+  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
+  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
+  writeFileSync(shipped, packed)
+  const git = { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped }
+  const light = tools({ git, 'cua-driver': driverPin })
+  const downloading = Promise.withResolvers<void>()
+  const response = Promise.withResolvers<Response>()
+  request.mockImplementationOnce(() => (downloading.resolve(), response.promise))
+
+  const retry = light.act('install')
+  const waiting = light.unpackBundled()
+  await downloading.promise
+  expect(changed).toHaveBeenCalledOnce()
+  expect(await waiting).toBe(true)
+  expect((await light.act('state')).status).toBe('installing')
+  // One that asks during the download has nothing to wait for either.
+  expect(await light.unpackBundled()).toBe(true)
+
+  response.resolve(new Response(driver))
+  expect((await retry).status).toBe('installed')
+})
+
 it('offers another try only once the last one has cleaned up, so the click counts', async () => {
   const light = tools()
   const cleaning = Promise.withResolvers<void>()

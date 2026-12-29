@@ -341,6 +341,26 @@ it('credits the author of a community agent that ships with Hermes and keeps the
   expect(sheet.getByRole('note')).toBeTruthy()
 })
 
+it.each([
+  ['official', 'Official', 'default', false],
+  ['verified', 'Verified', 'success', true],
+  ['community', 'Community', 'muted', false]
+] as const)(
+  'puts the version beside the author and the %s badge in the sheet header',
+  async (tier, label, tone, check) => {
+    const { repo: _repo, sha: _sha, docsUrl: _docs, ...plain } = tutor
+    fetchCatalog.mockResolvedValueOnce(Response.json([{ ...plain, tier, version: '1.2.0' }]))
+    const sheet = await details(tutor.title)
+    const byline = sheet.getByText('1.2.0').closest<HTMLElement>('.market-byline')!
+    expect(byline.textContent).toBe(`${tutor.maintainer}${label}1.2.0`)
+    const badge = byline.querySelector('[data-slot="badge"]')!
+    expect(badge.getAttribute('data-variant')).toBe(tone)
+    expect(Boolean(badge.querySelector('svg'))).toBe(check)
+    // Without a repository, commit or docs there is no source row left to draw.
+    expect(screen.getByRole('dialog').querySelector('.market-source')).toBeNull()
+  }
+)
+
 it('falls back on a 404 without a warning and omits non-HTTPS links and invalid artwork', async () => {
   fetchCatalog.mockResolvedValueOnce(new Response(null, { status: 404 }))
   api.entries = [

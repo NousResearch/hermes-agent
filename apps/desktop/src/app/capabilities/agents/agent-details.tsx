@@ -31,12 +31,11 @@ function AgentSource({ recipe }: { recipe: AgentRecipe }) {
   const { t } = useI18n()
   const { repo, sha, docsUrl } = recipe
   const pin = /^[a-f0-9]{40}$/i.test(sha) ? sha.slice(0, 7) : null
-  if (!repo && !docsUrl && !pin && !recipe.version) {
+  if (!repo && !docsUrl && !pin) {
     return null
   }
   return (
     <div className="market-source">
-      {recipe.version && <bdi>{recipe.version}</bdi>}
       {repo && (
         <ExternalLink href={repo} native>
           {t.catalog.repository}
@@ -611,6 +610,7 @@ function ReleaseDetails({ recipe, market, busy, setBusy, onClose, naming, title 
             {!installed && <AgentName {...field} busy={busy} onCancel={cancelRename} onChange={rename} />}
             <div className="market-byline">
               <AgentCredit recipe={recipe} />
+              {recipe.version && <bdi>{recipe.version}</bdi>}
             </div>
           </div>
         </div>

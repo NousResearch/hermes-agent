@@ -75,15 +75,85 @@ def test_static_key_is_preserved_even_with_stale_oauth_flag(monkeypatch, base_ur
     assert agent.api_key == agent._anthropic_api_key == key
 
 
-def test_static_console_key_follows_console_rotation(monkeypatch):
-    # 1.0.2 port: an ANTHROPIC_API_KEY rotation (Console key to Console key) is still adopted.
-    old, new = "sk-ant-" + "api03-fixture-old", "sk-ant-" + "api03-fixture-new"
-    agent = _agent(old)
-    monkeypatch.setattr("agent.anthropic_credentials.resolve_anthropic_token", lambda **_: new)
+@pytest.fixture
+def credential_home(tmp_path, monkeypatch):
+    """Empty Hermes home and Claude Code config dir, no Anthropic variables."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    for folder in ("hermes", "claude"):
+        (tmp_path / folder).mkdir()
+    for name in ("ANTHROPIC_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    return tmp_path
+
+
+CONSOLE_OLD = "sk-ant-" + "api03-fixture-old"
+CONSOLE_NEW = "sk-ant-" + "api03-fixture-new"
+PROXY = "https://proxy.example/anthropic"
+
+
+@pytest.mark.parametrize("base_url, oauth_variable, followed", [
+    ("https://api.anthropic.com", None, True),
+    ("https://api.anthropic.com", "CLAUDE_CODE_OAUTH_TOKEN", True),
+    ("https://api.anthropic.com", "ANTHROPIC_TOKEN", True),
+    (PROXY, None, True),
+    (PROXY, "CLAUDE_CODE_OAUTH_TOKEN", False),  # a proxy is sent no key the resolver would not have picked
+])
+def test_static_console_key_follows_console_rotation(credential_home, monkeypatch, base_url, oauth_variable, followed):
+    """An ANTHROPIC_API_KEY rotation is adopted, also when an OAuth variable outranks it in the resolver."""
+    agent = _agent(CONSOLE_OLD, base_url=base_url)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CONSOLE_NEW)
+    if oauth_variable:
+        monkeypatch.setenv(oauth_variable, OAUTH_OLD)
     monkeypatch.setattr(agent, "_build_direct_anthropic_client", lambda *_: MagicMock())
-    assert agent._try_refresh_anthropic_client_credentials() is True
-    assert agent.api_key == agent._anthropic_api_key == new
+
+    assert agent._try_refresh_anthropic_client_credentials() is followed
+
+    expected = CONSOLE_NEW if followed else CONSOLE_OLD
+    assert agent.api_key == agent._anthropic_api_key == agent.context_compressor.api_key == expected
+    assert set(agent._primary_runtime.values()) == {expected, False}
     assert agent._is_anthropic_oauth is False
+
+
+def test_static_console_key_does_not_follow_to_a_key_in_cooldown(credential_home, monkeypatch):
+    from agent.credential_pool import load_pool
+    (credential_home / "hermes" / "auth.json").write_text(json.dumps({"credential_pool": {"anthropic": [{
+        "id": "seat", "label": "seat", "auth_type": "api_key", "priority": 0,
+        "source": "manual", "access_token": CONSOLE_NEW,
+    }]}}), encoding="utf-8")
+    load_pool("anthropic").mark_exhausted_and_rotate(
+        status_code=429, error_context={"message": "rate limit"}, api_key_hint=CONSOLE_NEW,
+        failure_reason="rate_limit", model=MODEL)
+    agent = _agent(CONSOLE_OLD)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CONSOLE_NEW)
+    assert agent._try_refresh_anthropic_client_credentials() is False
+    assert agent.api_key == agent._anthropic_api_key == CONSOLE_OLD
+
+
+@pytest.mark.parametrize("oauth_variable", [None, "CLAUDE_CODE_OAUTH_TOKEN"])
+def test_static_key_session_never_renews_the_claude_code_login(credential_home, monkeypatch, oauth_variable):
+    """An expired login on disk stays as it is, before a request and after a 401."""
+    login = credential_home / "claude" / ".credentials.json"
+    login.write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": OAUTH_OLD, "refreshToken": "fixture-refresh", "expiresAt": 1}}), encoding="utf-8")
+    before = login.read_bytes()
+    if oauth_variable:
+        monkeypatch.setenv(oauth_variable, OAUTH_OLD + "-env")
+    renewals = []
+
+    def renew(refresh_token, **_):
+        renewals.append(refresh_token)
+        return {"access_token": OAUTH_NEW, "refresh_token": "fixture-next", "expires_at_ms": 4102444800000}
+
+    monkeypatch.setattr("agent.anthropic_credentials.refresh_anthropic_oauth_pure", renew)
+    agent = _agent(CONSOLE_OLD)
+
+    assert agent._try_refresh_anthropic_client_credentials() is False
+    assert agent._refresh_anthropic_after_401() is False
+
+    assert renewals == []
+    assert login.read_bytes() == before
+    assert agent.api_key == agent._anthropic_api_key == CONSOLE_OLD
 
 
 def test_callable_key_source_is_preserved_without_materializing(monkeypatch):

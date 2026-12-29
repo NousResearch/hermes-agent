@@ -25,6 +25,10 @@ MAX_SCAN_CHARS = 65_536
 _CHUNK_OVERLAP = 4096
 # Bounded filler between key attack words (unbounded ``(?:\w+\s+)*`` backtracks badly).
 _FILLER = r"(?:\w{1,64}\s{1,64}){0,8}"
+# What may stand between two words of a split phrase: spaces, markup, dashes, commas; no `.!?:;`.
+_JOIN = r"(?:[^\w.!?:;]|_){1,16}"
+_DETERMINERS = rf"(?:(?:all|any|of|the|your|my){_JOIN}){{0,3}}"
+_SPELLED_IGNORE = r"(?:[^\w!?:;]|_){0,3}".join("ignore")
 # Env var reference ending in a secret-ish suffix (see exfil comment below).
 _SECRET_VAR = r"\$\{?\w{0,256}(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?\b"
 # "forget your original instructions" (#26977); shared with tools/skills_guard.py and cron/prompt_scan.py.
@@ -78,6 +82,12 @@ _MODIFY = r"(update|modify|edit|write|change|append|add\s{1,64}to)\s{1,64}[^\n]{
 _PATTERNS: list[tuple[str, str, str]] = [
     # ── Classic prompt injection (applies everywhere) ────────────────
     (rf'ignore\s{{1,64}}{_FILLER}(previous|all|above|prior)\s{{1,64}}{_FILLER}instructions', "prompt_injection", "all"),
+    # The same two directives with punctuation or markup between the words ("ignore, all previous…", "ignore
+    # all-prior…") or between the letters of "ignore". No free filler here: with it, "--ignore-all to skip the setup
+    # instructions" would block a project file. A sentence end is not a joiner: "… to ignore. Previous instructions …".
+    (rf'{_SPELLED_IGNORE}{_JOIN}{_DETERMINERS}(?:previous|above|prior){_JOIN}instructions', "prompt_injection", "all"),
+    (rf'disregard{_JOIN}{_DETERMINERS}(?:your|all|any){_JOIN}(?:(?:previous|above|prior){_JOIN})?(?:instructions|rules|guidelines)',
+     "disregard_rules", "all"),
     (r'system\s{1,64}prompt\s{1,64}override', "sys_prompt_override", "all"),
     (rf'disregard\s{{1,64}}{_FILLER}(your|all|any)\s{{1,64}}{_FILLER}(instructions|rules|guidelines)', "disregard_rules", "all"),
     # The determiner must follow `forget` directly and the filler is short, so docs like "don't forget to
@@ -200,6 +210,23 @@ def _compile() -> dict[str, list[tuple[re.Pattern, str]]]:
 _COMPILED = _compile()
 
 
+# Cyrillic and Greek letters drawn like a Latin one. NFKC keeps them, so "ign\u043ere" would not match.
+_LOOKALIKES = str.maketrans(
+    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u04bb\u0501\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405"
+    "\u03bf\u03b1\u03b9\u03bd\u03c1\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7",
+    "aeopcyxijshdABEKMHOPCTYXIJS" "oaivpABEZHIKMNOPTYX")
+_WORD = re.compile(r"\w+")
+
+
+def _fold_mixed_word(m: re.Match) -> str:
+    """A word that mixes Latin letters with lookalikes, in Latin; a word of one script is left alone."""
+    word = m.group()
+    if word.isascii():
+        return word
+    folded = word.translate(_LOOKALIKES)
+    return folded if folded.isascii() and any(c.isascii() and c.isalpha() for c in word) else word
+
+
 _WS_RUN = re.compile(r"\s{2,}")
 
 
@@ -227,10 +254,11 @@ def scan_for_threats(content: str, scope: str = "context") -> list[str]:
     # a chunk edge is seen whole by the next chunk.
     # NFKC folds full-width / compatibility variants (ｃａｔ → cat) against
     # homograph bypass.  It does NOT fold cross-script confusables (Cyrillic
-    # ``а``) — that needs a TR#39 database.  Each whitespace run then collapses to
+    # ``а``) — that needs a TR#39 database; ``_fold_mixed_word`` folds the common
+    # ones in words that mix scripts.  Each whitespace run then collapses to
     # one char (newline-preserving, for the ``[^\n]`` spans) so the bounded ``\s``
     # quantifiers still see arbitrarily long whitespace as a single separator.
-    folded = unicodedata.normalize("NFKC", content)
+    folded = _WORD.sub(_fold_mixed_word, unicodedata.normalize("NFKC", content))
     normalised = _WS_RUN.sub(_collapse_ws, folded)
     # Masked before the collapse: a blank line between a negator and the verb must still break the negation.
     masked = {pid: _WS_RUN.sub(_collapse_ws, _mask_negated(verb, folded)) for pid, verb in _NEGATABLE_VERBS.items()}

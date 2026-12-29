@@ -135,6 +135,7 @@ def test_credentials_in_a_docker_volume_home_are_refused(home, monkeypatch, moun
 
 @pytest.mark.parametrize("docker_env, home_is_moved", [
     ({"HOME": "/home/agent"}, True), ({"HOME": "/home/agent/"}, True), ({" HOME ": "/home/agent"}, True),
+    ({"HOME": "//home/agent"}, True), ({"HOME": "/home/agent/../agent"}, True), ({"HOME": "/home/other/../agent"}, True),
     ({"DEBUG": "1"}, False), ({"HOME": "/home/agent/\x00"}, False), ({"HOME": 1}, False), ({"HOME": "agent"}, False), (["HOME"], False), (None, False),
 ])
 @pytest.mark.parametrize("rel", [".ssh/id_rsa", ".hermes/auth.json", ".hermes/profiles/work/home/.netrc"])
@@ -151,6 +152,57 @@ def test_credentials_in_a_moved_container_home_are_refused(home, monkeypatch, do
         assert (validate_media_delivery_path(path) is None) is home_is_moved
     assert validate_media_delivery_path(f"/root/{rel}") is None
     assert validate_media_delivery_path("/home/agent/report.pdf") == str((volume / "report.pdf").resolve())
+
+
+@pytest.mark.parametrize("forward, process_home, container_home", [
+    (["HOME"], "/home/alice", "/home/alice"), ([" HOME "], "//home/alice/", "/home/alice"),
+    (["HOME"], "", "/home/dotenv"),  # no HOME in this process: the terminal takes the profile's .env
+    (["TOKEN"], "/home/alice", None), ({"HOME": 1}, "/home/alice", None), (None, "/home/alice", None),
+])
+def test_credentials_in_a_forwarded_container_home_are_refused(
+        home, monkeypatch, forward, process_home, container_home):
+    """A ``HOME`` that ``docker_forward_env`` passes on wins over the one in ``docker_env``."""
+    volume = home.parent / "volume"
+    for rel in (".netrc", ".ssh/id_rsa", ".hermes/auth.json", "report.pdf"):
+        (volume / rel).parent.mkdir(parents=True, exist_ok=True)
+        (volume / rel).write_text("x", encoding="utf-8")
+    monkeypatch.setenv("HOME", process_home)
+    monkeypatch.setattr("terminal_backends.docker.load_hermes_env_vars", lambda: {"HOME": "/home/dotenv"})
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", json.dumps({"HOME": "/home/agent"}))
+    monkeypatch.setenv("TERMINAL_DOCKER_FORWARD_ENV", "[not json" if forward is None else json.dumps(forward))
+    mount = container_home or "/home/alice"
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{volume}:{mount}"]))
+    for rel in (".netrc", ".ssh/id_rsa", ".hermes/auth.json"):
+        for path in (f"{mount}/{rel}", str(volume / rel)):
+            assert (validate_media_delivery_path(path) is None) is (container_home is not None), path
+    assert validate_media_delivery_path(f"{mount}/report.pdf") == str((volume / "report.pdf").resolve())
+
+
+@pytest.mark.parametrize("spelled", ["//home/agent", "/home/x/../agent"])
+def test_home_and_volume_in_the_same_odd_spelling_are_one_folder(home, monkeypatch, spelled):
+    volume = home.parent / "volume"
+    volume.mkdir()
+    (volume / ".netrc").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", json.dumps({"HOME": spelled}))
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{volume}:{spelled}"]))
+    assert validate_media_delivery_path(str(volume / ".netrc")) is None
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")  # left-over Docker settings
+    assert validate_media_delivery_path(str(volume / ".netrc")) == str((volume / ".netrc").resolve())
+
+
+def test_home_passed_through_by_the_terminal_setting_is_a_container_home(home, monkeypatch):
+    """``terminal.env_passthrough`` reaches the container like ``docker_forward_env`` does."""
+    volume = home.parent / "volume"
+    volume.mkdir()
+    (volume / ".netrc").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("HOME", "/home/alice")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{volume}:/home/alice"]))
+    assert validate_media_delivery_path("/home/alice/.netrc") == str((volume / ".netrc").resolve())
+    monkeypatch.setattr("terminal_backends.env_passthrough._load_config_passthrough", lambda: frozenset({"HOME"}))
+    assert validate_media_delivery_path("/home/alice/.netrc") is None
 
 
 def test_ordinary_files_in_docker_volumes_still_deliver(home, monkeypatch):

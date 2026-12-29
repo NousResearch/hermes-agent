@@ -12,6 +12,7 @@ import contextlib
 import json
 import logging
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -295,16 +296,27 @@ def docker_media_mounts(
     return mounts
 
 
-def _container_homes() -> list[Path]:
-    """``/root``, and the home a ``HOME`` entry in ``docker_env`` gives the container's tools instead."""
-    from gateway.platforms.base import _tenv
-    from terminal_backends.docker import _normalize_env_dict
+def _container_path(spelled: str) -> Path:
+    """A container path as Docker reads it: ``..`` folded, and no leading ``//``, which normpath keeps."""
+    return Path(posixpath.normpath(spelled).replace("//", "/"))
 
-    homes = [Path("/root")]
+
+def _container_homes() -> list[Path]:
+    """``/root``, and the home a ``HOME`` in ``docker_env`` or forwarded from here gives the container's tools."""
+    from gateway.platforms.base import _tenv
+    from terminal_backends.docker import _normalize_env_dict, _normalize_forward_env_names, load_hermes_env_vars
+    from terminal_backends.env_passthrough import is_env_passthrough
+
+    homes, forwarded = ["/root"], None
     with contextlib.suppress(ValueError):  # not JSON: the container gets no entry
-        if home := _normalize_env_dict(json.loads(_tenv("TERMINAL_DOCKER_ENV", "") or "{}")).get("HOME"):
-            homes.append(Path(home))
-    return homes
+        homes.append(_normalize_env_dict(json.loads(_tenv("TERMINAL_DOCKER_ENV", "") or "{}")).get("HOME", ""))
+    with contextlib.suppress(ValueError):
+        forwarded = json.loads(_tenv("TERMINAL_DOCKER_FORWARD_ENV", "") or "[]")
+    names = _normalize_forward_env_names(forwarded) if isinstance(forwarded, list) else []
+    if "HOME" in names or is_env_passthrough("HOME"):
+        # The terminal's own order; HOME is process-wide, never one profile's.
+        homes.append(os.environ.get("HOME") or load_hermes_env_vars().get("HOME", ""))
+    return [_container_path(home) for home in homes if home]
 
 
 def _mounted_profile_homes(home: Path, mounts: list[tuple[Path, Path]]) -> set[Path]:
@@ -326,7 +338,9 @@ def docker_volume_credential_paths() -> list[Path]:
     from gateway.platforms.base import _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS
 
     try:
-        mounts = list(dict.fromkeys([*_configured_volume_mounts(), *_running_container_mounts()]))
+        mounts = list(dict.fromkeys(
+            (host, _container_path(str(container)))
+            for host, container in (*_configured_volume_mounts(), *_running_container_mounts())))
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
     homes = _container_homes()

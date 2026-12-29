@@ -194,8 +194,9 @@ def _run_one(name: str, fn: Callable[[], ProbeResult], issues: list[str]) -> Pro
         result = ProbeResult(name, "fail", f"(timed out: {format_probe_error(exc, *_live_probe_secrets())})")
     except Exception as exc:
         msg = format_probe_error(exc, *_live_probe_secrets())
-        reason = msg.partition("\nThe server wrote:\n")[0]  # an MCP server's own output says nothing about a timeout
-        result = ProbeResult(name, "fail", f"(timed out: {msg})" if "time" in reason.lower() else f"({msg})")
+        reason = (str(exc) or type(exc).__name__).partition("\nThe server wrote:\n")[0]  # an MCP server's own output says nothing about a timeout
+        timed_out = "time" in reason.lower()  # not msg: masking can remove the word
+        result = ProbeResult(name, "fail", f"(timed out: {msg})" if timed_out else f"({msg})")
     _report(result, issues)
     return result
 

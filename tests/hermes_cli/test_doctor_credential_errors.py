@@ -169,3 +169,12 @@ def test_a_placeholder_key_does_not_garble_the_message(error, expected, monkeypa
         raise error
 
     assert live._run_one("Browser", fail, []).detail == expected
+
+
+def test_masking_does_not_change_the_timeout_wording(monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", "timed out")
+
+    def fail():
+        raise RuntimeError("read timed out")
+
+    assert live._run_one("Browser", fail, []).detail == "(timed out: read [REDACTED])"

@@ -943,6 +943,7 @@ async function startSocket() {
 
 // HTTP server
 const app = express();
+app.disable('x-powered-by');
 
 // Host-header validation — defends against DNS rebinding.
 // The bridge binds loopback-only (127.0.0.1) but a victim browser on

@@ -53,8 +53,8 @@ def coerce_output_schema(raw: Any) -> tuple[Optional[dict[str, Any]], Optional[s
         return None, f"output_schema is not a valid JSON Schema: {exc}"
     from tools.deferral import _schema_has_external_ref
     if _schema_has_external_ref(raw):
-        return None, ('output_schema must be self-contained: every "$ref"/"$dynamicRef" has to be a local '
-                      '"#..." reference. Put shared definitions under "$defs" and reference them as '
+        return None, ('output_schema must be self-contained: every "$ref"/"$dynamicRef" has to resolve '
+                      'inside it. Put shared definitions under "$defs" and reference them as '
                       '"#/$defs/<name>".')
     return raw, None
 

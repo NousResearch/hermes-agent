@@ -1072,6 +1072,22 @@ class TestDeferredCallSchemaProbe:
         assert validate_deferred_call_args(name, {parameter: 42}) is None
         assert requests == []
 
+    @pytest.mark.parametrize("keyword", ["$ref", "$dynamicRef"])
+    @pytest.mark.parametrize("ref", ["https://json-schema.org/draft/2020-12/schema", "payload.json", ""],
+                             ids=["bundled-meta-schema", "embedded-id", "empty"])
+    def test_reference_that_resolves_offline_is_still_checked(self, keyword, ref):
+        from tools.deferral import validate_deferred_call_args
+
+        name = f"mcp_probe_offline_ref_{keyword[1:]}"
+        self._register_schema(name, f"mcp-probe-offline-ref-{keyword[1:]}", {
+            "type": "object",
+            "properties": {"payload": {keyword: ref}},
+            "$defs": {"payload": {"$id": "payload.json", "type": "object"}},
+        }, [])
+
+        assert validate_deferred_call_args(name, {"payload": {}}) is None
+        assert json.loads(validate_deferred_call_args(name, {"payload": 42}))["path"] == "arguments.payload"
+
 
 class TestRegression_OpenClaw143729_FlatArgumentsBesideEmptyWrapper:
     """Local models sometimes emit an empty ``arguments`` wrapper while flattening the real

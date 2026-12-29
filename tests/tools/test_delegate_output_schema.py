@@ -534,6 +534,26 @@ class TestDelegateTaskDispatch:
 # ---------------------------------------------------------------------------
 
 
+# (schema, matching value, value it must refuse): references that need no request although they do not start with "#"
+OFFLINE_REFERENCES = [
+    pytest.param({"$ref": "https://json-schema.org/draft/2020-12/schema"},
+                 {"type": "string"}, {"type": 7}, id="bundled-meta-schema"),
+    pytest.param({"type": "object", "properties": {"city": {"$ref": "city.json"}},
+                  "$defs": {"city": {"$id": "city.json", "type": "string"}}},
+                 {"city": "Oslo"}, {"city": 7}, id="embedded-id"),
+    pytest.param({"$id": "https://example.com/root.json", "type": "object",
+                  "properties": {"city": {"$ref": "https://example.com/city.json"}},
+                  "$defs": {"city": {"$id": "city.json", "type": "string"}}},
+                 {"city": "Oslo"}, {"city": 7}, id="absolute-embedded-id"),
+    pytest.param({"type": "object", "properties": {"place": {"$ref": "#/$defs/place"}},
+                  "$defs": {"place": {"$id": "https://example.com/places/", "properties": {"city": {"$ref": "city.json"}},
+                                      "$defs": {"city": {"$id": "city.json", "type": "string"}}}}},
+                 {"place": {"city": "Oslo"}}, {"place": {"city": 7}}, id="nested-id-scope"),
+    pytest.param({"type": "object", "properties": {"child": {"$ref": ""}}},
+                 {"child": {"child": {}}}, {"child": {"child": 7}}, id="empty-recursive"),
+]
+
+
 class TestSchemaReferencesStayLocal:
     @pytest.mark.parametrize("keyword", ["$ref", "$dynamicRef"])
     def test_non_local_reference_rejected_at_dispatch(self, keyword):
@@ -569,6 +589,28 @@ class TestSchemaReferencesStayLocal:
         assert entry["schema_valid"] is False
         assert entry["schema_errors"][0].startswith("output_schema ")
         assert len(child.calls) == 1
+
+    @pytest.mark.parametrize(("schema", "good", "bad"), OFFLINE_REFERENCES)
+    def test_a_reference_that_resolves_offline_is_accepted_and_checked(self, schema, good, bad):
+        accepted, error = coerce_output_schema(schema)
+        assert error is None
+        assert validate_output(json.dumps(good), accepted) == (True, [])
+        assert validate_output(json.dumps(bad), accepted)[0] is False
+
+    @pytest.mark.parametrize("schema", [
+        {"$id": "https://example.com/root.json", "properties": {"city": {"$ref": "city.json"}}},
+        # city.json is only known below other/, so the same name elsewhere is a different document
+        {"properties": {"city": {"$ref": "city.json"}},
+         "$defs": {"other": {"$id": "https://example.com/other/",
+                             "$defs": {"city": {"$id": "city.json", "type": "string"}}}}},
+        # jsonschema files city.json under schemas/schemas/ here, so validation could not find it either
+        {"$id": "schemas/root.json", "properties": {"city": {"$ref": "city.json"}},
+         "$defs": {"city": {"$id": "city.json", "type": "string"}}},
+    ], ids=["relative-to-remote-id", "id-from-another-scope", "relative-root-id"])
+    def test_a_relative_reference_to_an_unknown_document_is_refused(self, schema):
+        accepted, error = coerce_output_schema(schema)
+        assert accepted is None
+        assert "self-contained" in error
 
     def test_local_reference_still_validates(self):
         schema, error = coerce_output_schema({

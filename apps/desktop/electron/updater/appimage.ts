@@ -11,7 +11,7 @@ import {
 
 import { applyPackagedHandoff } from './packaged-handoff'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 export interface AppImageStrategyDeps {
   updater: Pick<AppUpdater, 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall' | 'on' | 'removeListener'>
@@ -173,7 +173,7 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     if (this.applying) {
       throw new Error('An update is already in progress.')
     }
@@ -196,6 +196,7 @@ export class AppImageStrategy implements UpdaterStrategy {
         {
           teardown: this.deps.beforeInstall,
           restore: this.deps.onInstallFailure,
+          onStep: opts?.onStep,
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {

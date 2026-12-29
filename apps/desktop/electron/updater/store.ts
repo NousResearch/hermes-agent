@@ -2,7 +2,7 @@ import { applyPackagedHandoff } from './packaged-handoff'
 import type { RelaunchRegistration } from './relaunch'
 import { UpdateFailure } from './update-failure'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 export type StoreMode = 'check' | 'download' | 'install'
 
@@ -51,11 +51,12 @@ export class StoreStrategy implements UpdaterStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     return applyPackagedHandoff(
       {
         teardown: this.deps.teardown,
         restore: this.deps.restore,
+        onStep: opts?.onStep,
         emitProgress: this.deps.emitProgress,
         relaunch: {
           register: (): Promise<RelaunchRegistration> => this.deps.registerPendingRelaunch(this.deps.appVersion),

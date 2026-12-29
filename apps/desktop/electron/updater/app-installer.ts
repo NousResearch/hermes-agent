@@ -354,6 +354,7 @@ export class AppInstallerStrategy {
       {
         teardown: this.deps.teardownBundledBackend,
         restore: this.deps.restoreBundledBackend,
+        onStep: opts?.onStep,
         emitProgress: this.deps.emitUpdateProgress,
         relaunch: {
           register: (): Promise<RelaunchRegistration> =>
@@ -390,6 +391,7 @@ export class AppInstallerStrategy {
           }
         } else {
           downloading = true
+          opts?.onStep?.('fetch')
           file = prefetchedFile ?? (await this.serializeDescriptor(() => this.deps.installer.prepare(appinstallerUrl)))
           await this.deps.feed?.verifyPrepared(file)
 

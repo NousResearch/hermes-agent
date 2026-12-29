@@ -99,6 +99,8 @@ export interface UpdaterApplyResultWire {
 export interface UpdaterApplyOptions {
   /** The user has seen what the install waits for, and goes ahead. */
   confirmActiveWork?: boolean
+  /** Set by main for metrics only: `fetch` as a download starts, `install` once Hermes stopped for the installer. */
+  onStep?: (step: 'fetch' | 'install') => void
 }
 
 export interface UpdaterStrategy {

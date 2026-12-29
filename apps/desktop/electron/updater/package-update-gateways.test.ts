@@ -170,6 +170,11 @@ test('a Store update installs only once the helper confirms the package released
   const busy = await outcome('{"all_exited": false, "remaining": [{"pid": 41, "exe": "python.exe"}]}')
   assert.match(busy, /^background_work_running: .*still finishing background work/)
 
+  const unidentified = await outcome('{"package": null, "gateways": [], "all_exited": false}')
+  assert.match(unidentified, /^gateway_pause_failed: .*still finishing background work/)
+  const unmarked = await outcome('{"package": "p", "gateways": [], "all_exited": false, "error": "update_marker_unavailable"}')
+  assert.match(unmarked, /^gateway_pause_failed: .*Another Hermes update/)
+
   for (const failed of [await outcome('', 1), await outcome('not json'), await outcome('{"package": null, "gateways": []}')]) {
     assert.match(failed, /^gateway_pause_failed: .*could not confirm/)
   }

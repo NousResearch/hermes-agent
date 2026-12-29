@@ -27,11 +27,12 @@ const PENDING_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const FAILED_STAGE_BY_PROGRESS: Readonly<Record<string, UpdateFailedStage>> = {
   fetch: 'download',
   prepare: 'prepare',
-  restart: 'apply'
+  restart: 'apply',
+  install: 'apply'
 }
 
-/** The progress stage every strategy announces as it starts the installer. */
-const INSTALL_STAGE = 'restart'
+// `restart` progress can come before Hermes has stopped, so this `onStep` marks the installer's turn.
+const INSTALL_STAGE = 'install'
 
 /** A run that has no `outcome` yet was handed to the installer; the next launch decides it. */
 export interface PendingUpdateRun {
@@ -40,7 +41,7 @@ export interface PendingUpdateRun {
   startedAt: number
   fromVersion: string
   fromCommitDate?: number
-  /** Last progress stage reached (`start` before the first), so a run the app never finished says how far it got. */
+  /** Last stage or step reached (`start` before the first), so a run the app never finished says how far it got. */
   stage?: string
   outcome?: UpdateRunOutcome
   failedStage?: UpdateFailedStage
@@ -133,7 +134,11 @@ export class UpdateRunRecorder {
   }
 
   noteProgress(stage: string): void {
-    if (this.active && this.active.stage !== stage && Object.hasOwn(FAILED_STAGE_BY_PROGRESS, stage)) {
+    if (!this.active || this.active.stage === stage || this.active.stage === INSTALL_STAGE) {
+      return
+    }
+
+    if (Object.hasOwn(FAILED_STAGE_BY_PROGRESS, stage)) {
       this.active.stage = stage
       this.write({ ...this.active.run, stage })
     }

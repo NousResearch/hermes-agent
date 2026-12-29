@@ -64,6 +64,12 @@ describe('macOS strategy', () => {
     return { getPath: () => dir }
   }
 
+  it('marks the install step after teardown and before the installer runs', async () => {
+    const { events, strategy } = fixture()
+    await strategy.apply({ onStep: step => events.push(`step:${step}`) })
+    expect(events.slice(events.indexOf('stop'))).toEqual(['stop', 'step:install', 'install'])
+  })
+
   it('records the intended build only after teardown and reports the old build once', async () => {
     const app = installation()
     const { deps } = fixture()

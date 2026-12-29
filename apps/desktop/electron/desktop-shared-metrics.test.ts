@@ -49,3 +49,23 @@ test('a packaged apply is reported once through the renderer IPC; a checkout han
     from_commit_date: 1_700_000_000
   })
 })
+
+test('a packaged apply reports the step its strategy reached, and a checkout is handed no step callback', async () => {
+  const metrics = registerDesktopSharedMetrics()
+  const seen: unknown[] = []
+
+  const failing = (mechanism: string) =>
+    ({
+      mechanism,
+      apply: async (opts?: { onStep?: (step: 'install') => void }) => {
+        seen.push(typeof opts?.onStep)
+        opts?.onStep?.('install')
+        throw new Error('no')
+      }
+    }) as never
+
+  await expect(metrics.trackUpdateApply(null, failing('checkout'))).rejects.toThrow('no')
+  await expect(metrics.trackUpdateApply(failing('microsoft-store'), failing('microsoft-store'))).rejects.toThrow('no')
+  expect(seen).toEqual(['undefined', 'function'])
+  expect(handlers.get('hermes:updates:metric:take')!({})).toMatchObject({ failed_stage: 'apply', failure_class: 'unknown' })
+})

@@ -6,7 +6,6 @@ export type UpdateFailureClass =
   | 'disk_full'
   | 'gateway_pause_failed'
   | 'install_not_applied'
-  | 'lock_held'
   | 'permission_denied'
   | 'read_only_location'
   | 'store_refused'

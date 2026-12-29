@@ -63,6 +63,12 @@ function fixture(overrides: Partial<AppImageStrategyDeps> = {}) {
 }
 
 describe('AppImage strategy', () => {
+  it('marks the install step after teardown and before the installer runs', async () => {
+    const { events, strategy } = fixture()
+    await strategy.apply({ onStep: step => events.push(`step:${step}`) })
+    expect(events.slice(events.indexOf('stop'))).toEqual(['stop', 'step:install', 'install'])
+  })
+
   it('checks without downloading, then downloads before stopping the backends and installs once', async () => {
     const { strategy, events, emitter } = fixture()
     expect(await strategy.check()).toMatchObject({

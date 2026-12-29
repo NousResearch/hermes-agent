@@ -604,6 +604,42 @@ def test_short_name_resolution_shows_literal_identifiers(monkeypatch, query, off
         assert name in sink.getvalue()
 
 
+@pytest.mark.parametrize("command", ["search", "browse"])
+@pytest.mark.parametrize("field, value, shown", [
+    ("name", "[b]:zap:[/b]", "[b]:zap:[/b]"),
+    ("description", "[b]:zap:[/b]", "[b]:zap:[/b]"),
+    ("description", "a [/x] b", "a [/x] b"),
+    ("description", "a\x1b[2Kb", "a\\x1b[2Kb"),
+    ("provider", "[b]:zap:[/b]", "[b]:zap:[/b]"),
+    ("trust_level", "[b]t[/b]", "[b]t[/b]"),
+    ("identifier", "o/r/[b]:zap:[/b]", "o/r/[b]:zap:[/b]"),
+])
+def test_search_and_browse_tables_show_registry_text_as_written(monkeypatch, command, field, value, shown):
+    """A catalog row is third-party text: a name, description, source label, trust level or identifier
+    that contains markup, a shortcode or a control character is listed as written, never styled, swapped
+    for an emoji, sent to the terminal or allowed to fail the whole listing."""
+    from hermes_cli import skills_hub as hub
+    from tools import skills_hub_search
+    from tools.skills_hub_models import SkillMeta
+
+    row = {"name": "demo", "description": "d", "trust_level": "community", "identifier": "o/r/demo"} | (
+        {} if field == "provider" else {field: value})
+    meta = SkillMeta(source="github", extra={"provider": value} if field == "provider" else {}, **row)
+    monkeypatch.setattr(hub, "_sources", lambda *args: [])
+    monkeypatch.setattr(skills_hub_search, "unified_search", lambda *args, **kwargs: [meta])
+    monkeypatch.setattr(skills_hub_search, "parallel_search_sources", lambda *args, **kwargs: ([meta], {}, []))
+    sink = StringIO()
+    console = Console(file=sink, width=200, color_system=None, emoji=True)
+    if command == "search":
+        hub.do_search("demo", console=console)
+    else:
+        hub.do_browse(console=console)
+    assert shown in sink.getvalue()
+    assert "\x1b" not in sink.getvalue()
+    console.print(":zap:")
+    assert sink.getvalue().endswith("⚡\n")
+
+
 def test_ambiguous_install_keeps_shortcodes_in_table(monkeypatch, hub_env):
     from hermes_cli import skills_hub as hub
     from tools import skills_hub_search

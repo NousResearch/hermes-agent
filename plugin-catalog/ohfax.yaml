@@ -1,0 +1,19 @@
+name: ohfax
+title: Oh Fax
+repo: https://github.com/alecj1240/ohfax-mcp
+sha: 7aa753a121e7e62282b8a071b5e45c109695e191
+subdir: hermes-plugin
+version: "1.0.0"
+description: "Fax a PDF to any US or Canadian fax number for $2, up to 100 pages. No account, sign-in or API key: Hermes gets a free quote, and the user pays by card on a Stripe page before anything is sent. It can also set up a US fax number that emails incoming faxes as PDFs. Bundles one skill, send-a-fax. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to https://app.ohfax.com/mcp/connect, which Oh Fax runs, and carries the fax number, the PDF and any email address the user gives; no tool can charge money, because the user always pays on the Stripe page. Oh Fax uses Telnyx to deliver faxes, Stripe for payments, Cloudflare for hosting and storage, and Resend to email incoming faxes, and deletes a sent document about 24 hours after the fax is delivered or fails. The package marks the server untrusted, so Hermes asks before every Oh Fax tool call until the user approves that tool, and refuses the calls in unattended runs unless the tool is on the allowlist; YOLO and approvals.mode: off skip the prompts. The tools are served by the remote server at runtime and are not covered by the pinned sha."
+maintainer: Oh Fax
+tier: community
+category: tools
+docs_url: https://ohfax.com/docs/mcp?utm_source=hermes
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

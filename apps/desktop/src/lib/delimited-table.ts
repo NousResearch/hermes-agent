@@ -17,8 +17,22 @@ export function tableDelimiterForPath(path: string | undefined): TableDelimiter 
 
 export class UnterminatedQuoteError extends Error {}
 
+/** Whether the quote at `start` opens a properly quoted TSV field. A field still
+ *  open where a truncated read stops counts as quoted: its end is not loaded. */
+function opensQuotedTsvField(source: string, start: number, truncated: boolean): boolean {
+  let end = source.indexOf('"', start + 1)
+
+  while (end !== -1 && source[end + 1] === '"') {
+    end = source.indexOf('"', end + 2)
+  }
+
+  return end === -1 ? truncated : end + 1 === source.length || '\t\r\n'.includes(source[end + 1])
+}
+
 /** RFC 4180 records: quoted delimiters/newlines, `""` escapes, BOM, CRLF. A
  *  quote opens a quoted field only at the field's start; elsewhere it is literal.
+ *  Many tools write TSV without quoting, so a TSV cell can simply start with a
+ *  quote: there it opens a field only if its closing quote also ends the field.
  *  An unquoted empty field is `null` (missing); a quoted empty field is `''`.
  *  Throws UnterminatedQuoteError when a quoted field never closes. */
 export function parseDelimited(text: string, delimiter: TableDelimiter = ',', truncated = false): TableCell[][] {
@@ -58,7 +72,7 @@ export function parseDelimited(text: string, delimiter: TableDelimiter = ',', tr
       continue
     }
 
-    if (char === '"' && fieldStart) {
+    if (char === '"' && fieldStart && (delimiter === ',' || opensQuotedTsvField(source, i, truncated))) {
       quoted = true
       wasQuoted = true
       fieldStart = false
@@ -130,17 +144,20 @@ const UNSEEN = 0
 const NUMERIC = 1
 const TEXT = 2
 
-/** First record is the header. Columns are typed from every record, not a sample,
- *  so one identifier like `007` keeps the whole column text. One pass reads each
- *  parsed cell once: a ragged file (one wide record among many short ones) costs
- *  its cell count, never width × height. */
+/** First record is the header. With several columns a blank line only separates
+ *  records and is dropped; in a single column it is a missing value and stays.
+ *  Columns are typed from every record, not a sample, so one identifier like
+ *  `007` keeps the whole column text. One pass reads each parsed cell once: a
+ *  ragged file (one wide record among many short ones) costs its cell count,
+ *  never width × height. */
 export function buildTypedTable(parsed: TableCell[][]): TypedTable {
-  const [header = [], ...records] = parsed
-  let width = header.length
+  let width = 0
 
-  for (const row of records) {
+  for (const row of parsed) {
     width = Math.max(width, row.length)
   }
+
+  const [header = [], ...records] = width > 1 ? parsed.filter(row => row.length > 1 || row[0] !== null) : parsed
 
   const state = new Uint8Array(width)
 

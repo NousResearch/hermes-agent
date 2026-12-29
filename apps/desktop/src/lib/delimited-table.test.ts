@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildTypedTable, parseDelimited, sortTableRows, tableDelimiterForPath } from './delimited-table'
+import {
+  buildTypedTable,
+  parseDelimited,
+  sortTableRows,
+  tableDelimiterForPath,
+  UnterminatedQuoteError
+} from './delimited-table'
 
 describe('delimited table', () => {
   it('maps .csv/.tsv paths to their delimiter and nothing else', () => {
@@ -18,6 +24,41 @@ describe('delimited table', () => {
       ['a', 'b', 'c'],
       ['1', null, '']
     ])
+  })
+
+  it('keeps a literal leading quote in TSV as text and still reads quoted fields', () => {
+    const tsv: [string, (null | string)[][]][] = [
+      ['"5 inch\tx\n2\ty\n', [['"5 inch', 'x'], ['2', 'y']]],
+      ['"x\t1\n"y\t2\n', [['"x', '1'], ['"y', '2']]],
+      ['"Ada" Lovelace\t3\n', [['"Ada" Lovelace', '3']]],
+      ['"a\tb"\t"say ""hi"""\r\n"two\nlines"\t""', [['a\tb', 'say "hi"'], ['two\nlines', '']]]
+    ]
+
+    for (const [body, rows] of tsv) {
+      expect(parseDelimited(`a\tb\n${body}`, '\t')).toEqual([['a', 'b'], ...rows])
+    }
+
+    // A quoted field still open where a truncated read stops belongs to an incomplete record.
+    expect(parseDelimited('1\t2\n"cut\there\n', '\t', true)).toEqual([['1', '2']])
+    // CSV quoting is unchanged.
+    expect(parseDelimited('"Ada" Lovelace,3\n')).toEqual([['Ada Lovelace', '3']])
+    expect(() => parseDelimited('"5 inch,x\n')).toThrow(UnterminatedQuoteError)
+  })
+
+  it('skips blank separator lines unless the file has a single column', () => {
+    const table = buildTypedTable(parseDelimited('\na,b\n10,x\n\n2,y\n,\n""\n\n'))
+
+    expect(table.columns.map(column => [column.name, column.kind])).toEqual([
+      ['a', 'number'],
+      ['b', 'text']
+    ])
+    expect(table.rows).toEqual([
+      { cells: ['10', 'x'], id: 1 },
+      { cells: ['2', 'y'], id: 2 },
+      { cells: [null, null], id: 3 },
+      { cells: [''], id: 4 }
+    ])
+    expect(buildTypedTable(parseDelimited('a\n1\n\n2\n')).rows.map(row => row.cells[0])).toEqual(['1', null, '2'])
   })
 
   it('sorts numbers by value, keeps identifier zeros as text and puts missing cells last', () => {

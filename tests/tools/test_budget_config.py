@@ -184,12 +184,13 @@ class TestConfiguredToolOverrides:
         (tmp_path / "config.yaml").write_text(
             "tool_budget:\n  tool_overrides:\n    web_search: 20000\n"
             "    zero: 0\n    negative: -1\n    boolean: true\n    text: nope\n    infinite: .inf\n"
+            "    todo_list: 500\n"  # its JSON is parsed back from the transcript
         )
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         for window in (None, 1_000_000):
             cfg = budget_for_context_window(window)
             assert cfg.resolve_threshold("web_search") == 20_000
-            for untouched in ("terminal", "zero", "negative", "boolean", "text", "infinite"):
+            for untouched in ("terminal", "zero", "negative", "boolean", "text", "infinite", "todo_list"):
                 assert cfg.resolve_threshold(untouched) == DEFAULT_RESULT_SIZE_CHARS
 
     def test_named_override_never_exceeds_the_generic_threshold(self, tmp_path, monkeypatch):

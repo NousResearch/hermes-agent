@@ -99,14 +99,20 @@ def _configured_mcp_result_size() -> int:
     return DEFAULT_MCP_RESULT_SIZE_CHARS
 
 
+# Hermes parses these results' JSON back out of the transcript (todo list, media to attach, "Memory updated"),
+# so a low override would silently lose it. They keep the generic limit.
+_OVERRIDE_EXEMPT_TOOLS = frozenset({"todo_list", "image_generate", "video_generate", "memory", "skill_manage"})
+
+
 def _configured_tool_overrides() -> dict[str, int]:
     """Read ``tool_budget.tool_overrides`` (exact tool name -> spill threshold in chars), so an operator
     can spill one known-chatty tool early without shrinking every tool. Entries that are not a positive
-    integer are ignored."""
+    integer, or name an ``_OVERRIDE_EXEMPT_TOOLS`` tool, are ignored."""
     raw = cfg_get(load_config_readonly(), "tool_budget", "tool_overrides")
     if not isinstance(raw, dict):
         return {}
-    return {name: size for name, size in raw.items() if type(size) is int and size > 0}
+    return {name: size for name, size in raw.items()
+            if type(size) is int and size > 0 and name not in _OVERRIDE_EXEMPT_TOOLS}
 
 
 @dataclass(frozen=True)

@@ -151,4 +151,19 @@ describe('Pinned section', () => {
     await choose('Manual')
     expect(first()).toBe('Chat other')
   })
+
+  it('keeps Updated branch raising isolated when two gateways pin chats with the same id', async () => {
+    stubMenuDomApis()
+    renderPinned(noop, [
+      { ...chat('parent', 'server'), last_active: 100, title: 'Server parent' },
+      { ...chat('other', 'server'), last_active: 300, title: 'Server other' },
+      { ...chat('branch', 'laptop'), _branched_from: 'parent', last_active: 200, title: 'Laptop branch' },
+      { ...chat('parent', 'laptop'), last_active: 400, title: 'Laptop parent' }
+    ])
+    const titles = () =>
+      Array.from(window.document.querySelectorAll('[data-slot="session-title"]'), node => node.textContent)
+
+    await choose('Updated')
+    expect(titles()).toEqual(['Laptop parent', 'Laptop branch', 'Server other', 'Server parent'])
+  })
 })

@@ -46,9 +46,13 @@ def _isolation_notice(lost: str) -> Callable[..., str]:
 
 
 def _read_config(home: Path) -> dict:
-    from hermes_cli.config_backend import read_config_doc
+    """*home*'s raw config.yaml for the read-only predicates below. Signature-cached across
+    calls: one startup pass asks this per migration row and per feature predicate, and a fresh
+    parse each time re-read the whole (often large) file 30+ times per process start. The result
+    is shared — callers here only read it (`_marked`, `.get`)."""
+    from hermes_cli.config_backend import read_config_doc_readonly
     try:
-        data = read_config_doc(home / "config.yaml")
+        data = read_config_doc_readonly(home / "config.yaml")
     except Exception:  # missing/unreadable/invalid YAML: nothing we can see is in use
         return {}
     return data if isinstance(data, dict) else {}

@@ -35,7 +35,8 @@ from gateway.systemd_scope import (
     _systemd_run_user_scope_available, systemd_user_bus_env)
 
 from agent.completion_notices.rendering import (
-    HEARTBEAT_OUTPUT_CHARS, format_process_notification, is_child_process_notification, should_surface_notification)
+    HEARTBEAT_OUTPUT_CHARS, completion_was_read, format_process_notification, is_child_process_notification,
+    should_surface_notification)
 from terminal_backends.leftover_pipe import drain_leftover_pipe
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
@@ -1266,16 +1267,15 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Linger (s) for one-shot exits with pending notify_on_complete processes; 0 disables."""
         return ProcessRegistry._config_seconds("oneshot_completion_wait_seconds", 600.0)
 
-    def _drain_should_skip(self, session_id: str, *, skip_poll_observed: bool = True) -> bool:
-        """Skip a completion the CLI agent already has this turn — consumed via wait/log
-        or observed inline via poll(). Gateway/tui watchers check only
-        ``is_completion_consumed`` so a read-only poll never suppresses their turn.
-
-        Skips when the agent has either truly consumed the output (wait/log → ``_completion_consumed``) or
-        observed the exit inline via poll() (``_poll_observed``). In both cases the CLI agent already has
-        the result this turn, so injecting a [SYSTEM: ...] completion would be a duplicate (#8228).
-        """
-        return session_id in self._completion_consumed or (skip_poll_observed and session_id in self._poll_observed)
+    def _drain_should_skip(self, event: dict, *, skip_poll_observed: bool = True) -> bool:
+        """A plain poll deduplicates only the CLI's inline result for that same live exit (#8228)."""
+        if completion_was_read(self, event):
+            return True
+        sid = event.get("session_id", "")
+        if not skip_poll_observed or sid not in self._poll_observed:
+            return False
+        session = self._finished.get(sid) or self._running.get(sid)
+        return session is not None and session.started_at == event.get("started_at")
 
     @staticmethod
     def _surface_child_process_notifications() -> bool:
@@ -1356,8 +1356,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # Routing happened first so a foreign session cannot drop the owner's
             # event via its own consumed/observed state.
             _evt_sid = evt.get("session_id", "")
-            if evt.get("type") == "completion" and self._drain_should_skip(
-                _evt_sid, skip_poll_observed=skip_poll_observed):
+            if evt.get("type") == "completion" and self._drain_should_skip(evt, skip_poll_observed=skip_poll_observed):
                 continue
             # Subagent-owned process notifications are suppressed by default — the
             # child's delegation result is the deliverable. Judge ownership on
@@ -1516,9 +1515,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # not suppress the watcher's autonomous turn (#10156), an acknowledged handled result must (#94455).
             # A preview taken before the reader's final drain is partial and must not suppress the completion.
             if not finalizing:
-                self._poll_observed.add(session.id)
                 if acknowledge:
                     self.mark_completion_consumed(session.id, session.started_at)
+                else:
+                    self._poll_observed.add(session.id)
         if session.detached and not session.output_log:
             result.update(detached=True, note="Process recovered after restart -- output history unavailable")
         return result

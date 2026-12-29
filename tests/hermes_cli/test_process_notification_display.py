@@ -10,6 +10,8 @@ from cli import HermesCLI
 from agent.completion_notices.rendering import (
     PROCESS_COMPLETE_DISPLAY_KIND, format_process_notification, process_completion_display_text)
 from tui_gateway import server
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends.process_registry_results import CompletionReads
 
 def _registry(events):
     return SimpleNamespace(
@@ -19,6 +21,44 @@ def _registry(events):
 def _event(sid, exit_code, command="cd /tmp && bash long-build.sh"):
     return {"type": "completion", "session_id": sid, "session_key": "display-session", "command": command,
             "exit_code": exit_code, "completion_reason": "exited", "output": "web tsc=0\nSECRET_OUTPUT_LINE"}
+
+
+@pytest.mark.parametrize("stage", ["queued", "pending", "reused", "missing", "evicted", "poll_reused", "ack_evicted"])
+def test_cli_filters_only_the_exact_read_exit(monkeypatch, stage):
+    """#88905: a queued or buffered exit can outlive the finished session. Its unread sibling must survive."""
+    registry = ProcessRegistry()
+    registry.completion_reads = CompletionReads(limit=1)
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
+    cli = HermesCLI.__new__(HermesCLI)
+    cli.session_id = "display-session"
+    cli._pending_input = queue.Queue()
+    proc = ProcessSession(id="proc_first", command="build", started_at=1.0, session_key=cli.session_id,
+                          exited=True, exit_code=0, output_buffer="done")
+    registry._finished[proc.id] = proc
+    event = _event(proc.id, 0)
+    if stage != "missing":
+        event["started_at"] = 2.0 if stage in ("reused", "poll_reused") else proc.started_at
+    registry.completion_queue.put(event)
+    registry.completion_queue.put(dict(_event("proc_second", 0), started_at=1.0))
+    if stage == "pending":
+        cli._drain_process_notifications("cli-idle")
+    if stage in ("poll_reused", "ack_evicted"):
+        assert registry.poll(proc.id, acknowledge=stage == "ack_evicted")["status"] == "exited"
+    else:
+        assert registry.wait(proc.id, timeout=1)["output"] == "done"
+    if stage in ("evicted", "ack_evicted"):
+        registry.mark_completion_consumed("proc_other", 3.0)
+    if stage in ("queued", "pending"):
+        with registry._lock:
+            registry._prune_if_needed()
+        assert proc.id not in registry._finished
+    if stage != "pending":
+        cli._drain_process_notifications("cli-idle")
+    message, _, _ = cli._tui_unwrap_input(cli._pending_input.get_nowait())
+    assert "proc_second" in message
+    assert ("proc_first" in message) is (stage not in ("queued", "pending"))
+    assert cli._pending_input.empty()
+
 
 @pytest.mark.parametrize("mode,expect_injected", [("off", False), ("concise", True), ("all", True)])
 def test_drain_honors_background_process_notifications_off(monkeypatch, mode, expect_injected):

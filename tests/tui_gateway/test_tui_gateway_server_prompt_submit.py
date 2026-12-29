@@ -998,10 +998,14 @@ def test_notification_poller_skips_consumed(monkeypatch):
     isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
     monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
 
-    process_registry._completion_consumed.add("proc_already_done")
+    from terminal_backends.process_registry_results import CompletionReads
+
+    monkeypatch.setattr(process_registry, "completion_reads", CompletionReads())
+    process_registry.mark_completion_consumed("proc_already_done", 1.0)
     isolated_queue.put({
         "type": "completion",
         "session_id": "proc_already_done",
+        "started_at": 1.0,
         "command": "echo x",
         "exit_code": 0,
         "output": "x",

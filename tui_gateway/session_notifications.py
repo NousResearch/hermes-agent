@@ -234,6 +234,7 @@ def _notif_select_queued(sid: str, session: dict, events: list, foreign, waiting
     """The queued ``events`` this poller takes; the rest keep their place, in order. Another live session's go into
     ``foreign``. Ours go into ``waiting`` while the session is busy and their status rows are already out; a new one
     takes the waiting ones along, so it cannot start a turn ahead of them."""
+    from agent.completion_notices.rendering import completion_was_read
     from terminal_backends.hosted_scope import event_visible
     from terminal_backends.process_registry import process_registry
     from tui_gateway import notification_park
@@ -258,8 +259,7 @@ def _notif_select_queued(sid: str, session: dict, events: list, foreign, waiting
         """Even while busy: its status row is not out yet, or the running turn already read the result (drop it)."""
         return evt not in waiting and (
             _notification_event_dedup_key(evt) not in emitted
-            or evt.get("type", "completion") == "completion"
-            and process_registry.is_completion_consumed(evt.get("session_id", "")))
+            or completion_was_read(process_registry, evt))
 
     with contextlib.ExitStack() as stack:
         resolve = _NotifLineage(stack, session)
@@ -1067,6 +1067,7 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
     ``_NotifLineage``) shares lineage lookups across the events of one ready snapshot."""
     queue = registry.completion_queue
     evt_type, is_delegation = evt.get("type", "completion"), evt.get("type") == "async_delegation"
+    from agent.completion_notices.rendering import completion_was_read
     from terminal_backends.hosted_scope import event_visible
     if not event_visible(evt) or not owned and _notification_event_belongs_elsewhere(sid, session, evt,
                                                                                          resolve=resolve):
@@ -1080,7 +1081,7 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
             and not _session_owns_notification_event(sid, session, evt, resolve=resolve)):
         _notif_unowned_event(sid, evt, deferred)
         return True
-    if evt_type == "completion" and registry.is_completion_consumed(evt.get("session_id", "")):
+    if completion_was_read(registry, evt):
         return True
     text = fmt(evt)
     if not text:

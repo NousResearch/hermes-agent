@@ -434,8 +434,12 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
         return False
     if any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values()):
         return True
-    if key == "nous" and not _loopback_hostname((base_url_hostname(url) or "").lower()):
-        return usable_inference_url({"inference_base_url": url}) != url
+    if key == "nous":
+        try:
+            relay = _loopback_hostname(base_url_hostname(url))
+        except ValueError:  # ``https://[``: no endpoint at all
+            return True
+        return not relay and usable_inference_url({"inference_base_url": url}) != url
     return key == "openai-codex" and _is_other_provider_inference_host(key, url)
 
 

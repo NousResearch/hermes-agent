@@ -19,6 +19,7 @@ from hermes_cli.auth_constants import DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_W
 FOREIGN = "https://other.example/v1"
 STAGING = "https://staging-inference.example.net/v1"
 LOCAL = "http://localhost:8000/v1"
+WITH_LOGIN = "https://user:pw-TEST@staging-inference.example.net/v1"
 REFUSED = [FOREIGN, "http://inference-api.nousresearch.com/v1", "https://[", "https://[::1/v1"]
 
 
@@ -66,10 +67,18 @@ def home(tmp_path, monkeypatch):
 @pytest.mark.parametrize("override,stored,expected", [
     *[("", url, DEFAULT_NOUS_INFERENCE_URL) for url in REFUSED],
     ("https://[", FOREIGN, DEFAULT_NOUS_INFERENCE_URL),
-    (STAGING, FOREIGN, DEFAULT_NOUS_INFERENCE_URL),
-    (STAGING, STAGING.replace("https", "http"), DEFAULT_NOUS_INFERENCE_URL),
+    # With an override in force the refused URL gives way to it, as in every other Nous route.
+    (STAGING, FOREIGN, STAGING),
+    (STAGING, STAGING.replace("https", "http"), STAGING),
+    (STAGING, "https://staging-inference.example.net:9443/v1", STAGING),
+    (LOCAL, "http://localhost:9999/v1", LOCAL),
+    (LOCAL, "http://localhost:port/v1", LOCAL),
+    ("staging-inference.example.net/v1", FOREIGN, DEFAULT_NOUS_INFERENCE_URL),
     ("", "https://inference-api.nousresearch.com/v2", "https://inference-api.nousresearch.com/v2"),
     (STAGING, STAGING, STAGING),
+    (STAGING, "https://staging-inference.example.net:443/v2", "https://staging-inference.example.net:443/v2"),
+    (WITH_LOGIN, WITH_LOGIN, WITH_LOGIN),
+    (STAGING.replace("https", "http"), STAGING, STAGING),  # the same endpoint over TLS
     (LOCAL, LOCAL, LOCAL),  # sign-in stores the operator's own http endpoint too
 ])
 def test_a_session_takes_only_an_allowed_stored_url(home, monkeypatch, override, stored, expected):
@@ -102,12 +111,14 @@ def test_auxiliary_client_checks_the_stored_url_when_pool_and_runtime_give_nothi
     assert str(client.base_url).rstrip("/") == DEFAULT_NOUS_INFERENCE_URL
 
 
-def test_a_guest_row_goes_to_the_welcome_host(home):
+@pytest.mark.parametrize("override,expected", [("", DEFAULT_NOUS_WELCOME_URL), (STAGING, STAGING)])
+def test_a_guest_row_goes_to_the_welcome_host_or_the_override(home, monkeypatch, override, expected):
     from agent.credential_pool import PooledCredential
     from hermes_cli.anon_auth import ANON_AUTH_METHOD
 
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", override)
     row = PooledCredential.from_dict("nous", {"id": "g", "auth_method": ANON_AUTH_METHOD, "inference_base_url": FOREIGN})
-    assert row.runtime_base_url == DEFAULT_NOUS_WELCOME_URL
+    assert row.runtime_base_url == expected
 
 
 def test_an_unusable_row_url_does_not_let_the_other_one_through(home):
@@ -126,14 +137,16 @@ def test_plan_usage_still_matches_the_session_of_the_same_sign_in(home):
     assert not matches("https://elsewhere.example/v1")
 
 
-def test_a_call_without_its_profile_scope_keeps_the_stored_url(home):
+@pytest.mark.parametrize("stored,expected", [
+    (STAGING, STAGING), (LOCAL, LOCAL), *[(url, DEFAULT_NOUS_INFERENCE_URL) for url in REFUSED if url != FOREIGN]])
+def test_a_call_without_its_profile_scope_keeps_a_host_it_cannot_judge(home, stored, expected):
     from agent.credential_pool import PooledCredential
     from agent.secret_scope import reset_multiplex_context, set_multiplex_context
 
-    row = PooledCredential.from_dict("nous", {"id": "r", "inference_base_url": STAGING})
+    row = PooledCredential.from_dict("nous", {"id": "r", "inference_base_url": stored})
     multiplexed = set_multiplex_context(True)
     try:
-        assert row.runtime_base_url == STAGING
+        assert row.runtime_base_url == expected
     finally:
         reset_multiplex_context(multiplexed)
 
@@ -162,7 +175,7 @@ def test_a_borrowing_profile_leaves_the_roots_stored_url_alone(tmp_path, monkeyp
 
 
 # A chat saved before the check holds its own copy of the pool row's URL.
-SAVED = [("", FOREIGN, False), (STAGING, STAGING, True), ("", LOCAL, True),
+SAVED = [*[("", url, False) for url in REFUSED], (STAGING, STAGING, True), ("", LOCAL, True),
          ("", "https://inference-api.nousresearch.com/v2", True)]
 
 
@@ -213,7 +226,8 @@ def test_a_resumed_chat_drops_only_a_saved_url_the_sign_in_may_not_use(home, mon
     assert (resume(url) or None) == (url if kept else None)
 
 
-def test_a_messaging_chat_with_a_saved_pick_keeps_its_key_and_moves_to_production(home):
+@pytest.mark.parametrize("saved_url", [FOREIGN, "https://["])
+def test_a_messaging_chat_with_a_saved_pick_keeps_its_key_and_moves_to_production(home, saved_url):
     from gateway.run_agent_cache import GatewayAgentCacheMixin
     from gateway.run_turn_prepare import GatewayTurnPrepareMixin
 
@@ -223,7 +237,7 @@ def test_a_messaging_chat_with_a_saved_pick_keeps_its_key_and_moves_to_productio
     class Runner(GatewayAgentCacheMixin, GatewayTurnPrepareMixin):
         adapters: dict = {}
         session_store = SimpleNamespace(
-            get_model_override=lambda key: {"model": "Hermes-4-405B", "provider": "nous", "base_url": FOREIGN})
+            get_model_override=lambda key: {"model": "Hermes-4-405B", "provider": "nous", "base_url": saved_url})
         _peek_session_state = _session_state = lambda self, key: state
         _sessions_map = lambda self: {"k": state}
         _resolve_session_key_or_none = lambda self, source, key: key

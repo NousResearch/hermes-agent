@@ -140,16 +140,17 @@ def legacy_launch_params(row):
         # an endpoint left without a provider is a custom route, never one to pair with the
         # profile's provider.
         route.setdefault('provider', 'custom')
+    if route.get('provider', '').lower() == 'nous' and is_foreign_provider_endpoint('nous', route.get('base_url')):
+        # Copied from the pool row before a stored URL was checked. Only nous: other vendors' regional
+        # endpoints are registered as providers of their own (minimax and minimax-cn) and stay.
+        # Before the scheme test below, which raises on a saved URL that does not parse.
+        route.pop('base_url')
+        route.pop('api_mode', None)
     if (route.get('provider', 'custom') != 'custom'
             and urlsplit(route.get('base_url', '')).scheme not in ('', 'http', 'https')):
         # A provider's own pseudo-address (process://, moa://) is not an endpoint the session picked,
         # and replayed as a launch override it is refused (#142779, #147676). The provider is the route.
         route.pop('base_url')
-    if route.get('provider', '').lower() == 'nous' and is_foreign_provider_endpoint('nous', route.get('base_url')):
-        # Copied from the pool row before a stored URL was checked. Only nous: other vendors' regional
-        # endpoints are registered as providers of their own (minimax and minimax-cn) and stay.
-        route.pop('base_url')
-        route.pop('api_mode', None)
     if route.get('provider', '').lower() == 'custom' and 'base_url' not in route:
         # Bare ``custom`` with no endpoint is the billing class an older Desktop/TUI stamped when it
         # could not name the entry, not a route: pre-authority resume dropped it and ran the profile's

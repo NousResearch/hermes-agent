@@ -10,21 +10,44 @@ import os
 import re
 from itertools import groupby
 
-from agent.file_safety import HOME_CREDENTIAL_DIRS, _guard_homes
+from agent.file_safety import _guard_homes
 from agent.redaction.gates import fold
-from terminal_backends.hosted_scope import sandbox_lexical_path
+
+_GCLOUD = ("application_default_credentials.json", "credentials.db", "access_tokens.db", "legacy_credentials/**")
+_STORES = (
+    (".docker", ("config.json",)),
+    (".kube", ("*",)),
+    (".aws", ("sso/cache/*", "cli/cache/*")),
+    (".azure", ("msal_token_cache.json", "accesstokens.json", "service_principal_entries.json")),
+    (".codex", ("auth.json",)),
+    (".config/gh", ("hosts.yml",)),
+    ("appdata/roaming/github cli", ("hosts.yml",)),
+    (".config/gcloud", _GCLOUD),
+    ("appdata/roaming/gcloud", _GCLOUD),
+    (".gnupg", ("private-keys-v1.d/*",)),
+    ("appdata/roaming/gnupg", ("private-keys-v1.d/*",)),
+)
 
 
 def in_credential_folder(path: str) -> bool:
     """Only a home-level store, not e.g. a project's .docker directory."""
-    if "/" not in path or not (path.startswith(("/", "~/", "$HOME/", "${HOME}/")) or path[1:3] == ":/"):
+    if not (path.startswith(("/", "~/", "$HOME/", "${HOME}/")) or path[1:3] == ":/"):
         return False
-    hosted = sandbox_lexical_path(path) if path.startswith("/") else None
-    lower = (hosted or path).lower()
-    for folder in HOME_CREDENTIAL_DIRS:
-        home, _, child = lower.partition(f"/{folder.lower()}/")
-        if not child or not home:
+    lower = path.lower()
+    for folder, patterns in _STORES:
+        marker = f"/{folder}/"
+        home, _, child = lower.partition(marker)
+        if not home or not child or child.endswith("/") or not any(
+            child == p or (p.endswith("*") and child.startswith(p.rstrip("*"))
+                           and (p.endswith("**") or child.count("/") == p.count("/"))) for p in patterns
+        ):
             continue
+        # health: allow PLC0415 -- keep terminal backends off the CLI import path
+        from terminal_backends.hosted_scope import sandbox_lexical_path
+
+        hosted = sandbox_lexical_path(path) if path.startswith("/") else None
+        if hosted is not None and hosted.lower() != lower:
+            return in_credential_folder(hosted)
         if home in ("~", "$home", "${home}", "/root") or re.fullmatch(
             r"(?:/home|(?:[a-z]:)?/users)/[^/]+", home
         ):

@@ -2,11 +2,15 @@
 
 import json
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 
 import pytest
 
 from agent.redact import redact_terminal_output
+from agent.runtime_scope import bind_state
+from hermes_scope import Principal, Scope
 from tools.builtin.files import tool
 
 VALUE = "Zq8vK2mX9pTESTsampleW3yB6cD1fG5hJ0aS"
@@ -48,6 +52,15 @@ def _store(home, name, text):
 @pytest.mark.parametrize("name,keys", [
     (".docker/config.json", "auth identitytoken registrytoken password"),
     (".aws/sso/cache/x.json", "accessToken refreshToken clientSecret"),
+    (".aws/cli/cache/x.json", "accessToken"),
+    (".azure/accessTokens.json", "accessToken"),
+    (".azure/service_principal_entries.json", "clientSecret"),
+    (".kube/staging", "password"),
+    ("AppData/Roaming/GitHub CLI/hosts.yml", "oauth_token"),
+    ("AppData/Roaming/gnupg/private-keys-v1.d/x.key", "d"),
+    *[(f"{root}/{name}", "refresh_token") for root in (".config/gcloud", "AppData/Roaming/gcloud")
+      for name in ("legacy_credentials/ana/adc.json", "application_default_credentials.json")
+      if not (root.startswith(".") and name.startswith("application"))],
     (".azure/msal_token_cache.json", "secret"),
     (".codex/auth.json", "refresh_token access_token id_token"),
     (".config/gcloud/application_default_credentials.json", "client_secret refresh_token"),
@@ -72,6 +85,9 @@ def test_store_fields(home, method, name, keys):
 
 
 @pytest.mark.parametrize("name,text", [
+    (".codex/config.toml", 'bearer_token_env_var = "GITHUB_TOKEN"\ncli_auth_credentials_store = "keyring"\npreferred_auth_method = "apikey"'),
+    (".codex/skills/deploy/SKILL.md", "password: ask the user"),
+    (".ssh/known_hosts", "2001:db8:0:1::5 ssh-ed25519 AAAA...\n[2001:db8::7]:2222 ssh-ed25519 AAAA..."),
     (".ssh/config", "Host build\n  IdentityFile ~/.ssh/id_ed25519\n  PasswordAuthentication no\n  ProxyCommand ssh jump -W %h:%p"),
     (".ssh/known_hosts", f"build.example ssh-ed25519 AAAA{VALUE}"),
     (".ssh/id_ed25519.pub", f"ssh-ed25519 AAAA{VALUE} ana@build"),
@@ -116,8 +132,10 @@ def test_terminal_project(path):
     assert redact_terminal_output(text, f"cat {path}") == text
 
 
-def test_sqlite_preview(home):
-    path = home / ".config/gcloud/credentials.db"
+@pytest.mark.parametrize("root", [".config/gcloud", "AppData/Roaming/gcloud"])
+@pytest.mark.parametrize("name", ["credentials.db", "access_tokens.db"])
+def test_sqlite_preview(home, root, name):
+    path = home / root / name
     path.parent.mkdir(parents=True)
     with closing(sqlite3.connect(path)) as db:
         db.execute("CREATE TABLE credentials (account_id TEXT, value TEXT)")
@@ -125,3 +143,25 @@ def test_sqlite_preview(home):
         db.commit()
     out = _output(path)
     assert "ana" in out and VALUE not in out and MASK in out, out
+
+@pytest.mark.parametrize("name", [
+    ".codex/sessions/2026/r.jsonl", ".docker/contexts/meta/x/meta.json",
+    ".kube/cache/discovery/x/servergroups.json", ".aws/models/x.json",
+])
+def test_compact_metadata(home, name):
+    text = '{"timestamp":"2026-01-01T10:20:30Z","type":"event","data":{}}'
+    if name.endswith("jsonl"):
+        text += "\n" + text
+    assert _output(_store(home, name, text)) == text
+
+
+def test_hosted_store():
+    owner = Principal("alice")
+    with bind_state(Scope("acme", "build", owner, owner=owner, can_administer=True)):
+        out = redact_terminal_output(f"password: {VALUE}", "cat /home/ana/sub/../.kube/config")
+        assert VALUE not in out
+
+
+def test_redact_import_leaves_backends_unloaded():
+    code = "import sys, agent.redact; assert 'terminal_backends' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)

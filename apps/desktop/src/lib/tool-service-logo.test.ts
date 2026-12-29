@@ -4,11 +4,14 @@ import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { resolveBrandIconByName } from '@/lib/brand-icon'
 import { brandFor } from '@/lib/mcp-brands'
 import {
+  formatIntegrationRunHeadline,
   formatServiceToolLabels,
   formatServiceToolTitle,
   hermesNativeToolLabels,
   isHermesNativeTool,
   mcpToolName,
+  toolInputEntries,
+  toolPrimaryTarget,
   toolServiceSubject
 } from '@/lib/tool-service-logo'
 
@@ -122,6 +125,38 @@ describe('formatServiceToolTitle', () => {
     expect(summary).toBe('Used Slack, used Linear, ran 1 command')
     expect(summary.toLowerCase()).not.toContain('mcp')
     expect(summary.toLowerCase()).not.toContain('connector')
+  })
+
+  it('extracts compact input entries, primary target hints, and integration fold headlines', () => {
+    expect(
+      toolInputEntries({
+        channel: '#releases',
+        empty: '',
+        filter: { state: 'open' },
+        text: 'v2.4 release checks are green'
+      })
+    ).toEqual([
+      { key: 'channel', multiline: false, value: '#releases' },
+      { key: 'filter', multiline: true, value: '{\n  "state": "open"\n}' },
+      { key: 'text', multiline: false, value: 'v2.4 release checks are green' }
+    ])
+
+    expect(toolPrimaryTarget({ channel: '#releases', text: 'hello' })).toBe('#releases')
+    expect(toolPrimaryTarget({ query: 'error_rate_5m' })).toBe('error_rate_5m')
+    expect(toolPrimaryTarget({})).toBeNull()
+
+    expect(formatIntegrationRunHeadline(['connectors__slack__send_message'])).toBe('Used Slack')
+    expect(formatIntegrationRunHeadline(['connectors__slack__send_message', 'mcp__linear__list_issues'])).toBe(
+      'Used Slack and Linear'
+    )
+    expect(
+      formatIntegrationRunHeadline([
+        'connectors__slack__send_message',
+        'mcp__linear__list_issues',
+        'connectors__github__list_pull_requests',
+        'mcp__cloudflare__deploy_worker'
+      ])
+    ).toBe('Used Slack, Linear, and 2 more')
   })
 })
 

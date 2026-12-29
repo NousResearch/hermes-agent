@@ -17,7 +17,7 @@ import { connectorTitle } from '@/lib/connector-tools'
 import { stripReasoningBlocks } from '@/lib/markdown-preprocess'
 import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
-import { toolServiceSubject } from '@/lib/tool-service-logo'
+import { formatIntegrationRunHeadline, toolServiceSubject } from '@/lib/tool-service-logo'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { $mcpServerLogos } from '@/store/mcp-server-logos'
 import { $subagentsBySession } from '@/store/subagents'
@@ -88,6 +88,7 @@ interface RowWorkSpan extends TurnWorkSpan {
   /** Index of the first readable thought or drawn call; -1 when the span holds none. */
   at: number
   calls: number
+  serviceToolNames?: string[]
   thought: boolean
   userDevice: boolean
   startedAt?: number
@@ -107,6 +108,8 @@ export interface TurnWorkRun {
   mixed: boolean
   /** Per message id: the indexes of the notes that fold with the run. */
   notes: Readonly<Record<string, readonly number[]>>
+  /** Distinct external/Hermes service tool names invoked during this run, in order. */
+  serviceToolNames?: readonly string[]
   spans: Readonly<Record<string, TurnWorkSpan>>
   userDevice: boolean
   durationS?: number
@@ -225,6 +228,18 @@ function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): Tur
       open.run.mixed ||= span.thought
       open.run.spans[row.id] = { from: open.run.spans[row.id]?.from ?? span.from, to: span.to }
       open.run.userDevice ||= span.userDevice
+
+      if (span.serviceToolNames?.length) {
+        const merged = [...(open.run.serviceToolNames ?? [])]
+
+        for (const name of span.serviceToolNames) {
+          if (!merged.includes(name)) {
+            merged.push(name)
+          }
+        }
+
+        open.run.serviceToolNames = merged
+      }
     })
   })
 
@@ -555,6 +570,10 @@ function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
     if (call) {
       span.calls += 1
       span.userDevice ||= ranOnUserDevice(part)
+
+      if (part.toolName && toolServiceSubject(part.toolName, undefined)) {
+        ;(span.serviceToolNames ??= []).push(part.toolName)
+      }
     } else {
       span.thought = true
     }
@@ -797,11 +816,78 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
   return <WorkTaskList tasks={rows} />
 })
 
-function TurnActionLogo({ action }: { action?: TurnWorkAction }) {
+function TurnActionLogo({
+  action,
+  serviceToolNames
+}: {
+  action?: TurnWorkAction
+  serviceToolNames?: readonly string[]
+}) {
   const mcpServerLogos = useStore($mcpServerLogos)
-  const subject = action ? toolServiceSubject(action.toolName, undefined, mcpServerLogos) : null
 
-  return subject ? <ToolServiceLogo fallback={null} size="0.875rem" subject={subject} /> : null
+  if (action) {
+    const subject = toolServiceSubject(action.toolName, undefined, mcpServerLogos)
+
+    return subject ? <ToolServiceLogo fallback={null} size="0.875rem" subject={subject} /> : null
+  }
+
+  if (!serviceToolNames?.length) {
+    return null
+  }
+
+  const subjects = []
+  const seen = new Set<string>()
+
+  for (const name of serviceToolNames) {
+    const subject = toolServiceSubject(name, undefined, mcpServerLogos)
+
+    if (subject && !subject.hermes && !seen.has(subject.name.toLowerCase())) {
+      seen.add(subject.name.toLowerCase())
+      subjects.push(subject)
+
+      if (subjects.length >= 3) {
+        break
+      }
+    }
+  }
+
+  if (subjects.length === 0) {
+    return null
+  }
+
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1" data-slot="turn-run-service-logos">
+      {subjects.map(subject => (
+        <ToolServiceLogo fallback={null} key={subject.name} size="0.875rem" subject={subject} />
+      ))}
+    </span>
+  )
+}
+
+function resolveSummaryHeading(options: {
+  action?: TurnWorkAction
+  copy: WorkCopy
+  durationS?: number
+  serviceToolNames?: readonly string[]
+  worked: string
+  workedFor: (formatted: string) => string
+}): { duration?: number; label: string } {
+  const { action, copy, durationS, serviceToolNames, worked, workedFor } = options
+
+  if (action) {
+    return { duration: action.durationS, label: actionLabel(action, copy) }
+  }
+
+  const integrationHeadline = serviceToolNames?.length ? formatIntegrationRunHeadline(serviceToolNames) : null
+
+  if (integrationHeadline) {
+    return { duration: durationS, label: integrationHeadline }
+  }
+
+  return {
+    duration: undefined,
+    label: durationS === undefined ? worked : workedFor(formatWorkDuration(durationS))
+  }
 }
 
 /** The line one run of a finished turn's work folds into. */
@@ -810,6 +896,7 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
   durationS,
   onToggle,
   open,
+  serviceToolNames,
   userDevice
 }: {
   /** The one call this run did, when it did exactly one, with no note or thought around it. */
@@ -817,6 +904,7 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
   durationS?: number
   onToggle?: () => void
   open: boolean
+  serviceToolNames?: readonly string[]
   userDevice: boolean
 }): ReactNode {
   const { t } = useI18n()
@@ -849,18 +937,20 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
     )
   }
 
-  const label = action
-    ? actionLabel(action, copy)
-    : durationS === undefined
-      ? t.assistant.thread.worked
-      : t.assistant.thread.workedFor(formatWorkDuration(durationS))
-  const actionDuration = action?.durationS
+  const { duration: actionDuration, label } = resolveSummaryHeading({
+    action,
+    copy,
+    durationS,
+    serviceToolNames,
+    worked: t.assistant.thread.worked,
+    workedFor: t.assistant.thread.workedFor
+  })
   const details = !action || action.hasDetail
 
   return (
     <div className="min-w-0" data-conversation-scaffold="" data-slot="aui_turn-work-summary">
       <ScaffoldRow onToggle={details ? onToggle : undefined} open={open}>
-        <TurnActionLogo action={action} />
+        <TurnActionLogo action={action} serviceToolNames={serviceToolNames} />
         <span className={SCAFFOLD_LABEL_CLASS}>{label}</span>
         {actionDuration !== undefined && (
           <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(actionDuration)}</span>

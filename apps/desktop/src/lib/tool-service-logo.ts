@@ -181,6 +181,167 @@ export function formatServiceToolLabels(name: string): ServiceToolLabels | null 
   }
 }
 
+export interface ToolInputEntry {
+  key: string
+  multiline: boolean
+  value: string
+}
+
+function parseArgsObject(args: unknown): Record<string, unknown> | null {
+  if (args && typeof args === 'object' && !Array.isArray(args)) {
+    return args as Record<string, unknown>
+  }
+
+  if (typeof args === 'string') {
+    const trimmed = args.trim()
+
+    if (!trimmed.startsWith('{')) {
+      return null
+    }
+
+    try {
+      const parsed = JSON.parse(trimmed)
+
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+    } catch {
+      return null
+    }
+  }
+
+  return null
+}
+
+/**
+ * Extract compact, readable `key / value` input entries for an expanded
+ * service or Hermes-native tool call so clicking a row immediately reveals
+ * what was queried or sent.
+ */
+export function toolInputEntries(args: unknown): ToolInputEntry[] {
+  const record = parseArgsObject(args)
+
+  if (!record) {
+    return []
+  }
+
+  const entries: ToolInputEntry[] = []
+
+  for (const [key, raw] of Object.entries(record)) {
+    if (raw === undefined || raw === null || raw === '') {
+      continue
+    }
+
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+
+      if (!trimmed) {
+        continue
+      }
+
+      entries.push({ key, multiline: trimmed.includes('\n'), value: trimmed })
+
+      continue
+    }
+
+    if (typeof raw === 'number' || typeof raw === 'boolean') {
+      entries.push({ key, multiline: false, value: String(raw) })
+
+      continue
+    }
+
+    try {
+      const formatted = JSON.stringify(raw, null, 2)
+
+      if (formatted && formatted !== '{}' && formatted !== '[]') {
+        entries.push({ key, multiline: formatted.includes('\n'), value: formatted })
+      }
+    } catch {
+      entries.push({ key, multiline: false, value: String(raw) })
+    }
+  }
+
+  return entries
+}
+
+const PRIMARY_TARGET_KEYS = [
+  'channel',
+  'repo',
+  'repository',
+  'team',
+  'project',
+  'worker',
+  'script_name',
+  'dashboard',
+  'query',
+  'q',
+  'issue',
+  'issue_id',
+  'pr',
+  'pull_number',
+  'task_id',
+  'path',
+  'url',
+  'title',
+  'name'
+] as const
+
+/**
+ * Short inline target hint for a collapsed service/Hermes tool row
+ * (e.g. `#releases`, `ENG`, `edge-router`, `error_rate_5m`).
+ */
+export function toolPrimaryTarget(args: unknown): string | null {
+  const record = parseArgsObject(args)
+
+  if (!record) {
+    return null
+  }
+
+  for (const key of PRIMARY_TARGET_KEYS) {
+    const raw = record[key]
+
+    if (typeof raw === 'string') {
+      const singleLine = raw.trim().replace(/\s+/g, ' ')
+
+      if (singleLine && singleLine.length <= 64) {
+        return singleLine
+      }
+    } else if (typeof raw === 'number') {
+      return String(raw)
+    }
+  }
+
+  return null
+}
+
+/**
+ * Natural headline for a folded multi-tool run that used external integrations
+ * (e.g. `Used Slack`, `Used Slack and Linear`, `Used Slack, Linear, and 4 more`).
+ */
+export function formatIntegrationRunHeadline(toolNames: readonly string[]): string | null {
+  const services: string[] = []
+
+  for (const name of toolNames) {
+    const title = externalServiceTitle(name)
+
+    if (title && !services.includes(title)) {
+      services.push(title)
+    }
+  }
+
+  if (services.length === 0) {
+    return null
+  }
+
+  if (services.length === 1) {
+    return `Used ${services[0]}`
+  }
+
+  if (services.length === 2) {
+    return `Used ${services[0]} and ${services[1]}`
+  }
+
+  return `Used ${services[0]}, ${services[1]}, and ${services.length - 2} more`
+}
+
 export function formatServiceToolTitle(name: string): string | null {
   return formatServiceToolLabels(name)?.done ?? null
 }

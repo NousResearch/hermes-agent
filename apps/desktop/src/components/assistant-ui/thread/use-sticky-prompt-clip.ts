@@ -184,6 +184,8 @@ export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisibl
 interface ClipPlan {
   clips: Map<HTMLElement, number>
   edgeTop: number
+  artworkX: number
+  artworkY: number
   showEdge: boolean
 }
 
@@ -192,6 +194,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
   const visible = new Set<HTMLElement>()
   const clipped = new Set<HTMLElement>()
   let pending: ClipPlan | null = null
+  let lastArtworkX: number | undefined
+  let lastArtworkY: number | undefined
   // Whether anything changed since the last measure. `reconcile` measures before
   // paint and clears it, so the queued frame cannot re-measure the same commit.
   let stale = true
@@ -220,12 +224,16 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
       clips.set(element, inset / scale)
     }
 
-    return { clips, edgeTop: Math.round((exclusionBottom - viewportTop) / scale), showEdge }
+    const edgeTop = Math.round((exclusionBottom - viewportTop) / scale)
+
+    // The strip sits beside the scroller, but the artwork is anchored to the window.
+    // Use the same rounded edge as its CSS top, including in zoomed and split panes.
+    return { clips, edgeTop, artworkX: viewportRect.left / scale, artworkY: viewportTop / scale + edgeTop, showEdge }
   }
 
   /** Apply a measured plan. Clipping changes no layout, scroll position, or React state; only
    *  covered siblings get a style update. */
-  const writeClipPlan = ({ clips, edgeTop, showEdge }: ClipPlan) => {
+  const writeClipPlan = ({ clips, edgeTop, artworkX, artworkY, showEdge }: ClipPlan) => {
     for (const element of clipped) {
       if (!clips.has(element)) {
         element.style.removeProperty(CLIP)
@@ -253,6 +261,16 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
       if (edge.style.getPropertyValue(EDGE) !== value) {
         edge.style.setProperty(EDGE, value)
+      }
+
+      if (lastArtworkX !== artworkX) {
+        edge.style.setProperty('--artwork-origin-x', `${artworkX}px`)
+        lastArtworkX = artworkX
+      }
+
+      if (lastArtworkY !== artworkY) {
+        edge.style.setProperty('--artwork-origin-y', `${artworkY}px`)
+        lastArtworkY = artworkY
       }
 
       edge.setAttribute('data-sticky-prompt-edge', '')
@@ -379,6 +397,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
 
     edge?.style.removeProperty(EDGE)
+    edge?.style.removeProperty('--artwork-origin-x')
+    edge?.style.removeProperty('--artwork-origin-y')
     edge?.removeAttribute('data-sticky-prompt-edge')
   }
 

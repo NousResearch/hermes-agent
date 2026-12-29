@@ -27,9 +27,12 @@ test.beforeAll(async () => {
                 await vite.transformIndexHtml(
                   '/webapp-scaled-chat-test',
                   `<!doctype html>
-<html lang="en" data-hermes-desktop-host="browser" style="height:100%">
-<head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-<body style="margin:0;height:100%;overflow:hidden"><div id="root" style="height:100%"></div>
+<html lang="en" data-hermes-desktop-host="browser" data-artwork-dark="angel" style="height:100%">
+<head><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/src/app/redesign/portal-artwork.css">
+<link rel="stylesheet" href="/src/app/redesign/portal-shell.css"></head>
+<body style="margin:0;height:100%;overflow:hidden">
+<div data-contrib-shell style="height:100%"><div id="root" data-tree-group="stage" data-zone-pane="workspace" style="height:100%"></div></div>
 <script type="module" src="/src/test/webapp-scaled-chat.fixture.tsx"></script></body></html>`
                 )
               )
@@ -59,6 +62,57 @@ async function setScale(page: Page, percent: number) {
     })
   }, percent)
 }
+
+test('pinning a prompt leaves the artwork beside the scrolling reply unchanged', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url, { waitUntil: 'networkidle' })
+    // Offset the pane from the window origin as a sidebar and tab bar do.
+    await page.locator('[data-contrib-shell]').evaluate(el => {
+      el.style.padding = '55px 8px 8px 240px'
+    })
+    const viewport = page.locator('[data-slot="aui_thread-viewport"]')
+    await viewport.hover()
+    await page.mouse.wheel(0, 900)
+    const edge = page.locator('[data-sticky-prompt-edge]')
+    await expect(edge).toHaveCSS('opacity', '1')
+    const { x, y, width } = (await edge.boundingBox())!
+    // An empty stretch of the picture to the right of the fixture's short reply lines.
+    const clip = { x: x + width - 320, y: y + 1, width: 280, height: 18 }
+    const pinned = await page.screenshot({ clip })
+    await page.mouse.wheel(0, -1200)
+    await expect(edge).toHaveCount(0)
+    const rest = await page.screenshot({ clip })
+
+    // The mask blends two copies of the same pixel. Allow one rounding step per channel.
+    const maxDifference = await page.evaluate(async images => {
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d')!
+
+      for (const png of images) {
+        const image = new Image()
+        image.src = `data:image/png;base64,${png}`
+        await image.decode()
+        context.drawImage(image, 0, 0)
+        context.globalCompositeOperation = 'difference'
+      }
+
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+      let max = 0
+
+      for (let i = 0; i < data.length; i += 4) {
+        max = Math.max(max, data[i]!, data[i + 1]!, data[i + 2]!)
+      }
+
+      return max
+    }, [pinned.toString('base64'), rest.toString('base64')])
+
+    expect(maxDifference).toBeLessThanOrEqual(1)
+  } finally {
+    await page.close()
+  }
+})
 
 test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp UI scales', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })

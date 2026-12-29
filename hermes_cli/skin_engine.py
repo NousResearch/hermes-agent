@@ -1,6 +1,13 @@
-"""Hermes skin/theme engine — the theme SDK for every surface."""
+"""Hermes skin/theme engine — the theme SDK for every surface.
+
+Skin colors may be written in any of the supported notations — ``#rrggbb``,
+``ansi256(N)``, ``rgb(r,g,b)`` or ``ansi:<name>``.  The engine translates them
+for whichever renderer consumes them (Rich, prompt_toolkit, the ink TUI), so a
+skin author never has to pick one renderer's syntax.
+"""
 
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -8,6 +15,207 @@ from typing import Any, Dict, List, Optional, Tuple
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# Color normalization
+# =============================================================================
+# A single skin file is consumed by two very different renderers: the Python
+# CLI (Rich + prompt_toolkit) and the TypeScript/ink TUI.  Each side understands
+# a different color syntax, so a skin author may legitimately use any of:
+#
+#   #rrggbb          — 24-bit hex (understood by both sides)
+#   ansi256(N)       — exact xterm-256 palette index (understood by ink only)
+#   rgb(r,g,b)       — 24-bit rgb tuple (understood by both sides)
+#   ansi:<name>      — one of the 16 base ANSI colors (understood by ink only)
+#
+# Rich rejects ``ansi256(N)`` outright ("Failed to get style 'ansi256(249)'") and
+# prompt_toolkit rejects it too, so the values are translated on the Python side
+# instead of forcing skin authors to pick one syntax.
+#
+# ``SkinConfig.get_color()`` returns a Rich-safe spec and keeps the *exact* 8-bit
+# index (``ansi256(N)`` -> ``color(N)``) so a truecolor -> 256 color downgrade
+# still lands on the intended gray step.  ``SkinConfig.get_color_hex()`` returns
+# ``#rrggbb`` for consumers that cannot parse Rich syntax (prompt_toolkit style
+# strings and the raw truecolor ANSI emitters).
+
+_ANSI256_RE = re.compile(r"^ansi256\(\s*(\d{1,3})\s*\)$", re.IGNORECASE)
+_COLOR_N_RE = re.compile(r"^color\(\s*(\d{1,3})\s*\)$", re.IGNORECASE)
+_RGB_RE = re.compile(r"^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$", re.IGNORECASE)
+_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+# The 16 base ANSI colors, in xterm palette order (also Rich's standard palette).
+_ANSI_BASE_16: Tuple[Tuple[int, int, int], ...] = (
+    (0, 0, 0),        # black
+    (128, 0, 0),      # red
+    (0, 128, 0),      # green
+    (128, 128, 0),    # yellow
+    (0, 0, 128),      # blue
+    (128, 0, 128),    # magenta
+    (0, 128, 128),    # cyan
+    (192, 192, 192),  # white
+    (128, 128, 128),  # bright_black
+    (255, 0, 0),      # bright_red
+    (0, 255, 0),      # bright_green
+    (255, 255, 0),    # bright_yellow
+    (0, 0, 255),      # bright_blue
+    (255, 0, 255),    # bright_magenta
+    (0, 255, 255),    # bright_cyan
+    (255, 255, 255),  # bright_white
+)
+
+# Names accepted for the 16 base colors.  The ink TUI uses camelCase
+# (``ansi:blackBright``), Rich uses snake_case (``bright_black``).
+_ANSI_COLOR_NAMES: Dict[str, int] = {
+    "black": 0, "red": 1, "green": 2, "yellow": 3,
+    "blue": 4, "magenta": 5, "cyan": 6, "white": 7,
+    "blackbright": 8, "brightblack": 8,
+    "redbright": 9, "brightred": 9,
+    "greenbright": 10, "brightgreen": 10,
+    "yellowbright": 11, "brightyellow": 11,
+    "bluebright": 12, "brightblue": 12,
+    "magentabright": 13, "brightmagenta": 13,
+    "cyanbright": 14, "brightcyan": 14,
+    "whitebright": 15, "brightwhite": 15,
+}
+
+# Rich names for the 16 base colors.
+_ANSI_RICH_NAMES: Tuple[str, ...] = (
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    "bright_black", "bright_red", "bright_green", "bright_yellow",
+    "bright_blue", "bright_magenta", "bright_cyan", "bright_white",
+)
+
+
+def _ansi256_to_rgb(index: int) -> Tuple[int, int, int]:
+    """Return the xterm-256 RGB value for a palette *index*."""
+    if index < 16:
+        return _ANSI_BASE_16[index]
+    if index < 232:
+        offset = index - 16
+        levels = (0, 95, 135, 175, 215, 255)
+        return (
+            levels[(offset // 36) % 6],
+            levels[(offset // 6) % 6],
+            levels[offset % 6],
+        )
+    gray = 8 + (index - 232) * 10
+    return (gray, gray, gray)
+
+
+def _rgb_to_hex(rgb: Tuple[int, int, int]) -> str:
+    """Format an RGB triple as ``#RRGGBB``."""
+    return "#{:02X}{:02X}{:02X}".format(*rgb)
+
+
+def _standard_rgb(name: str) -> Optional[Tuple[int, int, int]]:
+    """Return the RGB value of one of the 16 base ANSI colors by name."""
+    key = name.lower().replace("_", "").replace("-", "")
+    index = _ANSI_COLOR_NAMES.get(key)
+    return _ANSI_BASE_16[index] if index is not None else None
+
+
+def _rich_truecolor(name: str) -> Optional[Tuple[int, int, int]]:
+    """Return the RGB value of a Rich color *name* (e.g. ``hot_pink``)."""
+    try:
+        from rich.color import Color
+        color = Color.parse(name)
+        if color.is_system_defined:
+            return None
+        triplet = color.get_truecolor()
+        return (triplet.red, triplet.green, triplet.blue)
+    except Exception:
+        return None
+
+
+def _parse_color_spec(value: Any) -> Optional[Tuple[str, Any]]:
+    """Parse a skin color string into a ``(kind, payload)`` tuple.
+
+    Kinds: ``hex`` (``#rrggbb``), ``rgb`` (an RGB triple), ``index`` (an 8-bit
+    palette index) and ``name`` (a named color).  Returns ``None`` when the
+    value is not a color this module understands.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+
+    match = _ANSI256_RE.match(raw)
+    if match:
+        index = int(match.group(1))
+        return ("index", index) if 0 <= index <= 255 else None
+
+    match = _COLOR_N_RE.match(raw)
+    if match:
+        index = int(match.group(1))
+        return ("index", index) if 0 <= index <= 255 else None
+
+    match = _RGB_RE.match(raw)
+    if match:
+        channels = tuple(int(group) for group in match.groups())
+        if all(0 <= channel <= 255 for channel in channels):
+            return ("rgb", channels)
+        return None
+
+    if _HEX_RE.match(raw):
+        return ("hex", raw)
+
+    name = raw
+    if name.lower().startswith("ansi:"):
+        name = name[5:].strip()
+    key = name.lower().replace("_", "").replace("-", "")
+    if key in _ANSI_COLOR_NAMES:
+        return ("name", _ANSI_RICH_NAMES[_ANSI_COLOR_NAMES[key]])
+
+    # Any other Rich color name (``hot_pink``, ``chartreuse1``, ...) is allowed.
+    if _rich_truecolor(name) is not None:
+        return ("name", name)
+
+    return None
+
+
+def normalize_rich_color(value: Any, fallback: str = "") -> str:
+    """Translate a skin color into a spec Rich can parse.
+
+    ``ansi256(N)`` becomes ``color(N)`` so the exact palette index survives a
+    truecolor -> 256 color downgrade.  Unparsable values fall back to *fallback*
+    so a malformed skin can never abort startup.
+    """
+    parsed = _parse_color_spec(value)
+    if parsed is None:
+        return fallback
+
+    kind, payload = parsed
+    if kind == "hex":
+        return payload
+    if kind == "rgb":
+        return "rgb({},{},{})".format(*payload)
+    if kind == "index":
+        return "color({})".format(payload)
+    return payload
+
+
+def normalize_hex_color(value: Any, fallback: str = "") -> str:
+    """Translate a skin color into ``#rrggbb``.
+
+    Used by consumers that cannot parse Rich syntax: prompt_toolkit style
+    strings and the raw truecolor ANSI emitters.
+    """
+    parsed = _parse_color_spec(value)
+    if parsed is None:
+        return fallback
+
+    kind, payload = parsed
+    if kind == "hex":
+        return payload
+    if kind == "rgb":
+        return _rgb_to_hex(payload)
+    if kind == "index":
+        return _rgb_to_hex(_ansi256_to_rgb(payload))
+
+    rgb = _standard_rgb(payload)
+    if rgb is None:
+        rgb = _rich_truecolor(payload)
+    return _rgb_to_hex(rgb) if rgb is not None else fallback
 
 
 @dataclass
@@ -30,7 +238,26 @@ class SkinConfig:
     custom_css: str = ""     # Raw CSS injected as a <style> tag on the desktop GUI (32 KiB cap)
 
     def get_color(self, key: str, fallback: str = "") -> str:
-        return self.colors.get(key, fallback)
+        """Get a color value with fallback, normalized for Rich.
+
+        The returned value is safe to embed in Rich markup, ``Style`` strings
+        and ``Panel`` arguments.  Skins may write colors in any supported
+        format (``#rrggbb``, ``ansi256(N)``, ``rgb(r,g,b)``, ``ansi:<name>``);
+        ``ansi256(N)`` is translated to Rich's ``color(N)`` so the exact 8-bit
+        palette index is preserved.
+        """
+        if key not in self.colors:
+            return fallback
+        return normalize_rich_color(self.colors.get(key), fallback)
+
+    def get_color_hex(self, key: str, fallback: str = "") -> str:
+        """Get a color as ``#rrggbb``, for consumers that need raw hex.
+
+        prompt_toolkit style strings and the truecolor ANSI emitters cannot
+        parse Rich's color syntax, so they need this variant.  It reads
+        through :meth:`get_color` so the light-mode remap still applies.
+        """
+        return normalize_hex_color(self.get_color(key, fallback), fallback)
 
     def get_branding(self, key: str, fallback: str = "") -> str:
         return self.branding.get(key, fallback)
@@ -553,11 +780,14 @@ def get_prompt_toolkit_style_overrides() -> dict[str, str]:
     # `prompt` is unset by default so typed text inherits the terminal's foreground (readable
     # on light and dark schemes); skins opt into a colored prompt symbol via `prompt` in YAML.
     # Every read goes through skin.get_color (cli.py wraps it for light-mode remapping).
+    # prompt_toolkit cannot parse Rich's color syntax, so the palette resolves to hex.
     palette: dict[str, str] = {}
     for name, key, fallback in _STYLE_PALETTE:
-        palette[name] = skin.get_color(key, palette[fallback[1:]] if fallback.startswith("@") else fallback)
+        palette[name] = skin.get_color_hex(key, palette[fallback[1:]] if fallback.startswith("@") else fallback)
     # This badge paints both sides; foreground-only light remapping destroys its contrast.
-    palette["badge_bg"] = skin.colors.get(
-        "status_bar_strong", skin.colors.get("banner_title", "#FFD700"))
-    palette["badge_fg"] = skin.colors.get("status_bar_bg", "#1a1a2e")
+    # Read the raw palette (not get_color, which the light-mode hook remaps) and only
+    # translate the notation — the badge keeps its own contrast.
+    palette["badge_bg"] = normalize_hex_color(
+        skin.colors.get("status_bar_strong", skin.colors.get("banner_title", "#FFD700")), "#FFD700")
+    palette["badge_fg"] = normalize_hex_color(skin.colors.get("status_bar_bg", "#1a1a2e"), "#1a1a2e")
     return {cls: tpl.format(**palette) for cls, tpl in _STYLE_TEMPLATES.items()}

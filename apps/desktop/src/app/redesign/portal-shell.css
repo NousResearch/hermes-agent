@@ -84,8 +84,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
   -webkit-app-region: no-drag;
 }
 
-/* The columns inside the frame meet square. The tree clips them to the frame's own outer radius
-   (below), so no inner panel carries a corner of its own. */
+/* The columns inside the frame meet square. Only the outer edges follow the frame radius. */
 
 /* ── Workspace frame ── the chat sidebar and the stage (or a page's nav and body), and in developer
    mode the side tool panes, sit in one card on the canvas, the artwork around it (Content
@@ -250,6 +249,22 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
           var(--portal-surface-canvas) var(--corner-outer)
         )
         100% 100% / var(--corner-r) var(--corner-r) no-repeat;
+  }
+
+  /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round its paint
+     inside the frame stroke; the zone and content column already clip overflow square. */
+  :root[data-shell='portal'][data-sessions-docked] [data-tree-group][data-window-start] .portal-sidebar {
+    overflow: visible;
+    border-start-start-radius: calc(var(--portal-radius-frame) - 1px);
+    border-end-start-radius: calc(var(--portal-radius-frame) - 1px);
+  }
+
+  /* Leave the real backdrop visible through those corners. Keep the opposite masks anchored. */
+  :root[data-shell='portal'][data-sessions-docked] [data-slot='layout-tree']::before,
+  :root[data-shell='portal'][data-sessions-docked] [data-slot='layout-tree']::after {
+    padding-inline-start: var(--corner-r);
+    background-origin: border-box;
+    background-clip: content-box;
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {

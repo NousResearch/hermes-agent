@@ -20,6 +20,7 @@ interface Region {
 interface Regions {
   content: Region
   sidebar: Region
+  sidebarCornerAlpha: number
 }
 
 type FixtureWindow = Window & { setGlass: (scope: 'sidebar' | 'window' | null) => void }
@@ -143,9 +144,12 @@ async function measure(page: Page): Promise<Regions> {
       return { alpha: Math.round(alpha / pixels), lcd: edges ? lcd / edges : 0 }
     }
 
-    const edge = Math.round(document.querySelector('[data-slot="sidebar"]')!.getBoundingClientRect().right)
+    const sidebar = document.querySelector('[data-slot="sidebar"]')!.getBoundingClientRect()
+    const edge = Math.round(sidebar.right)
+    const x = Math.round(sidebar.left) + 1
+    const sidebarCornerAlpha = Math.max(at(x, Math.round(sidebar.top) + 1, 3), at(x, Math.round(sidebar.bottom) - 2, 3))
 
-    return { content: region(edge + 20, 1080), sidebar: region(20, edge - 20) }
+    return { content: region(edge + 20, 1080), sidebar: region(20, edge - 20), sidebarCornerAlpha }
   }, shot)
 }
 
@@ -195,6 +199,28 @@ test('the control: an opaque window keeps LCD text and hides what is behind it',
   // Without Glass the window paints itself; LCD text is what the stage's text looks like there.
   expect(content.alpha).toBe(255)
   expect(content.lcd).toBeGreaterThan(0.3)
+  await page.close()
+})
+
+test('both docked sidebar corners reveal the material outside the frame', async () => {
+  const page = await glassWindow('sidebar')
+  // Give the fixture its docked frame and a solid panel texture so either the mask or
+  // a square sidebar background would hide the material outside the rounded border.
+  await page.evaluate(() => {
+    const zone = document.querySelector<HTMLElement>('[data-zone-pane="sessions"]')!
+    zone.parentElement!.dataset.slot = 'layout-tree'
+    zone.parentElement!.classList.add('relative')
+    zone.dataset.windowStart = ''
+    document.documentElement.dataset.sessionsDocked = ''
+    zone.style.setProperty('--artwork-panel-noise', 'linear-gradient(black, black)')
+  })
+
+  for (const scope of ['sidebar', 'window'] as const) {
+    await page.evaluate(next => (window as unknown as FixtureWindow).setGlass(next), scope)
+    const { sidebar, sidebarCornerAlpha } = await measure(page)
+    expect(sidebar.alpha).toBe(255)
+    expect(sidebarCornerAlpha, scope).toBeLessThan(250)
+  }
   await page.close()
 })
 

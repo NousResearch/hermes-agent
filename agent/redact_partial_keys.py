@@ -1,4 +1,4 @@
-"""Partial private-key prints for agent.redact: a ``head``/``tail`` of a key file keeps one armor line."""
+"""Private-key blocks for agent.redact: whole ones, and partial prints (``head``/``tail`` of a key file keeps one armor line)."""
 
 import re
 
@@ -8,6 +8,19 @@ _PRIVATE_KEY_ARMOR_RE = re.compile(r"-----(BEGIN|END)[A-Z ]*PRIVATE KEY-----")
 # A pure-hex line is a digest in docs, not key material: a base64 body line is never all hex.
 _PEM_BODY_LINE_RE = re.compile(r"[ \t]*(?![0-9A-Fa-f]+[ \t]*$)[A-Za-z0-9+/=]{16,}[ \t]*")
 _PEM_TRAILER_RE = re.compile(r"[ \t]*(?:[A-Za-z0-9+/]{1,15}={0,2}|==?)[ \t]*")  # ecdsa can end on a bare ``==``
+
+# The footers of the whole-block patterns. A lookahead, so that a footer sharing its dashes with the one before it is seen.
+_PEM_KEY_END_RE = re.compile(r"(?=(-----END[A-Z ]*PRIVATE KEY-----))")
+_PGP_KEY_END_RE = re.compile(r"(?=(-----END PGP PRIVATE KEY BLOCK-----))")
+
+
+def mask_whole_blocks(block: re.Pattern[str], footer: re.Pattern[str], text: str) -> str:
+    """Mask every match of *block*, which ends in *footer*. Past the last footer no block can match, and each
+    header there would scan to the end of the text: quadratic on text that repeats headers."""
+    end = 0
+    for m in footer.finditer(text):
+        end = m.end(1)
+    return block.sub("[REDACTED PRIVATE KEY]", text[:end]) + text[end:]
 
 
 def _redact_partial_private_keys(text: str) -> str:

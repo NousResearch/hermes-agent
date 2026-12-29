@@ -395,3 +395,18 @@ def test_egress_url_query_mask_covers_the_json_field_secret_names(name):
 def test_egress_url_query_mask_keeps_metadata_names(name):
     url = "https://x.example/y?" + name + "=Zo4q8vN3kPw2xR7tL&page=2"
     assert redact_for_egress(url, urls=True) == url
+
+
+@pytest.mark.parametrize("closed, opening, stray", [
+    ("-----BEGIN %s-----\nMIIEvQIBADANZq8xR2vT9pL4mN7k\n-----END %s-----", "-----BEGIN %s-----\n", "-----END"),
+    ("-----BEGIN PGP %s BLOCK-----\n\nlQOYBF4kMIIEvQIBADANZq8x\n-----END PGP %s BLOCK-----",
+     "-----BEGIN PGP %s BLOCK-----\n", "END PGP %s BLOCK"),
+    ("Bearer [MIIEvQIBADANZq8x]", "Bearer [", ""),
+], ids=("pem", "pgp", "bearer_bracket"))
+def test_repeated_openings_that_never_close_stay_linear(closed, opening, stray):
+    # Each opening past the last closing one scanned to the end of the text: minutes for a 1 MB message.
+    closed, opening, stray = (part.replace("%s", "PRIVATE " + "KEY") for part in (closed, opening, stray))
+    t0 = time.perf_counter()
+    out = redact_for_egress(f"{closed}\n{closed}\n" + opening * (400_000 // len(opening)) + stray)
+    assert time.perf_counter() - t0 < 2.0
+    assert "MIIEvQIBADANZq8x" not in out and out.endswith(opening + stray)

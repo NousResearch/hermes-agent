@@ -9,7 +9,9 @@ import {
   $layoutTree,
   activateTreePane,
   declareDefaultTree,
+  isPaneVisible,
   noteActiveTreeGroup,
+  setTreeGroupMinimized,
   trackActiveTreeGroup,
   watchContributedPanes
 } from '@/components/pane-shell/tree/store'
@@ -104,7 +106,8 @@ async function start(order: 'ab' | 'ba', initial = 'workspace', literal = false)
     })
   })
 
-  const reuse = initial === 'target' || initial === 'hidden'
+  const targetSelected = initial === 'target' || initial === 'minimized'
+  const reuse = targetSelected || initial === 'hidden'
   if (reuse) {
     openPreview(localPreviewTarget('/vault/target.md')!)
   }
@@ -116,8 +119,8 @@ async function start(order: 'ab' | 'ba', initial = 'workspace', literal = false)
   if (reuse) {
     panes.push(pane('target.md'))
   }
-  const selected = initial === 'target' ? pane('target.md') : initial === 'workspace' ? 'workspace' : other
-  const b = group(panes, { active: selected, id: 'b' })
+  const selected = targetSelected ? pane('target.md') : initial === 'workspace' ? 'workspace' : other
+  const b = group(panes, { active: selected, id: 'b', minimized: initial === 'minimized' })
   $layoutTree.set(split('row', order === 'ab' ? [a, b] : [b, a]))
 
   const href = literal ? 'target.md#cover.png' : 'target.md#reporting-identity'
@@ -188,6 +191,24 @@ describe('Markdown links in classic splits', () => {
     expect(active('b')).toBe(pane('target.md'))
     await checkHeading()
     expect(button.ownerDocument.activeElement).toBe(button)
+  })
+
+  it.each(['before', 'during'])('reuses a tab from a group minimized %s lookup in the source group', async timing => {
+    const { finish, other } = await start('ab', timing === 'before' ? 'minimized' : 'target')
+    const target = pane('target.md')
+    if (timing === 'during') {
+      act(() => setTreeGroupMinimized('b', true))
+    }
+    expect(active('b')).toBe(target)
+    expect(isPaneVisible(target)).toBe(false)
+    await finish()
+
+    expect(findGroup($layoutTree.get()!, 'b')?.minimized).toBe(true)
+    expect(active('b')).toBe(other)
+    expect(active('a')).toBe(target)
+    expect(isPaneVisible(target)).toBe(true)
+    expect($activeTreeGroup.get()).toBe('a')
+    await checkHeading()
   })
 
   it('opens a literal image in the source group while another preview has focus', async () => {

@@ -1085,13 +1085,13 @@ export function revealTreePane(paneId: string, preferredGroupId?: string) {
     adoptContributedPanes()
   }
 
-  // Adoption may have stacked a linked tab elsewhere. Keep an already
-  // displayed destination in place. Automatic placement isn't a user drag.
+  // Reuse a visible destination in place. A minimized group keeps its
+  // active tab, so check visibility before reveal can restore the group.
   const current = $layoutTree.get()
   if (preferredGroupId && current) {
     const from = findGroupOfPane(current, paneId)
 
-    if (from && from.id !== preferredGroupId && from.active !== paneId) {
+    if (from && from.id !== preferredGroupId && !isPaneVisible(paneId)) {
       commit(movePaneOp(current, paneId, { groupId: preferredGroupId, pos: 'center' }))
     }
   }

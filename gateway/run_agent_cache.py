@@ -834,6 +834,7 @@ class GatewayAgentCacheMixin:
 
     def _pinned_session_context_prompt(
         self, context, redact_pii: bool, session_key: Optional[str], *, internal: bool = False,
+        redact_names: bool = False,
     ) -> str:
         """Session-context prompt pinned per session: key hit → pinned bytes reused VERBATIM (immune
         to renderer nondeterminism); key miss → re-render and re-pin (rename, topic edit, /sethome).
@@ -850,15 +851,17 @@ class GatewayAgentCacheMixin:
         reuse on the same decision."""
         _pin_state = self._peek_session_state(session_key) if session_key else None
         _eph_pin = _pin_state.conversation.ephemeral_pin if _pin_state else None
-        _eph_key = self._ephemeral_change_key(context, redact_pii)
+        _eph_key = self._ephemeral_change_key(context, redact_pii, redact_names=redact_names)
         if _eph_pin is not None and (_eph_pin[2] != redact_pii or (
-                _eph_key.startswith(_REDACTED_KEY_PREFIX) and not _eph_pin[0].startswith(_REDACTED_KEY_PREFIX))):
+                _eph_key.startswith(_REDACTED_KEY_PREFIX) and
+                _eph_key.rpartition(":")[0] != _eph_pin[0].rpartition(":")[0])):
             _eph_pin = None
         if internal and _eph_pin is not None:
             return _eph_pin[1]
         if _eph_pin is not None and _eph_pin[0] == _eph_key:
             return _eph_pin[1]
-        text = build_session_context_prompt(context, redact_pii=redact_pii)
+        options = {"redact_names": True} if redact_names else {}
+        text = build_session_context_prompt(context, redact_pii=redact_pii, **options)
         if session_key:
             self._session_state(session_key).conversation.ephemeral_pin = (_eph_key, text, redact_pii)
         return text
@@ -891,7 +894,7 @@ class GatewayAgentCacheMixin:
         return pinned_prompt, source
 
     @staticmethod
-    def _ephemeral_change_key(context, redact_pii: bool) -> str:
+    def _ephemeral_change_key(context, redact_pii: bool, *, redact_names: bool = False) -> str:
         """Hash the exact inputs ``build_session_context_prompt`` renders. Invariant
         (test_prompt_tail_freeze.py): any input whose change alters the rendered bytes MUST appear
         here — omission means a stale pinned prompt; extras only re-render."""
@@ -940,7 +943,8 @@ class GatewayAgentCacheMixin:
         # Redaction also compares names with these IDs; without it they are not rendered.
         key_tuple += (_s(src.chat_id_alt), _s(src.user_id_alt),
                       tuple(_s(hc.user_id) for hc in context.home_channels.values()))
-        return _REDACTED_KEY_PREFIX + hashlib.sha256(repr(key_tuple).encode("utf-8")).hexdigest()
+        prefix = _REDACTED_KEY_PREFIX + ("names:" if redact_names else "")
+        return prefix + hashlib.sha256(repr(key_tuple).encode("utf-8")).hexdigest()
 
     def _evict_cached_agent(self, session_key: str, *, commit_memory: bool = False,
                             release_after_turn: bool = False) -> None:

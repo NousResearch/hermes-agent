@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
+from gateway.privacy import name_redaction_options
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
 
@@ -155,17 +156,18 @@ def stored_sender_tag(adapter: Any, source: Any) -> str:
     try:
         home = scope_key(source) if scope_key is not None else None
         if home is None:
-            enabled = _redact_pii_enabled(_load_gateway_config())
+            config = _load_gateway_config()
         else:
             # Bound, so a ``${VAR}`` in that config reads its own profile's value. Not hydrated: this runs on the
             # event loop, and a reference still waiting for its secret source stays text, which counts as on.
             with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
-                enabled = _redact_pii_enabled(_load_gateway_config(home / "config.yaml"))
+                config = _load_gateway_config(home / "config.yaml")
     except ProfileRouteRejected:  # no profile runs this chat; dispatch refuses the message itself
-        enabled = True
-    redact = _should_redact_pii(source.platform, enabled)
+        config = {"privacy": {"redact_pii": True}}
+    redact = _should_redact_pii(source.platform, _redact_pii_enabled(config))
     sender = _hash_sender_id(source.user_id) if redact else source.user_id
-    return f"[{tag_safe_display_name(_model_sender_name(source, redact) or sender)}|{sender}]"
+    name = _model_sender_name(source, redact, **name_redaction_options(config))
+    return f"[{tag_safe_display_name(name or sender)}|{sender}]"
 
 
 def display_width(text: str) -> int:

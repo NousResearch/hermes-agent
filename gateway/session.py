@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
+from gateway.privacy import name_redaction_options
 from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, replace_source, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
@@ -66,11 +67,11 @@ def _redact_pii_enabled(config: dict) -> bool:
     return isinstance(privacy, dict) and bool(privacy.get("redact_pii", False))
 
 
-def _model_sender_name(source: "SessionSource", redact_pii: bool) -> Optional[str]:
+def _model_sender_name(source: "SessionSource", redact_pii: bool, *, redact_names: bool = False) -> Optional[str]:
     """The sender name the model sees. *redact_pii* leaves real display names alone but hashes an ID
-    standing in for a missing one."""
+    standing in for a missing one; with *redact_names* (``privacy.redact_names``) it hashes real names too."""
     name = source.user_name
-    if redact_pii and _is_raw_id(source.platform, name, source.user_id, source.user_id_alt):
+    if redact_pii and name and (redact_names or _is_raw_id(source.platform, name, source.user_id, source.user_id_alt)):
         return _hash_sender_id(source.user_id or str(name))
     return name
 
@@ -421,7 +422,8 @@ _PLATFORM_NOTES = {
 }
 
 
-def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = False) -> str:
+def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = False,
+                                 redact_names: bool = False) -> str:
     """Build the "Current Session Context" system prompt section.
 
     With *redact_pii* on a PII-safe platform (builtin set or plugin registry ``pii_safe``),
@@ -439,8 +441,8 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
         return _chat_label(home.chat_id) if raw else home.name
 
     chat_name = context.source.chat_name or _chat_label(context.source.chat_id)
-    if redact_pii and _is_raw_id(context.source.platform, chat_name, context.source.chat_id, context.source.chat_id_alt,
-                                 context.source.user_id, context.source.user_id_alt):
+    if redact_pii and ((redact_names and src.chat_type == "dm") or _is_raw_id(
+            src.platform, chat_name, src.chat_id, src.chat_id_alt, src.user_id, src.user_id_alt)):
         chat_name = _chat_label(context.source.chat_id)
 
     lines = [
@@ -455,7 +457,7 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
         desc = src.description
         if redact_pii:
             # Safe description without raw IDs (note: no thread suffix).
-            user = _model_sender_name(src, True) or (_hash_sender_id(src.user_id) if src.user_id else "user")
+            user = _model_sender_name(src, True, redact_names=redact_names) or (_hash_sender_id(src.user_id) if src.user_id else "user")
             desc = SessionSource._describe(src.chat_type, user, chat_name)
         lines.append(f"**Source:** {platform_name} ({_format_untrusted_prompt_value(desc)})")
 
@@ -485,7 +487,7 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
             "Multiple users may participate."
         )
     elif src.user_name:
-        lines.append(f"**User:** {_format_untrusted_prompt_value(_model_sender_name(src, redact_pii))}")
+        lines.append(f"**User:** {_format_untrusted_prompt_value(_model_sender_name(src, redact_pii, redact_names=redact_names))}")
     elif src.user_id:
         uid = _hash_sender_id(src.user_id) if redact_pii else src.user_id
         lines.append(f"**User ID:** {_format_untrusted_prompt_value(uid)}")
@@ -738,10 +740,11 @@ def label_shared_sender(
     # The tag's own delimiters are dropped too, so a name can neither end the [Name] prefix early,
     # forge bracketed structure, nor a second "| Slack user <@id>" span (#127053).
     from gateway.platforms.helpers import tag_safe_display_name
-    name = source.user_name
-    if _is_raw_id(source.platform, name, source.user_id, source.user_id_alt):  # the caller has bound the profile
-        from gateway.run import _load_gateway_config
-        name = _model_sender_name(source, _should_redact_pii(source.platform, _redact_pii_enabled(_load_gateway_config())))
+    from gateway.run import _load_gateway_config
+    # The caller has bound the profile. No config read on a platform where redaction never applies.
+    config = _load_gateway_config() if _should_redact_pii(source.platform, True) else {}
+    redact = _should_redact_pii(source.platform, _redact_pii_enabled(config))
+    name = _model_sender_name(source, redact, **name_redaction_options(config))
     name = tag_safe_display_name(name)
     if source.platform == Platform.SLACK and source.user_id:
         name = f"{name} | Slack user <@{source.user_id}>"

@@ -486,16 +486,17 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
     # verdict (``compression.enabled``, then the latches past the elective cooldown) decides whether the pass
     # may run at all, and a refusal of any kind retries on max_tokens alone, never fatal. No window is learned
     # here (the input fits; the context-length path owns learning a stated window). Compression must never turn an
-    # output-cap error fatal: on error, fall through and retry on max_tokens alone.
-    if _output_cap_compression_admitted(st, request_input_estimate):
-        try:
+    # output-cap error fatal: an error in the admission check (a plugin engine's latch hook) or in the pass
+    # falls through to the retry on max_tokens alone.
+    try:
+        if _output_cap_compression_admitted(st, request_input_estimate):
             deferred, _shrank, _new_tokens = st.compress_scored_by_tokens(request_input_estimate, _retry)
             if deferred is not None:
                 return deferred
-        except Exception:
-            logger.warning(
-                "%sOutput-cap compression hit an error; retrying on max_tokens only.", agent.log_prefix
-            )
+    except Exception:
+        logger.warning(
+            "%sOutput-cap compression hit an error; retrying on max_tokens only.", agent.log_prefix, exc_info=True
+        )
     _retry.restart_with_compressed_messages = True
     return st.done("break")
 

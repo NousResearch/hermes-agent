@@ -19,6 +19,7 @@ source reading.
 from __future__ import annotations
 
 import json
+import textwrap
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -229,3 +230,65 @@ def test_an_output_cap_retry_compresses_only_when_the_session_admits_it(
         if not enabled:
             assert recovery.messages == rows
             assert agent.context_compressor.compression_count == 0
+
+
+# A third-party engine written against the older latch signature (no ``ignore_cooldown``), installed as a real
+# user plugin. Its latch hook raises when the admission check reads it past the elective cooldown.
+_LEGACY_LATCH_PLUGIN = textwrap.dedent('''
+    from agent.context_engine import ContextEngine
+
+    class LegacyLatchEngine(ContextEngine):
+        @property
+        def name(self):
+            return "legacylatch"
+
+        def update_from_response(self, usage):
+            pass
+
+        def should_compress(self, prompt_tokens=None):
+            return False
+
+        def compress(self, messages, current_tokens=None, focus_topic=None, force=False, memory_context=""):
+            return messages
+
+        def _automatic_compression_blocked(self):
+            return False
+
+        def _compression_block_reason(self):
+            return None
+
+    def register(ctx):
+        ctx.register_context_engine(LegacyLatchEngine())
+''')
+
+
+@settings(max_examples=6, deadline=None, phases=_NO_SHRINK, suppress_health_check=[HealthCheck.too_slow])
+@given(available=st.integers(200, 60_000), turns=st.integers(30, 50))
+def test_an_admission_check_error_still_retries_on_the_clamped_output_cap(
+    tmp_path_factory: pytest.TempPathFactory, available: int, turns: int,
+):
+    """Compaction is optional after an output-cap rejection: an engine whose latch hook raises inside the
+    admission check must not end the turn; the retry on the clamped ``max_tokens`` still goes out."""
+    from agent.turn_overflow import _recover_context_length
+    from agent.turn_retry_state import TurnRetryState
+    from run_agent import AIAgent
+
+    error = f"max_tokens: 65536 > context_window: 200000 - input_tokens: 150000 = available_tokens: {available}"
+    rows = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i} " + "w " * 300}
+            for i in range(turns)]
+    with pytest.MonkeyPatch.context() as mp:
+        home = tmp_path_factory.mktemp("hermes_home")
+        (home / "plugins" / "legacylatch").mkdir(parents=True)
+        (home / "plugins" / "legacylatch" / "__init__.py").write_text(_LEGACY_LATCH_PLUGIN, encoding="utf-8")
+        (home / "config.yaml").write_text("context:\n  engine: legacylatch\nplugins:\n  enabled: [legacylatch]\n",
+                                          encoding="utf-8")
+        mp.setenv("HERMES_HOME", str(home))
+        agent = AIAgent(api_key=_KEY, base_url="http://127.0.0.1:9/v1", provider="custom", model="loopback-model",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[])
+        assert type(agent.context_compressor).__name__ == "LegacyLatchEngine"
+        recovery, retry = _output_cap_recovery(agent, rows), TurnRetryState()
+        verdict = _recover_context_length(recovery, retry, error)
+
+        assert verdict.action == "break" and retry.restart_with_compressed_messages
+        assert 1 <= agent._ephemeral_max_output_tokens <= available
+        assert recovery.messages == rows

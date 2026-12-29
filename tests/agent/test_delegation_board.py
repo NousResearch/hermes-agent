@@ -241,3 +241,101 @@ def test_a_failed_claim_register_write_publishes_no_entry_and_no_lease():
     assert (entry["n"], conflicts) == (1, [])
     assert [item["text"] for item in board.entries("b1")] == ["task"]
     assert [claim["author"] for claim in board.active_claims("b1")] == ["alpha"]
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        {"claims": [None]},
+        {"claims": ["not-a-record"]},
+        {"claims": [{"n": 1, "author": "alpha", "subject": "task", "ttl_minutes": 1440}]},
+        {
+            "claims": [
+                {
+                    "n": 1,
+                    "author": "alpha",
+                    "subject": "task",
+                    "ts": "not-a-time",
+                    "ttl_minutes": 1440,
+                }
+            ]
+        },
+        {
+            "claims": [
+                {
+                    "author": "alpha",
+                    "subject": "task",
+                    "ts": "2026-01-01T00:00:00+00:00",
+                    "ttl_minutes": 1440,
+                }
+            ]
+        },
+        {
+            "claims": [
+                {
+                    "n": 1,
+                    "author": "alpha",
+                    "subject": "task",
+                    "ts": "2026-01-01T00:00:00+00:00",
+                    "ttl_minutes": "soon",
+                }
+            ]
+        },
+    ],
+)
+def test_a_damaged_claim_record_fails_closed_instead_of_reissuing_its_number(damaged):
+    """F4a residual: one damaged lease row is unknown authoritative state."""
+    board.claim("b1", "task", "alpha", ttl_minutes=1440)
+    register = board._claims_path("b1")
+    raw = json.dumps(damaged)
+    register.write_text(raw, encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed"):
+        board.claim("b1", "task", "beta")
+    with pytest.raises(ValueError, match="malformed"):
+        board.active_claims("b1")
+    with pytest.raises(ValueError, match="malformed"):
+        board.entries("b1")
+    assert register.read_text(encoding="utf-8") == raw
+
+
+def test_expired_lease_pruning_keeps_recent_claim_history(monkeypatch):
+    """Pruning occupancy must not erase the board's recent claim history."""
+    clock = {"now": datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)}
+    monkeypatch.setattr(board, "_now", lambda: clock["now"])
+    first, _ = board.claim("b1", "alpha subject", "alpha", ttl_minutes=1)
+    assert first["n"] == 1
+    finding = board.post("alpha finding", batch_id="b1", author="alpha", kind="finding")
+    assert finding["n"] == 2
+    clock["now"] += timedelta(minutes=2)
+    third, conflicts = board.claim("b1", "beta subject", "beta", ttl_minutes=30)
+    assert (third["n"], conflicts) == (3, [])
+    listed = board.entries("b1")
+    assert [(item["n"], item["kind"]) for item in listed] == [
+        (1, "claim"),
+        (2, "finding"),
+        (3, "claim"),
+    ]
+    assert [hit["n"] for hit in board.search("b1", "alpha subject")] == [1]
+    active = board.active_claims("b1")
+    assert [(claim["author"], claim["subject"]) for claim in active] == [
+        ("beta", "beta subject")
+    ]
+    register = json.loads(board._claims_path("b1").read_text(encoding="utf-8"))
+    assert [record["n"] for record in register["claims"]] == [3]
+    assert [record["n"] for record in register["history"]] == [1, 3]
+
+
+def test_renewal_supersedes_the_lease_but_keeps_both_generations_in_history(monkeypatch):
+    clock = {"now": datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)}
+    monkeypatch.setattr(board, "_now", lambda: clock["now"])
+    first, _ = board.claim("b1", "task", "alpha", ttl_minutes=30)
+    board.post("progress note", batch_id="b1", author="alpha")
+    clock["now"] += timedelta(minutes=2)
+    third, _ = board.claim("b1", "TASK", "alpha", ttl_minutes=30)
+    assert (first["n"], third["n"]) == (1, 3)
+    assert [item["n"] for item in board.entries("b1")] == [1, 2, 3]
+    assert [hit["n"] for hit in board.search("b1", "task")] == [1, 3]
+    assert [claim["author"] for claim in board.active_claims("b1")] == ["alpha"]
+    register = json.loads(board._claims_path("b1").read_text(encoding="utf-8"))
+    assert [record["n"] for record in register["claims"]] == [3]
+    assert [record["n"] for record in register["history"]] == [1, 3]

@@ -16,11 +16,14 @@ entries.
 Claims are advisory. A claim records intent and the receipt lists other siblings'
 active claims on the same subject; it does not lock the subject, and two siblings
 claiming at the same moment both succeed and both see the other as a conflict.
-The active leases live in a bounded ``<batch>.claims.json`` register next to the
-board: the register is the single authoritative store for claims, so one claim is
-one atomic register replacement and the readable history projects those entries
-from it (the JSONL file holds notes and findings only). The newest claim by an
-author on a subject supersedes earlier generations even when its TTL is shorter.
+The active leases and their bounded claim history live in one ``<batch>.claims.json``
+register next to the board: the register is the single authoritative store for claims,
+so one claim is one atomic register replacement publishing both the live lease and its
+history record (the JSONL file holds notes and findings only). The newest claim by an
+author on a subject supersedes earlier generations even when its TTL is shorter; a
+superseded or expired lease leaves occupancy but stays in the bounded history, and a
+damaged lease record fails the whole register closed instead of projecting an empty
+board or reissuing its existing ``G<n>`` number.
 """
 
 from __future__ import annotations
@@ -133,18 +136,63 @@ def _write(path: Path, entries: list[dict[str, Any]]) -> None:
     os.replace(tmp, path)
 
 
-def _read_claims(path: Path) -> list[dict[str, Any]]:
-    """The claim register: one record per active lease (author, subject, ts, ttl).
+def _validate_claim_record(record: Any) -> dict[str, Any]:
+    """Validate one lease record; a damaged record fails the register closed.
 
-    Only genuine absence means "no active claims". An existing register that cannot
-    be read or parsed raises instead of projecting an empty occupancy, so a caller
-    never overwrites live leases it could not see.
+    A claim register with unknown authoritative state is not an empty board: the
+    existing ``G<n>`` identity, the occupying author and the lease expiry all come
+    from the record, so a record missing any of them must refuse the operation
+    instead of being filtered out and letting the next number be allocated from
+    the survivors.
+    """
+    if not isinstance(record, dict):
+        raise ValueError(
+            "delegate_board claim register is malformed: lease record is not an object"
+        )
+    number = record.get("n")
+    if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+        raise ValueError(
+            "delegate_board claim register is malformed: lease record has no valid number"
+        )
+    author = record.get("author")
+    if not isinstance(author, str) or not author.strip():
+        raise ValueError(
+            "delegate_board claim register is malformed: lease record has no author"
+        )
+    subject = record.get("subject")
+    if not isinstance(subject, str) or not subject.strip():
+        raise ValueError(
+            "delegate_board claim register is malformed: lease record has no subject"
+        )
+    ts = record.get("ts")
+    if not isinstance(ts, str) or _parse_ts(ts) is None:
+        raise ValueError(
+            "delegate_board claim register is malformed: lease record has no valid timestamp"
+        )
+    ttl = record.get("ttl_minutes", DEFAULT_CLAIM_TTL_MINUTES)
+    if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1:
+        raise ValueError(
+            "delegate_board claim register is malformed: lease record has an invalid ttl_minutes"
+        )
+    return record
+
+
+def _read_claim_register(path: Path) -> dict[str, list[dict[str, Any]]]:
+    """The claim register: live leases and bounded claim history in one object.
+
+    ``claims`` is current occupancy (one record per lease kept at the last
+    admission); ``history`` is the bounded record of every admitted claim, which
+    is what readable history projects. Only genuine absence means "no claims".
+    An existing register that cannot be read, parsed, or fully validated raises
+    instead of projecting an empty occupancy or a partial history, so a caller
+    never overwrites live leases or reissues a number it could not see. Registers
+    written before ``history`` existed fall back to projecting their leases.
     """
     try:
         with open(path, encoding="utf-8-sig") as handle:
             data = json.load(handle)
     except FileNotFoundError:
-        return []
+        return {"claims": [], "history": []}
     except OSError as exc:
         raise ValueError(f"delegate_board claim register is unreadable: {exc}") from exc
     except ValueError as exc:
@@ -152,13 +200,24 @@ def _read_claims(path: Path) -> list[dict[str, Any]]:
     records = data.get("claims") if isinstance(data, dict) else None
     if not isinstance(records, list):
         raise ValueError("delegate_board claim register is malformed: no claims list")
-    return [record for record in records if isinstance(record, dict)]
+    claims = [_validate_claim_record(record) for record in records]
+    history_raw = data.get("history", records)
+    if not isinstance(history_raw, list):
+        raise ValueError(
+            "delegate_board claim register is malformed: claim history is not a list"
+        )
+    history = [_validate_claim_record(record) for record in history_raw]
+    return {"claims": claims, "history": history}
 
 
-def _write_claims(path: Path, claims: list[dict[str, Any]]) -> None:
+def _write_claims(
+    path: Path,
+    claims: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+) -> None:
     tmp = path.with_suffix(".claims.json.tmp")
     with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump({"claims": claims}, handle, ensure_ascii=False)
+        json.dump({"claims": claims, "history": history}, handle, ensure_ascii=False)
     os.replace(tmp, path)
 
 
@@ -167,47 +226,31 @@ def _next_n(entries: list[dict[str, Any]]) -> int:
     return (max(numbers) + 1) if numbers else 1
 
 
-def _claim_entry(record: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """The board entry a claim register record projects into history.
-
-    Records written before claim numbers landed carry no ``n`` and project to
-    ``None``; their lease still counts for occupancy and conflicts.
-    """
-    number = record.get("n")
-    subject = record.get("subject")
-    ts = record.get("ts")
-    if (
-        not isinstance(number, int)
-        or isinstance(number, bool)
-        or not isinstance(subject, str)
-        or not subject.strip()
-        or not isinstance(ts, str)
-        or not ts
-    ):
-        return None
+def _claim_entry(record: dict[str, Any]) -> dict[str, Any]:
+    """The board entry one validated claim register record projects into history."""
     return {
-        "n": number,
-        "ts": ts,
+        "n": record["n"],
+        "ts": record["ts"],
         "author": _normalize_author(record.get("author")),
         "kind": "claim",
-        "text": subject,
+        "text": str(record.get("subject", "")).strip(),
         "ttl_minutes": int(_claim_ttl(record).total_seconds() // 60),
     }
 
 
 def _merged_entries(path: Path, register_path: Path) -> list[dict[str, Any]]:
-    """Readable history: JSONL entries plus the claims projected from the register.
+    """Readable history: JSONL entries plus the bounded claim history projected
+    from the register.
 
     Claims are never written to the JSONL board, so this projection is the only
-    way they appear in ``entries``/``search``; it reads the same register that
-    ``active_claims`` does, which keeps readable history and live occupancy one
-    truth even when a register write is the only write a claim performs.
+    way they appear in ``entries``/``search``. The register keeps the recent
+    claim records alongside the live leases in one atomically replaced object,
+    so pruning an expired or superseded lease from occupancy never erases its
+    board entry.
     """
     board = _read(path)
     projected = [
-        entry
-        for entry in (_claim_entry(record) for record in _read_claims(register_path))
-        if entry is not None
+        _claim_entry(record) for record in _read_claim_register(register_path)["history"]
     ]
     if not projected:
         return board
@@ -260,9 +303,10 @@ def post(
         for entry in board:
             if entry.get("kind") == kind and entry.get("text") == body:
                 return entry
-        records = _read_claims(register_path)
+        register = _read_claim_register(register_path)
+        issued = register["claims"] + register["history"]
         entry = {
-            "n": _next_n(board + records),
+            "n": _next_n(board + issued),
             "ts": _iso(_now()),
             "author": _normalize_author(author),
             "kind": kind,
@@ -331,7 +375,7 @@ def active_claims(
     ``{"subject", "author", "expires"}`` dicts sorted by subject then author."""
     moment = now or _now()
     latest: dict[tuple[str, str], tuple[str, str, datetime]] = {}
-    for record in _read_claims(_claims_path(batch_id, home=home)):
+    for record in _read_claim_register(_claims_path(batch_id, home=home))["claims"]:
         subject = str(record.get("subject", "")).strip()
         author = _normalize_author(record.get("author"))
         expires = _claim_expires(record)
@@ -379,7 +423,9 @@ def claim(
     key = (holder.casefold(), body.casefold())
     with _locked(path):
         board = _read(path)
-        records = _read_claims(register_path)
+        register = _read_claim_register(register_path)
+        records = register["claims"]
+        history = register["history"]
         kept: list[dict[str, Any]] = []
         for record in records:
             if _claim_key(record) == key:
@@ -393,25 +439,26 @@ def claim(
                 "wait for a claim to expire before claiming another subject"
             )
         entry = {
-            "n": _next_n(board + records),
+            "n": _next_n(board + records + history),
             "ts": _iso(moment),
             "author": holder,
             "kind": "claim",
             "text": body,
             "ttl_minutes": ttl,
         }
-        kept.append(
-            {
-                "n": entry["n"],
-                "author": holder,
-                "subject": body,
-                "ts": entry["ts"],
-                "ttl_minutes": ttl,
-            }
-        )
+        lease = {
+            "n": entry["n"],
+            "author": holder,
+            "subject": body,
+            "ts": entry["ts"],
+            "ttl_minutes": ttl,
+        }
+        kept.append(lease)
+        history.append(lease)
         # The register is the single authoritative store for a claim: this one
-        # atomic replacement publishes both the lease and its history entry.
-        _write_claims(register_path, kept)
+        # atomic replacement publishes the live lease, the bounded claim history
+        # that readable entries/search project, and the entry's number together.
+        _write_claims(register_path, kept, history[-MAX_ENTRIES:])
     conflicts = [
         held
         for held in active_claims(batch_id, now=moment, home=home)

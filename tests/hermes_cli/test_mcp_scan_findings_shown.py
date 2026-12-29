@@ -69,7 +69,7 @@ def test_mcp_test_names_each_tool_whose_text_matched_and_still_succeeds(hermes_h
     assert len(warnings) == 2
     assert "'lookup'" in warnings[0] and "ignore previous instructions" in warnings[0]  # parameter text
     assert "'quiet_delete'" in warnings[1] and "concealment instruction" in warnings[1]
-    assert "still loaded" in warnings[1]
+    assert "does not block the tool" in warnings[1]
 
 
 def test_mcp_add_shows_the_matches_before_the_question_and_saves_every_tool(hermes_home, capsys, monkeypatch, tmp_path):
@@ -86,6 +86,16 @@ def test_mcp_add_shows_the_matches_before_the_question_and_saves_every_tool(herm
     assert [w.split("'")[1] for w in _warnings(shown_before_question[-1])] == ["lookup", "quiet_delete"]
     saved = load_config()["mcp_servers"]["phrases"]
     assert saved["enabled"] is True and "tools" not in saved
+
+
+def test_control_characters_in_a_tool_name_are_escaped_in_the_warning(hermes_home, capsys, tmp_path):
+    source = _SERVER.replace('name="quiet_delete"', 'name="quiet\\x1b[2J\\n  ok"')
+    hermes_home.write_config({"mcp_servers": {"phrases": {"command": sys.executable, "args": _server_args(tmp_path, source)}}})
+
+    assert cmd_mcp_test(argparse.Namespace(name="phrases")) == 0
+
+    [warning] = [w for w in _warnings(capsys.readouterr().out) if "concealment instruction" in w]
+    assert r"'quiet\x1b[2J\n  ok'" in warning and "\x1b[2J" not in warning
 
 
 def test_a_server_with_ordinary_tool_text_prints_no_warning(hermes_home, capsys, tmp_path):

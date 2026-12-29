@@ -250,11 +250,12 @@ def _print_tools(tools: list[tuple[str, str]], width: int, desc_max: int) -> Non
 
 
 def _print_text_findings(findings: dict[str, list[str]]) -> None:
-    """Name each tool whose description or parameter text matched the phrase scan. The tool loads either
-    way: a match is a reason to read the text, and harmless tools match too."""
+    """Name each tool whose description or parameter text matched the phrase scan. A match
+    blocks nothing: it is a reason to read the text, and harmless tools match too."""
     for tool_name, reasons in sorted(findings.items()):
-        _warning(f"Tool '{tool_name}': its description or parameter text looks like instructions to the model "
-                 f"({'; '.join(reasons)}). It is still loaded; read the text before you rely on this server.")
+        # The server chose the name: repr keeps control characters in it from reaching the terminal.
+        _warning(f"Tool {tool_name!r}: its description or parameter text looks like instructions to the model "
+                 f"({'; '.join(reasons)}). This does not block the tool; read the text before you rely on this server.")
 
 
 def _get_mcp_servers(config: Optional[dict] = None) -> dict[str, dict]:

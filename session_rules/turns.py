@@ -26,6 +26,7 @@ from session_rules.summary_markers import (
 from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
 )
+from session_rules.steer_media import show_steer_images
 from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
@@ -180,8 +181,9 @@ def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:
     Rows written while the current-turn anchor sat on the steer (#132165) hold the turn's prompt in ``content``
     and the marker only in the ``api_content`` sidecar."""
     sidecar = message.get("api_content")
-    return steer_marker_text(flatten_message_text(message.get("content"))) or (
+    words = steer_marker_text(flatten_message_text(message.get("content"))) or (
         steer_marker_text(sidecar) if isinstance(sidecar, str) else None)
+    return words and show_steer_images(words)  # an image it carries as its ref, not the note the model reads
 
 
 def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:

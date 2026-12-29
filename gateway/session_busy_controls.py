@@ -306,14 +306,12 @@ def steer_media_text(text, paths, mimes):
     fallback a text-mode inbound turn gets: images point at ``vision_analyze``, audio files and videos
     reuse the inbound path notes (``GatewayInboundMixin._prepend_inbound_media_file_notes``)."""
     from gateway.run_inbound import GatewayInboundMixin
+    from session_rules.steer_media import steer_image_note
     images = [path for path, mime in zip(paths, mimes) if mime.startswith('image/')]
     audio = [path for path, mime in zip(paths, mimes) if mime.startswith('audio/')]
     video = [path for path, mime in zip(paths, mimes) if mime.startswith('video/')]
     notes = GatewayInboundMixin._prepend_inbound_media_file_notes('', audio, video).strip()
-    image_notes = '\n\n'.join(
-        f"[The user attached an image with this message. It is saved at: {path}. Its content is not "
-        f"inlined here: look at it yourself with vision_analyze using image_url: {path} instead of asking "
-        f"the user to describe it.]" for path in images)
+    image_notes = '\n\n'.join(map(steer_image_note, images))
     return '\n\n'.join(part for part in (image_notes, notes, text.strip()) if part)
 
 

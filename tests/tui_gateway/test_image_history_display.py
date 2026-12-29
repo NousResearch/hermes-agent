@@ -59,3 +59,18 @@ def test_unavailable_or_mismatched_image_keeps_inline_payload(tmp_path):
     assert url in server._history_to_messages([row])[0]["text"]
     image.unlink()
     assert url in server._history_to_messages([row])[0]["text"]
+
+
+def test_steered_image_shows_as_the_image_not_the_note_the_model_reads():
+    """A screenshot sent into a running turn is stored as a path note; both transcript reads show it as the
+    ``@image:`` ref an ordinary turn's image has."""
+    from agent.prompt_builder import steer_user_row
+    from gateway.session_busy_controls import steer_media_text
+    from hermes_cli.web_routers.sessions import _project_for_display
+
+    path = "/home/u/native inputs/shot.png"
+    row = steer_user_row(steer_media_text("match this", [path], ["image/png"]))
+    shown = f"match this\n@image:`{path}`"
+    assert server._history_to_messages([row])[0]["text"] == shown
+    assert _project_for_display([row])[0]["display_content"] == shown
+    assert path in row["content"] and "vision_analyze" in row["content"]

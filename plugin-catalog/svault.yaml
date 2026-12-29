@@ -7,7 +7,7 @@ tier: community
 category: tools
 maintainer: Sky
 capabilities:
-  tools:
+  provides_tools:
     - svault_agent_new
     - svault_agent_list
     - svault_encrypt
@@ -16,7 +16,7 @@ capabilities:
     - svault_decrypt
     - svault_reveal
     - svault_list
-  hooks:
+  provides_hooks:
     - pre_tool_call
 requires_hermes: ">=0.22.5"
 version: "1.1.0"

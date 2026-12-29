@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import stat
 import threading
 from pathlib import Path
 from typing import Dict, Optional
@@ -76,15 +77,19 @@ def get_managed_dir() -> Optional[Path]:
 
 def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
-    which must not read as "no managed scope". Nor must a link whose target is missing."""
+    which must not read as "no managed scope". Nor must a link whose target is missing, or
+    something there that is not a directory."""
     path = configured_managed_dir()
     if path is None:
         return
     try:
-        path.stat()
+        mode = path.stat().st_mode
     except (FileNotFoundError, NotADirectoryError):
         if path.is_symlink():
             raise
+        return
+    if not stat.S_ISDIR(mode):
+        raise NotADirectoryError(f"managed directory {path} is not a directory")
 
 
 def invalidate_managed_cache() -> None:

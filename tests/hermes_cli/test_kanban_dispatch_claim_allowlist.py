@@ -305,6 +305,55 @@ def test_managed_link_without_its_target_is_not_an_absent_policy(
         assert spawned == [tid]
 
 
+@pytest.mark.parametrize("shape", ["file", pytest.param("link_to_file", marks=pytest.mark.platforms("posix"))])
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "cached"])
+def test_managed_dir_that_is_not_a_directory_is_not_an_absent_policy(
+    kanban_home, all_assignees_spawnable, monkeypatch, shape, warm,
+):
+    """Something other than a directory sits where the managed directory is configured: the
+    administrator's list is unknown and no card is claimed. Nothing at the path is no managed policy."""
+    (kanban_home / "config.yaml").write_text("kanban: {dispatch_profiles: [default]}\n", encoding="utf-8")
+    good, plain, managed = (kanban_home / name for name in ("good", "plain", "managed"))
+    good.mkdir()
+    (good / "config.yaml").write_text("kanban: {dispatch_profiles: [sage]}\n", encoding="utf-8")
+    plain.write_text("not a directory\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    spawned = []
+
+    def spawn(task, _workspace, board=None):
+        spawned.append(task.id)
+        return 4242
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="foreign card", assignee="default")
+
+        def assert_refused(summary):
+            assert kbd.dispatch_profile_allowlist_summary().startswith(summary)
+            assert kbd.has_spawnable_ready(conn) is False
+            assert kbd.dispatch_once(conn, spawn_fn=spawn).skipped_nonspawnable == [tid]
+            task = kb.get_task(conn, tid)
+            assert (task.status, task.claim_lock, spawned) == ("ready", None, [])
+            assert "claimed" not in [e.kind for e in kb.list_events(conn, tid)]
+
+        if warm:
+            good.rename(managed)
+            assert_refused("sage")
+            managed.rename(good)
+        if shape == "file":
+            managed.write_text("not a directory\n", encoding="utf-8")
+        else:
+            managed.symlink_to(plain)
+        assert_refused("none (fail-closed")
+        managed.unlink()
+        good.rename(managed)
+        assert_refused("sage")
+
+        managed.rename(good)
+        assert kbd.dispatch_profile_allowlist_summary() == "default"
+        kbd.dispatch_once(conn, spawn_fn=spawn)
+        assert spawned == [tid]
+
+
 @pytest.mark.parametrize("body, expected", [
     ("kanban: {dispatch_profiles: [sage]}\n", "sage"),
     ("model: {default: pinned}\n", "default"),

@@ -250,30 +250,6 @@ _SPILL_DIR = os.environ.get("HERMES_KERNEL_SPILL_DIR", "")
 _SPILL_CAP = {_RUNNER_SPILL_CHARS}
 _PARENT_PROCESS_HANDLE = os.environ.pop("HERMES_KERNEL_PARENT_PROCESS_HANDLE", "")
 
-# Anything a cell spawns inherits this process's env, and pip treats a site-packages
-# directory on PYTHONPATH as an environment it may uninstall from — so one
-# `other-env/bin/pip install "pydantic<2.10"` inside a cell could strip the gateway's
-# own pin out of the runtime venv and crash-loop it on the next restart (#155952).
-# sys.path was fixed from PYTHONPATH at startup, so the kernel keeps importing normally and
-# only the inherited env changes. An operator-supplied entry (a project venv, a user lib
-# directory) is left alone: the parent names exactly the tree it injected.
-_STRIP_PP = os.environ.pop("HERMES_CHILD_STRIP_PYTHONPATH", "")
-if _STRIP_PP:
-    _norm = os.path.normcase(os.path.realpath(_STRIP_PP))
-    # An empty PYTHONPATH component is load-bearing — CPython resolves it to the current
-    # working directory — so only the entry the parent named is removed, never a blank one.
-    _pp = [
-        entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
-        if not (entry and os.path.normcase(os.path.realpath(entry)) == _norm)
-    ]
-    if any(_pp):
-        os.environ["PYTHONPATH"] = os.pathsep.join(_pp)
-    else:
-        os.environ.pop("PYTHONPATH", None)
-# PYTHONHOME re-roots the whole stdlib for a child and stops a cell's venv from being the
-# one pip computes; nothing in a cell needs it.
-os.environ.pop("PYTHONHOME", None)
-
 
 def _start_parent_process_watchdog():
     """Exit when the exact Windows parent process object is signaled.
@@ -344,6 +320,14 @@ _real_stdout = sys.stdout
 _raw_stderr = os.dup(2)  # a cell may point fd 2 elsewhere
 
 {RUNNER_CELL_SOURCE}
+# sys.path is built, so cells keep importing Hermes's packages. Their child processes must not inherit
+# them: another environment's pip uninstalls what it finds on PYTHONPATH, and another Python version loads
+# compiled modules it cannot use.
+_RUNTIME_PACKAGES = os.environ.pop("HERMES_KERNEL_RUNTIME_PACKAGES", "")
+if _RUNTIME_PACKAGES:
+    os.environ["PYTHONPATH"] = os.pathsep.join(
+        part for part in os.environ.get("PYTHONPATH", "").split(os.pathsep) if part != _RUNTIME_PACKAGES)
+
 
 def _spill(text, spill_name):
     """Best-effort: write the FULL clipped stdout to disk, return its path or ""."""

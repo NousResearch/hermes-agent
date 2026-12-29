@@ -88,3 +88,40 @@ def test_packed_dependency_imports_in_kernel(runtime_dependency, monkeypatch, ne
         "import packed_fixture\nprint(packed_fixture.VALUE)", task_id="pm-packed-import"))
     assert result["status"] == "success", result
     assert "packed-dependency" in result["output"]
+
+
+@pytest.mark.parametrize("mode", ["strict", "project"])
+def test_processes_a_cell_starts_do_not_inherit_the_runtime_packages(runtime_dependency, tmp_path, monkeypatch, mode):
+    """Another environment's pip would uninstall from that directory (#155952). The user's own entries stay, the
+    empty one (the current directory) included, and a relative one still follows a terminal ``cd``."""
+    from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+    user_lib = str(tmp_path / "user-lib")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(runtime_dependency), "", "lib", user_lib]))
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"mode": mode, "timeout": 15})
+    for name in ("one", "two"):
+        (tmp_path / name / "lib").mkdir(parents=True)
+        (tmp_path / name / "lib" / "where.py").write_text(f"VALUE = {name!r}\n", encoding="utf-8")
+
+    def run(code):
+        result = json.loads(code_execution_tool.execute_code(code, task_id="pm-child-path"))
+        assert result["status"] == "success", result
+        return result["output"]
+
+    try:
+        record_session_cwd("pm-child-path", str(tmp_path / "one"))
+        child = json.loads(run(
+            "import json, os, subprocess, sys\nimport pm_fixture_dependency\n"
+            "print(subprocess.run([sys.executable, '-c', 'import json, os; print(json.dumps(dict(os.environ)))'],"
+            " capture_output=True, text=True, check=True).stdout)"))
+        entries = child["PYTHONPATH"].split(os.pathsep)
+        assert str(runtime_dependency) not in entries
+        assert entries[-3:] == ["", "lib", user_lib]
+        assert not any(str(runtime_dependency) in value for value in child.values())
+        if mode == "project":
+            record_session_cwd("pm-child-path", str(tmp_path / "two"))
+            assert "two runtime-dependency" in run(
+                "import where\nprint(where.VALUE, __import__('pm_fixture_dependency').VALUE)")
+    finally:
+        shutdown_all_kernels()
+        clear_session_cwd("pm-child-path")

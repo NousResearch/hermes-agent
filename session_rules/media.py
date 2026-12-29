@@ -20,6 +20,11 @@ HOSTED_DOCUMENT_LINE = '\n[Shared attachment] file: '
 _HOSTED_DOCUMENT_RE = re.compile(re.escape(HOSTED_DOCUMENT_LINE) + r'([^\n]+)\n')
 
 
+def names_hosted_document(text, tail):
+    """*text* (raw, or the JSON of structured content) names the file ending in *tail* on a hosted document line."""
+    return re.search(re.escape(HOSTED_DOCUMENT_LINE.lstrip('\n')) + r'[^\n]*' + re.escape(tail), text) is not None
+
+
 def hosted_document_references(request_id, payload, media_root):
     """Retained document references a hosted admission's prompt names (``[]`` for other rows).
 

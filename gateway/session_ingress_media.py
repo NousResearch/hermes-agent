@@ -46,7 +46,7 @@ _releases = {}
 # Unadmitted captures (``/steer``, side agents, ``/review``/``/refine`` files): no admission row holds
 # them, and their consumer can outlive the request (a background reviewer), so each path is held
 # against every release until main's media age passes (path -> expiry). ``sweep_settled_media``'s
-# orphan pass collects them once that age passes and nothing names them.
+# orphan pass collects them once that age passes.
 _holds = {}
 
 
@@ -727,9 +727,9 @@ def _aged_tool_images(store, cutoff):
 
 def _sweep_unadmitted_media(store, cutoff, *, settled):
     """Aged retained files no settled admission lists (an unadmitted ``/steer``/side/command capture,
-    or a capture whose admission never committed): released only when no live admission, transcript
-    row, lease or hold names them, so hosted documents and anything a transcript still tells an agent
-    to open stay. API images keep their own collector. Enumerates the ACTIVE home's media root, so a
+    or a capture whose admission never committed): released once no live admission, lease or hold names
+    them, whatever the transcript says, like a settled one (``sweep_settled_media``): a steer's own row
+    always names its file. A hosted document stays while a transcript names it. API images keep their own collector. Enumerates the ACTIVE home's media root, so a
     store of another profile collects nothing (``collect_unheld_api_images``). An encode finished after
     its video was released goes too: nothing else would find it."""
     from hermes_constants import get_hermes_home
@@ -756,7 +756,11 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
                     encode.unlink()
     except OSError:
         return 0
-    return release_unheld_media(store, orphans) if orphans else 0
+    if not orphans:
+        return 0
+    _, hosted = store.admissions.history_mentions(orphans, hosted_only=True)
+    return release_unheld_media(store, [orphan for orphan in orphans if orphan['path'] not in hosted],
+                                retain_history=False)
 
 
 def collect_unheld_api_images(store):

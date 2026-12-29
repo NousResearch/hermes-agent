@@ -80,6 +80,13 @@ def test_history_mentions_and_the_watermark(backend, scope_a):
     second = store.messages.append(SESSION, NewMessage(role="assistant", content=[{"type": "text", "text": "x"}]))
     watermark, mentioned = store.admissions.history_mentions([image, _ref("other.png")])
     assert watermark == int(second) and mentioned == frozenset({image["path"]})
+    # CONTRACT: hosted_only counts a hosted room's document line alone, in plain and structured content.
+    for content in (f"q{HOSTED_DOCUMENT_LINE}/m/{DIGEST}/doc.pdf\n",
+                    [{"type": "text", "text": f"q{HOSTED_DOCUMENT_LINE}/m/{DIGEST}/list.pdf\n"}]):
+        second = store.messages.append(SESSION, NewMessage(role="user", content=content))
+    documents = [_ref("doc.pdf"), _ref("list.pdf")]
+    assert store.admissions.history_mentions([image, *documents], hosted_only=True) == (
+        int(second), frozenset(document["path"] for document in documents))
     # CONTRACT: with retain_history, only rows above after_id are re-checked inside the write.
     assert _unheld(store, [image], retain_history=True, after_id=int(first)).held == frozenset()
     assert _unheld(store, [image], retain_history=True, after_id=0).held == frozenset({image["path"]})

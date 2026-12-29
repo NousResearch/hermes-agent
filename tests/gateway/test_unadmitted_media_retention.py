@@ -1,7 +1,7 @@
 """Media a ``/steer``, side agent or ``/review``/``/refine`` captures has no admission row: it is held
 against every release while its agent may still read it (a shared content-addressed path settling
 under another admission must not unlink it), and the hourly sweep's orphan pass collects it once
-main's media age passes and nothing names it, so it never leaks."""
+main's media age passes, so it never leaks."""
 import asyncio
 import os
 import threading
@@ -67,7 +67,7 @@ def test_shared_path_survives_another_admissions_release_while_held(home):
         db.close()
 
 
-def test_aged_unadmitted_capture_is_swept_unless_a_transcript_names_it(home):
+def test_aged_unadmitted_capture_is_swept_even_when_a_transcript_names_it(home):
     db = storage_handle(home)
     try:
         seed_session(db, 's', 'telegram')
@@ -93,7 +93,32 @@ def test_aged_unadmitted_capture_is_swept_unless_a_transcript_names_it(home):
         media_module._last_sweep.clear()
         release_admission_media(storage_handle(home), row.admission_id)
         assert not os.path.exists(orphan[0]['path']), 'an unadmitted capture leaked past the media age'
-        assert os.path.exists(named[0]['path']), 'a transcript still tells an agent to open it'
+        assert not os.path.exists(named[0]['path']), 'the note that names it kept it for ever'
+    finally:
+        db.close()
+
+
+def test_a_steered_photo_ages_out_but_a_hosted_document_stays(home):
+    """Its own note names a steered photo for as long as the chat lives, so that cannot hold it; a restart
+    before the media age (the in-memory hold is gone) still keeps it for a side agent or reviewer."""
+    from gateway.platforms.base import get_image_cache_dir
+    from gateway.session_busy_controls import steer_attachments, steer_media_text
+    from gateway.session_hosted_attachments import HOSTED_DOCUMENT_LINE
+    db = storage_handle(home)
+    try:
+        seed_session(db, 's', 'telegram')
+        staged = get_image_cache_dir() / 'img_1.png'
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(b'\x89PNG\r\n\x1a\n' + b'0' * 16)
+        paths, mimes = asyncio.run(steer_attachments(None, [{'path': str(staged), 'mime': 'image/png'}]))
+        hosted = capture_native_media([_staged(b'%PDF-1.4 room')])[0]['path']
+        seed_messages(db, 's', {'role': 'user', 'content': steer_media_text('look', paths, mimes)},
+                      {'role': 'user', 'content': f'read it{HOSTED_DOCUMENT_LINE}{hosted}\n'})
+        media_module._holds.clear()
+        for age_hours, photo_kept in ((23, True), (25, False)):
+            media_module._last_sweep.clear()
+            media_module.sweep_settled_media(db, now=time.time() + age_hours * 3600)
+            assert (os.path.exists(paths[0]), os.path.exists(hosted)) == (photo_kept, True), age_hours
     finally:
         db.close()
 
@@ -104,7 +129,7 @@ def test_the_sweep_collects_an_encode_whose_clip_is_gone(home):
     try:
         seed_session(db, 's', 'telegram')
         clip, gone = (Path(capture_native_media([_staged(data)])[0]['path']) for data in (b'clip', b'gone'))
-        seed_messages(db, 's', {'role': 'user', 'content': f'It is saved at: {clip}.'})
+        hold_unadmitted_media([clip])
         kept, late = media_module.kept_encode_path(clip), media_module.kept_encode_path(gone)
         media_module.release_unheld_media(db, [{'path': str(gone), 'sha256': gone.parent.name}])
         earlier = clip.with_name('.sent.mp4')

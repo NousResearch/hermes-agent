@@ -304,9 +304,9 @@ class SQLiteAdmissionRepository:
         with refused():
             return owner.api_compaction_candidates(self._store.holder())
 
-    def history_mentions(self, references: Sequence[Mapping[str, Any]]) -> tuple[int, frozenset[str]]:
+    def history_mentions(self, references: Sequence[Mapping[str, Any]], *, hosted_only: bool = False) -> tuple[int, frozenset[str]]:
         with refused():
-            watermark, mentioned = media.history_mentions(self._store.holder(), list(references))
+            watermark, mentioned = media.history_mentions(self._store.holder(), list(references), hosted_only=hosted_only)
         return watermark, frozenset(mentioned)
 
     def settled_media(self) -> builtins.list[Sequence[Mapping[str, Any]]]:

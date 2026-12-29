@@ -1626,31 +1626,12 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
         s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
-    from agent.delegated_runtime import get_delegated_runtime
-    spec = get_delegated_runtime(getattr(agent, "api_mode", None))
-    return _delegated_runtime_turn(agent, s, spec) if spec is not None else None
+    from agent.delegated_runtime import prepare_delegated_turn, run_delegated_runtime_turn
 
-
-def _delegated_runtime_turn(agent: Any, s: Any, spec: Any) -> Optional[dict[str, Any]]:
-    """Run one turn via a delegated runtime spec, or None when fallback re-runs it generically."""
-    # A delegated runtime thread takes no api_content sidecar and keeps every input, so only the
-    # spoken-reply note rides it (the reply must be brief); per-turn pre_llm_call context would
-    # pile up there.
-    user_input = s.user_message
-    spoken_reply_note = getattr(s, "_spoken_reply_note", None)
-    if isinstance(user_input, str) and spoken_reply_note:
-        user_input = f"{user_input}\n\n{spoken_reply_note}"
-    delegated_result = spec.run_turn(
-        agent, user_message=user_input, original_user_message=s.original_user_message,
-        messages=s.messages, effective_task_id=s.effective_task_id,
-        should_review_memory=s._should_review_memory, turn_id=s.turn_id,
-    )
-    if spec.activate_fallback is None or not spec.activate_fallback(agent, delegated_result):
-        return delegated_result
-    # Fallback rewrote provider/model/api_mode: retry this user turn generically, keeping accounting.
-    s.api_call_count = int(delegated_result.get("api_calls") or 0)
-    s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
-    return None
+    spec, refused = prepare_delegated_turn(agent, messages=s.messages, api_call_count=getattr(s, "api_call_count", 0))
+    if refused is not None:
+        return refused
+    return run_delegated_runtime_turn(agent, s, spec) if spec is not None else None
 
 
 def _run_conversation_turn(

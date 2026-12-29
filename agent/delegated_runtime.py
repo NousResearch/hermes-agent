@@ -13,6 +13,7 @@ review, and agent teardown) without coupling core to any specific plugin.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import threading
 from dataclasses import dataclass
@@ -100,8 +101,53 @@ class DelegatedRuntimeSpec:
             raise TypeError("DelegatedRuntimeSpec.close_session must be callable or None")
 
 
+class DelegatedRuntimeBinding:
+    """One agent's acquisition of a delegated runtime generation.
+
+    The closed-over :class:`DelegatedRuntimeSpec` owns the session (its
+    ``close_session`` closer) for the lifetime of this acquisition, independent
+    of whether the spec is still published in the discovery registry. The
+    disposal receipt is once-only: whichever release path (cache eviction,
+    ``close()``, fallback, settle-before-successor) consumes it first runs the
+    closer exactly once and detaches the binding from the agent.
+    """
+
+    __slots__ = ("_disposed", "_lock", "generation", "spec")
+
+    def __init__(self, spec: DelegatedRuntimeSpec, generation: int) -> None:
+        self.spec = spec
+        self.generation = generation
+        self._lock = threading.Lock()
+        self._disposed = False
+
+    @property
+    def active(self) -> bool:
+        return not self._disposed
+
+    def claim_disposal(self) -> bool:
+        """Consume the once-only disposal receipt; the first caller gets True."""
+        with self._lock:
+            if self._disposed:
+                return False
+            self._disposed = True
+            return True
+
+    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
+        return (
+            f"DelegatedRuntimeBinding(api_mode={self.spec.api_mode!r}, "
+            f"generation={self.generation}, active={self.active})"
+        )
+
+
 _LOCK = threading.RLock()
 _REGISTRY: dict[str, DelegatedRuntimeSpec] = {}
+# Every api_mode ever published as a delegated runtime (including unregistered
+# plugin modes). A mode in this set with no live registration or binding is
+# refused explicitly at admission instead of falling through to the generic loop.
+_KNOWN_MODES: set[str] = set()
+_BINDING_ATTR = "_delegated_runtime_binding"
+_SETTLED_ATTR = "_delegated_runtime_settled"
+_GENERATION_SEQ = itertools.count(1)
 _BUILTIN_API_MODES: frozenset[str] = frozenset({"codex_app_server"})
 _CORE_NON_DELEGATED_API_MODES: frozenset[str] = frozenset(
     {"chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse"}
@@ -119,6 +165,7 @@ def _register_builtin_delegated_runtime(spec: DelegatedRuntimeSpec) -> None:
     """Internal helper used only at module initialization for built-in runtimes."""
     with _LOCK:
         _REGISTRY[spec.api_mode] = spec
+        _KNOWN_MODES.add(spec.api_mode)
 
 
 def register_delegated_runtime(
@@ -148,6 +195,7 @@ def register_delegated_runtime(
         if existing is not None and not replace:
             raise ValueError(f"Delegated runtime {mode!r} is already registered")
         _REGISTRY[mode] = spec
+        _KNOWN_MODES.add(mode)
     return spec
 
 
@@ -201,18 +249,196 @@ def is_builtin_delegated_runtime(api_mode: Optional[str]) -> bool:
     return mode in _BUILTIN_API_MODES if mode is not None else False
 
 
+def is_known_delegated_runtime_mode(api_mode: Optional[str]) -> bool:
+    """Return ``True`` when *api_mode* was ever published as a delegated runtime."""
+    mode = _normalize_mode(api_mode)
+    if mode is None:
+        return False
+    with _LOCK:
+        return mode in _KNOWN_MODES
+
+
+def get_delegated_runtime_binding(agent: Any) -> Optional[DelegatedRuntimeBinding]:
+    """Return the agent's live acquired runtime generation, or ``None``."""
+    binding = getattr(agent, _BINDING_ATTR, None)
+    if isinstance(binding, DelegatedRuntimeBinding) and binding.active:
+        return binding
+    return None
+
+
+def _agent_attr_dict(agent: Any) -> Optional[dict[str, Any]]:
+    namespace = getattr(agent, "__dict__", None)
+    return namespace if isinstance(namespace, dict) else None
+
+
+def _settled_spec_ids(agent: Any) -> set[int]:
+    namespace = _agent_attr_dict(agent)
+    if namespace is None:
+        return set()
+    settled = namespace.get(_SETTLED_ATTR)
+    if not isinstance(settled, set):
+        settled = set()
+        namespace[_SETTLED_ATTR] = settled
+    return settled
+
+
+def _dispose_binding(agent: Any, binding: DelegatedRuntimeBinding) -> bool:
+    """Consume *binding*'s once-only disposal receipt and run its closer once."""
+    if not binding.claim_disposal():
+        return False
+    _settled_spec_ids(agent).add(id(binding.spec))
+    namespace = _agent_attr_dict(agent)
+    if namespace is not None and namespace.get(_BINDING_ATTR) is binding:
+        namespace.pop(_BINDING_ATTR, None)
+    close_fn = binding.spec.close_session
+    if close_fn is None:
+        return True
+    try:
+        close_fn(agent)
+    except Exception:
+        logger.debug(
+            "Delegated runtime %s close_session failed", binding.spec.api_mode, exc_info=True
+        )
+    return True
+
+
+def acquire_delegated_runtime(
+    agent: Any, spec: Optional[DelegatedRuntimeSpec] = None
+) -> Optional[DelegatedRuntimeBinding]:
+    """Bind *agent* to the delegated runtime *spec* (or its current registry spec).
+
+    An agent that already holds a live acquisition stays on that generation
+    (drain-old): a successor published under the same mode serves new agents and
+    never inherits the old agent's session. Passing a different explicit *spec*
+    for an agent already bound settles the previous owner first.
+    """
+    mode = _normalize_mode(getattr(agent, "api_mode", None))
+    existing = getattr(agent, _BINDING_ATTR, None)
+    if isinstance(existing, DelegatedRuntimeBinding) and existing.active:
+        if existing.spec.api_mode == (mode or existing.spec.api_mode) and (
+            spec is None or spec is existing.spec
+        ):
+            return existing
+        _dispose_binding(agent, existing)
+    if spec is None:
+        spec = get_delegated_runtime(mode)
+    if spec is None:
+        return None
+    if mode is not None and spec.api_mode != mode:
+        return None
+    _settled_spec_ids(agent).discard(id(spec))
+    binding = DelegatedRuntimeBinding(spec, next(_GENERATION_SEQ))
+    namespace = _agent_attr_dict(agent)
+    if namespace is None:
+        return None
+    namespace[_BINDING_ATTR] = binding
+    return binding
+
+
+def release_delegated_runtime(agent: Any) -> bool:
+    """Settle *agent*'s acquired runtime (e.g. after fallback); closer runs once."""
+    binding = getattr(agent, _BINDING_ATTR, None)
+    if not isinstance(binding, DelegatedRuntimeBinding):
+        return False
+    return _dispose_binding(agent, binding)
+
+
+def delegated_runtime_for_agent(
+    agent: Any, api_mode: Optional[str] = None
+) -> Optional[DelegatedRuntimeSpec]:
+    """Resolve the delegated runtime governing *agent* (bound generation wins).
+
+    When *api_mode* is given (a mode the agent is about to use), the agent's
+    binding only applies while it names that same mode.
+    """
+    target = _normalize_mode(api_mode)
+    if target is None:
+        target = _normalize_mode(getattr(agent, "api_mode", None))
+    binding = get_delegated_runtime_binding(agent)
+    if binding is not None and (target is None or binding.spec.api_mode == target):
+        return binding.spec
+    return get_delegated_runtime(target)
+
+
+def is_agent_delegated_runtime(agent: Any) -> bool:
+    """True when *agent*'s runtime is a delegated runtime or an unavailable known one."""
+    if delegated_runtime_for_agent(agent) is not None:
+        return True
+    return is_known_delegated_runtime_mode(getattr(agent, "api_mode", None))
+
+
+def prepare_delegated_turn(
+    agent: Any, *, messages: Any, api_call_count: int = 0
+) -> tuple[Optional[DelegatedRuntimeSpec], Optional[dict[str, Any]]]:
+    """Resolve and bind the agent's runtime for one turn.
+
+    Returns ``(spec, None)`` for a delegated turn, ``(None, refusal_result)``
+    when the agent's mode was a delegated runtime whose registration vanished
+    before admission (explicit refusal, never generic fall-through), or
+    ``(None, None)`` for a core mode.
+    """
+    mode = getattr(agent, "api_mode", None)
+    spec = delegated_runtime_for_agent(agent, mode)
+    if spec is not None:
+        acquire_delegated_runtime(agent, spec)
+        return spec, None
+    if is_known_delegated_runtime_mode(mode):
+        message = (
+            f"Delegated runtime {mode!r} is no longer registered; refusing this turn "
+            "until the plugin is reloaded or the agent switches API mode."
+        )
+        return None, {
+            "final_response": message, "messages": messages,
+            "api_calls": int(api_call_count or 0), "completed": False,
+            "failed": True, "error": message,
+            "exit_reason": "delegated_runtime_unavailable",
+        }
+    return None, None
+
+
+def run_delegated_runtime_turn(agent: Any, state: Any, spec: DelegatedRuntimeSpec) -> Optional[dict[str, Any]]:
+    """Run one turn via a delegated runtime spec, or None when fallback re-runs it generically."""
+    # A delegated runtime thread takes no api_content sidecar and keeps every input, so only the
+    # spoken-reply note rides it (the reply must be brief); per-turn pre_llm_call context would
+    # pile up there.
+    user_input = state.user_message
+    spoken_reply_note = getattr(state, "_spoken_reply_note", None)
+    if isinstance(user_input, str) and spoken_reply_note:
+        user_input = f"{user_input}\n\n{spoken_reply_note}"
+    delegated_result = spec.run_turn(
+        agent, user_message=user_input, original_user_message=state.original_user_message,
+        messages=state.messages, effective_task_id=state.effective_task_id,
+        should_review_memory=state._should_review_memory, turn_id=state.turn_id,
+    )
+    if spec.activate_fallback is None or not spec.activate_fallback(agent, delegated_result):
+        return delegated_result
+    # Fallback rewrote provider/model/api_mode: settle the acquired runtime generation
+    # (its closer runs once) and retry this user turn generically, keeping accounting.
+    release_delegated_runtime(agent)
+    from agent.conversation_loop import _sync_failover_system_message
+
+    state.api_call_count = int(delegated_result.get("api_calls") or 0)
+    state.active_system_prompt = _sync_failover_system_message(agent, None, state.active_system_prompt)
+    return None
+
+
 def close_delegated_runtime_sessions(agent: Any) -> None:
     """Invoke every registered runtime's ``close_session(agent)`` hook safely.
 
-    Runs across all registered specs (not just ``agent.api_mode``) so a session
-    opened before a fallback/model switch or attached to a bare agent shell is
-    still released. Failures in one runtime never block cleanup of others.
+    The agent's acquired generation is released first — even after its spec was
+    unregistered — by consuming its once-only disposal receipt. The registry
+    census then covers remaining registered specs (a session opened before a
+    fallback/model switch or attached to a bare agent shell), skipping any
+    spec whose acquired closer was already consumed for this agent generation.
+    Failures in one runtime never block cleanup of others.
     """
+    release_delegated_runtime(agent)
+    settled = _settled_spec_ids(agent)
     with _LOCK:
         specs = tuple(_REGISTRY.values())
     for spec in specs:
         close_fn = spec.close_session
-        if close_fn is None:
+        if close_fn is None or id(spec) in settled:
             continue
         try:
             close_fn(agent)
@@ -296,12 +522,21 @@ _register_builtin_delegated_runtime(_CODEX_APP_SERVER_SPEC)
 
 
 __all__ = [
+    "DelegatedRuntimeBinding",
     "DelegatedRuntimeSpec",
+    "acquire_delegated_runtime",
     "close_delegated_runtime_sessions",
+    "delegated_runtime_for_agent",
     "get_delegated_runtime",
+    "get_delegated_runtime_binding",
+    "is_agent_delegated_runtime",
     "is_builtin_delegated_runtime",
     "is_delegated_runtime",
+    "is_known_delegated_runtime_mode",
+    "prepare_delegated_turn",
     "register_delegated_runtime",
     "registered_delegated_api_modes",
+    "release_delegated_runtime",
+    "run_delegated_runtime_turn",
     "unregister_delegated_runtime",
 ]

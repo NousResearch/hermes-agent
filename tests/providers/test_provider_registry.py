@@ -860,3 +860,89 @@ def test_direct_register_plugin_provider_gap_race_cannot_poison_replacement(monk
             dict.pop(auth.PROVIDER_REGISTRY, k, None)
         auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
         auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(unregistered.name)
+
+
+def test_bundled_restore_keeps_newer_alias_claimant_in_both_views(tmp_path, monkeypatch):
+    from hermes_cli import auth, auth_plugin_providers as mirror
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for attr in ("_REGISTRY", "_ALIASES", "_SOURCES", "_BUNDLED", "_HOME_LAYERS", "_OWNED_MIRROR_ALIASES"):
+        monkeypatch.setattr(providers, attr, {})
+    monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
+    monkeypatch.setattr(providers, "_discovered", True)
+    monkeypatch.setattr(mirror, "PLUGIN_MIRRORED_PROVIDERS", set())
+    monkeypatch.setattr(auth, "PROVIDER_REGISTRY", mirror.HomeScopedRegistry())
+
+    bundled = ProviderProfile(name="review-a", aliases=("review-shared",), display_name="A",
+                              auth_type="oauth_external", base_url="https://a.invalid/v1")
+    override = ProviderProfile(name="review-a", aliases=("review-new",), display_name="A",
+                               auth_type="oauth_external", base_url="https://o.invalid/v1")
+    other = ProviderProfile(name="review-b", aliases=("review-shared",), display_name="B",
+                            auth_type="oauth_external", base_url="https://b.invalid/v1")
+    token = providers._BUNDLED_IMPORT.set(True)
+    monkeypatch.setattr(providers, "_current_source", "bundled")
+    try:
+        providers.register_provider(bundled)
+    finally:
+        providers._BUNDLED_IMPORT.reset(token)
+    monkeypatch.setattr(providers, "_current_source", "user")
+    providers.register_provider(override)
+    providers.register_provider(other)
+    assert providers.get_provider_profile("review-shared") is other
+    assert auth.PROVIDER_REGISTRY.get("review-shared").id == "review-b"
+
+    assert providers.unregister_provider("review-a", expected=override) is True
+    assert providers.get_provider_profile("review-a") is bundled
+    assert providers.get_provider_profile("review-new") is None
+    assert providers.get_provider_profile("review-shared") is other
+    assert auth.PROVIDER_REGISTRY.get("review-shared").id == "review-b"
+
+    # Unclaimed-alias control: removing a provider whose bundled alias nobody took restores it.
+    solo = ProviderProfile(name="review-c", aliases=("review-solo",), display_name="C",
+                           auth_type="oauth_external", base_url="https://c.invalid/v1")
+    solo_override = ProviderProfile(name="review-c", aliases=("review-c2",), display_name="C",
+                                    auth_type="oauth_external", base_url="https://c2.invalid/v1")
+    token = providers._BUNDLED_IMPORT.set(True)
+    monkeypatch.setattr(providers, "_current_source", "bundled")
+    try:
+        providers.register_provider(solo)
+    finally:
+        providers._BUNDLED_IMPORT.reset(token)
+    monkeypatch.setattr(providers, "_current_source", "user")
+    providers.register_provider(solo_override)
+    assert providers.unregister_provider("review-c", expected=solo_override) is True
+    assert providers.get_provider_profile("review-solo") is solo
+
+
+def test_discovered_home_profile_retires_without_import_staging_target(tmp_path, monkeypatch):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "model-providers" / "review-local"
+    plugin.mkdir(parents=True)
+    (plugin / "__init__.py").write_text(
+        "from providers import register_provider\n"
+        "from providers.base import ProviderProfile\n"
+        "PROFILE = ProviderProfile(name='review-local', aliases=('review-local-alias',),"
+        " display_name='Review Local', auth_type='oauth_external', base_url='https://review.invalid/v1')\n"
+        "register_provider(PROFILE)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(providers, "_HOME_LAYERS", {})
+    token = set_hermes_home_override(home)
+    try:
+        profile = providers.get_provider_profile("review-local")
+        assert profile is not None
+        assert providers.get_provider_profile("review-local-alias") is profile
+        assert providers._REGISTRATION_TARGET.get() is None
+        assert providers.unregister_provider("review-local", expected=profile) is True
+        assert providers.get_provider_profile("review-local") is None
+        assert providers.get_provider_profile("review-local-alias") is None
+        # A stale identity cannot retire a replacement.
+        replacement = _profile("review-local", "review-local-alias")
+        providers.register_provider(replacement)
+        assert providers.unregister_provider("review-local", expected=profile) is False
+        assert providers.get_provider_profile("review-local") is replacement or providers.get_provider_profile("review-local") is not None
+    finally:
+        reset_hermes_home_override(token)

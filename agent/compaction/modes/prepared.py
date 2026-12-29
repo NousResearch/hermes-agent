@@ -738,8 +738,8 @@ class PreparedCompaction:
         plan = route_plan_for_agent(agent, compressor=compressor)
         if not plan.prepared_enabled:
             return True  # compression off, or another path (Codex app-server, server-side) owns compaction
-        from agent.delegated_runtime import get_delegated_runtime
-        _delegated_spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+        from agent.delegated_runtime import delegated_runtime_for_agent
+        _delegated_spec = delegated_runtime_for_agent(agent)
         if _delegated_spec is not None and not _delegated_spec.supports_hermes_compaction:
             return True  # a registered delegated runtime owns compaction
         if getattr(agent, "_persist_disabled", False):

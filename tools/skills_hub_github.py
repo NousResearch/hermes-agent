@@ -268,6 +268,7 @@ class GitHubSource(SkillSource):
         self._skillsh_groupings: dict[str, Optional[dict[str, str]]] = {}
         self._rate_limited: bool = False
         self._raw_unusable = False  # raw host unreachable here: later files go straight to the API
+        self._listed_dirs: set = set()  # (repo, ref, path) the Contents API answered with a directory listing
 
     @property
     def is_rate_limited(self) -> bool:  # whether the GitHub API rate limit was hit during operations
@@ -345,6 +346,12 @@ class GitHubSource(SkillSource):
         else:
             for rel_path in referenced:
                 self._add_support_file(repo, _skill_file_path(skill_dir, rel_path), rel_path, files, rel_path)
+            # Without a tree a linked support DIRECTORY can only be fetched as a Contents listing, which
+            # _fetch_file_bytes refuses; installing without it would ship a skill missing those files.
+            if any((repo, None, _skill_file_path(skill_dir, rel_path)) in self._listed_dirs
+                   for rel_path in referenced):
+                logger.warning("Skill links a support directory and the repo tree is unavailable: %s", identifier)
+                return None
             revision = ""
         url = (f"https://github.com/{repo}/tree/{revision}" + (f"/{skill_path}" if skill_path else "")
                if revision else f"https://github.com/{repo}/{skill_path}")
@@ -633,7 +640,16 @@ class GitHubSource(SkillSource):
             f"{_API}/{repo}/contents/{quote(path, safe='/')}", params={"ref": ref} if ref else None,
             headers={**self.auth.get_headers(), "Accept": "application/vnd.github.v3.raw"},
         )
-        return resp.content if resp is not None and resp.status_code == 200 else None
+        if resp is None or resp.status_code != 200:
+            return None
+        # A directory ignores the raw Accept header and answers with its JSON listing; a file (even
+        # a .json one) comes back as application/vnd.github.v3.raw. Never hand a listing back as bytes.
+        content_type = resp.headers.get("content-type")
+        if isinstance(content_type, str) and content_type.startswith("application/json"):
+            self._listed_dirs.add((repo, ref, path))
+            return None
+        self._listed_dirs.discard((repo, ref, path))  # the latest answer wins: a source outlives one fetch
+        return resp.content
 
     def _get_skillsh_groupings(self, repo: str) -> Optional[dict[str, str]]:
         """Repo-root ``skills.sh.json`` groupings flattened to ``{skill_name: title}``. ``skills.sh.json``

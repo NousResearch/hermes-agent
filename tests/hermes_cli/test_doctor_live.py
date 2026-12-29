@@ -12,6 +12,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import ModuleType, SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -64,11 +65,15 @@ def _clean_env(monkeypatch):
     monkeypatch.setattr(doctor_live, "_browser_available", lambda: False)
 
 
-def _audio_status(monkeypatch, kind, provider, section) -> str:
-    """Status of the *kind* check with a real config.yaml, which speech's own key lookup reads too."""
+def _audio_result(monkeypatch, kind, provider, section) -> doctor_live.ProbeResult:
+    """The *kind* check with a real config.yaml, which speech's own key lookup reads too."""
     get_config_path().write_text(json.dumps({kind: {"provider": provider, provider: section}}))
     monkeypatch.setattr("hermes_cli.config.load_config_readonly", load_config_readonly)
-    return {r.name: r.status for r in run_live_checks([])}[kind.upper()]
+    return {r.name: r for r in run_live_checks([])}[kind.upper()]
+
+
+def _audio_status(monkeypatch, kind, provider, section) -> str:
+    return _audio_result(monkeypatch, kind, provider, section).status
 
 
 class TestLiveFlagGating:
@@ -194,6 +199,25 @@ class TestConfiguredOnlySelection:
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "tok-TEST")
         for kind in ("tts", "stt"):
             assert _audio_status(monkeypatch, kind, "openai", {"base_url": remote}) == "skip"
+
+    def test_openai_base_url_skip_says_it_covers_streamed_speech_only(self, monkeypatch):
+        from speech.synthesis.openai_compatible import _resolve_openai_audio_client_config
+
+        monkeypatch.setenv("OPENAI_API_KEY", "tok-TEST")
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example.com/v1")
+        monkeypatch.setattr(doctor_live, "_http_get", lambda *a, **k: pytest.fail("vendor probed"))
+
+        only_env = _audio_result(monkeypatch, "tts", "openai", {})
+        assert only_env.status == "skip"
+        assert "streamed speech only" in only_env.detail and "tts.openai.base_url" in only_env.detail
+        # The host the message names is the one non-streamed speech really calls.
+        assert urlsplit(_resolve_openai_audio_client_config()[1]).hostname in only_env.detail
+
+        explicit = _audio_result(monkeypatch, "tts", "openai", {"base_url": "https://speech.example.com/v1"})
+        monkeypatch.setenv("STT_OPENAI_BASE_URL", "https://speech.example.com/v1")
+        stt = _audio_result(monkeypatch, "stt", "openai", {})
+        for result in (explicit, stt):
+            assert result.status == "skip" and "streamed" not in result.detail
 
     def test_groq_endpoint_is_the_one_transcription_uses(self, monkeypatch):
         monkeypatch.setenv("GROQ_API_KEY", "tok-TEST")

@@ -36,6 +36,8 @@ _KEYED_URL_ENV = {"Firecrawl": "FIRECRAWL_API_URL"}
 _AUDIO_URL_ENV = {("tts", "openai"): "OPENAI_BASE_URL",
                   ("stt", "openai"): "STT_OPENAI_BASE_URL", ("stt", "groq"): "GROQ_BASE_URL",
                   ("stt", "elevenlabs"): "ELEVENLABS_STT_BASE_URL"}
+_STREAMED_ONLY = ("(OPENAI_BASE_URL is for streamed speech only; other speech calls api.openai.com "
+                  "unless tts.openai.base_url is set; the key was not checked)")
 
 
 @dataclass
@@ -148,8 +150,10 @@ def _probe_audio(kind: str, config: dict, timeout: float) -> ProbeResult:
     section = (config.get(kind) or {}).get(provider)
     # Groq transcription reads GROQ_BASE_URL only; a ``stt.groq.base_url`` changes nothing there.
     base_url = section.get("base_url") if isinstance(section, dict) and provider != "groq" else None
-    base_url = str(base_url or "").strip() or os.getenv(_AUDIO_URL_ENV.get((kind, provider), ""), "")
-    skip = _self_hosted(base_url, url)
+    base_url = str(base_url or "").strip()
+    skip = _self_hosted(base_url or os.getenv(_AUDIO_URL_ENV.get((kind, provider), ""), ""), url)
+    if skip and not base_url and (kind, provider) == ("tts", "openai"):
+        skip = _STREAMED_ONLY
     key = os.getenv(env_var, "").strip()
     if not (_speech_has_key(kind, provider, env_var) if skip else key):
         return ProbeResult(name, "warn", f"(provider '{provider}' configured but {env_var} is not set)")

@@ -52,6 +52,12 @@ def insert_session_row_in_transaction(
                END,
                model = COALESCE(sessions.model, excluded.model),
                model_config = CASE
+                   -- Keep unreadable stored data for inspection without failing the upsert.
+                   -- This must precede the JSON functions below: SQLite does not guarantee
+                   -- short-circuit evaluation of AND (#178947).
+                   WHEN sessions.model_config IS NOT NULL
+                        AND NOT json_valid(sessions.model_config)
+                   THEN sessions.model_config
                    WHEN excluded.model_config IS NOT NULL
                         AND json_type(
                             sessions.model_config, '$._reset_from'

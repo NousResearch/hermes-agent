@@ -274,6 +274,8 @@ export const ruOverrides = {
       scheduleTitleNamed: session => `Hermes хочет запланировать задание — ${session}`,
       scheduleEditTitle: 'Hermes хочет изменить запланированное задание',
       scheduleEditTitleNamed: session => `Hermes хочет изменить запланированное задание — ${session}`,
+      spendTitle: 'Hermes хочет запустить платное видео',
+      spendTitleNamed: session => `Hermes хочет запустить платное видео — ${session}`,
       allowAction: 'Разрешить',
       denyAction: 'Запретить',
       inputTitle: 'Требуется ввод',

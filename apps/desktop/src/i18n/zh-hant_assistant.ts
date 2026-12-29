@@ -395,6 +395,11 @@ export const zhHantAssistant = {
         title: '允許此檔案變更？',
         partial: '此變更過長，無法完整顯示：中間部分已省略。'
       },
+      spend: {
+        title: '開始產生這部付費影片嗎？',
+        timedOutSystemLine:
+          '核准逾時——影片未開始，也未扣款。如果仍需要，請讓 Hermes 重試。'
+      },
       schedule: {
         title: '排定此工作？',
         allowSession: '在此對話中允許',

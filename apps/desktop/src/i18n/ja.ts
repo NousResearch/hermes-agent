@@ -294,6 +294,8 @@ export const jaOverrides = {
       scheduleTitleNamed: session => `Hermes がジョブをスケジュールしようとしています — ${session}`,
       scheduleEditTitle: 'Hermes がスケジュール済みジョブを変更しようとしています',
       scheduleEditTitleNamed: session => `Hermes がスケジュール済みジョブを変更しようとしています — ${session}`,
+      spendTitle: 'Hermes が有料動画を開始しようとしています',
+      spendTitleNamed: session => `Hermes が有料動画を開始しようとしています — ${session}`,
       allowAction: '許可',
       denyAction: '拒否',
       inputTitle: '入力が必要です',

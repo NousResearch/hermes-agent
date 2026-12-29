@@ -594,6 +594,8 @@ export const frOverrides = {
       scheduleTitleNamed: session => `Hermes veut planifier une tâche — ${session}`,
       scheduleEditTitle: 'Hermes veut modifier une tâche planifiée',
       scheduleEditTitleNamed: session => `Hermes veut modifier une tâche planifiée — ${session}`,
+      spendTitle: 'Hermes veut lancer une vidéo payante',
+      spendTitleNamed: session => `Hermes veut lancer une vidéo payante — ${session}`,
       allowAction: 'Autoriser',
       denyAction: 'Refuser',
       inputTitle: 'Saisie requise',

@@ -551,6 +551,8 @@ export const en: Translations = {
       scheduleTitleNamed: session => `Hermes wants to schedule a job — ${session}`,
       scheduleEditTitle: 'Hermes wants to change a job',
       scheduleEditTitleNamed: session => `Hermes wants to change a job — ${session}`,
+      spendTitle: 'Hermes wants to start a paid video',
+      spendTitleNamed: session => `Hermes wants to start a paid video — ${session}`,
       allowAction: 'Allow',
       denyAction: 'Deny',
       inputTitle: 'Input needed',

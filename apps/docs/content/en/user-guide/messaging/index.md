@@ -543,6 +543,18 @@ platforms:
 
 A bot sender is admitted only through that platform's `*_ALLOW_BOTS` setting; on the relay, the connector decides who is admitted, and `bot_users` only marks the sender as a bot. Hermes never sends it runtime notices (busy and interrupt acknowledgements, progress, the "not processed" and retry hints, model-fallback and inactivity warnings, failed-delegation notices), only the model's reply, and a bot it is addressed by may still be answered with silence. `gateway.bot_loop_guard` ends the exchange: `max_hops` (default 4) bot messages after your last message, a repeated message counted once, and no answer to a bot answering a reply Hermes delivered to it unless `bot_replies_expect_reply: true`. After a turn fails on billing or authentication (an HTTP 402, an expired or revoked key), no bot message starts a turn in that chat until a human writes (or a turn there succeeds), however long it waits, because each one would fail the same way; a usage limit that says when it resets (a Nous plan window) holds only until that time; `enabled: false` turns the rules off.
 
+**A bot runs a slash command only if a list permits it.** On every platform, a sender known to be a bot (including Slack workflows and Discord webhooks) can run `/help` and `/whoami`, and nothing else until you name it in `allow_admin_from` / `group_allow_admin_from` or allow the command in `user_allowed_commands` / `group_user_allowed_commands` (the [admin lists](#admins-vs-regular-users) below). Without that, Hermes answers *⛔ /new is admin-only here*. The bot's ordinary messages still reach the agent.
+
+```yaml
+platforms:
+  slack:
+    extra:
+      allow_bots: mentions
+      group_user_allowed_commands: [new, approve]   # bots may run these
+```
+
+A commands list without an admin list limits only bots: people keep full access. `group_user_allowed_commands` also counts in DMs while `user_allowed_commands` is unset; `user_allowed_commands: []` permits bots nothing there. A `/loop` that repeats a command runs with the permissions of whoever set it, a bot or a person. Put these lists under the platform's own block, also when the relay delivers its messages. A reaction that answers an approval follows the same rule for accounts in `bot_users`.
+
 ### Admins vs Regular Users
 
 Allowlists answer "can this person reach the bot at all?" The **admin / user split** answers "now that they're in, what are they allowed to do?"
@@ -640,10 +652,16 @@ display:
   tool_progress_command: false  # set to true to enable /verbose in messaging
   # How progress is grouped on platforms that support message editing:
   #   accumulate (default) — edit one bubble in place as tools run
+  #   latest               — edit one bubble that shows only the current action, without its arguments
   #   separate             — send one message per tool (pre-v0.9 style; noisier)
   # Only applies where tool_progress is already enabled.
-  tool_progress_grouping: accumulate   # accumulate | separate
+  tool_progress_grouping: accumulate   # accumulate | latest | separate
 ```
+
+With `latest`, a chat whose message cannot be edited (the platform refuses it, or it is a private Slack slash reply)
+gets no further tool messages in that turn. Hints and thinking text still arrive. Slack's native task cards keep
+listing every step. Add
+[`cleanup_progress: true`](#progress-bubble-cleanup-opt-in) to delete the message once the answer has arrived.
 
 An unrecognised `tool_progress` value — a typo, or a mode copied from another tool — is not read as a
 request for more output: the gateway logs it once and keeps the platform's own default, so a Telegram

@@ -38,8 +38,8 @@ def test_a_long_backup_reports_what_it_has_saved_before_it_finishes(home, monkey
         output.append(capsys.readouterr().out)
         return "".join(output)
 
-    def slow_write(zf, path, arcname):
-        write_file(zf, path, arcname)
+    def slow_write(zf, path, arcname, *rest, **options):
+        write_file(zf, path, arcname, *rest, **options)
         if arcname == "big.bin":
             zf.fp.flush()
             wait_until(lambda: PROGRESS in seen(), what="a progress line while the backup runs")

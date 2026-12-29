@@ -278,9 +278,8 @@ def test_generic_caller_verdicts_defer_to_the_recorded_failure_class(caplog, mon
 
     recorded, attempt_id = recorded if isinstance(recorded, tuple) else (recorded, "this-attempt")
     monkeypatch.setattr(shared_metrics_events, "finish_compression_attempt", lambda *_args, **_kwargs: None)
-    compressor = SimpleNamespace(
-        _last_compression_telemetry={"failure_class": recorded, "attempt_id": attempt_id}, context_length=100_000,
-    )
+    compressor = ContextCompressor(model="gpt-test", config_context_length=100_000, quiet_mode=True)
+    compressor._last_compression_telemetry = {"failure_class": recorded, "attempt_id": attempt_id}
     agent = SimpleNamespace(
         context_compressor=compressor, session_id="session-telemetry-test", _compression_attempt_id="this-attempt",
     )

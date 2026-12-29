@@ -33,6 +33,7 @@ from hermes_cli.config_defaults import DEFAULT_CONFIG
 from session_rules.tool_call_entries import (
     BRIDGE_TOOL_NAMES, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME, normalize_tool_call_entries,
 )
+from tools.arg_coercion import broken_json_arg_error
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
 from tools.tool_search_catalog import (
@@ -180,6 +181,9 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         except Exception:
             logger.debug("Deferred-argument coercion failed for %s", name, exc_info=True)
             candidate_args = dict(args)
+        if broken := broken_json_arg_error(params, candidate_args):
+            return _validation_error(f"tool_call to '{name}': {broken} The tool was NOT invoked.",
+                                     path="arguments", constraint="type", parameters=params)
         try:
             from jsonschema.exceptions import best_match
             from jsonschema.validators import validator_for

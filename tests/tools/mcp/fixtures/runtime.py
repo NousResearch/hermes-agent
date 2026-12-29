@@ -56,6 +56,7 @@ def _clear_all() -> None:
             "lazy_tool_names",
             "connect_retry_after",
             "connect_failures",
+            "connect_retry_identity",
             "error_counts",
             "breaker_opened_at",
             "errors_all_application",

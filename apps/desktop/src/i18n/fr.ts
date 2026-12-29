@@ -2978,6 +2978,9 @@ export const frOverrides = {
     steerQueued: 'Instructions prévues au prochain point de contrôle',
     stopRequested: 'Arrêt demandé',
     requestRejected: "Le sous-agent n'a pas accepté la demande",
+    requestUnconfirmed: 'Envoi non confirmé. Vérifiez la progression du sous-agent avant de renvoyer la demande.',
+    steerUnavailable: "La version de Hermes qui héberge cette conversation ne peut pas guider les sous-agents. Mettez-le à jour là où elle s'exécute.",
+    stopUnavailable: "La version de Hermes qui héberge cette conversation ne peut pas arrêter un seul sous-agent. Mettez-le à jour là où elle s'exécute, ou arrêtez tout le tour.",
     delegation: index => `Délégation ${index}`,
     workers: count => `${count} travailleurs`,
     workersActive: count => `${count} actifs`,
@@ -4076,6 +4079,8 @@ export const frOverrides = {
     row: {
       pin: 'Épingler',
       unpin: 'Désépingler',
+      pinFailed: 'Impossible d’épingler la session',
+      unpinFailed: 'Impossible de désépingler la session',
       markUnread: 'Marquer comme non lue',
       markRead: 'Marquer comme lue',
       unreadFailed: "Impossible de mettre à jour l'état de lecture",

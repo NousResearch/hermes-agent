@@ -161,6 +161,58 @@ def _normalize_mcp_input_schema(schema: dict | None) -> dict:
     return normalized
 
 
+def install_tool_list_repair(session: Any, server_name: str) -> None:
+    """Keep one tool whose schema omits ``"type"`` from emptying the server's whole tool list.
+
+    Servers that build a schema from a union root send a bare ``{"anyOf": [...]}``; the SDK validates
+    the ``tools/list`` page as one unit and rejects all of it. The raw page is repaired before that
+    check, so every caller of ``list_tools`` (discovery, refresh, keepalive, the SDK's own) gets it.
+    Sessions without the SDK's dispatcher are left alone."""
+    dispatcher = getattr(session, "_dispatcher", None)
+    send = getattr(dispatcher, "send_raw_request", None)
+    if dispatcher is None or not callable(send):
+        return
+
+    async def send_repairing(method: str, *args: Any, **kwargs: Any) -> Any:
+        raw = await send(method, *args, **kwargs)
+        if method == "tools/list":
+            _fill_missing_schema_types(raw, getattr(session, "_negotiated_version", None), server_name)
+        return raw
+
+    dispatcher.send_raw_request = send_repairing
+
+
+def _fill_missing_schema_types(raw: Any, version: Any, server_name: str) -> None:
+    """Add ``"type": "object"`` in place to exactly the tool schemas the negotiated protocol version
+    rejects for lacking it (2026-07-28 allows any ``outputSchema``, so those stay as sent)."""
+    tools = raw.get("tools") if isinstance(raw, dict) else None
+    if not isinstance(tools, list) or not any(
+            isinstance(schema := tool.get(key), dict) and schema.get("type") is None
+            for tool in tools if isinstance(tool, dict) for key in ("inputSchema", "outputSchema")):
+        return
+    from mcp_types.methods import validate_server_result  # health: allow PLC0415 -- keep the SDK import lazy
+    from pydantic import ValidationError  # health: allow PLC0415 -- same
+    try:
+        validate_server_result("tools/list", version or "2025-11-25", raw)  # the SDK's own fallback version
+    except ValidationError as exc:
+        rejected = [error["loc"] for error in exc.errors(include_url=False)]
+    except (KeyError, ValueError):
+        return
+    else:
+        return
+    repaired = []
+    for loc in rejected:
+        if len(loc) != 4 or loc[0] != "tools" or loc[3] != "type":
+            continue
+        tool, key = tools[loc[1]], loc[2]
+        if tool[key].get("type") is None:
+            tool[key] = {**tool[key], "type": "object"}
+            repaired.append(f"{tool.get('name')}.{key}")
+    if repaired:
+        logger.warning("MCP server '%s': filled the missing \"type\": \"object\" on %s",
+                       server_name, ", ".join(repaired))
+
+
 def sanitize_mcp_name_component(value: str) -> str:
     """Replace every char outside ``[A-Za-z0-9_]`` with ``_`` (hyphens included, the
     historical behavior) so generated names pass provider validation."""

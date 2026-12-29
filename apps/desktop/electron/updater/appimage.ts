@@ -64,8 +64,9 @@ export class AppImageStrategy implements UpdaterStrategy {
   private applying = false
   private prepared: { version: string; files: string[] } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
-  /** Where a background `prepare()` is, for an `apply()` that joins it. */
-  private preparingStep: 'fetch' | 'prepare' = 'fetch'
+  /** Step of the running preparation, sent to the current `apply()` even when it joined a background one. */
+  private step: 'fetch' | 'prepare' = 'fetch'
+  private onStep: UpdaterApplyOptions['onStep']
 
   constructor(private readonly deps: AppImageStrategyDeps) {}
 
@@ -92,6 +93,8 @@ export class AppImageStrategy implements UpdaterStrategy {
       return this.preparing
     }
 
+    this.step = 'fetch'
+
     const run = (async (): Promise<{ version: string } | null> => {
       const outcome = await this.prepareRelease()
 
@@ -109,7 +112,7 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
   }
 
-  private async prepareRelease(onStep?: UpdaterApplyOptions['onStep']): Promise<
+  private async prepareRelease(): Promise<
     | { kind: 'ready'; version: string; files: string[] }
     | { kind: 'up-to-date' }
     | { kind: 'not-replaceable'; info: UpdateInfo }
@@ -128,10 +131,9 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== info.version) {
       this.prepared = null
-      onStep?.('fetch')
-      this.preparingStep = 'fetch'
+      this.enter('fetch')
       const files = await this.deps.updater.downloadUpdate()
-      this.preparingStep = 'prepare'
+      this.enter('prepare')
 
       if (files.length === 1 && this.deps.unpackDownload) {
         if (this.applying) {
@@ -145,6 +147,11 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
 
     return { kind: 'ready', version: info.version, files: this.prepared.files }
+  }
+
+  private enter(step: 'fetch' | 'prepare'): void {
+    this.step = step
+    this.onStep?.(step)
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; info: UpdateInfo }> {
@@ -184,6 +191,7 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
 
     this.applying = true
+    this.onStep = opts?.onStep
 
     const progress = ({ percent }: { percent: number }): void => {
       this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
@@ -194,7 +202,7 @@ export class AppImageStrategy implements UpdaterStrategy {
     try {
       if (this.preparing) {
         this.deps.emitProgress({ stage: 'prepare', message: 'Preparing the update.', percent: null })
-        opts?.onStep?.(this.preparingStep)
+        this.onStep?.(this.step)
         await this.preparing.catch(() => null)
       }
 
@@ -206,7 +214,7 @@ export class AppImageStrategy implements UpdaterStrategy {
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-          const outcome = await this.prepareRelease(opts?.onStep)
+          const outcome = await this.prepareRelease()
 
           if (outcome.kind === 'up-to-date') {
             // Without updateAvailable: false the app announces a new version on restart.
@@ -250,6 +258,7 @@ export class AppImageStrategy implements UpdaterStrategy {
       )
     } finally {
       this.deps.updater.removeListener('download-progress', progress)
+      this.onStep = undefined
       this.applying = false
     }
   }

@@ -75,8 +75,9 @@ export class MacStrategy implements UpdaterStrategy {
   private applying = false
   private prepared: { version: string; files: string[]; nativePrepared: boolean } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
-  /** Where a background `prepare()` is, for an `apply()` that joins it. */
-  private preparingStep: 'fetch' | 'prepare' = 'fetch'
+  /** Step of the running preparation, sent to the current `apply()` even when it joined a background one. */
+  private step: 'fetch' | 'prepare' = 'fetch'
+  private onStep: UpdaterApplyOptions['onStep']
 
   constructor(private readonly deps: MacStrategyDeps) {
     this.canPrestage = !deps.expectedVersion
@@ -103,6 +104,8 @@ export class MacStrategy implements UpdaterStrategy {
       return this.preparing
     }
 
+    this.step = 'fetch'
+
     const run = (async (): Promise<{ version: string } | null> => {
       const outcome = await this.prepareRelease(false)
 
@@ -121,8 +124,7 @@ export class MacStrategy implements UpdaterStrategy {
   }
 
   private async prepareRelease(
-    emitProgress: boolean,
-    onStep?: UpdaterApplyOptions['onStep']
+    emitProgress: boolean
   ): Promise<
     { kind: 'ready'; version: string; files: string[] } | { kind: 'up-to-date' } | { kind: 'read-only'; reason: string }
   > {
@@ -142,10 +144,9 @@ export class MacStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== version) {
       this.prepared = null
-      onStep?.('fetch')
-      this.preparingStep = 'fetch'
+      this.enter('fetch')
       const files = await this.deps.updater.downloadUpdate()
-      this.preparingStep = 'prepare'
+      this.enter('prepare')
       await this.deps.verifyDownload?.(files)
 
       if (this.deps.light) {
@@ -163,6 +164,11 @@ export class MacStrategy implements UpdaterStrategy {
     }
 
     return { kind: 'ready', version, files: this.prepared.files }
+  }
+
+  private enter(step: 'fetch' | 'prepare'): void {
+    this.step = step
+    this.onStep?.(step)
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; version: string }> {
@@ -206,6 +212,7 @@ export class MacStrategy implements UpdaterStrategy {
     }
 
     this.applying = true
+    this.onStep = opts?.onStep
 
     const progress = ({ percent }: { percent: number }): void => {
       this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
@@ -215,7 +222,7 @@ export class MacStrategy implements UpdaterStrategy {
 
     try {
       if (this.preparing) {
-        opts?.onStep?.(this.preparingStep)
+        this.onStep?.(this.step)
         await this.preparing.catch(() => null)
       }
 
@@ -227,7 +234,7 @@ export class MacStrategy implements UpdaterStrategy {
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
-          const outcome = await this.prepareRelease(true, opts?.onStep)
+          const outcome = await this.prepareRelease(true)
 
           if (outcome.kind === 'read-only') {
             throw new UpdateFailure('read_only_location', outcome.reason)
@@ -317,6 +324,7 @@ export class MacStrategy implements UpdaterStrategy {
       )
     } finally {
       this.deps.updater.removeListener('download-progress', progress)
+      this.onStep = undefined
       this.applying = false
     }
   }

@@ -520,10 +520,17 @@ def linked(home, inferred, sandbox, monkeypatch):
     ("session_old", "/workspace", {"workspace/.netrc": "/data/netrc"}, "netrc"),
     ("session_old", "/workspace/a/b", {"workspace/a": "/data"}, "b/.netrc"),  # a folder on the way to the home
     ("default", "/root", {"home/.npmrc": ".npmrc", "home/.netrc": "/data/netrc"}, "netrc"),  # beside a loop
+    ("default", "/root/a\0b", {"home/.netrc": "/data/netrc"}, "netrc"),  # beside a home no folder can have
+    ("default", "/root", {"home/.hermes/profiles/work/auth.json": "/data/netrc"}, "netrc"),
+    # the profile names are in the folder the link leads to
+    ("default", "/root", {"home/.hermes": "/data/hermes"}, "hermes/profiles/work/auth.json"),
+    ("default", "/root", {"home/.hermes/profiles": "/data/profiles"}, "profiles/work/home/.netrc"),
 ])
 def test_sandbox_credentials_linked_to_a_container_path_are_refused(linked, name, container_home, links, secret):
     """A link made inside the container names a container path, which is another place on this machine."""
     run, dotfiles, _sandboxes = linked
+    (dotfiles / secret).parent.mkdir(parents=True, exist_ok=True)
+    (dotfiles / secret).write_text("x", encoding="utf-8")
     kept = run(links, [f"/data/{secret}", "/data/notes.txt"], name=name, container_home=container_home)
     assert kept == [("dotfiles", "notes.txt")]
     assert validate_media_delivery_path(str(dotfiles / secret)) is None
@@ -554,16 +561,21 @@ def test_a_container_link_under_a_mounted_volume_leads_nowhere(linked):
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("over, refused", [("{other}:/data/b", "{other}/notes.txt"), ("named:/data/b", "")])
-def test_a_container_link_leads_into_the_deepest_mount(linked, over, refused):
-    """A volume mounted inside another hides the folder below it, and a named one is nowhere on this machine."""
+@pytest.mark.parametrize("target, over, refused", [
+    # a volume mounted inside another hides the folder below it, and a named one is nowhere on this machine
+    ("/data/b/notes.txt", "{other}:/data/b", "{other}/notes.txt"),
+    ("/data/b/notes.txt", "named:/data/b", ""),
+    ("/secrets", "{other}://secrets", "{other}/notes.txt"),  # the mounted folder itself
+    ("/secrets", "{dotfiles}/keys/id_rsa:/secrets/id_rsa", "{dotfiles}/keys/id_rsa"),  # a file mounted inside the target
+])
+def test_a_container_link_leads_into_the_mounts_as_the_container_has_them(linked, target, over, refused):
     run, dotfiles, sandboxes = linked
     other = sandboxes / "other" / "home"
-    run({"home/.netrc": "/data/b/notes.txt"}, [], more=[over.format(other=other)])
-    assert validate_media_delivery_path(str(dotfiles / "b" / "notes.txt")) == str(dotfiles / "b" / "notes.txt")
-    assert validate_media_delivery_path(str(other / "report.pdf")) == str(other / "report.pdf")
+    run({"home/.ssh": target}, [], more=[over.format(other=other, dotfiles=dotfiles)])
+    for path in (dotfiles / "b" / "notes.txt", dotfiles / "report.pdf", sandboxes / "other" / "workspace" / "notes.txt"):
+        assert validate_media_delivery_path(str(path)) == str(path)
     if refused:
-        assert validate_media_delivery_path(refused.format(other=other)) is None
+        assert validate_media_delivery_path(refused.format(other=other, dotfiles=dotfiles)) is None
 
 
 @pytest.mark.platforms("posix")

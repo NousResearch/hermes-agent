@@ -1380,12 +1380,12 @@ class DockerEnvironment(BaseEnvironment):
     def real_paths(self, paths: list[str]) -> dict[str, str]:
         """Where the running container's own links lead each of ``paths`` (``readlink -f`` in there). One bounded
         ``docker exec`` beside the session: ``execute`` would move its cwd and start a container that is gone
-        again. A container that is gone or does not answer gives no answers."""
+        again. A container that is gone or does not answer gives no answers. ``-w /`` as in ``_run_bash``."""
         if not self._container_id or not paths:
             return {}
         script = 'for p; do printf "%s\\0" "$(readlink -f -- "$p" 2>/dev/null)"; done'
         result = _docker_query(
-            [self._docker_exe, "exec", self._container_id, "sh", "-c", script, "sh", *paths], timeout=5,
+            [self._docker_exe, "exec", "-w", "/", self._container_id, "sh", "-c", script, "sh", *paths], timeout=5,
             fail="docker exec readlink failed: %s", nonzero="docker exec readlink returned %d: %s")
         answers = result.stdout.split("\0")[:-1] if result is not None else []
         return {path: real for path, real in zip(paths, answers) if real.startswith("/")} if len(answers) == len(paths) else {}

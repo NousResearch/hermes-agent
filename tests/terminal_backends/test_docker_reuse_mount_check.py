@@ -343,18 +343,20 @@ def test_real_paths_are_the_containers_own_answers(docker, make_env, tmp_path, m
     (tmp_path / ".ssh").symlink_to(tmp_path / "missing" / "keys")
     (tmp_path / "loop").symlink_to("loop")
     env = make_env()
-    asked = [str(tmp_path / name) for name in (".netrc", "report.pdf", ".ssh", "loop", "data")]
+    asked = [str(tmp_path / name) for name in (".netrc", "report.pdf", ".ssh", "loop", "data", "my docs")]
     seen = []
 
     def exec_here(cmd, **kwargs):
-        seen.append(cmd[:3])
-        return _real_run(cmd[3:], **kwargs)
+        seen.append((cmd[:5], kwargs["timeout"] <= 10))
+        return _real_run(cmd[5:], **kwargs)
 
     monkeypatch.setattr(docker_env.subprocess, "run", exec_here)
     real = str(tmp_path.resolve())
     assert env.real_paths(asked) == {
-        asked[0]: f"{real}/data/ne trc", asked[1]: f"{real}/report.pdf", asked[4]: f"{real}/data"}
-    assert seen == [["/usr/bin/docker", "exec", env._container_id]]
+        asked[0]: f"{real}/data/ne trc", asked[1]: f"{real}/report.pdf", asked[4]: f"{real}/data",
+        asked[5]: f"{real}/my docs"}
+    # in ``/``: an exec in the container's own start folder fails once that folder is gone
+    assert seen == [(["/usr/bin/docker", "exec", "-w", "/", env._container_id], True)]
     monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, "", "gone"))
     assert env.real_paths(asked) == {}
     monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, "/x\0", ""))

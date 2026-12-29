@@ -373,25 +373,20 @@ def _holds_link(folder: str, tree: dict) -> bool:
     return False
 
 
-def _store_tree(stores: list[Path], container: Path) -> dict:
-    """The parts of ``stores`` below ``container``, as nested names for ``_holds_link``."""
-    from gateway.platforms.base import _path_is_within
-
-    tree: dict = {}
-    for store in stores:
-        node = tree
-        for name in store.relative_to(container).parts if _path_is_within(store, container) else ():
-            node = node.setdefault(name, {})
-    return tree
-
-
 def _mounts_for_target(
     target: Path, mounts: list[tuple[Path, Path]], homes: list[Path],
 ) -> list[tuple[Path, Path]]:
     """The ``mounts`` whose stores can be ``target``: it lies in the folder, or a store there is a link and so can
     lead anywhere. An old install has hundreds of sandboxes, and resolving every store in each is slow."""
-    stores = _credential_stores(homes, [])
-    trees = {container: _store_tree(stores, container) for container in {container for _, container in mounts}}
+    from gateway.platforms.base import _path_is_within
+
+    stores, trees = _credential_stores(homes, []), {}
+    for container in {container for _, container in mounts}:
+        trees[container] = tree = {}
+        for store in stores:
+            node = tree
+            for name in store.relative_to(container).parts if _path_is_within(store, container) else ():
+                node = node.setdefault(name, {})
     return [(host, container) for host, container in mounts
             if deny_path_under(target, host.resolve()) or _holds_link(str(host), trees[container])
             or any(_mounted_profile_homes(home, [(host, container)]) for home in homes)]
@@ -420,23 +415,41 @@ def _credential_stores(homes: list[Path], mounts: list[tuple[Path, Path]]) -> li
     return stores + [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
 
 
+def _on_link(path: Path, mounts: list[tuple[Path, Path]]) -> bool:
+    """True when this machine sees a symlink on container ``path`` in one of the ``mounts`` that hold it."""
+    for host, container in mounts:
+        at = str(host)
+        for name in path.parts[len(container.parts):] if container in path.parents else ():
+            at = os.path.join(at, name)
+            try:
+                if stat.S_ISLNK(os.lstat(at).st_mode):
+                    return True
+            except (OSError, ValueError):  # missing; ValueError: a NUL in the configured home
+                break
+    return False
+
+
 def _container_link_targets(env, homes: list[Path]) -> list[Path]:
     """Host places the credential stores of running container ``env`` lead to through links, as the container follows
     them: a link made in there has a container path as its target, which is another place on this machine. The
-    container is asked, and only when this machine sees a link on such a path in one of its folders. A container
-    that is gone cannot be asked and no host path says what it mounted: its links lead where this machine follows them."""
+    container is asked, and only about paths this machine sees a link on in one of its folders. A container that is
+    gone cannot be asked and no host path says what it mounted: its links lead where this machine follows them."""
     seen = [(host, _container_path(str(container))) for host, container in live_container_mounts(env)]
     mounts = [(host, container) for host, container in seen if host is not None]
-    stores = _credential_stores(homes, mounts)
+    profiles = [home / ".hermes" / "profiles" for home in homes]  # a link there hides the names from this machine
+    linked = [path.as_posix() for path in (*_credential_stores(homes, mounts), *profiles) if _on_link(path, mounts)]
     ask = getattr(env, "real_paths", None)  # only the Docker backend has links this machine reads another way
-    if ask is None or not any(_holds_link(str(host), _store_tree(stores, container)) for host, container in mounts):
-        return []
-    led = []
-    for to in map(Path, ask([store.as_posix() for store in stores]).values()):
+    led: list[Path] = []
+    for path, to in ((Path(p), Path(real)) for p, real in (ask(linked).items() if ask and linked else ())):
         holding = [(host, container) for host, container in seen if container == to or container in to.parents]
         deepest = max((len(container.parts) for _, container in holding), default=0)  # a named volume hides what is below
-        led += [host.joinpath(*to.parts[len(container.parts):]) for host, container in holding
-                if host is not None and len(container.parts) == deepest]
+        at = [host.joinpath(*to.parts[len(container.parts):]) for host, container in holding
+              if host is not None and len(container.parts) == deepest]
+        if path in profiles:
+            led += [host.joinpath(*store.parts[len(path.parts):]) for host in at
+                    for store in _credential_stores(homes, [(host, path)]) if path in store.parents]
+        else:  # and what is mounted inside the folder it leads to
+            led += at + [host for host, container in mounts if to in container.parents]
     return led
 
 

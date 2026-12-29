@@ -22,13 +22,14 @@ _NAME_RE = re.compile(r"-{0,2}[\w.\-]{1,100}+[=:](?=[^=:])")
 # A query or fragment parameter, wherever its URL is quoted; not a call.
 _PARAM_RE = re.compile(r"""([?#&])([\w.~%\-\[\]]{1,100}+)=([^\s;&|<>(){}`$"'\\#]++)(?!\()""")
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/]{24,}+={0,2}")
+_SEGMENT_END_RE = re.compile(r"[/+]|\b[0-9a-f]{7,}+\b")  # a hash in a path (``builds/<commit>/out``) says nothing
 _NAME_PART_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 
 
 def _is_random_base64(value: str) -> bool:
     """A key whose base64 happens to hold ``/``: inside its segments, case and digits change about every second
     character. A path such as ``Users/Ann/Projects2024`` or ``en/US/v2/2026/12`` hardly changes inside a segment."""
-    changes = sum(len(_NAME_PART_RE.findall(segment)) - 1 for segment in re.split(r"[/+]", value) if segment)
+    changes = sum(len(_NAME_PART_RE.findall(segment)) - 1 for segment in _SEGMENT_END_RE.split(value) if segment)
     return _BASE64_RE.fullmatch(value) is not None and 4 * changes >= len(value)
 
 

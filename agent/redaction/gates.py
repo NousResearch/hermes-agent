@@ -50,7 +50,7 @@ WEBHOOK_LITERALS = ("hooks.slack", "webhooks/", "office.com", "logic.azure.com",
 
 ZHIPU_GATE_RE = re.compile(r"\.(?<=[0-9a-f]{32}\.)[A-Za-z0-9]{16}")
 DISCORD_GATE_RE = re.compile(r"\.(?:(?<=mfa\.)|[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27})")
-INFISICAL_GATE_RE = re.compile(r"\.(?<=st\.)[0-9a-fA-F]{8}-")
+INFISICAL_GATE_RE = re.compile(r"st\.[0-9a-fA-F]{8}-")  # a fixed literal start, unlike the two above: found by a plain search
 TELEGRAM_GATE_RE = re.compile(r":(?<=\d{8}:)[-A-Za-z0-9_]{30}")
 URL_BARE_TOKEN_GATE_RE = re.compile(r"://[^\s:@/\"]{8,}@")
 NETWORK_PATH_GATE_RE = re.compile(r"//[^/\s?#@:\"]+:[^/\s?#@\"]{8,}@")

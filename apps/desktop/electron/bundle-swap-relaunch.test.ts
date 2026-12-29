@@ -1,144 +1,155 @@
-import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
-import { test } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { BUNDLE_SWAP_RELAUNCH_FLAG, relaunchIntoSwappedBundle } from './bundle-swap'
+import { bundleSwapRelaunchArgs, type BundleSwapRelaunchHost, usernsSandboxAvailable } from './bundle-swap-relaunch'
 import {
-  buildBundleSwapRelaunchArgs,
-  chromeSandboxPath,
-  sandboxHelperIsSetuidRoot,
-  usernsSandboxAvailable
-} from './bundle-swap-relaunch'
+  decideWindowsSandboxLaunch,
+  markSandboxCleanExit,
+  readSandboxMarker,
+  writeSandboxMarker
+} from './windows-sandbox-fallback'
 
-const SANDBOXED_ARGV = ['--ozone-platform=wayland', 'hermes://session/abc']
-const SETUID_HELPER = { uid: 0, mode: 0o104755, isFile: true }
-const USER_HELPER = { uid: 1000, mode: 0o100755, isFile: true }
+const ARGV = ['--ozone-platform=wayland', 'hermes://session/abc']
+const ROOT_HELPER = { uid: 0, mode: 0o104755, isFile: () => true }
+const USER_HELPER = { uid: 1000, mode: 0o100755, isFile: () => true }
 
-function decide(overrides: Parameters<typeof buildBundleSwapRelaunchArgs>[1] = {}) {
-  return buildBundleSwapRelaunchArgs(SANDBOXED_ARGV, {
+const missing = (): never => {
+  throw new Error('ENOENT')
+}
+
+function args(argv: readonly string[], overrides: Partial<BundleSwapRelaunchHost> = {}) {
+  return bundleSwapRelaunchArgs(argv, {
     platform: 'linux',
     env: {},
     executable: '/opt/hermes/hermes',
-    statHelper: () => USER_HELPER,
-    usernsSandboxAvailable: () => false,
+    lstat: () => USER_HELPER,
+    usernsSandboxAvailable: async () => false,
+    log: () => undefined,
     ...overrides
   })
 }
 
-test('a setuid-root helper keeps the relaunch sandboxed with argv untouched', () => {
-  const decision = decide({ statHelper: () => SETUID_HELPER })
+const scratch: string[] = []
 
-  assert.deepEqual(decision.args, SANDBOXED_ARGV)
-  assert.equal(decision.lane, 'setuid-helper')
-  assert.equal(decision.droppedSandbox, false)
-})
+function tempDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bundle-swap-relaunch-'))
+  scratch.push(dir)
 
-test('a non-setuid helper plus a working userns probe keeps the sandbox (post-update state)', () => {
-  // The exact state this exists for: the rebuild leaves chrome-sandbox owned by the user, so the
-  // setuid rung cannot back the sandbox — the user-namespace lane must, as the launcher does.
-  const decision = decide({ usernsSandboxAvailable: () => true })
+  return dir
+}
 
-  assert.deepEqual(decision.args, [...SANDBOXED_ARGV, '--disable-setuid-sandbox'])
-  assert.equal(decision.lane, 'userns')
-  assert.equal(decision.droppedSandbox, false)
-  assert.ok(!decision.args.includes('--no-sandbox'))
-})
-
-test('a missing helper is the same as a non-setuid one', () => {
-  const decision = decide({ statHelper: () => null, usernsSandboxAvailable: () => true })
-
-  assert.ok(decision.args.includes('--disable-setuid-sandbox'))
-  assert.ok(!decision.args.includes('--no-sandbox'))
-})
-
-test('neither a setuid helper nor a userns probe drops the sandbox, exactly once, and says so', () => {
-  const decision = decide()
-
-  assert.deepEqual(decision.args, [...SANDBOXED_ARGV, '--no-sandbox'])
-  assert.equal(decision.lane, 'no-sandbox')
-  assert.equal(decision.droppedSandbox, true)
-  assert.equal(decision.args.filter(arg => arg === '--no-sandbox').length, 1)
-})
-
-test('an unsandboxed parent stays unsandboxed without gaining a duplicate flag', () => {
-  const argv = [...SANDBOXED_ARGV, '--no-sandbox']
-  const decision = buildBundleSwapRelaunchArgs(argv, {
-    platform: 'linux',
-    env: {},
-    executable: '/opt/hermes/hermes',
-    statHelper: () => SETUID_HELPER,
-    usernsSandboxAvailable: () => true
-  })
-
-  assert.deepEqual(decision.args, argv)
-  assert.equal(decision.lane, 'inherited-off')
-  assert.equal(decision.droppedSandbox, false)
-})
-
-test('ELECTRON_DISABLE_SANDBOX in the environment means the parent is already unsandboxed', () => {
-  const decision = decide({ env: { ELECTRON_DISABLE_SANDBOX: '1' } })
-
-  assert.deepEqual(decision.args, SANDBOXED_ARGV)
-  assert.equal(decision.lane, 'inherited-off')
-})
-
-test('a parent already on the userns lane keeps its flag and does not add another', () => {
-  const argv = [...SANDBOXED_ARGV, '--disable-setuid-sandbox']
-  const decision = buildBundleSwapRelaunchArgs(argv, {
-    platform: 'linux',
-    env: {},
-    executable: '/opt/hermes/hermes',
-    statHelper: () => USER_HELPER,
-    usernsSandboxAvailable: () => true
-  })
-
-  assert.deepEqual(decision.args, argv)
-  assert.equal(decision.lane, 'userns')
-  assert.equal(decision.droppedSandbox, false)
-})
-
-test('non-Linux relaunches are left alone', () => {
-  for (const platform of ['darwin', 'win32']) {
-    const decision = decide({ platform, usernsSandboxAvailable: () => true })
-
-    assert.deepEqual(decision.args, SANDBOXED_ARGV)
-    assert.equal(decision.lane, 'not-linux')
-    assert.equal(decision.droppedSandbox, false)
+afterEach(() => {
+  for (const dir of scratch.splice(0)) {
+    fs.rmSync(dir, { force: true, recursive: true })
   }
 })
 
-test('the decision is idempotent — a second pass neither duplicates nor strips flags', () => {
-  const first = decide({ usernsSandboxAvailable: () => true })
-  const second = buildBundleSwapRelaunchArgs(first.args, {
-    platform: 'linux',
-    env: {},
-    executable: '/opt/hermes/hermes',
-    statHelper: () => USER_HELPER,
-    usernsSandboxAvailable: () => true
+describe('bundleSwapRelaunchArgs', () => {
+  it.each(['darwin', 'win32'] as const)('restarts a sandboxed app sandboxed on %s', async platform => {
+    expect(await args(ARGV, { platform })).toEqual(ARGV)
   })
 
-  assert.deepEqual(second.args, first.args)
+  it('relaunches through the update gate with the launch arguments and the one-shot flag only', async () => {
+    const resourcesPath = tempDir()
+    fs.writeFileSync(
+      path.join(resourcesPath, 'install-stamp.json'),
+      JSON.stringify({ commit: 'b'.repeat(40), builtAt: '2' })
+    )
+    const relaunch = vi.fn()
+
+    await relaunchIntoSwappedBundle({
+      isPackaged: true,
+      argv: ['/opt/hermes/hermes', ...ARGV],
+      running: { commit: 'a'.repeat(40), builtAt: '1' },
+      resourcesPath,
+      relaunch: async extra => relaunch([...(await args(ARGV, { platform: 'darwin' })), ...extra]),
+      exit: () => undefined,
+      log: () => undefined
+    })
+
+    expect(relaunch).toHaveBeenCalledWith([...ARGV, BUNDLE_SWAP_RELAUNCH_FLAG])
+  })
+
+  it('adds nothing when the helper beside the executable is setuid root', async () => {
+    const lstat = vi.fn(() => ROOT_HELPER)
+
+    expect(await args(ARGV, { lstat, usernsSandboxAvailable: async () => true })).toEqual(ARGV)
+    expect(lstat).toHaveBeenCalledWith(path.join('/opt/hermes', 'chrome-sandbox'))
+  })
+
+  it.each([
+    ['owned by the user', () => USER_HELPER],
+    ['root-owned without setuid', () => ({ ...ROOT_HELPER, mode: 0o100755 })],
+    ['setuid but not root', () => ({ ...ROOT_HELPER, uid: 1000 })],
+    ['not a regular file', () => ({ ...ROOT_HELPER, isFile: () => false })],
+    ['missing', missing]
+  ])('uses the user-namespace sandbox when the helper is %s', async (_name, lstat) => {
+    expect(await args(ARGV, { lstat, usernsSandboxAvailable: async () => true })).toEqual([
+      ...ARGV,
+      '--disable-setuid-sandbox'
+    ])
+  })
+
+  it('drops the sandbox, and says so, only when nothing on the host can back it', async () => {
+    const log = vi.fn()
+
+    expect(await args(ARGV, { log })).toEqual([...ARGV, '--no-sandbox'])
+    expect(log).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['--no-sandbox', [...ARGV, '--no-sandbox'], {}],
+    ['ELECTRON_DISABLE_SANDBOX', ARGV, { ELECTRON_DISABLE_SANDBOX: '1' }],
+    ['--disable-setuid-sandbox', [...ARGV, '--disable-setuid-sandbox'], {}]
+  ])('keeps the choice this launch already made with %s', async (_name, argv, env) => {
+    expect(await args(argv, { env })).toEqual(argv)
+    expect(await args(argv, { env, usernsSandboxAvailable: async () => true })).toEqual(argv)
+  })
 })
 
-test('sandboxHelperIsSetuidRoot requires a regular root-owned file with the setuid bit', () => {
-  assert.equal(sandboxHelperIsSetuidRoot(SETUID_HELPER), true)
-  assert.equal(sandboxHelperIsSetuidRoot(USER_HELPER), false)
-  assert.equal(sandboxHelperIsSetuidRoot({ uid: 0, mode: 0o100755, isFile: true }), false)
-  assert.equal(sandboxHelperIsSetuidRoot({ uid: 0, mode: 0o104755, isFile: false }), false)
-  assert.equal(sandboxHelperIsSetuidRoot(null), false)
+describe('usernsSandboxAvailable', () => {
+  const probe = (restricted: null | string, exits: () => Promise<unknown>) =>
+    usernsSandboxAvailable((() => restricted ?? missing()) as unknown as typeof fs.readFileSync, exits as never)
+
+  it('follows unshare unless AppArmor restricts user namespaces', async () => {
+    const works = async () => ({ stdout: '', stderr: '' })
+
+    expect(await probe(null, works)).toBe(true)
+    expect(await probe('0\n', works)).toBe(true)
+    expect(await probe('1\n', works)).toBe(false)
+    expect(await probe(null, () => Promise.reject(new Error('exit 1')))).toBe(false)
+  })
 })
 
-test('chromeSandboxPath sits next to the executable the relaunch starts', () => {
-  assert.equal(chromeSandboxPath('/opt/hermes/hermes'), '/opt/hermes/chrome-sandbox')
-})
+describe('markSandboxCleanExit', () => {
+  it('lets the restarted app try the sandbox when the interrupted boot was a post-update probe', () => {
+    const dir = tempDir()
+    const relaunched = () =>
+      decideWindowsSandboxLaunch({
+        platform: 'linux',
+        argv: [],
+        env: {},
+        marker: readSandboxMarker(dir),
+        appVersion: '2'
+      })
+    writeSandboxMarker(dir, { state: 'booting', reprobe: true, bootAborts: 0 })
+    expect(relaunched().enable).toBe(true)
 
-test('usernsSandboxAvailable fails closed when the probe cannot run', () => {
-  assert.equal(usernsSandboxAvailable(() => ({ status: 0 }) as never), true)
-  assert.equal(usernsSandboxAvailable(() => ({ status: 1 }) as never), false)
-  assert.equal(usernsSandboxAvailable(() => ({ status: null }) as never), false)
-  assert.equal(
-    usernsSandboxAvailable(() => {
-      throw new Error('ENOENT')
-    }),
-    false
-  )
+    markSandboxCleanExit(dir, false, 'linux')
+    expect(relaunched().enable).toBe(false)
+  })
+
+  it('leaves an engaged fallback, and platforms without the marker, alone', () => {
+    const dir = tempDir()
+    markSandboxCleanExit(dir, false, 'darwin')
+    expect(readSandboxMarker(dir)).toBeNull()
+
+    writeSandboxMarker(dir, { state: 'fallback', reason: 'boot-loop', version: '2' })
+    markSandboxCleanExit(dir, true, 'linux')
+    expect(readSandboxMarker(dir)).toEqual({ state: 'fallback', reason: 'boot-loop', version: '2' })
+  })
 })

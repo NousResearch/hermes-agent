@@ -90,7 +90,7 @@ export interface BundleSwapRelaunchHost {
   running: BundleSwapStamp | null
   resourcesPath: string
   /** Schedule a relaunch with these extra args (may throw). */
-  relaunch: (extraArgs: string[]) => void
+  relaunch: (extraArgs: string[]) => Promise<void>
   /** Exit after shutting the backend down (the relaunch lands on exit). */
   exit: () => void
   log: (line: string) => void
@@ -113,7 +113,7 @@ export interface BundleSwapRelaunchHost {
 //
 // Returns true when the relaunch was scheduled; the caller must park rather
 // than continue booting, because the process exits underneath it.
-export function relaunchIntoSwappedBundle(host: BundleSwapRelaunchHost): boolean {
+export async function relaunchIntoSwappedBundle(host: BundleSwapRelaunchHost): Promise<boolean> {
   if (!host.isPackaged || host.argv.includes(BUNDLE_SWAP_RELAUNCH_FLAG)) {
     return false
   }
@@ -125,7 +125,7 @@ export function relaunchIntoSwappedBundle(host: BundleSwapRelaunchHost): boolean
   host.log('[updates] app bundle was swapped during the update; relaunching into the new build')
 
   try {
-    host.relaunch([BUNDLE_SWAP_RELAUNCH_FLAG])
+    await host.relaunch([BUNDLE_SWAP_RELAUNCH_FLAG])
   } catch (err) {
     host.log(
       `[updates] bundle-swap relaunch failed: ${(err as Error)?.message || err}; continuing with the current build`

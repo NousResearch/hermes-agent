@@ -140,7 +140,7 @@ import {
   detectBundleSwap,
   relaunchIntoSwappedBundle
 } from './bundle-swap'
-import { buildBundleSwapRelaunchArgs, SANDBOX_DROP_NOTICE } from './bundle-swap-relaunch'
+import { bundleSwapRelaunchArgs } from './bundle-swap-relaunch'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
 import { readClipboardImagePng } from './clipboard-image'
@@ -784,6 +784,7 @@ import {
   fallbackMarker,
   grantAllApplicationPackagesAcl,
   markerAfterSuccessfulBoot,
+  markSandboxCleanExit,
   readSandboxMarker,
   type SandboxFallbackReason,
   shouldAttemptAclRepair,
@@ -814,18 +815,6 @@ const { isPrimaryInstance, secondaryBundleHandoff } = acquirePrimaryOrSecondaryL
   installStamp: INSTALL_STAMP
 })
 const relauncher = createAppRelauncher(app)
-
-// A bundle swap re-executes the same app after an update, so it keeps the sandbox the app was
-// launched with (bundle-swap-relaunch.ts) instead of forcing --no-sandbox the way the crash legs do.
-function bundleSwapRelaunchArgs(): string[] {
-  const decision = buildBundleSwapRelaunchArgs(process.argv.slice(1))
-
-  if (decision.droppedSandbox) {
-    rememberLog(`[updates] ${SANDBOX_DROP_NOTICE}`)
-  }
-
-  return decision.args
-}
 
 // `hermes desktop` shortens TMPDIR only so the lock above can bind its socket (#124688). The
 // backend and every other child get the real one (the profile scratch dir) back.
@@ -2808,13 +2797,18 @@ async function waitForUpdateToFinish() {
     rememberLog('[updates] proceeding with backend start over a held update (user chose Start anyway); no relaunch')
   } else if (
     // With unsaved edits this build carries on, as it does when the relaunch fails.
-    !mergeActiveWork(activeWorkByWebContents.values()).unsavedFiles && relaunchIntoSwappedBundle({
+    !mergeActiveWork(activeWorkByWebContents.values()).unsavedFiles && await relaunchIntoSwappedBundle({
       isPackaged: IS_PACKAGED,
       argv: process.argv,
       running: INSTALL_STAMP,
       resourcesPath: process.resourcesPath,
-      relaunch: extraArgs => relaunchApp(relauncher, { args: [...bundleSwapRelaunchArgs(), ...extraArgs] }),
-      exit: () => void exitAfterBackendShutdown(0),
+      relaunch: async extra =>
+        relaunchApp(relauncher, { args: [...(await bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog })), ...extra] }),
+      exit: () => {
+        // app.exit() skips before-quit, where a deliberate exit mid-boot is recorded.
+        markSandboxCleanExit(app.getPath('userData'), windowsSandboxFallbackSticky)
+        void exitAfterBackendShutdown(0)
+      },
       log: rememberLog
     })
   ) {
@@ -15902,7 +15896,7 @@ ipcMain.handle('hermes:app:relaunch', async () => {
   }
 
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
-  relaunchApp(relauncher, { args: bundleSwapRelaunchArgs() })
+  relaunchApp(relauncher, { args: await bundleSwapRelaunchArgs(process.argv.slice(1), { log: rememberLog }) })
   void exitAfterBackendShutdown(0)
 })
 
@@ -16867,13 +16861,7 @@ app.on('before-quit', event => {
   // FATAL GPU aborts skip before-quit, leaving the `booting` marker in place.
   // Keyed on sticky (not active): a manual --no-sandbox run still records a
   // clean quit, while an engaged fallback keeps its sticky marker.
-  if ((IS_WINDOWS || process.platform === 'linux') && !windowsSandboxFallbackSticky) {
-    try {
-      writeSandboxMarker(app.getPath('userData'), markerAfterSuccessfulBoot({ fallbackActive: false }))
-    } catch {
-      void 0
-    }
-  }
+  markSandboxCleanExit(app.getPath('userData'), windowsSandboxFallbackSticky)
 
   // The always-on-top overlay isn't a "real" app window; close it so a stray
   // pet can't keep the process alive or float over a quit app.

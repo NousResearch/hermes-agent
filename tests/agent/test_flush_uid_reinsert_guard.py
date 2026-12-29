@@ -29,11 +29,16 @@ doubled every row; the fixed code inserts nothing.
 from __future__ import annotations
 
 import os
+import sqlite3
 from unittest.mock import patch
 
 import pytest
 
 from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+from agent.message_metadata import DB_ROW_SNAPSHOT
+from agent.runtime_session_store import RuntimeSessionStore
+from agent.turn_context import _stage_turn_user_message
+from persistence import StoreQuarantined, StoreReplaced
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation, transcript_rows
@@ -242,10 +247,169 @@ def test_restored_row_with_a_new_replay_sidecar_is_stored(store, tmp_path, field
     sid = agent.session_id
     agent._flush_messages_to_session_db([{"role": "user", "content": "q", "timestamp": 1.0},
                                          {"role": "assistant", "content": "answer", "timestamp": 2.0, field: before}])
-    restored = [{k: v for k, v in m.items() if not k.startswith("_")} for m in conversation(store, sid)]
+    restored = _wire(conversation(store, sid))
     assert restored[-1].get(field) == before
 
     restored[-1][field] = after
     agent._flush_messages_to_session_db(restored)
 
     assert after in [m.get(field) for m in conversation(store, sid)]
+
+
+def _wire(history):
+    return [{k: v for k, v in msg.items() if not k.startswith("_")} for msg in history]
+
+
+def test_fresh_agent_after_restart_does_not_reinsert_wire_stripped_history(store, tmp_path):
+    """#176819: a freshly constructed agent (gateway restart / cache eviction) flushing
+    wire-stripped restored dicts must not duplicate active rows in state.db."""
+    agent_a = _make_agent(store, tmp_path)
+    sid = agent_a.session_id
+    agent_a._flush_messages_to_session_db([
+        {"role": "user", "content": "first turn", "timestamp": 1000.0},
+        {"role": "assistant", "content": "first reply", "timestamp": 1001.0},
+    ])
+    before = [(r["role"], r["message_uid"], r["timestamp"]) for r in transcript_rows(store, sid)]
+    assert len(before) == 2
+
+    for _ in range(2):
+        stripped = _wire(conversation(store, sid))
+        fresh = _make_agent(store, tmp_path)
+        assert fresh._flush_messages_to_session_db(stripped) is True
+        assert all(m.get(_DB_PERSISTED_MARKER) is True for m in stripped)
+        assert all("_row_id" not in m and DB_ROW_SNAPSHOT not in m for m in stripped)
+
+    after = [(r["role"], r["message_uid"], r["timestamp"]) for r in transcript_rows(store, sid)]
+    assert after == before
+    assert _row_count(store, sid) == 2
+
+
+def test_fresh_agent_mixed_restored_prefix_and_new_turn_appends_only_new_rows(store, tmp_path):
+    """Cold-cache fresh agent flushing wire-stripped history plus a new turn stores only the new turn."""
+    agent_a = _make_agent(store, tmp_path)
+    sid = agent_a.session_id
+    agent_a._flush_messages_to_session_db([
+        {"role": "user", "content": "q1", "timestamp": 1000.0},
+        {"role": "assistant", "content": "a1", "timestamp": 1001.0},
+    ])
+    stripped = _wire(conversation(store, sid))
+
+    fresh = _make_agent(store, tmp_path)
+    assert fresh._flush_messages_to_session_db([
+        *stripped,
+        {"role": "user", "content": "q2", "timestamp": 1002.0},
+        {"role": "assistant", "content": "a2", "timestamp": 1003.0},
+    ]) is True
+
+    assert [(r["role"], r["content"]) for r in transcript_rows(store, sid)] == [
+        ("user", "q1"), ("assistant", "a1"), ("user", "q2"), ("assistant", "a2"),
+    ]
+    assert _row_count(store, sid) == 4
+
+
+def test_fresh_agent_edited_and_rewound_restored_rows_still_land(store, tmp_path):
+    """Hydration skips only unchanged ACTIVE rows: edits and deactivated rows still insert."""
+    agent_a = _make_agent(store, tmp_path)
+    sid = agent_a.session_id
+    agent_a._flush_messages_to_session_db([
+        {"role": "user", "content": "q1", "timestamp": 1000.0},
+        {"role": "assistant", "content": "a1", "timestamp": 1001.0},
+    ])
+
+    edited = _wire(conversation(store, sid))
+    edited[-1]["content"] = "a1 (edited)"
+    fresh_edit = _make_agent(store, tmp_path)
+    assert fresh_edit._flush_messages_to_session_db(edited) is True
+    assert [r["content"] for r in transcript_rows(store, sid)] == ["q1", "a1", "a1 (edited)"]
+
+    # Deactivate the edited row; a fresh agent handing back its wire copy inserts it again.
+    rows = transcript_rows(store, sid)
+    rewound_copy = {
+        "role": rows[-1]["role"],
+        "content": rows[-1]["content"],
+        "timestamp": rows[-1]["timestamp"],
+        "message_uid": rows[-1]["message_uid"],
+    }
+    assert store.messages.deactivate_message(sid, rows[-1]["id"]) is True
+    assert [r["content"] for r in transcript_rows(store, sid)] == ["q1", "a1"]
+
+    fresh_rewound = _make_agent(store, tmp_path)
+    assert fresh_rewound._flush_messages_to_session_db([rewound_copy]) is True
+    assert [r["content"] for r in transcript_rows(store, sid)] == ["q1", "a1", "a1 (edited)"]
+
+
+@pytest.mark.parametrize("error", [
+    sqlite3.OperationalError("database is locked"), StoreReplaced("replaced"), StoreQuarantined("quarantined"),
+])
+def test_failed_identity_read_keeps_new_work_for_recovery(store, tmp_path, monkeypatch, error):
+    agent = _make_agent(store, tmp_path)
+    sid = agent.session_id
+    assert agent._flush_messages_to_session_db([{"role": "user", "content": "question"}])
+    batch = _wire(conversation(store, sid)) + [{"role": "assistant", "content": "pending answer"}]
+    fresh = _make_agent(store, tmp_path)
+
+    def refuse(*args):
+        raise error
+
+    monkeypatch.setattr(type(store.messages), "active_replay_identities", refuse)
+    assert fresh._flush_messages_to_session_db(batch) is False
+    assert _row_count(store, sid) == 1
+    assert all(_DB_PERSISTED_MARKER not in msg for msg in batch)
+    rescue = tmp_path / "sessions" / f"{sid}.jsonl"
+    if isinstance(error, (StoreReplaced, StoreQuarantined)):
+        assert "pending answer" in rescue.read_text(encoding="utf-8")
+    else:
+        assert not rescue.exists()
+
+
+@pytest.mark.parametrize("with_history", [False, True])
+@pytest.mark.parametrize(("timestamp", "event"), [(2.0, "p2"), (1.0, "p1")])
+def test_staged_input_with_a_copied_uid_is_new_even_beside_the_original(store, tmp_path, with_history, timestamp, event):
+    agent = _make_agent(store, tmp_path)
+    sid = agent.session_id
+    first = {"role": "user", "content": "again", "timestamp": 1.0, "platform_message_id": "p1"}
+    assert agent._flush_messages_to_session_db([first, {"role": "assistant", "content": "old answer"}])
+    history = _wire(conversation(store, sid)) if with_history else []
+    fresh = _make_agent(store, tmp_path)
+    fresh._pending_cli_user_message = {"role": "user", "content": "again", "message_uid": first["message_uid"]}
+    second, _ = _stage_turn_user_message(fresh, "again", None, timestamp, event, None, None)
+    assert fresh._flush_messages_to_session_db([*history, second, {"role": "assistant", "content": "new answer"}])
+    assert [(r["content"], r["platform_message_id"]) for r in transcript_rows(store, sid)] == [
+        ("again", "p1"), ("old answer", None), ("again", event), ("new answer", None)]
+
+
+def test_normal_turn_skips_identity_lookups(store, tmp_path, monkeypatch):
+    agent = _make_agent(store, tmp_path)
+
+    def unexpected_read(*args):
+        pytest.fail("normal turns must not read history for deduplication")
+
+    monkeypatch.setattr(type(store.messages), "active_replay_identities", unexpected_read)
+    monkeypatch.setattr(type(store.messages), "read_transcript", unexpected_read)
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    assert agent._flush_messages_to_session_db([user, {"role": "assistant", "content": "done"}])
+
+
+def test_managed_worker_recognizes_its_own_history_without_a_second_read(store, tmp_path):
+    agent = _make_agent(store, tmp_path)
+    sid = agent.session_id
+    assert agent._flush_messages_to_session_db([
+        {"role": "user", "content": "first"}, {"role": "assistant", "content": "reply"}])
+    scope = dict(epoch=store.runtime.begin_epoch(instance_id="fixture"), execution_id="w", session_id=sid, generation=0)
+    store.worker_executions.register(**scope, kind="compute", adoption_secret="secret")
+    operations = []
+
+    def owner(method, **params):
+        operations.append(params["operation"])
+        return store.worker_executions.persist_operation(**params)
+
+    worker = RuntimeSessionStore(owner, scope, tmp_path / "outbox")
+    try:
+        history = _wire(worker.get_messages_as_conversation(sid, repair_alternation=True))
+        fresh = _make_agent(store, tmp_path)
+        fresh._session_db, fresh.persistence = worker, None
+        assert fresh._flush_messages_to_session_db(history)
+        assert operations == ["compression.history", "transcript.append"]
+        assert [r["content"] for r in transcript_rows(store, sid)] == ["first", "reply"]
+    finally:
+        worker.close()

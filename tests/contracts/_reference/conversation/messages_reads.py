@@ -24,6 +24,7 @@ from persistence.conversation.messages import (
     MessageStorageState,
     PromptPage,
     PrUrlHit,
+    ReplayIdentity,
     ResumeConversations,
     ResumeTooLarge,
     SessionTimeline,
@@ -192,6 +193,14 @@ class MessageReadsMixin(MessageBase):
                 extra_whole_tool_names=request.extra_whole_tool_names,
             )
         return TranscriptPage(rows=rows, has_more=has_more, next_cursor=next_cursor)
+
+    def active_replay_identities(self, session_id: SessionId, uids: Sequence[str]) -> frozenset[ReplayIdentity]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        if not transcript:
+            return frozenset()
+        wanted = set(uids)
+        return frozenset(ReplayIdentity(uid, row.message.role, row.epoch, row.message.platform_message_id)
+                         for row in transcript.active() if (uid := row.message.message_uid) and uid in wanted)
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
         scope = self._backend.scope

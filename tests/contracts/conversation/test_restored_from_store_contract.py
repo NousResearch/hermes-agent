@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from persistence.conversation.messages import NewMessage, RowDisposition
+from persistence.conversation.messages import NewMessage, ReplayIdentity, RowDisposition
 from persistence.conversation.sessions import NewSession
 
 SID = "restored-contract"
@@ -79,3 +79,26 @@ def test_from_live_reads_the_restored_mark():
     assert NewMessage.from_live({"role": "user", "content": "x", "_restored_from_store": True}).restored_from_store is True
     assert NewMessage.from_live({"role": "user", "content": "x", "_restored_from_store": 1}).restored_from_store is False
     assert NewMessage.from_live({"role": "user", "content": "x"}).restored_from_store is False
+
+
+def test_active_replay_identities_are_scoped_and_filtered(store):
+    repo = store.messages
+    store.sessions.create(NewSession("other", "cli"))
+    repo.append("other", NewMessage("user", "other", timestamp=99.0, message_uid="a"))
+    ids = repo.append_batch(SID, [
+        NewMessage("user", "q", timestamp=1.0, message_uid="a", platform_message_id="event"),
+        NewMessage("assistant", "a", timestamp=2.0, message_uid="b"),
+        NewMessage("user", "q2", timestamp=3.0, message_uid="c"),
+    ]).outcomes
+    assert repo.deactivate_message(SID, ids[-1].id)
+    assert repo.active_replay_identities(SID, ["a", "c", "unknown"]) == {
+        ReplayIdentity("a", "user", 1.0, "event")}
+    assert not repo.active_replay_identities(SID, [])
+    assert not repo.active_replay_identities("missing", ["a"])
+
+
+def test_a_restored_row_does_not_mark_an_identical_fresh_peer_in_the_same_batch(store):
+    _seed(store)
+    first = _handed_back(store, restored=True)[0]
+    result = store.messages.append_batch(SID, [first, replace(first, restored_from_store=False)])
+    assert [row.disposition for row in result.outcomes] == [RowDisposition.REPAIRED, RowDisposition.APPENDED]

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from agent.compaction.policy import CompactionPolicy
     from agent.compaction.session import CompactionSession
+    from persistence.conversation.messages import ReplayIdentity
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -499,6 +500,7 @@ def _held_cas_row(message):
 class RuntimeSessionCompressionMixin:
     # The worker's local context version (the prompt-cache clock's compaction witness), bumped per archive.
     context_rewrites: int = 0
+    loaded_replay: tuple[str, frozenset[ReplayIdentity]] | None = None
 
     if TYPE_CHECKING:
         # RuntimeSessionStore owns the transport, journal lock and receipt operations.
@@ -557,9 +559,16 @@ class RuntimeSessionCompressionMixin:
 
     def get_messages_as_conversation(self, session_id, include_ancestors=False, include_inactive=False,
                                      repair_alternation=False, include_row_ids=False, include_compacted=False):
-        return self._apply('compression.history', dict(target=session_id, include_ancestors=include_ancestors,
+        messages = self._apply('compression.history', dict(target=session_id, include_ancestors=include_ancestors,
             include_inactive=include_inactive, repair_alternation=repair_alternation,
             include_row_ids=include_row_ids, include_compacted=include_compacted))['messages']
+        # The worker has no direct database reader. Keep only identities from
+        # its own active history load, without a second owner round trip.
+        if session_id == self.scope["session_id"] and not (include_ancestors or include_inactive or include_compacted):
+            from persistence.conversation.messages import ReplayIdentity
+            self.loaded_replay = session_id, frozenset(
+                identity for row in messages if (identity := ReplayIdentity.from_live(row)) is not None)
+        return messages
 
     def get_active_message_watermark(self, session_id):
         self._session(session_id)

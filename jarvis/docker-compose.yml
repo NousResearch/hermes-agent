@@ -12,7 +12,7 @@ x-app: &app
     JARVIS_WORKSPACE: /workspace
   volumes: ["${JARVIS_HOST_WORKSPACE:-workspace}:/workspace"]
   read_only: true
-  tmpfs: [/tmp]
+  tmpfs: [/tmp] # no-tmp: ok — inside the container, whose filesystem is read-only
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
 

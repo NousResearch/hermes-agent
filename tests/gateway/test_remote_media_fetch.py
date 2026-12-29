@@ -207,11 +207,12 @@ def test_reply_file_is_never_read_from_another_sessions_sandbox(ssh_gateway, mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tag", ["MEDIA:", ""], ids=["media-tag", "bare-path"])
-async def test_fetching_a_reply_file_does_not_hold_the_gateway_loop(ssh_gateway, tag):
+async def test_fetching_a_reply_file_does_not_hold_the_gateway_loop(ssh_gateway, tmp_path, tag):
     """A fetch may take minutes on a slow link; every other chat runs on the same event loop. A bare path
-    gets there when this host has such a file too but may not send it."""
-    host_file = get_hermes_home() / "config.yaml"
-    host_file.write_text("host copy", encoding="utf-8")
+    gets there if the local file disappears between extraction and delivery validation."""
+    host_file = tmp_path / "report.txt"
+    if not tag:
+        host_file.write_text("host copy", encoding="utf-8")
     loop, loop_ran = asyncio.get_running_loop(), threading.Event()
 
     class _SlowRemoteEnv(_FakeRemoteEnv):
@@ -221,9 +222,16 @@ async def test_fetching_a_reply_file_does_not_hold_the_gateway_loop(ssh_gateway,
                 raise FileFetchError("the event loop was blocked during the fetch")
             super().fetch_file(remote_path, local_dest, max_bytes=max_bytes)
 
+    class _LoopAdapter(_Adapter):
+        def extract_local_files(self, content):
+            files, cleaned = super().extract_local_files(content)
+            if not tag:
+                host_file.unlink(missing_ok=True)
+            return files, cleaned
+
     sandbox = _SlowRemoteEnv()
     sandbox.files[str(host_file)] = b"hello from sandbox"
-    uploads = await _uploads_of_a_turn(_Adapter(), sandbox, path=f"{tag}{host_file}")
+    uploads = await _uploads_of_a_turn(_LoopAdapter(), sandbox, path=f"{tag}{host_file}")
     assert uploads == [b"hello from sandbox"]
 
 

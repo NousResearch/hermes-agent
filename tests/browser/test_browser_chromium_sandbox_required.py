@@ -24,6 +24,7 @@ _FAKE = textwrap.dedent('''\
         f.write(json.dumps(sys.argv) + "\\n")
     if "--no-sandbox" not in sys.argv and not {sandbox_ok}:
         sys.stderr.write("[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! ...\\n")
+        sys.stderr.write("#0 0x5611e27941ea (/opt/chromium/chrome+0x47001e9)\\n" * 40)  # as real builds print
         sys.exit(134)
     os.makedirs(udd, exist_ok=True)
     with open(os.path.join(udd, "DevToolsActivePort"), "w") as f:
@@ -100,21 +101,25 @@ def test_required_reports_why_no_browser_started(chromium, monkeypatch, kind):
     chromium(sandbox_ok=False)
     browser, err = launcher.launch_chromium("refused", env=dict(os.environ))
     assert browser is None and launcher.get_browser("refused") is None
-    assert "No usable sandbox" in err and "browser.chromium_sandbox is 'required'" in err
+    assert "browser.chromium_sandbox is 'required'" in err
     assert "add --no-sandbox" not in err
     assert len(chromium.starts()) == 1  # not tried again with the flags
 
 
 @pytest.mark.platforms("linux")
-def test_required_refuses_a_configured_no_sandbox(chromium, monkeypatch):
+@pytest.mark.parametrize("shared", [False, True])
+def test_required_refuses_a_configured_no_sandbox(chromium, monkeypatch, tmp_path, shared):
+    """Refused before anything is prepared or started: a shared profile's ``prepare`` copies logins into it."""
     _host(monkeypatch, "none")
     _chromium_sandbox(monkeypatch, "required")
     monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: ["--lang=de", "--no-sandbox"])
     chromium(sandbox_ok=True)
-    browser, err = launcher.launch_chromium("configured", env=dict(os.environ))
+    prepared = []
+    where = dict(user_data_dir=str(tmp_path / "profile"), ephemeral=False, prepare=lambda: prepared.append(1)) if shared else {}
+    browser, err = launcher.launch_chromium("configured", env=dict(os.environ), **where)
     assert browser is None and launcher.get_browser("configured") is None
     assert "browser.chromium_sandbox" in err and "browser.chromium_args" in err
-    assert chromium.starts() == []
+    assert chromium.starts() == [] and prepared == []
 
 
 @pytest.mark.platforms("linux")

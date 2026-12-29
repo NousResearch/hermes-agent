@@ -287,9 +287,13 @@ def chromium_sandbox_required() -> bool:
     return browser_cfg("chromium_sandbox", False, parse)
 
 
-_SANDBOX_REQUIRED_REFUSAL = ("browser.chromium_sandbox is 'required', so Hermes does not start Chromium with "
-                             "--no-sandbox. Remove that flag from browser.chromium_args, or set "
-                             "browser.chromium_sandbox: auto.")
+def _configured_no_sandbox_refusal() -> Optional[str]:
+    """The error for a launch that ``browser.chromium_args`` would start with ``--no-sandbox`` under
+    ``browser.chromium_sandbox: required``; asked before anything is prepared or started."""
+    if "--no-sandbox" in _configured_chromium_args() and chromium_sandbox_required():
+        return ("browser.chromium_sandbox is 'required', so Hermes does not start Chromium with --no-sandbox. "
+                "Remove that flag from browser.chromium_args, or set browser.chromium_sandbox: auto.")
+    return None
 
 
 def _configured_chromium_args() -> list[str]:
@@ -360,6 +364,20 @@ def _log_tail(user_data_dir: str) -> str:
     return raw.decode("utf-8", errors="replace").strip()
 
 
+_SANDBOX_REQUIRED_HINT = (" Chromium's sandbox could not start, and browser.chromium_sandbox is 'required', so it was not "
+                          "started without one. Run Hermes as a non-root user on a host that allows unprivileged user "
+                          "namespaces, or set browser.chromium_sandbox: auto.")
+
+
+def _launch_log_names_sandbox(user_data_dir: str) -> bool:
+    """Whether Chromium's whole startup log mentions its sandbox: the stack trace it prints after a sandbox
+    refusal is longer than the tail an error quotes."""
+    try:
+        return b"sandbox" in Path(user_data_dir, _LAUNCH_LOG).read_bytes().lower()
+    except OSError:
+        return False
+
+
 def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: float) -> tuple[Optional[tuple[int, str]], Optional[str]]:
     while True:
         found = _read_devtools_file(user_data_dir)
@@ -368,13 +386,10 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
         rc = proc.poll()
         if rc is not None:
             tail = _log_tail(user_data_dir)
-            hint = ""
-            if "sandbox" in tail.lower():
-                hint = (" Chromium's sandbox could not start; add --no-sandbox to browser.chromium_args."
-                        if not chromium_sandbox_required() else
-                        " Chromium's sandbox could not start, and browser.chromium_sandbox is 'required', so it was "
-                        "not started without one. Run Hermes as a non-root user on a host that allows unprivileged "
-                        "user namespaces, or set browser.chromium_sandbox: auto.")
+            hint = (" Chromium's sandbox could not start; add --no-sandbox to browser.chromium_args."
+                    if "sandbox" in tail.lower() else "")
+            if chromium_sandbox_required():
+                hint = _SANDBOX_REQUIRED_HINT if _launch_log_names_sandbox(user_data_dir) else ""
             return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
         if time.monotonic() >= deadline:
             return None, "Chromium did not expose a DevTools endpoint in time."
@@ -645,6 +660,8 @@ def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare, v
             if refused:
                 return None, refused
         if attached is None:
+            if (refused := _configured_no_sandbox_refusal()) is not None:  # before prepare copies a profile for it
+                return None, refused
             failure = prepare() if prepare is not None else None
             if failure:
                 return None, failure
@@ -719,8 +736,8 @@ def _key_lock(key: str) -> threading.Lock:
 def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packaged: bool, headed,
                   extra_args, env, timeout, home_key: str, sandbox_bypass: bool,
                   ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
-    if "--no-sandbox" in (*_configured_chromium_args(), *map(str, extra_args)) and chromium_sandbox_required():
-        return None, _SANDBOX_REQUIRED_REFUSAL
+    if (refused := _configured_no_sandbox_refusal()) is not None:
+        return None, refused
     if env is None:
         from browser.session import build_browser_env
         env = build_browser_env()

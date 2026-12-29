@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 
+import httpx
 import pytest
 
 from agent.credential_pool import load_pool
@@ -71,3 +73,36 @@ def test_saved_error_repeats_no_credential(clean_up):
     assert "invalid_grant" in marker["message"] and "was revoked" in marker["message"]
     for secret in (ACCESS, REFRESH, KEYED):
         assert secret not in marker["message"]
+
+
+@pytest.mark.parametrize("shared_login", [False, True], ids=["own-login", "newer-shared-login"])
+def test_nous_refresh_through_the_pool_saves_no_credential(monkeypatch, tmp_path, shared_login):
+    """The refresh cleans up, then the pool cleans up again for the same error, when the tokens are already gone."""
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
+    sent = []
+
+    def reject(_client, _url, *, headers, **_kwargs):
+        sent.append(headers["x-nous-refresh-token"])
+        return httpx.Response(400, json={
+            "error": "invalid_grant", "error_description": f"token {sent[-1]} was revoked; {KEYED}"})
+
+    monkeypatch.setattr(httpx.Client, "post", reject)
+    login = {"client_id": "hermes-cli", "portal_base_url": "https://portal.nousresearch.com"}
+    claims = base64.urlsafe_b64encode(b'{"sub": "user-1"}').decode().rstrip("=")
+    access = f"e30.{claims}.sig"  # both logins are the same account
+    own = {"access_token": access, "refresh_token": REFRESH, "obtained_at": "2026-01-01T00:00:00+00:00"}
+    _seed("nous", {**login, **own},
+          [{"id": "s", "label": "device_code", "auth_type": "oauth", "source": "device_code", **own}])
+    rejected = REFRESH
+    if shared_login:  # adopted during the refresh, so the pool's row never holds the token that is rejected
+        rejected = "opaqueshared4Jd6sPz1"
+        (tmp_path / "shared").mkdir()
+        (tmp_path / "shared" / "nous_auth.json").write_text(json.dumps({
+            **login, "access_token": access, "refresh_token": rejected, "obtained_at": "2026-02-01T00:00:00+00:00"}))
+    pool = load_pool("nous")
+    assert pool._refresh_entry(pool.entries()[0], force=True) is None
+    assert sent == [rejected]
+    marker = _saved_state("nous")["last_auth_error"]
+    assert marker["reason"] == "credential_pool_refresh_failure" and "was revoked" in marker["message"]
+    saved = (get_hermes_home() / "auth.json").read_text()
+    assert rejected not in saved and KEYED not in saved

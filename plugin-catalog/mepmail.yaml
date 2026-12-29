@@ -1,0 +1,30 @@
+name: mepmail
+title: MepMail
+repo: https://github.com/JE4NVRG/mepmail-hermes-plugin
+sha: d0f6af2aa4f7f1d65bdd99a1d749b7c4a170041f
+version: "1.0.1"
+description: >-
+  MepMail email platform: connect a MepMail account (mailboxes on your own domains) to Hermes over
+  the hosted Streamable HTTP MCP server with OAuth, and work inbox, drafts, sending, domains,
+  templates, webhooks, audience and broadcasts from the agent. Portable Agent Plugins v1 package
+  (plugin.json + skills/), instructions only: no plugin code, no hooks, no background process.
+  Requires a MepMail account and browser OAuth consent (add the server with `hermes mcp add mepmail
+  --url https://api.mepmail.dev/mcp --auth oauth`); no API key or client secret is stored in the
+  plugin. Disclosure - hosted connector: mail content, addresses, domains and anything the agent
+  reads or sends from a mailbox leave the machine to MepMail (api.mepmail.dev, authorization server
+  https://mepmail.dev); the inbox skill drafts by default and the send skill sends only when the
+  user asked for that exact message. The documented setup sets `trust: untrusted` under
+  `mcp_servers.mepmail` in config.yaml, so Hermes asks for approval before every MCP tool call
+  (sends, broadcasts, webhooks, API keys and data changes); YOLO and approvals.mode: off can skip
+  that prompt.
+maintainer: JE4NDEV
+tier: community
+category: tools
+docs_url: https://github.com/JE4NVRG/mepmail-hermes-plugin#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

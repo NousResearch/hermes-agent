@@ -487,9 +487,10 @@ _MAX_LIFECYCLE_SCAN_LINES = 16384
 _MAX_LIFECYCLE_SCAN_LINE_BYTES = 64 * 1024
 _MAX_LIFECYCLE_SCAN_PATHS = 1024
 _MAX_LIFECYCLE_SCAN_REMOTE_READS = 64
-# For the data behind remote scripts (an installer's or zipapp's archive), which has a budget of its own.
+# For the data behind a remote script (an installer's or zipapp's archive), which has a budget of its own.
 _MAX_APPENDED_DATA_WALK_CHARS = 64 * 1024
 _MAX_APPENDED_DATA_REMOTE_READS = 8
+_APPENDED_DATA_LINE_CHARS = 4096
 
 
 class _LifecycleScanBudget:
@@ -501,8 +502,8 @@ class _LifecycleScanBudget:
         "accepted_texts",
         "body_levels",
         "bytes_remaining",
-        "data_walk",
         "failed_reads",
+        "for_data",
         "lines_remaining",
         "paths_remaining",
         "read_texts",
@@ -530,8 +531,8 @@ class _LifecycleScanBudget:
         # Directory of each path a remote backend supplied, as the backend spells it: resolving it here
         # would follow this host's symlinks (macOS `/tmp`) or add its drive (`C:/srv`).
         self.remote_dirs: dict[Path, str] = {}
-        # Budget and visited paths for the data behind remote scripts (see _scan_appended_data).
-        self.data_walk: Optional[tuple[_LifecycleScanBudget, dict[Path, int]]] = None
+        # The budget of the data behind one remote script (see _scan_appended_data).
+        self.for_data = False
         # (path, heredoc body) -> strongest check level it was scanned at.
         self.body_levels: dict[tuple[Path, str], int] = {}
 
@@ -1478,48 +1479,73 @@ def _is_decoded_binary(text: str) -> bool:
 
 
 def _split_appended_data(text: str) -> tuple[str, str]:
-    """``(script, data)``: the whole lines of *text* before its first NUL, and the rest. The data is
-    empty without a NUL and for a compiled binary."""
+    """``(script, data)``: the whole lines of *text* before its first NUL, with the heredoc that is open
+    there, and the rest. The data is empty without a NUL and for a compiled binary."""
+    from approval.detection.shell_heredoc import end_of_open_heredoc
+
     if "\x00" not in text or _is_decoded_binary(text):
         return text, ""
-    end = text.rfind("\n", 0, text.index("\x00")) + 1
+    end = end_of_open_heredoc(text, text.rfind("\n", 0, text.index("\x00")) + 1)
     return text[:end], text[end:]
 
 
 # A word of every command the direct scan refuses, once the quotes and backslashes inside it are gone.
 _LIFECYCLE_WORD_RE = re.compile(r"(?i)hermes|gateway|launchctl|kill|stop-process")
+_LAUNCHCTL_PART_RE = re.compile(r"(?i)launchctl|hermes[.\-]?gateway")
 _SHELL_QUOTING_RE = re.compile(r"[\"'\\]")
 _LOGICAL_LINE_END_RE = re.compile(r"(?<!\\)\n")
 
 
+def _lines_with_lifecycle_words(text: str) -> list[str]:
+    """The logical lines worth a direct scan, whose cost grows with the square of a line's length: a
+    longer one is cut into overlapping pieces."""
+    size, step = _APPENDED_DATA_LINE_CHARS, _APPENDED_DATA_LINE_CHARS * 3 // 4
+    pieces = (line[at:at + size] for line in _LOGICAL_LINE_END_RE.split(text)
+              for at in range(0, max(1, len(line) - size + step), step))
+    return [piece for piece in pieces if _LIFECYCLE_WORD_RE.search(_SHELL_QUOTING_RE.sub("", piece))]
+
+
+def _launchctl_parts(text: str) -> tuple[bool, bool]:
+    """Whether *text* names a launchctl verb, and whether it names the gateway's label. Without a NUL the
+    two count on different lines too (`label=...`, then `launchctl bootout $label`)."""
+    if not _LAUNCHCTL_PART_RE.search(text):
+        return False, False
+    run = _mask_data_sink_arguments("\n;\n".join(  # the verbs regex would match across a bare newline
+        _SHELL_LINE_CONTINUATION.sub(" ", line) for line in _lines_with_lifecycle_words(text) if _LAUNCHCTL_PART_RE.search(line)))
+    return bool(_LAUNCHCTL_LIFECYCLE_VERBS_RE.search(run)), bool(_HERMES_GATEWAY_LABEL_RE.search(run))
+
+
 def _scan_appended_data(
-    data: str, *, cwd: str, depth: int, budget: _LifecycleScanBudget,
-    read_remote_script: Optional[_ReadRemoteScriptFn], written: dict[Path, list[str]],
+    script: str, data: str, *, cwd: str, depth: int, budget: _LifecycleScanBudget,
+    read_remote_script: Optional[_ReadRemoteScriptFn], executed: bool,
 ) -> bool:
-    """Whether the text behind a remote script's first NUL holds a lifecycle command. Mostly that is the
+    """Whether the text behind a remote *script*'s first NUL holds a lifecycle command. Mostly that is the
     archive of an installer or zipapp, but bash runs a script straight past a stray NUL. So the text is
-    checked like a mention, on a budget of its own: neither its size nor what it names is a reason to
-    refuse the script, or the next one. Lines that are not UTF-8 are archive data, and the paths in them
-    do not exist. They, and data too large to walk, are only checked line by line for the command itself."""
+    checked like a mention, on a budget of its own: its size and what it names are no reason to refuse
+    the script, and nothing in it counts for the next one. Only more lines about Hermes or `kill` than
+    one walk may scan refuse a script that runs. Lines that are not UTF-8 are archive data, and the paths
+    in them do not exist. They, and data too large to walk, are only checked for the command itself."""
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
-    if budget.data_walk is None:
-        own = _LifecycleScanBudget()
-        own.remote_reads_remaining = _MAX_APPENDED_DATA_REMOTE_READS
-        budget.data_walk = own.data_walk = (own, {})
-    own, visited = budget.data_walk
     # Heredocs piece by piece: an odd quote or `<<` in one file of an archive must not hide those of the next.
-    unprinted = "".join(strip_inert_heredoc_bodies(piece, mask_code_consumers=False) for piece in data.split("\x00"))
-    suspects = [
-        line for line in _LOGICAL_LINE_END_RE.split(unprinted)
-        if len(line) <= _MAX_LIFECYCLE_SCAN_LINE_BYTES and _LIFECYCLE_WORD_RE.search(_SHELL_QUOTING_RE.sub("", line))]
-    if own.charge_text("\n".join(suspects)) and any(map(_direct_lifecycle_scan, suspects)):
+    files = [strip_inert_heredoc_bodies(piece, mask_code_consumers=False) for piece in data.split("\x00")]
+    suspects = _lines_with_lifecycle_words("".join(files))
+    if not _LifecycleScanBudget().charge_text("\n".join(suspects)):
+        return executed and _budget_exhausted(budget, "text behind a NUL", depth)
+    if any(map(_direct_lifecycle_scan, suspects)):
         return True
+    verb, label = _launchctl_parts(strip_inert_heredoc_bodies(script, mask_code_consumers=False))
+    if any((verb or file_verb) and (label or file_label) for file_verb, file_label in map(_launchctl_parts, filter(None, files))):
+        return True
+    own = budget
+    if not budget.for_data:  # a script named in the data shares its allowance, or the reads would multiply
+        own = _LifecycleScanBudget()
+        own.for_data = True
+        own.remote_reads_remaining = _MAX_APPENDED_DATA_REMOTE_READS
     text = "\n".join(line for line in _LOGICAL_LINE_END_RE.split(data.replace("\x00", "")) if "\ufffd" not in line)
-    own.refusal = None
     return len(text) <= _MAX_APPENDED_DATA_WALK_CHARS and _contains_unsafe_gateway_action(
-        text, cwd=cwd, depth=depth, visited=visited, budget=own, read_remote_script=read_remote_script,
-        executed=False, written=written) and own.refusal is None
+        text, cwd=cwd, depth=depth, visited={}, budget=own, read_remote_script=read_remote_script,
+        executed=False) and own.refusal is None
 
 
 def _sanitize_remote_script_text(
@@ -1561,7 +1587,7 @@ def _read_script_for_scanning(script_path: str) -> tuple[str, Optional[str]]:
 
 def _read_walk_candidate(
     script_path: Path, candidate_executed: bool, budget: _LifecycleScanBudget,
-    read_remote_script: Optional[_ReadRemoteScriptFn], depth: int, written: dict[Path, list[str]],
+    read_remote_script: Optional[_ReadRemoteScriptFn], depth: int,
 ) -> tuple[Optional[str], Optional[bool]]:
     """``(text, stop)`` for one walk candidate. *stop* None: use *text* (None = nothing to scan);
     True/False: the walk's verdict on a refusal or exhausted budget (False ends the mention walk)."""
@@ -1587,8 +1613,8 @@ def _read_walk_candidate(
             return None, False
         remote_text, data = _split_appended_data(read_remote_script(str(script_path)) or "")
         if data and _scan_appended_data(
-            data, cwd=str(script_path.parent), depth=depth + 1, budget=budget,
-            read_remote_script=read_remote_script, written=written,
+            remote_text, data, cwd=str(script_path.parent), depth=depth + 1, budget=budget,
+            read_remote_script=read_remote_script, executed=candidate_executed,
         ):
             return None, True
         script_text, unsafe = _sanitize_remote_script_text(remote_text, max_bytes=budget.bytes_remaining)
@@ -1720,7 +1746,7 @@ def _contains_unsafe_gateway_action(
         rescan = script_text is not None
         if not rescan:
             script_text, stop = _read_walk_candidate(
-                script_path, candidate_executed, budget, read_remote_script, depth, written)
+                script_path, candidate_executed, budget, read_remote_script, depth)
             if stop is not None:
                 if stop:
                     return True

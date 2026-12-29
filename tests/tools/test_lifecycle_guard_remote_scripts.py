@@ -199,7 +199,14 @@ def test_command_among_many_lines_about_hermes_is_found(blocked):
 def test_paths_in_archives_cost_few_remote_reads(refusal):
     tools = {f"/srv/tool{n}": b"#!/bin/sh\nexit 0\n\x00\n" + b"".join(b"./part%d/%d.sh\n" % (n, i) for i in range(50)) for n in range(3)}
     assert refusal("; ".join(f"bash {path}" for path in tools), tools) is None
-    assert refusal.env.calls <= len(tools) + 8
+    assert refusal.env.calls <= len(tools) * (1 + 8)
+
+
+def test_scripts_named_in_data_share_its_remote_reads(refusal):
+    def names(prefix):
+        return b"echo \x00\n" + b"".join(b"%s%d.sh\n" % (prefix, i) for i in range(20))
+    assert refusal("bash /srv/tool", {"/srv/tool": names(b"./a"), "/srv/a0.sh": names(b"./b")}) is None
+    assert refusal.env.calls <= 1 + 8
 
 
 def test_script_named_behind_a_nul_is_scanned(blocked):
@@ -211,6 +218,9 @@ def test_script_named_behind_a_nul_is_scanned(blocked):
 def test_long_line_of_data_does_not_hide_a_command(blocked):
     data = b"\x00\xffkill" + b"x" * 70_000 + b"\n\xff; " + RESTART
     assert blocked("bash /srv/tool", {"/srv/tool": _INSTALLER + data})
+    for before in (b"echo " + b"x" * (4096 - 15) + b"; ", b"echo " + b"kill " * 14_000 + b"; "):
+        line = before + b"hermes gateway restart #" + b"a" * 70_000 + b"\n"
+        assert blocked("bash /srv/tool", {"/srv/tool": _INSTALLER + b"\x00\n" + line})
 
 
 def test_path_in_the_data_that_cannot_be_checked_is_no_reason_to_refuse(refusal, monkeypatch, tmp_path):
@@ -238,6 +248,66 @@ def test_command_in_the_middle_of_a_cut_script_is_found(blocked):
     middle = (MIB // 2 - len(b"hermes gate")) // 100 * 100
     before = _PADDING[:middle] + b" " * (MIB // 2 - middle - len(b"hermes gate"))
     assert blocked("bash /srv/tool", {"/srv/tool": before + RESTART + _PADDING[:MIB // 2 - 60]}, _desktop_tail)
+
+
+@pytest.mark.parametrize("header", [
+    b"#!/usr/bin/env python3\nprint('1 << 3')\n'''it's an installer'''\n", b"#!/bin/sh\ncat <<'EOF'\nno end\n",
+    b"#!/bin/sh\necho $((1 << 3))\n",
+], ids=["quote", "heredoc", "shift"])
+def test_what_the_header_leaves_open_does_not_make_the_archive_a_script(refusal, header):
+    archive = b"#\n" * 17_000 + b"3\nthat's all; cat <<'END'\nEND\n"
+    assert refusal("/srv/tool", {"/srv/tool": header + b"\x00\n" + archive}) is None
+
+
+_LONG = [b"", _PADDING[:200_000]]  # data that is walked, and data too large for that
+
+
+@pytest.mark.parametrize("filler", _LONG, ids=["short", "long"])
+@pytest.mark.parametrize("before, after", [
+    (b"label=ai.hermes.gateway\n#", b"launchctl bootout gui/501/$label\n"),
+    (b"label=ai.hermes.gateway\n#", b"launchctl \\\n  bootout gui/501/$label\n"),
+    (b"stop='launchctl bootout'\n#", b"$stop gui/501/ai.hermes.gateway\n"),
+    (b"bash <<'EOF'\n#", RESTART + b"EOF\n"),
+])
+def test_command_on_both_sides_of_a_nul_is_found(blocked, before, after, filler):
+    assert blocked("bash /srv/tool", {"/srv/tool": before + b"\x00\n" + filler + after})
+
+
+@pytest.mark.parametrize("filler", _LONG, ids=["short", "long"])
+@pytest.mark.parametrize("before, after", [
+    (b"cat <<'EOF'\n", b"Then run: hermes gateway restart\nEOF\n"),
+    (b"cat <<-'A' <<'B'\n", b"\tA\nhermes gateway restart\nB\n"),
+    (b"cat <<'EOF'\nservice: hermes-gateway\nEOF\n", b"launchctl load com.example.plist\n"),
+    (b"", b"The agent is managed by launchctl\nor systemd.\n\nRestart hermes-gateway afterwards.\n"),
+    (b"grep ai.hermes.gateway notes\n#", b"grep 'launchctl bootout' notes\n"),
+])
+def test_text_printed_across_a_nul_is_not_a_command(blocked, before, after, filler):
+    assert not blocked("bash /srv/tool", {"/srv/tool": before + b"\x00\n" + filler + after})
+
+
+@pytest.mark.parametrize("other", [
+    b"echo \x00\n" + b"# hermes\n" * 16_000,
+    b"echo \x00\n" + b"".join(b"./part/%d.sh\n" % i for i in range(20)),
+], ids=["lines", "paths"])
+def test_data_of_one_script_does_not_hide_a_command_of_the_next(blocked, other):
+    for data in (b"# hermes\n" * 1000 + RESTART, b"bash child.sh\n"):
+        files = {"/srv/a.sh": other, "/srv/b.sh": b"echo \x00\n" + data}
+        if b"child" in data:
+            files["/srv/child.sh"] = RESTART
+        assert blocked("bash /srv/a.sh && bash /srv/b.sh", files)
+
+
+def test_data_of_one_script_is_not_a_reason_to_refuse_the_next(refusal):
+    archive = b"exit 0\n\x00\ncat > /srv/after.sh <<'EOF'\n" + RESTART + b"EOF\n"
+    files = {"/srv/tool": archive, "/srv/after.sh": b"echo ok\n"}
+    assert refusal("bash /srv/tool && bash /srv/after.sh", files) is None
+
+
+def test_data_with_too_many_lines_to_check_is_refused(refusal):
+    files = {"/srv/tool": b"echo \x00\n" + b"# hermes\n" * 17_000}
+    answer = refusal("bash /srv/tool", files)
+    assert answer is not None and "scan budget was exhausted" in answer
+    assert refusal("cat <<'EOF'\nbash /srv/tool\nEOF", files) is None
 
 
 def test_script_before_a_nul_keeps_the_scan_limits(refusal):

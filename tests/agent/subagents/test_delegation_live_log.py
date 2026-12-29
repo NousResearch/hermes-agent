@@ -433,8 +433,8 @@ def test_a_streamed_secret_straddling_the_flush_cap_is_redacted(secret, part, ta
     assert part not in w.path.read_text(encoding="utf-8")
 
 
-def test_a_streamed_secret_longer_than_the_cap_is_written_as_one_line():
-    """No cut in front of it is possible, so the writer must neither split it nor wait forever for one."""
+def test_text_after_a_streamed_secret_longer_than_the_cap_is_still_written():
+    """No cut in front of the secret is possible, so the line ends behind it."""
     w = LiveTranscriptWriter("deleg_redact_long", 0, "g")
     text = _PEM.replace(_PEM_LINE, "\n".join([_PEM_LINE] * 4)) + "\n" + "word " * 3000
     for i in range(0, len(text), 50):
@@ -442,7 +442,8 @@ def test_a_streamed_secret_longer_than_the_cap_is_written_as_one_line():
     w.flush_stream()
     body = w.path.read_text(encoding="utf-8")
     assert _PEM_LINE not in body
-    assert "word word" in body
+    shown = [ln for ln in body.splitlines() if "| word word" in ln]
+    assert len(shown) >= len("word " * 3000) // _STREAM_BUFFER_FLUSH_CHARS
 
 
 def test_a_long_streamed_reply_is_written_in_order_and_before_it_ends():

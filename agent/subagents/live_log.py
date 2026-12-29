@@ -187,10 +187,11 @@ class LiveTranscriptWriter:
 
     def _write_stream(self, keep: int) -> None:
         """Write buffered reply text, one line per cap, until at most *keep* chars are left. A cut that would go
-        through a secret moves back; with nothing left to write in front of it, the whole buffer is one line."""
+        through a secret moves in front of it, or behind it when the secret starts the text."""
         text = "".join(self._stream_buf)
         while len(text) > keep:
-            cut = clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="head") or len(text)
+            cut = (clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="head")
+                   or clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="tail"))
             self.assistant_text(text[:cut])
             text = text[cut:]
         self._stream_buf, self._stream_len = [text] if text else [], len(text)

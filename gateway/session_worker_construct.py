@@ -172,8 +172,8 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
         from hermes_cli.route_identity import normalize_route_base_url
         if normalize_route_base_url(launch_url) != normalize_route_base_url((frozen.get('model') or {}).get('base_url')):
             launch_url = None
-    # Named together, the provider's own key goes to the URL; so does a key given with it.
-    resolve = resolve_named_at_url if launch_url and (key or typed_with_provider(request)) else resolve_runtime_provider
+    # Named together, the provider's own key goes to the URL.
+    resolve = resolve_named_at_url if launch_url and typed_with_provider(request) else resolve_runtime_provider
     # Every rung reads the session's FROZEN config, never live config.yaml: a later
     # ``model.base_url`` edit must not carry this route's frozen credential to the new host
     # (R2-M2). The auth-store pool is not config, so refresh/rotation still applies.
@@ -225,7 +225,8 @@ def worker_route(policy, construct):
     if (api_mode == 'chat_completions' and runtime.get('provider') != 'custom'
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
-    return {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
+    # The resolved key, not the launch key: a sign-in that keeps its own address does not take a key typed for another.
+    return {'api_key': runtime.get('api_key'), 'base_url': runtime.get('base_url'),
             'api_mode': api_mode}
 
 

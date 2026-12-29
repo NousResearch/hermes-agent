@@ -24,8 +24,9 @@ from urllib.parse import urlparse
 import httpx
 
 from agent.errors import EmptyStreamError
+from session_rules.tool_call_entries import is_no_arguments
 from agent.tool_history_as_text import tool_history_for_request
-from session_rules.replay_blocks import without_closed_summary_reasoning
+from session_rules.replay_blocks import compaction_handoff_id, without_closed_summary_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -1007,7 +1008,9 @@ def _assistant_blocks(msg: dict, content, claude: bool = True, own: bool = False
 #   issuer   — OpenAI's reasoning GPTs (gpt-6 family) reject readable reasoningText in assistant history ("This
 #              model doesn't support the reasoningContent.reasoningText.text field") and stall on another GPT's
 #              sealed blobs: only turns the answering model stamped keep reasoning, verbatim so the replayed
-#              prefix stays stable; every other turn replays none, in the in-flight loop too.
+#              prefix stays stable; every other turn replays none, in the in-flight loop too. A compaction handoff
+#              rewrites the prefix its earlier turns reasoned over, so only turns stamped with the current handoff
+#              (``converse_handoff_id``) keep their reasoning, wherever they sit, the in-flight loop included.
 #   unsigned — every other model: prior turns carry readable reasoningText only, since their signatures and
 #              redacted blobs may be another model's (a /model switch from Claude) and non-Claude models
 #              reject them ("This model doesn't support the reasoningContent.reasoningText.signature field");
@@ -1025,9 +1028,20 @@ _CONVERSE_REPLAY_ISSUER_PATTERNS = ("openai.gpt-6",)  # not gpt-oss: it takes re
 CONVERSE_ISSUER_TYPE = "bedrock.native_assistant"
 
 
+def _stamp(msg: dict) -> dict:
+    return next((d for d in msg.get("reasoning_details") or []
+                 if isinstance(d, dict) and d.get("type") == CONVERSE_ISSUER_TYPE and isinstance(d.get("model"), str)), {})
+
+
 def _issuer(msg: dict) -> Optional[str]:
-    return next((d["model"] for d in msg.get("reasoning_details") or []
-                 if isinstance(d, dict) and d.get("type") == CONVERSE_ISSUER_TYPE and isinstance(d.get("model"), str)), None)
+    return _stamp(msg).get("model")
+
+
+def converse_handoff_id(model: Optional[str], messages: list[dict]) -> Optional[str]:
+    """The compaction handoff a reasoning GPT (``issuer`` policy) answering *messages* reasons over, or None.
+    The transport records it in the issuer stamp of each turn it mints; replay keeps a turn's sealed reasoning
+    only under that same handoff. Other policies never need it, so they skip the scan."""
+    return compaction_handoff_id(messages) if _converse_replay_policy(model) == "issuer" else None
 
 
 def _converse_replay_policy(model: Optional[str]) -> str:
@@ -1113,6 +1127,11 @@ def convert_messages_to_converse(
     policy = _converse_replay_policy(model)
     if policy == "signed":  # a closed summary carrier's thinking reads as reasoning extraction to Claude (#152513)
         messages = without_closed_summary_reasoning(messages)
+    # A compaction handoff rewrites the prefix the issuing GPT reasoned over, and it rejects its own sealed blocks
+    # minted before the handoff (ValidationException), in the open tool loop too. Turns minted after it carry the
+    # handoff in their stamp and replay verbatim until the next compaction; the stamp survives a reload, and no
+    # row position (steers and other mid-turn user rows) decides it.
+    handoff = converse_handoff_id(model, messages)
     # Tool results are role "tool" here, so the last role "user" message opens the in-flight tool loop.
     loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), -1)
     system_blocks: list[dict] = []
@@ -1136,7 +1155,8 @@ def convert_messages_to_converse(
         elif role == "assistant":
             issuer = _issuer(msg) if model is not None else None
             own = issuer is not None and issuer == model
-            keep = _reasoning_filter(policy, issuer, own, in_loop=idx >= loop_start)
+            keep = (_without_reasoning if handoff is not None and _stamp(msg).get("handoff") != handoff
+                    else _reasoning_filter(policy, issuer, own, in_loop=idx >= loop_start))
             blocks = _filter_reasoning(_assistant_blocks(msg, content, claude=policy == "signed", own=own), keep)
             append_turn("assistant", blocks or [dict(_PLACEHOLDER_BLOCK)])
         elif role == "user":
@@ -1256,8 +1276,10 @@ def normalize_converse_response(response: dict) -> SimpleNamespace:
                 ordered_blocks.append({"reasoningContent": ordered_reasoning})
         elif "toolUse" in block:
             tu = block["toolUse"]
-            ordered_blocks.append(_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input", {})))
-            parts.tool_calls.append(_tool_call_ns(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input", {})))
+            # JSON null = no arguments (#159689); any other value passes through for the executor to judge.
+            input_dict = {} if is_no_arguments(tu.get("input")) else tu.get("input")
+            ordered_blocks.append(_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), input_dict))
+            parts.tool_calls.append(_tool_call_ns(tu.get("toolUseId", ""), tu.get("name", ""), input_dict))
     return parts.build(
         ordered_blocks, response.get("usage", {}), response.get("stopReason", "end_turn"), response.get("modelId", ""),
     )
@@ -1344,7 +1366,8 @@ def stream_converse_with_callbacks(
             idx = block_index(event["contentBlockStop"])
             current_block_index = None  # a following index-less delta opens a fresh slot, not this one
             if current_tool is not None:
-                input_dict = _parse_tool_args(current_tool["input_json"])  # "" → {} via the JSON-error path
+                raw_input = current_tool["input_json"]
+                input_dict = {} if is_no_arguments(raw_input) else _parse_tool_args(raw_input)  # "" / null → {}
                 parts.tool_calls.append(_tool_call_ns(current_tool["toolUseId"], current_tool["name"], input_dict))
                 if "toolUse" in stream_blocks.get(idx, {}):
                     stream_blocks[idx]["toolUse"]["input"] = input_dict

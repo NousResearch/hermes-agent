@@ -69,6 +69,8 @@ class GatewayReadyPayload(Payload):
     hud_origin: bool | None = None
     # Local owner accepts an explicit first-turn desktop observation request.
     observe_computer: bool | None = None
+    # Accepts ``prompt.submit`` ``automatic``; absent on a gateway that would refuse the key.
+    automatic_turns: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
     #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
     #: exists for; a first connect has no cache either way.
@@ -355,6 +357,9 @@ class MessageCompletePayload(Payload):
     #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
     #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
     unsaved: str | None = None
+    #: A background wake the agent chose not to answer: its stored rows are hidden, so a viewer drops the
+    #: thought it streamed.
+    silent: bool | None = None
     #: ``display.runtime_footer`` of this reply. ``text`` ends with it (blank line before it); the reply's
     #: stored row keeps it as ``display_metadata.runtime_footer``, so a viewer that draws it itself strips it.
     runtime_footer: str | None = None
@@ -368,6 +373,10 @@ class StatusUpdatePayload(Payload):
 
     kind: str
     text: str
+    #: On a closing compaction edge (``kind == "compacted"``) only: what the attempt left behind
+    #: (``agent.compaction.facts.CompactionEvent.kind``), so a viewer styles a failed or skipped ``/compress``
+    #: as such. Absent from an older backend and from every other kind.
+    outcome: Literal["compacted", "deferred", "skipped", "failed"] | None = None
 
 
 event("status.update", StatusUpdatePayload, doc="Transient status line (kind: status, lifecycle, compacting, goal, loop, heartbeat, process, …).")

@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
+from agent.error_surface import auth_kind
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
@@ -51,7 +52,9 @@ from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
-from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
+from agent.turn_iteration_prep import (
+    _sync_active_system_prompt_for_route, announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration,
+)
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
@@ -522,7 +525,7 @@ def _is_nous_inference_route(provider: str, base_url: str) -> bool:
 
 
 def _billing_or_entitlement_message(
-    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False
+    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False, oauth: bool = True
 ) -> str:
     if _is_nous_inference_route(provider, base_url):
         return _nous_entitlement_message(capability, billing=True)
@@ -532,8 +535,8 @@ def _billing_or_entitlement_message(
 
     # Anthropic Pro/Max OAuth surfaces "extra usage" exhaustion as a hard 400 — "add credits"
     # does not apply. ``unverified`` (#82154): the same 400 is returned for a server-side
-    # content-filter rejection, so hedge and name the other cause.
-    if (provider or "").strip().lower() == "anthropic":
+    # content-filter rejection, so hedge and name the other cause. An API key (not ``oauth``) has no subscription.
+    if oauth and (provider or "").strip().lower() == "anthropic":
         switch = (
             "You can also switch to an Anthropic API key or another provider with "
             "/model <model> --provider <provider>."
@@ -643,7 +646,7 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
 def _billing_failure_result(
     *, classified, summary: str, messages, api_call_count: int, provider: str, base_url, model: str,
     guidance: Optional[str] = None,
-    usage_window: tuple[str, Optional[float], Optional[dict]] = ("", None, None),
+    usage_window: tuple[str, Optional[float], Optional[dict]] = ("", None, None), oauth: bool = True,
 ) -> dict:
     """Structured terminal result for a billing-classified failure — the single construction
     point for the non-retryable abort and max-retries paths (#82154). A usage-window refusal
@@ -652,8 +655,7 @@ def _billing_failure_result(
     if guidance is None and not (tuple(usage_window) + ("",))[0]:  # a window refusal is its own message: no portal fetch
         guidance = _billing_or_entitlement_message(
             capability="model access", provider=provider, base_url=str(base_url), model=model,
-            unverified=unverified,
-        )
+            unverified=unverified, oauth=oauth)
     usage_window_message, usage_window_resets_at, usage_limit = (tuple(usage_window) + (None, None, None))[:3]
     final = usage_window_message or (
         _billing_terminal_label(summary, unverified) + (f"\n\n{guidance}" if guidance else ""))
@@ -683,7 +685,7 @@ def _print_billing_or_entitlement_guidance(
 ) -> bool:
     return _print_guidance(agent, _billing_or_entitlement_message(
         capability=capability, provider=provider, base_url=base_url, model=model,
-        unverified=unverified,
+        unverified=unverified, oauth=auth_kind(provider, agent) == "oauth",
     ))
 
 
@@ -1030,12 +1032,13 @@ _canon_args_cache_bytes = 0
 
 def _canonicalize_tool_call_arguments(arg_str: str) -> str:
     """Canonical wire form of a tool-call arguments JSON string; raises on malformed input
-    (the caller falls back to ``_repair_tool_call_arguments``)."""
+    (the caller falls back to ``_repair_tool_call_arguments``). Non-ASCII stays literal, as the
+    model wrote it: ``\\uXXXX`` escapes cost several times the tokens."""
     global _canon_args_cache_bytes
     cached = _CANON_ARGS_CACHE.get(arg_str)
     if cached is not None:
         return cached
-    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True)
+    canonical = json.dumps(json.loads(arg_str), separators=(",", ":"), sort_keys=True, ensure_ascii=False)
     _CANON_ARGS_CACHE[arg_str] = canonical
     _canon_args_cache_bytes += len(arg_str) + len(canonical)
     while len(_CANON_ARGS_CACHE) > _CANON_ARGS_CACHE_MAX or (
@@ -1060,9 +1063,9 @@ def _clone_message_for_send(msg):
     return msg
 
 
-def _canonicalize_api_tool_calls(api_messages) -> None:
+def _canonicalize_api_tool_calls(api_messages, *, as_written: bool = False) -> None:
     """Canonicalize tool-call argument JSON on the send-path copy (copy-on-write for the
-    dicts it touches; persisted history untouched)."""
+    dicts it touches; persisted history untouched). ``as_written``: valid JSON stays as the model wrote it."""
     for am in api_messages:
         tcs = am.get("tool_calls")
         if not tcs:
@@ -1072,12 +1075,13 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
             if isinstance(tc, dict) and "function" in tc:
                 fn = tc["function"]
                 try:
-                    args = _canonicalize_tool_call_arguments(fn["arguments"])
+                    raw, args = fn["arguments"], _canonicalize_tool_call_arguments(fn["arguments"])
+                    args = raw if as_written and "\\ud" not in raw.lower() else args  # \\ud: maybe a lone surrogate
                 except Exception:
-                    args = _repair_tool_call_arguments(fn["arguments"], fn.get("name", "?"))
-                # Copy-on-write as defense in depth: callers may pass shallow copies, and
-                # writing into a shared tc["function"] rewrote the stored turn with "{}"
-                # on the unrepairable path (#80498).
+                    # Canonicalized too, so the surrogate pass after this sees a lone ``\\udXXX`` half.
+                    args = _canonicalize_tool_call_arguments(_repair_tool_call_arguments(fn["arguments"], fn.get("name", "?")))
+                # Copy-on-write: callers may pass shallow copies, and writing into a shared tc["function"]
+                # rewrote the stored turn with "{}" on the unrepairable path (#80498).
                 tc = {**tc, "function": {**fn, "arguments": args}}
             new_tcs.append(tc)
         am["tool_calls"] = new_tcs
@@ -1227,48 +1231,13 @@ def _provider_overflow_exhausted_result(
     )
 
 
-def _rewrite_system_content_blocks(system_message: dict, effective: str) -> bool:
-    """Rewrite a cache-decorated system message in place, keeping its blocks (a bare string
-    over the ``[static prefix, volatile tail]`` list would drop both cache_control
-    breakpoints). Returns False when the shape cannot be safely patched."""
-    content = system_message.get("content")
-    if not isinstance(content, list) or not content or not all(
-        isinstance(part, dict) and part.get("type") == "text" for part in content
-    ):
-        return False
-    if len(content) == 1:
-        content[0]["text"] = effective
-        return True
-    if len(content) in (2, 3):  # [static, volatile] or [static, session rest, ephemeral tail]
-        head = "".join(part.get("text") or "" for part in content[:-1])
-        if all(part.get("text") for part in content[:-1]) and effective.startswith(head) and effective[len(head):]:
-            content[-1]["text"] = effective[len(head):]
-            return True
-    return False
-
-
-def _sync_failover_system_message(agent, api_messages, active_system_prompt):
-    """Refresh the in-flight system message after a provider failover: ``api_messages`` were
-    built pre-failover and are reused each retry. Returns the new ``active_system_prompt``."""
-    sp = getattr(agent, "_cached_system_prompt", None)
-    if not isinstance(sp, str) or not sp:
-        return active_system_prompt
-    if api_messages and api_messages[0].get("role") == "system":
-        effective = (sp + "\n\n" + agent.ephemeral_system_prompt).strip() if agent.ephemeral_system_prompt else sp
-        if not _rewrite_system_content_blocks(api_messages[0], effective):
-            api_messages[0]["content"] = effective
-    return sp
-
-
-def _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry):
-    """After a successful fallback activation: sync the system message and arm
-    ``restart_with_rebuilt_messages``. Callers also zero ``retry_count`` /
-    ``compression_attempts`` and ``break`` the retry loop."""
-    active_system_prompt = _sync_failover_system_message(
-        agent, api_messages, active_system_prompt)
+def _arm_fallback_restart(agent, _retry) -> None:
+    """After a successful fallback activation: arm ``restart_with_rebuilt_messages``. Callers also
+    zero ``retry_count`` / ``compression_attempts`` and ``break`` the retry loop; the restart
+    re-enters ``prepare_iteration``, the single owner that rebinds the system prompt to the new
+    route, and rebuilds the request from it."""
     _retry.primary_recovery_attempted = False
     _retry.restart_with_rebuilt_messages = True
-    return active_system_prompt
 
 
 def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
@@ -1647,7 +1616,6 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     # Fallback activation rewrote provider/model/api_mode: retry this same user turn on the generic
     # loop below, keeping codex's projected rows and its failed API call in the turn's accounting.
     s.api_call_count = int(codex_result.get("api_calls") or 0)
-    s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
     return None
 
 
@@ -1743,6 +1711,9 @@ def _run_conversation_turn(
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
+    # Bind the turn's starting route before anything can move it (the codex app-server falls back
+    # ahead of the first iteration), so prepare_iteration adopts the moved route's prompt.
+    s.active_system_prompt = _sync_active_system_prompt_for_route(agent, s.active_system_prompt, s.turn_id)
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
 

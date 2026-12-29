@@ -85,6 +85,7 @@ from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitiz
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
+from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -1092,11 +1093,11 @@ class MatrixAdapter(BasePlatformAdapter):
             if not _store_was_reset and not await self._migrate_legacy_crypto_pickle(
                     crypto_store, crypto_db, _acct_id, _pickle_key):
                 logger.warning("Matrix: crypto pickle migration failed — E2EE may not work correctly")
-            from plugins.platforms.matrix.adapter_crypto import _CryptoStateStore
+            from plugins.platforms.matrix.adapter_crypto import MissedKeyShares, _CryptoStateStore
             crypto_state = _CryptoStateStore(state_store, self._joined_rooms, client)
             olm = OlmMachine(client, crypto_store, crypto_state)
-            olm.share_keys_min_trust = TrustState.UNVERIFIED
-            olm.send_keys_min_trust = TrustState.UNVERIFIED
+            MissedKeyShares(olm)
+            olm.share_keys_min_trust = olm.send_keys_min_trust = TrustState.UNVERIFIED
             await olm.load()
             if not await self._verify_device_keys_on_server(client, olm):
                 return await self._abort_connect(api, crypto_db)
@@ -1391,7 +1392,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self, chat_id: str, image_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
         from utils.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Matrix: blocked unsafe image URL (SSRF protection)")
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
         try:
@@ -1405,7 +1406,7 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _download_external_media_with_cap(self, url: str) -> tuple[bytes, str, str]:
         """Download external media while enforcing redirect safety and size caps."""
         from utils.url_safety import is_safe_url
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError("blocked unsafe media URL")
 
         async def _read_capped(resp, chunks, content_type) -> tuple[bytes, str]:
@@ -1431,7 +1432,7 @@ class MatrixAdapter(BasePlatformAdapter):
                             # Re-validate EVERY hop: a public URL can 302 toward loopback/metadata endpoints,
                             # and checking only the final URL is too late (the hop already connected).
                             fetch_url = urljoin(fetch_url, location)
-                            if not is_safe_url(fetch_url):
+                            if not await asyncio.to_thread(is_safe_url, fetch_url):
                                 raise ValueError("blocked unsafe redirect URL")
                             continue
                         resp.raise_for_status()
@@ -2672,20 +2673,11 @@ class MatrixAdapter(BasePlatformAdapter):
         return None
 
     async def _get_room_member_count(self, room_id: str) -> Optional[int]:
-        """state_store first (cached), then a direct joined_members API query."""
-        state_store = getattr(self._client, "state_store", None) if self._client else None
-        if state_store:
-            with suppress(Exception):
-                members = await state_store.get_members(room_id)
-                if members is not None:
-                    return len(members)
-        client = getattr(self, "_client", None)  # object.__new__-built test doubles may lack it
-        if client is not None and hasattr(client, "joined_members"):
-            with suppress(Exception):
-                resp = await client.joined_members(room_id)
-                if getattr(resp, "members", None) is not None:
-                    return len(resp.members)
-        return None
+        return await room_member_count(getattr(self, "_client", None), room_id)  # test doubles may lack it
+
+    async def is_joined_member(self, room_id: str, user_id: str) -> bool:
+        """Whether the homeserver confirms *user_id* is in *room_id* now (``/resume --cross-room``)."""
+        return await is_joined_member(self._client, room_id, user_id)
 
     async def _get_room_state_value(self, room_id: str, event_type: str, key: str) -> Optional[str]:
         """Fetch a stripped string field from a room state event, or None."""

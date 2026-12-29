@@ -31,6 +31,7 @@ from gateway.platforms._shared import (
     get_scoped_secret as _get_scoped_secret, seed_extra_from_env as _seed_extra_from_env, send_error
 )
 
+from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
 
 
@@ -386,6 +387,12 @@ def _thread_body(text: str, thread_id: Optional[str]) -> dict[str, Any]:
     if thread_id:
         body["thread"] = {"name": thread_id}
     return body
+
+
+def _with_markup(body: dict[str, Any]) -> dict[str, Any]:
+    """Declare that ``text`` is in Chat's own dialect (what ``format_message`` writes). Undeclared text follows the
+    app's console default, which is standard Markdown for newly created apps: there ``*bold*`` shows as italic."""
+    return {**body, "markupSyntax": "MARKUP_SYNTAX_CHAT"} if "text" in body else body
 
 
 def _card_key(chat_id: str, thread: Any) -> str:
@@ -1084,6 +1091,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
         media_urls: list[str] = []
         media_types: list[str] = []
+        undelivered: list[str] = []
         message_type = MessageType.TEXT
         # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
@@ -1096,8 +1104,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 local_path, mime = await self._download_attachment(att)
             except Exception as exc:
                 logger.error("[GoogleChat] attachment download failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
-                continue
+                local_path = None
             if not local_path:
+                # Never a silent drop: the agent would answer as if no file had been sent.
+                undelivered.append(undelivered_attachment_note(att))
                 continue
             media_urls.append(local_path)
             media_types.append(mime or "application/octet-stream")
@@ -1115,7 +1125,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
         )
         return MessageEvent(
             text=text, message_type=message_type, source=source, raw_message=msg, message_id=msg.get("name") or None,
-            media_urls=media_urls, media_types=media_types, **_quoted_reply_context(msg),
+            media_urls=media_urls, media_types=media_types,
+            attachment_note="\n\n".join(undelivered) or None, **_quoted_reply_context(msg),
         )
 
     async def _download_attachment(self, attachment: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
@@ -1294,6 +1305,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         404/403 are non-success so the gateway falls back to ``send()``."""
         if not message_id:
             return SendResult(success=False, error="missing message_id")
+        content = self.format_message(content)
         if len(content) > _MAX_TEXT_LENGTH:
             content = content[: _MAX_TEXT_LENGTH - 1] + "…"
         try:
@@ -1326,7 +1338,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
     async def _patch_message(self, message_name: str, body: dict[str, Any]) -> SendResult:
         """Update a message's text (and optionally cards) in-place."""
         update_mask = ",".join(k for k in ("text", "cardsV2") if k in body) or "text"
-        patch_body = {k: v for k, v in body.items() if k != "thread"}  # thread is immutable
+        patch_body = _with_markup({k: v for k, v in body.items() if k != "thread"})  # thread is immutable
         resp = await asyncio.to_thread(
             lambda: self._chat_api.spaces().messages().patch(name=message_name, updateMask=update_mask, body=patch_body)
             .execute(http=self._new_authed_http())
@@ -1409,7 +1421,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
     async def _create_message(self, chat_id: str, body: dict[str, Any]) -> SendResult:
         """POST spaces/{space}/messages via REST (with retry), returning SendResult."""
-        kwargs = _create_kwargs(chat_id, body)
+        kwargs = _create_kwargs(chat_id, _with_markup(body))
         resp = await self._call_with_retry(
             lambda: self._chat_api.spaces().messages().create(**kwargs).execute(http=self._new_authed_http()),
             op_name="messages.create",
@@ -1553,7 +1565,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
     ) -> SendResult:
         """Send an inline image via URL (no upload); patches the typing card when tracked."""
         thread_id = self._resolve_thread_id(reply_to, metadata, chat_id=chat_id)
-        text = "\n".join(([caption] if caption else []) + [image_url])
+        text = "\n".join(([self.format_message(caption)] if caption else []) + [image_url])
         try:
             patched = await self._consume_typing_card_with_text(chat_id, text, metadata)
             if patched is not None:
@@ -1683,7 +1695,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         if chat_api is None:
             return await self._post_attachment_fallback(chat_id, path, filename, caption, thread_id)
         try:
-            await self._consume_typing_card_with_text(chat_id, caption or " ", metadata)
+            await self._consume_typing_card_with_text(chat_id, self.format_message(caption or "") or " ", metadata)
         except Exception as exc:
             logger.debug("[GoogleChat] _send_file pre-patch typing-card failed", exc_info=not _proxy_error(exc))
 
@@ -1705,10 +1717,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
         if not attachment_ref:
             return SendResult(success=False, error="upload returned no attachmentDataRef")
         body: dict[str, Any] = {"attachment": [{"attachmentDataRef": attachment_ref}]}
-        body.update({k: v for k, v in (("text", caption), ("thread", {"name": thread_id} if thread_id else None)) if v})
+        body.update({k: v for k, v in (("text", self.format_message(caption or "")), ("thread", {"name": thread_id} if thread_id else None)) if v})
         # The attachmentDataRef is bound to the uploading principal, so this create
         # also needs user auth.
-        create_kwargs = _create_kwargs(chat_id, body)
+        create_kwargs = _create_kwargs(chat_id, _with_markup(body))
         try:
             resp = await asyncio.to_thread(lambda: chat_api.spaces().messages().create(**create_kwargs).execute())
             self._track_outbound_thread(chat_id, resp)
@@ -1729,7 +1741,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         body = self.warning_text(f"{caption}\n{notice}" if caption else notice, caption or "")
         try:
             if body:
-                await self._create_message(chat_id, _thread_body(body, thread_id))
+                await self._create_message(chat_id, _thread_body(self.format_message(body), thread_id))
         except Exception as exc:
             logger.debug("[GoogleChat] attachment fallback notice send failed", exc_info=not _proxy_error(exc))
         return SendResult(
@@ -1932,7 +1944,7 @@ async def _standalone_send(
     try:
         async with _aiohttp.ClientSession(timeout=_aiohttp.ClientTimeout(total=30.0), trust_env=gateway_trust_env()) as session:
             async with session.post(
-                f"https://chat.googleapis.com/v1/{chat_id}/messages", json=_thread_body(message, thread_id),
+                f"https://chat.googleapis.com/v1/{chat_id}/messages", json=_with_markup(_thread_body(_format_message(message), thread_id)),
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             ) as resp:
                 if resp.status >= 400:

@@ -1514,8 +1514,10 @@ def _(rid, params: dict) -> dict:
     configured, plugins = _mcp_server_rows()
     include_runtime = (_tools_mod("agent.secret_scope").is_multiplex_active()
                        or hc.hermes_home_key() == hc.hermes_home_key(hc.get_process_hermes_home()))
-    safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth")
-    servers = _tools_mod("tools.mcp.manager").get_mcp_status(configured, include_runtime=include_runtime)
+    safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth", "icon_url", "icon_url_dark")
+    servers = _tools_mod("tools.mcp.manager").get_mcp_status(
+        configured, include_runtime=include_runtime, include_icons=True
+    )
     return _ok(rid, {"servers": [
         {**{k: e[k] for k in safe if k in e}, "source": "plugin" if plugins[e["name"]] is not None else "config",
          "plugin": plugins[e["name"]]} for e in servers
@@ -1660,7 +1662,13 @@ def _plugin_rows_in_snapshot() -> list[dict]:
     # pins power the desktop's "Update to <pin>" affordance; titles are the server-sentence display
     # names. One live-catalog resolution for the whole listing (see ``catalog_rows_maps``).
     pins, versions, titles, defaults = cat.catalog_rows_maps()
-    ref_pins = pc._read_install_metadata()  # ``--ref`` installs: pinned_sha so the desktop can show the pin
+    try:  # ``--ref`` installs: pinned_sha so the desktop can show the pin
+        ref_pins = pc._read_install_metadata()
+    except pc.PluginOperationError as exc:
+        # One unreadable sidecar must not blank the whole inventory (or fail a toggle that already
+        # applied); install/update/remove still refuse on it.
+        logger.warning("Plugin list without pin info: %s", exc)  # ty: ignore[unresolved-reference]  # server globals
+        ref_pins = {}
     # git installs the last update check found behind (the gateway's daily check or `check-updates`); no
     # network here — the listing must stay fast.
     git_updates = _tools_mod("hermes_cli.plugins_cadence").cached_git_updates(ref_pins)

@@ -46,6 +46,7 @@ export {
   unregisterAppLocaleSource
 } from './registry'
 export {
+  currentRuntimeLocale,
   getRuntimeI18nLocale,
   runtimeTranslations,
   setRuntimeI18nLocale,

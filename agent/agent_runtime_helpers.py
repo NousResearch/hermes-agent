@@ -12,7 +12,6 @@ import logging
 import re
 import threading
 import time
-import hermes_time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -30,7 +29,6 @@ from agent.agent_init_session import agent_interface
 from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
-from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
@@ -43,7 +41,7 @@ from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan
 from agent.provider_error_resets import (
     body_reset, metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
 )
-from agent.retry_utils import reset_delay_from_message, reset_envelope, retry_error_source
+from agent.retry_utils import in_flight_credit_hold, reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
@@ -959,7 +957,7 @@ def restore_primary_runtime(agent) -> bool:
     rt = agent._primary_runtime
     primary_provider = str((rt or {}).get("provider") or "").strip().lower()
     primary_model = str((rt or {}).get("model") or "").strip()
-    from agent.fallback_cooldown import _is_entitlement_rejected
+    from agent.fallback_cooldown import _is_entitlement_rejected, is_rate_limit_cooldown_active
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if primary_model and (
         _is_entitlement_rejected(agent, primary_provider, primary_model)
@@ -980,7 +978,7 @@ def restore_primary_runtime(agent) -> bool:
         return loaded if loaded is not None and _matches_primary(loaded) else None
     if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool, primary_runtime_base_url or None):
         agent._rate_limited_until = 0
-    if getattr(agent, "_rate_limited_until", 0) > hermes_time.deadline_clock():
+    if is_rate_limit_cooldown_active(agent):
         return False  # primary still in rate-limit cooldown, stay on fallback
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
         agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
@@ -1624,8 +1622,8 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
             setattr(agent, name, value)
 
 
-def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
-    """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
+def resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
+    """``(api_mode, base_url, destination_capabilities)`` for the switch target; read-only (the preview reuses it)."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
     from agent.compaction.modes.native import resolve_native_compaction_capabilities
     from hermes_cli.models import opencode_provider_family
@@ -1814,6 +1812,7 @@ def _resolve_switch_context_length(agent, snapshot):
 
 def _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot) -> None:
     """Point the context compressor at the new model (rolls back the switch on failure)."""
+    from agent.compaction.output_reservation import refresh_compressor_output_reservation
     from agent.model_metadata import get_model_context_length
     if custom_providers is None:
         try:
@@ -1821,17 +1820,16 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
             custom_providers = get_compatible_custom_providers(load_config())
         except Exception:
             custom_providers = None
-    # agent.api_key may be a callable (Azure Foundry Entra ID); get_model_context_length expects a
-    # string for live probes, so coerce defensively.
+    # agent.api_key may be a callable (Azure Foundry Entra ID); get_model_context_length's live probes need a string.
     ctx_api_key = agent.api_key if isinstance(agent.api_key, str) else ""
     try:
         new_context_length = get_model_context_length(
             agent.model, base_url=agent.base_url, api_key=ctx_api_key, provider=agent.provider,
             config_context_length=effective_context_length, custom_providers=custom_providers,
         )
+        refresh_compressor_output_reservation(agent)  # update_model() keeps the old route's reservation
         agent.context_compressor.update_model(
-            model=agent.model,
-            context_length=new_context_length,
+            model=agent.model, context_length=new_context_length,
             base_url=agent.base_url,
             api_key=agent.api_key,  # context_compressor forwards to call_llm; callable preserved
             provider=agent.provider,
@@ -1902,7 +1900,7 @@ def switch_model(
     # swallowed: the switch itself must still complete.
     old_norm = (old_provider or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
-    api_mode, base_url, destination_capabilities = _resolve_switch_destination(
+    api_mode, base_url, destination_capabilities = resolve_switch_destination(
         agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
     )
     snapshot = _snapshot_switch_state(agent)
@@ -1953,104 +1951,48 @@ def switch_model(
     _persist_switch_billing_route(agent)
 
 
-def _pre_tool_block_message(agent, function_name, function_args, effective_task_id, tool_call_id, middleware_trace):
-    """Plugin pre-tool-call hook verdict: ``(block_message, function_args)``; failures never block."""
-    try:
-        from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
-        block_message, modified_args = _dispatch_pre_tool_call_hooks(
-            function_name, function_args, task_id=effective_task_id or "",
-            session_id=getattr(agent, "session_id", "") or "", tool_call_id=tool_call_id or "",
-            turn_id=getattr(agent, "_current_turn_id", "") or "",
-            api_request_id=getattr(agent, "_current_api_request_id", "") or "",
-            middleware_trace=list(middleware_trace),
-        )
-        return block_message, (modified_args if modified_args is not None else function_args)
-    except Exception:
-        return None, function_args
-
-
 def invoke_tool(agent, function_name: str, function_args: dict, effective_task_id: str,
                  tool_call_id: Optional[str] = None, messages: list | None = None,
-                 pre_tool_block_checked: bool = False,
-                 skip_tool_request_middleware: bool = False,
-                 tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
-                 skip_tool_execution_middleware: bool = False) -> str:
-    """Invoke a single tool (agent-level or registry-dispatched) and return the result string;
-    no display logic. Used by the concurrent path; the sequential path keeps its own inline
-    invocation for display."""
+                 tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None) -> str:
+    """Execute one already-authorized concurrent call and return the result string; no display.
+    Every gate (request middleware, plugin pre-hook, fence, policy, execution middleware) already
+    ran once in ``tool_executor._dispatch_authorized_once``, the only way in
+    (``tool_executor._run_concurrent_call``); this resolves the route and executes it."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, block_tool_call, emit_on_tool_start, emit_terminal_post_tool_call,
-        resolve_invoke_tool_executor, tool_hook_ids,
+        InlineToolContext, apply_transform_tool_result, emit_terminal_post_tool_call, resolve_tool_executor,
+        tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
-    hook_ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
-    _tool_middleware_trace = list(tool_request_middleware_trace or [])
-    from hermes_cli.middleware import SdkMiddlewareError, apply_tool_request_middleware
-    try:
-        if not skip_tool_request_middleware:
-            _tool_request_mw = apply_tool_request_middleware(function_name, function_args, **hook_ids)
-            function_args, _tool_middleware_trace = _tool_request_mw.payload, _tool_request_mw.trace
-    except SdkMiddlewareError as refusal:
-        return block_tool_call(
-            agent, str(refusal), "invalid_arguments", details={"error_type": "invalid_arguments"}, function_name=function_name,
-            function_args=function_args, effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
-    except Exception as _mw_err:
-        logger.debug("tool_request middleware error: %s", _mw_err)
-    block_message: Optional[str] = None
-    approved: Optional[ApprovalSnapshot] = None  # frozen at the gate: execution middleware runs after it
-    if not pre_tool_block_checked:
-        with approvals_checked() as effects_seen:
-            block_message, function_args = _pre_tool_block_message(
-                agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
-        approved = ApprovalSnapshot.of(function_name, function_args, effects_seen)
-    if block_message is not None:
-        return block_tool_call(
-            agent, block_message, "plugin_block", function_name=function_name, function_args=function_args,
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
+    middleware_trace = list(tool_request_middleware_trace or [])
+    _route, executor = resolve_tool_executor(agent, function_name)
+    if executor is None:
+        from tools import calls as call_path
+        hook_ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
+        return call_path.handle_function_call(
+            function_name, function_args, effective_task_id,
+            tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=hook_ids["conversation_id"],
+            turn_id=hook_ids["turn_id"], api_request_id=hook_ids["api_request_id"],
+            enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
+            skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
+            tool_policy_checked=True,  # _dispatch_authorized_once enforced approvals.tools on these args
+            enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+            disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+            tool_request_middleware_trace=middleware_trace,
+        )
     tool_start_time = time.monotonic()
-    inline_executor = resolve_invoke_tool_executor(agent, function_name)
-    if inline_executor is not None:
-        inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
-
-        def _execute(next_args: dict) -> Any:
-            call_args = next_args if isinstance(next_args, dict) else function_args
-            if not pre_tool_block_checked:
-                emit_on_tool_start(agent, function_name=function_name, function_args=call_args,
-                                   effective_task_id=effective_task_id, tool_call_id=tool_call_id,
-                                   middleware_trace=_tool_middleware_trace)
-            result = inline_executor(agent, next_args, inline_ctx)
-            duration_ms = int((time.monotonic() - tool_start_time) * 1000)
-            emit_terminal_post_tool_call(
-                agent, function_name=function_name, function_args=call_args,
-                result=result, effective_task_id=effective_task_id, tool_call_id=tool_call_id,
-                duration_ms=duration_ms, middleware_trace=_tool_middleware_trace,
-            )
-            return apply_transform_tool_result(
-                agent, function_name=function_name, function_args=call_args, result=result,
-                effective_task_id=effective_task_id, tool_call_id=tool_call_id, duration_ms=duration_ms,
-            )
-    else:
-        def _execute(next_args: dict) -> Any:
-            dispatch_kwargs: dict[str, Any] = dict(
-                tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=hook_ids["conversation_id"],
-                turn_id=getattr(agent, "_current_turn_id", "") or "", api_request_id=getattr(agent, "_current_api_request_id", "") or "",
-                enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, tool_policy_checked=bool(pre_tool_block_checked),
-                enabled_toolsets=getattr(agent, "enabled_toolsets", None),
-                disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-                tool_request_middleware_trace=list(_tool_middleware_trace),
-            )
-            # This path is already inside the execution wrapper or its caller explicitly skipped it.
-            dispatch_kwargs["skip_tool_execution_middleware"] = True
-            from tools import calls as call_path
-            return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    from hermes_cli.middleware import run_checked_tool_execution
-    with enforcing(approved):
-        if skip_tool_execution_middleware:
-            return _execute(function_args)
-        return run_checked_tool_execution(function_name, function_args, lambda next_args: _execute(
-            next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
+    result = executor(agent, function_args, InlineToolContext(
+        effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages))
+    duration_ms = int((time.monotonic() - tool_start_time) * 1000)
+    emit_terminal_post_tool_call(
+        agent, function_name=function_name, function_args=function_args,
+        result=result, effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+        duration_ms=duration_ms, middleware_trace=middleware_trace,
+    )
+    return apply_transform_tool_result(
+        agent, function_name=function_name, function_args=function_args, result=result,
+        effective_task_id=effective_task_id, tool_call_id=tool_call_id, duration_ms=duration_ms,
+    )
 
 
 def repair_tool_call(agent, tool_name: str) -> str | None:
@@ -3023,8 +2965,8 @@ def _iter_pool_sockets(client: Any):
 
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
-    context: dict[str, Any] = {}
     error = retry_error_source(error)
+    context: dict[str, Any] = {"credit_hold": True} if (hold := in_flight_credit_hold(error)) else {}
     body = reset_envelope(error, getattr(error, "body", None))
     payload = (body.get("error") if isinstance(body.get("error"), dict) else body) if isinstance(body, dict) else None
     if isinstance(payload, dict):
@@ -3041,7 +2983,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
             context["reset_at"] = openrouter_reset
     headers = getattr(getattr(error, "response", None), "headers", None)
-    for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
+    for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict)), (hold or {}).get("headers")):  # header first
         set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
         if "reset_at" not in context and (ratelimit_reset := headers.get("x-ratelimit-reset")):

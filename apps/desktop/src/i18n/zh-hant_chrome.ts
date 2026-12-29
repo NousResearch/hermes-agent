@@ -224,6 +224,8 @@ export const zhHantChrome = {
     row: {
       pin: '釘選',
       unpin: '取消釘選',
+      pinFailed: '無法釘選工作階段',
+      unpinFailed: '無法取消釘選工作階段',
       markUnread: '標記為未讀',
       markRead: '標記為已讀',
       unreadFailed: '無法更新未讀狀態',

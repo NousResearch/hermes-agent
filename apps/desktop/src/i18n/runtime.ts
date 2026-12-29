@@ -71,6 +71,8 @@ export function getRuntimeI18nLocale(): Locale {
   return $runtimeLocale.get() ?? startupLocale()
 }
 
+export { getRuntimeI18nLocale as currentRuntimeLocale }
+
 /** The merged catalog for the active runtime locale (bundled + registered
  *  packs) — for module-level code that reads whole copy blocks rather than
  *  one key. React should keep using `useI18n().t`. */

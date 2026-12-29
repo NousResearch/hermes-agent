@@ -11,6 +11,7 @@ import {
   type MediaProtocolDependencies,
   mediaProtocolDownloadName,
   mediaRequestHeaders,
+  REMOTE_MEDIA_CHUNK_BYTES,
   remoteMediaEndpoint
 } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
@@ -650,6 +651,231 @@ describe('createMediaProtocolHandler', () => {
     } finally {
       unregister()
     }
+  })
+
+  describe('remote clips in bounded ranges', () => {
+    const CHUNK = REMOTE_MEDIA_CHUNK_BYTES
+    const clip = Uint8Array.from({ length: CHUNK * 2 + 1234 }, (_, i) => i % 251)
+    const clipUrl = 'hermes-media://remote/%2Ftmp%2Fclip.mp4'
+    const lastByte = clip.length - 1
+
+    const clipRanges = [`bytes=0-${CHUNK - 1}`, `bytes=${CHUNK}-${CHUNK * 2 - 1}`, `bytes=${CHUNK * 2}-${lastByte}`]
+
+    /** A gateway that honours Range. It copies what each request carried when it was made: the handler
+     *  may go on to change the `Headers` it passed. */
+    function rangeGateway() {
+      const asked: { authorization: null | string; range: null | string; search: string; ticket: null | string }[] = []
+      const responses: Response[] = []
+
+      const serve = async (url: string, headers: Headers) => {
+        const range = headers.get('range')
+        const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(range ?? '') ?? []
+
+        asked.push({
+          authorization: headers.get('authorization'),
+          range,
+          search: new URL(url).search,
+          ticket: headers.get('x-hermes-gateway-ticket')
+        })
+
+        if (from === undefined) {
+          throw new Error(`unbounded gateway request: ${range}`)
+        }
+
+        const end = Math.min(Number(to), lastByte)
+
+        const response = new Response(clip.slice(Number(from), end + 1), {
+          headers: { 'content-range': `bytes ${from}-${end}/${clip.length}`, 'content-type': 'video/mp4' },
+          status: 206
+        })
+
+        responses.push(response)
+
+        return response
+      }
+
+      return { asked, responses, serve: vi.fn(serve) }
+    }
+
+    const sameBytes = async (response: Response, start = 0, end = lastByte) =>
+      Buffer.from(await response.arrayBuffer()).equals(clip.subarray(start, end + 1))
+
+    it.each([
+      { asked: 'bytes=0-', ranges: clipRanges, start: 0 },
+      {
+        asked: `bytes=${CHUNK + 7}-`,
+        ranges: [`bytes=${CHUNK + 7}-${CHUNK * 2 + 6}`, `bytes=${CHUNK * 2 + 7}-${lastByte}`],
+        start: CHUNK + 7
+      },
+      { asked: 'bytes=10-1033', end: 1033, ranges: ['bytes=10-1033'], start: 10 }
+    ])('answers $asked with one response fed from bounded gateway ranges', async ({ asked, end, ranges, start }) => {
+      const gateway = rangeGateway()
+      const handler = createMediaProtocolHandler(dependencies({ fetchRemote: gateway.serve }))
+      const response = await handler(request(clipUrl, { Range: asked }))
+      const last = end ?? lastByte
+
+      expect(response.status).toBe(206)
+      expect(response.headers.get('content-range')).toBe(`bytes ${start}-${last}/${clip.length}`)
+      expect(response.headers.get('content-length')).toBe(String(last - start + 1))
+      expect(await sameBytes(response, start, last)).toBe(true)
+      expect(gateway.asked.map(({ range }) => range)).toEqual(ranges)
+    })
+
+    it('answers a request with no Range with the whole clip as a 200', async () => {
+      const gateway = rangeGateway()
+      const response = await createMediaProtocolHandler(dependencies({ fetchRemote: gateway.serve }))(request(clipUrl))
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-range')).toBeNull()
+      expect(response.headers.get('content-length')).toBe(String(clip.length))
+      expect(await sameBytes(response)).toBe(true)
+      expect(gateway.asked.map(({ range }) => range)).toEqual(clipRanges)
+    })
+
+    it('holds no gateway request while the renderer is not reading', async () => {
+      const gateway = rangeGateway()
+      const handler = createMediaProtocolHandler(dependencies({ fetchRemote: gateway.serve }))
+      const response = await handler(request(clipUrl, { Range: 'bytes=0-' }))
+      const reader = response.body!.getReader()
+
+      await reader.read()
+      expect(gateway.serve).toHaveBeenCalledOnce()
+      expect(gateway.responses[0].bodyUsed).toBe(true)
+
+      await reader.read()
+      expect(gateway.serve).toHaveBeenCalledTimes(2)
+      expect(gateway.responses[1].bodyUsed).toBe(true)
+
+      await reader.cancel()
+      expect(gateway.serve).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps streaming when the gateway ignores Range instead of buffering the whole file', async () => {
+      const wholeFile = new Response('whole-file', { status: 200 })
+      const deps = dependencies({ fetchRemote: vi.fn(async () => wholeFile) })
+      const response = await createMediaProtocolHandler(deps)(request(clipUrl, { Range: 'bytes=0-' }))
+
+      expect(response).toBe(wholeFile)
+      expect(wholeFile.bodyUsed).toBe(false)
+    })
+
+    it('sends no earlier bearer when a later range falls back to the cookie session', async () => {
+      const native = rangeGateway()
+      const cookie = rangeGateway()
+
+      const deps = dependencies({
+        ensureRemoteBearer: vi
+          .fn<MediaProtocolDependencies['ensureRemoteBearer']>()
+          .mockResolvedValueOnce('native-access-token')
+          .mockResolvedValue(null),
+        fetchRemote: native.serve,
+        fetchRemoteWithCookies: cookie.serve,
+        resolveRemoteConnection: vi.fn(async () => ({
+          authMode: 'oauth' as const,
+          baseUrl: 'https://gateway.test',
+          mode: 'remote' as const,
+          token: null
+        }))
+      })
+
+      const response = await createMediaProtocolHandler(deps)(request(clipUrl, { Range: 'bytes=0-' }))
+
+      expect(await sameBytes(response)).toBe(true)
+      expect(native.asked.map(({ authorization, range }) => [range, authorization])).toEqual([
+        [clipRanges[0], 'Bearer native-access-token']
+      ])
+      expect(cookie.asked.map(({ authorization, range }) => [range, authorization])).toEqual([
+        [clipRanges[1], null],
+        [clipRanges[2], null]
+      ])
+    })
+
+    it('mints a fresh native gateway ticket for every range', async () => {
+      const endpoint: GatewayEndpoint = {
+        api_origin: 'http://127.0.0.1:47003',
+        authority_epoch: 1,
+        capabilities: ['session-authority-v1'],
+        instance_id: 'ssh-gw-ranges',
+        profile_id: '/home/user/.hermes',
+        runtime_protocol: 1,
+        supervisor: 'none',
+        transport: 'ssh'
+      }
+
+      const baseUrl = 'http://127.0.0.1:51236'
+
+      const descriptor = sshGatewayConnectionDescriptor({
+        baseUrl,
+        endpoint,
+        hostLabel: 'user@vps',
+        ownershipId: 'vps-ssh',
+        source: 'registry:vps'
+      })
+
+      let minted = 0
+      const mint = vi.fn(async () => `native-ticket-${++minted}`)
+      const unregister = registerRemoteGatewayTickets(baseUrl, endpoint, { mint })
+
+      try {
+        const gateway = rangeGateway()
+
+        const deps = dependencies({
+          fetchRemote: gateway.serve,
+          resolveRemoteConnection: vi.fn(async () => descriptor as never)
+        })
+
+        const response = await createMediaProtocolHandler(deps)(request(clipUrl, { Range: 'bytes=0-' }))
+
+        expect(await sameBytes(response)).toBe(true)
+        expect(gateway.asked.map(({ range, ticket }) => [range, ticket])).toEqual([
+          [clipRanges[0], 'native-ticket-1'],
+          [clipRanges[1], 'native-ticket-2'],
+          [clipRanges[2], 'native-ticket-3']
+        ])
+      } finally {
+        unregister()
+      }
+    })
+
+    it('takes every range from the endpoint that had the first', async () => {
+      const gateway = rangeGateway()
+
+      gateway.serve.mockResolvedValueOnce(new Response('{"detail":"Session not found"}', { status: 404 }))
+
+      const response = await createMediaProtocolHandler(dependencies({ fetchRemote: gateway.serve }))(
+        request(`${clipUrl}?sessionId=sess-1`, { Range: 'bytes=0-' })
+      )
+
+      expect(await sameBytes(response)).toBe(true)
+      expect(new URL(gateway.serve.mock.calls[0][0]).searchParams.get('session_id')).toBe('sess-1')
+      expect(gateway.asked).toMatchObject(clipRanges.map(range => ({ range, search: '?path=%2Ftmp%2Fclip.mp4' })))
+    })
+
+    it.each([
+      ['a refusal', 403, undefined],
+      ['the whole file', 200, undefined],
+      ['no Content-Range', 206, undefined],
+      ['another start', 206, `bytes 0-${CHUNK - 1}/${clip.length}`],
+      ['a range that does not advance', 206, `bytes ${CHUNK}-${CHUNK - 1}/${clip.length}`],
+      ['an end past the range asked for', 206, `bytes ${CHUNK}-${lastByte}/${clip.length}`],
+      ['another total size', 206, `bytes ${CHUNK}-${CHUNK * 2 - 1}/${clip.length + 1}`]
+    ])('fails the stream when a later range answers with %s', async (_case, status, contentRange) => {
+      const gateway = rangeGateway()
+      const handler = createMediaProtocolHandler(dependencies({ fetchRemote: gateway.serve }))
+      const response = await handler(request(clipUrl, { Range: 'bytes=0-' }))
+      const cancelled = vi.fn()
+
+      gateway.serve.mockResolvedValueOnce(
+        new Response(new ReadableStream({ cancel: cancelled }), {
+          headers: contentRange ? { 'content-range': contentRange } : {},
+          status
+        })
+      )
+
+      await expect(response.arrayBuffer()).rejects.toThrow('Remote media range unavailable')
+      expect(cancelled).toHaveBeenCalledOnce()
+      expect(gateway.serve).toHaveBeenCalledTimes(2)
+    })
   })
 
   it('fails closed for unsupported extensions and missing remote auth', async () => {

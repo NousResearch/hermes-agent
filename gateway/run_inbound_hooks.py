@@ -24,7 +24,6 @@ from gateway.platforms.event import MessageEvent
 from gateway.run_compression_hold import detached_hygiene, hold_for_inflight_compression
 from gateway.session import AsyncSessionStore, SessionSource, build_session_context
 from gateway.session_claim_return import give_back_claim
-from gateway.session_identity import replace_source
 
 if TYPE_CHECKING:
     from hermes_cli.commands import CommandDef
@@ -365,12 +364,8 @@ class GatewayInboundHooksMixin:
         never fires for them: under ``allow_admin_from`` a non-admin needs each one in
         ``user_allowed_commands``, in any ``-``/``_`` spelling (Telegram shows ``_``)."""
         from gateway.slash_access import admin_only_reply, policy_for_runner_source
-        if (route := event._loop_route) is not None:
-            # A /loop tick runs under the chat's saved source, whose user is whoever opened the session:
-            # judge the member who set the loop. A loop without a route was set by the operator, in the CLI.
-            if not route:
-                return None
-            source = replace_source(source, user_id=route.get("user_id"))
+        if event._operator_loop:
+            return None
         policy = policy_for_runner_source(self, source)
         if policy.is_admin(source.user_id):
             return None

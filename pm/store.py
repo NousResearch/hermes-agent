@@ -303,7 +303,7 @@ def extract(archive: Path, dest: Path) -> None:
 def _extract_zip(archive: Path, dest: Path) -> None:
     import zipfile
 
-    with zipfile.ZipFile(archive) as zf:
+    with _links_dropped_on_failure(dest), zipfile.ZipFile(archive) as zf:
         symlinks: list[tuple] = []
         for info in zf.infolist():
             mode = info.external_attr >> 16
@@ -313,9 +313,8 @@ def _extract_zip(archive: Path, dest: Path) -> None:
             written = Path(zf.extract(info, dest))
             if mode & 0o111 and written.is_file():
                 written.chmod(mode & 0o777)
-        with _links_dropped_on_failure(dest):
-            for info, target in symlinks:
-                _zip_symlink(info.filename, target, dest)
+        for info, target in symlinks:
+            _zip_symlink(info.filename, target, dest)
     _drop_escaping_links(dest)  # the same silent skip a single out-of-tree link gets
 
 

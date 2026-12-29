@@ -245,6 +245,23 @@ class TestSymlinkChains:
             extract(archive, dest)
         assert refused == ["a"]
 
+    def test_a_zip_that_fails_to_close_leaves_no_chain_behind(self, tmp_path, monkeypatch):
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "chain.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            _add_symlink(zf, "a", "q/..")
+            _add_symlink(zf, "q", ".")
+        real = zipfile.ZipFile.close
+
+        def close(self):
+            real(self)
+            raise OSError(5, "Input/output error")
+
+        monkeypatch.setattr(zipfile.ZipFile, "close", close)
+        with pytest.raises(OSError, match="Input/output error"):
+            extract(archive, dest)
+        assert not (dest / "a" / secret.name).exists()
+
     def test_the_recheck_never_removes_a_file_outside(self, tmp_path):
         """A member placed through a link that is redirected later: its archive name now
         leads to a file outside dest, which is not the extracted link."""

@@ -386,26 +386,14 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
 
 def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
     """Anthropic 401 that survived a credential refresh: show auth method + fixes."""
-    from agent.anthropic_credentials import _is_oauth_token
-    from agent.azure_identity_adapter import is_token_provider
+    from agent.credential_source import anthropic_auth_method_lines
     from hermes_constants import display_hermes_home
     _plines(agent, "🔐 Anthropic 401 — authentication failed.")
-    if is_token_provider(key):
-        # Azure Foundry Entra ID: JWT minted per-request by an httpx hook; 401 = Azure
-        # rejected it (RBAC, az login, IMDS).
-        _plines(
-            agent,
-            "   Auth method: Microsoft Entra ID (httpx event hook)",
-            "   Run `hermes doctor` for credential-chain diagnostics, or",
-            "   `az login` if your developer session expired.",
-        )
-    else:
-        auth_method = "Bearer (OAuth/setup-token)" if _is_oauth_token(key) else "x-api-key (API key)"
-        _plines(
-            agent,
-            f"   Auth method: {auth_method}",
-            f"   Token prefix: {key[:12]}..." if isinstance(key, str) and len(key) > 12 else "   Token: (empty or short)",
-        )
+    _plines(agent, *anthropic_auth_method_lines(key))
+    if callable(key) and not isinstance(key, str):
+        # A callable key never came from ANTHROPIC_TOKEN / ANTHROPIC_API_KEY or `hermes auth`:
+        # pointing at those would send the user to credentials this provider does not read.
+        return
     _dhh = display_hermes_home()
     _plines(
         agent,
@@ -448,21 +436,18 @@ def _recover_format_errors(
     the request was repaired and should be retried."""
     # Upstream mutation can invalidate a thinking signature. Native Anthropic has multiple replay
     # carriers and preserved historical blocks, so suppress the rejected opaque blocks across all
-    # carriers and persist that suppression. Other transports keep their established one-request
-    # repair: drop reasoning_details only.
+    # carriers and persist that suppression. Other transports drop reasoning_details only; Chat
+    # Completions also persists which sealed entries were refused.
     if classified.reason == FailoverReason.thinking_signature and not _retry.thinking_sig_retry_attempted:
         _retry.thinking_sig_retry_attempted = True
-        from agent.anthropic_thinking_replay import remember_rejected_thinking, tracks_rejected_thinking
+        from agent.anthropic_thinking_replay import (
+            drop_rejected_details, remember_rejected_thinking, tracks_rejected_thinking)
 
         if tracks_rejected_thinking(agent):
             removed = remember_rejected_thinking(agent, api_messages)
             detail = "suppressed rejected Anthropic replay blocks"
         else:
-            removed = 0
-            for message in api_messages:
-                if isinstance(message, dict) and "reasoning_details" in message:
-                    message.pop("reasoning_details", None)
-                    removed += 1
+            removed = drop_rejected_details(agent, api_messages)
             detail = "stripped reasoning_details"
         _vlines(agent, f"⚠️  Thinking block signature invalid, {detail} and retrying...")
         logger.warning(

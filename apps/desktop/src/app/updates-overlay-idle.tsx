@@ -20,7 +20,13 @@ import { useI18n } from '@/i18n'
 import { buildCommitChangelog, type CommitGroup, formatFullChangelogText } from '@/lib/commit-changelog'
 import { AlertCircle, ExternalLink } from '@/lib/icons'
 import { resolveUpdateCopy, rollbackRelease, type UpdateTarget } from '@/lib/update-copy'
-import { fetchUpdateNoteItems, updateNotesSource, updateNotesUrl, updateReleaseTag } from '@/lib/update-notes'
+import {
+  fetchUpdateNotes,
+  type UpdateNotes,
+  updateNotesSource,
+  updateNotesUrl,
+  updateReleaseTag
+} from '@/lib/update-notes'
 import { shortVersion } from '@/lib/version-label'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
@@ -34,11 +40,11 @@ function totalItems(groups: readonly CommitGroup[]) {
   return groups.reduce((sum, g) => sum + g.items.length, 0)
 }
 
-/** Release notes (stable) or the latest merged PRs (main); undefined while loading. */
+/** Release notes, or merged PRs where those describe the update; items are undefined while loading. */
 function useUpdateNotes(status: DesktopUpdateStatus | null, updateAvailable: boolean) {
   const enabled = Boolean(status?.supported && !status.error && updateAvailable)
   const source = status && enabled ? updateNotesSource(status) : null
-  const [items, setItems] = useState<{ for: DesktopUpdateStatus; items: string[] } | null>(null)
+  const [fetched, setFetched] = useState<{ for: DesktopUpdateStatus; notes: UpdateNotes } | null>(null)
 
   useEffect(() => {
     const notesSource = status && enabled ? updateNotesSource(status) : null
@@ -49,17 +55,19 @@ function useUpdateNotes(status: DesktopUpdateStatus | null, updateAvailable: boo
 
     let live = true
 
-    void fetchUpdateNoteItems(notesSource, status).then(next => live && setItems({ for: status, items: next }))
+    void fetchUpdateNotes(notesSource, status).then(notes => live && setFetched({ for: status, notes }))
 
     return () => {
       live = false
     }
   }, [enabled, status])
 
+  const notes = fetched?.for === status ? fetched.notes : undefined
+
   return {
-    items: items?.for === status ? items.items : undefined,
+    items: notes?.items,
     kind: source?.kind,
-    url: source && status ? updateNotesUrl(source, status) : null
+    url: source && status && !notes?.missing ? updateNotesUrl(source, status) : null
   }
 }
 

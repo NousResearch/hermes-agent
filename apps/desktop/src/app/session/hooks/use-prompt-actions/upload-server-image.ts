@@ -21,8 +21,8 @@ async function readAttachmentDataUrl(path: string, clip: boolean, label: string)
 }
 
 /** Match the multipart uploader when native previews supply HEIC or AVIF as generic bytes. */
-function imageDataUrl(dataUrl: string, path: string): string {
-  if (!dataUrl.startsWith('data:application/octet-stream;')) {
+function uploadDataUrl(dataUrl: string, path: string, clip: boolean): string {
+  if (clip || !dataUrl.startsWith('data:application/octet-stream;')) {
     return dataUrl
   }
   const mime = CHAT_IMAGE_MIME_BY_EXTENSION[fileExtension(path)]
@@ -42,9 +42,16 @@ export async function uploadServerOwnedImage(
   label: string,
   sessionId: string,
   // Audio/video clips stage through /api/chat/media-upload (64 MiB), read by the attach reader.
-  clip = false
+  clip = false,
+  /** The runtime being staged for (its stored binding is what proves the owner
+   *  when only an event named the route). */
+  runtimeId?: null | string
 ): Promise<ComposerAttachment> {
-  const owner = destination.owner
+  // The HTTP route cannot infer an owner from a routed socket: resolve the
+  // chat's owner first and refuse an unresolved SSH/remote one rather than
+  // falling back to this machine's local pool (HADESK-1362). The runtime id
+  // lets the same event-owner hint text submissions use pin this upload.
+  const owner = (await destination.assertResolved(clip ? 'media.attach' : 'image.attach', runtimeId)) ?? destination.owner
   const ownerObj = typeof owner === 'object' && owner ? owner : null
   const rawConnectionId = ownerObj ? ownerObj.connectionId : destination.source.connectionId
   const mode = ownerObj?.mode ?? destination.connectionMode
@@ -90,7 +97,7 @@ export async function uploadServerOwnedImage(
       path: route,
       connectionId,
       profile,
-      body: { data_url: clip ? dataUrl : imageDataUrl(dataUrl, path), filename: label }
+      body: { data_url: uploadDataUrl(dataUrl, path, clip), filename: label }
     })
   }
 

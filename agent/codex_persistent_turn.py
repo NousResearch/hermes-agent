@@ -244,7 +244,8 @@ def request_reasoning(agent: Any, model: Any = None) -> tuple[Any, bool]:
     return (config, False) if offered and not _side_request(agent) else (ordinary_reasoning(model), True)
 
 
-def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tuple[Optional[str], Optional[dict]]:
+def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> None:
+    """Refresh ``state.catalog`` from the account catalog; an unread one keeps the last good answer."""
     from agent.codex_service_tiers import persistent_messages_for_model
     token = getattr(agent, "api_key", None)
     found = None
@@ -255,7 +256,6 @@ def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tupl
             found = None
     if found is not None:
         state.catalog = found
-    return state.catalog if state.catalog is not None else (None, None)
 
 
 def _turn_identity(items: list[Any], agent: Any = None) -> Optional[str]:
@@ -368,19 +368,18 @@ def _state_from_json(raw: Optional[str], session_id: Any) -> Optional[Persistent
         return None
 
 
-def _load_state(agent: Any, session_id: Any) -> Optional[PersistentTurnState]:
+def _read_state(agent: Any, session_id: Any) -> tuple[Optional[PersistentTurnState], Optional[str]]:
+    """The session's saved state and the row it came from, ``(None, None)`` without a usable one."""
     store = _meta_store(agent)
     if store is None or not isinstance(session_id, str) or not session_id:
-        return None
+        return None, None
     try:
         raw = store.get(META_PREFIX + session_id)
     except Exception:  # a store outage must not fail the request; this request starts fresh
         logging.getLogger(__name__).debug("Could not read Persistent turn state", exc_info=True)
-        return None
+        return None, None
     state = _state_from_json(raw, session_id)
-    if state is not None:
-        setattr(agent, SAVED_ATTR, raw)
-    return state
+    return state, raw if state is not None else None
 
 
 def _save_state(agent: Any, state: PersistentTurnState) -> None:
@@ -395,6 +394,70 @@ def _save_state(agent: Any, state: PersistentTurnState) -> None:
         setattr(agent, SAVED_ATTR, raw)
     except Exception:  # keep the in-memory ledger; the next request retries the write
         logging.getLogger(__name__).debug("Could not save Persistent turn state", exc_info=True)
+
+
+def _advance(state: PersistentTurnState, base: list[Any], api_kwargs: dict[str, Any], agent: Any,
+             now: float) -> bool:
+    """Bring ``state`` up to this request. True when that added updates to its ledger."""
+    turn_id = _turn_identity(base, agent)
+    if turn_id != state.turn_id:
+        state.turn_id, state.turn_start, state.renewal = turn_id, now, None
+
+    instructions, budget = ("", None)
+    if _persistent_requested(api_kwargs):
+        catalog_instructions, catalog_budget = state.catalog if state.catalog is not None else (None, None)
+        template = BUNDLED_PERSISTENT_INSTRUCTIONS if catalog_instructions is None else catalog_instructions
+        instructions = render_persistent_instructions(template, api_kwargs) if template.strip() else ""
+        # Codex sets no deadline for restricted children (Hermes subagents).
+        budget = None if getattr(agent, "_delegate_depth", 0) else catalog_budget
+
+    updates = [text for text in (_mode_update(state, instructions), _budget_update(state, budget, now)) if text]
+    if not updates:
+        return False
+    # A new user turn gets its context before the user message (Codex records world state first);
+    # a continuation (tool results, renewal) gets it at the end, right before sampling.
+    anchor = len(base) - 1 if base and _role(base[-1]) == "user" else len(base)
+    if state.ledger and anchor < state.ledger[-1].anchor:
+        anchor = len(base)
+    span = min(anchor + 1, len(base))
+    rendered = [_developer(_tools_wording(_clock_wording(text, api_kwargs), api_kwargs)) for text in updates]
+    state.ledger.append(_Ledger(anchor, _hash(base[:span]), rendered, span))
+    return True
+
+
+def _with_ledger(state: PersistentTurnState, base: list[Any]) -> list[Any]:
+    """``base`` with every update of the ledger at the position it was first sent at."""
+    rebuilt, cursor = [], 0
+    for entry in state.ledger:
+        rebuilt.extend(base[cursor:entry.anchor])
+        rebuilt.extend(copy.deepcopy(entry.items))
+        cursor = entry.anchor
+    rebuilt.extend(base[cursor:])
+    return rebuilt
+
+
+def project_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *,
+                                  now: Optional[float] = None) -> Optional[dict[str, Any]]:
+    """The request :func:`apply_codex_persistent_turn` would make of ``api_kwargs``, for pricing it before it is
+    built: the agent, its ledger and the saved row stay as they are, and the account catalog is not fetched.
+    None when the added context is unknown: no catalog has been read yet. Every update of the ledger is priced as
+    replayed: dispatch still normalises rows (whitespace, merged users), so these are not the bytes its history
+    check reads. A caller skips it for a request that :func:`request_reasoning` sets aside."""
+    items, session_id = api_kwargs.get("input"), getattr(agent, "session_id", None)
+    if not isinstance(items, list) or not persistent_turn_eligible(agent, api_kwargs.get("model")):
+        return api_kwargs
+    state: Optional[PersistentTurnState] = getattr(agent, STATE_ATTR, None)
+    if state is not None and state.session_id == session_id:
+        state = copy.deepcopy(state)
+    else:
+        state, _raw = _read_state(agent, session_id)
+    active = _persistent_requested(api_kwargs)
+    if state is None:
+        return None if active else api_kwargs
+    if active and state.catalog is None:
+        return None
+    _advance(state, items, api_kwargs, agent, time.time() if now is None else float(now))
+    return {**api_kwargs, "input": _with_ledger(state, items)}
 
 
 def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model: Any = None,
@@ -421,51 +484,25 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
     if not isinstance(items, list):
         return api_kwargs
     if state is None:  # a rebuilt agent (eviction after a reasoning change, resume) picks up the session's ledger
-        state = _load_state(agent, session_id)
+        state, raw = _read_state(agent, session_id)
         if state is None and not active:
             return api_kwargs
+        if state is not None:
+            setattr(agent, SAVED_ATTR, raw)
         state = state or PersistentTurnState(session_id=session_id)
         setattr(agent, STATE_ATTR, state)
     now = time.time() if now is None else float(now)
     base = list(items)
     unsent = None if not active or UNSENT_ATTR in getattr(agent, "__dict__", {}) else _state_to_json(state)
     _validate_ledger(state, base)
-
-    turn_id = _turn_identity(base, agent)
-    if turn_id != state.turn_id:
-        state.turn_id, state.turn_start, state.renewal = turn_id, now, None
-
-    instructions, budget = ("", None)
     if active:
-        catalog_instructions, catalog_budget = _resolve_catalog(agent, effective_model, state)
-        template = BUNDLED_PERSISTENT_INSTRUCTIONS if catalog_instructions is None else catalog_instructions
-        instructions = render_persistent_instructions(template, api_kwargs) if template.strip() else ""
-        # Codex sets no deadline for restricted children (Hermes subagents).
-        budget = None if getattr(agent, "_delegate_depth", 0) else catalog_budget
-
-    updates = [text for text in (_mode_update(state, instructions), _budget_update(state, budget, now)) if text]
-    if updates:
-        # A new user turn gets its context before the user message (Codex records world state first);
-        # a continuation (tool results, renewal) gets it at the end, right before sampling.
-        anchor = len(base) - 1 if base and _role(base[-1]) == "user" else len(base)
-        if state.ledger and anchor < state.ledger[-1].anchor:
-            anchor = len(base)
-        span = min(anchor + 1, len(base))
-        rendered = [_developer(_tools_wording(_clock_wording(text, api_kwargs), api_kwargs)) for text in updates]
-        state.ledger.append(_Ledger(anchor, _hash(base[:span]), rendered, span))
-        if unsent is not None:  # until the endpoint answers, a refusal can take these updates back
-            setattr(agent, UNSENT_ATTR, unsent)
+        _resolve_catalog(agent, effective_model, state)
+    if _advance(state, base, api_kwargs, agent, now) and unsent is not None:
+        setattr(agent, UNSENT_ATTR, unsent)  # until the endpoint answers, a refusal can take these updates back
 
     _save_state(agent, state)
-    if not state.ledger:
-        return api_kwargs
-    rebuilt, cursor = [], 0
-    for entry in state.ledger:
-        rebuilt.extend(base[cursor:entry.anchor])
-        rebuilt.extend(copy.deepcopy(entry.items))
-        cursor = entry.anchor
-    rebuilt.extend(base[cursor:])
-    api_kwargs["input"] = rebuilt
+    if state.ledger:
+        api_kwargs["input"] = _with_ledger(state, base)
     return api_kwargs
 
 

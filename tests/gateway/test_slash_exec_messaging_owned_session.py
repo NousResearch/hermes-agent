@@ -473,3 +473,17 @@ async def test_a_viewer_read_reports_the_attached_sessions_agent_after_a_groupin
     reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
     assert 'result' in reply, reply
     assert asked and set(asked) == {route}
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_of_a_chat_a_bot_wrote_in_sees_the_whole_help(owner):
+    """The bot's command limits (no list permits it here) are not the viewer's."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+
+    listed = {}
+    for is_bot in (False, True):
+        ref = owner.authority.register(SessionSource(
+            platform=Platform.TELEGRAM, chat_id=f"c-{is_bot}", chat_type="group", user_id="b", is_bot=is_bot))
+        listed[is_bot] = (await owner.dispatch("slash.exec", session_id=ref.session_id, command="help"))["result"]["output"]
+    assert listed[True] == listed[False]

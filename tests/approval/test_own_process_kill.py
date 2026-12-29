@@ -37,7 +37,7 @@ def cli(monkeypatch):
 
 @pytest.mark.parametrize("command", [
     f"kill {PID}", f"kill -9 {PID}", f"sudo kill -TERM {PID}", f"kill -- -{PID}", f"cd /tmp && kill {PID + 1} {PID}",
-    f"bash -c 'kill {PID}'", f"sh -c \"bash -c 'kill {PID}'\"", f"eval \"sh -c 'kill {PID}'\"",
+    f"bash -c 'kill {PID}'", f"bash -lc 'kill {PID}'", f"sh -c \"bash -c 'kill {PID}'\"", f"eval \"sh -c 'kill {PID}'\"",
 ])
 def test_a_person_is_asked_even_when_the_reviewer_would_approve(cli, command):
     result, prompts = cli(command)
@@ -85,7 +85,12 @@ def test_malformed_or_oversized_text_gives_no_error():
     ("pgrep -f hermes | xargs kill", True),
     ("pgrep -f 'hermes gateway' | xargs -r kill -9", True),
     ("pidof hermes | sudo xargs kill", True),
+    ("pgrep -f hermes 2>&1 | grep -v $$ | sudo -n xargs kill", True),
     ("pgrep -f hermes", False),
+    ("pgrep -f hermes | xargs kill -s 0", False),
+    ("pgrep -f hermes | xargs echo would kill", False),
+    ("pgrep -f api-gateway | xargs -r kill", False),
+    ("pgrep -u hermes node | xargs kill", False),
     ("pgrep -f hermes | xargs kill -0", False),
     ("pgrep -f chrome | xargs kill", False),
     ("pgrep -f hermes | xargs ps -p", False),

@@ -1067,7 +1067,7 @@ def _command_findings(command: str, env_type: str = "") -> list[tuple[str, str]]
     rules keep the first key only. A command the hardline scan could not read to the end also
     carries the scan-incomplete finding, so a remembered grant for its first match cannot run it. A kill
     of this very process (*env_type* ``local``) is a finding of its own for the same reason."""
-    own = [(OWN_PROCESS_KILL_DESCRIPTION,) * 2] if kills_own_process(command, env_type) else []
+    own = [(OWN_PROCESS_KILL_DESCRIPTION, OWN_PROCESS_KILL_DESCRIPTION)] if kills_own_process(command, env_type) else []
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
         return own

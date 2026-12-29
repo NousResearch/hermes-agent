@@ -16,7 +16,7 @@ import shlex
 import signal
 import stat
 import sys
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -151,10 +151,23 @@ def _pattern_reaches_host_interpreter(pattern: str, *, full_cmdline: bool, exact
     return not rest.strip() or bool(_ERE_WILDCARD_ONLY.match(rest)) or "hermes" in rest.lower()
 
 
-def _sends_nothing(args: list[str]) -> bool:
-    """A `pkill`/`killall` that only probes (`-0`, `--signal 0`) or asks for the stack dump (`-USR2`)."""
-    return any(_is_nonlethal_signal_option(arg) for arg in args) or any(
-        option in ("-s", "--signal") and _is_nonlethal_signal(value) for option, value in pairwise(args))
+def _kills_own_name(segment: list[str]) -> bool:
+    """`pkill`/`killall` as the segment's command with `hermes` as its only pattern. Unlike the interpreter rows, a
+    mention does not count (a job prompt may say "never run pkill or killall on hermes"), nor does `pgrep hermes`:
+    scripts look for a running Hermes next to unrelated kills. A probe (`-0`) and the stack dump (`-USR2`) pass."""
+    start = next((i for i, token in enumerate(segment) if token not in _PID_SCAN_SYNTAX_PREFIXES), len(segment))
+    index = _executed_command_index(segment[start:])
+    if index is None or _executable_name(segment[start + index]) not in ("pkill", "killall"):
+        return False
+    args = segment[start + index + 1:]
+    if any(map(_is_nonlethal_signal_option, args)) or any(
+            option in ("-s", "--signal") and _is_nonlethal_signal(value) for option, value in pairwise(args)):
+        return False
+    value_options = _KILLER_VALUE_OPTIONS[_executable_name(segment[start + index])]
+    operands = [arg for previous, arg in pairwise(["", *args]) if arg[:1] != "-" and previous not in value_options]
+    # Text after a redirection is not a pattern (`pkill hermes 2>/dev/null`).
+    patterns = list(takewhile(lambda arg: not _REDIRECT_OPERATOR_RE.match(arg), operands))
+    return len(patterns) == 1 and _OWN_NAME_RE.fullmatch(patterns[0]) is not None
 
 
 def _killer_targets_host_interpreter(name: str, args: list[str]) -> bool:
@@ -176,9 +189,6 @@ def _killer_targets_host_interpreter(name: str, args: list[str]) -> bool:
             if not token.startswith("-"):
                 operands.append(token)
             position += 1
-        # Only killers, not `pgrep hermes`: scripts look for a running Hermes next to unrelated kills.
-        if name in _NAME_KILLERS and any(map(_OWN_NAME_RE.fullmatch, operands)) and not _sends_nothing(args):
-            return True
         return any(_pattern_reaches_host_interpreter(op, full_cmdline=full_cmdline, exact=exact) for op in operands)
     if name == "taskkill":
         for position, token in enumerate(args[:-1]):
@@ -225,6 +235,8 @@ def contains_host_interpreter_kill(text: str) -> bool:
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
     kill_verb_present = bool(_KILL_VERB_RE.search(normalized))
     for segment in _iter_command_segments(normalized):
+        if _kills_own_name(segment):
+            return True
         joined = " ".join(segment)
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
         # Python argv lists (`subprocess.run(["taskkill", "/IM", "python.exe"])`) re-split only when
@@ -345,6 +357,7 @@ _HERMES_GATEWAY_LABEL_RE = re.compile(r"(?i)\bhermes[.\-]?gateway\b")
 _SHELL_EXECUTABLES = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 _SHELL_OPTIONS_WITH_VALUES = frozenset({"-O", "+O", "-o", "+o"})
 _SHELL_COMMAND_FLAGS = {"-c", "--command"}
+_CLUSTERED_COMMAND_FLAG_RE = re.compile(r"-[abefhiklmnprstuvxBCEHPT]*c[abefhiklmnprstuvxBCEHPT]*")  # `bash -lc`
 _MAX_REFERENCED_SCRIPT_BYTES = 1024 * 1024
 _MAX_REFERENCED_SCRIPT_DEPTH = 8
 _CONTROL_CHARS = frozenset(";&|()")
@@ -1300,7 +1313,7 @@ def _iter_shell_command_payloads(command: str) -> Iterator[str]:
             continue
         arguments = segment[index + 1 :]
         for arg_index, argument in enumerate(arguments[:-1]):
-            if argument in _SHELL_COMMAND_FLAGS:
+            if argument in _SHELL_COMMAND_FLAGS or _CLUSTERED_COMMAND_FLAG_RE.fullmatch(argument):
                 yield arguments[arg_index + 1]
                 break
 

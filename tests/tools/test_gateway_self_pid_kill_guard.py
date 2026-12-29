@@ -8,7 +8,7 @@ import time
 import psutil
 import pytest
 
-from cron.lifecycle_guard import contains_gateway_lifecycle_command, scan_gateway_lifecycle
+from cron.lifecycle_guard import check_gateway_lifecycle, contains_gateway_lifecycle_command, GatewayLifecycleBlocked, scan_gateway_lifecycle
 from tools import terminal_tool_guards
 from tools.terminal_tool_guards import gateway_lifecycle_block
 
@@ -65,20 +65,33 @@ def test_literal_gateway_pid_kill_is_blocked(run, command):
 @pytest.mark.parametrize("command", [
     "pkill -f hermes", "pkill hermes", "killall hermes", "killall -9 hermes", "sudo pkill -9 -f '^hermes'",
     "pkill -f 'hermes.*'", "pkill -x hermes", "pkill --signal TERM hermes",
+    "pkill -u me -f hermes 2>/dev/null", "if true; then pkill hermes; fi",
 ])
 def test_kill_of_everything_named_hermes_is_blocked(run, command):
     assert "process hosting this gateway" in run(command)
-    assert run("sh -c 'pkill -f hermes'") is not None
+    assert run("bash -lc 'pkill -f hermes'") is not None
 
 
 @pytest.mark.parametrize("command", [
     "pkill -f hermes-polis", "pkill -f 'hermes.*worker'", "pkill -f my_hermes_bot.py", "pkill -u hermes chrome",
     "pkill -0 hermes", "pkill --signal 0 -f hermes", "killall -s 0 hermes", "pkill -USR2 hermes",
     "pgrep -f hermes", "pgrep -f hermes >/dev/null || kill 4242",
-    "git commit -m 'stop using pkill hermes'",
+    "git commit -m 'stop using pkill hermes'", "git grep pkill hermes", "ssh host pkill -f hermes",
 ])
 def test_probe_or_kill_of_another_name_is_allowed(run, command):
     assert run(command) is None
+
+
+@pytest.mark.parametrize("prompt", [
+    "Every morning check that the bot is alive. Never run pkill or killall on hermes.",
+    "Use pkill -f chrome when the browser hangs and restart hermes desktop afterwards",
+    "Look for blog posts about pkill, killall and hermes",
+    "pkill hermes is never allowed here",
+])
+def test_a_job_prompt_that_mentions_a_kill_is_accepted(prompt):
+    check_gateway_lifecycle(prompt)
+    with pytest.raises(GatewayLifecycleBlocked):
+        check_gateway_lifecycle("pkill -f hermes")
 
 
 def test_referenced_script_killing_gateway_pid_is_blocked(run, tmp_path):

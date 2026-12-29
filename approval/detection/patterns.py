@@ -783,8 +783,9 @@ DANGEROUS_PATTERNS = [
     # pattern above, so catch the structural form.
     (r'\bkill\b.*\$\(\s*(pgrep|pidof)\b', "kill process via pgrep/pidof expansion (self-termination)"),
     (r'\bkill\b.*`\s*(pgrep|pidof)\b', "kill process via backtick pgrep/pidof expansion (self-termination)"),
-    # The same through xargs, for the names above only: `pgrep chrome | xargs kill` is ordinary cleanup.
-    (r'\b(?:pgrep|pidof)\b[^\n;&|]{0,200}\b(?:hermes|gateway|cli\.py)\b[^\n;&|]{0,200}\|\s*(?:sudo\s+)?xargs\b[^\n;&|]{0,200}\bkill\b(?!\s+-0\b)',
+    # The same through xargs, for `hermes` only: `pgrep chrome | xargs kill` is ordinary cleanup, and `-u hermes` is a user.
+    (r'\b(?:pgrep|pidof)\b(?:[^\n;&|]|\d>&\d){0,200}(?<!-[uU]\s)\bhermes\b(?:[^\n;&|]|\d>&\d){0,200}(?:\|[^\n;&|]{0,200}){0,2}'
+     r'\|\s*(?:sudo\s+(?:-\S+\s+)*)?xargs\b(?!\s+echo\b)[^\n;&|]{0,200}\bkill\b(?!\s+-(?:0|s\s*0)\b)',
      "kill hermes/gateway process (self-termination)"),
     # launchctl-driven gateway stop/restart on macOS (label `ai.hermes.gateway`). Two independent lookaheads, NOT a
     # sequential match: a for-loop building the label from a list defined EARLIER (`for item in 'ai.hermes...'; do

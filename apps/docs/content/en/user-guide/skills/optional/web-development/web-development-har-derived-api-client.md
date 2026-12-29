@@ -125,7 +125,8 @@ har_to_client.py <in.har> [--host SUBSTR] [--include-static] [--max-body N] [--s
   prints per endpoint: query params, non-boring req headers, req body sample,
                        response status/content-type + body sample
   prints "### Replay hints": the browser User-Agent, names of the login headers
-  writes <in>.login.json: {"METHOD URL": {header: value}}, readable only by you
+  writes <in>.login.json: {"METHOD URL": {header: value}}, readable only by you;
+  each run replaces it, so for several hosts run once without --host
   --show-secrets prints credential values instead and writes no file
 ```
 

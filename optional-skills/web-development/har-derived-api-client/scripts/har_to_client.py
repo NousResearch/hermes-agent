@@ -25,7 +25,7 @@ import re
 import sys
 import tempfile
 from collections import OrderedDict
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import quote_plus, unquote, unquote_plus, urlsplit
 
 BORING_HEADERS = {
     "accept-encoding", "accept-language", "connection", "content-length",
@@ -90,8 +90,7 @@ class Redactor:
                     known.update([h["value"], *re.split(r"[;\s]+", h["value"])])
                     known.update(c.partition("=")[2].strip() for c in h["value"].split(";"))
         # Short or word-like values (lang=en-US, theme=default) would blank out ordinary text.
-        known |= {unquote(v) for v in known}
-        known = {v for v in known if len(v) >= 8 and (len(v) >= 20 or re.search(r"\d", v))}
+        known = {v for k in known for v in (k, unquote(k)) if len(v) >= 8 and (len(v) >= 20 or re.search(r"\d", v))}
         self._known = re.compile("|".join([JWT, *map(re.escape, sorted(known, key=len, reverse=True))]))
 
     def text(self, text: str) -> str:
@@ -99,6 +98,11 @@ class Redactor:
 
     def field(self, name: str, value: str) -> str:
         return HIDDEN if SECRET_FIELD.search(name) or name.lower() in ("key", "code") else self.data(value)
+
+    def form_field(self, pair: str) -> str:
+        name, equals, raw = pair.partition("=")
+        shown = self.field(unquote_plus(name), unquote_plus(raw))
+        return self.text(name) + equals + (raw if shown == unquote_plus(raw) else quote_plus(shown, safe="[]"))
 
     def data(self, value, secret: bool = False):
         """Decoded JSON with its shape kept; everything below a credential field is hidden."""
@@ -109,15 +113,14 @@ class Redactor:
         if secret and value not in (None, "", True, False):
             return HIDDEN
         if isinstance(value, str):
-            nested = self.json(value) if value.lstrip()[:1] in ("{", "[") else None
-            return self.text(value) if nested is None else nested
+            return (self.json(value) if value.lstrip()[:1] in ("{", "[") else None) or self.text(value)
         return value
 
     def json(self, text: str):
-        """``text`` redacted when it is a JSON object or array, else None."""
+        """``text`` redacted when it is JSON, else None (also for a lone string: it has no name)."""
         with contextlib.suppress(ValueError, RecursionError):
             decoded = json.loads(text)
-            if isinstance(decoded, (dict, list)):
+            if not isinstance(decoded, str):
                 shown = json.dumps(self.data(decoded), ensure_ascii=text.isascii())
                 return shown.encode("utf-8", "backslashreplace").decode("utf-8")  # half an emoji cannot print
         return None
@@ -126,7 +129,7 @@ class Redactor:
         """Only bodies with named fields can be redacted by name; any other kind is not shown."""
         shown = self.json(text)
         if shown is None and "x-www-form-urlencoded" in (mime or "").lower():
-            shown = "&".join(f"{self.text(k)}={self.field(k, v)}" for k, v in parse_qsl(text, keep_blank_values=True))
+            shown = "&".join(map(self.form_field, text.split("&")))
         if shown is None and text:
             shown = f"[{len(text)} chars, neither JSON nor form data: not shown, it may hold credentials]"
         return shown or ""
@@ -150,10 +153,13 @@ class Redactor:
         return self._known.sub(HIDDEN, path), login
 
 
-def save_logins(har: str, logins: dict) -> None:
+def save_logins(har: str, sent: list) -> None:
     """Write the login headers to a new file only its owner can read and move it into place: an
     existing file or link at that path is replaced, never written through."""
-    logins = {endpoint: login for endpoint, login in logins.items() if login}
+    logins = {}
+    for endpoint, status, login in (s for s in sent if s[2]):  # a refused request never replaces what an accepted one sent
+        old = logins.get(endpoint, {})
+        logins[endpoint] = {**old, **login} if 200 <= (status or 0) < 400 else {**login, **old}
     if not logins:
         return
     path = os.path.abspath(os.path.splitext(har)[0] + ".login.json")
@@ -180,15 +186,14 @@ def main() -> int:
     ap.add_argument("--include-static", action="store_true")
     ap.add_argument("--host", default=None, help="only endpoints whose host contains this")
     ap.add_argument("--max-body", type=int, default=600)
-    ap.add_argument("--show-secrets", action="store_true",
-                    help="print credential values instead of saving the login headers to a file")
+    ap.add_argument("--show-secrets", action="store_true", help="print credential values, write no login file")
     args = ap.parse_args()
 
     with open(args.har, encoding="utf-8") as f:
         har = json.load(f)
 
     redact = None if args.show_secrets else Redactor(har["log"]["entries"])
-    logins = {}
+    sent = []
     groups = OrderedDict()
     for entry in har["log"]["entries"]:
         req = entry["request"]
@@ -203,7 +208,7 @@ def main() -> int:
         path = path_template(url.path)
         path, login = redact.entry(entry, path) if redact else (path, {})
         key = f"{req['method']} {url.scheme}://{url.netloc}{path}"
-        logins[key] = login or logins.get(key)
+        sent.append((key, entry.get("response", {}).get("status"), login))
         g = groups.setdefault(key, {"count": 0, "queries": set(), "headers": {},
                                     "req_body": None, "resp": None})
         g["count"] += 1
@@ -243,7 +248,7 @@ def main() -> int:
     print("### Replay hints")
     if ua:
         print(f"  User-Agent (send this): {ua}")
-    save_logins(args.har, logins)
+    save_logins(args.har, sent)
     if saw_cookie and args.show_secrets:
         print("  Cookies present -> session may be auth-gated; capture & resend the Cookie header.")
     if saw_auth and args.show_secrets:

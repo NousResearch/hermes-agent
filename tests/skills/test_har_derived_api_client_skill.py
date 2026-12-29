@@ -103,7 +103,7 @@ def test_derives_endpoint_and_filters_static(tmp_path, capsys):
 _LONG = "tok-TEST-" + "Ab3" * 60  # longer than the 120 characters a header is cut at
 
 
-def _entry(url: str, headers: dict, *, method="GET", post=None, response="{}", query=()) -> dict:
+def _entry(url: str, headers: dict, *, method="GET", post=None, response="{}", query=(), status=200) -> dict:
     return {
         "_resourceType": "fetch",
         "request": {
@@ -112,7 +112,7 @@ def _entry(url: str, headers: dict, *, method="GET", post=None, response="{}", q
             "headers": [{"name": n, "value": v} for n, v in headers.items()],
             "postData": {"mimeType": post[0], "text": post[1]} if post else {},
         },
-        "response": {"status": 200, "content": {"mimeType": "application/json", "text": response}},
+        "response": {"status": status, "content": {"mimeType": "application/json", "text": response}},
     }
 
 
@@ -205,6 +205,7 @@ def test_client_signs_in_from_the_login_file_also_without_the_recording(tmp_path
     {"post": ("application/json", '{"variables": "{\\"tokens\\": [\\"a\\", \\"%s\\"]}"}')},
     {"post": ("multipart/form-data; boundary=b", '--b\r\nname="password"\r\n\r\n%s\r\n--b--')},
     {"response": '{"data": [{"client_secret": "%s"}], "sessionId": "%s"}'},
+    {"response": '"%s"'},
     {"response": '<input name="csrf" value="%s">'},
 ], ids=lambda case: next(iter(case)))
 def test_summary_never_shows_a_credential_value(tmp_path, case, max_body, secret):
@@ -243,6 +244,28 @@ def test_a_login_header_value_is_hidden_wherever_it_shows_up_again(tmp_path):
     saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
     assert saved == {"GET https://api.example.com/v1/u/[hidden]/token:list":
                      {"authorization": f"Bearer {token}", "x-echo": token, "cookie": "lang=en-US; sid=s%3Acookie-TEST-81"}}
+
+
+def test_a_refused_request_does_not_replace_an_accepted_login(tmp_path):
+    url = "https://api.example.com/graphql"
+    _summary(tmp_path / "out.har", [
+        _entry(url, {"Authorization": "Bearer old", "Cookie": "sid=1"}),
+        _entry(url, {"Authorization": "Bearer new"}),
+        _entry(url, {"Authorization": "Bearer expired", "X-Api-Key": "k"}, status=401),
+    ])
+
+    assert json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8")) == {
+        f"GET {url}": {"authorization": "Bearer new", "cookie": "sid=1", "x-api-key": "k"}}
+
+
+@pytest.mark.parametrize("body", ["42", "true", '{"n": 1}'])
+def test_ordinary_bodies_print_as_recorded(tmp_path, body):
+    form = "tags[]=R%26D&tags[]=C%2B%2B&city=New+York&empty="
+    out = _summary(tmp_path / "out.har", [_entry("https://api.example.com/v1/x", {}, method="POST", response=body,
+                                                 post=("application/x-www-form-urlencoded", form + "&password=tok-TEST-1"))])
+
+    assert f"    {body}\n" in out
+    assert f"    {form}&password=[hidden]\n" in out
 
 
 def test_show_secrets_prints_the_values_and_writes_no_file(tmp_path):

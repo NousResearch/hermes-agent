@@ -154,19 +154,22 @@ def _shared_cwd_mount_guess(workspace_key: str) -> list[Path]:
     return _mounted_workspace_cwd()
 
 
+def _docker_volume_specs() -> list[str]:
+    tenv, _persistent = _scope()
+    try:
+        volumes = json.loads(tenv("TERMINAL_DOCKER_VOLUMES", "") or "[]")
+    except ValueError:
+        return []
+    return [v for v in volumes if isinstance(v, str)] if isinstance(volumes, list) else []
+
+
 def _workspace_volume_taken() -> bool:
     """True when a ``docker_volumes`` entry owns ``/workspace``, judged by the terminal's own
     destination parser. A named volume there has no host path, so nothing on the host stands in
     for that ``/workspace``: neither the cwd nor a sandbox directory the container never mounted."""
     from terminal_backends.docker import _container_mount_taken
 
-    tenv, _persistent = _scope()
-    try:
-        volumes = json.loads(tenv("TERMINAL_DOCKER_VOLUMES", "") or "[]")
-    except ValueError:
-        return False
-    specs = [v for v in volumes if isinstance(v, str)] if isinstance(volumes, list) else []
-    return _container_mount_taken(specs, "/workspace")
+    return _container_mount_taken(_docker_volume_specs(), "/workspace")
 
 
 def _task_workspace_roots(task_id: str) -> list[Path]:
@@ -232,18 +235,27 @@ def _default_docker_workspace_host_roots(
     return roots
 
 
+def _configured_volume_mounts() -> list[tuple[Path, Path]]:
+    """``docker_volumes`` as (host, container). None once another backend is chosen: entries left in the config
+    mount nothing there, and a sandbox path of the same name is another file."""
+    from gateway.platforms.base import _parse_docker_volume_mounts
+
+    tenv, _persistent = _scope()
+    return _parse_docker_volume_mounts() if tenv("TERMINAL_ENV").strip().lower() in ("", "docker") else []
+
+
 def docker_media_mounts(
     candidate: Path, session_key: str, workspace_key: str, workspace_cwd: str, terminal_task_id: str | None,
 ) -> list[tuple[Path, Path]]:
     """Explicit and inferred host-to-container mounts, in lookup order."""
-    from gateway.platforms.base import _cache_dir_container_mounts, _parse_docker_volume_mounts
+    from gateway.platforms.base import _cache_dir_container_mounts
 
     # In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
     # TERMINAL_* env yet; the bridge is idempotent.
     with contextlib.suppress(Exception):
         from tools.terminal_tool import _ensure_terminal_env_bridged
         _ensure_terminal_env_bridged()
-    mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
+    mounts = [*_configured_volume_mounts(), *_cache_dir_container_mounts()]
     mounted = {c.as_posix() for _, c in mounts}
     # Synthetic /workspace mounts: in-turn MEDIA uses the terminal's own workspace.
     # Explicit file routes can also try the shared profile layout and the legacy per-session dir.
@@ -278,10 +290,10 @@ def _mounted_profile_homes(mounts: list[tuple[Path, Path]]) -> set[Path]:
 def docker_volume_credential_paths() -> list[Path]:
     """Host side of the container home's credential stores that ``docker_volumes`` entries mount."""
     from gateway.platforms.base import (
-        _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS, _parse_docker_volume_mounts, _path_is_within)
+        _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS, _path_is_within)
 
     try:
-        mounts = _parse_docker_volume_mounts()
+        mounts = _configured_volume_mounts()
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
     hermes_homes = [Path("/root/.hermes"), *_mounted_profile_homes(mounts)]

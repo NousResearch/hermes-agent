@@ -156,6 +156,19 @@ def test_own_home_mounted_as_a_private_container_folder_is_refused(home, monkeyp
     assert validate_media_delivery_path(str(home / ".netrc")) is None
 
 
+@pytest.mark.parametrize("backend, delivers", [("docker", False), ("", False), ("local", True), ("ssh", True), ("modal", True)])
+def test_docker_volumes_count_only_on_the_docker_backend(home, monkeypatch, backend, delivers):
+    """After a switch to another backend, entries left in the config mount nothing."""
+    skills = home.parent / "skills"
+    skills.mkdir()
+    (skills / "report.pdf").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{skills}:/root/.claude/skills"]))
+    assert (validate_media_delivery_path(str(skills / "report.pdf")) is not None) is delivers
+    # The container's name for the file means nothing without the container, so it finds no host file.
+    assert validate_media_delivery_path("/root/.claude/skills/report.pdf") is None
+
+
 def test_refused_terminal_policy_keeps_a_named_credential_in_the_reply(home):
     """No container runs under a refused policy, so its volumes are not consulted and the reply survives."""
     token = set_terminal_scope(TerminalPolicyRefusal("unreadable config"))

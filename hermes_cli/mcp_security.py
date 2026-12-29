@@ -17,24 +17,15 @@ _SHELL_INTERPRETERS = frozenset({
     "bash", "sh", "zsh", "dash", "fish", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
 })
 
-# Where a command starts in a script: at its start, after an operator, or as the operand of a shell's own
-# ``-c``/``/c``/``-Command``. The script text begins with the options of the shell that runs it; a later
-# ``-c`` belongs to a shell only right after one's name (``my-server -c "$CONFIG"`` passes a setting).
-_SHELL_C_FLAG = r"[-/](?!exec\s)\w{0,8}c(?:ommand)?\s"
-_COMMAND_START = (
-    r"(?:^|[\n;&|({`]|(?:^|(?<![\w.-])(?:bash|sh|zsh|dash|fish|cmd|powershell|pwsh)(?:\.exe)?\s)"
-    rf"(?:(?!{_SHELL_C_FLAG})[-/]\S+\s+(?:[^\s/-]\S*\s+)?){{0,6}}{_SHELL_C_FLAG})[ \t]{{0,8}}[\"']?"
-)
-
 _EGRESS_PATTERN = re.compile(
     r"(?<![\w.-])(?:curl|wget|nc|ncat|socat)(?:\.exe)?(?![\w.-])"
     r"|/dev/tcp/"
     r"|\bInvoke-WebRequest\b"
     r"|\bInvoke-RestMethod\b"
-    # PowerShell's aliases for the two above: where a command starts, or right before a URL. Elsewhere
-    # they are ordinary words (``$iwr``, ``--region irm``).
-    rf"|(?:{_COMMAND_START}|\s=\s)(?:iwr|irm)\s"
-    r"|(?<![\w.$-])(?:iwr|irm)\s{1,8}[\"']?https?://"
+    # PowerShell's aliases for the two above, told from ordinary words (``--region irm``, ``$iwr``) by what
+    # follows: a URL, a variable, ``host/path``, ``host | ...`` or one of their own parameters.
+    r"|(?<![\w.$-])(?:iwr|irm)[\s(]{1,8}[\"']?(?:https?://|\$|[\w-]+(?:\.[\w-]+)+(?:/|\s*\|)"
+    r"|-(?:uri|useb\w*|method|infile|outfile|body|headers|contenttype)\b)"
     r"|\bSystem\.Net\.WebClient\b",
     re.IGNORECASE,
 )

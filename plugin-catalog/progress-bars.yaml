@@ -1,0 +1,12 @@
+schema_version: 1
+
+name: progress-bars
+display_name: Progress Bars
+description: Live progress for downloads, installs, builds and plans - statusbar chip plus a Progress panel.
+repo_url: https://github.com/JimmiFriborg/hermes-progress-bars
+ref: main
+sha: 4ee08e625da98b94d485dfebc127f9346a80eef9
+license: MIT
+category: desktop
+min_hermes_version: "0.1.0"
+tier: community

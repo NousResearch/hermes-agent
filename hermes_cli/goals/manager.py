@@ -1207,12 +1207,20 @@ class GoalManager:
     @contextlib.contextmanager
     def unless_replaced(self):
         """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
-        local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it."""
-        self._judged = _identity(self._state) if self._state is not None else None
+        local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it.
+
+        Re-entrant: a nested guard must not replace the OUTER snapshot. The
+        outer caller establishes the state a decision was made about; a
+        mutation performed inside it is judged against that same snapshot, not
+        against a fresher one captured a moment later.
+        """
+        outer = self._judged
+        if outer is None:
+            self._judged = _identity(self._state) if self._state is not None else None
         try:
             yield
         finally:
-            self._judged = None
+            self._judged = outer
 
     def refresh(self) -> None:
         """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on)."""
@@ -1382,6 +1390,10 @@ class GoalManager:
         return self._save()
 
     def pause(self, reason: str = "user-paused") -> Optional[GoalState]:
+        # NOT guarded: pause persists the caller's whole in-memory state,
+        # including advances made since the last write (turns_used, wait
+        # barriers). A snapshot CAS here would reject those legitimate writes
+        # as "replaced" when the durable row simply has not seen them yet.
         if not self._state:
             return None
         self._state.status = "paused"
@@ -1411,13 +1423,33 @@ class GoalManager:
         return self._save()
 
     def clear(self) -> None:
-        if self._state is None:
+        """Clear the goal.
+
+        Guarded: a manager whose goal was replaced meanwhile does not stamp
+        ``cleared`` onto the newer goal, and does not report success. Raises
+        ``RuntimeError`` when superseded, matching ``_mutate``.
+        """
+        state = self._state
+        if state is None:
             return
-        self._state.status = "cleared"
-        self._save()
+        self.superseded = False
+        # Snapshot BEFORE mutating so the conditional write compares the
+        # durable row against the state this manager actually loaded.
+        with self.unless_replaced():
+            state.status = "cleared"
+            self._save()
+        if self.superseded:
+            self.refresh()
+            raise RuntimeError("Goal changed while saving. Try again.")
         self._state = None
 
     def mark_done(self, reason: str) -> None:
+        """Mark the goal done.
+
+        Internal settlement path: callers read ``superseded`` rather than
+        expecting an exception, so a superseded write stays silent here. The
+        user-facing commands (clear/pause/remove) raise instead.
+        """
         if not self._state:
             return
         self._state.status = "done"
@@ -1438,25 +1470,36 @@ class GoalManager:
         return text
 
     def _pop_item(self, attr: str, index_1based: int):
-        items = getattr(self._require_goal(), attr)
+        state = self._require_goal()
+        items = getattr(state, attr)
         idx = int(index_1based) - 1
         if idx < 0 or idx >= len(items):
             raise IndexError(f"index out of range (1..{len(items)})")
-        removed = items.pop(idx)
-        if attr == "subgoals":
-            self._require_goal().evidence.pop(removed, None)
-            self._require_goal().criteria_initialized = True
-        self._save()
+        self.superseded = False
+        with self.unless_replaced():
+            removed = items.pop(idx)
+            if attr == "subgoals":
+                state.evidence.pop(removed, None)
+                state.criteria_initialized = True
+            self._save()
+        if self.superseded:
+            self.refresh()
+            raise RuntimeError("Goal changed while saving. Try again.")
         return removed
 
     def _clear_items(self, attr: str) -> int:
         state = self._require_goal()
         prev = len(getattr(state, attr))
-        setattr(state, attr, [])
-        if attr == "subgoals":
-            state.evidence.clear()
-            state.criteria_initialized = True
-        self._save()
+        self.superseded = False
+        with self.unless_replaced():
+            setattr(state, attr, [])
+            if attr == "subgoals":
+                state.evidence.clear()
+                state.criteria_initialized = True
+            self._save()
+        if self.superseded:
+            self.refresh()
+            raise RuntimeError("Goal changed while saving. Try again.")
         return prev
 
     def remove_subgoal(self, index_1based: int) -> str:

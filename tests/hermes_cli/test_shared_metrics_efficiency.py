@@ -42,6 +42,14 @@ def _prompt_usage(prompt_total, cache_read, cache_write=0, output=100):
     }
 
 
+def _hook_summary(provider, api_mode, raw):
+    """The real post_api_request usage summary for one provider/wire (validity flags included)."""
+    from agent.api_request_hooks import ApiRequestHooksMixin
+
+    return ApiRequestHooksMixin._usage_summary_for_api_request_hook(
+        SimpleNamespace(provider=provider, api_mode=api_mode), SimpleNamespace(usage=raw))
+
+
 def _turn(session_id, task_id, result, *, calls=(), tools=(), model="model-a", **start):
     """One user turn: ``calls`` are the usages of its primary calls, ``tools`` the tools it ran."""
     base = {"session_id": session_id, "task_id": task_id, "provider": "openrouter", "model": model}
@@ -240,19 +248,23 @@ def test_a_provider_miss_says_whether_hermes_changed_the_prompt_it_resent(tmp_pa
 
 @pytest.mark.usefixtures("direct_runtime")
 def test_partial_cache_read_shortfall_emits_break_with_divergence(tmp_path):
-    """A non-zero cache read that misses more than max(5k, 10% of the previous prompt) is a break,
-    with prefix_diverged_at naming the piece Hermes changed (or none when only the provider dropped it)."""
+    """A non-zero read short of the cache coverage the previous reply proved (its read plus
+    write tokens) is a break, with prefix_diverged_at naming the piece Hermes changed (or none
+    when only the provider dropped it). A repeated deficient read is not a new loss."""
     agent = _agent()
     system = {"role": "system", "content": "system v1"}
     user = {"role": "user", "content": "hello"}
     base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
     lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    rewritten = [{**system, "content": "system v2"}, user, {"role": "assistant", "content": "a"}]
+    grown = rewritten + [{"role": "user", "content": "next"}]
     requests = [
-        ([system, user], _prompt_usage(200_000, 180_000)),  # warm read
-        ([{**system, "content": "system v2"}, user, {"role": "assistant", "content": "a"}],
-         _prompt_usage(250_000, 17_101)),  # 182,899-token shortfall after a system rewrite
-        ([{**system, "content": "system v2"}, user, {"role": "assistant", "content": "a"},
-          {"role": "user", "content": "next"}], _prompt_usage(260_000, 17_101)),  # grew only: provider dropped
+        ([system, user], _prompt_usage(200_000, 180_000)),  # warm read: coverage 180,000
+        (rewritten, _prompt_usage(250_000, 17_101)),  # 162,899-token shortfall after a system rewrite
+        (grown, _prompt_usage(260_000, 17_101)),  # same deficient read again: no new loss
+        (grown, _prompt_usage(300_000, 17_101, cache_write=120_000)),  # a write proves new coverage
+        (grown + [{"role": "assistant", "content": "b"}, {"role": "user", "content": "more"}],
+         _prompt_usage(280_000, 17_101)),  # grew only: the written coverage is gone
     ]
     for i, (messages, usage) in enumerate(requests):
         eff.observe_request_prefix(agent, {"model": "model-a", "tools": agent.tools, "messages": messages})
@@ -267,7 +279,7 @@ def test_partial_cache_read_shortfall_emits_break_with_divergence(tmp_path):
     ])
 
 
-def test_partial_shortfall_respects_threshold_ttl_route_expected_and_warm_gate():
+def test_partial_shortfall_respects_threshold_ttl_route_expected_and_coverage_gate():
     route = dict(ROUTE)
     t0 = 1_000_000_000_000
 
@@ -283,18 +295,32 @@ def test_partial_shortfall_respects_threshold_ttl_route_expected_and_warm_gate()
     assert run(warm, partial, expected=True) is None
     assert run(warm, partial, gap_s=eff.CACHE_TTL_S + 1) == "cache_expired"
     assert run(warm, partial, route2={**ROUTE, "model": "model-b"}) is None
-    assert run(_prompt_usage(200_000, 0), partial) is None  # previous read was not warm
-    # Strict > max(5,000, 10% of the previous prompt).
-    assert run(_prompt_usage(40_000, 35_000), _prompt_usage(40_000, 35_000)) is None  # 5,000 == floor
-    assert run(_prompt_usage(40_000, 30_000), _prompt_usage(40_000, 34_999)) == "provider_reported_shortfall"
-    assert run(_prompt_usage(200_000, 150_000), _prompt_usage(200_000, 180_001)) is None  # 19,999 < 20,000
-    assert run(_prompt_usage(200_000, 150_000), _prompt_usage(200_000, 179_999)) == "provider_reported_shortfall"
+    assert run(_prompt_usage(200_000, 0), partial) is None  # no proved cache coverage yet
+    # The baseline is the previous reply's proved coverage (read + write), never the prompt total:
+    # a write alone is eligible coverage.
+    assert run(_prompt_usage(100_000, 0, cache_write=100_000),
+               _prompt_usage(100_000, 80_000)) == "provider_reported_shortfall"
+    # Strict > max(5,000, 10% of that coverage).
+    assert run(_prompt_usage(50_000, 50_000), _prompt_usage(50_000, 45_000)) is None  # 5,000 == floor
+    assert run(_prompt_usage(50_000, 50_000), _prompt_usage(50_000, 44_999)) == "provider_reported_shortfall"
+    assert run(_prompt_usage(200_000, 200_000), _prompt_usage(200_000, 180_000)) is None  # 20,000 == threshold
+    assert run(_prompt_usage(200_000, 200_000),
+               _prompt_usage(200_000, 179_999)) == "provider_reported_shortfall"
+    # A repeated deficient read (e.g. a permanently unmarked tail) is not a new loss.
+    effm = eff.SessionEfficiency()
+    effm.observe_cache(route, warm, t0 - 1_000_000_000, t0, expected=False)
+    assert effm.observe_cache(route, partial, t0 + 60_000_000_000, t0 + 60_000_000_000,
+                              expected=False) == "provider_reported_shortfall"
+    assert effm.observe_cache(route, partial, t0 + 120_000_000_000, t0 + 120_000_000_000,
+                              expected=False) is None
 
 
 @pytest.mark.parametrize(("provider", "api_mode", "first_raw", "second_raw"), [
     ("anthropic", "anthropic_messages",
-     {"input_tokens": 20_000, "output_tokens": 500, "cache_read_input_tokens": 180_000},
-     {"input_tokens": 232_899, "output_tokens": 500, "cache_read_input_tokens": 17_101}),
+     {"input_tokens": 20_000, "output_tokens": 500, "cache_read_input_tokens": 180_000,
+      "cache_creation_input_tokens": 0},
+     {"input_tokens": 232_899, "output_tokens": 500, "cache_read_input_tokens": 17_101,
+      "cache_creation_input_tokens": 0}),
     ("openrouter", "chat_completions",
      {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 180_000}},
      {"prompt_tokens": 250_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 17_101}}),
@@ -302,18 +328,11 @@ def test_partial_shortfall_respects_threshold_ttl_route_expected_and_warm_gate()
      {"input_tokens": 200_000, "output_tokens": 500, "input_tokens_details": {"cached_tokens": 180_000}},
      {"input_tokens": 250_000, "output_tokens": 500, "input_tokens_details": {"cached_tokens": 17_101}}),
 ])
-def test_shortfall_prompt_total_is_wire_independent(provider, api_mode, first_raw, second_raw):
+def test_shortfall_baseline_is_wire_independent(provider, api_mode, first_raw, second_raw):
     """input_tokens is uncached on Anthropic and total-inclusive on Chat/Responses; after
-    normalize_usage all three wires give the same 200k/250k prompt totals and the same shortfall."""
-    from agent.usage_pricing import normalize_usage
-
-    def summary(raw):
-        cu = normalize_usage(raw, provider=provider, api_mode=api_mode)
-        return {"input_tokens": cu.input_tokens, "output_tokens": cu.output_tokens,
-                "cache_read_tokens": cu.cache_read_tokens, "cache_write_tokens": cu.cache_write_tokens,
-                "total_tokens": cu.total_tokens}
-
-    first, second = summary(first_raw), summary(second_raw)
+    normalize_usage all three wires prove the same 180,000-token coverage and the same shortfall."""
+    first = _hook_summary(provider, api_mode, first_raw)
+    second = _hook_summary(provider, api_mode, second_raw)
     assert (first["input_tokens"], first["cache_read_tokens"]) == (20_000, 180_000)
     assert (second["input_tokens"], second["cache_read_tokens"]) == (232_899, 17_101)
     effm = eff.SessionEfficiency()
@@ -321,6 +340,135 @@ def test_shortfall_prompt_total_is_wire_independent(provider, api_mode, first_ra
     effm.observe_cache(ROUTE, first, t0 - 1_000_000_000, t0, expected=False)
     assert effm.observe_cache(ROUTE, second, t0 + 60_000_000_000, t0 + 60_000_000_000,
                               expected=False) == "provider_reported_shortfall"
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_minimax_anthropic_read_floor_is_not_a_warm_baseline(tmp_path):
+    """The documented MiniMax-M3 Anthropic +128 read floor with uncached input 60k -> 2k is the
+    shape of a cache hit, not a shortfall; the real hook summary marks its read counter unreliable
+    and the comparison skips it, while a supported provider's partial drop still reports."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "minimax", "model": "MiniMax-M3"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    replies = [
+        {"input_tokens": 60_000, "output_tokens": 100, "cache_read_input_tokens": 128,
+         "cache_creation_input_tokens": 0},
+        {"input_tokens": 2_000, "output_tokens": 100, "cache_read_input_tokens": 128,
+         "cache_creation_input_tokens": 0},
+    ]
+    for i, raw in enumerate(replies):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request,
+                              usage=_hook_summary("minimax", "anthropic_messages", raw))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+    assert _rows(tmp_path, "hermes.cache_break.count") == []
+
+    # Control: the same partial-drop shape on a provider with a reliable read counter reports.
+    base = {"session_id": "s2", "task_id": "t1", "provider": "anthropic", "model": "claude-model"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    for i, raw in enumerate([
+        {"input_tokens": 20_000, "output_tokens": 100, "cache_read_input_tokens": 180_000,
+         "cache_creation_input_tokens": 0},
+        {"input_tokens": 232_899, "output_tokens": 100, "cache_read_input_tokens": 17_101,
+         "cache_creation_input_tokens": 0},
+    ]):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request,
+                              usage=_hook_summary("anthropic", "anthropic_messages", raw))
+    relay_shared_metrics.finish_task_run(session_id="s2", task_id="t1", platform="cli", result={"completed": True})
+    rows = _rows(tmp_path, "hermes.cache_break.count")
+    assert len(rows) == 1 and dict(rows[0][0])["cause"] == "provider_reported_shortfall"
+
+
+def test_usage_validity_flags_for_conflicting_and_absent_counters():
+    from agent.usage_pricing import normalize_usage
+
+    zero = normalize_usage({"prompt_tokens": 1_000, "completion_tokens": 5,
+                            "prompt_tokens_details": {"cached_tokens": 1_000}},
+                           provider="openrouter", api_mode="chat_completions")
+    assert zero.prompt_total_consistent and zero.cache_read_reliable and zero.cache_reported
+    over = normalize_usage({"prompt_tokens": 1_000, "completion_tokens": 5,
+                            "prompt_tokens_details": {"cached_tokens": 900, "cache_write_tokens": 200}},
+                           provider="openrouter", api_mode="chat_completions")
+    assert not over.prompt_total_consistent  # 900 + 200 cached > 1,000 prompt
+    absent = normalize_usage({"completion_tokens": 5}, provider="openrouter", api_mode="chat_completions")
+    assert not absent.cache_reported and not absent.prompt_reported
+    minimax = normalize_usage({"input_tokens": 60_000, "output_tokens": 5,
+                               "cache_read_input_tokens": 128, "cache_creation_input_tokens": 0},
+                              provider="minimax", api_mode="anthropic_messages")
+    assert not minimax.cache_read_reliable
+    assert normalize_usage({"input_tokens": 60_000, "output_tokens": 5,
+                            "cache_read_input_tokens": 128, "cache_creation_input_tokens": 0},
+                           provider="anthropic", api_mode="anthropic_messages").cache_read_reliable
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_contradictory_provider_totals_never_become_a_baseline(tmp_path):
+    """A Chat reply whose cached tokens exceed its own prompt total is invalid evidence: it is
+    skipped without poisoning the baseline, and the next valid reply's real drop still reports."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    replies = [
+        {"prompt_tokens": 20_000, "completion_tokens": 10,
+         "prompt_tokens_details": {"cached_tokens": 100_000}},  # impossible report
+        {"prompt_tokens": 200_000, "completion_tokens": 10,
+         "prompt_tokens_details": {"cached_tokens": 180_000}},  # valid baseline
+        {"prompt_tokens": 200_000, "completion_tokens": 10,
+         "prompt_tokens_details": {"cached_tokens": 15_000}},  # real drop
+    ]
+    for i, raw in enumerate(replies):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request,
+                              usage=_hook_summary("openrouter", "chat_completions", raw))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+    assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
+        (_dims(**ROUTE, cause="provider_reported_shortfall", prefix_diverged_at="unknown"), 1)])
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_marked_prefix_planner_identical_reads_do_not_emit_shortfall(tmp_path):
+    """The real scaffold planner marks only the stable prefix and leaves the tail unmarked:
+    repeated identical marked-prefix reads with zero writes are not lost cache. A drop in the
+    previously read coverage over the floor is one shortfall row."""
+    from agent import prompt_cache_boundary
+    from agent.prompt_caching import build_prompt_cache_plan
+
+    scaffold = "stable scaffold\n" + "s" * 90_000
+    with prompt_cache_boundary._lock:
+        prompt_cache_boundary._prefixes.clear()
+    try:
+        prompt_cache_boundary.register_stable_prefix(scaffold)
+        plan = build_prompt_cache_plan(
+            [{"role": "user", "content": scaffold + "t" * 228_000}], [], cache_ttl="1h", native_anthropic=True)
+    finally:
+        with prompt_cache_boundary._lock:
+            prompt_cache_boundary._prefixes.clear()
+    parts = plan.messages[0]["content"]
+    assert isinstance(parts, list) and len(parts) == 2
+    assert "cache_control" in parts[0] and "cache_control" not in parts[1]
+
+    base = {"session_id": "s1", "task_id": "t1", "provider": "anthropic", "model": "claude-model"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+
+    def summary(read):
+        return _hook_summary("anthropic", "anthropic_messages", {
+            "input_tokens": 80_000, "output_tokens": 100,
+            "cache_read_input_tokens": read, "cache_creation_input_tokens": 0,
+        })
+
+    for i, read in enumerate((20_000, 20_000, 20_000)):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request, usage=summary(read))
+    assert _rows(tmp_path, "hermes.cache_break.count") == []
+
+    request = {**base, "api_request_id": "drop"}
+    lifecycle.invoke_hook("pre_api_request", **request)
+    lifecycle.invoke_hook("post_api_request", **request, usage=summary(2_000))
+    rows = _rows(tmp_path, "hermes.cache_break.count")
+    assert len(rows) == 1 and dict(rows[0][0])["cause"] == "provider_reported_shortfall"
 
 
 def test_prompt_rebuild_names_a_model_switch_apart_from_other_rebuilds(monkeypatch):

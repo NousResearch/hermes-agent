@@ -681,8 +681,7 @@ CACHE_BREAK_CAUSES = frozenset({
 })
 # A cold or partial read (provider_reported_miss, provider_reported_shortfall, cache_expired): the
 # kind of the first prompt piece that differed from the previous answered request
-# (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent it all. A cause Hermes announced
-# itself is not_measured.
+# (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent it all; announced = not_measured.
 PREFIX_DIVERGENCE_POINTS = frozenset({
     "assistant", "model", "none", "not_measured", "other", "system", "tool", "tools", "truncated", "unknown",
     "user",

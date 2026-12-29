@@ -73,15 +73,6 @@ def _int(value: Any) -> int | None:
     return None if number is None else int(number)
 
 
-def _prompt_total(usage: Any) -> int | None:
-    """Prompt tokens of one normalized usage dict: uncached input plus cache reads/writes.
-    None when the dict carries none of the three buckets."""
-    if not isinstance(usage, dict):
-        return None
-    parts = [_int(usage.get(key)) for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens")]
-    return sum(p for p in parts if p is not None) if any(p is not None for p in parts) else None
-
-
 def call_tokens(usage: Any) -> int | None:
     """Prompt (cache reads/writes included) plus completion tokens of one call; None without usage."""
     if not isinstance(usage, dict):
@@ -189,7 +180,9 @@ class SessionEfficiency:
     tools: ToolUsage = field(default_factory=ToolUsage)
     tools_key: tuple[int, int, int] | None = None
     cache_read: int = 0
-    cache_prompt: int | None = None
+    # Cache coverage the previous response proved: its read plus write tokens, never the whole
+    # prompt (an unmarked volatile tail was never cached and is not lost cache).
+    cache_covered: int = 0
     cache_route: dict[str, str] | None = None
     cache_ended_ns: int = 0
     # Piece digests of the last answered primary request, and of the one in flight.
@@ -238,27 +231,34 @@ class SessionEfficiency:
     def observe_cache(
         self, route: dict[str, str], usage: Any, started_ns: int, ended_ns: int, *, expected: bool,
     ) -> str | None:
-        """A primary read short of the previous prompt on the same route is a break Hermes did not
-        announce (``expected``: Hermes already counted the cause). A read of zero is a miss; a
-        non-zero read whose shortfall exceeds max(5k, 10% of the previous prompt) is a partial
-        rewrite; a gap past the cache TTL is plain expiry."""
-        read = _int(usage.get("cache_read_tokens")) if isinstance(usage, dict) else None
+        """A primary read short of the cache coverage the previous response proved on the same
+        route is a break Hermes did not announce (``expected``: Hermes already counted the cause).
+        The baseline is that coverage (previous read plus write tokens), not the whole prompt: a
+        deliberately unmarked tail was never cached and cannot be newly lost. A read of zero is a
+        miss; a non-zero read short by more than max(5k, 10% of the coverage) is a partial
+        rewrite; a gap past the cache TTL is plain expiry. Unreported counters, a known constant
+        floor, or contradictory provider totals never update the baseline."""
+        if not isinstance(usage, dict):
+            return None
+        if usage.get("cache_reported") is False or usage.get("prompt_reported") is False:
+            return None
+        if usage.get("cache_read_reliable") is False or usage.get("prompt_total_consistent") is False:
+            return None
+        read = _int(usage.get("cache_read_tokens"))
         if read is None:
             return None
-        prompt = _prompt_total(usage)
-        prev_read, prev_prompt = self.cache_read, self.cache_prompt
-        prev_route, prev_ended = self.cache_route, self.cache_ended_ns
-        self.cache_read, self.cache_prompt = read, prompt
+        write = 0 if usage.get("cache_write_reported") is False else (_int(usage.get("cache_write_tokens")) or 0)
+        covered = read + write
+        prev_covered, prev_route, prev_ended = self.cache_covered, self.cache_route, self.cache_ended_ns
+        self.cache_read, self.cache_covered = read, covered
         self.cache_route, self.cache_ended_ns = route, ended_ns
-        if expected or not prev_read or prev_route != route:
+        if expected or not prev_covered or prev_route != route:
             return None
         idle_s = (started_ns - prev_ended) / 1e9
         if read == 0:
             return "cache_expired" if idle_s >= CACHE_TTL_S else "provider_reported_miss"
-        if prev_prompt is None or prompt is None:
-            return None
-        shortfall = prev_prompt - read
-        if shortfall <= max(_SHORTFALL_MIN_TOKENS, prev_prompt * _SHORTFALL_FRACTION):
+        shortfall = prev_covered - read
+        if shortfall <= max(_SHORTFALL_MIN_TOKENS, prev_covered * _SHORTFALL_FRACTION):
             return None
         return "cache_expired" if idle_s >= CACHE_TTL_S else "provider_reported_shortfall"
 

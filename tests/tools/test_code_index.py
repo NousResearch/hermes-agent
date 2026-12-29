@@ -271,3 +271,128 @@ class TestToolsetScope:
             assert tool in resolve_toolset("code_search")
             assert tool not in resolve_toolset("search")
             assert tool not in resolve_toolset("hermes-cli")
+
+
+# ---------------------------------------------------------------------------
+# Regression: targeted path updates must preserve the rest of the index
+# ---------------------------------------------------------------------------
+
+
+class TestTargetedPathUpdate:
+    def _make_project(self, tmp_path):
+        root = tmp_path / "proj"
+        (root / "src").mkdir(parents=True)
+        (root / "other").mkdir()
+        (root / "src" / "a.py").write_text("def alpha_one():\n    pass\n")
+        (root / "other" / "b.py").write_text("def beta_two():\n    pass\n")
+        return root
+
+    def test_relative_path_update_preserves_other_files(self, tmp_path):
+        from tools.code_index import code_index
+        from tools.symbol_search import symbol_search
+        root = self._make_project(tmp_path)
+        first = json.loads(code_index(str(root), operation="build"))
+        assert first["success"] is True
+        assert first["stats"]["new_files"] == 2
+
+        (root / "src" / "a.py").write_text(
+            "def alpha_one():\n    pass\n\ndef alpha_new():\n    pass\n"
+        )
+        upd = json.loads(code_index(str(root), operation="build", path="src"))
+        assert upd["success"] is True
+        assert upd["stats"]["new_files"] == 1
+        assert upd["stats"]["files_scanned"] == 1
+        assert json.loads(code_index(str(root), operation="status"))["files"] == 2
+        assert json.loads(symbol_search("beta_two", str(root)))["total"] == 1
+        assert json.loads(symbol_search("alpha_new", str(root)))["total"] >= 1
+
+    def test_absolute_file_path_update_preserves_other_files(self, tmp_path):
+        from tools.code_index import code_index
+        from tools.symbol_search import symbol_search
+        root = self._make_project(tmp_path)
+        code_index(str(root), operation="build")
+        (root / "src" / "a.py").write_text("def alpha_patched(): pass\n")
+        upd = json.loads(code_index(str(root), operation="build", path=str(root / "src" / "a.py")))
+        assert upd["success"] is True
+        assert json.loads(code_index(str(root), operation="status"))["files"] == 2
+        assert json.loads(symbol_search("beta_two", str(root)))["total"] == 1
+        assert json.loads(symbol_search("alpha_patched", str(root)))["total"] >= 1
+
+    def test_targeted_update_prunes_deleted_file_inside_scope_only(self, tmp_path):
+        from tools.code_index import code_index
+        from tools.symbol_search import symbol_search
+        root = self._make_project(tmp_path)
+        code_index(str(root), operation="build")
+        (root / "src" / "a.py").unlink()
+        upd = json.loads(code_index(str(root), operation="build", path="src"))
+        assert upd["success"] is True
+        assert upd["stats"]["stale_files_pruned"] == 1
+        assert json.loads(code_index(str(root), operation="status"))["files"] == 1
+        assert json.loads(symbol_search("beta_two", str(root)))["total"] == 1
+        assert json.loads(symbol_search("alpha_one", str(root)))["total"] == 0
+
+    def test_path_escape_rejected(self, tmp_path):
+        from tools.code_index import code_index
+        root = self._make_project(tmp_path)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "x.py").write_text("def escaped():\n    pass\n")
+        code_index(str(root), operation="build")
+
+        rel = json.loads(code_index(str(root), operation="build", path=os.path.join("..", "outside")))
+        assert rel["success"] is False
+        assert "escapes" in rel["error"].lower()
+        absolute = json.loads(code_index(str(root), operation="build", path=str(outside)))
+        assert absolute["success"] is False
+        assert "escapes" in absolute["error"].lower()
+        # Index untouched by rejected targeted updates.
+        assert json.loads(code_index(str(root), operation="status"))["files"] == 2
+
+
+class TestCanonicalRootIdentity:
+    def test_symlink_root_shares_index_and_search(self, tmp_path):
+        from tools.code_index import _index_db_path, code_index
+        from tools.symbol_search import symbol_search
+        real = tmp_path / "real_project"
+        real.mkdir()
+        (real / "mod.py").write_text("def symlink_symbol():\n    pass\n")
+        link = tmp_path / "link_project"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+
+        assert _index_db_path(str(link)) == _index_db_path(str(real))
+        built = json.loads(code_index(str(link), operation="build"))
+        assert built["success"] is True
+        found = json.loads(symbol_search("symlink_symbol", str(real)))
+        assert found["total"] == 1
+        upd = json.loads(code_index(str(real), operation="build"))
+        assert upd["success"] is True
+        assert json.loads(code_index(str(link), operation="status"))["files"] == 1
+
+
+class TestCredentialExclusion:
+    def test_credential_files_not_indexed_even_with_include_unsafe(self, tmp_path):
+        import sqlite3
+        from tools.code_index import _index_db_path, code_index
+        root = tmp_path / "credproj"
+        root.mkdir()
+        (root / "app.py").write_text("def public_fn():\n    return 1\n")
+        (root / ".env").write_text("SECRET_TOKEN=abc123\ndef leaked_env(): pass\n")
+        (root / "id_rsa").write_text("PRIVATEKEYDATA\ndef leaked_key(): pass\n")
+        (root / "server.pem").write_text("PEMDATA\ndef leaked_pem(): pass\n")
+        (root / "notes.key").write_text("KEYDATA\ndef leaked_key2(): pass\n")
+
+        built = json.loads(code_index(str(root), operation="build", include_unsafe=True))
+        assert built["success"] is True
+        conn = sqlite3.connect(_index_db_path(str(root)))
+        files = {r[0] for r in conn.execute("SELECT path FROM files").fetchall()}
+        symbols = {r[0] for r in conn.execute("SELECT name FROM symbols").fetchall()}
+        conn.close()
+        assert files == {"app.py"}
+        assert "leaked_env" not in symbols
+        assert "leaked_key" not in symbols
+        assert "leaked_pem" not in symbols
+        assert "leaked_key2" not in symbols
+        assert "public_fn" in symbols

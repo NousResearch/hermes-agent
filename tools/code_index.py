@@ -7,6 +7,7 @@ and persistent storage for fast code search and navigation.
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -14,15 +15,58 @@ from typing import Any, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
 
+logger = logging.getLogger(__name__)
+
 INDEX_VERSION = 2
 MAX_FILE_SIZE = 5 * 1024 * 1024
 
 
+def _canonical_root(project_root: str) -> str:
+    """Canonical project root: absolute with symlinks resolved, so every spelling shares one index."""
+    return os.path.realpath(os.path.abspath(project_root))
+
+
 def _index_db_path(abs_root: str) -> str:
-    """Stable DB name from a hash of the canonical project root."""
-    root_hash = hashlib.sha256(abs_root.encode()).hexdigest()[:16]
+    """Stable DB name from a hash of the canonical (symlink-resolved) project root."""
+    canonical_root = _canonical_root(abs_root)
+    root_hash = hashlib.sha256(canonical_root.encode()).hexdigest()[:16]
     index_dir = get_hermes_home() / "code-index"
     return str(index_dir / f"{root_hash}.db")
+
+
+def _is_sensitive_file(filename: str) -> bool:
+    """True for credential/dot files that must never be indexed or read by usages.
+
+    Delegates to the shared ``agent.file_safety.is_credential_name`` matcher
+    (case-insensitive: ``.env*``, ``.envrc``, ``*.pem``, ``*.key``, ``*.p12``,
+    ``*.pfx``, ``id_rsa*``/``id_dsa*``/``id_ecdsa*``/``id_ed25519*``,
+    ``*_history``, ``.netrc``/``_netrc``/``.pgpass``/``.npmrc``/``.pypirc``/
+    ``.git-credentials``) and always excludes dotfiles.
+    """
+    name = os.path.basename(filename)
+    if name.startswith("."):
+        return True
+    try:
+        from agent.file_safety import is_credential_name
+        if is_credential_name(name):
+            return True
+    except Exception:
+        pass
+    folded = name.casefold()
+    return (
+        folded in {".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials"}
+        or folded.endswith("_history")
+        or folded.endswith((".pem", ".key", ".p12", ".pfx"))
+    )
+
+
+def _is_read_denied(file_path: str) -> bool:
+    """True when the shared file-safety read guard denies this path."""
+    try:
+        from agent.file_safety import get_read_block_error
+        return get_read_block_error(os.path.abspath(file_path)) is not None
+    except Exception:
+        return False
 
 
 def _detect_language(file_path: str) -> str:
@@ -142,7 +186,7 @@ def code_index(
             "error": f"Project root not found: {project_root}",
         })
 
-    abs_root = os.path.abspath(project_root)
+    abs_root = _canonical_root(project_root)
     db_path = _index_db_path(abs_root)
 
     if operation == "clear":
@@ -180,6 +224,31 @@ def code_index(
                 conn.close()
 
     if operation == "build":
+        # Resolve the targeted path against the canonical project root and enforce containment.
+        # A targeted update only touches rows inside its scope; other files/symbols/deps stay intact.
+        full_build = path is None
+        if full_build:
+            walk_root = abs_root
+            scope_rel = "."
+        else:
+            raw_target = path if os.path.isabs(path) else os.path.join(abs_root, path)
+            walk_root = os.path.realpath(os.path.abspath(raw_target))
+            try:
+                rel_scope = os.path.relpath(walk_root, abs_root)
+            except ValueError:
+                rel_scope = ""
+            if not rel_scope or rel_scope == ".." or rel_scope.startswith(".." + os.sep) or os.path.isabs(rel_scope):
+                return json.dumps({
+                    "success": False,
+                    "error": f"Path escapes project root: {path}",
+                })
+            if not os.path.exists(walk_root):
+                return json.dumps({
+                    "success": False,
+                    "error": f"Path not found: {path}",
+                })
+            scope_rel = rel_scope
+
         conn = None
         try:
             index_dir = os.path.dirname(db_path)
@@ -239,16 +308,25 @@ def code_index(
                 ".ruff_cache", ".hermes",
             }
 
-            stats = {"files_scanned": 0, "new_files": 0, "symbols_found": 0}
-            walk_root = path if path else abs_root
+            stats = {"files_scanned": 0, "new_files": 0, "symbols_found": 0, "stale_files_pruned": 0}
             seen_files: set = set()
 
-            for root, dirs, files in os.walk(walk_root):
+            if os.path.isfile(walk_root):
+                walk_iter = [(os.path.dirname(walk_root), [], [os.path.basename(walk_root)])]
+            else:
+                walk_iter = os.walk(walk_root)
+
+            for root, dirs, files in walk_iter:
                 if not include_unsafe:
                     dirs[:] = [d for d in dirs if d not in exclude_dirs and not d.startswith(".")]
 
                 for file in files:
+                    # Credential/dot files are never indexed, even with include_unsafe=True.
+                    if _is_sensitive_file(file):
+                        continue
                     file_path = os.path.join(root, file)
+                    if _is_read_denied(file_path):
+                        continue
                     rel_path = os.path.relpath(file_path, abs_root)
 
                     if file_pattern:
@@ -307,19 +385,29 @@ def code_index(
 
                     stats["files_scanned"] += 1
 
-            # Prune stale rows for files that no longer exist on disk.
+            # Prune stale rows for files that no longer exist on disk. A full build prunes
+            # every unseen path; a targeted update prunes only paths inside its own scope so
+            # the rest of the index is preserved. The same scope rule keeps rows for files
+            # that became credential files (no longer in seen_files) out of the index.
             cursor.execute("SELECT path FROM files")
             for (existing_path,) in cursor.fetchall():
-                if existing_path not in seen_files:
-                    cursor.execute("DELETE FROM symbols WHERE file_path = ?", (existing_path,))
-                    cursor.execute("DELETE FROM dependencies WHERE file_path = ?", (existing_path,))
-                    cursor.execute("DELETE FROM files WHERE path = ?", (existing_path,))
+                if existing_path in seen_files:
+                    continue
+                if not full_build:
+                    in_scope = existing_path == scope_rel or existing_path.startswith(scope_rel + os.sep)
+                    if not in_scope:
+                        continue
+                cursor.execute("DELETE FROM symbols WHERE file_path = ?", (existing_path,))
+                cursor.execute("DELETE FROM dependencies WHERE file_path = ?", (existing_path,))
+                cursor.execute("DELETE FROM files WHERE path = ?", (existing_path,))
+                stats["stale_files_pruned"] += 1
 
             conn.commit()
             return json.dumps({
                 "success": True,
                 "operation": "build",
                 "project": abs_root,
+                "path": path,
                 "stats": stats,
                 "message": (
                     f"Scanned {stats['files_scanned']} files, "

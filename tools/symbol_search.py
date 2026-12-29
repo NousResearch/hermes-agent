@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
-from tools.code_index import _index_db_path
+from tools.code_index import _canonical_root, _index_db_path, _is_read_denied, _is_sensitive_file
 
 
 def symbol_search(
@@ -32,7 +32,7 @@ def symbol_search(
             "error": f"Project root not found: {project_root}",
         })
 
-    abs_root = os.path.abspath(project_root)
+    abs_root = _canonical_root(project_root)
     db_path = _index_db_path(abs_root)
 
     if not os.path.isfile(db_path):
@@ -84,6 +84,10 @@ def symbol_search(
         results = []
         for name, sym_type, file_path, line, lang in cursor.fetchall():
             full_path = os.path.join(indexed_root, file_path)
+            # Never return rows for credential files, even from a legacy index built before
+            # credential exclusion existed.
+            if _is_sensitive_file(os.path.basename(file_path)) or _is_read_denied(full_path):
+                continue
             results.append({
                 "name": name,
                 "type": sym_type,
@@ -94,7 +98,7 @@ def symbol_search(
             })
 
         # Cross-file usage search: search ALL indexed source files, not
-        # just the definition's own file.
+        # just the definition's own file. Credential/dot files are never read.
         if find_usages and results:
             cursor.execute("SELECT path FROM files")
             all_indexed = [r[0] for r in cursor.fetchall()]
@@ -104,6 +108,8 @@ def symbol_search(
                 pattern = re.compile(r"\b" + re.escape(r["name"]) + r"\b", re.MULTILINE)
                 for indexed_path in all_indexed:
                     full = os.path.join(indexed_root, indexed_path)
+                    if _is_sensitive_file(os.path.basename(indexed_path)) or _is_read_denied(full):
+                        continue
                     try:
                         with open(full, "r", encoding="utf-8", errors="replace") as f:
                             content = f.read()

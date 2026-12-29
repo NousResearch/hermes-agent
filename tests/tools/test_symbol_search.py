@@ -145,3 +145,44 @@ class TestCrossFileUsages:
             # Usages should span both files
             usage_files = {u["file"] for u in result["usages"]}
             assert len(usage_files) >= 2
+
+
+class TestCredentialExclusionInUsages:
+    """Credential files are never returned as results or read during usage search."""
+
+    def test_legacy_credential_rows_not_returned_or_read_for_usages(self, tmp_path):
+        import sqlite3
+        from tools.code_index import _index_db_path, code_index
+        from tools.symbol_search import symbol_search
+
+        root = tmp_path / "legacy"
+        root.mkdir()
+        (root / "app.py").write_text("def public_fn():\n    return 1\n\npublic_fn()\n")
+        (root / ".env").write_text("def hidden_env():\n    pass\n# public_fn SECRET=xyz\n")
+        (root / "id_rsa").write_text("def hidden_key():\n    pass\n# public_fn\n")
+        code_index(str(root), operation="build", include_unsafe=True)
+
+        # Simulate a legacy index built before credential exclusion existed.
+        conn = sqlite3.connect(_index_db_path(str(root)))
+        for rel in (".env", "id_rsa"):
+            conn.execute("INSERT OR REPLACE INTO files VALUES (?, 'python', 0, 1, 1)", (rel,))
+        conn.execute(
+            "INSERT INTO symbols (file_path, name, type, line) "
+            "VALUES ('.env', 'hidden_env', 'function', 1)"
+        )
+        conn.execute(
+            "INSERT INTO symbols (file_path, name, type, line) "
+            "VALUES ('id_rsa', 'hidden_key', 'function', 1)"
+        )
+        conn.commit()
+        conn.close()
+
+        assert json.loads(symbol_search("hidden_env", str(root)))["total"] == 0
+        assert json.loads(symbol_search("hidden_key", str(root)))["total"] == 0
+
+        res = json.loads(symbol_search("public_fn", str(root), find_usages=True))
+        assert res["total"] == 1
+        usage_files = {u["file"] for u in res["results"][0]["usages"]}
+        assert usage_files == {"app.py"}
+        assert ".env" not in usage_files
+        assert "id_rsa" not in usage_files

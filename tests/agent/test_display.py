@@ -1,10 +1,14 @@
 """Tests for agent/display.py — build_tool_preview() and inline diff previews."""
 
+import base64
+import hashlib
 import json
 import re
+import time
+from unittest.mock import MagicMock
+from urllib.parse import quote
 
 import pytest
-from unittest.mock import MagicMock
 
 import agent.display as display_module
 from agent.display import (
@@ -13,6 +17,7 @@ from agent.display import (
     extract_edit_diff,
     get_cute_tool_message,
     prepare_tool_preview,
+    redact_preview_text,
     redact_tool_args_for_display,
     set_tool_preview_max_len,
     _summarize_rendered_diff_sections,
@@ -35,6 +40,24 @@ def test_cute_tool_message_falls_back_when_renderer_raises(monkeypatch):
 
     result = get_cute_tool_message("web_extract", {"urls": []}, 0.25)
     assert isinstance(result, str) and result
+
+
+TOKEN = "ghp_" + "Ab3dE6fG9hI2jK5mN8pQ1rS4tU7vW0xY3zA6"
+# Fake key: deterministic base64 in PEM's 64-column layout, with one line opening on ``/`` like a path.
+PEM_LINES = [
+    lead + base64.b64encode(hashlib.sha512(lead.encode() + bytes([i])).digest()).decode()[: 64 - len(lead)]
+    for i, lead in enumerate(("MIIEvQIBADAN", "", "/", "", "", ""))
+]
+
+
+def _assert_no_token_stub(preview: str, token: str) -> None:
+    """The redactor's masked form keeps at most 12 body characters before an ellipsis; a raw
+    clip-before-redact leaves 13+ contiguous body characters when the window is wider."""
+    assert token not in preview, f"raw token leaked: {preview}"
+    body = token[4:]
+    for start in range(len(body) - 12):
+        chunk = body[start : start + 13]
+        assert chunk not in preview, f"token body stub {chunk!r} leaked: {preview}"
 
 
 class TestBuildToolPreview:
@@ -60,6 +83,379 @@ class TestBuildToolPreview:
             {"action": "patch", "old_text": "b", "content": "c"}]}
         assert build_tool_preview("memory", three) == '-memory: "port 8080" (2 more)'
         assert '-memory: "port 8080" (2 more)' in get_cute_tool_message("memory", three, 0.1)
+
+    def test_generic_previews_redact_credentials(self):
+        """Every builder path — including the primary-argument fallback used by MCP/plugin
+        tools — goes through the display redactor before truncation."""
+        token = TOKEN
+        cases = [
+            ("web_search", {"query": f"token {token}"}),
+            ("memory", {"action": "add", "target": "notes", "content": f"key {token}"}),
+            ("delegate_task", {"goal": f"use token {token}"}),
+            ("mcp__db__query", {"query": f"select '{token}'"}),
+            ("execute_code", {"code": f'API_KEY="{token}"\nprint(1)'}),
+            ("terminal", {"command": f'curl -H "Authorization: Bearer {token}" https://x'}),
+        ]
+        for name, args in cases:
+            preview = build_tool_preview(name, args, 80)
+            assert preview is not None, name
+            _assert_no_token_stub(preview, token)
+            assert "***" in preview or "..." in preview or "…" in preview, f"{name} not masked: {preview}"
+
+    def test_fixed_clip_builders_redact_before_their_own_clip(self):
+        """Builders that clip to a small fixed width (session_search 25, send_message 20,
+        memory 25/20, process_manage 20, browser_exec comment 80, delegate goals 40) must redact
+        the source first — clipping first leaves a token stub the redactor cannot match."""
+        token = TOKEN
+        cases = [
+            ("session_search", {"query": token}),
+            ("send_message", {"target": "x", "message": token}),
+            ("memory", {"action": "add", "target": "notes", "content": token}),
+            ("memory", {"action": "patch", "target": "notes", "old_text": token}),
+            ("process_manage", {"action": "wait", "session_id": "s1", "data": token}),
+            ("browser_exec", {"code": f"# {'a' * 48} {token}\nprint(1)"}),
+            ("delegate_task", {"tasks": [{"goal": token}]}),
+        ]
+        for name, args in cases:
+            preview = build_tool_preview(name, args, 80)
+            assert preview is not None, name
+            _assert_no_token_stub(preview, token)
+
+    def test_each_builder_redacts_its_source_before_its_own_clip(self):
+        """Call the builders directly on raw arguments: a builder that clips before redacting
+        leaves 13+ contiguous token-body characters (the mask keeps 12 then ``...``)."""
+        token = TOKEN
+        body13 = token[4:17]
+        builders = [
+            lambda: display_module._PREVIEW_BUILDERS["session_search"]({"query": token}, 80),
+            lambda: display_module._preview_send_message({"target": "x", "message": token}, 80),
+            lambda: display_module._preview_memory({"action": "add", "target": "notes", "content": token}, 80),
+            lambda: display_module._preview_memory(
+                {"action": "patch", "target": "notes", "old_text": token}, 80
+            ),
+            lambda: display_module._preview_process_manage(
+                {"action": "wait", "session_id": "s1", "data": token}, 80
+            ),
+            lambda: display_module._preview_delegate_task({"tasks": [{"goal": token}]}, 80),
+            lambda: display_module._preview_clarify(
+                {"questions": [{"question": token}]}, 80
+            ),
+            lambda: display_module._preview_delegate_task({"goal": token}, 80),
+            lambda: display_module._PREVIEW_BUILDERS["tool_search"]({"queries": [token]}, 80),
+            lambda: display_module._PREVIEW_BUILDERS["terminal"]({"command": token}, 80),
+            lambda: display_module._PREVIEW_BUILDERS["execute_code"]({"code": token}, 80),
+        ]
+        for build in builders:
+            preview = build()
+            assert preview is not None
+            assert body13 not in preview, f"builder clipped raw token before redacting: {preview}"
+            assert token not in preview, f"raw token: {preview}"
+
+    def test_delegate_task_still_shows_every_goal_after_redaction(self):
+        preview = build_tool_preview("delegate_task", {"tasks": [{"goal": "A" * 100}, {"goal": "B" * 20}]}, 80)
+        assert preview is not None
+        assert "B" * 8 in preview, f"second goal starved: {preview}"
+
+    def test_unlimited_preview_also_redacts(self):
+        token = TOKEN
+        preview = build_tool_preview("web_search", {"query": f"token {token}"}, 0)
+        assert preview is not None
+        _assert_no_token_stub(preview, token)
+
+    def test_preview_token_straddling_the_cap_is_masked_not_cut(self):
+        token = TOKEN
+        preview = build_tool_preview("web_search", {"query": "x" * 50 + " " + token}, 80)
+        assert preview is not None
+        assert len(preview) <= 80
+        _assert_no_token_stub(preview, token)
+        assert "***" in preview or "..." in preview or "…" in preview, f"not masked: {preview}"
+
+    def test_unterminated_pem_in_a_preview_never_shows_its_body(self):
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        preview = build_tool_preview("web_search", {"query": f"key -----BEGIN RSA PRIVATE KEY----- {body}"}, 80)
+        assert preview is not None
+        assert "BEGIN RSA PRIVATE KEY" not in preview
+        assert body[:12] not in preview
+
+    def test_process_manage_session_id_is_redacted_before_its_clip(self):
+        token = "github_pat_" + "Ab3dE6fG9hI2jK5mN8pQ1rS4tU7vW0xY3zA6bCd"
+        preview = build_tool_preview("process_manage", {"action": "wait", "session_id": token}, 80)
+        assert preview is not None
+        assert "github_pat_" not in preview
+        assert token[11:19] not in preview
+
+    def test_memory_whitespace_old_text_still_shows_the_missing_label(self):
+        preview = build_tool_preview("memory", {"action": "patch", "target": "notes", "old_text": "   "})
+        assert preview is not None and '""' not in preview
+
+    def test_clarify_skill_view_and_read_file_redact_before_clipping(self):
+        token = TOKEN
+        cases = [
+            ("clarify", {"questions": [{"question": "is this key valid? " + token + " " + "x" * 200}]}),
+            ("skill_view", {"name": "skill-" + token}),
+            ("read_file", {"path": "/tmp/" + token + "/file.txt"}),
+            ("delegate_task", {"action": "steer", "subagent_id": token}),
+        ]
+        for name, args in cases:
+            preview = build_tool_preview(name, args, 80)
+            assert preview is not None, name
+            _assert_no_token_stub(preview, token)
+
+    def test_nested_bridge_labels_are_redacted_too(self):
+        from agent.display import tool_labels_for_call
+        token = TOKEN
+        args = {"calls": [{"name": "web_search", "arguments": {"query": f"token {token}"}}]}
+        preview = build_tool_preview("tool_call", args, 80)
+        assert preview is not None
+        labels = tool_labels_for_call("tool_call", args)
+        assert labels
+        for label in labels:
+            _assert_no_token_stub(preview, token)
+            if label.preview:
+                _assert_no_token_stub(label.preview, token)
+
+    def test_public_certificate_end_does_not_hide_an_unterminated_private_key(self):
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        preview = build_tool_preview(
+            "web_search",
+            {"query": f"-----END CERTIFICATE----- -----BEGIN PRIVATE KEY----- {body}"},
+            80,
+        )
+        assert preview is not None
+        assert "BEGIN PRIVATE KEY" not in preview
+        assert body[:12] not in preview
+
+    def test_tool_search_label_payload_action_is_redacted(self):
+        from agent.display import tool_labels_for_call
+        token = TOKEN
+        labels = tool_labels_for_call("tool_search", {"queries": [f"find {token}"]})
+        assert labels and labels[0].action
+        _assert_no_token_stub(labels[0].action, token)
+
+    def test_unterminated_pgp_private_key_block_is_masked(self):
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        preview = build_tool_preview(
+            "web_search", {"query": f"-----BEGIN PGP PRIVATE KEY BLOCK----- {body}"}, 80
+        )
+        assert preview is not None
+        assert "BEGIN PGP" not in preview
+        assert body[:12] not in preview
+
+    def test_complete_private_key_blocks_are_masked_for_pem_and_pgp(self):
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        for header in ("RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            text = f"-----BEGIN {header}----- {body} -----END {header}-----"
+            preview = build_tool_preview("web_search", {"query": text}, 0)
+            assert preview is not None
+            assert header not in preview and "BEGIN" not in preview
+            assert body[:12] not in preview
+
+    def test_stray_pem_header_does_not_hide_a_following_command(self):
+        preview = build_tool_preview(
+            "terminal", {"command": "echo '-----BEGIN PRIVATE KEY-----'; rm -rf build"}, 80
+        )
+        assert preview is not None
+        assert "+ 1 command" in preview
+        assert "BEGIN PRIVATE KEY" not in preview
+
+    def test_memory_target_with_token_is_redacted_before_the_remove_prefix(self):
+        token = TOKEN
+        preview = build_tool_preview(
+            "memory", {"action": "remove", "target": token, "old_text": "old"}, 80
+        )
+        assert preview is not None
+        _assert_no_token_stub(preview, token)
+
+    def test_pgp_armor_headers_and_newlines_do_not_escape_the_guard(self):
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        query = f"-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n{body}"
+        preview = build_tool_preview("web_search", {"query": query}, 80)
+        assert preview is not None
+        assert "BEGIN PGP" not in preview and body[:12] not in preview
+        cmd = f"cat <<EOF\n-----BEGIN PRIVATE KEY-----\n{body}\nEOF"
+        preview = build_tool_preview("terminal", {"command": cmd}, 80)
+        assert preview is not None
+        assert "BEGIN PRIVATE KEY" not in preview and body[:12] not in preview
+        assert "EOF" in preview
+
+    def test_connector_alias_is_redacted_in_the_label_action(self):
+        from agent.display import tool_labels_for_call
+        token = TOKEN
+        labels = tool_labels_for_call(
+            "connectors__github__search", {"connector_alias": "work-" + token}
+        )
+        assert labels
+        _assert_no_token_stub(labels[0].action, token)
+
+    def test_escaped_newlines_and_quoted_private_key_headers_are_masked(self):
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        for query in (
+            f"-----BEGIN PRIVATE KEY-----\\n{body}",
+            f'"-----BEGIN PRIVATE KEY-----" "{body}"',
+        ):
+            preview = build_tool_preview("web_search", {"query": query}, 80)
+            assert preview is not None
+            assert "BEGIN PRIVATE KEY" not in preview
+            assert body[:12] not in preview
+
+    def test_tool_search_label_action_masks_private_key_material(self):
+        from agent.display import tool_labels_for_call
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        labels = tool_labels_for_call(
+            "tool_search", {"queries": [f"-----BEGIN PRIVATE KEY----- {body}"]}
+        )
+        assert labels
+        assert "BEGIN PRIVATE KEY" not in labels[0].action
+        assert body[:12] not in labels[0].action
+
+    def test_plus_concatenated_and_continued_private_keys_are_masked(self):
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        for query in (
+            f'"-----BEGIN PRIVATE KEY-----" + "{body}"',
+            f"-----BEGIN PRIVATE KEY-----\\\n{body}",
+        ):
+            preview = build_tool_preview("web_search", {"query": query}, 80)
+            assert preview is not None
+            assert "BEGIN PRIVATE KEY" not in preview
+            assert body[:12] not in preview
+
+    def test_armor_header_branch_does_not_hide_a_shell_command(self):
+        preview = build_tool_preview(
+            "terminal",
+            {"command": "grep -l '-----BEGIN PRIVATE KEY-----' C:/keys/*; rm -rf build"},
+            80,
+        )
+        assert preview is not None
+        assert "+ 1 command" in preview
+        assert "BEGIN PRIVATE KEY" not in preview
+
+    def test_fixed_clip_builder_with_private_key_header_masks_its_body(self):
+        body = "".join(chr(ord("A") + (i % 26)) * 4 for i in range(80))
+        preview = build_tool_preview(
+            "session_search", {"query": f"key -----BEGIN PRIVATE KEY----- {body}"}, 80
+        )
+        assert preview is not None
+        assert "BEGIN PRIVATE KEY" not in preview
+        assert body[:8] not in preview
+
+    def test_bytes_prefixed_private_key_concatenation_is_masked(self):
+        body = "AAAABBBBCCCC" * 20
+        query = 'b"-----BEGIN PRIVATE KEY-----\\n" b"' + body + '"'
+        preview = build_tool_preview("web_search", {"query": query}, 80)
+        assert preview is not None
+        assert "BEGIN PRIVATE KEY" not in preview
+        assert body[:12] not in preview
+
+    def test_comment_armor_stops_at_shell_punctuation(self):
+        command = "echo '-----BEGIN PRIVATE KEY-----' 'Comment: x'; rm -rf build"
+        assert redact_preview_text(command) == "echo '[REDACTED PRIVATE KEY]' 'Comment: x'; rm -rf build"
+        preview = build_tool_preview("terminal", {"command": command}, 80)
+        assert preview is not None and "+ 1 command" in preview
+
+    @pytest.mark.parametrize("suffix", ["", "-----END CERTIFICATE-----", "-----END PRIVATE KEY-----"])
+    @pytest.mark.parametrize("header", ["PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
+    def test_many_private_key_headers_scan_in_linear_time(self, header, suffix):
+        def cost(count: int) -> float:
+            # An END ahead of the headers opens every "is there an END at all" gate too.
+            query = f"-----END {header}----- " + f"-----BEGIN {header}----- " * count + suffix
+            best = float("inf")
+            for _ in range(3):
+                start = time.process_time()
+                preview = build_tool_preview("web_search", {"query": query}, 80)
+                best = min(best, time.process_time() - start)
+                assert preview is not None and "BEGIN" not in preview
+            return best
+
+        # 8x the input: linear costs about 8x, quadratic about 64x.
+        assert cost(8000) < 24 * max(cost(1000), 0.002)  # floor: a coarse clock can read 0
+
+    @pytest.mark.parametrize("template", [
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: Alice; work key\n\n{key}",
+        "-----BEGIN PGP PRIVATE KEY BLOCK----- Comment: Alice; work key {flat}",
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\nX-Custom: a & b | c\n\n{key}",
+        "-----BEGIN PRIVATE KEY-----%0A{flat}",
+        "-----BEGIN+PRIVATE+KEY-----%0A{url}",
+        "-----BEGIN%20RSA%20PRIVATE%20KEY-----%0D%0A{url}",
+        "-----BEGIN PRIVATE KEY-----\\n{escaped}",
+        "{escaped}\\n-----END PRIVATE KEY-----",
+        'key = "-----BEGIN PRIVATE KEY-----\n{key}"',
+        '"-----BEGIN PRIVATE KEY-----" +\n{concatenated}',
+        "  1|-----BEGIN PRIVATE KEY-----\n{gutter}",
+    ])
+    def test_unterminated_private_key_body_is_masked_in_every_wrapping(self, template):
+        lines = PEM_LINES
+        query = template.format(
+            key="\n".join(lines), flat="".join(lines), url=quote("\n".join(lines), safe=""),
+            escaped="\\n".join(lines), concatenated=" +\n".join(f'"{line}"' for line in lines),
+            gutter="\n".join(f"  {i}|{line}" for i, line in enumerate(lines, 2)),
+        )
+        for limit in (80, 0):
+            preview = build_tool_preview("web_search", {"query": query}, limit)
+            assert preview is not None and "[REDACTED PRIVATE KEY]" in preview
+            assert "BEGIN" not in preview and "-----END" not in preview
+            for line in lines:
+                assert not any(line[i:i + 12] in preview for i in range(len(line) - 11)), preview
+
+    @pytest.mark.parametrize("last", ["/yY5HFrbUOrvhtfYfFRbrOJiwlnSWEjssQs", "ISjIGMfZEhobFcmWgbOabLTbdUSXrwpZDY"])
+    def test_last_line_of_a_quoted_key_is_masked(self, last):
+        text = redact_preview_text('key = "-----BEGIN PRIVATE KEY-----\n' + "\n".join([*PEM_LINES, last]) + '"')
+        assert text == 'key = "[REDACTED PRIVATE KEY]"'
+
+    @pytest.mark.parametrize("text", [
+        # An encrypted key is ciphertext, so its body can open on ``/``; so can a slice of any key.
+        "-----BEGIN RSA PRIVATE KEY-----\\nProc-Type: 4,ENCRYPTED\\n\\n" + PEM_LINES[2],
+        "tail '" + PEM_LINES[2] + " -----END PRIVATE KEY-----'",
+        "-----BEGIN PRIVATE KEY-----\\nQwErTyUiOpAsDfGhJkLz",
+        # Credential rules take ``-----BEGIN`` as the value and would leave the body without its armor line.
+        "AccountKey=-----BEGIN PRIVATE KEY----- " + PEM_LINES[2],
+        "deploy --password -----BEGIN PRIVATE KEY----- " + PEM_LINES[2],
+        "APP_SECRET=-----BEGIN PRIVATE KEY----- " + PEM_LINES[2],
+    ])
+    def test_private_key_fragment_is_masked(self, text):
+        masked = redact_preview_text(text)
+        assert not any(piece in masked for piece in (PEM_LINES[2][:12], "QwErTyUi")), masked
+
+    @pytest.mark.parametrize("credential", [
+        "APP_SECRET=Qw3rTy7uIoP9aSdF5g!Zx8cVb2Nm4.Lk6Jh3Gf1",
+        "AIzaSy" + "Ab3dE6fG9hI2jK5m-8pQ1rS4tU7vW0xY_4R",
+        "https://user:Qw3rTy7uIoP9aSdF5g!Zx8c@host/path",
+        TOKEN,
+    ])
+    def test_private_key_header_does_not_weaken_other_credential_rules(self, credential):
+        header = "echo '-----BEGIN PRIVATE KEY-----'; "
+        alone = redact_preview_text(credential + " ./run")
+        assert credential not in alone
+        assert redact_preview_text(header + credential + " ./run") == "echo '[REDACTED PRIVATE KEY]'; " + alone
+
+    @pytest.mark.parametrize("command, visible", [
+        ("grep -r '-----BEGIN PRIVATE KEY-----' /home/user/project", "/home/user/project"),
+        ("grep -r '-----BEGIN PRIVATE KEY-----' /Users/Jason/Project2024", "/Users/Jason/Project2024"),
+        ("grep -r '-----BEGIN PRIVATE KEY-----' $HOME/Projects/Hermes2", "$HOME/Projects/Hermes2"),
+        ("grep -r '-----BEGIN PRIVATE KEY-----' createUserProfileService", "createUserProfileService"),
+        ("echo '-----BEGIN PRIVATE KEY-----' 'Comment: x' && rm -rf build", "rm -rf build"),
+        ("echo '-----BEGIN PRIVATE KEY-----' | rm -rf build", "rm -rf build"),
+        ("echo '-----BEGIN PRIVATE KEY-----'\n/opt/Tools/cleanup --all", "'\n/opt/Tools/cleanup --all"),
+        ("grep -r '-----BEGIN PRIVATE KEY-----' src/Project2024/Keys", "src/Project2024/Keys"),
+        ("echo '-----BEGIN PRIVATE KEY-----'; Scripts/Deploy2Prod", "Scripts/Deploy2Prod"),
+        ("grep -r '-----BEGIN PRIVATE KEY-----' /DATA/PROJECTS/CUSTOMERS/ARCHIVE/BACKUPS/OLD",
+         "/DATA/PROJECTS/CUSTOMERS/ARCHIVE/BACKUPS/OLD"),
+        (f"echo '-----BEGIN PRIVATE KEY-----' '{PEM_LINES[1]}'\nPATH=$PWD/x:$PATH make", "'\nPATH=$PWD/x:$PATH make"),
+        ("echo '-----BEGIN PRIVATE KEY-----'\n/usr/local/bin/cleanup", "echo '[REDACTED PRIVATE KEY]'\n/usr/local/bin/cleanup"),
+        (f"rm -rf build; echo '-----BEGIN PRIVATE KEY-----\n{PEM_LINES[0]}\n{PEM_LINES[1]}'", "rm -rf build; echo '"),
+        (f"printf '\n{PEM_LINES[0]}\n-----END PRIVATE KEY-----' > k; rm -rf build", "' > k; rm -rf build"),
+        ("echo '-----BEGIN PRIVATE KEY-----'; rm -rf build; echo '-----END PRIVATE KEY-----'", "; rm -rf build; echo '"),
+        ("echo '-----BEGIN PRIVATE KEY-----'\nPATH=/opt/go/bin make", "'\nPATH=/opt/go/bin make"),
+        ("echo '-----BEGIN PRIVATE KEY-----'; PATH=/usr/bin/env make", "'; PATH=/usr/bin/env make"),
+        ("curl 'https://h/?q=-----BEGIN+PRIVATE+KEY-----&p=%2Fusr%2Fbin%2Fenv'", "%2Fusr%2Fbin%2Fenv"),
+    ])
+    def test_command_around_a_private_key_header_stays_visible(self, command, visible):
+        assert visible in redact_preview_text(command)
+        preview = build_tool_preview("terminal", {"command": command}, 0)
+        assert preview is not None and "BEGIN PRIVATE KEY" not in preview
+
+    def test_command_after_a_pasted_private_key_stays_visible(self):
+        text = redact_preview_text(f"echo '-----BEGIN PRIVATE KEY-----' '{''.join(PEM_LINES)}' && rm -rf build")
+        assert text == "echo '[REDACTED PRIVATE KEY]' && rm -rf build"
 
     def test_browser_type_preview_redacts_api_key(self):
         secret = "sk-proj-ABCD1234567890EFGH"

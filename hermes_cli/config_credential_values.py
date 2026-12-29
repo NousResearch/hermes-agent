@@ -265,11 +265,15 @@ def takes_literal_env_quotes(value: str) -> bool:
     """True when a shell sourcing ``.env`` would expand, split or run part of *value*, and single
     quotes keep it byte-exact for the shell and for python-dotenv alike.
 
-    A plain ``${NAME}`` template stays unquoted: Hermes expands it whatever the quotes, a shell only
-    without them. python-dotenv unescapes ``\\\\`` and ``\\'`` inside single quotes and a shell does not, so
+    A ``${NAME}`` template is kept out of them: Hermes expands it whatever the quotes, a shell not
+    inside single ones. python-dotenv unescapes ``\\\\`` and ``\\'`` inside single quotes and a shell does not, so
     a value where the two would differ keeps the caller's other form."""
     if "'" in value or "\\\\" in value or value.endswith("\\"):
         return False
+    if any(ch in '#"' or ch.isspace() for ch in value):  # else double-quoted, where only $ and ` act
+        return not {"$", "`"}.isdisjoint(_ENV_TEMPLATE_RE.sub("", value))
+    if "\\${" in value:  # unquoted, the shell reads a plain dollar here, not a template
+        return True
     return not _SHELL_ACTIVE_CHARS.isdisjoint(_ENV_TEMPLATE_RE.sub("", value))
 
 

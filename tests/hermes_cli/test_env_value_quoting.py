@@ -71,6 +71,10 @@ def test_save_env_value_quotes_shell_special_characters(tmp_path, token):
         ("${SOME_BASE}/v1", "SOME_SECRET=${SOME_BASE}/v1"),
         ("${SOME_BASE:-http://localhost:1}/v1", "SOME_SECRET=${SOME_BASE:-http://localhost:1}/v1"),
         ("${SOME_URL:-https://h/x?a=1&b=(2)}", "SOME_SECRET=${SOME_URL:-https://h/x?a=1&b=(2)}"),
+        # `;` and parentheses are inert in the double quotes a space already brings.
+        ("${SOME_BASE} (prod);", 'SOME_SECRET="${SOME_BASE} (prod);"'),
+        # Unquoted, a shell reads `\$` as a plain dollar, so the default is not a default there.
+        ("\\${SOME_BASE:-a;id}", "SOME_SECRET='\\${SOME_BASE:-a;id}'"),
         # Except where bash would run a process substitution in the default.
         ("${SOME_BASE:-<(id)}", "SOME_SECRET='${SOME_BASE:-<(id)}'"),
         # python-dotenv unescapes these inside single quotes, so they would not read back.

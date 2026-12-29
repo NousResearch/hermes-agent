@@ -1,0 +1,247 @@
+"""A keep-data uninstall takes the tools and Python environments Hermes downloaded, and nothing that
+another install, a running process or the user may still need."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pm.uninstall
+import pytest
+
+from hermes_cli import gui_uninstall, uninstall
+from hermes_cli.runtime_state import lease_generation
+from pm.environments import install_key
+from pm.filesystem import lock_fd
+
+GENERATION = "gen-" + "0a" * 16
+SHARED = ("tools", "cache/uv", "cache/pnpm", "cache/partials", "installs/test-environments", "environments/documents")
+
+
+def _write(path: Path, text: str = "x") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _state(home: Path, checkout: Path, *, recorded: bool = True) -> Path:
+    state = home / "installs" / install_key(checkout)
+    _write(state / "facts.json", "{}")
+    _write(state / "environments" / "gen" / ".lease-managed", "")
+    _write(state / "environments" / "gen" / "venv" / "pyvenv.cfg")
+    _write(state / "bootstrap" / "default.json", "{}")
+    if recorded:
+        _write(state / "inputs" / ".project-root", str(checkout.resolve()))
+    return state
+
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    """One source install with real files; services, PATH and launchers are out of reach."""
+    home = tmp_path / ".hermes"
+    checkout = home / "hermes-agent"
+    _write(checkout / "hermes_cli" / "__init__.py")
+    (checkout / ".git").mkdir()
+    for name in ("python-3.14.9+20261021-linux-arm64/bin/python", "agent-browser-0.26.0-linux-x64/f", "chromium-1254/f",
+                 f"fetch-{'0' * 64}/a.zip", ".staging-abc/f", ".install.lock"):
+        _write(home / "tools" / name)
+    _write(home / "tools" / "facts.json", '{"schema": 1, "packages": {}}')
+    for name in ("archive-v0/a", "simple-v27/b", "CACHEDIR.TAG", ".lock", ".seeded"):
+        _write(home / "cache" / "uv" / name)
+    for name in ("pnpm/store/v11/index.db", "pnpm/state/s", f"partials/{'1' * 64}.part", "partials/.locks/a"):
+        _write(home / "cache" / name)
+    _write(home / "installs" / "test-environments" / GENERATION / "venv" / "pyvenv.cfg")
+    _write(home / "environments" / "documents" / GENERATION / "venv" / "pyvenv.cfg")
+    _write(home / "environments" / "documents" / "active.json", json.dumps({"generation": GENERATION}))
+    data = [_write(home / name, text) for name, text in (
+        ("config.yaml", "model: {}\n"), ("state.db", "chats"), ("cache/images/a.png", "image"),
+        ("profiles/work/config.yaml", "model: {}\n"), ("profiles/work/state.db", "work chats"))]
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(uninstall, "get_project_root", lambda: checkout)
+    monkeypatch.setattr(uninstall, "_discover_named_profiles", list)
+    monkeypatch.setattr(uninstall, "uninstall_gateway_service", lambda: True)
+    for name in ("remove_path_from_shell_configs", "remove_wrapper_script", "remove_windows_bin_launchers",
+                 "remove_path_from_windows_registry", "remove_hermes_env_vars_windows",
+                 "remove_desktop_app_leftovers"):
+        monkeypatch.setattr(uninstall, name, lambda *args, **kwargs: [])
+    monkeypatch.setattr(gui_uninstall, "uninstall_gui", lambda *args, **kwargs: False)
+    monkeypatch.setattr(gui_uninstall, "desktop_userdata_dir", lambda: tmp_path / "userdata")
+    return SimpleNamespace(home=home, checkout=checkout, state=_state(home, checkout), data=data)
+
+
+def _run(*, dry_run: bool = False) -> None:
+    uninstall.run_uninstall(SimpleNamespace(dry_run=dry_run, yes=True, full=False))
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def _present(home: Path) -> list[str]:
+    return [name for name in SHARED if (home / name).exists()]
+
+
+def test_only_install_takes_its_runtime_and_the_dry_run_says_so(install, capsys):
+    before = _files(install.home)
+    _run(dry_run=True)
+    preview = capsys.readouterr().out
+    assert _files(install.home) == before
+
+    _run()
+
+    assert not install.checkout.exists() and not (install.home / "installs").exists()
+    assert _present(install.home) == []
+    assert all(str(path) in preview for path in (install.state, *(install.home / name for name in SHARED)))
+    assert set(_files(install.home)) == {str(path.relative_to(install.home)) for path in install.data}
+
+
+def test_files_the_user_put_there_stay(install, capsys):
+    mine = [_write(install.home / name) for name in (
+        "tools/box-cli/bin/box", "tools/python-notes.txt", "cache/uv/notes.txt", "installs/notes.txt",
+        "environments/mine/pyvenv.cfg")]
+    _run()
+    assert all(path.is_file() for path in mine)
+    assert sorted(os.listdir(install.home / "tools")) == ["box-cli", "python-notes.txt"]
+    assert not install.state.exists()
+    assert f"{install.home / 'tools' / 'box-cli'}: not created by Hermes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("other", ["checkout", "unmounted", "bundle"])
+def test_shared_folders_stay_while_another_install_may_use_them(install, tmp_path, capsys, other):
+    """A bundle that never synced leaves a state folder without a recorded path; a recorded path that
+    is missing may be on another mount. Neither proves the install gone."""
+    checkout = tmp_path / "src" / "other"
+    if other == "checkout":
+        checkout.mkdir(parents=True)
+    kept = _state(install.home, checkout, recorded=other != "bundle")
+    before = {name: _files(install.home / name) for name in SHARED}
+    _run()
+    assert not install.state.exists() and kept.is_dir()
+    assert {name: _files(install.home / name) for name in SHARED} == before
+    assert f"{install.home / 'tools'}: " in capsys.readouterr().out
+
+
+def test_an_install_that_starts_during_the_uninstall_keeps_the_shared_folders(install, tmp_path, monkeypatch):
+    other = tmp_path / "src" / "other"
+    other.mkdir(parents=True)
+    rmtree_step = uninstall._rmtree_step
+
+    def remove_checkout_then_install(path, **kwargs):
+        _state(install.home, other)
+        return rmtree_step(path, **kwargs)
+
+    monkeypatch.setattr(uninstall, "_rmtree_step", remove_checkout_then_install)
+    _run()
+    assert not install.state.exists() and _present(install.home) == list(SHARED)
+
+
+def test_states_of_deleted_worktrees_do_not_keep_the_shared_folders(install, tmp_path, monkeypatch):
+    """A checkout outside the data root takes its ``.worktrees/`` with it, live ones included."""
+    checkout = tmp_path / "src" / "hermes-agent"
+    _write(checkout / ".worktrees" / "live" / "pyproject.toml")
+    (checkout / ".git").mkdir()
+    monkeypatch.setattr(uninstall, "get_project_root", lambda: checkout)
+    for tree in (checkout, checkout / ".worktrees" / "live", checkout / ".worktrees" / "gone"):
+        _state(install.home, tree)
+    install.checkout.rename(tmp_path / "elsewhere")  # the fixture's install is deleted already
+    _run()
+    assert not (install.home / "installs").exists() and _present(install.home) == []
+
+
+def test_a_running_process_keeps_the_environment_and_the_tools(install, capsys, monkeypatch):
+    monkeypatch.setattr(pm.uninstall, "_LEASE_WAIT_SECONDS", 0.0)
+    lease = _write(install.state / "leases" / "environments" / "gen" / "reader", "")
+    fd = os.open(lease, os.O_RDWR)
+    assert lock_fd(fd, wait=False)
+    try:
+        _run()
+    finally:
+        os.close(fd)
+    assert (install.state / "environments" / "gen" / "venv" / "pyvenv.cfg").is_file()
+    assert _present(install.home) == list(SHARED)
+    assert "a running Hermes process still uses it" in capsys.readouterr().out
+
+
+def test_a_background_process_that_exits_soon_does_not_keep_them(install, monkeypatch):
+    """The launch that runs the uninstall may itself have started a detached plugin installer."""
+    fd = os.open(_write(install.state / "leases" / "environments" / "gen" / "reader", ""), os.O_RDWR)
+    assert lock_fd(fd, wait=False)
+    monkeypatch.setattr(pm.uninstall.time, "sleep", lambda _seconds: os.close(fd))
+    _run()
+    assert not install.state.exists() and _present(install.home) == []
+
+
+@pytest.mark.platforms("posix")
+def test_the_uninstaller_does_not_wait_for_its_own_environment(install):
+    release = lease_generation(install.state / "environments" / "gen" / "venv")
+    try:
+        _run()
+    finally:
+        release()
+    assert not install.state.exists() and _present(install.home) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("linked", ["tools", "cache", "cache/uv", "installs", "environments"])
+def test_linked_folders_are_neither_followed_nor_removed(install, tmp_path, linked):
+    folder, target = install.home / linked, tmp_path / "bigdisk"
+    folder.rename(target)
+    folder.symlink_to(target, target_is_directory=True)
+    before = _files(target)
+    _run()
+    assert folder.is_symlink() and _files(target) == before
+
+
+@pytest.mark.platforms("posix")
+def test_a_link_named_like_a_tool_is_the_users(install, tmp_path):
+    target = _write(tmp_path / "node" / "bin" / "node").parents[1]
+    link = install.home / "tools" / "node-26.15.1-linux-arm64"
+    link.symlink_to(target, target_is_directory=True)
+    _run()
+    assert os.listdir(install.home / "tools") == [link.name] and (target / "bin" / "node").is_file()
+
+
+def test_a_tool_that_cannot_be_deleted_is_not_left_half_installed(install, monkeypatch, capsys):
+    """Windows cannot delete the interpreter the uninstaller runs on."""
+    rmtree = pm.uninstall.shutil.rmtree
+
+    def locked(path, **kwargs):
+        if (Path(path) / "bin" / "python").exists():
+            if not kwargs.get("ignore_errors"):
+                raise PermissionError(13, "in use", str(path))
+            return
+        rmtree(path, **kwargs)
+
+    monkeypatch.setattr(pm.uninstall, "remove_tree", locked)
+    monkeypatch.setattr(pm.uninstall.shutil, "rmtree", locked)
+    _run()
+    [left] = os.listdir(install.home / "tools")
+    assert left.startswith(".reclaim-") and str(install.home / "tools" / left) in capsys.readouterr().out
+    assert not (install.home / "cache" / "uv").exists()
+
+
+def test_files_the_uninstaller_itself_has_open_do_not_keep_the_tools(install, monkeypatch, capsys):
+    """Windows cannot delete the lease of the environment the uninstaller runs on."""
+    monkeypatch.setattr(pm.uninstall, "_remove_contents", lambda state: False)
+    _run()
+    assert install.state.exists() and _present(install.home) == []
+    assert f"{install.state}: a few files were still open" in capsys.readouterr().out
+
+
+def test_uninstall_from_a_named_profile_takes_the_shared_runtime(install, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(install.home / "profiles" / "work"))
+    _run()
+    assert _present(install.home) == [] and not install.state.exists()
+    assert all(path.is_file() for path in install.data)
+
+
+def test_moving_to_a_bundle_keeps_the_shared_folders(install):
+    from hermes_cli.bundle_migration.cleanup import _remove_source_runtime_trees
+
+    _remove_source_runtime_trees(install.checkout, install.home, platform="linux", warnings=[])
+    assert not install.state.exists() and _present(install.home) == list(SHARED)

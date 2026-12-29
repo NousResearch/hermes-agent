@@ -428,7 +428,7 @@ def _goal_followup_after_turn(
         return goal_followup
     try:
         if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
-            from hermes_cli.goals import count_active_delegations
+            from hermes_cli.goals import count_active_delegations, judge_on_agent_route
             # The internal queue projection also travels through the isolated compute host.
             if isinstance(user_message, tuple):
                 parts = [text for stamp, text in user_message
@@ -436,7 +436,7 @@ def _goal_followup_after_turn(
                 user_message = _ac_batch_text(parts)  # ty: ignore[unresolved-reference]  # server globals
             user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
-            with goal_mgr.unless_replaced():
+            with judge_on_agent_route(session.get("agent")), goal_mgr.unless_replaced():
                 decision = goal_mgr.evaluate_after_turn(
                     raw, user_initiated=bool(user_message), user_message=user_message,
                     active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
@@ -463,7 +463,9 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
             loop_mgr = LoopManager(session_id=loop_sid_key)
             loop_state = loop_mgr.state
             if loop_state is not None and loop_state.awaiting_response:
-                loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
+                from hermes_cli.goals import judge_on_agent_route
+                with judge_on_agent_route(session.get("agent")):
+                    loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
                 if loop_msg := loop_decision.get("message") or "":
                     _emit("status.update", sid, {"kind": "loop", "text": loop_msg})
     except Exception as _loop_exc:
@@ -843,6 +845,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     agent._voice_reasoning_only_pending = isinstance(spoken, str)
     agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
     agent._voice_aside_pending = session.pop("voice_aside", None)
+    from agent.turn_surface_tools import mark_hud_turn
+    mark_hud_turn(agent, bool(session.pop("hud_turn", False)))
     hud_note = _hud_surface_note(session, spoken)
     return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)

@@ -20,7 +20,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
 from persistence.core.errors import StoreContention
@@ -34,12 +34,12 @@ from persistence.sqlite._state.holders import _read_proc_argv
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from ._schema_ddl import (
-    DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
+    DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY, READER_OPTIONAL_COLUMNS,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
     SESSIONS_LIST_REVISION_SQL, create_state_meta_value_indexes,
     _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract, base_index_recognised,
-    base_source_view_is_stale, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
+    base_source_view_is_stale, declared_columns, execute_schema_columns, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
 )
 
 if TYPE_CHECKING:
@@ -108,9 +108,6 @@ _MESSAGE_UID_BACKFILL_BUDGET_S = 1.0
 def _holder_cmdline(pid: int) -> str:
     argv = _read_proc_argv(pid)
     return " ".join(argv)[:120] if argv else "<cmdline unavailable>"
-
-# schema_read_probe_statements() cache (parses SCHEMA_SQL in an in-memory DB; once per process).
-_READ_PROBE_STATEMENTS: Optional[tuple] = None
 
 # Trigram triggers need the trigram tokenizer (SQLite >= 3.34); without it _ensure_fts_schema
 # soft-fails that DDL and "all six present" is unsatisfiable, so a trigger's absence is
@@ -218,31 +215,28 @@ def _q(ident: str) -> str:
     return '"' + ident.replace('"', '""') + '"'
 
 
-def schema_read_probe_statements(home: Path) -> tuple:
+def schema_read_probe_statements(optional: Optional[Mapping[str, frozenset[str]]] = None) -> tuple:
     """SELECT statements that fail iff a live store is behind SCHEMA_SQL. Read-only opens skip
     ``_reconcile_columns()`` (no DDL against another profile's live DB), so healing callers
     run these afterwards: a missing table/column raises at prepare time. Derived from
     SCHEMA_SQL (a hand-maintained list went stale within days). Columns are
     table-qualified: an unqualified double-quoted identifier that fails to resolve silently
-    degrades to a string literal (SQLite misfeature) and would pass on the stale store."""
-    global _READ_PROBE_STATEMENTS
-    if _READ_PROBE_STATEMENTS is None:
-        tables = _parse_schema_columns(SCHEMA_SQL, home)
-        _READ_PROBE_STATEMENTS = tuple(
-            "SELECT {} FROM {} LIMIT 0".format(", ".join(f"{_q(table)}.{_q(col)}" for col in cols), _q(table))
-            for table, cols in sorted(tables.items())
-        )
-    return _READ_PROBE_STATEMENTS
+    degrades to a string literal (SQLite misfeature) and would pass on the stale store.
+    ``optional`` columns are not probed."""
+    return tuple(
+        "SELECT {} FROM {} LIMIT 0".format(
+            ", ".join(f"{_q(table)}.{_q(col)}" for col in cols if col not in (optional or {}).get(table, ())), _q(table))
+        for table, cols in sorted(declared_columns().items()))
 
 
-def declared_schema_drift(conn: sqlite3.Connection, home: Path) -> Optional[str]:
+def declared_schema_drift(conn: sqlite3.Connection) -> Optional[str]:
     """The read error naming a declared table or column ``conn``'s store lacks, or None. Any other read error
-    raises."""
+    raises. A missing ``READER_OPTIONAL_COLUMNS`` column is no drift: readers answer NULL for it."""
     from persistence.sqlite._state.repair import _schema_not_built
 
     try:
-        for statement in schema_read_probe_statements(home):
-            conn.execute(statement).fetchone()
+        probes = schema_read_probe_statements(READER_OPTIONAL_COLUMNS)
+        conn.execute("SELECT " + ", ".join(f"EXISTS ({probe})" for probe in probes)).fetchone()  # one wait, not one a table
     except sqlite3.OperationalError as exc:
         if _schema_not_built(exc):
             return str(exc)
@@ -795,10 +789,9 @@ def _trigram_tokenizer_available(holder: StoreHolder, cursor: sqlite3.Cursor) ->
 # ── Declarative column reconciliation ──────────────────────────────────
 
 def _parse_schema_columns(schema_sql: str, home: Path) -> dict[str, dict[str, str]]:
-    """Expected columns per table: execute SCHEMA_SQL in an in-memory database and read
-    PRAGMA table_info (no regex). Memoized under ``home``, the store's folder, keyed by a DDL hash (~85ms per
-    startup otherwise); only the reference-side parse is cached — diffing the LIVE
-    database still runs every startup. A corrupt/stale cache degrades to recomputation."""
+    """Expected columns per table, with their types. Memoized under ``home``, the store's folder, keyed by a DDL
+    hash; only the reference-side parse is cached — diffing the LIVE database still runs every startup.
+    A corrupt/stale cache degrades to recomputation."""
     cache_path = None
     schema_hash = hashlib.sha256(schema_sql.encode("utf-8")).hexdigest()
     with contextlib.suppress(Exception):  # missing/corrupt cache → recompute below
@@ -810,27 +803,7 @@ def _parse_schema_columns(schema_sql: str, home: Path) -> dict[str, dict[str, st
         ):
             return tables
 
-    ref = sqlite3.connect(":memory:")
-    try:
-        ref.executescript(schema_sql)
-        table_columns: dict[str, dict[str, str]] = {}
-        for (tbl,) in ref.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchall():
-            cols: dict[str, str] = {}
-            info = ref.execute(f'PRAGMA table_info("{tbl}")').fetchall()
-            for _cid, col_name, col_type, notnull, default, pk in info:
-                # Reconstruct the type expression for ALTER TABLE ADD COLUMN
-                parts = [col_type] if col_type else []
-                if notnull and not pk:
-                    parts.append("NOT NULL")
-                if default is not None:
-                    parts.append(f"DEFAULT {default}")
-                cols[col_name] = " ".join(parts)
-            table_columns[tbl] = cols
-    finally:
-        ref.close()
-
+    table_columns = execute_schema_columns(schema_sql)
     if cache_path is not None:
         with contextlib.suppress(Exception):  # cache write is best-effort
             cache_path.parent.mkdir(parents=True, exist_ok=True)

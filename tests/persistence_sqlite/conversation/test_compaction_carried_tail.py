@@ -12,8 +12,12 @@ import sqlite3
 
 import pytest
 
-from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
+from persistence.conversation.messages import (
+    ConversationRequest, HeldCoverage, NewMessage, TranscriptRead, TranscriptView, stamp_live,
+)
 from persistence.conversation.sessions import NewSession
+from persistence.core.conventions import RowVisibility
+from session_rules.turns import repair_message_sequence
 from tests.persistence_sqlite.conftest import store_for
 
 SID = "sess1"
@@ -124,3 +128,167 @@ def test_a_rewritten_carry_claims_only_what_the_compressor_rewrote(store, scope_
     assert _live(store) == expected_live
     display = _display(store)
     assert versions and all(text in display for text in versions)
+
+
+@pytest.mark.parametrize("reload_history", [True, False], ids=["reload", "same-turn"])
+@pytest.mark.parametrize("count_absorbed", [True, False], ids=["durable-rows", "message-count"])
+def test_repaired_replies_keep_separate_display_rows_across_compactions(backend, scope_a, reload_history, count_absorbed):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "test"))
+    messages = store.messages
+    messages.append(SID, NewMessage("user", "ping", timestamp=100.0))
+    messages.append(SID, NewMessage("assistant", "alpha", timestamp=101.0))
+    messages.append(SID, NewMessage("assistant", "bravo", timestamp=3701.0, display_metadata={"notice": "later"}))
+
+    def display(**page):
+        rows = messages.read_transcript(SID, TranscriptRead(view=TranscriptView.DISPLAY, **page))
+        return [(row.content, row.timestamp, row.display_metadata) for row in rows]
+
+    before = display()
+    assert [row[0] for row in before] == ["ping", "alpha", "bravo"]
+    request = ConversationRequest(repair_alternation=True, include_row_ids=True)
+    live = None
+    for _ in range(2):
+        if live is None or reload_history:
+            live = [m.as_openai_message() for m in messages.read_conversation(SID, request)]
+        tail = [NewMessage.from_live(m) for m in live]
+        assert [m.content for m in tail] == ["ping", "alpha\nbravo"]
+        ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+        # The agent includes the absorbed reply until the first compaction retires its row.
+        count = sum(messages.message_role(SID, i) is not None for i in ids) if count_absorbed else len(tail)
+        result = messages.compact(SID, tail, carried_tail_count=count, coverage=HeldCoverage(covered_ids=ids))
+        stamp_live(live, result)
+        assert _live(store) == ["ping", "alpha\nbravo"]
+        assert display() == before
+        assert len(store.search.search_messages("bravo")) == 1
+        assert display(limit=1, latest=True) == before[-1:]
+        assert display(limit=1, latest=True, offset=1) == before[-2:-1]
+
+    messages.rewind_user_turn(SID, 0)
+    assert all(text == "ping" for text, _, _ in display())
+
+
+def test_rewritten_join_is_not_hidden_by_its_source_ids(store):
+    messages = store.messages
+    messages.append(SID, NewMessage("assistant", "another reply"))
+    first, second = _held(store, 2)
+    replacement = NewMessage("assistant", "edited", message_uid=first.message_uid, repair_target=first.repair_target,
+                             absorbed_message_uids=(second.message_uid,), absorbed_row_ids=(second.repair_target,))
+    messages.compact(SID, [replacement], carried_tail_count=1,
+                     coverage=HeldCoverage(covered_ids=(first.repair_target, second.repair_target)))
+    assert "edited" in _display(store)
+    assert "another reply" not in _display(store)
+
+
+@pytest.mark.parametrize("history", ["live", "restored", "watermark"])
+def test_edit_after_repair_replaces_only_that_join_and_survives_another_carry(backend, scope_a, history):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "test"))
+    messages = store.messages
+    for role, text, ts in [("user", "earlier", 50.), ("assistant", "bravo", 51.),
+                           ("user", "ping", 100.), ("assistant", "alpha", 101.), ("assistant", "bravo", 3701.)]:
+        messages.append(SID, NewMessage(role, text, timestamp=ts))
+
+    def read():
+        request = ConversationRequest(repair_alternation=True, include_row_ids=history != "watermark")
+        return [m.as_openai_message() for m in messages.read_conversation(SID, request)]
+
+    def carry(live):
+        tail = [NewMessage.from_live(m) for m in live]
+        if history == "watermark":
+            result = messages.compact(SID, tail, watermark=messages.active_watermark(SID), carried_tail_count=len(tail))
+            stamp_live(live, result)
+            return
+        ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+        count = sum(messages.message_role(SID, i) is not None for i in ids)
+        result = messages.compact(SID, tail, carried_tail_count=count, coverage=HeldCoverage(covered_ids=ids))
+        stamp_live(live, result)
+
+    live = read()
+    assert live[-1]["content"] == "alpha\nbravo"
+    carry(live)
+    assert _display(store) == "earlier\nbravo\nping\nalpha\nbravo"
+    if history != "live":
+        live = read()
+    live[-1]["content"] = "edited"
+    for _ in range(2):
+        carry(live)
+        assert _live(store) == ["earlier", "bravo", "ping", "edited"]
+        assert _display(store) == "earlier\nbravo\nping\nedited"
+        assert not store.search.search_messages("alpha")
+        assert len(store.search.search_messages("bravo")) == len(store.search.search_messages("edited")) == 1
+
+    messages.rewind_user_turn(SID, -1)
+    assert _display(store) == "earlier\nbravo"
+    assert not store.search.search_messages("edited")
+    assert len(store.search.search_messages("bravo")) == 1
+
+
+def test_repair_keeps_a_model_only_reply_out_of_display(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "test"))
+    messages = store.messages
+    messages.append(SID, NewMessage("user", "ping"))
+    messages.append(SID, NewMessage("assistant", "alpha"))
+    messages.append(SID, NewMessage("assistant", "silent", display_kind="hidden", display_metadata={"model_only": True}))
+    messages.append(SID, NewMessage("assistant", "bravo"))
+    request = ConversationRequest(repair_alternation=True, include_row_ids=True)
+    live = [m.as_openai_message() for m in messages.read_conversation(SID, request)]
+    assert live[-1]["content"] == "alpha\nsilent\nbravo"
+    for _ in range(2):
+        tail = [NewMessage.from_live(m) for m in live]
+        ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+        count = sum(messages.message_role(SID, i) is not None for i in ids)
+        result = messages.compact(SID, tail, carried_tail_count=count, coverage=HeldCoverage(covered_ids=ids))
+        stamp_live(live, result)
+        assert _display(store) == "ping\nalpha\nbravo"
+        assert not store.search.search_messages("silent")
+        assert _live(store) == ["ping", "alpha\nsilent\nbravo"]
+
+
+def test_a_reply_merged_into_the_same_live_history_between_compactions_stays_separate(backend, scope_a):
+    """The live dict still lists the reply ids the first compaction retired when a third reply is merged into it."""
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "test"))
+    messages = store.messages
+    for role, text, ts in [("user", "ping", 100.), ("assistant", "alpha", 101.), ("assistant", "bravo", 3701.)]:
+        messages.append(SID, NewMessage(role, text, timestamp=ts))
+
+    def carry(live):
+        tail = [NewMessage.from_live(m) for m in live]
+        ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+        count = sum(messages.message_role(SID, i) is not None for i in ids)
+        result = messages.compact(SID, tail, carried_tail_count=count, coverage=HeldCoverage(covered_ids=ids))
+        stamp_live(live, result)
+
+    request = ConversationRequest(repair_alternation=True, include_row_ids=True)
+    live = [m.as_openai_message() for m in messages.read_conversation(SID, request)]
+    carry(live)
+    messages.append(SID, NewMessage("assistant", "charlie", timestamp=7301.))
+    live.append(messages.read_conversation(SID, ConversationRequest(include_row_ids=True))[-1].as_openai_message())
+    assert repair_message_sequence(None, live) == 1
+    for _ in range(2):
+        carry(live)
+        assert _live(store) == ["ping", "alpha\nbravo\ncharlie"]
+        rows = messages.read_transcript(SID, TranscriptRead(view=TranscriptView.DISPLAY))
+        assert [(row.content, row.timestamp) for row in rows] == [
+            ("ping", 100.), ("alpha", 101.), ("bravo", 3701.), ("charlie", 7301.)]
+
+
+@pytest.mark.parametrize("preview", [None, 80])
+def test_a_timeline_jump_shows_the_replies_of_a_live_join_as_live(backend, scope_a, preview):
+    """The Desktop offers Branch only on a live row, on the page a timeline jump opens too."""
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "test"))
+    messages = store.messages
+    for role, text in [("user", "ping"), ("assistant", "alpha"), ("assistant", "bravo")]:
+        messages.append(SID, NewMessage(role, text))
+    request = ConversationRequest(repair_alternation=True, include_row_ids=True)
+    tail = [NewMessage.from_live(m.as_openai_message()) for m in messages.read_conversation(SID, request)]
+    ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+    messages.compact(SID, tail, carried_tail_count=len(ids), coverage=HeldCoverage(covered_ids=ids))
+    shown = messages.read_transcript(SID, TranscriptRead(view=TranscriptView.DISPLAY))
+    prompt = next(row.id for row in shown if row.content == "ping")
+    page = messages.read_prompt_page(SID, prompt, tool_preview_chars=preview)
+    assert [(row.content, row.visibility) for row in page.messages] == [
+        (text, RowVisibility.ACTIVE) for text in ("ping", "alpha", "bravo")]

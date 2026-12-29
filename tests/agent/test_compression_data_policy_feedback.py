@@ -4,8 +4,8 @@ from unittest.mock import patch
 import httpx
 import openai
 
-from agent.context_compressor import ContextCompressor
-from agent.compaction.manual_compression_feedback import compression_aborted_warning, summarize_manual_compression
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.ui.display import compression_aborted_warning, summarize_manual_compression
 from run_agent import AIAgent
 
 # Long enough that the error code sits past the 220-character cap on the stored error text.
@@ -25,11 +25,11 @@ def _data_policy_denied(model: str) -> openai.PermissionDeniedError:
 
 
 def test_refused_compression_points_at_the_compression_model_setting():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(model=MODEL, provider="nous", quiet_mode=True, protect_first_n=2,
                                        protect_last_n=2)
     messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(12)]
-    with patch("agent.context_compressor.call_llm", side_effect=_data_policy_denied(MODEL)):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_data_policy_denied(MODEL)):
         after = compressor.compress(messages, current_tokens=999_999, force=True)
 
     feedback = summarize_manual_compression(messages, after, 120_000, 120_000, compression_state=compressor)

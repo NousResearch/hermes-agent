@@ -31,6 +31,9 @@ const remote = (baseUrl: string): HermesConnection =>
 
 const flush = () => Promise.resolve()
 
+const readIntents = (): Record<string, { pinned: boolean; profile: null | string }> =>
+  JSON.parse(window.localStorage.getItem('hermes.desktop.pinIntents') ?? '{}')
+
 async function bootWithCachedPins(pins: string[]) {
   window.localStorage.setItem(PIN_KEY, JSON.stringify(pins))
   vi.resetModules()
@@ -159,6 +162,45 @@ describe('cached pins at boot (#152798)', () => {
     expect(patch).not.toHaveBeenCalledWith('gone', true, expect.anything())
     expect($pinnedSessionIds.get()).toEqual([])
   })
+
+  it.each(['ambient page first', 'owner page first'])(
+    "sends an unpin of another profile's cached pin to its owner once its row loads (%s)",
+    async order => {
+      // #155582: unpinned before any row named its owner, the write went to the ambient profile, locked
+      // there, and that profile's not_found settled it, so the owner kept the pin and the pull re-adopted it.
+      const { $pinnedSessionIds, $sessions, unpinSession } = await bootWithCachedPins(['work-chat'])
+      patch.mockImplementation((_id, _pinned, scope) =>
+        scope === 'work' ? Promise.resolve({ ok: true }) : Promise.reject(new Error('404: {"detail":"not_found"}'))
+      )
+
+      unpinSession('work-chat')
+      await flush()
+      expect(patch).not.toHaveBeenCalled()
+
+      const ambient = row('default-chat', { pinned: false, profile: 'default' })
+      const owner = row('work-chat', { pinned: true, profile: 'work' })
+      const pages = order === 'ambient page first' ? [[ambient], [ambient, owner]] : [[owner], [owner, ambient]]
+
+      $sessions.set(pages[0])
+      await flush()
+
+      if (order === 'ambient page first') {
+        expect(patch).not.toHaveBeenCalled()
+        expect(readIntents()['work-chat']).toMatchObject({ pinned: false, profile: null })
+      }
+
+      $sessions.set(pages[1])
+      await flush()
+      await flush()
+
+      expect(patch.mock.calls).toEqual([['work-chat', false, 'work']])
+      expect(readIntents()['work-chat']).toBeUndefined()
+      $sessions.set([ambient, { ...owner, pinned: false }])
+      await flush()
+      expect($pinnedSessionIds.get()).toEqual([])
+      expect(patch.mock.calls).toHaveLength(1)
+    }
+  )
 })
 
 describe('cached pin bookkeeping survives prune and out-of-band writes', () => {
@@ -175,7 +217,7 @@ describe('cached pin bookkeeping survives prune and out-of-band writes', () => {
   })
 
   it('writes one unpin, not two, for an id tracked as both mirrored and cached', async () => {
-    const { $pinnedSessionIds, unpinSession } = await bootWithCachedPins(['dup'])
+    const { $pinnedSessionIds, $sessions, unpinSession } = await bootWithCachedPins(['dup'])
     const { settleRemotePinWrite } = await import('./session-pin-sync')
 
     settleRemotePinWrite(row('dup', { pinned: true }), true)
@@ -183,6 +225,9 @@ describe('cached pin bookkeeping survives prune and out-of-band writes', () => {
     patch.mockClear()
 
     unpinSession('dup')
+    await flush()
+    // No row has named the chat's owner yet: the unpin waits for one (#155582), then is written once.
+    $sessions.set([row('dup', { pinned: true })])
     await flush()
 
     expect(patch.mock.calls.filter(([id, pinned]) => id === 'dup' && pinned === false)).toHaveLength(1)

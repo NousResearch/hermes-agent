@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
+import type { Translations } from '@/i18n'
 import { connectionMachineName } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { resolveProfileColor } from '@/lib/profile-color'
@@ -16,8 +17,13 @@ import { $sessionProfilesFailed, $sessionsLoadError, isSessionProfileUnread } fr
 
 import type { SidebarSessionGroup } from './projects/workspace-groups'
 
+/** What to call the `local` source while no registry names it: in the Webapp, the host serving it;
+ *  in the app, this device, until the registry has loaded. */
+export const localMachineTitle = (t: Translations): string =>
+  isBrowserHostedDesktop() ? t.settings.gateway.webappHostTitle : t.commandCenter.thisDevice
+
 /** A gateway section's name: its registry label, else `localLabel` for the `local` source a
- *  registry does not list (the Webapp's one gateway, the host serving it), else the raw id. */
+ *  registry does not list (`localMachineTitle`), else the raw id. */
 export function gatewayLabel(
   connectionId: string,
   registry: DesktopConnectionsRegistry | null,

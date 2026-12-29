@@ -275,6 +275,8 @@ class SQLiteWorkerExecutionRepository:
 
     def touch_session_activity(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, activity: WorkerActivity) -> None:
         payload = {'ts': activity.ts, 'description': activity.description, 'provenance': activity.provenance}
+        if activity.turn_started_at is not None:
+            payload['turn_started_at'] = activity.turn_started_at
         self._value('session.activity', payload, epoch, execution_id, session_id, generation, sequence)
 
     def clear_session_activity(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> None:

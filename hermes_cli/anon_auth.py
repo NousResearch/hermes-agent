@@ -1129,6 +1129,37 @@ def _account_state_from_token(
     return state
 
 
+def _nous_runs_without_a_model() -> bool:
+    """True when chats fall through to this Nous account and nothing names a model, so the first
+    message would go to the built-in (paid) default. False as soon as the user's own choice shows
+    anywhere: a config model or endpoint, a provider set in the config or in
+    ``HERMES_INFERENCE_PROVIDER`` (``nous`` included), ``HERMES_MODEL`` / ``HERMES_INFERENCE_MODEL``,
+    another provider's key, or another provider's stored login."""
+    from agent.secret_scope import get_secret_str
+    from hermes_cli.auth import _load_auth_store, resolve_provider
+    from hermes_cli.runtime_provider import _get_model_config, resolve_requested_provider
+    model_cfg = _get_model_config()
+    if model_cfg.get("default") or model_cfg.get("base_url") or resolve_requested_provider() != "auto" or any(
+            get_secret_str(name).strip() for name in ("HERMES_MODEL", "HERMES_INFERENCE_MODEL")):
+        return False
+    if set(_load_auth_store().get("providers") or {}) - {"nous"}:
+        return False
+    try:
+        return resolve_provider("auto") == "nous"
+    except AuthError:  # nothing to run on
+        return False
+
+
+def _on_a_free_account() -> bool:
+    """The Portal just confirmed an account with no paid plan. A subscriber who used up the month's
+    credits has no paid access either, and must not be pinned to a free model. Reads the snapshot
+    :func:`hermes_cli.models.recommended_nous_default_model` fetched."""
+    from hermes_cli.nous_account import cached_nous_portal_account_info
+    info = cached_nous_portal_account_info()
+    access = info.paid_service_access_info if info is not None and info.is_free_tier else None
+    return access is not None and not access.active_subscription_is_paid
+
+
 def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     """After a sign-in from the free tier persisted the account: move the config off the free tier's route.
 
@@ -1139,6 +1170,11 @@ def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     default for the account's tier (:func:`hermes_cli.models.recommended_nous_default_model`, the
     same pick as ``GET /api/model/recommended-default``), through the same config write a plain Nous
     login uses. A config on the user's own model and host is left alone.
+
+    The Desktop's free model writes no ``model`` block at all. A free account signed in over that gets
+    its recommended free model too (:func:`_nous_runs_without_a_model`): the built-in default is a paid
+    model it cannot use. A paying account, or one whose tier the Portal did not confirm, keeps running
+    on the built-in default with nothing written.
 
     Every sign-in completion (CLI ``hermes auth upgrade``, the desktop poller) calls this once, after
     ``persist_nous_credentials``. Returns ``{"model": str, "changed": bool}``: ``model`` is the default
@@ -1156,16 +1192,25 @@ def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     current = str(model_cfg.get("default") or "").strip()
     on_welcome_model = current == GUEST_MODEL
     on_welcome_host = route_is_welcome_host(model_cfg.get("base_url"))
-    if not (on_welcome_model or on_welcome_host):
+    try:
+        unset = _nous_runs_without_a_model()
+    except Exception as exc:  # health: allow BLE001 -- never raises (see above): unknown reads as the user's own setup
+        logger.debug("sign-in completion: could not tell whether a model is set: %s", exc)
+        unset = False
+    if not (on_welcome_model or on_welcome_host or unset):
         return {"model": current, "changed": False}
     model = current
-    if on_welcome_model:
+    if on_welcome_model or unset:
         from hermes_cli.models import recommended_nous_default_model
         try:
             model = str(recommended_nous_default_model().get("model") or "")
+            if not on_welcome_model and not _on_a_free_account():
+                model = ""
         except Exception as exc:
             logger.debug("sign-in completion: recommended default unavailable: %s", exc)
             model = ""
+    if not (on_welcome_model or on_welcome_host or model):
+        return {"model": "", "changed": False}
     try:
         from hermes_cli.auth import _update_config_for_provider
         # One write: host and default move together, so a failure leaves the config as it was
@@ -1174,12 +1219,21 @@ def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
         # same write; the runtime's silent default applies until the user picks one with `hermes model`.
         _update_config_for_provider(
             "nous", str(account_state.get("inference_base_url") or ""),
-            default_model=model if on_welcome_model else None,
+            default_model=model if on_welcome_model or unset else None,
             clear_default=on_welcome_model and not model)
     except Exception as exc:
         logger.warning("sign-in completion: could not update the default model: %s", exc)
         return {"model": current, "changed": False}
     return {"model": model, "changed": True}
+
+
+def settle_before_model_picker(account_state: dict[str, Any]) -> None:
+    """:func:`settle_after_upgrade` for ``hermes model``, which asks for a model right after its login:
+    only a config on the free tier's route moves, so Skip leaves every other one as it was."""
+    from hermes_cli.runtime_provider import _get_model_config
+    model_cfg = _get_model_config()
+    if model_cfg.get("default") == GUEST_MODEL or route_is_welcome_host(model_cfg.get("base_url")):
+        settle_after_upgrade(account_state)
 
 
 def _poll_for_token(*args, **kwargs) -> dict[str, Any]:

@@ -160,6 +160,17 @@ function voiceSlot(messages: ThreadMessages, message: ThreadMessages[number]) {
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a === b || (a.length === b.length && a.every((id, index) => id === b[index]))
 
+interface CachedResponseSignature {
+  messages: readonly (ThreadMessages[number] | undefined)[]
+  receipted: readonly (readonly number[] | undefined)[]
+  signature: string
+}
+
+const responseSignatureCache = new WeakMap<readonly string[], CachedResponseSignature>()
+
+const sameArrayRefs = <T,>(a: readonly T[], b: readonly T[]): boolean =>
+  a.length === b.length && a.every((item, index) => item === b[index])
+
 /**
  * Keep message runtimes intact; only their visual container and footer are shared.
  *
@@ -175,10 +186,18 @@ export const ResponseMessages = memo(
     const rowKeys = use(TranscriptRowKeysContext)
     const signature = useAuiState(s => {
       const receipted = receiptRows(s.thread.messages, message => responseMessageRole(message) === 'user')
+      const resolved = ids.map(id => messageById(s.thread.messages, id))
+      const rowReceipts = ids.map(id => receipted.get(id))
+      const hasVoiceAside = resolved.some(message => message !== undefined && isVoiceAside(message))
+      const cached = !hasVoiceAside ? responseSignatureCache.get(ids) : undefined
 
-      return JSON.stringify(
-        ids.flatMap(id => {
-          const message = messageById(s.thread.messages, id)
+      if (cached && sameArrayRefs(cached.messages, resolved) && sameArrayRefs(cached.receipted, rowReceipts)) {
+        return cached.signature
+      }
+
+      const next = JSON.stringify(
+        ids.flatMap((id, index) => {
+          const message = resolved[index]
 
           // A history replacement can notify this row before its parent updates ids.
           return message
@@ -187,7 +206,7 @@ export const ResponseMessages = memo(
                   id,
                   role: responseMessageRole(message),
                   hasText: contentHasVisibleText(message.content),
-                  rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
+                  rows: [...renderedRowIds(message), ...(rowReceipts[index] ?? [])],
                   ...(message.role === 'system' &&
                     REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true }),
                   ...(message.role === 'user' && voiceSlot(s.thread.messages, message))
@@ -196,6 +215,12 @@ export const ResponseMessages = memo(
             : []
         })
       )
+
+      if (!hasVoiceAside) {
+        responseSignatureCache.set(ids, { messages: resolved, receipted: rowReceipts, signature: next })
+      }
+
+      return next
     })
 
     const sections = useMemo(() => {
@@ -419,15 +444,39 @@ export function responseTurnWorkFoldSignature(
  * subscription, so a turn settling re-renders this container and never the
  * messages inside it (their elements come from the parent, unchanged).
  */
+interface CachedFoldSignature {
+  messages: readonly (ThreadMessages[number] | undefined)[]
+  promptId: string | undefined
+  promptMessage: ThreadMessages[number] | undefined
+  signature: string
+  tailInGroup: string | undefined
+}
+
+const foldSignatureCache = new WeakMap<readonly string[], CachedFoldSignature>()
+
 function useTurnWorkFolds(ids: readonly string[], promptId?: string): readonly StretchWorkFold[] {
-  const signature = useAuiState(s =>
-    responseTurnWorkFoldSignature(
-      s.thread.messages,
-      ids,
-      promptId,
-      s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
-    )
-  )
+  const signature = useAuiState(s => {
+    const runningTail = s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
+    const tailInGroup = runningTail && ids.includes(runningTail) ? runningTail : undefined
+    const promptMessage = promptId ? messageById(s.thread.messages, promptId) : undefined
+    const resolved = ids.map(id => messageById(s.thread.messages, id))
+    const cached = foldSignatureCache.get(ids)
+
+    if (
+      cached &&
+      cached.promptId === promptId &&
+      cached.promptMessage === promptMessage &&
+      cached.tailInGroup === tailInGroup &&
+      sameArrayRefs(cached.messages, resolved)
+    ) {
+      return cached.signature
+    }
+
+    const next = responseTurnWorkFoldSignature(s.thread.messages, ids, promptId, tailInGroup)
+    foldSignatureCache.set(ids, { messages: resolved, promptId, promptMessage, signature: next, tailInGroup })
+
+    return next
+  })
 
   return useMemo(() => (signature ? (JSON.parse(signature) as StretchWorkFold[]) : NO_FOLDS), [signature])
 }

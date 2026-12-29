@@ -133,10 +133,15 @@ def _read_allowlist_env(env_var: str) -> str:
     Writes (``save_env_value``/``remove_env_value``) target the active profile's
     ``.env`` / installed scope, not ``os.environ``.
 
+    Called under the store lock: a bound scope is refreshed first, because it was built before
+    the wait for that lock and may predate another request's change.
+
     See #88441.
     """
+    from agent.secret_scope import refresh_installed_secret_scope
     from gateway.platforms._shared import get_scoped_secret
 
+    refresh_installed_secret_scope(get_hermes_home())  # no-op without a scope
     return (get_scoped_secret(env_var, "") or "").strip()
 
 

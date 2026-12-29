@@ -88,7 +88,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
-    $userDevice.set({ agents: {}, defaultMode: 'unset', descriptor })
+    $userDevice.set({ agents: {}, descriptor })
 
     const bridge: Partial<UserDeviceBridge> = {
       onChanged: () => () => undefined,
@@ -117,7 +117,6 @@ describe('HermesGateway offers this computer only to another machine', () => {
         [userDeviceAgentKey({ connectionId: 'cloud-reviews', profile: 'default' })]: 'off',
         [userDeviceAgentKey({ connectionId: 'spark', profile: 'scratch' })]: 'off'
       },
-      defaultMode: 'unset',
       descriptor
     })
 

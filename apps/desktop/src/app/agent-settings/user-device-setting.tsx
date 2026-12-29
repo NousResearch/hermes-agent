@@ -132,12 +132,12 @@ export function useAgentUserDevice(owner: AgentRouteOwner) {
   // An unregistered remote can change between launches without evicting a saved connection's grants.
   const savedRemote = registry?.connections.find(row => row.id === owner.connectionId && row.kind !== 'local')
 
-  if (!available || !state || (state.defaultMode !== 'unset' && !savedRemote)) {
+  if (!available || !state || (state.boundToGateway && !savedRemote)) {
     return null
   }
 
   const mode = agentUserDeviceMode(state, agent)
-  const gateway = state.defaultMode === 'unset' ? undefined : savedRemote
+  const gateway = state.boundToGateway ? savedRemote : undefined
   const targetKey = gateway && userDeviceTargetKey(gateway)
   const targetName = gateway && [gateway.label, connectionAddress(gateway), agent.profile].filter(Boolean).join(' · ')
   const failed = (error: unknown) => {
@@ -183,8 +183,8 @@ export function UserDeviceSwitch({
 
 /**
  * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
- * Hermes Cloud), may act on this computer. Desktop asks on first use; Light requires an explicit opt-in
- * here. Once On, the agent's own command approvals still apply. Electron only, and only for an
+ * Hermes Cloud), may act on this computer. Asked on first use;
+ * this switch changes the answer. Once On, the agent's own command approvals still apply. Electron only, and only for an
  * agent on another machine: one on this computer already acts here, and the Webapp has no bridge.
  */
 export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {

@@ -1,7 +1,7 @@
 /**
  * "Execution on this computer" in the renderer: each agent's setting as Electron
  * main reports it, the declaration each remote connection sends, and the
- * Desktop first-use card. Light stays Off until explicitly enabled in settings.
+ * first-use card.
  *
  * An unset agent is offered this computer like an On one; its first
  * `device.authorize` parks a card in its chat (Allow saves On, Don't allow saves
@@ -15,9 +15,10 @@
 import {
   agentUserDeviceMode,
   type DeviceAuthorizeResult,
+  savesUserDeviceAnswer,
   type UserDeviceAgent,
-  type UserDeviceDeclaration,
   userDeviceDeclaration,
+  type UserDeviceDescriptor,
   type UserDeviceMode,
   type UserDeviceState
 } from '@hermes/shared'
@@ -26,7 +27,9 @@ import { atom } from 'nanostores'
 import { hostHas } from '@/lib/host-capabilities'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
+import { userDeviceTargetKey } from '../../electron/user-device/target'
 
+import { $connectionsRegistry } from './connection-registry-state'
 import { $deviceConsents, type DeviceConsentRequest } from './device-consents'
 import { respondToServerRequest } from './server-requests'
 
@@ -144,7 +147,7 @@ export async function setUserDeviceMode(
 /**
  * Send only this connection's profile settings. Main independently enforces each request.
  */
-export async function deviceDeclaration(connectionId: null | string): Promise<null | UserDeviceDeclaration> {
+export async function deviceDeclaration(connectionId: null | string): Promise<null | UserDeviceDescriptor> {
   const state = await loadUserDevice()
 
   return state ? userDeviceDeclaration(state, connectionId) : null
@@ -165,8 +168,19 @@ export function isThisDevice(deviceId: unknown): boolean {
 
 export { $deviceConsents, type DeviceConsentRequest }
 
+/** The saved gateway behind *agent*; Light binds the user's Allow to it. */
+function boundTargetKey(agent: UserDeviceAgent): string | undefined {
+  const row =
+    $userDevice.get()?.boundToGateway &&
+    $connectionsRegistry.get()?.connections.find(entry => entry.id === agent.connectionId)
+
+  return row ? userDeviceTargetKey(row) : undefined
+}
+
 export function parkDeviceConsent(request: DeviceConsentRequest): void {
-  $deviceConsents.set([...$deviceConsents.get().filter(item => item.requestId !== request.requestId), request])
+  const parked = { ...request, targetKey: boundTargetKey(request.agent) }
+
+  $deviceConsents.set([...$deviceConsents.get().filter(item => item.requestId !== request.requestId), parked])
 }
 
 /** Drop a card whose request was withdrawn; nothing is saved. True when there was one. */
@@ -245,11 +259,13 @@ function settleAnswered() {
 
 /**
  * The user's answer on a card. A named agent's answer is saved (On or Off), which settles every open card of
- * that agent; one whose backend did not name it is answered for this request alone.
+ * that agent; one that is not kept (`savesUserDeviceAnswer`) is answered for this request alone.
  */
 export async function answerDeviceConsent(card: DeviceConsentRequest, allowed: boolean): Promise<void> {
-  if (card.agent.profile) {
-    await setUserDeviceMode(card.agent, allowed ? 'on' : 'off')
+  if (savesUserDeviceAnswer($userDevice.get() ?? {}, card.agent)) {
+    const targetKey = allowed ? (card.targetKey ?? boundTargetKey(card.agent)) : undefined
+
+    await setUserDeviceMode(card.agent, allowed ? 'on' : 'off', targetKey)
     settleAnswered() // already saved that way (no change to broadcast): still answer this card
 
     return

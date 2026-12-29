@@ -12,7 +12,7 @@ import {
   type ServerRequestHandler,
   wireFrameText
 } from './json-rpc-channel.js'
-import type { UserDeviceDeclaration } from './user-device.js'
+import type { UserDeviceDescriptor } from './user-device.js'
 import { BROWSER_NATIVE_DIAL } from './websocket-url.js'
 
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
@@ -325,7 +325,7 @@ export class JsonRpcGatewayClient {
    * The user's own computer this client offers a backend on another machine
    * (`JsonRpcRequestChannelOptions.userDevice`); none by default. Only the Desktop's client offers one.
    */
-  protected userDevice(): UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null> {
+  protected userDevice(): UserDeviceDescriptor | null | Promise<UserDeviceDescriptor | null> {
     return null
   }
 

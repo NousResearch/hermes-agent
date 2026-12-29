@@ -171,7 +171,7 @@ describe('an older build\'s saved settings', () => {
         profile
       })
 
-    expect(call('state')).toEqual(expect.objectContaining({ defaultMode: 'unset', agents: { [key('quiet')]: 'off' } }))
+    expect(call('state')).toEqual(expect.objectContaining({ agents: { [key('quiet')]: 'off' } }))
     expect(authorize('asker')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
     expect(authorize('always')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
     expect(authorize('quiet')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
@@ -305,7 +305,11 @@ describe('Lite device consent', () => {
       expect(enabled).toMatchObject({ agents: { '["spark","coder"]': 'on' } })
       expect(await bridge.authorize(params, agent)).toMatchObject({ ok: true, result: { scope: 'session' } })
       row.url = 'https://replacement.test'
-      expect(await bridge.authorize(params, agent, true)).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
+      // The replacement was never answered for, and a consent claimed for it is not one main saved.
+      expect(await bridge.authorize(params, agent, true)).toEqual({
+        ok: true,
+        result: { denied: true, reason: 'not allowed yet' }
+      })
     } finally {
       api.dispose()
     }
@@ -368,7 +372,7 @@ describe('Lite device consent', () => {
     }
   })
 
-  it('persists only explicit opt-ins and revokes a running command and its grant immediately', async () => {
+  it('asks each agent once, binds Allow to its gateway, and revokes a running command and its grant immediately', async () => {
     electron.userData = dir
     electron.light = true
     const agent = { connectionId: 'spark', profile: 'coder' }
@@ -399,22 +403,26 @@ describe('Lite device consent', () => {
     const authorize = (profile: null | string, connectionId: null | string = 'spark') =>
       call('authorize', { ...params, profile }, { ...agent, connectionId })
     const denied = { ok: true, result: { denied: true, reason: 'off' } }
+    const unasked = { ok: true, result: { denied: true, reason: 'not allowed yet' } }
 
-    expect(authorize('coder')).toEqual(denied)
-    expect(authorize('other')).toEqual(denied)
-    expect(call('authorize', { ...params, profile: 'coder' }, agent, true)).toEqual(denied)
+    // Full Desktop's answers are its own.
+    expect(authorize('coder')).toEqual(unasked)
+    expect(authorize('other')).toEqual(unasked)
+    expect(call('authorize', { ...params, profile: 'coder' }, agent, true)).toEqual(unasked)
     expect(call('set-mode', agent, 'on', displayed)).toMatchObject({
-      defaultMode: 'off',
+      boundToGateway: true,
       agents: { '["spark","coder"]': 'on' }
     })
     api.dispose()
     api = start()
-    expect(authorize('sibling')).toEqual(denied)
-    expect(call('authorize', { ...params, profile: 'sibling' }, agent, true)).toEqual(denied)
-    expect(authorize('coder', 'other')).toEqual(denied)
-    expect(authorize(null)).toEqual(denied)
+    expect(authorize('sibling')).toEqual(unasked)
+    expect(call('authorize', { ...params, profile: 'sibling' }, agent, true)).toEqual(unasked)
+    expect(authorize('coder', 'other')).toEqual(unasked)
+    expect(authorize(null)).toEqual(unasked)
+    // An older gateway names no agent: its card is answered for that chat.
+    expect(call('authorize', { ...params, profile: null }, agent, true)).toMatchObject({ result: { scope: 'session' } })
     expect(() => call('set-mode', { ...agent, connectionId: null }, 'on', displayed)).toThrow(/refresh/i)
-    expect(authorize('coder', null)).toEqual(denied)
+    expect(authorize('coder', null)).toEqual(unasked)
     const {
       result: { grant }
     } = authorize('coder') as { result: { grant: string } }
@@ -422,7 +430,7 @@ describe('Lite device consent', () => {
       call('exec', { ...params, command, exec_id: command, grant, profile: 'coder' }, agent)
     const running = exec('sleep 30')
 
-    expect(call('set-mode', agent, 'off')).toMatchObject({ agents: {} })
+    expect(call('set-mode', agent, 'off')).toMatchObject({ agents: { '["spark","coder"]': 'off' } })
     expect(await running).toMatchObject({ ok: true, result: { exit_code: 130 } })
     expect(authorize('coder')).toEqual(denied)
     call('set-mode', agent, 'on', displayed)
@@ -430,24 +438,29 @@ describe('Lite device consent', () => {
     evictConnectionCaches('spark')
     api.dispose()
     api = start()
-    expect(authorize('coder')).toEqual(denied)
+    expect(authorize('coder')).toEqual(unasked)
     expect(fs.readFileSync(full, 'utf8')).toBe(legacy)
 
     // Another writer can repoint a saved id while Lite is closed, without a live eviction.
+    // The Allow goes; a sibling's Off, which gives nothing away, stays.
+    const quiet = { '["spark","quiet"]': 'off' }
+
     call('set-mode', agent, 'on', displayed)
+    call('set-mode', { ...agent, profile: 'quiet' }, 'off')
     api.dispose()
     row.url = 'https://another.test'
     api = start()
-    expect(call('state')).toEqual(expect.objectContaining({ agents: {} }))
-    expect(authorize('coder')).toEqual(denied)
+    expect(call('state')).toEqual(expect.objectContaining({ agents: quiet }))
+    expect(authorize('coder')).toEqual(unasked)
+    expect(authorize('quiet')).toEqual(denied)
     expect(() => call('set-mode', { ...agent, connectionId: 'gone' }, 'on', displayed)).toThrow(/refresh/i)
-    expect(call('state')).toMatchObject({ agents: {} })
+    expect((call('state') as UserDeviceState).agents).toEqual(quiet)
 
     // An invalidated grant must not come back if the old endpoint returns later.
     api.dispose()
     row.url = 'https://spark.test'
     api = start()
-    expect(authorize('coder')).toEqual(denied)
+    expect(authorize('coder')).toEqual(unasked)
 
     // Revocation still takes effect in memory if the disk becomes unwritable.
     call('set-mode', agent, 'on', displayed)
@@ -458,6 +471,50 @@ describe('Lite device consent', () => {
     expect(() => call('set-mode', agent, 'off')).toThrow()
     expect(authorize('coder')).toEqual(denied)
     api.dispose()
+  })
+
+  it('offers the Git it still has packed, and holds an allowed agent until it is unpacked', async () => {
+    electron.userData = path.join(dir, 'packed')
+    electron.light = true
+    fs.mkdirSync(electron.userData)
+    const bash = 'C:\\light-tools\\git-2.0\\bin\\bash.exe'
+    const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
+    const agent = { connectionId: 'spark', profile: 'coder' }
+    const { promise, resolve } = Promise.withResolvers<boolean>()
+    let unpacked = false
+    const packed = vi.spyOn(LightTools.prototype, 'packedShell').mockImplementation(() => (unpacked ? null : bash))
+    const unpack = vi.spyOn(LightTools.prototype, 'unpackBundled').mockReturnValue(promise)
+    const api = registerUserDeviceIpc({
+      findOnPath: () => null,
+      hermesHome: electron.userData,
+      host: () => ({ ...host(), exists: () => false }),
+      readConnections: () => [row],
+      rememberLog: () => undefined
+    })
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+
+    try {
+      const { descriptor } = call('state') as UserDeviceState
+      const params = { device_id: descriptor.device_id, profile: 'coder', session_id: 's1', summary: 'ls', tool: 'terminal' }
+
+      expect(descriptor).toMatchObject({ shell: bash, shell_available: true })
+      // Asking costs nothing: only an allowed agent unpacks it.
+      expect(call('authorize', params, agent)).toMatchObject({ result: { denied: true } })
+      expect(unpack).not.toHaveBeenCalled()
+
+      call('set-mode', agent, 'on', deviceTarget(row))
+      const held = Promise.resolve(call('authorize', params, agent, true))
+
+      await expect(Promise.race([held, Promise.resolve('waiting')])).resolves.toBe('waiting')
+      unpacked = true
+      resolve(true)
+      await expect(held).resolves.toMatchObject({ ok: true, result: { scope: 'session' } })
+    } finally {
+      api.dispose()
+      packed.mockRestore()
+      unpack.mockRestore()
+    }
   })
 
   it('still cancels a running command and releases a grant when the connections store is unreadable', async () => {

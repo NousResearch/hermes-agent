@@ -296,6 +296,15 @@ export class LightTools {
     return done
   }
 
+  /** Where bash will be once this build's own Git is unpacked; null when it carries none, has unpacked it or could not. */
+  packedShell(): string | null {
+    const pin = this.host.pins.git
+
+    return pin?.bundled && this.status !== 'failed' && this.wanted().includes('git')
+      ? path.join(this.host.root, `git-${pin.version}`, GIT_FILES[0])
+      : null
+  }
+
   /** Something needs a tool this build carries. True once every such tool is in place. */
   async unpackBundled(): Promise<boolean> {
     const missing = () => this.wanted().filter(name => this.host.pins[name]!.bundled)

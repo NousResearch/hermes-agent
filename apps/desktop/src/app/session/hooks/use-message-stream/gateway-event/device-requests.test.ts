@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { createHash } from 'node:crypto'
+
 import { DEVICE_NOT_THIS, requestUserDeviceAgent, userDeviceAgentKey, type UserDevicePolicy } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { clearAllPrompts, hasBlockingPromptRequest } from '@/store/prompts'
 import { forgetServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import {
@@ -15,11 +18,13 @@ import {
 
 import { UserDeviceAuthority } from '../../../../../../electron/user-device/authority'
 import type { UserDeviceBridge } from '../../../../../../electron/user-device/bridge-types'
+import { userDeviceTargetKey } from '../../../../../../electron/user-device/target'
 
 import type { ServerRequestContext } from './server-request-context'
 import { handleServerRequest } from './server-requests'
 
 const DEVICE_ID = 'this-device-1'
+const PARAMS = { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' }
 /** The agent on screen has already said yes. */
 const ON = { [userDeviceAgentKey({ profile: 'default' })]: 'on' } as const
 
@@ -65,7 +70,7 @@ function deliver(
 }
 
 /** The preload bridge over a real main-process authority (commands echo instead of spawning). */
-function installBridge(agents: UserDevicePolicy['agents'], defaultMode: UserDevicePolicy['defaultMode'] = 'unset') {
+function installBridge(agents: UserDevicePolicy['agents'], policy: Pick<UserDevicePolicy, 'boundToGateway'> = {}) {
   const run = vi.fn(spec => ({
     cancel: () => undefined,
     done: Promise.resolve({ exit_code: 0, output: `ran: ${spec.command}`, truncated: false })
@@ -73,13 +78,13 @@ function installBridge(agents: UserDevicePolicy['agents'], defaultMode: UserDevi
 
   const authority = new UserDeviceAuthority({
     agents,
-    defaultMode,
     deviceId: DEVICE_ID,
     execHost: () => ({ env: {}, isWindows: false, spawnCwd: '/' }),
     run,
     shell: () => '/bin/bash'
   })
 
+  const setMode = vi.fn()
   const answer = <T,>(value: T) => Promise.resolve(value)
 
   const bridge: UserDeviceBridge = {
@@ -89,7 +94,8 @@ function installBridge(agents: UserDevicePolicy['agents'], defaultMode: UserDevi
     exec: (params, agent) => authority.exec(params, agent),
     onChanged: () => () => undefined,
     release: (params, agent) => answer(authority.release(params, agent)),
-    setMode: async (agent, next) => {
+    setMode: async (agent, next, target) => {
+      setMode(agent, next, target)
       authority.setMode(agent, next)
 
       return { ...$userDevice.get()!, agents: authority.agents }
@@ -100,7 +106,7 @@ function installBridge(agents: UserDevicePolicy['agents'], defaultMode: UserDevi
   ;(window as unknown as { hermesDesktop: { userDevice: UserDeviceBridge } }).hermesDesktop = { userDevice: bridge }
   $userDevice.set({
     agents: authority.agents,
-    defaultMode,
+    ...policy,
     descriptor: {
       arch: 'x64',
       cwd: '/',
@@ -116,7 +122,7 @@ function installBridge(agents: UserDevicePolicy['agents'], defaultMode: UserDevi
     }
   })
 
-  return { bridge, run }
+  return { bridge, run, setMode }
 }
 
 const exec = (grant: unknown, device_id = DEVICE_ID) =>
@@ -131,6 +137,7 @@ describe('device.* server requests', () => {
   afterEach(() => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     $userDevice.set(null)
+    $connectionsRegistry.set(null)
   })
 
   it('declines a request for another device id without touching the executor', async () => {
@@ -148,18 +155,6 @@ describe('device.* server requests', () => {
     expect(result).toMatchObject({ scope: 'session' })
     expect(await exec(result!.grant)).toEqual({ result: { exit_code: 0, output: 'ran: ls', truncated: false } })
     expect(run).toHaveBeenCalledTimes(1)
-  })
-
-  it('Light refuses unlisted remote agents without a first-use card and grants only the opted-in profile', async () => {
-    installBridge({ [userDeviceAgentKey({ connectionId: 'spark', profile: 'coder' })]: 'on' }, 'off')
-    const params = { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' }
-    const ask = (profile: null | string) => deliver('device.authorize', params, profile, 'coder', 'spark').settled
-
-    expect(await ask('reviews')).toEqual({ result: { denied: true, reason: 'off' } })
-    expect(await ask(null)).toEqual({ result: { denied: true, reason: 'off' } })
-    expect(await ask('coder')).toMatchObject({ result: { scope: 'session' } })
-    expect($deviceConsents.get()).toEqual([])
-    expect(hasBlockingPromptRequest('s1')).toBe(false)
   })
 
   it('a background chat is judged as its own agent, never the one on screen', async () => {
@@ -265,6 +260,37 @@ describe('device.* server requests', () => {
       expect(run).toHaveBeenCalledTimes(1)
       expect((await ask().settled).result).toMatchObject({ scope: 'session' })
       expect($deviceConsents.get()).toEqual([])
+    })
+
+    it('Light asks the same way, and saves Allow for the gateway that asked even if its row changes meanwhile', async () => {
+      const { setMode } = installBridge({}, { boundToGateway: true })
+      const row = { id: 'spark', kind: 'remote', label: 'Spark', url: 'https://spark.test' } as const
+      const digest = (url: string) =>
+        createHash('sha256').update(userDeviceTargetKey({ ...row, url })).digest('hex')
+      const list = (url: string) =>
+        $connectionsRegistry.set({ connections: [{ ...row, url }], primary: 'spark', version: 1 } as never)
+
+      list(row.url)
+      const { settled } = deliver('device.authorize', PARAMS, 'coder', 'coder', 'spark')
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      list('https://replacement.test')
+      await answerDeviceConsent($deviceConsents.get()[0], true)
+
+      expect(setMode).toHaveBeenCalledExactlyOnceWith({ connectionId: 'spark', profile: 'coder' }, 'on', digest(row.url))
+      expect((await settled).result).toMatchObject({ scope: 'session' })
+    })
+
+    it('Light answers a gateway with no saved connection for that chat alone', async () => {
+      const { setMode } = installBridge({}, { boundToGateway: true })
+      const { settled } = deliver('device.authorize', PARAMS, 'coder')
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      await answerDeviceConsent($deviceConsents.get()[0], true)
+
+      expect((await settled).result).toMatchObject({ scope: 'session' })
+      expect(setMode).not.toHaveBeenCalled()
+      expect($userDevice.get()!.agents).toEqual({})
     })
 
     it("Don't allow saves Off and refuses with the turned-off reason, and every open card of that agent", async () => {

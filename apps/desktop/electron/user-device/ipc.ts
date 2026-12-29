@@ -8,13 +8,14 @@ import path from 'node:path'
 import { app, BrowserWindow, ipcMain } from 'electron'
 
 import {
+  type DeviceAuthorizeRequestParams,
   isUserDeviceMode,
   requestUserDeviceAgent,
+  savesUserDeviceAnswer,
   type UserDeviceAgent,
   userDeviceAgentKey,
   type UserDeviceMode,
-  type UserDeviceState,
-  withAgentUserDeviceMode
+  type UserDeviceState
 } from '../../../shared/src/user-device'
 import type { CloudAgentRegistry } from '../cloud-agent-auth'
 import { onConnectionEvicted } from '../connection-caches'
@@ -103,12 +104,11 @@ export interface UserDeviceIpcApi {
 export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi {
   const { rememberLog } = deps
   const light = isLightVariant()
-  const defaultMode = light ? 'off' : 'unset'
   const settingsFile = path.join(
     app.getPath('userData'),
     light ? LIGHT_USER_DEVICE_SETTINGS_FILE : USER_DEVICE_SETTINGS_FILE
   )
-  const settings = readUserDeviceSettings(settingsFile, defaultMode)
+  const settings = readUserDeviceSettings(settingsFile, light)
   let facts: DeviceFacts | null = null
   const isWindows = process.platform === 'win32'
   const downloaded = lightToolsDir()
@@ -129,6 +129,14 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   // Detection spawns sw_vers and walks tool dirs: once, on first use, and again after a Light download.
   const currentFacts = () => (facts ??= detectDeviceFacts(host(), settings.deviceId))
 
+  /** Git Bash this build still has packed counts as this computer's shell: `authorize` waits for it. */
+  const descriptor = () => {
+    const found = currentFacts().descriptor
+    const packed = found.shell_available ? null : tools?.packedShell()
+
+    return packed ? { ...found, shell: packed, shell_available: true } : found
+  }
+
   const authority = new UserDeviceAuthority({
     deviceId: settings.deviceId,
     execHost: () => ({
@@ -137,7 +145,6 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       spawnCwd: currentFacts().descriptor.home
     }),
     agents: settings.agents,
-    defaultMode,
     run: runDeviceExec,
     shell: () => currentFacts().shellExecutable
   })
@@ -146,8 +153,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
 
   const state = (): UserDeviceState => ({
     agents: authority.agents,
-    defaultMode,
-    descriptor: currentFacts().descriptor
+    ...(light ? { boundToGateway: true } : {}),
+    descriptor: descriptor()
   })
 
   const broadcast = () => {
@@ -168,9 +175,9 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     },
     log: rememberLog,
     missing: () => {
-      const { computer_use, shell_available } = currentFacts().descriptor
+      const { cuaDriver, shellExecutable } = currentFacts()
 
-      return [...(shell_available ? [] : ['git' as const]), ...(computer_use ? [] : ['cua-driver' as const])]
+      return [...(shellExecutable ? [] : ['git' as const]), ...(cuaDriver ? [] : ['cua-driver' as const])]
     }
   })
 
@@ -185,10 +192,10 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       // Lite: even a failed save must revoke live access, but must never add a new consent.
       if (light) {
         const remaining = authority.agents
-        const revoked = Object.keys(remaining).filter(key => !agents[key])
+        const revoked = Object.keys(remaining).filter(key => remaining[key] === 'on' && agents[key] !== 'on')
 
         for (const key of revoked) {
-          delete remaining[key]
+          remaining[key] = 'off'
         }
         authority.replaceAgents(remaining, revoked)
         broadcast()
@@ -201,17 +208,23 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
 
   // A connection removed or pointed at another machine (`evictConnectionCaches`): its agents' settings and
   // grants were for the machine it named.
-  const forgetMachines = (ids: Set<string>) => {
-    const saved = Object.keys(authority.agents).length
+  const forgetMachines = (ids: Set<string>, keepOff = false) => {
+    const before = authority.agents
 
     // Revoke before persisting. A failed save must not stop the connection's other cleanup.
     for (const id of ids) {
       targets.delete(id)
       authority.forgetMachine(id)
     }
+
+    if (keepOff) {
+      const off = Object.entries(before).filter(([, mode]) => mode === 'off')
+
+      authority.replaceAgents({ ...authority.agents, ...Object.fromEntries(off) }, [])
+    }
     const agents = authority.agents
 
-    if (Object.keys(agents).length === saved) {
+    if (Object.keys(agents).length === Object.keys(before).length) {
       return
     }
 
@@ -251,15 +264,16 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     }
     const stale = new Set<string>()
 
-    for (const key of Object.keys(authority.agents)) {
+    // Only an Allow is bound to the gateway it was given for; a no stays a no.
+    for (const [key, mode] of Object.entries(authority.agents)) {
       const [id] = JSON.parse(key) as [string]
 
-      if (!live.has(id) || targets.get(id) !== live.get(id)) {
+      if (mode === 'on' && (!live.has(id) || targets.get(id) !== live.get(id))) {
         stale.add(id)
       }
     }
     if (stale.size) {
-      forgetMachines(stale)
+      forgetMachines(stale, true)
     }
 
     return live
@@ -302,7 +316,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     }
 
     if (isUserDeviceMode(mode) && target && mode !== authority.modeFor(target)) {
-      save(withAgentUserDeviceMode(authority.agents, target, mode, defaultMode), () => authority.setMode(target, mode))
+      save({ ...authority.agents, [userDeviceAgentKey(target)]: mode }, () => authority.setMode(target, mode))
       rememberLog(`[user-device] execution on this computer for one agent: ${mode}`)
 
       if (mode === 'on') {
@@ -326,7 +340,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     const mode = authority.agents[key]
     const { [key]: _gone, ...others } = authority.agents
     const renamed = typeof rawRenamed === 'string' && rawRenamed ? { ...target, profile: rawRenamed } : null
-    const agents = renamed && mode ? withAgentUserDeviceMode(others, renamed, mode, defaultMode) : others
+    const agents = renamed && mode ? { ...others, [userDeviceAgentKey(renamed)]: mode } : others
 
     save(agents, () => authority.replaceAgents(agents, [key]))
 
@@ -343,9 +357,24 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     return owner(rawAgent, params)
   }
 
-  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) =>
-    authority.authorize(params, checkedOwner(rawAgent, params), consented === true)
-  )
+  const authorize = (params: DeviceAuthorizeRequestParams, rawAgent: unknown, consented: boolean) => {
+    const agent = checkedOwner(rawAgent, params)
+
+    // Light: an Allow that is kept is saved first, by `set-mode`, which checks the gateway it was shown for.
+    return authority.authorize(params, agent, consented && !(light && savesUserDeviceAnswer({ boundToGateway: light }, agent)))
+  }
+
+  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) => {
+    const allowed = consented === true
+    const mode = authority.modeFor(checkedOwner(rawAgent, params))
+
+    // The app may still have to unpack Git: here the agent waits, where a command's own timeout would run out.
+    if (tools?.packedShell() && !currentFacts().shellExecutable && (mode === 'on' || (mode === 'unset' && allowed))) {
+      return unpackGit().then(() => authorize(params, rawAgent, allowed))
+    }
+
+    return authorize(params, rawAgent, allowed)
+  })
   ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) =>
     authority.exec(params, checkedOwner(rawAgent, params))
   )
@@ -367,7 +396,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
         checkTargets()
       } catch {
         // Never let a failed registry read skip revocation or interrupt Portal's own cleanup.
-        forgetMachines(new Set(targets.keys()))
+        forgetMachines(new Set(targets.keys()), true)
         rememberLog('[user-device] could not verify saved gateways after Portal discovery; cleared device access')
       }
     })

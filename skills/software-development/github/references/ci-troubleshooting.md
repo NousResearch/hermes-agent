@@ -156,6 +156,63 @@ COPY failed: file not found in build context
 
 ---
 
+---
+
+## Not a Failure: Checks Stuck in `action_required`
+
+A PR from a fork sits behind GitHub's fork-PR approval gate. The workflow
+runs EXIST, `gh run list` shows them, and every one reports
+`conclusion: action_required` until a maintainer approves them. Nothing has
+executed, so there is no log to read and no fix to make on your branch.
+
+```bash
+gh run list --repo <upstream-repo> --branch <branch> \
+  --json name,conclusion,status
+```
+
+Distinguish it from a real failure by the conclusion string: `action_required`
+waits on a human, `completed` with a failing conclusion is yours.
+`gh pr checks` printing nothing is consistent with BOTH (no check has
+reported yet) and with a repo that has no CI configured — read the run list
+to tell them apart.
+
+These runs live in the UPSTREAM repo, not your fork: a `pull_request`
+workflow executes in the BASE repository. Querying your own fork shows
+nothing and can read as "CI never started" when it is in fact waiting.
+
+The honest report is "CI awaits maintainer approval of the fork PR's
+workflows" — not "green" (nothing ran) and not "failing" (nothing failed).
+
+**Before you report the wait, establish that YOU cannot clear it.** Approval
+requires write access on the upstream repo, which a fork owner does not
+have:
+
+```bash
+gh api repos/<upstream-repo> --jq '.permissions'    # push:false => cannot approve
+```
+
+With `push`, `admin` and `maintain` all false, the approve endpoint is a
+404 for your token and the wait is the maintainer's to end — say so instead
+of retrying an approval that cannot succeed. Two things still make the
+report useful rather than a dead end:
+
+- **Name the pending runs and their head SHA**, so the maintainer approving
+  them can see which commit they will run.
+- **Offer the fork-side equivalent.** `workflow_dispatch` on your OWN fork
+  against the same head SHA runs the same checks without the upstream's
+  approval gate. Be explicit that it is not the upstream's verdict — it is
+  the same workflow on the same commit, and it turns "waiting" into real
+  signal.
+
+**`gh pr checks` reporting nothing is NOT evidence that CI is healthy.**
+It prints nothing both when no check has reported yet and when the repo has
+no CI configured; the run list is what distinguishes them. A PR whose
+`mergeStateStatus` is BLOCKED while `mergeable` is MERGEABLE is blocked on
+a required check that has not reported — read the run list before calling
+that a content problem.
+
+---
+
 ## Auto-Fix Decision Tree
 
 ```

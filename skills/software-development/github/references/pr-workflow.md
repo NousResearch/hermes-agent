@@ -44,6 +44,38 @@ echo "Owner: $OWNER, Repo: $REPO"
 
 ## 1. Branch Creation
 
+### 1.0 Preflight the checkout BEFORE branching
+
+The recipe below assumes you are on a branch. Confirm it, and confirm the base
+is current, because both mistakes surface late — after the commit exists:
+
+```bash
+git rev-parse --abbrev-ref HEAD          # "HEAD" means DETACHED, not a branch
+git rev-list --count HEAD..origin/main   # how far the base is behind
+git status --porcelain                   # unrelated churn already in the tree
+```
+
+**A detached checkout is not a branch.** `git rev-parse --abbrev-ref HEAD`
+returning `HEAD` means the tree is parked on a commit — often a tag or a
+release snapshot — with no branch to carry a commit. A commit made there is
+unreferenced and will not reach the remote. Branch from `origin/main`, not
+from the detached commit: a detached base can be thousands of commits behind,
+so the tree you audited is not the tree the PR will be judged against.
+
+```bash
+git fetch origin
+git checkout -b <type>/<description> origin/main
+```
+
+**A local branch that is far behind `origin/main` is a stale base.** Measure
+the divergence first (`git rev-list --count <local>..origin/main`) and branch
+from `origin/main` when it is non-trivial — a PR opened against a base that
+is thousands of commits old carries a diff the reviewer cannot read.
+
+**Unrelated churn in the working tree is not yours to commit.** A modified
+lockfile or workspace manifest belongs to other work; note it, leave it
+unstaged, and stage only your own paths (`git add <path> …`, never `git add -A`).
+
 This part is pure `git` — identical either way:
 
 ```bash
@@ -95,6 +127,79 @@ Types: `feat`, `fix`, `refactor`, `docs`, `test`, `ci`, `chore`, `perf`
 ```bash
 git push -u origin HEAD
 ```
+
+### Check push access BEFORE promising a PR
+
+`git push` failing at the end of a completed task means the work is done but
+unreachable. Find out BEFORE the work, not after:
+
+```bash
+gh api repos/<owner>/<repo> --jq '.permissions.push'   # true = you can push
+gh repo view <owner>/<repo> --json parent --jq '.parent.nameWithOwner'  # fork state
+```
+
+Authenticated is not the same as authorized: a valid token on a repo you
+cannot write to still fails at push time. If push access is absent and no
+fork of the target exists, say so and offer to create one — creating a PUBLIC
+fork is a side effect the user should choose, not one to perform silently.
+A local commit on a branch is still the deliverable even when the push cannot
+happen; report it that way.
+
+### Create the Fork, Then Push To It
+
+When the target repo is not yours, fork it, push the branch to the FORK, and
+open the PR against the UPSTREAM:
+
+```bash
+gh repo fork <owner>/<repo> --clone=false   # fork only; no local clone
+git remote add fork https://github.com/<you>/<repo>.git
+git push -u fork <branch>
+gh pr create --repo <owner>/<repo> --head <you>:<branch> --base main
+```
+
+`gh repo fork` REJECTS the `--remote` flag when a repository argument is
+given (`the --remote flag is unsupported when a repository argument is
+provided`). That is a FLAG-PARSING error, not an auth or permission error -
+read it as such instead of re-authenticating. Pass `--clone=false` to fork
+without touching the working tree, and wire the remote yourself as a separate
+step.
+
+### The Push Gate Is Not The Commit Gate
+
+`git push` runs the repo's PRE-PUSH hook, which is a different gate set from
+the pre-commit hook - often stricter, and often the same checks CI runs
+(type checks, generated-file drift, lint configs pre-commit does not apply).
+A commit that hooks cleanly therefore proves nothing about the push: run the
+repo's own push gate, or the push fails on a finding you already had in
+front of you.
+
+### A Push That Touches a Workflow File Can Be Refused For A Missing OAuth Scope
+
+GitHub's OAuth tokens carry an explicit `workflow` scope, and a push whose
+tree adds or modifies `.github/workflows/**` is REJECTED without it. The
+refusal names the scope rather than the file, so it reads like an
+authentication problem when it is a permission one - and re-authenticating
+with the same scopes fails the same way.
+
+Switch TRANSPORT instead of editing the tree. An SSH key carries no OAuth
+scope, so the SAME branch and the SAME commit push unchanged:
+
+```bash
+git remote add ssh git@github.com:<owner>/<repo>.git
+git push -u ssh <branch>
+```
+
+Do not drop the workflow file from the commit to make the push legal: that
+removes content from the change to work around a transport limit. If no SSH
+key is configured, that is a separate setup step - state it rather than
+rewriting the branch to fit the token.
+
+### Hooks May Require an Activated Dev Environment
+
+Some repos' hooks refuse to run outside their dev environment and say so
+("run 'source ./activate' at the checkout root, then retry"). Source the
+repo's activation script in the SAME shell that runs the git command, or
+run the hook command through that activated shell.
 
 ### Create the PR
 
@@ -177,6 +282,95 @@ data = json.load(sys.stdin)
 for cr in data.get('check_runs', []):
     print(f\"  {cr['name']}: {cr['status']} / {cr['conclusion'] or 'pending'}\")"
 ```
+
+### A Fork PR's CI Is Not "Pending" — It Is `action_required`
+
+A PR opened from a fork into an upstream repo runs under GitHub's fork-PR
+gate: the workflow runs are CREATED but do not execute until a maintainer
+approves them. Every check then reports `conclusion: action_required`, and
+`gh pr checks` may print nothing at all because no check has produced a
+result yet.
+
+**`action_required` is neither green nor a failure.** No test ran, so there
+is nothing to debug and nothing to fix on your branch. Report it as "awaiting
+maintainer approval of the fork PR's workflows" — do not describe the PR as
+verified, green, or CI-passing, because the CI that would have verified it
+has not executed.
+
+Distinguish the states by reading the run list rather than inferring from an
+empty `gh pr checks`:
+
+```bash
+gh run list --repo <upstream-repo> --branch <branch> \
+  --json name,conclusion,status,headSha
+```
+
+- `action_required` — fork PR awaiting maintainer approval; nothing to fix.
+- `queued` / `in_progress` — approved and running; poll as usual.
+- `completed` with a failing conclusion — a real failure; read the logs.
+
+**The runs live in the UPSTREAM repo, not your fork.** A `pull_request`
+workflow executes in the BASE repository, so `gh run list` against your own
+fork shows nothing even while the upstream's runs are waiting. Query the
+repo you opened the PR against.
+
+**`mergeable: MERGEABLE` with `mergeStateStatus: BLOCKED` means the content
+merges but a required check has not passed.** A real conflict reports
+`mergeable: CONFLICTING`. Do not read MERGEABLE as "ready to merge" while
+the state is BLOCKED — for an `action_required` PR the blocker is the
+approval gate, and clearing it is the maintainer's action, not yours.
+
+### A PR Body Describes the Branch's FINAL State
+
+A PR body is a description of the diff a reviewer will read, so any later
+commit that changes what the body describes leaves it inaccurate. After
+amending, rebuilding, or re-basing content the body summarises, update the
+body in the same pass — reviewers read the body first and treat a stale
+description as a mismatch in the change itself.
+
+**Refresh the body from the BRANCH, not from the working tree.** A body
+refresh is only correct once the content it describes is actually on the
+branch: an UNCOMMITTED rewrite makes the body describe bytes the reviewer
+cannot fetch, which is worse than a stale body because it reads as accurate
+and points at nothing. Before editing the body, confirm the work is pushed
+(`git log --oneline HEAD..@{u}`, or compare the branch's SHA to
+`gh pr view --json headRefOid`), and read the branch's CURRENT content — the
+guide or file the body summarises — rather than the copy still sitting in
+your worktree.
+
+**Refresh the body AFTER the final commit, in the same pass.** The order is
+commit → push → body. A body edited before the last commit describes the
+previous generation, and the gap between the two is invisible to whoever
+reads the PR next.
+
+```bash
+gh pr edit <N> --body-file /path/to/body.md   # or --body "..."
+gh pr view <N> --json body --jq '.body'        # read it BACK and verify
+```
+
+Write the body to a FILE and pass `--body-file` rather than inlining it in
+a shell string: a long body with backticks, quotes and newlines is mangled
+by shell quoting, and the mangling is invisible until a reviewer reads it.
+Read the body back from the API after editing — the edit reports success
+whether or not the text arrived intact.
+
+### You Cannot Approve Your Own Fork PR — Check Permissions Before Offering
+
+Approving a fork PR's workflows needs write access to the UPSTREAM repo,
+which a fork owner does not have. Verify before promising anything:
+
+```bash
+gh api repos/<upstream-repo> --jq '.permissions'   # push: false => cannot approve
+gh api -X POST repos/<upstream-repo>/actions/runs/<RUN_ID>/approve   # 404 without write access
+```
+
+`permissions.push == false` and `admin`/`maintain` both false means the
+approval is a maintainer's action and nothing you can do changes it. Report
+that plainly, and offer the alternative that does not need it: trigger the
+workflow on YOUR OWN FORK with `workflow_dispatch` against the same head
+SHA, which runs without the upstream's approval gate. Say plainly that the
+fork's run is not the upstream's verdict — it is the same checks on the same
+commit, and it gives real signal while the upstream approval is pending.
 
 ### Poll Until Complete (git + curl)
 

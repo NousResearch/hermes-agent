@@ -52,9 +52,10 @@ def format_message(content: str) -> str:
     text = re.sub(r"(`[^`]+`)", lambda m: _ph(m.group(0)), text)
     # Headers (## Title) → *Title* (Chat has no header support).
     text = re.sub(r"^#{1,6}\s+(.+)$", lambda m: _ph(f"*{m.group(1).strip()}*"), text, flags=re.MULTILINE)
-    # ***text*** → *_text_*, then **text** → *text*. After a digit, ASCII letter or slash it is a power or a glob.
-    text = re.sub(r"(?<![A-Za-z0-9/])\*\*\*(.+?)\*\*\*", lambda m: _ph(f"*_{m.group(1)}_*"), text)
-    text = re.sub(r"(?<![A-Za-z0-9/])\*\*(.+?)\*\*", lambda m: _ph(f"*{m.group(1)}*"), text)
+    # ***text*** → *_text_*, then **text** → *text*. After a digit, ASCII letter or slash it is a power or a glob,
+    # and stars with a space inside them are an operator, as in standard Markdown.
+    text = re.sub(r"(?<![A-Za-z0-9/])\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*", lambda m: _ph(f"*_{m.group(1)}_*"), text)
+    text = re.sub(r"(?<![A-Za-z0-9/])\*\*(?=\S)(.+?)(?<=\S)\*\*", lambda m: _ph(f"*{m.group(1)}*"), text)
     # [text](url) → <url|text> (Slack-style angle-bracket).
     text = re.sub(
         r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)",

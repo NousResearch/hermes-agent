@@ -15,6 +15,10 @@ _USAGE_EXIT = 2
 _FAILURE_EXIT = 1
 _SUCCESS_EXIT = 0
 
+# Stdin by name, as scripts pass it (``cmd | hermes send --file /dev/stdin``): the same as ``--file -``. The
+# read guard refuses device paths because an agent's file tool would hang on them.
+_STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+
 
 def _fail(msg: str, exit_code: int | None = None) -> int:
     """Print ``msg`` to stderr; exit with ``exit_code`` when given, else return ``_FAILURE_EXIT``."""
@@ -32,8 +36,11 @@ def _refuse_denied_read(file_path: str) -> None:
     ``hermes -p <profile> send`` must not let it publish another profile's secrets (#169416)."""
     from agent.file_safety import get_read_block_error
 
-    # The guard resolves relative paths against the process cwd, so hand it an absolute path.
-    blocked = get_read_block_error(str(Path(file_path).expanduser().absolute()))
+    if file_path in _STDIN_PATHS:
+        return
+    # Absolute, because the guard resolves relative paths against the process cwd and expands a leading
+    # ``~``, which the read below takes literally.
+    blocked = get_read_block_error(str(Path(file_path).absolute()))
     if blocked:
         _fail(f"hermes send: --file refused. {blocked}", _USAGE_EXIT)
 

@@ -8,6 +8,9 @@ project ``.env`` must be refused the same way ``read_file`` refuses it. Plain fi
 from __future__ import annotations
 
 import io
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -77,3 +80,39 @@ def test_stdin_dash_is_not_checked(monkeypatch):
     monkeypatch.setattr(send_cmd.sys, "stdin", io.StringIO("piped body"))
 
     assert send_cmd._read_message_body(None, "-") == "piped body"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("name", ["/dev/stdin", "/dev/fd/0"])
+def test_stdin_by_device_name_is_still_read(name):
+    """``cmd | hermes send --file /dev/stdin`` in a script keeps working."""
+    done = subprocess.run(
+        [sys.executable, "-c", "import sys; from hermes_cli import send_cmd; "
+                               "print(send_cmd._read_message_body(None, sys.argv[1]))", name],
+        input="piped body", capture_output=True, text=True, timeout=60, check=False)
+
+    assert (done.returncode, done.stdout) == (0, "piped body\n"), done.stderr
+
+
+@pytest.mark.platforms("posix")
+def test_pipe_from_process_substitution_is_still_read():
+    """``--file <(cmd)`` hands over ``/dev/fd/N``."""
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, b"piped body")
+        os.close(writer)
+        assert send_cmd._read_message_body(None, f"/dev/fd/{reader}") == "piped body"
+    finally:
+        os.close(reader)
+
+
+def test_leading_tilde_is_judged_as_the_file_that_is_read(fake_home, tmp_path, monkeypatch):
+    """``--file`` does not expand ``~``, so a local ``~`` folder is not the user's home."""
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    (fake_home / "auth.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "~").mkdir()
+    (tmp_path / "~" / "auth.json").write_text("local notes", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert send_cmd._read_message_body(None, "~/auth.json") == "local notes"

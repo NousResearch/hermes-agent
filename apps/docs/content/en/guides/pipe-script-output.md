@@ -65,7 +65,7 @@ hermes send --to whatsapp:GROUP@g.us --mention 15551234567 "@15551234567 hello"
 |------|-------------|
 | `-t, --to TARGET` | Destination. See [target formats](#target-formats). |
 | `message` (positional) | Message text. Omit to read from `--file` or stdin. |
-| `-f, --file PATH` | Read the body from a file. `--file -` forces stdin. |
+| `-f, --file PATH` | Read the body from a file. `--file -` forces stdin. Credential files such as `.env` and `auth.json` are refused. |
 | `-s, --subject LINE` | Prepend a header/subject line before the body. |
 | `-l, --list` | List available targets. Optional positional platform filter. |
 | `-q, --quiet` | No stdout on success (exit code only — ideal for scripts). |

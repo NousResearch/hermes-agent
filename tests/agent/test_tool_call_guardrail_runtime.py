@@ -616,3 +616,28 @@ def test_identical_failures_never_count_toward_the_same_tool_failure_halt(exact_
 
     assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
     assert dispatched == len(calls) - (1 if exact_failure == 5 else 2)
+
+
+def test_concurrent_path_emits_turn_volume_warning_exactly_once():
+    agent = _make_agent(
+        "web_search",
+        config={"tool_loop_guardrails": {"warn_after": {"turn_volume": 3}}},
+    )
+    calls = [
+        _mock_tool_call("web_search", json.dumps({"query": f"q{i}"}), f"c-{i}")
+        for i in range(3)
+    ]
+    msg = SimpleNamespace(content="", tool_calls=calls)
+    messages = []
+
+    def fake_handle(name, args, task_id, **kwargs):
+        return json.dumps({"ok": args["query"]})
+
+    with patch("tools.calls.handle_function_call", side_effect=fake_handle):
+        agent._execute_tool_calls_concurrent(msg, messages, "task-1")
+
+    assert len(messages) == 3
+    volume_hits = [m for m in messages if "turn_volume_warning" in m["content"]]
+    assert len(volume_hits) == 1
+    assert "Tool loop warning" in volume_hits[0]["content"]
+    assert agent._tool_guardrail_halt_decision is None

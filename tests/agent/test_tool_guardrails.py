@@ -46,6 +46,7 @@ def test_config_parses_nested_warn_and_hard_stop_thresholds():
                 "exact_failure": 3,
                 "same_tool_failure": 4,
                 "idempotent_no_progress": 5,
+                "turn_volume": 30,
             },
             "hard_stop_after": {
                 "exact_failure": 6,
@@ -63,6 +64,11 @@ def test_config_parses_nested_warn_and_hard_stop_thresholds():
     assert cfg.exact_failure_block_after == 6
     assert cfg.same_tool_failure_halt_after == 7
     assert cfg.no_progress_block_after == 8
+    assert cfg.turn_volume_warn_after == 30
+
+
+def test_default_turn_volume_warn_after_is_25():
+    assert ToolCallGuardrailConfig().turn_volume_warn_after == 25
 
 
 def test_gateway_platform_defaults_to_hard_stop_without_changing_interactive_defaults():
@@ -561,3 +567,55 @@ def test_rate_limited_retry_is_not_a_replay_but_stays_bounded(result, throttled,
             break
     else:
         raise AssertionError("a permanently failing endpoint must still halt or block")
+
+
+def test_turn_volume_warns_once_per_turn_and_resets_at_turn_boundary():
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(turn_volume_warn_after=3)
+    )
+
+    first = controller.after_call("web_search", {"query": "q1"}, "r1", failed=False)
+    second = controller.after_call("terminal", {"command": "c1"}, '{"exit_code":0}', failed=False)
+    third = controller.after_call("write_file", {"path": "/tmp/a", "content": "x"}, "ok", failed=False)
+    fourth = controller.after_call("web_search", {"query": "q2"}, "r2", failed=False)
+
+    assert [first.action, second.action] == ["allow", "allow"]
+    assert third.action == "warn"
+    assert third.code == "turn_volume_warning"
+    assert third.count == 3
+    # Only once per turn — subsequent calls stay allow.
+    assert fourth.action == "allow"
+    assert controller.halt_decision is None
+
+    controller.reset_for_turn()
+    after_reset = controller.after_call("web_search", {"query": "q3"}, "r3", failed=False)
+    assert after_reset.action == "allow"
+
+
+def test_turn_volume_counts_failed_calls_too():
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(
+            turn_volume_warn_after=2,
+            exact_failure_warn_after=99,
+            same_tool_failure_warn_after=99,
+        )
+    )
+
+    first = controller.after_call("terminal", {"command": "a"}, '{"exit_code":1}', failed=True)
+    second = controller.after_call("terminal", {"command": "b"}, '{"exit_code":1}', failed=True)
+
+    assert first.action == "allow"
+    assert second.action == "warn"
+    assert second.code == "turn_volume_warning"
+
+
+def test_warnings_disabled_suppresses_turn_volume_warning():
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(warnings_enabled=False, turn_volume_warn_after=2)
+    )
+
+    for i in range(4):
+        decision = controller.after_call(
+            "terminal", {"command": f"c{i}"}, '{"exit_code":0}', failed=False
+        )
+        assert decision.action == "allow"

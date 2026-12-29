@@ -117,7 +117,7 @@ export const en: Translations = {
     dismiss: "Dismiss",
     sharedMetricsTitle: "Help improve Hermes?",
     sharedMetricsBody:
-      "Shared metrics are bounded counters, never prompts, files, paths or error text. Sharing sends them to Nous once a day.",
+      "Shared metrics are bounded counters, including Desktop layout (classic or redesigned interface, saved sidebar style, interface density and session list density, including defaults). Sharing sends counts to Nous daily, never prompts, files, paths or error text.",
     sharedMetricsReaskBody:
       "Asking once more: an earlier version could save \"No thanks\" before you saw this question.",
     sharedMetricsShare: "Share with Nous",
@@ -277,7 +277,6 @@ export const en: Translations = {
 
   models: {
     modelsUsed: "Models Used",
-    estimatedCost: "Est. Cost",
     tokens: "tokens",
     sessions: "sessions",
     avgPerSession: "avg/session",
@@ -967,6 +966,12 @@ export const en: Translations = {
       confirmTitle: "Delete task?",
       confirmManyTitle: "Delete {n} tasks?",
     },
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Your previous sign-in to ${name} is still in use.`,
+    keep: "Keep",
+    signOut: "Sign out",
+    signedOut: (name: string) => `Signed out of ${name}.`,
   },
   channelsCatalog: {
     title: "Available to install",

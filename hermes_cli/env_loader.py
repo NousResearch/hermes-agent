@@ -26,6 +26,7 @@ from hermes_cli.dotenv_parser import (
     parse_dotenv_file as _parse_dotenv_file,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
 )
+from home_retirement import on_retire
 from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
@@ -455,6 +456,9 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         _APPLIED_HOMES.discard(home_key)
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+
+
+on_retire(reset_secret_source_cache)
 
 
 def format_secret_source_suffix(env_var: str) -> str:
@@ -1220,8 +1224,8 @@ def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None 
     semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``;
     config.yaml's ``${VAR}`` refs then read it too. Unless a gateway runner lives in this process, its
     ``TERMINAL_CWD`` is kept: it is the folder the CLI selected (its launch dir for a local backend, ``-w``,
-    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign (the
-    CLI imports it on every chat turn), and it is never imported here (its import reloads ``.env`` itself)."""
+    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign
+    of a runner, and it is never imported here (its import reloads ``.env`` itself)."""
     runner = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)()
     cwd = None if env is None or runner is not None else env.get("TERMINAL_CWD")
     try:

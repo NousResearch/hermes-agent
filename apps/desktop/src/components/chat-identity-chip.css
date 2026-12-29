@@ -13,6 +13,22 @@
   pointer-events: none;
 }
 
+/* When a scheduled cron report opens the thread on the left edge, clear the floating
+   agent identity chip so the pill never overlaps the report's title or heading. */
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  > [data-slot='aui_message-group']:first-child
+  > :first-child
+  > [data-slot='aui_scheduled-report']:first-child,
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  > [data-slot='aui_message-group']:first-child
+  > [data-slot='aui_system-message-root']:first-child
+  > div:first-child
+  > [data-slot='aui_scheduled-report']:first-child {
+  padding-block-start: calc(var(--portal-space-compact) + 2rem + var(--portal-space-tight));
+}
+
 /* Simple mode mounts the chip in the 44px top band beside the panel toggle, so
    it shares that row instead of floating over the first message. The band is a
    flex-start row, so the chip's host already leads it; the host shrinks (the

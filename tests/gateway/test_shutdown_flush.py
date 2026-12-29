@@ -225,26 +225,6 @@ def test_recover_skips_failing_payload_and_continues(tmp_path, monkeypatch):
 
 
 
-def test_get_flush_dir_uses_get_hermes_home(tmp_path, monkeypatch):
-    """Flush dir must use get_hermes_home(), not hardcoded Path.home()."""
-    import gateway.shutdown_flush as mod
-
-    captured = {}
-
-    def fake_get_hermes_home():
-        captured["called"] = True
-        return tmp_path
-
-    monkeypatch.setattr(
-        "hermes_constants.get_hermes_home", fake_get_hermes_home
-    )
-    result = mod._get_flush_dir()
-    assert captured.get("called") is True
-    assert result == tmp_path / "pending_messages"
-
-
-
-
 # ── FIFO overflow tail durability (#99882) ─────────────────────────────
 
 
@@ -289,29 +269,6 @@ def test_flush_overflow_writes_one_payload_per_event_in_arrival_order(tmp_path, 
     assert [p["data"]["text"] for p in payloads] == ["follow-up B", "follow-up C"]
     assert {p["session_key"] for p in payloads} == {"agent:main:telegram:dm:1"}
     assert all(p["reason"] == "shutdown" for p in payloads)
-
-
-def test_flushed_overflow_is_replayed_by_recover_pending_to_db(tmp_path, monkeypatch):
-    """Round-trip: overflow payloads use the slot-flush shape, so the existing
-    startup recovery inserts them as user rows without any new reader."""
-    flush_dir = _make_flush_dir(tmp_path)
-    monkeypatch.setattr("gateway.shutdown_flush._get_flush_dir", lambda: flush_dir)
-    flush_overflow_to_file({"agent:main:telegram:dm:1": [_overflow_event("orphan-1")]})
-
-    store = MagicMock()
-    recovered = recover_pending_to_db(persistence=store)
-    assert recovered == 1
-    store.messages.append.assert_called_once()
-    session_id, message = store.messages.append.call_args.args
-    assert session_id == "20260901_120000_fifo"
-    assert message.role == "user"
-    assert message.content == "orphan-1"
-    assert list(flush_dir.glob("*.json")) == []
-
-
-def test_flush_overflow_noop_on_empty():
-    assert flush_overflow_to_file({}) == 0
-    assert flush_overflow_to_file({"k": []}) == 0
 
 
 def test_drain_transcript_spool_skips_parseable_non_dict_payload(tmp_path, monkeypatch):

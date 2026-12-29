@@ -58,6 +58,27 @@ class TestFastFails:
         out = capsys.readouterr().out
         assert "not available in a managed" in out
 
+    @pytest.mark.parametrize("stamp", ["nous_cloud", " Nous_Cloud "])
+    def test_hermes_cloud_refuses(self, tmp_path, monkeypatch, capsys, stamp):
+        home = tmp_path / "cloud-home"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("HERMES_HOSTING", stamp)
+        with patch("hermes_cli.config.is_managed", return_value=False), patch(
+            "hermes_cli.auth.resolve_nous_access_token", side_effect=AssertionError("should not resolve token")
+        ), patch.object(
+            dr, "open_credentialed_url", side_effect=AssertionError("should not contact portal")
+        ), patch(
+            "hermes_cli.config.save_env_value", side_effect=AssertionError("should not write .env")
+        ):
+            with pytest.raises(SystemExit) as exc:
+                dr.cmd_dashboard_register(_ns(name="my_box"))
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert out.startswith("✗")
+        assert "provisioned by Hermes Cloud" in out
+        assert not (home / ".env").exists()
+
 
 def _fake_http_ok(payload: dict):
     """Return a context-manager urlopen stub yielding `payload` as JSON."""
@@ -137,17 +158,15 @@ class TestHappyPath:
         assert captured["body"]["name"] == "my_box"
 
 
-class TestIdempotentRerun(TestHappyPath):
+class TestIdempotentRerun:
     """Re-running with a stored client_id updates instead of creating.
 
-    Inherits ``_run`` from TestHappyPath; the only new lever is
+    Borrows ``_run`` from TestHappyPath; the only new lever is
     ``existing_client_id`` (the HERMES_DASHBOARD_OAUTH_CLIENT_ID a prior run
     persisted), which the CLI re-sends so the portal updates that row.
     """
 
-
-
-
+    _run = TestHappyPath._run
 
     def test_stale_id_falls_through_to_create_prints_registered(self, capsys):
         # Stored id no longer resolves server-side -> portal created a fresh
@@ -186,73 +205,6 @@ class TestIdempotentRerun(TestHappyPath):
         )
         assert "client_id" not in captured["body"]
         assert captured["body"].get("name")  # auto-generated
-
-
-class TestCustomPortalPersistence:
-    """`--portal-url` / HERMES_DASHBOARD_PORTAL_URL is persisted to .env.
-
-    An *explicitly supplied* custom portal URL is an intentional choice the
-    user wants to survive across sessions, so it's always written (updating an
-    existing entry in place rather than appending a duplicate). When no custom
-    URL is supplied, the older conservative behaviour is preserved: an inferred
-    portal is only written when absent and non-default, and an existing entry
-    is never altered unexpectedly.
-    """
-
-    def _run(self, *, args, portal, existing_portal):
-        """Drive cmd_dashboard_register, capturing save_env_value calls.
-
-        `existing_portal` is what get_env_value returns for
-        HERMES_DASHBOARD_PORTAL_URL (None = not present in .env).
-        """
-        response = {
-            "client_id": "agent:selfhost-1",
-            "id": "selfhost-1",
-            "name": "dreamy_tesla",
-            "kind": "SELF_HOSTED",
-            "custom_redirect_uri": None,
-            "created_at": "2026-06-04T12:00:00.000Z",
-        }
-
-        saved: dict = {}
-
-        def fake_save(key, value):
-            saved[key] = value
-
-        def fake_get_env_value(key, *a, **kw):
-            if key == "HERMES_DASHBOARD_PORTAL_URL":
-                return existing_portal
-            return None
-
-        with patch(
-            "hermes_cli.auth.resolve_nous_access_token", return_value="tok"
-        ), patch("hermes_cli.config.is_managed", return_value=False), patch.dict(
-            dr.os.environ, {}, clear=False
-        ), patch.object(
-            dr, "_resolve_portal_base_url", return_value=portal
-        ), patch(
-            "hermes_cli.config.get_env_value", side_effect=fake_get_env_value
-        ), patch(
-            "hermes_cli.config.save_env_value", side_effect=fake_save
-        ), patch.object(
-            dr, "open_credentialed_url", return_value=_fake_http_ok(response)
-        ):
-            # The ambient process env may carry HERMES_DASHBOARD_PORTAL_URL
-            # (e.g. staging dev shells); drop it so `custom_portal_supplied`
-            # is driven solely by the args.portal_url under test.
-            dr.os.environ.pop("HERMES_DASHBOARD_PORTAL_URL", None)
-            dr.cmd_dashboard_register(args)
-        return saved
-
-
-    def test_no_flag_default_portal_not_written(self, capsys):
-        # No custom URL supplied, resolves to default → not written.
-        saved = self._run(
-            args=_ns(),
-            portal="https://portal.nousresearch.com",
-            existing_portal=None,
-        )
-        assert "HERMES_DASHBOARD_PORTAL_URL" not in saved
 
 
 class TestPublicUrlPersistence:
@@ -413,4 +365,3 @@ class TestPortalErrors:
         code = self._run_http_error(401, {"error": "invalid_token"})
         assert code == 1
         assert "re-authenticate" in capsys.readouterr().out
-

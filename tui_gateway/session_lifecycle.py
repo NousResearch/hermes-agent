@@ -47,14 +47,15 @@ def _start_session_work(target, *, name: str, session: dict | None = None):
 
 
 def _notify_session_boundary(
-    event_type: str, session_id: str | None, platform: str | None = None, *,
+    event_type: str, session_id: str | None, platform: str | None = None, reason: str | None = None, *,
     old_session_id: str | None = None, new_session_id: str | None = None,
 ) -> list[str]:
     """Fire session lifecycle hooks with CLI parity; returns plugin ``on_session_finalize`` user messages."""
     with contextlib.suppress(Exception):
         from hermes_cli.lifecycle import finalize_session, invoke_hook, session_end_messages
         if event_type == "on_session_finalize":
-            return session_end_messages(finalize_session(session_id=session_id, platform=_resolve_agent_platform(platform)))
+            return session_end_messages(finalize_session(
+                session_id=session_id, platform=_resolve_agent_platform(platform), reason=reason))
         transition = ({"old_session_id": old_session_id, "new_session_id": new_session_id}
                       if event_type == "on_session_reset" else {})
         invoke_hook(event_type, session_id=session_id, platform=_resolve_agent_platform(platform), **transition)
@@ -446,6 +447,14 @@ def _transfer_active_session_slot(sid: str, session: dict, *, new_session_id: st
     return True
 
 
+def _adopt_continuation_key(session: dict, new_key: str) -> None:
+    """Anchor ``session`` on its compression continuation, remembering each key it left: results still keyed on one
+    belong to this tab, and routing reads that here when the profile store cannot answer."""
+    if old_key := str(session.get("session_key") or ""):
+        session.setdefault("_rotated_from", set()).add(old_key)
+    session["session_key"] = new_key
+
+
 # Sources this backend must never end in state.db: the messaging gateway owns those sessions and the TUI is only
 # a viewer (ending one causes the Groundhog Day loop, see _finalize_session). Self-created/CLI sources are NOT gateway-owned.
 # Sources the TUI backend itself creates ("tui", plus whatever a client passes as its own ``source``) and
@@ -466,7 +475,10 @@ def _is_gateway_owned_source(source: str) -> bool:
         Platform(src)  # raises ValueError for arbitrary non-platform strings
         return True
     except Exception:
-        return False
+        # A platform that left core is a Platform only where its plugin is loaded. This backend may not have it
+        # (another profile's plugin, or not installed yet), and its chats are still the gateway's.
+        from hermes_cli.left_core_migration import LEFT_CORE
+        return any(row.platform == src for row in LEFT_CORE)
 
 
 def _lifecycle_own_sid(session: dict, sid_hint: str = "") -> str:
@@ -535,7 +547,8 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
                 agent.commit_memory_session(history)
         # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have
         # no client. Inside the scope: finalize plugins read the session's secrets, which fail closed unscoped.
-        session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
+        session["_end_msgs"] = _notify_session_boundary(
+            "on_session_finalize", session_id, _session_source(session), end_reason) or []
     # End the state.db row so it doesn't linger as a ghost in /resume. Use session_id (agent.session_id), not
     # session_key: after compression the key may be the stale ended parent while session_id is the live continuation.
     # Fix for #20001.

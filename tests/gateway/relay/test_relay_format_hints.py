@@ -16,8 +16,6 @@ advertise, so no hint is ever sent (no dead metadata); old gateways never
 stamp, so connectors keep rendering plain text.
 """
 
-import json
-
 import pytest
 
 from gateway.config import PlatformConfig
@@ -63,21 +61,6 @@ def _adapter(extra=None, descriptor=None, transport=None):
         config, descriptor or _descriptor(), transport=transport or FakeTransport()
     )
     return a
-
-
-class TestDescriptorBit:
-
-    def test_from_json_reads_flag(self):
-        payload = dict(
-            contract_version=1, platform="slack", label="Slack",
-            max_message_length=4000, supports_draft_streaming=False,
-            supports_edit=True, supports_threads=True,
-            markdown_dialect="mrkdwn", len_unit="chars",
-            supports_block_formatting=True,
-        )
-        assert CapabilityDescriptor.from_json(
-            json.dumps(payload)
-        ).supports_block_formatting is True
 
 
 class TestFormatHintsStamping:

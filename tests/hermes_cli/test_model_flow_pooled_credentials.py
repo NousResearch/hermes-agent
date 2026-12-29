@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from hermes_cli.auth import PROVIDER_REGISTRY
-from hermes_cli.model_setup_flows_common import _existing_api_key_for_model_flow
-
 
 class _PoolEntry:
     access_token = "pool-secret"
@@ -19,18 +16,6 @@ class _AvailablePool:
 
     def peek(self):
         return _PoolEntry()
-
-
-class _ExhaustedPool:
-    def has_credentials(self) -> bool:
-        return True
-
-    def peek(self):
-        return None
-
-
-
-
 
 
 def test_generic_api_key_flow_passes_pool_key_to_existing_key_prompt(monkeypatch):

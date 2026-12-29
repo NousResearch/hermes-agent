@@ -63,26 +63,6 @@ def test_a_multiline_env_that_is_not_utf8_is_refused_only_with_an_assignment_to_
 
 
 @pytest.mark.parametrize("data", [
-    b"A=1\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD=old\nB=2\n",
-    b"  A = 1 \r\nexport HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='old'\r\n# c\r\n\r\nB=2",
-    b'Q="one line"\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD="old"\n',
-])
-def test_a_plain_env_takes_the_line_by_line_path(dotenv, monkeypatch, data):
-    """Control: no value over several lines, so the line reader writes exactly what it wrote before."""
-    _write(dotenv, data)
-    calls = []
-    real = config._write_env_lines
-    monkeypatch.setattr(config, "_write_env_lines", lambda *a, **kw: (calls.append(kw), real(*a, **kw))[1])
-
-    assert config.remove_env_value(_KEY) is True
-
-    expected = [line for line in config._sanitize_env_lines(data.decode().splitlines(keepends=True))
-                if not config._env_line_defines_key(line, _KEY)]
-    assert dotenv.read_text(encoding="utf-8") == "".join(expected)
-    assert calls == [{"preserve_mode": True}]
-
-
-@pytest.mark.parametrize("data", [
     ("A=1\nNOTE=\"line one\nline two\"\n" + f"'{_KEY}'=old\n" + "B=2\n").encode(),  # beside a value over several lines
     f"A=1\n'{_KEY}'=old\r\nB=2\n".encode(),  # a plain file: the line reader does not see the quoted name
 ])

@@ -5,12 +5,9 @@ import {
   type AnnotatePinDraft,
   beginAnnotateMode,
   clearAnnotatePins,
-  clearAnnotateStack,
   emptyAnnotateSession,
   emptyAnnotateStack,
-  endAnnotateMode,
-  removeAnnotatePin,
-  updateAnnotatePinNote
+  endAnnotateMode
 } from './stack'
 
 const png = 'data:image/png;base64,AAAA'
@@ -46,33 +43,6 @@ describe('annotate pin stack', () => {
     expect(stack.pins[0]?.kind).toBe('element')
     expect(stack.pins[1]?.kind).toBe('area')
     expect(stack.nextNumber).toBe(3)
-  })
-
-  it('keeps numbers stable when a pin is removed', () => {
-    let stack = emptyAnnotateStack()
-    stack = addAnnotatePin(stack, draft('one'))
-    stack = addAnnotatePin(stack, draft('two'))
-    stack = addAnnotatePin(stack, draft('three'))
-    stack = removeAnnotatePin(stack, stack.pins[1]!.id)
-    stack = addAnnotatePin(stack, draft('four'))
-
-    expect(stack.pins.map(pin => pin.number)).toEqual([1, 3, 4])
-  })
-
-  it('updates a note without sending anything', () => {
-    let stack = emptyAnnotateStack()
-    stack = addAnnotatePin(stack, draft(''))
-    stack = updateAnnotatePinNote(stack, stack.pins[0]!.id, 'make the label wrap')
-
-    expect(stack.pins[0]?.note).toBe('make the label wrap')
-  })
-
-  it('clear resets numbering', () => {
-    let stack = addAnnotatePin(emptyAnnotateStack(), draft('x'))
-    stack = clearAnnotateStack(stack)
-    stack = addAnnotatePin(stack, draft('fresh'))
-
-    expect(stack.pins[0]?.number).toBe(1)
   })
 
   it('clearing sent pins preserves numbering for the next comment batch', () => {

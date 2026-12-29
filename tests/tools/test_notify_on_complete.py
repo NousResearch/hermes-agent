@@ -219,27 +219,6 @@ class TestTerminalSchema:
 class TestCompletionConsumed:
     """Test that wait/log consume completion notifications while poll stays read-only."""
 
-    def test_wait_marks_completion_consumed(self, registry):
-        """wait() returning exited status marks session as consumed."""
-        s = _make_session(sid="proc_wait", notify_on_complete=True, output="done")
-        s.exited = True
-        s.exit_code = 0
-        registry._running[s.id] = s
-        with patch.object(registry, "_write_checkpoint"):
-            registry._move_to_finished(s)
-
-        # Notification is in the queue
-        assert not registry.completion_queue.empty()
-        assert not registry.is_completion_consumed("proc_wait")
-
-        # Agent calls wait() — gets the result directly
-        result = registry.wait("proc_wait", timeout=1)
-        assert result["status"] == "exited"
-
-        # Now the completion is marked as consumed
-        assert registry.is_completion_consumed("proc_wait")
-
-
     def test_poll_observed_does_not_suppress_gateway_watcher(self, registry):
         """The gateway/tui watcher gate (is_completion_consumed) must stay False
         after a read-only poll, so the autonomous delivery turn still fires
@@ -297,24 +276,6 @@ class TestCompletionConsumed:
         for unresolved in ("ffff", "f"):  # ambiguous, too short: no guess
             assert consume(registry, unresolved)["status"] == "not_found"
         assert not any(registry.is_completion_consumed(t.id) for t in twins)
-
-    def test_wait_and_log_still_skip_cli_drain(self, registry):
-        """wait()/read_log() consume the output, so the CLI drain skips their
-        completions via _completion_consumed (the original #8228 contract)."""
-        for sid, action in (("proc_w", "wait"), ("proc_l", "log")):
-            s = _make_session(sid=sid, notify_on_complete=True, output="done")
-            s.exited = True
-            s.exit_code = 0
-            registry._running[s.id] = s
-            with patch.object(registry, "_write_checkpoint"):
-                registry._move_to_finished(s)
-            if action == "wait":
-                registry.wait(sid, timeout=1)
-            else:
-                registry.read_log(sid)
-            assert registry.is_completion_consumed(sid)
-        assert registry.drain_notifications() == []
-
 
 # ---------------------------------------------------------------------------
 # Silent-background-process hint

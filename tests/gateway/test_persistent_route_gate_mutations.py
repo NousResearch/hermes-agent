@@ -122,5 +122,11 @@ def test_launch_override_persistent_is_route_gated(model, ok):
         _apply_launch_overrides({'model': model, 'reasoning': 'persistent'}, config)
         assert config['agent']['reasoning_effort'] == 'persistent'
     else:
-        with pytest.raises(AuthorityRefusal):
-            _apply_launch_overrides({'model': model, 'reasoning': 'persistent'}, config)
+        from gateway.session_controls import _refusal_data
+
+        for overrides, expected in [({}, None), ({model: 'low'}, 'low'), ({model: False}, 'none'),
+                                    ({model: 'persistent'}, None)]:
+            config['agent'] = {'reasoning_effort': 'persistent', 'reasoning_overrides': overrides}
+            with pytest.raises(AuthorityRefusal) as exc:
+                _apply_launch_overrides({'model': model, 'reasoning': 'persistent'}, config)
+            assert _refusal_data(exc.value).get('model_reasoning_effort') == expected

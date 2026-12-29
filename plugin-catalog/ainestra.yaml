@@ -1,0 +1,33 @@
+name: ainestra
+title: Ainestra Cloud
+repo: https://github.com/AthrunChen/hermes-provider-ainestra
+sha: 33b4e381eff01f4a6b7929d402acaa9419647375
+subdir: ainestra
+version: "1.0.1"
+description: >-
+  Ainestra Cloud as a Hermes model provider (`--provider ainestra` or Ainestra Cloud in
+  `hermes model`): OpenAI-compatible multi-model gateway at https://api.ainestracloud.com/v1
+  with DeepSeek V4 Pro, GPT-5.6 Sol/Terra, GLM-5.2, Kimi K3, and multi-group
+  `<route_slug>/<model>` routing. The `/model` picker delegates live `GET /v1/models`
+  discovery to Hermes and filters out non-chat media/embedding routes by model leaf so group
+  prefixes are preserved. Disclosure: registers one model provider profile via `hermes_sdk`
+  and nothing else (no tools, hooks, middleware, commands, shell execution, local file access,
+  or background daemons); prompts, conversation history, tool schemas/results, attached images,
+  and `/v1/models` requests are sent by Hermes directly to https://api.ainestracloud.com/v1
+  (or `AINESTRA_BASE_URL`) using `AINESTRA_API_KEY`; usage is billed to your Ainestra Cloud
+  account under https://ainestracloud.com/terms/ and https://ainestracloud.com/privacy/;
+  the plugin makes no network calls of its own, collects no telemetry, performs no
+  self-updates, declares zero external Python dependencies, and is submitted by the Ainestra
+  Cloud team.
+maintainer: Ainestra Cloud
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://docs.ainestracloud.com/en/getting-started/overview/
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - AINESTRA_API_KEY

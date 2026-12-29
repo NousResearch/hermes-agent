@@ -31,10 +31,13 @@ class AutomaticPrompt(str):
 
     verify_at: float = 0.0
     human_text: str = ""
+    typed: bool = False  # a person asked for this turn: a command they typed built it (``/goal``, ``/plan``, ``/retry``)
 
     def __new__(cls, text, *, verify_at=0.0, human_text=""):
         item = super().__new__(cls, text)
         item.verify_at, item.human_text = verify_at, human_text
+        origin = _slash_origin.get()
+        item.typed = bool(human_text or (origin.typed if isinstance(origin, AutomaticPrompt) else origin))
         return item
 
 
@@ -58,7 +61,9 @@ def preserve_slash_origin(dispatch):
 def queued_text(text, source=None):
     origin = _slash_origin.get() if source is None else source
     if isinstance(origin, AutomaticPrompt):
-        return AutomaticPrompt(text)
+        item = AutomaticPrompt(text)
+        item.typed = origin.typed
+        return item
     return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None))
 
 
@@ -66,25 +71,28 @@ class GoalReminder(AutomaticPrompt):
     """Only automatic queue entries are revocable; identical user text is still a user message."""
 
     owner: tuple
+    objective: str
 
     def __new__(cls, text, mgr, *, verify_at=0.0):
         item = super().__new__(cls, text, verify_at=verify_at)
         item.owner = (mgr.session_id, mgr.state.created_at, mgr.state.round)
+        item.objective = mgr.state.goal
         return item
 
     def resolve(self, mgr):
         # The preceding slash command or another viewer may have changed the goal.
         if mgr is None:
             return None
+        mgr.refresh()
         if self.verify_at:
-            mgr.refresh()
             if not (mgr.awaiting_user() and mgr.state.blocker_verify_pending
                     and mgr.state.next_blocker_check_at == self.verify_at):
                 return None
         elif mgr.is_waiting(resuming=True) or not mgr.is_active():
             return None
         if self.owner == (mgr.session_id, mgr.state.created_at, mgr.state.round):
-            return str(self)
+            # Keep the original gate diagnostics or blocker instructions, even for multiline goals.
+            return str(self).replace(f"\nGoal: {self.objective}\n", f"\nGoal: {mgr.state.goal}\n", 1)
         return None
 
 
@@ -635,6 +643,7 @@ class CLILoopsMixin:
         # agent runs, push into its pending_steer slot (drained by _execute_tool_calls_*
         # into the next tool result); otherwise fall back to /queue semantics.
         from cli import _cprint, _slash_args
+        from hermes_cli.gateway_agent import CONSUMED_CORRECTIONS
         payload = _slash_args(cmd_original)
         if not payload:
             _cprint(f"  {t('cli.steer.usage')}")
@@ -644,12 +653,12 @@ class CLILoopsMixin:
             except Exception as exc:
                 _cprint(f"  {t('cli.steer.failed', error=exc)}")
             else:
-                if accepted == "voice_stopped":  # TUI-26: the owner ended the voice chat; consumed
+                if accepted in CONSUMED_CORRECTIONS:  # consumed or outcome unknown (notice printed)
                     pass
                 elif accepted:
                     _cprint(f"  {t('cli.steer.queued', preview=_preview(payload))}")
-                else:
-                    _cprint(f"  {t('cli.steer.rejected_empty')}")
+                else:  # provably not taken (the turn is past its last tool call): runs as the next message
+                    self._queue_enqueue(payload)
         else:
             self._pending_input.put(queued_text(payload))
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")

@@ -10,6 +10,7 @@ from urllib.parse import quote
 import httpx
 
 from agent.retry_utils import parse_retry_after_seconds
+from tools.skill_revocation import refuse_install
 from tools.skills_guard import TRUSTED_REPOS
 from tools.skills_hub_models import (
     SkillBundle, SkillMeta, SkillSource, _cache_metas, _cached_metas, _dedupe_by_trust,
@@ -194,11 +195,21 @@ def _skip_bundle_file(rel_path: str) -> bool:
 def _tree_members(entries: list[dict], prefix: str):
     """``(rel_path, item_path, is_regular_blob)`` for every git-tree entry under ``prefix``. Symlinks
     (mode 120000) and non-blobs report ``is_regular_blob=False`` so callers can reject a SKILL.md-linked
-    symlink instead of silently following it."""
+    symlink instead of silently following it. Directory entries (``type: tree``) are skipped: they carry
+    no content of their own (their blobs are listed as separate entries), and a SKILL.md that says
+    "see ``references/engines/``" links a directory, not an escape attempt."""
     for item in entries:
         item_path = item.get("path", "")
-        if item_path.startswith(prefix):
-            yield item_path[len(prefix):], item_path, item.get("type") == "blob" and item.get("mode") != "120000"
+        if item.get("type") == "tree" or not item_path.startswith(prefix):
+            continue
+        yield item_path[len(prefix):], item_path, item.get("type") == "blob" and item.get("mode") != "120000"
+
+
+def _tree_executables(entries: list[dict], prefix: str) -> frozenset[str]:
+    """Relative paths of the git-tree blobs under ``prefix`` committed as executable (mode 100755)."""
+    return frozenset(
+        item["path"][len(prefix):] for item in entries
+        if item.get("mode") == "100755" and item.get("path", "").startswith(prefix))
 
 
 class GitHubSource(SkillSource):
@@ -291,20 +302,40 @@ class GitHubSource(SkillSource):
         if (split := _split_repo_id(identifier)) is None:
             return None
         repo, skill_path = split
+        # Every GitHub download passes here, whichever registry's identifier resolved to this repository.
+        refuse_install(identifier, "github")
         skill_dir = skill_path.rstrip("/")
         # Resolve the tree FIRST so every byte fetch — SKILL.md included — is pinned to the
         # same revision; an unpinned /contents fetch floats to HEAD and can serve bytes newer
         # than the tree the paths were validated against (TOCTOU). Idempotent + cached.
         tree = self._get_repo_tree(repo)
         pinned_ref = self._tree_revisions.get(repo)
-        skill_md = self._fetch_file_content(repo, _skill_file_path(skill_dir), ref=pinned_ref)
+        candidates = [skill_dir, *(f"{base}{skill_path}" for base in ("skills/", ".agents/skills/", ".claude/skills/"))]
+        skill_md = None
+        for candidate in dict.fromkeys(candidates):
+            skill_md = self._fetch_file_content(repo, _skill_file_path(candidate), ref=pinned_ref)
+            if skill_md is not None:
+                skill_dir = candidate
+                break
+        if skill_md is None and skill_path:
+            # Resolve GitHub shorthand (owner/repo/skill) independently of registry adapters.
+            slug = skill_path.rsplit("/", 1)[-1]
+            found = self._find_skill_in_repo_tree(repo, slug) or self._find_repo_root_skill(repo)
+            if found:
+                resolved = found[len(repo):].lstrip("/")
+                found_md = self._fetch_file_content(repo, _skill_file_path(resolved), ref=pinned_ref)
+                if found_md is not None:
+                    skill_dir, skill_md = resolved, found_md
         if skill_md is None:
             return None
+        skill_path = skill_dir
         referenced = _referenced_support_paths(skill_md)
         if referenced is None:
             return None
         files: dict[str, str | bytes] = {"SKILL.md": skill_md}
+        executables: frozenset[str] = frozenset()
         if tree is not None:
+            executables = _tree_executables(tree[1], f"{skill_dir}/" if skill_dir else "")
             complete = self._collect_tree_files(repo, skill_dir, tree[1], pinned_ref, referenced, files)
             if complete is None:
                 return None
@@ -320,6 +351,7 @@ class GitHubSource(SkillSource):
         return SkillBundle(
             name=skill_dir.split("/")[-1] or repo.split("/")[-1], files=files, source="github", identifier=identifier,
             trust_level=self.trust_level_for(identifier), metadata={"source_url": url, "source_revision": revision},
+            executables=frozenset(executables & files.keys()),
         )
 
     def current_revision(self, identifier: str) -> str:
@@ -378,7 +410,7 @@ class GitHubSource(SkillSource):
             if rel_path in symlinked:
                 logger.warning("Rejected non-regular referenced file in skill bundle: %s%s", prefix, rel_path)
                 return None
-            if rel_path not in files:
+            if rel_path not in files and not any(f.startswith(rel_path + "/") for f in files):
                 logger.warning(
                     "Referenced skill support file is missing; continuing without it: %s%s", prefix, rel_path)
         return complete
@@ -388,6 +420,7 @@ class GitHubSource(SkillSource):
         if (split := _split_repo_id(identifier)) is None:
             return None
         repo, skill_path = split[0], split[1].rstrip("/")
+        refuse_install(identifier, "github")
         content = self._fetch_file_content(repo, _skill_file_path(skill_path))
         if not content:
             return None
@@ -543,6 +576,13 @@ class GitHubSource(SkillSource):
             if path.endswith(skill_md_suffix) or path == skill_md_suffix[1:]:
                 return f"{repo}/{path[: -len('/SKILL.md')]}"
             skill_dirs.append(path[: -len("SKILL.md")].rstrip("/"))
+        # Some catalog titles prefix the repo/owner (vercel-react-best-practices
+        # -> skills/react-best-practices). Accept only an unambiguous suffix match.
+        requested = skill_name.lower()
+        fuzzy = [d for d in dict.fromkeys(skill_dirs)
+                 if requested.endswith("-" + d.rsplit("/", 1)[-1].lower())]
+        if len(fuzzy) == 1:
+            return f"{repo}/{fuzzy[0]}"
         # A single-skill repo may keep it in a generic dir (``skills/SKILL.md``) no slug matches; a lone
         # NAMED dir (``skills/bar``) is another skill, and a lone root SKILL.md is ``_find_repo_root_skill``'s.
         return f"{repo}/{skill_dirs[0]}" if skill_dirs in (["skills"], [".agents/skills"], [".claude/skills"]) else None

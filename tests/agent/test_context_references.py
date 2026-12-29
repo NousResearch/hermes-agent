@@ -1381,3 +1381,13 @@ def test_oversized_audio_transcript_is_saved_not_inlined(tmp_path: Path, monkeyp
     assert not result.blocked and "too large to inline safely" in result.message
     saved = Path(result.message.split("available on disk at `")[1].split("`")[0])
     assert saved.read_text(encoding="utf-8").startswith("long meeting long meeting")
+    assert f"The recording itself: `{clip}`" in result.message
+
+
+def test_transcripts_that_only_fit_one_by_one_do_not_refuse_the_turn(tmp_path: Path, monkeypatch):
+    from agent.context_references import preprocess_context_references
+
+    clip = _command_stt_home(tmp_path, monkeypatch, audio_files=True, transcript="long meeting " * 750)  # ~2,400 tokens
+    (tmp_path / "two.wav").write_bytes(clip.read_bytes())
+    result = preprocess_context_references(f"@file:{clip.name} @file:two.wav", cwd=tmp_path, context_length=8_000)
+    assert not result.blocked and result.message.count("available on disk at `") == 2

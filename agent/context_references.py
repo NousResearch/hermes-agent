@@ -336,7 +336,9 @@ async def preprocess_context_references_async(
     soft_limit = max(1, int(context_length * 0.25))
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
-                          max_inline_tokens=hard_limit, own_home=own_home, transcribe_audio=transcribe_audio)
+                          # Several transcripts share the limit: each could fit and the sum still refuse the turn.
+                          max_inline_tokens=hard_limit // len(refs) if is_audio_reference(ref) else hard_limit,
+                          own_home=own_home, transcribe_audio=transcribe_audio)
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)

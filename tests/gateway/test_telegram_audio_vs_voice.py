@@ -155,28 +155,54 @@ async def test_audio_file_opt_in_follows_the_receiving_profile(primary_opt_in, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("choices, caption, heard, answer", [
-    (None, "the short version", "ship it on friday", "the short version\n\nship it on friday"),
-    (None, "just a song", "", "just a song"),
-    (["staging", "prod"], "2", "ship it on friday", "prod"),
-])
-async def test_captioned_audio_file_answering_a_clarify_keeps_its_words(choices, caption, heard, answer, monkeypatch):
-    """The opted-in recording's words join the caption; a wordless file or a listed pick is the caption alone."""
-    from approval import clarify_gateway
+@pytest.mark.parametrize("busy", [False, True], ids=["ordinary", "busy-steer"])
+async def test_every_opted_in_audio_file_reaches_the_agent_whatever_stt_returns(busy, tmp_path, monkeypatch):
+    """Heard, failed, wordless and repeated recordings each keep their path; a busy steer never eats them."""
     monkeypatch.setenv("TERMINAL_ENV", "local")
+    clips = {name: tmp_path / f"{name}.mp3" for name in ("heard", "failed", "silent", "repeat")}
+    for name, clip in clips.items():
+        clip.write_bytes(b"heard" if name == "repeat" else name.encode())
     runner = _make_runner()
     runner.config = GatewayConfig.from_dict({"stt": {"transcribe_audio_files": True}})
     runner._delivery_adapter_for = lambda _source: None
     event = _audio_event()
-    event.text = caption
+    event.text, event.media_urls, event.media_types = "listen", [str(c) for c in clips.values()], ["audio/mpeg"] * 4
+    results = {"heard": {"success": True, "transcript": "ship it on friday"}, "silent": {"success": True, "transcript": ""}}
+
+    def stt(path, *_args, **_kwargs):
+        return results.get(Path(path).stem, {"success": False, "transcript": ""})
+
+    with patch("speech.transcription.transcriber.transcribe_audio", side_effect=stt), \
+         patch("speech.transcription.transcriber.transcribe_audio_local_fallback",
+               return_value={"success": False, "transcript": ""}):
+        if busy:  # the steer attempt that comes before the message gets its own turn
+            await runner._prepare_busy_steer_text(event)
+            assert not runner._pending_event_audio_paths(event), "a steered file would never reach its own turn"
+        text = await runner._prepare_inbound_message_text(event=event, source=event.source, history=[])
+    assert text.count("ship it on friday") == 1
+    assert [name for name, clip in clips.items() if str(clip) not in text] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choices, caption, answer", [
+    (None, "both attached", "[cancelled]"), (None, "", "[cancelled]"), (["staging", "prod"], "2", "prod"),
+])
+async def test_audio_file_sent_to_an_open_question_arrives_whole(choices, caption, answer, monkeypatch):
+    """A text answer would drop the PDF next to the recording: the message takes over the turn instead."""
+    from approval import clarify_gateway
+    runner = _make_runner()
+    runner.config = GatewayConfig.from_dict({"stt": {"transcribe_audio_files": True}})
+    runner._delivery_adapter_for = lambda _source: None
+    runner._current_session_run_generation = lambda _key: 7
+    event = _audio_event()
+    event.message_type, event.text = MessageType.DOCUMENT, caption
+    event.media_urls, event.media_types = ["/tmp/a.pdf", "/tmp/a.mp3"], ["application/pdf", "audio/mpeg"]
     entry = clarify_gateway.register("cl-audio", "sess-audio", "When?", choices)
     try:
-        with patch("speech.transcription.transcriber.transcribe_audio",
-                   return_value={"success": bool(heard), "transcript": heard, "provider": "whisper"}), \
-             patch("speech.transcription.transcriber.transcribe_audio_local_fallback",
-                   return_value={"success": False, "transcript": ""}):
-            assert await runner._hm_clarify_reply(event, event.source, "sess-audio") == ""
-        assert entry.response == answer
+        reply = await runner._hm_clarify_reply(event, event.source, "sess-audio")
+        withdrawn = answer == "[cancelled]"
+        assert entry.response == (clarify_gateway.CANCELLED if withdrawn else answer)
+        assert (reply, runner._clarify_takeover(event, "sess-audio")) == ((None, True) if withdrawn else ("", False))
     finally:
         clarify_gateway.clear_session("sess-audio")
 

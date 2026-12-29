@@ -31,7 +31,7 @@ from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_l
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
 from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin, consume_native_media
-from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin, audio_sent_as_file
+from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
 from gateway.run_inbound_unauthorized import (
     UnauthorizedOwnerNotifier, pairing_code_reply, pairing_profile_arg, pairing_rate_limited_reply,
@@ -401,12 +401,8 @@ class GatewayInboundMixin(
             return None
         if _pending_clarify is None or self._refused_clarify(event, _pending_clarify.clarify_id):
             return None  # another member's message is their own message, not this clarify's answer
-        _is_file = audio_sent_as_file(event)
-        _clarify_has_audio = not _is_file and bool(self._pending_event_audio_paths(event))
-        if _is_file and _pending_clarify.choices and not _pending_clarify.awaiting_text:
-            _raw_clarify_reply = (event.text or "").strip()  # only the caption can pick a listed choice
-        else:
-            _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
+        _clarify_has_audio = bool(self._pending_event_audio_paths(event))
+        _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
 
         def _retain(why: str) -> str:
             logger.info(
@@ -417,13 +413,18 @@ class GatewayInboundMixin(
 
         if _clarify_has_audio and not _raw_clarify_reply:
             return _retain("voice transcription produced no usable text")
+        # A text answer would drop an opted-in recording and any file sent with it: the whole message
+        # takes over the turn instead, as unmatched prose does. A caption can still pick a listed choice.
+        _whole_message = (_pending_clarify.awaiting_text and not _raw_clarify_reply.startswith("/")
+                          and self._has_opted_in_audio_file(event))
         # Slash commands: the user wanted a command, not to answer the clarify. Leave it pending so
         # they can retry; on timeout the agent unblocks with an empty response.
-        if not _raw_clarify_reply or _raw_clarify_reply.startswith("/"):
+        if not _whole_message and (not _raw_clarify_reply or _raw_clarify_reply.startswith("/")):
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
-        _text_outcome = _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply)
+        _text_outcome = (_clarify_mod.TEXT_REJECTED_PROSE if _whole_message else
+                         _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply))
         if _text_outcome == _clarify_mod.TEXT_RESOLVED:
             logger.info(
                 "Gateway intercepted clarify text response (session=%s, id=%s)",
@@ -1843,10 +1844,10 @@ class GatewayInboundMixin(
         if image_paths:
             enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
             message_text = record_vision_note(event, message_text, enriched, image_paths)
-        audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
-        audio_paths, audio_file_paths = self._opted_in_audio_files_to_stt(event, audio_paths, audio_file_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
+        audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
+        message_text, audio_file_paths = await self._transcribe_audio_files(event, source, message_text, audio_file_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)

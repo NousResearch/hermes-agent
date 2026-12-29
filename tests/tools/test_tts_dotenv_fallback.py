@@ -57,7 +57,7 @@ class TestDotenvFallbackPerProvider:
             mock_import.return_value.assert_called_once_with(api_key="el-dotenv-key")
 
     def test_xai_reads_dotenv_key(self, tmp_path):
-        """xAI TTS resolves credentials through ``tools.xai_http``, which reads the
+        """xAI TTS resolves credentials through ``hermes_cli.auth_xai``, which reads the
         canonical ``hermes_cli.config.get_env_value`` — the dotenv contract from #17140.
         """
         from tools import tts_tool
@@ -86,6 +86,7 @@ class TestDotenvFallbackPerProvider:
 
         def fake_post(url, **kwargs):
             captured["params"] = kwargs.get("params", {})
+            captured["headers"] = kwargs.get("headers", {})
             response = MagicMock()
             response.status_code = 200
             response.json.return_value = {
@@ -123,7 +124,8 @@ class TestDotenvFallbackPerProvider:
             tts_tool._generate_gemini_tts("hi", str(tmp_path / "out.wav"), {})
 
         assert "GEMINI_API_KEY" in seen_lookups
-        assert captured["params"]["key"] == "gemini-dotenv-key"
+        assert captured["headers"]["x-goog-api-key"] == "gemini-dotenv-key"
+        assert "key" not in captured["params"]
 
 
 class TestRegressionGuard:

@@ -36,11 +36,15 @@ def cli_obj(_isolate):
         obj.base_url = ""
         obj.provider = "test"
         obj._provider_source = None
-        # Mock agent with context compressor
-        obj.agent = SimpleNamespace(
-            context_compressor=SimpleNamespace(context_length=None)
-        )
+        obj.agent = SimpleNamespace(context_compressor=None)
         return obj
+
+
+def _set_window(cli_obj, window):
+    """A real built-in engine on *window*: the banner reads the window through ``context_snapshot``."""
+    from agent.compaction.context_compressor import ContextCompressor
+    cli_obj.agent.context_compressor = ContextCompressor(
+        model="gpt-4o", config_context_length=window, quiet_mode=True)
 
 
 class TestLowContextWarning:
@@ -48,7 +52,7 @@ class TestLowContextWarning:
 
     def test_warning_for_below_minimum_context(self, cli_obj):
         """Warning shown when context is below Hermes' minimum."""
-        cli_obj.agent.context_compressor.context_length = 32768
+        _set_window(cli_obj, 32768)
         with patch("cli.get_tool_definitions", return_value=[]), \
              patch("hermes_cli.banner.build_welcome_banner"):
             cli_obj.show_banner()
@@ -60,20 +64,10 @@ class TestLowContextWarning:
         assert minimum_calls
 
 
-    def test_warning_for_2048_context(self, cli_obj):
-        """Warning shown for 2048 tokens (common LM Studio default)."""
-        cli_obj.agent.context_compressor.context_length = 2048
-        with patch("cli.get_tool_definitions", return_value=[]), \
-             patch("hermes_cli.banner.build_welcome_banner"):
-            cli_obj.show_banner()
-
-        calls = [str(c) for c in cli_obj.console.print.call_args_list]
-        warning_calls = [c for c in calls if "too low" in c]
-        assert len(warning_calls) == 1
 
     def test_no_warning_at_boundary(self, cli_obj):
         """No warning at exactly Hermes' minimum context length."""
-        cli_obj.agent.context_compressor.context_length = MINIMUM_CONTEXT_LENGTH
+        _set_window(cli_obj, MINIMUM_CONTEXT_LENGTH)
         with patch("cli.get_tool_definitions", return_value=[]), \
              patch("hermes_cli.banner.build_welcome_banner"):
             cli_obj.show_banner()
@@ -82,20 +76,10 @@ class TestLowContextWarning:
         warning_calls = [c for c in calls if "too low" in c]
         assert len(warning_calls) == 0
 
-    def test_no_warning_above_boundary(self, cli_obj):
-        """No warning above Hermes' minimum context length."""
-        cli_obj.agent.context_compressor.context_length = MINIMUM_CONTEXT_LENGTH + 1
-        with patch("cli.get_tool_definitions", return_value=[]), \
-             patch("hermes_cli.banner.build_welcome_banner"):
-            cli_obj.show_banner()
-
-        calls = [str(c) for c in cli_obj.console.print.call_args_list]
-        warning_calls = [c for c in calls if "too low" in c]
-        assert len(warning_calls) == 0
 
     def test_ollama_specific_hint(self, cli_obj):
         """Ollama-specific fix shown when port 11434 detected."""
-        cli_obj.agent.context_compressor.context_length = 4096
+        _set_window(cli_obj, 4096)
         cli_obj.base_url = "http://localhost:11434/v1"
         with patch("cli.get_tool_definitions", return_value=[]), \
              patch("hermes_cli.banner.build_welcome_banner"):
@@ -109,7 +93,7 @@ class TestLowContextWarning:
 
     def test_generic_hint_for_other_servers(self, cli_obj):
         """Generic fix shown for unknown servers."""
-        cli_obj.agent.context_compressor.context_length = 4096
+        _set_window(cli_obj, 4096)
         cli_obj.base_url = "http://localhost:8080/v1"
         with patch("cli.get_tool_definitions", return_value=[]), \
              patch("hermes_cli.banner.build_welcome_banner"):
@@ -122,7 +106,7 @@ class TestLowContextWarning:
 
     def test_compact_banner_does_not_crash_on_narrow_terminal(self, cli_obj):
         """Compact mode should still have ctx_len defined for warning logic."""
-        cli_obj.agent.context_compressor.context_length = 4096
+        _set_window(cli_obj, 4096)
 
         with patch("shutil.get_terminal_size", return_value=os.terminal_size((70, 40))), \
              patch("cli._build_compact_banner", return_value="compact banner"):

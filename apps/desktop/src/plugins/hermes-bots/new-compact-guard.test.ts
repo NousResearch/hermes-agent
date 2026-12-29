@@ -44,27 +44,18 @@ vi.mock('./shared', () => ({ getPluginCtx: () => null }))
 
 const { isCanonicalChatOnScreen } = await import('./canonical-chat')
 
-function bot(canonical: null | { id?: string; resolved_id?: string }): RosterRow {
+function bot(canonical: RosterRow['canonical_session']): RosterRow {
   return { canonical_session: canonical, name: 'ops' } as RosterRow
 }
 
 describe('isCanonicalChatOnScreen', () => {
-  it('matches the durable registry row', () => {
-    expect(isCanonicalChatOnScreen(bot({ id: 'forever-chat' }), 'forever-chat')).toBe(true)
-  })
+  it('knows the forever-chat by an id it had before an older version split it (#172337)', () => {
+    const split = bot({ earlier_ids: ['root-1', 'middle-2'], id: 'tip-9', resolved_id: 'tip-9' })
 
-  it('matches the compression-lineage tip', () => {
-    // A compacted Bot Chat is on screen under its tip id while the registry
-    // still names it by the root — both are the same forever-chat.
-    const compacted = bot({ id: 'root-1', resolved_id: 'tip-9' })
-
-    expect(isCanonicalChatOnScreen(compacted, 'tip-9')).toBe(true)
-    expect(isCanonicalChatOnScreen(compacted, 'root-1')).toBe(true)
-  })
-
-  it('leaves an ordinary session alone', () => {
-    // Sessions-mode scratchpads on the same profile keep full /new freedom.
-    expect(isCanonicalChatOnScreen(bot({ id: 'forever-chat' }), 'scratch')).toBe(false)
+    expect(['root-1', 'middle-2', 'tip-9'].map(id => isCanonicalChatOnScreen(split, id))).toEqual([true, true, true])
+    expect(isCanonicalChatOnScreen(split, 'scratch')).toBe(false)
+    // An older gateway names no earlier ids.
+    expect(isCanonicalChatOnScreen(bot({ id: 'root-1', resolved_id: 'tip-9' }), 'root-1')).toBe(true)
   })
 
   it('declines when the bot has no registry row yet', () => {

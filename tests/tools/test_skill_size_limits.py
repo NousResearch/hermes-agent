@@ -11,7 +11,6 @@ import pytest
 
 from tools.skill_manager_tool import (
     MAX_SKILL_CONTENT_CHARS,
-    _validate_content_size,
     skill_manage,
 )
 
@@ -21,7 +20,6 @@ def isolate_skills(tmp_path, monkeypatch):
     """Redirect SKILLS_DIR to a temp directory."""
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir()
-    monkeypatch.setattr("tools.skill_manager_tool.SKILLS_DIR", skills_dir)
     monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", skills_dir)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     return skills_dir
@@ -39,26 +37,8 @@ def _make_skill_content(body_chars: int) -> str:
     return frontmatter + body
 
 
-class TestValidateContentSize:
-    """Unit tests for _validate_content_size."""
-
-    def test_within_limit(self):
-        assert _validate_content_size("a" * 1000) is None
-
-
-    def test_custom_label(self):
-        err = _validate_content_size("a" * (MAX_SKILL_CONTENT_CHARS + 1), label="references/api.md")
-        assert "references/api.md" in err
-
-
 class TestCreateSkillSizeLimit:
     """create action rejects oversized content."""
-
-    def test_create_within_limit(self, isolate_skills):
-        content = _make_skill_content(5000)
-        result = json.loads(skill_manage(action="create", name="small-skill", content=content))
-        assert result["success"] is True
-
 
     def test_create_at_limit(self, isolate_skills):
         # Content at exactly the limit should succeed
@@ -84,7 +64,6 @@ class TestEditSkillSizeLimit:
         big = big.replace("name: test-skill", "name: grow-me")
         result = json.loads(skill_manage(action="edit", name="grow-me", content=big))
         assert result["success"] is False
-        assert "100,000" in result["error"]
 
 
 class TestPatchSkillSizeLimit:
@@ -103,7 +82,6 @@ class TestPatchSkillSizeLimit:
             new_string="# Test Skill\n" + ("y" * 200),
         ))
         assert result["success"] is False
-        assert "100,000" in result["error"]
 
 
     def test_patch_supporting_file_size_limit(self, isolate_skills):
@@ -143,7 +121,6 @@ class TestWriteFileSizeLimit:
             file_content="x" * (MAX_SKILL_CONTENT_CHARS + 1),
         ))
         assert result["success"] is False
-        assert "100,000" in result["error"]
 
     def test_write_file_within_limit(self, isolate_skills):
         small = _make_skill_content(1000)

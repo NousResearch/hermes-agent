@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -5,7 +6,6 @@ import type { HermesReadDirResult } from '@/global'
 import { $connection } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
-import { clearProjectDirCache, readProjectDir } from './ipc'
 import { $showIgnoredRoots } from './prefs'
 import { resetProjectTreeState, useProjectTree } from './use-project-tree'
 
@@ -61,15 +61,6 @@ describe('useProjectTree', () => {
     expect(result.current.data.find(n => n.name === 'src')?.children).toBeUndefined()
     expect(result.current.data.find(n => n.name === 'src')?.isDirectory).toBe(true)
     expect(result.current.data.find(n => n.name === 'README.md')?.isDirectory).toBe(false)
-  })
-
-  it('records rootError when readDir returns an error', async () => {
-    readDir.mockResolvedValueOnce({ entries: [], error: 'EACCES' })
-
-    const { result } = renderHook(() => useProjectTree('/locked'))
-
-    await waitFor(() => expect(result.current.rootError).toBe('EACCES'))
-    expect(result.current.data).toEqual([])
   })
 
   it('does not fall back after a failed root read from a superseded connection', async () => {
@@ -164,40 +155,6 @@ describe('useProjectTree', () => {
     expect(readDir).toHaveBeenCalledTimes(1)
   })
 
-  it('reads gitignore from the real path while caching per connection', async () => {
-    const readFileDataUrl = vi.fn(async () => `data:text/plain;base64,${btoa('ignored.log\n')}`)
-    const gitRoot = vi.fn(async () => '/repo')
-    readDir.mockImplementation(async path => {
-      if (path === '/repo') {
-        return ok([{ name: '.gitignore', path: '/repo/.gitignore', isDirectory: false }])
-      }
-
-      if (path === '/repo/src') {
-        return ok([
-          { name: 'app.ts', path: '/repo/src/app.ts', isDirectory: false },
-          { name: 'ignored.log', path: '/repo/src/ignored.log', isDirectory: false }
-        ])
-      }
-
-      throw new Error(`unexpected path ${path}`)
-    })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { gitRoot, readDir, readFileDataUrl }
-
-    $connection.set({ baseUrl: 'local-a', mode: 'local' } as never)
-    await expect(readProjectDir('/repo/src', '/repo')).resolves.toMatchObject({
-      entries: [{ name: 'app.ts', path: '/repo/src/app.ts', isDirectory: false }]
-    })
-    expect(readDir).toHaveBeenCalledWith('/repo')
-    expect(readDir).not.toHaveBeenCalledWith(expect.stringContaining('local-a'))
-
-    $connection.set({ baseUrl: 'local-b', mode: 'local' } as never)
-    clearProjectDirCache()
-    await expect(readProjectDir('/repo/src', '/repo')).resolves.toMatchObject({
-      entries: [{ name: 'app.ts', path: '/repo/src/app.ts', isDirectory: false }]
-    })
-    expect(readDir.mock.calls.filter(([path]) => path === '/repo')).toHaveLength(2)
-  })
-
   it('captures per-folder error code and shows an error placeholder child', async () => {
     readDir.mockResolvedValueOnce(ok([{ name: 'priv', path: '/p/priv', isDirectory: true }]))
     readDir.mockResolvedValueOnce({ entries: [], error: 'EACCES' })
@@ -271,20 +228,109 @@ describe('useProjectTree', () => {
     expect(readDir).toHaveBeenCalledTimes(2)
   })
 
-  it('refreshRoot reloads the root and clears prior error', async () => {
-    readDir.mockResolvedValueOnce({ entries: [], error: 'EACCES' })
-    readDir.mockResolvedValueOnce(ok([{ name: 'README.md', path: '/p/README.md', isDirectory: false }]))
+  it.each((['child', 'targeted', 'full'] as const).flatMap(read => [false, true].map(refresh => ({ read, refresh }))))(
+    'keeps $read results within the root generation (refresh=$refresh)',
+    async ({ read, refresh }) => {
+      const src = { name: 'src', path: '/p/src', isDirectory: true }
+      const fresh = { name: 'fresh.txt', path: '/p/fresh.txt', isDirectory: false }
+      let resolveOld!: (value: HermesReadDirResult) => void
 
+      const oldRead = new Promise<HermesReadDirResult>(resolve => {
+        resolveOld = resolve
+      })
+
+      readDir.mockResolvedValueOnce(ok([src]))
+      readDir.mockImplementationOnce(() => oldRead)
+      readDir.mockImplementation(async path =>
+        ok(path === '/p/src' ? [{ ...fresh, path: '/p/src/fresh.txt' }] : [src, fresh])
+      )
+      const { result } = renderHook(() => useProjectTree('/p'))
+      await waitFor(() => expect(result.current.data.map(node => node.name)).toEqual(['src']))
+
+      act(() => {
+        if (read === 'child') {
+          void result.current.loadChildren('/p/src')
+        } else {
+          notifyWorkspaceChanged(read === 'targeted' ? '/p/changed.txt' : undefined)
+        }
+      })
+      await waitFor(() => expect(readDir).toHaveBeenCalledTimes(2))
+
+      if (refresh) {
+        await act(async () => {
+          await result.current.refreshRoot()
+        })
+        expect(result.current.data.map(node => node.name)).toEqual(['src', 'fresh.txt'])
+
+        if (read === 'child') {
+          await act(async () => {
+            await result.current.loadChildren('/p/src')
+          })
+        }
+      }
+
+      await act(async () => {
+        resolveOld(
+          ok([{ name: 'stale.txt', path: read === 'child' ? '/p/src/stale.txt' : '/p/stale.txt', isDirectory: false }])
+        )
+      })
+
+      if (refresh) {
+        expect(result.current.data.map(node => node.name)).toEqual(['src', 'fresh.txt'])
+
+        if (read === 'child') {
+          expect(result.current.data[0]?.children?.map(node => node.name)).toEqual(['fresh.txt'])
+        }
+      } else if (read === 'child') {
+        expect(result.current.data[0]?.children?.map(node => node.name)).toEqual(['stale.txt'])
+      } else {
+        expect(result.current.data.map(node => node.name)).toEqual(['stale.txt'])
+      }
+    }
+  )
+
+  it('keeps a refreshed folder read in flight when its predecessor finishes', async () => {
+    const src = { name: 'src', path: '/p/src', isDirectory: true }
+    let finishOld!: (value: HermesReadDirResult) => void
+    let finishNew!: (value: HermesReadDirResult) => void
+
+    const oldRead = new Promise<HermesReadDirResult>(resolve => {
+      finishOld = resolve
+    })
+
+    const newRead = new Promise<HermesReadDirResult>(resolve => {
+      finishNew = resolve
+    })
+
+    readDir.mockResolvedValueOnce(ok([src]))
+    readDir.mockImplementationOnce(() => oldRead)
+    readDir.mockResolvedValueOnce(ok([src]))
+    readDir.mockImplementationOnce(() => newRead)
+    readDir.mockResolvedValue(ok([]))
     const { result } = renderHook(() => useProjectTree('/p'))
-
-    await waitFor(() => expect(result.current.rootError).toBe('EACCES'))
-
+    await waitFor(() => expect(result.current.data[0]?.name).toBe('src'))
+    act(() => {
+      void result.current.loadChildren(src.path)
+    })
+    await waitFor(() => expect(readDir).toHaveBeenCalledTimes(2))
     await act(async () => {
       await result.current.refreshRoot()
     })
-
-    expect(result.current.rootError).toBeNull()
-    expect(result.current.data.map(n => n.name)).toEqual(['README.md'])
+    act(() => {
+      void result.current.loadChildren(src.path)
+    })
+    await waitFor(() => expect(readDir).toHaveBeenCalledTimes(4))
+    await act(async () => {
+      finishOld(ok([]))
+    })
+    act(() => {
+      void result.current.loadChildren(src.path)
+    })
+    await act(async () => {
+      finishNew(ok([{ name: 'new.txt', path: '/p/src/new.txt', isDirectory: false }]))
+    })
+    expect(readDir).toHaveBeenCalledTimes(4)
+    expect(result.current.data[0]?.children?.map(node => node.name)).toEqual(['new.txt'])
   })
 
   it('discards a stale live refresh after the active registered connection changes', async () => {

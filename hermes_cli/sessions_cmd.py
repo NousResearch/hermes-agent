@@ -1487,6 +1487,16 @@ def _print_empty_store(action: str, args) -> None:
 _HELD_STORE_ACTIONS = frozenset({"optimize", "optimize-storage", "prune"})
 
 
+def _is_observational(action: str, args) -> bool:
+    # Verified deletion is an explicit mutation, not a read-only export.
+    deleting_export = (
+        action == "export" and getattr(args, "delete_after_verified", False)
+        and getattr(args, "yes", False) and getattr(args, "session_id", None)
+        and getattr(args, "format", None) in ("md", "qmd")
+    )
+    return action in _OBSERVATIONAL_DB_ACTIONS or (action == "export" and not deleting_export)
+
+
 def cmd_sessions(args, sessions_parser=None):
     if args.sessions_action is None:  # bare `hermes sessions`: pick one to resume on a terminal, else the list
         args.sessions_action = "browse" if sys.stdin.isatty() and sys.stdout.isatty() else "list"
@@ -1495,13 +1505,7 @@ def cmd_sessions(args, sessions_parser=None):
     if pre is not None:
         return pre(args)
     from hermes_constants import get_hermes_home
-    # Verified deletion is an explicit mutation, not a read-only export.
-    deleting_export = (
-        action == "export" and getattr(args, "delete_after_verified", False)
-        and getattr(args, "yes", False) and getattr(args, "session_id", None)
-        and getattr(args, "format", None) in ("md", "qmd")
-    )
-    observational = action in _OBSERVATIONAL_DB_ACTIONS or (action == "export" and not deleting_export)
+    observational = _is_observational(action, args)
     if action == "prune":
         # The always-on gateway owns the store: this process only reads the preview, the owner
         # deletes. No gateway: the local prune below, behind the holder scan, as before.
@@ -1510,6 +1514,9 @@ def cmd_sessions(args, sessions_parser=None):
         observational = args.owner_endpoint is not None
     # A served-profile process has no single default home: pass the store path explicitly.
     path = get_hermes_home() / "state.db"
+    if observational and not path.exists():
+        return _print_empty_store(action, args)
+
     from contextlib import ExitStack
 
     from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
@@ -1522,7 +1529,7 @@ def cmd_sessions(args, sessions_parser=None):
             persistence = handles.enter_context(open_persistence(profile_scope(home=path.parent), eager=True))
     except Exception as e:
         handles.close()
-        # A reader cannot create the store; a reader on a fresh profile reports empty rather than failing.
+        # The store may have disappeared between the existence check and the open.
         if observational and not path.exists():
             return _print_empty_store(action, args)
         from storage_user_copy import disk_full_notice, out_of_space

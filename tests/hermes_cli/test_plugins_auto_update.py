@@ -101,7 +101,7 @@ def test_hermes_update_names_catalog_pins_it_moved_and_rearms_the_check(home, mo
     new_pin = "c" * 40
     entry = plugin_catalog.PluginCatalogEntry(name="cat-plug", repo="https://example.invalid/r", sha=new_pin,
                                               description="d", maintainer="m")
-    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: [entry])
+    monkeypatch.setattr(plugin_catalog, "get_catalog_entry", {entry.name: entry}.get)
     (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
         "cat-plug": {"catalog": {"name": "cat-plug", "sha": "a" * 40, "pin": "a" * 40}},
         "current": {"catalog": {"name": "cat-plug", "sha": new_pin, "pin": new_pin}}}), encoding="utf-8")
@@ -155,7 +155,7 @@ def test_update_all_and_hermes_update_notice_skip_a_held_catalog_install(home, m
 
     entries = [plugin_catalog.PluginCatalogEntry(name=n, repo="https://example.invalid/r", sha="c" * 40,
                                                  description="d", maintainer="m") for n in ("held", "behind")]
-    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: entries)
+    monkeypatch.setattr(plugin_catalog, "get_catalog_entry", {entry.name: entry for entry in entries}.get)
     assert catalog_pins_behind(home) == ["behind"]
 
 

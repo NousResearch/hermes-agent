@@ -21,13 +21,13 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
 from hermes_constants import (
-    get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
+    CHARS_PER_TOKEN, get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override,
+    set_hermes_home_override,
 )
 from home_retirement import per_home
 
 from agent.cache_bounds import publish_lru
 from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
-from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,

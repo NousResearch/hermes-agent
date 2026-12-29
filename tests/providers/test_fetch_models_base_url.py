@@ -92,6 +92,8 @@ class TestCustomProviderBaseUrlPassthrough:
         """CustomProfile.fetch_models passes base_url to super()."""
         server, port = _start_server([{"id": "ollama-model"}])
         try:
+            from providers import list_providers
+            list_providers()  # discovery registers the plugins.model_providers alias
             from plugins.model_providers.custom import CustomProfile
             profile = CustomProfile(
                 name="custom",

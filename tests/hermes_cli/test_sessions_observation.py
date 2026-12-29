@@ -18,15 +18,18 @@ def test_session_observation_preserves_storage(tmp_path, populated):
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import redirect_stdout
-import io, os
-from persistence_assembly import open_persistence, profile_scope
-from tests.fixtures.storage_seed import seed_messages, seed_session
+import io, os, sys
 from hermes_cli.sessions_cmd import cmd_sessions
 path = Path(os.environ['HERMES_HOME']) / 'state.db'
 if POPULATED:
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
     with open_persistence(profile_scope(home=path.parent)) as db:
         seed_session(db, 'observation-fixture', 'cli')
         seed_messages(db, 'observation-fixture', {'role': 'user', 'content': 'fixture'})
+else:
+    # A fresh profile can answer without loading the storage backend.
+    sys.modules["persistence_assembly"] = None
 before = path.read_bytes() if path.exists() else None
 for action in ('list', 'stats', 'pinned', 'export'):
     output = io.StringIO()

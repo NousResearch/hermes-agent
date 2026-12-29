@@ -37,7 +37,7 @@ def test_load_config_sees_replacement_with_pinned_mtime_and_size(tmp_path):
 
 def test_home_without_config_file_caches_defaults_and_keeps_reads_isolated(tmp_path):
     """No config.yaml and no managed file: defaults are built once, yet every read (readonly too)
-    is still a private copy, and creating the file is picked up (adapted from #133709)."""
+    is still a private copy. Creating and deleting the file invalidate the cache (adapted from #133709)."""
     with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path), "HERMES_MANAGED_DIR": str(tmp_path / "none")}):
         config_mod._LOAD_CONFIG_CACHE.clear()
         config_mod._RAW_CONFIG_CACHE.clear()
@@ -51,9 +51,20 @@ def test_home_without_config_file_caches_defaults_and_keeps_reads_isolated(tmp_p
                 fresh = read()
                 assert "e94_leak" not in fresh and fresh["display"]["skin"] != "LEAK"
                 assert type(fresh) is config_mod.EmptyConfigRead and fresh._empty
+            writable = config_mod.load_config()
+            writable["terminal"]["backend"] = "mutated-backend"
+            assert config_mod.load_config()["terminal"]["backend"] != "mutated-backend"
             assert len(builds) == 1  # served from the cache after the first build
-        (tmp_path / "config.yaml").write_text("model:\n  default: created-later\n", encoding="utf-8")
+        path = tmp_path / "config.yaml"
+        path.write_text("model:\n  default: created-later\n", encoding="utf-8")
         assert config_mod.load_config_readonly()["model"]["default"] == "created-later"
+        created = config_mod.load_config()
+        assert not isinstance(created, config_mod.EmptyConfigRead)
+        assert created["model"]["default"] == "created-later"
+        path.unlink()
+        deleted = config_mod.load_config()
+        assert isinstance(deleted, config_mod.EmptyConfigRead) and deleted._empty
+        assert deleted["model"] == ro["model"]
 
 
 def test_cached_defaults_still_initialize_the_home_and_apply_its_redaction_policy(tmp_path):

@@ -100,7 +100,7 @@ class Web:
 def web(monkeypatch, public_dns, _isolate_hermes_home):
     web = Web()
     monkeypatch.setenv("GITHUB_TOKEN", "test-token")  # never ask a real `gh` for one
-    monkeypatch.setattr("tools.skills_hub.create_ssrf_safe_client", web.client)
+    monkeypatch.setattr("tools.skills_hub_http.create_ssrf_safe_client", web.client)
     monkeypatch.setattr("utils.url_safety.create_ssrf_safe_client", web.client)
     monkeypatch.setattr(cli_hub, "_console", Console(width=250, color_system=None))
     return web

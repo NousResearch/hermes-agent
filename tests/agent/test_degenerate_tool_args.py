@@ -8,7 +8,7 @@ import pytest
 
 from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
 from agent.codex_runtime import _consume_codex_event_stream, run_codex_stream
-from agent.repetition_guard import DegenerateToolArgumentsError
+from agent.transports.tool_arguments import DegenerateToolArgumentsError
 from run_agent import AIAgent
 
 

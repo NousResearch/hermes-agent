@@ -104,7 +104,7 @@ class HostInstaller:
         """The first hub source that may look up and knows the identifier; metadata only, no bundle download.
         Raises with the full identifier when a short name only names a skill of an unsearched registry."""
         from hermes_cli.skills_hub import _exact_name_hits, _sources  # health: allow PLC0415 -- the skills hub (~100 ms) loads for skill rows only
-        from tools.skills_hub import skills_hub_http_session
+        from tools.skills_hub_http import skills_hub_http_session
         from tools.skills_hub_search import (  # health: allow PLC0415 -- same
             is_short_name, short_name_refusal, unsearched_short_name_refusal,
         )

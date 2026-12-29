@@ -188,6 +188,42 @@ def test_non_blocking_listing_opens_no_socket(monkeypatch, tmp_path):
     assert any(r.get("slug") == "openrouter" and r.get("models") for r in rows), "OpenRouter row lost its curated snapshot"
 
 
+def test_non_blocking_listing_makes_no_models_dev_network_fetch(monkeypatch, tmp_path):
+    """``non_blocking_catalogs=True`` must never block on ``_fetch_models_dev_from_network``,
+    must still schedule a background refresh when the cache is cold, and must keep
+    ``PROVIDER_REGISTRY`` api_key providers (such as ``xai``) instead of dropping them."""
+    from agent import models_dev
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
+    monkeypatch.setenv("XAI_API_KEY", "dummy")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setattr(models_dev, "_models_dev_cache", {})
+    monkeypatch.setattr(models_dev, "_models_dev_cache_time", 0.0)
+    monkeypatch.setattr(models_dev, "_models_dev_retry_after", 0.0)
+    monkeypatch.setattr(models_mod, "_spawn_swr_refresh", lambda *a, **k: None)
+
+    network_calls: list[tuple] = []
+    bg_refresh_calls: list[int] = []
+
+    def _forbid_network(*args, **kwargs):
+        network_calls.append((args, kwargs))
+        raise AssertionError("models.dev network fetch called on non_blocking_catalogs=True")
+
+    monkeypatch.setattr(models_dev, "_fetch_models_dev_from_network", _forbid_network)
+    monkeypatch.setattr(models_dev, "_start_background_refresh_models_dev", lambda: bg_refresh_calls.append(1))
+
+    rows = model_switch_providers.list_authenticated_providers(
+        user_providers={}, custom_providers=[], excluded_providers=[],
+        max_models=0, non_blocking_catalogs=True, probe_custom_providers=False)
+
+    slugs = {r.get("slug") for r in rows}
+    assert network_calls == []
+    assert len(bg_refresh_calls) == 1
+    assert {"anthropic", "xai", "deepseek"}.issubset(slugs)
+    assert "xai-oauth" not in slugs
+
+
 def test_curated_openrouter_row_keeps_free_tail_past_max_models(monkeypatch):
     """The OpenRouter row is already curated; its bottom "Free tier" block must survive the picker cap
     while an ordinary provider row stays capped."""

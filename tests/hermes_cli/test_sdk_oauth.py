@@ -15,6 +15,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+import providers  # binds the bundled plugin folder before the fixture swaps it
 from hermes_cli import auth_oauth_pkce_plugin as pkce
 from hermes_cli import plugins
 from hermes_cli.auth import _is_expiring
@@ -287,7 +288,6 @@ def _write_provider(folder: Path, name: str) -> None:
 
 
 def test_provider_store_is_open_to_the_plugins_own_model_provider_only(tunes):
-    import providers
     from hermes_cli.auth import PROVIDER_REGISTRY
 
     with isolated_provider_registry():

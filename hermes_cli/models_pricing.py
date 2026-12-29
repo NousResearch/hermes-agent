@@ -635,7 +635,7 @@ def resolve_pricing_provider(provider: str, *, base_url: str = "") -> str:
     if not base_url:
         return ""
     try:
-        from agent.model_metadata import _URL_TO_PROVIDER, _infer_provider_from_url
+        from agent.model_metadata import _infer_provider_from_url, _url_to_provider_map
         from providers import get_provider_profile
         from utils import base_url_host_matches, base_url_hostname
 
@@ -648,7 +648,7 @@ def resolve_pricing_provider(provider: str, *, base_url: str = "") -> str:
     claimed = (*profile.hostnames, *profile.metadata_hostnames) if profile is not None else ()
     if not inferred or not (base_url_hostname(base_url) in claimed or any(
         provider == inferred and base_url_host_matches(base_url, host)
-        for host, provider in _URL_TO_PROVIDER.items()
+        for host, provider in _url_to_provider_map().items()
     )):
         return ""
     return normalize_provider(inferred)

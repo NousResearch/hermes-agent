@@ -492,19 +492,31 @@ def _start_background_refresh_models_dev() -> None:
         logger.debug("Failed to start models.dev refresh thread: %s", e)
 
 
-def fetch_models_dev(force_refresh: bool = False, *, allow_network: bool = True) -> dict[str, Any]:
+def fetch_models_dev(
+    force_refresh: bool = False,
+    *,
+    allow_network: bool = True,
+    background_refresh: bool = False,
+) -> dict[str, Any]:
     """Fetch the models.dev registry (dict keyed by provider ID; {} on failure). Cache hierarchy:
     fresh in-memory → stale in-memory (served now, refreshed in one background daemon thread — stale
     beats a foreground timeout) → disk of any age (stale triggers the same background refresh) →
     singleflight foreground fetch. A failed refresh suppresses automatic refreshes for 5 minutes.
     ``force_refresh=True`` bypasses the cache fast paths and the backoff, falling back to cached data
-    only if the call fails. ``allow_network=False`` returns any memory/disk cache and never makes a request."""
+    only if the call fails. ``allow_network=False`` returns any memory/disk cache without blocking;
+    with ``background_refresh=True`` it also schedules a daemon refresh when the cache is cold or stale."""
     global _models_dev_cache, _models_dev_cache_time, _models_dev_retry_after
     if not allow_network:
         if not _models_dev_cache and (disk_data := _load_disk_cache()):
             _models_dev_cache = disk_data
             disk_age = _disk_cache_age_seconds()
             _models_dev_cache_time = time.time() - disk_age if disk_age is not None else 0
+        if background_refresh and (
+            not _models_dev_cache or (time.time() - _models_dev_cache_time) >= _MODELS_DEV_CACHE_TTL
+        ):
+            if _models_dev_cache:
+                _mark_stale_cache_grace()
+            _start_background_refresh_models_dev()
         return _models_dev_cache
     if not force_refresh:
         # Stage 1: fresh in-memory cache — the hot path, no I/O.

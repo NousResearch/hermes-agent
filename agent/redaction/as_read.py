@@ -14,6 +14,7 @@ from functools import wraps
 from os.path import commonprefix
 from typing import ParamSpec
 
+from agent.redaction.lazy_pattern import lazy_compile
 from utils.text import strip_ansi
 
 P = ParamSpec("P")
@@ -23,15 +24,15 @@ _INVISIBLE = (
     "\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
     "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff")
 _ASCII_CONTROLS = [c for c in map(chr, range(128)) if not c.isprintable() and c not in "\t\n\r"]
-_INVISIBLE_RE = re.compile(f"[{_INVISIBLE}]")
-_NOISE_RE = re.compile(f"[{_INVISIBLE}]|\r(?!\n|\\Z)")
+_INVISIBLE_RE = lazy_compile(f"[{_INVISIBLE}]")
+_NOISE_RE = lazy_compile(f"[{_INVISIBLE}]|\r(?!\n|\\Z)")
 # What moves the cursor inside a line, so that later text overwrites or joins earlier text.
-_MOVES_RE = re.compile("[\b\r]|(?:\x1b\\[|\x9b)[0-9;]*[CDGKPX`a]")
-_CURSOR_RE = re.compile("(?:\x1b\\[|\x9b)[0-9;]*[CDGPX`a]")
-_STEP_RE = re.compile("(?:\x1b\\[|\x9b)([0-9]*)[0-9;]*([CDGKPX`a])|([\b\r])|([^\x1b\x9b\b\r]+)|.", re.DOTALL)
-_OSC_RE = re.compile("(?:\x1b\\]|\x9d)[\\s\\S]*?(?:\x07|\x1b\\\\|\x9c)")
-_STRING_RE = re.compile("\x1b[PX^_][\\s\\S]*?\x1b\\\\")
-_ESCAPE_RE = re.compile("(?:\x1b\\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b(?:[ -/]+[0-~]|[0-~])")
+_MOVES_RE = lazy_compile("[\b\r]|(?:\x1b\\[|\x9b)[0-9;]*[CDGKPX`a]")
+_CURSOR_RE = lazy_compile("(?:\x1b\\[|\x9b)[0-9;]*[CDGPX`a]")
+_STEP_RE = lazy_compile("(?:\x1b\\[|\x9b)([0-9]*)[0-9;]*([CDGKPX`a])|([\b\r])|([^\x1b\x9b\b\r]+)|.", re.DOTALL)
+_OSC_RE = lazy_compile("(?:\x1b\\]|\x9d)[\\s\\S]*?(?:\x07|\x1b\\\\|\x9c)")
+_STRING_RE = lazy_compile("\x1b[PX^_][\\s\\S]*?\x1b\\\\")
+_ESCAPE_RE = lazy_compile("(?:\x1b\\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b(?:[ -/]+[0-~]|[0-~])")
 _KEY_BLOCK_CUES = ("PRIVATE KEY", "Private-Lines:")
 _ALWAYS_WHOLE_CHARS = 20_000  # shorter text is not worth the cheap look at single lines
 _MAX_COLUMN = 1_000  # a cursor move right of the text goes no further than this

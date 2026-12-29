@@ -671,7 +671,7 @@ def _codex_wire_model(agent, model_provider: str | None) -> str | None:
     ("not supported when using Codex with a ChatGPT account"); codex applies the catalog's extended window
     to the base slug itself. On codex's own provider the slug is bare (``openai/gpt-5.5`` -> ``gpt-5.5``),
     as for openai-codex; a named custom provider's model ids are its own and pass through."""
-    from agent.model_metadata import strip_codex_context_variant_suffix
+    from agent.codex_context_variants import strip_codex_context_variant_suffix
     model = strip_codex_context_variant_suffix(getattr(agent, "model", None)) or None
     if model and model_provider is None:
         from hermes_cli.model_normalize import normalize_model_for_provider
@@ -1185,7 +1185,7 @@ class _CodexResponseAssembler:
             pending["arguments"] += delta
             if self.abort_degenerate_args:
                 # Deferred: it needs httpx, which the fresh-install CI env lacks when it loads this module.
-                from agent.repetition_guard import ToolArgsWhitespaceWatch
+                from agent.transports.tool_arguments import ToolArgsWhitespaceWatch
 
                 pending.setdefault("ws_watch", ToolArgsWhitespaceWatch()).feed(delta)
         elif event_type.endswith("function_call_arguments.done"):

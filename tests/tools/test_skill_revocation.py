@@ -456,7 +456,7 @@ def test_a_damaged_lock_record_disables_no_other_skill(home, damaged):
 
 @pytest.mark.parametrize("damaged", [path for path in DAMAGED_PATHS if "\ud800" not in path and path != "loop/helper"])
 def test_a_damaged_install_path_names_nothing_on_windows_either(damaged):
-    from tools.skills_hub_models import _normalize_lock_install_path
+    from tools.skills_hub_paths import _normalize_lock_install_path
 
     with pytest.raises(ValueError):
         _normalize_lock_install_path(damaged, "helper")
@@ -464,7 +464,7 @@ def test_a_damaged_install_path_names_nothing_on_windows_either(damaged):
 
 @pytest.mark.parametrize("recorded", ["helper", "./helper", "tools\\helper", "tools/helper"])
 def test_a_sound_install_path_stays_below_skills_on_windows(recorded):
-    from tools.skills_hub_models import _normalize_lock_install_path
+    from tools.skills_hub_paths import _normalize_lock_install_path
 
     skills = PureWindowsPath("C:/h/skills")
     path = skills / _normalize_lock_install_path(recorded, "helper")

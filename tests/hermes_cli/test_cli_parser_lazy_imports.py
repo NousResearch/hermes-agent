@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFERRED_MODULES = (
@@ -134,3 +136,58 @@ def test_lazy_dispatch_preserves_ambiguous_option_values(monkeypatch):
     ):
         parser, subs = _build_cli_parser(only_command=_single_subcommand_target(argv))
         assert _parse_cli_args(parser, subs, argv).command == expected
+
+
+def test_speculative_parse_skips_unknown_command_hint_lookup(monkeypatch):
+    """Speculative parse_cli_args attempts whose errors are discarded must not scan plugin-catalog."""
+    from hermes_cli import _parser as parser_mod
+    from hermes_cli import main
+
+    hint_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        parser_mod, "_plugin_command_install_hint", lambda prog, val: hint_calls.append((prog, val)) or None
+    )
+    parser, subparsers = main._build_cli_parser(only_command="model")
+    args = main._parse_cli_args(parser, subparsers, ["-c", "model"])
+    assert args.continue_last == "model"
+    assert hint_calls == []
+
+
+@pytest.mark.parametrize("token", ["--help", "nonexistent-cmd"])
+def test_top_level_diagnostics_need_only_command_registrations(token, monkeypatch, capsys):
+    """Help and spelling hints must survive a broken nested command builder."""
+    from hermes_cli import main
+    from hermes_cli._parser import HermesArgumentParser
+
+    monkeypatch.setattr(main, "_register_plugin_cli_commands", lambda sp: None)
+    parser, subparsers = main._build_cli_parser()
+    with pytest.raises(SystemExit) as expected:
+        main._parse_cli_args(parser, subparsers, [token])
+    output = capsys.readouterr()
+
+    original = HermesArgumentParser.add_subparsers
+
+    def guarded(self, **kwargs):
+        if self.prog == "hermes config":
+            pytest.fail("top-level diagnostics built config's nested arguments")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(HermesArgumentParser, "add_subparsers", guarded)
+    index_parser, index_sub = main._build_cli_parser(index_only=True)
+    with pytest.raises(SystemExit) as actual:
+        main._parse_cli_args(index_parser, index_sub, [token])
+    assert actual.value.code == expected.value.code
+    assert capsys.readouterr() == output
+
+
+def test_command_index_registers_exact_same_choices_and_help_rows_as_full_tree(monkeypatch):
+    """Index-only construction must register every top-level choice and help row the full tree does."""
+    from hermes_cli import main
+
+    monkeypatch.setattr(main, "_register_plugin_cli_commands", lambda sp: None)
+    _, full_sub = main._build_cli_parser()
+    _, index_sub = main._build_cli_parser(index_only=True)
+    assert set(index_sub.choices) == set(full_sub.choices)
+    full_rows = [(a.dest, a.help) for a in full_sub._choices_actions]
+    index_rows = [(a.dest, a.help) for a in index_sub._choices_actions]
+    assert index_rows == full_rows

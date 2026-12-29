@@ -7,9 +7,12 @@ are made.
 
 import io
 import json
+import subprocess
+import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1136,3 +1139,16 @@ class TestFormatToolsForSystemMessage:
         assert len(parsed) == 3
         names = {t["name"] for t in parsed}
         assert names == {"web_search", "terminal", "read_file"}
+
+
+def test_tool_listing_discovers_tools_only_when_requested():
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+import run_agent
+assert 'tools.schemas' not in sys.modules
+run_agent._print_tool_listing()
+"""],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, check=True,
+    )
+    assert "terminal (from terminal)" in result.stdout

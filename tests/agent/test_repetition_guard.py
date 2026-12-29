@@ -96,7 +96,8 @@ def test_imports_without_httpx_in_fresh_interpreter():
 
     code = (
         "import sys; sys.modules['httpx'] = None\n"
-        "from agent.repetition_guard import DegenerateToolArgumentsError, ToolArgsWhitespaceWatch\n"
+        "import agent.repetition_guard\n"
+        "from agent.transports.tool_arguments import DegenerateToolArgumentsError, ToolArgsWhitespaceWatch\n"
         "assert issubclass(DegenerateToolArgumentsError, ConnectionError)\n"
         "w = ToolArgsWhitespaceWatch()\n"
         "try:\n"
@@ -112,6 +113,6 @@ def test_imports_without_httpx_in_fresh_interpreter():
 
 def test_degenerate_tool_args_error_is_httpx_transport_error_when_available():
     httpx = pytest.importorskip("httpx")
-    from agent.repetition_guard import DegenerateToolArgumentsError
+    from agent.transports.tool_arguments import DegenerateToolArgumentsError
 
     assert issubclass(DegenerateToolArgumentsError, httpx.RemoteProtocolError)

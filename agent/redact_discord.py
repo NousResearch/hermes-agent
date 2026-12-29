@@ -3,6 +3,8 @@
 import base64
 import re
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 # Discord bot tokens: ``<base64 user id>.<base64 timestamp>.<hmac>``, plus the ``mfa.<secret>``
 # form. Shape alone is not enough — a long dotted CamelCase identifier
 # (``SomeVeryLongClassName.Config.AnotherLongAttributeName``) fits it — so a candidate only
@@ -23,12 +25,12 @@ import re
 # The right boundary admits a dot that ends the run (``<tok>.`` / ``<tok>...`` at a sentence
 # end) but not one that continues a dotted identifier (``<tok>.foo``).
 _TAIL = r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"
-_DISCORD_TOKEN_RE = re.compile(
+_DISCORD_TOKEN_RE = lazy_compile(
     rf"(?=(mfa\.[A-Za-z0-9_-]{{84}}){_TAIL})"
     rf"|(?=([MNO][A-Za-z0-9_-]{{22,27}}\.[A-Za-z0-9_-]{{6,7}}\.[A-Za-z0-9_-]{{27,}}){_TAIL})"
 )
 # Escape spellings whose last character is a letter or digit glued to what follows.
-_ESCAPE_TAIL_RE = re.compile(
+_ESCAPE_TAIL_RE = lazy_compile(
     r"(?:\\[nrtbf]|\\x[0-9A-Fa-f]{2}|%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|(?:\x1b|\\x1b|\\033|\\e)\[[0-9;]*m)\Z"
 )
 _TOKEN_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")

@@ -640,11 +640,15 @@ def declared_version(text: str) -> str:
     return version.strip() if isinstance(version, str) else ""
 
 
+def parsed_manifest_version(manifest: Mapping[str, Any]) -> str | None:
+    """A missing version is empty. Only a non-string scalar needs the original spelling."""
+    raw = manifest.get("version", "")
+    return raw.strip() if isinstance(raw, str) else None
+
+
 def _mapping_version(data: Mapping, text: str) -> str:
-    """:func:`declared_version` of *text* already parsed to *data*. The text is read again (by the pure-Python
-    parser, about 5 ms a manifest) only when YAML gave the version another type than the text it was written as."""
-    version = data.get("version", "")
-    return version.strip() if isinstance(version, str) else declared_version(text)
+    version = parsed_manifest_version(data)
+    return version if version is not None else declared_version(text)
 
 
 def package_manifest_version(package_dir: Path) -> str:

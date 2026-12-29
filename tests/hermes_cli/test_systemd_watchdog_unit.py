@@ -243,3 +243,17 @@ def test_own_unit_has_no_watchdog_when_a_plugin_step_makes_the_gateway_fall_back
 
     assert load_gateway_config().systemd_watchdog_seconds == 0
     assert "WatchdogSec" not in unit and "Type=notify" not in unit
+
+
+def test_unit_of_a_home_without_a_watchdog_loads_no_plugins(tmp_path, monkeypatch):
+    """``hermes gateway status`` compares the unit on every run; loading the gateway config imports every plugin."""
+    (tmp_path / "config.yaml").write_text("gateway: {systemd_watchdog_seconds: 0}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    loads = []
+    monkeypatch.setattr(gateway_cli, "load_gateway_config", lambda: loads.append(1) or load_gateway_config())
+
+    assert "WatchdogSec" not in gateway_cli.generate_systemd_unit(system=False)
+    assert not loads
+    (tmp_path / "config.yaml").write_text("gateway: {systemd_watchdog_seconds: 52}\n", encoding="utf-8")
+    assert "WatchdogSec=52s" in gateway_cli.generate_systemd_unit(system=False)
+    assert loads

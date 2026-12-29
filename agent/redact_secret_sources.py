@@ -23,6 +23,8 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 REDACTED_SECRET_SOURCE_VALUE = "«redacted:secret-source»"
 
 # A bulk source also supplies ordinary config (``AWS_REGION=eu-central-1``, ``PROJECT_DIR=/srv/app``),
@@ -44,7 +46,7 @@ MIN_KNOWN_SECRET_CHARS = 4
 # lowercase hostname is configuration, not the credential (a value with a credential shape still
 # registers through the shape arm). ``*PASSWORD``/``*PASSWD`` names keep any value: a passphrase is
 # often exactly a lowercase word.
-_PLAIN_WORD_OR_HOST_RE = re.compile(r"[A-Za-z][a-z]*|[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+_PLAIN_WORD_OR_HOST_RE = lazy_compile(r"[A-Za-z][a-z]*|[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 
 # Line-oriented output (``env | sort``, ``grep -v key``, ``sed -n 2,4p`` of a key file) splits a PEM
 # body from its armor and from the rest of the value, so only the exact line is left to recognise.
@@ -52,7 +54,7 @@ _PLAIN_WORD_OR_HOST_RE = re.compile(r"[A-Za-z][a-z]*|[a-z0-9-]+(?:\.[a-z0-9-]+)+
 # service-account JSON (``"type": "service_account",``) or a short trailer would become an unanchored
 # scrub of ordinary text. Body lines are 64 (PEM) or 70 (OpenSSH) chars; the last one can be ~20.
 _PEM_ARMOR = "-----BEGIN "
-_SECRET_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
+_SECRET_LINE_RE = lazy_compile(r"[A-Za-z0-9+/=]{16,}")
 
 SECRET_SOURCES_ORIGIN = "secret-sources"
 

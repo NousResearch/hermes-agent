@@ -364,7 +364,7 @@ def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) 
         # A Codex ``-900k`` id is a Hermes-side alias of its base slug; the catalog only knows the
         # base, so look that up. The runtime model id stays untouched (the transport owns wire
         # normalization); only the context budget needs evidence that the base extends (#102189).
-        from agent.model_metadata import strip_codex_context_variant_suffix
+        from agent.codex_context_variants import strip_codex_context_variant_suffix
 
         model = strip_codex_context_variant_suffix(model)
     # Keep the 3-argument call when no alias rewrite or inline model_overrides is present;

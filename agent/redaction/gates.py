@@ -11,6 +11,8 @@ A gate may only skip a pattern that cannot match, so each one is a condition the
 
 import re
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 
 def fold(text: str) -> str:
     """*text* with every character ``re.IGNORECASE`` equates with an ASCII letter mapped to that lower-case letter."""
@@ -48,12 +50,12 @@ BASIC_PAIR_NAME_LITERALS = ("auth", "basic", "cred", "login", "proxy", "userpass
 DB_SCHEME_LITERALS = ("postgres", "mysql", "mariadb", "mongodb", "redis", "amqp")
 WEBHOOK_LITERALS = ("hooks.slack", "webhooks/", "office.com", "logic.azure.com", "api.powerplatform.com")
 
-ZHIPU_GATE_RE = re.compile(r"\.(?<=[0-9a-f]{32}\.)[A-Za-z0-9]{16}")
-DISCORD_GATE_RE = re.compile(r"\.(?:(?<=mfa\.)|[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27})")
-TELEGRAM_GATE_RE = re.compile(r":(?<=\d{8}:)[-A-Za-z0-9_]{30}")
-URL_BARE_TOKEN_GATE_RE = re.compile(r"://[^\s:@/\"]{8,}@")
-NETWORK_PATH_GATE_RE = re.compile(r"//[^/\s?#@:\"]+:[^/\s?#@\"]{8,}@")
-PHONE_GATE_RE = re.compile(r"\+[1-9]\d{6}")
+ZHIPU_GATE_RE = lazy_compile(r"\.(?<=[0-9a-f]{32}\.)[A-Za-z0-9]{16}")
+DISCORD_GATE_RE = lazy_compile(r"\.(?:(?<=mfa\.)|[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27})")
+TELEGRAM_GATE_RE = lazy_compile(r":(?<=\d{8}:)[-A-Za-z0-9_]{30}")
+URL_BARE_TOKEN_GATE_RE = lazy_compile(r"://[^\s:@/\"]{8,}@")
+NETWORK_PATH_GATE_RE = lazy_compile(r"//[^/\s?#@:\"]+:[^/\s?#@\"]{8,}@")
+PHONE_GATE_RE = lazy_compile(r"\+[1-9]\d{6}")
 
 
 def compile_literal_gates(literals, *, word_start: bool = False) -> tuple["re.Pattern[str]", ...]:
@@ -66,6 +68,6 @@ def compile_literal_gates(literals, *, word_start: bool = False) -> tuple["re.Pa
         if literal:
             by_last.setdefault(literal[-1], {}).setdefault(len(literal), {})[literal] = None
     return tuple(
-        re.compile(re.escape(last) + "(?:" + "|".join(
+        lazy_compile(re.escape(last) + "(?:" + "|".join(
             f"(?<={left}(?:{'|'.join(map(re.escape, same_length))}))" for same_length in by_length.values()) + ")")
         for last, by_length in by_last.items())

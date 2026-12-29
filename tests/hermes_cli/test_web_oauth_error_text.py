@@ -102,6 +102,7 @@ def test_pending_poll_has_no_error_message(session):
     "Refused, device_code: Expired. Start again",
     "See https://docs.example.test/help?code=access_denied",
     "See https://docs.example.test/help?code=access_denied#device (device_code: expired!)",
+    "Callback URL must include ?code=...&state=... (or an ?error=... from the provider).",
     "[Errno 13] Permission denied: '/home/u/.hermes/auth.json'",
 ])
 def test_reason_in_the_error_stays_readable(session, message):

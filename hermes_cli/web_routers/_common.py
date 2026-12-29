@@ -34,11 +34,12 @@ def client_error(text: Any) -> str:
 
 # Fields of an OAuth exchange a server or library may echo. General redaction does not know the one-time
 # codes, and leaves a lower-case ``access_token=x`` alone in a text that also holds a URL. A plain word is what
-# is wrong with the field, not its value (``refresh_token: invalid_grant``, ``help?code=access_denied``).
+# is wrong with the field, not its value (``device_code: expired``, ``help?code=access_denied``), and ``...`` is a
+# placeholder in Hermes' own instructions.
 _SIGN_IN_VALUE_RE = re.compile(
     r"""\b((?:access|refresh|id)_token|client_secret|device_code|device_auth_id|authorization_code|code_verifier"""
     r"""|(?<=[?&])code)(["']?\s*[:=]\s*["']?)"""
-    r"""(?!(?-i:[A-Za-z][a-z]*(?:_[a-z]+)*)(?![\w+/=%~-]|\.\w))[^\s"'&,;)}\]]+""",
+    r"""(?!\.{3}(?![\w.+/=%~-])|(?-i:[A-Za-z][a-z]*(?:_[a-z]+)*)(?![\w+/=%~-]|\.\w))[^\s"'&,;)}\]]+""",
     re.IGNORECASE)
 
 

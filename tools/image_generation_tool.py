@@ -415,11 +415,13 @@ def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, 
         inlined_sources = _inline_fal_sources(source_images)
         arguments = _build_fal_edit_payload(
             model_id, prompt, inlined_sources, aspect_lc, seed=seed, overrides=overrides)
-        logger.info("Editing image with %s (%s) — %d source image(s), prompt: %s",
-                    display, edit_endpoint, len(inlined_sources), prompt[:80])
+        logger.info("Editing image with %s (%s) — %d source image(s), prompt: %d characters",
+                    display, edit_endpoint, len(inlined_sources), len(prompt))
+        logger.debug("Image prompt text: %s", prompt[:80])  # INFO+ lines reach `hermes debug share` uploads
         return edit_endpoint, arguments
     arguments = _build_fal_payload(model_id, prompt, aspect_lc, seed=seed, overrides=overrides)
-    logger.info("Generating image with %s (%s) — prompt: %s", display, model_id, prompt[:80])
+    logger.info("Generating image with %s (%s) — prompt: %d characters", display, model_id, len(prompt))
+    logger.debug("Image prompt text: %s", prompt[:80])
     return model_id, arguments
 
 

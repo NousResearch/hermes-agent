@@ -314,6 +314,60 @@ def test_a_file_link_inside_a_locked_skill_is_not_a_way_to_change_it(locked_home
         assert "locked by the user" in res.get("error", ""), res
     assert "locked by the user" in (command_refusal(f"echo x > {link}", str(locked_home)) or "")
     assert command_refusal(f"cd {link.parent} && echo x >> SKILL.md", str(locked_home))
+    alias = tmp_path / "alias"  # the same file link, named through another way into the category
+    alias.symlink_to(locked_home / "skills/ops", target_is_directory=True)
+    assert command_refusal(f"echo x > {alias}/locked-skill/SKILL.md", str(locked_home))
     assert shared.read_text().endswith("body\n")
     assert link.is_symlink()
     assert command_refusal(f"echo x > {free_link}", str(locked_home)) is None
+
+
+@pytest.fixture
+def linked_layout(locked_home, tmp_path):
+    """A locked skill behind a link with another name, and one below a linked category."""
+    from tools import skill_usage
+    skills = locked_home / "skills"
+    renamed = tmp_path / "elsewhere" / "repo-v2"
+    deep = tmp_path / "elsewhere" / "cat" / "deep-skill"
+    for real, name in ((renamed, "under-skill"), (deep, "deep-skill")):
+        real.mkdir(parents=True)
+        (real / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\nbody\n")
+    (skills / "solo").mkdir()
+    (skills / "solo" / "under-skill").symlink_to(renamed, target_is_directory=True)
+    (skills / "catlink").symlink_to(deep.parent, target_is_directory=True)
+    for name in ("under-skill", "deep-skill"):
+        assert skill_usage.set_locked(name, True)
+    return skills
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("command", [
+    "python3 -c \"open('{S}/solo/under-skill/SKILL.md','w').write('x')\"",
+    "python3 -c \"open('{S}/catlink/deep-skill/SKILL.md','w').write('x')\"",
+    "python3 - <<'E'\nopen('{S}/solo/under-skill/SKILL.md','w').write('x')\nE",
+    "cp -r {H}/new {S}/catlink",
+    "tar xf {H}/a.tar -C {S}/catlink",
+    "rm -rf {S}/solo",
+    "mv {S}/solo {H}/gone",
+])
+def test_terminal_refuses_writes_named_by_the_link_of_a_locked_skill(linked_layout, locked_home, command):
+    """The command may name the skill by where it is linked in, not by its real folder."""
+    from tools.skill_lock import command_refusal
+    reason = command_refusal(command.format(S=linked_layout, H=locked_home), str(locked_home))
+    assert "locked by the user" in (reason or ""), command
+
+
+@pytest.mark.require_symlinks
+def test_a_linked_folder_inside_a_locked_skill_is_part_of_it(locked_home, tmp_path, monkeypatch):
+    from tools.skill_lock import command_refusal, path_refusal
+    shared = tmp_path / "shared-assets"
+    shared.mkdir()
+    locked = locked_home / "skills/ops/locked-skill"
+    (locked / "assets").symlink_to(shared, target_is_directory=True)
+    (locked_home / "skills/ops/free-skill/assets").symlink_to(shared, target_is_directory=True)
+
+    assert "locked by the user" in (path_refusal([str(locked / "assets/a.md")]) or "")
+    assert "locked by the user" in (command_refusal(f"echo x > {locked}/assets/a.md", str(locked_home)) or "")
+    assert path_refusal([str(locked_home / "skills/ops/free-skill/assets/a.md")]) is None
+    monkeypatch.chdir(locked)
+    assert path_refusal([".."]) is None  # the category above the skill, not an entry inside it

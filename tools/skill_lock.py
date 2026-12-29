@@ -56,9 +56,10 @@ def _skill_usage():
 
 
 def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
-    """``(name, realpath)`` of skills in the active profile from ONE walk of the skills dirs; *names*
+    """``(name, path)`` of skills in the active profile from ONE walk of the skills dirs; *names*
     limits the result to them (None = every skill). A name carried by several distinct real
-    directories yields one entry per directory. Locks are keyed by directory name, so no
+    directories yields one entry per directory, and a skill met through a link yields its real
+    directory and the place it is linked in. Locks are keyed by directory name, so no
     frontmatter is read."""
     if names is not None and not names:
         return []
@@ -66,11 +67,14 @@ def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
     for base in get_all_skills_dirs():
         if not base.is_dir():
             continue
+        real_base = os.path.realpath(base)
         for skill_md in iter_skill_index_files(base, "SKILL.md"):
             name = skill_md.parent.name
             if names is not None and name not in names:
                 continue
             found.add((name, os.path.realpath(skill_md.parent)))
+            # A command can name a linked skill by its place under the skills dir instead.
+            found.add((name, os.path.normpath(os.path.join(real_base, os.path.relpath(skill_md.parent, base)))))
     return sorted(found)
 
 
@@ -136,14 +140,14 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
     if real == record or (ancestor == "any" and real != os.sep and _inside(record, real)):
         return RECORD_REFUSAL
     # A link INSIDE a locked skill resolves elsewhere, yet writing through it changes the skill:
-    # judge the entry's own place (parent resolved, last component kept) as well.
-    plain = os.path.normpath(path)
-    entry = os.path.join(os.path.realpath(os.path.dirname(plain)), os.path.basename(plain))
+    # judge the path as written and the entry's own place (parent resolved, last component kept) too.
+    plain = os.path.abspath(path)
+    spots = (real, plain, os.path.join(os.path.realpath(os.path.dirname(plain)), os.path.basename(plain)))
     for name, root in locked:
-        if _inside(real, root) or _inside(entry, root):
+        if any(_inside(spot, root) for spot in spots):
             return skill_refusal(name)
         if ancestor and real != os.sep and _inside(root, real) and (
-                ancestor == "any" or any(_inside(real, r) for r in _skills_roots())):
+                ancestor == "any" or any(_inside(spot, r) for r in _skills_roots() for spot in spots)):
             return skill_refusal(name)
     return None
 

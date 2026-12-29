@@ -1,41 +1,34 @@
-# jMunch Context File Template for Hermes Agent
+# jMunch Context Template for Hermes Agent
 
-Copy this content into a `.hermes.md` file at the root of any project to teach Hermes
-how to use jMunch tools for that project.
-
-Hermes registers MCP tools as `mcp__<server>__<tool>`, so jMunch tools appear under the
-`mcp__jcodemunch__`, `mcp__jdocmunch__`, and `mcp__jdatamunch__` prefixes. The routing
-table below uses those prefixed names.
+Merge the sections below into the context file your project already uses, such as `AGENTS.md`.
+Do not create a new `.hermes.md` just for this: Hermes loads only the first type of context file
+it finds, and `.hermes.md` comes first, so it would hide your existing `AGENTS.md` instructions.
+Remove the rows for servers you have not configured.
 
 ---
 
-## Retrieval Policy
+## Retrieval Preference
 
-Use jMunch MCP tools for all code, documentation, and data retrieval. Do not read raw
-files when an index exists. The jMunch tools return precise, minimal-token responses
-that save context window space.
+Prefer jMunch MCP tools to find and read code, documentation, and data that are indexed. Read files
+directly with `read_file` when you are about to edit them, when the index may be stale, when a file
+is not indexed, or when you already know the exact lines.
 
 ## Tool Routing
 
 | Intent | Tool | Follow-up |
 |--------|------|-----------|
 | Find a function or class | `mcp__jcodemunch__search_symbols` | `mcp__jcodemunch__get_symbol_source` |
-| Understand a file's structure | `mcp__jcodemunch__get_file_outline` | — |
-| Browse project layout | `mcp__jcodemunch__get_file_tree` | — |
-| Check impact before editing | `mcp__jcodemunch__get_blast_radius` | `mcp__jcodemunch__check_rename_safe` |
-| Find who calls a function | `mcp__jcodemunch__get_call_hierarchy` | — |
+| Find a string or config value | `mcp__jcodemunch__search_text` | `read_file` |
+| Understand a file's structure | `mcp__jcodemunch__get_file_outline` | `mcp__jcodemunch__get_symbol_source` |
+| See who uses a symbol | `mcp__jcodemunch__check_references` | `mcp__jcodemunch__get_call_hierarchy` |
+| Check impact before editing | `mcp__jcodemunch__get_blast_radius` | `read_file`, then `patch` |
 | Find documentation | `mcp__jdocmunch__search_sections` | `mcp__jdocmunch__get_section` |
-| Navigate doc structure | `mcp__jdocmunch__get_toc_tree` | `mcp__jdocmunch__get_document_outline` |
 | Profile a data file | `mcp__jdatamunch__describe_dataset` | `mcp__jdatamunch__describe_column` |
-| Query data rows | `mcp__jdatamunch__search_data` or `mcp__jdatamunch__get_rows` | `mcp__jdatamunch__aggregate` |
+| Query data | `mcp__jdatamunch__get_rows` | `mcp__jdatamunch__aggregate` |
 
 ## Indexed Sources
 
-<!-- Update these after indexing your project -->
-- Code: `mcp__jcodemunch__index_folder(folder_path=".")` — indexed via jCodeMunch
-- Docs: `mcp__jdocmunch__index_local(folder_path="./docs")` — indexed via jDocMunch
-- Data: `mcp__jdatamunch__index_local(file_path="./data/records.csv")` — indexed via jDataMunch
-
-## Efficiency
-
-Report `_meta.tokens_saved` from jMunch responses to show retrieval efficiency.
+<!-- Replace these paths with your own, and re-run the calls after changes. -->
+- Code: `mcp__jcodemunch__index_folder(path="/path/to/project")`
+- Docs: `mcp__jdocmunch__index_local(path="/path/to/project/docs")`
+- Data: `mcp__jdatamunch__index_local(path="/path/to/project/data/records.csv")`

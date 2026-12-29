@@ -1,47 +1,35 @@
-# jMunch MCP Suite — Optional Skill for Hermes Agent
+# jMunch MCP Suite: Optional Skill for Hermes Agent
 
-Token-efficient retrieval for **code**, **documentation**, and **tabular data** via three MCP servers.
+Your agent reads one function, one documentation section, or one column profile, not the whole file. Three MCP servers index **code**, **documentation**, and **tabular data** and answer by symbol, section, or dataset.
+
+On [our benchmark of 15 lookups in three repositories](https://github.com/jgravelle/jcodemunch-mcp/blob/main/benchmarks/results.md), jCodeMunch used 96.3% fewer tokens per lookup on average than grep-and-read.
 
 ## What's Included
 
-| Server | PyPI Package | Tools | Domain |
-|--------|-------------|-------|--------|
-| jCodeMunch | `jcodemunch-mcp` | 52 | Code intelligence (70+ languages) |
-| jDocMunch | `jdocmunch-mcp` | 13 | Documentation retrieval |
-| jDataMunch | `jdatamunch-mcp` | 18 | Tabular data (CSV/Excel/Parquet) |
+| Server | PyPI package | Domain |
+|--------|--------------|--------|
+| jCodeMunch | `jcodemunch-mcp` | Code intelligence (81 languages) |
+| jDocMunch | `jdocmunch-mcp` | Documentation retrieval |
+| jDataMunch | `jdatamunch-mcp` | Tabular data (CSV, Excel, Parquet, JSONL) |
 
 ## Quick Setup
 
-1. **Install** (pick what you need):
+1. **Install the skill.** Optional skills are not active by default:
 
 ```bash
-pip install jcodemunch-mcp jdocmunch-mcp jdatamunch-mcp
+hermes skills install official/mcp/jmunch
 ```
 
-2. **Configure** `~/.hermes/config.yaml`:
+2. **Add the servers** you need to `mcp_servers` in the Hermes `config.yaml`. The block to copy is in the Prerequisites section of [SKILL.md](SKILL.md). `uvx` downloads each server on first use.
 
-```yaml
-mcp_servers:
-  jcodemunch:
-    command: "uvx"
-    args: ["jcodemunch-mcp"]
-  jdocmunch:
-    command: "uvx"
-    args: ["jdocmunch-mcp"]
-  jdatamunch:
-    command: "uvx"
-    args: ["jdatamunch-mcp"]
-```
+3. **Restart Hermes**, then follow the Verification section of [SKILL.md](SKILL.md).
 
-3. **Restart Hermes** and start using the tools.
+To make a project prefer these tools, merge [the context template](references/hermes-context-template.md) into its existing `AGENTS.md` or other context file.
 
-## Benchmarks
+## Licensing
 
-- **37x** fewer tokens vs raw file reading
-- **19.6x** fewer tool calls
-- **12.4 billion** tokens saved across all users
+The skill is MIT licensed. The servers are free for personal and other non-commercial use. Paid work needs a [license](https://github.com/jgravelle/jcodemunch-mcp#licensing-and-commercial-use), bought once.
 
 ## Links
 
 - [jCodeMunch](https://github.com/jgravelle/jcodemunch-mcp) | [jDocMunch](https://github.com/jgravelle/jdocmunch-mcp) | [jDataMunch](https://github.com/jgravelle/jdatamunch-mcp)
-- [jMRI Specification](https://github.com/jgravelle/mcp-retrieval-spec) (Apache 2.0)

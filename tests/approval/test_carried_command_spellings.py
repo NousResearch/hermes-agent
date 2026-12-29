@@ -32,6 +32,7 @@ def _nest(command: str, levels: int) -> str:
     "runuser -g wheel -mu root reboot",
     "script -c reboot",
     "script -qc 'echo a; reboot' /dev/null",
+    "script -mclassic -c reboot",
     "script /dev/null --command=reboot",
     "script -O out -c 'nice reboot'",
     "script -q out -- reboot",

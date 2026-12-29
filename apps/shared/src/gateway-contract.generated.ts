@@ -2338,12 +2338,14 @@ export interface MachineInfo {
   wsl?: boolean | null
   container?: boolean | null
 }
-/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
+/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its ``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder. */
 export interface CompletePathParams {
   profile?: string | null
   word?: string | null
   cwd?: string | null
   session_id?: string | null
+  draft?: boolean | null
+  cwd_explicit?: boolean | null
 }
 export interface CompletionItemsResult {
   items?: CompletionItem[]
@@ -2437,7 +2439,7 @@ export interface ProfileWorkerSession {
   title?: string
   last_active?: number
 }
-/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip. */
+/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip and ``earlier_ids`` every other id the chat was stored under (absent on older gateways). */
 export interface ProfileCanonicalSession {
   id: string
   resolved_id: string
@@ -2448,6 +2450,7 @@ export interface ProfileCanonicalSession {
   last_active?: number
   message_count?: number
   live_message_count?: number | null
+  earlier_ids?: string[]
 }
 /** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
 export interface ProfilesCreateParams {
@@ -6905,6 +6908,7 @@ export interface StreamDeltaPayload {
   rendered?: string | null
   verbose?: boolean | null
 }
+export type EmptyPayload = Record<string, never>
 /** ``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback. */
 export interface MessageInterimPayload {
   text: string
@@ -6932,6 +6936,7 @@ export interface MessageCompletePayload {
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
   unsaved?: string | null
+  silent?: boolean | null
   runtime_footer?: string | null
 }
 /** ``prompt_turn._result_status``. */
@@ -8524,6 +8529,8 @@ export interface BackendGatewayEventMap {
   'reasoning.available': StreamDeltaPayload
   /** One streamed chunk of the model's reasoning. */
   'reasoning.delta': StreamDeltaPayload
+  /** The model opened a thinking block; its text may come much later, in one piece, or never. */
+  'reasoning.started': EmptyPayload
   /** The backend withdrew an open server→client request; clear the matching card only. */
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
@@ -8643,6 +8650,7 @@ export const GATEWAY_EVENT_TYPES = [
   'reaction',
   'reasoning.available',
   'reasoning.delta',
+  'reasoning.started',
   'request.cancel',
   'review.summary',
   'session.control.update',

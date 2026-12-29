@@ -89,7 +89,7 @@ def _capture_authoritative_cooldown_under_lease(
     durable read failure (rollback must not mistake unknown state for an empty row) and ``None`` when the
     legacy API is absent."""
     try:
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         if not isinstance(compressor, ContextCompressor):
             return None, None
         values = vars(compressor)
@@ -260,7 +260,7 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
     included: a missing or blank role is ``unknown``, ``tool_calls`` given as JSON text is decoded
     (undecodable text is empty), and a key of the wrong type is left unset.
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from persistence.conversation.messages import HeldMessage
     from persistence.core.identity import MessageId
     from session_rules.turns import (
@@ -400,7 +400,7 @@ def newest_exact_held_id(
     A head row counts only while it still carries the persist marker. A ``here N``
     tail is marker-swept copies; its id counts when the copy kept one.
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     exact: list[int] = []
     for message in messages or ():
@@ -433,7 +433,7 @@ def coverage_for_commit(
     would also archive rows another surface appended that the compressor never saw.
     ``persistence`` is the storage interface handle the liveness read goes through when the store has one.
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from persistence.core.identity import MessageId
     from session_rules.turns import (
         OWN_ROW,
@@ -697,7 +697,7 @@ def held_archive_watermark(
     """
     if watermark is None:
         return None
-    from agent.context_compressor import _DB_PERSISTED_MARKER, StaleHeldHistory
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, StaleHeldHistory
 
     def _exact_id(m: dict, copied: bool) -> Optional[int]:
         rid = m.get("_row_id")
@@ -763,7 +763,7 @@ def held_history_predates_commit(
     proves nothing either way, so it answers stale: the caller releases its lease and skips this
     cycle rather than unwinding with the lock held or summarizing what it could not check.
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from persistence.core.errors import PersistenceError
     from session_rules.turns import _loaded_view_content
 

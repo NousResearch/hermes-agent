@@ -217,7 +217,7 @@ def _prepend_corruption_marker(tool_msg: dict, marker: str) -> None:
             existing = str(existing)
     tool_msg["content"] = f"{marker}\n{existing}" if existing else marker
     # The tool result was rewritten in place; a stamped dict's persisted row is now stale.
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     tool_msg.pop(_DB_PERSISTED_MARKER, None)
 
 
@@ -260,7 +260,7 @@ def sanitize_tool_call_arguments(
     log = logger or logging.getLogger(__name__)
     if not isinstance(messages, list):
         return 0
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     repaired = 0
     marker = _ra().AIAgent._TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER
     message_index = _cursor_skip_prefix(messages, cursor)
@@ -389,7 +389,7 @@ def repair_message_sequence_with_cursor(agent, messages: list[dict]) -> int:
     """Run :func:`repair_message_sequence` and keep ``_last_flushed_db_idx`` consistent. Repair
     shrinks the list in place; counting identity-preserved survivors of the flushed prefix gives
     the exact new cursor, whereas a ``min()`` clamp would skip unflushed rows (used only without a snapshot)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     flush_cursor = getattr(agent, "_last_flushed_db_idx", None)
     flushed_ids = {id(m) for m in messages[:flush_cursor]} if isinstance(flush_cursor, int) and flush_cursor > 0 else None
@@ -574,11 +574,9 @@ def recover_with_credential_pool(
     # The pool belongs to the PRIMARY provider: acting on fallback errors would corrupt its state
     # and reset base_url to the primary endpoint. Empty pool provider means unscoped; empty agent
     # provider is a mismatch (swap would leave provider="" model="").
-    # Defensive guard: if a fallback provider is active and its provider name doesn't match the pool's
-    # provider, the pool belongs to the PRIMARY provider. Mutating it based on fallback errors would corrupt
-    # the primary's credential state (see #33088) and, via _swap_credential, overwrite the agent's base_url
-    # back to the primary's endpoint — every subsequent request then goes to the wrong host and 404s (see
-    # #33163). The pool should only act when the agent is still on the same provider that seeded the pool.
+    # Mutating the primary's pool on fallback errors would corrupt its credential state (#33088) and, via
+    # _swap_credential, point the agent's base_url back at the primary's endpoint: every later request
+    # then goes to the wrong host and 404s (#33163).
     current_provider = (getattr(agent, "provider", "") or "").strip().lower()
     pool_provider = (getattr(pool, "provider", "") or "").strip().lower()
     if pool_provider and not pool_matches_runtime(
@@ -598,7 +596,9 @@ def recover_with_credential_pool(
 
     def _rotate_and_swap(default_status: int, label: str, *, bench: bool = False) -> bool:
         """Rotate away from the failed credential; True when a new entry was swapped in."""
-        rotate_status = status_code if status_code is not None else default_status
+        # A throttle behind a 401/403 is the 429 it stands for: the pool sizes and scopes a bench by status.
+        behind_auth = effective_reason == FailoverReason.rate_limit and status_code in {401, 403}
+        rotate_status = default_status if status_code is None or behind_auth else status_code
         kwargs = {
             "status_code": rotate_status,
             "error_context": error_context,

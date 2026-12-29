@@ -420,7 +420,7 @@ Hermes reads MCP config from `~/.hermes/config.yaml` under `mcp_servers`.
 | `command` | string | Executable for a stdio MCP server |
 | `args` | list | Arguments for the stdio server |
 | `env` | mapping | Environment variables passed to the stdio server |
-| `cwd` | string | Working directory for the stdio server process. Default: the session working directory when one is pinned (ACP/gateway sessions, `terminal.cwd`), else the Hermes process directory |
+| `cwd` | string | Working directory for the stdio server process; a leading `~` is your home folder. Default: the session working directory when one is pinned (ACP/gateway sessions, `terminal.cwd`), else the Hermes process directory |
 | `url` | string | HTTP MCP endpoint |
 | `headers` | mapping | HTTP headers for remote servers |
 | `client_cert` | string \| list | Client certificate for mTLS — a combined PEM path, or `[cert, key]` / `[cert, key, password]` |
@@ -740,6 +740,8 @@ Reloading rebuilds the tool list baked into the system prompt, so it invalidates
 
 A running messaging gateway (`hermes gateway run`) also watches `config.yaml` on its own: within about a minute of you removing an `mcp_servers` entry or setting `enabled: false`, that server's connection is torn down; a newly added entry is connected. A server whose first connect failed (an unreachable host, or an OAuth server on a headless box that had no token yet) is retried automatically on its connect cooldown schedule (30 s, doubling up to 10 min) once you fix the cause. No restart or `/reload mcp` needed for the edit to take effect.
 
+**Malformed tools.** A tool whose definition does not follow the MCP schema (no `inputSchema`, `icons` given as text) is skipped; the server's other tools load as usual. `hermes mcp test <server>` names each skipped tool and the reason, and `agent.log` has the same warning.
+
 **Parked servers.** A server that keeps failing (its initial connect attempts or its reconnect budget are used up) is parked: its tools are removed and Hermes tries one reconnect on its own after 5 minutes, then waits twice as long after each failed try, up to one hour. Each try starts the server once, so a broken `npx`/`uvx` command is not re-run in a tight loop. A healthy session resets the wait to 5 minutes, and `/reload mcp` retries at once.
 
 **Expired OAuth tokens in the background.** The gateway, `/reload mcp`, and the periodic self-probe of a parked server never open a browser — nobody is there to complete the flow. When a refresh token dies, the server parks with a warning in `gateway.log` and you re-authorize once with `hermes mcp login <server>` (or the Desktop/dashboard *Authorize* button); the parked server picks the new token up on its next probe. Until the token files change, starting new sessions does not retry the rejected token: only the timed self-probe does, so a dead grant cannot hammer the provider's token endpoint.
@@ -1045,8 +1047,7 @@ failures are retried with back-off. Turning the route off in the webhook dashboa
 subscription lapse, and turning it back on resubscribes it. If the server ends a subscription,
 Hermes removes the route and tells the `deliver` target. Events only arrive while
 `hermes gateway run` is running. The event payload reaches the run whole; one
-too large for a single tool result (100,000 characters) becomes a preview plus the path of a file with all of it. Event payloads are external data: event runs use the same
-constrained webhook toolset as other webhook routes.
+too large for a single tool result (100,000 characters) becomes a preview plus the path of a file with all of it. Event payloads are external data: event runs use the same constrained built-in tools as other webhook routes, plus your enabled MCP servers (see [Per-route toolsets](../messaging/webhooks.mdx#per-route-toolsets) to limit them). Set the limit in `platform_toolsets.webhook`: subscribing to the same event again rewrites its route and removes a `toolsets` key you added there by hand. If you use `no_mcp` there, add it back after changing webhook tools with `hermes tools`, which removes it.
 The listener's per-route rate limit (`platforms.webhook.extra.rate_limit`, 30 a minute by default)
 applies to event deliveries too; raise it for a busy event type, since a server may not retry a
 rejected delivery.

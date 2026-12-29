@@ -5,8 +5,8 @@
 overflow errors go to ``on_overflow``, ``/compress`` asks ``manual_check``, and every admitted pass
 runs through ``run``, which drives either the default compressor or a plugin ``ContextEngine``
 behind the same ``EngineAdapter`` and folds the outcome back into the latches. ``reset`` returns
-the session to a clean slate at ``/new`` or any other session boundary; ``rebase`` adopts a window
-the host re-resolved (model switch, adopted provider limit) without touching the latches.
+the session to a clean slate at ``/new`` or any other session boundary; ``rebase`` syncs the window
+to the host's on every read (the host owns it) without touching the latches.
 
 A host whose latches live in a durable store (the default compressor) assigns ``guard_snapshot``
 from that store before asking, and persists any ``new_*`` mutation the returned decision carries.
@@ -142,7 +142,7 @@ class ContextEngineAdapter:
         force: bool,
         bypass_cooldown: bool,
     ) -> EngineResult:
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         engine = self.engine
         if isinstance(engine, ContextCompressor):
@@ -400,13 +400,11 @@ class CompactionSession:
     # -- boundary ----------------------------------------------------------------------------
 
     def rebase(self, policy: CompactionPolicy) -> None:
-        """The host re-resolved the window (model switch, adopted provider limit): make *policy* the
-        baseline ``reset`` returns to. A no-op when it is already the baseline, so a stated-window
-        clamp the host has not adopted yet survives; latches and counters are untouched."""
-        if policy == self._initial_policy:
-            return
-        self._initial_policy = policy
-        self.policy = policy
+        """Sync to the host's current *policy*: it becomes both the window and the baseline ``reset``
+        returns to. The host engine owns the window (``RouteCompactionPlan`` reads it there), so a clamp
+        from ``on_overflow`` lasts only until the host's next read: adopted, the host's policy carries
+        it; ignored or replaced by a model switch, it is gone. Latches and counters are untouched."""
+        self._initial_policy = self.policy = policy
 
     def reset(self) -> None:
         """Forget everything this session learned: latches, counters, and any stated window."""

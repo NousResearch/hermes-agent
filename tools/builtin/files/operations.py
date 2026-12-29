@@ -859,6 +859,8 @@ class ShellFileOperations(FileOperations):
             'rt="$(readlink -f "$t" 2>/dev/null || realpath "$t" 2>/dev/null || true)"; '
             '[ -n "$rt" ] && { t="$rt"; d="$(dirname "$t")"; }; '
             "fi; "
+            # `mv tmp dir` would move the temp INTO the directory and exit 0: a success-shaped no-write.
+            f'[ -d "$t" ] && {{ printf "%s" "$t {_native_io.DIRECTORY_TARGET_ERROR}"; exit 1; }}; '
             'mkdir -p "$d"; '
             'tmp="$(mktemp -p "$d" ' + tmpl + ' 2>/dev/null '
             '|| mktemp "$d/.hermes-tmp.$$.XXXXXX" 2>/dev/null '
@@ -1518,6 +1520,13 @@ class ShellFileOperations(FileOperations):
     def read_file_bytes(self, path: str, max_bytes: Optional[int] = None) -> ReadResult:
         """Read binary-safe bytes (as base64) from any shell-backed environment."""
         path = self._expand_path(path)
+        # Document pagination otherwise starts two shells per page for stat and base64.
+        if (max_bytes is not None and sys.platform == "linux" and self._native_read_enabled()
+                and self.shell.session_cwd_usable()[1]):
+            data = _native_io.read_capped(self._native_path(path), max_bytes)
+            if data is not None:
+                return ReadResult(base64_content=base64.b64encode(data).decode("ascii"),
+                                  file_size=len(data), is_binary=True)
         file_size, status = self._probe_regular_file(path)
         if status == "missing":
             return ReadResult(error=f"File not found: {path}", not_found=True)

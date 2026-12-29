@@ -178,12 +178,45 @@ MCP_TOOL_NAME_PREFIX = "mcp__"
 _MCP_TOOL_NAME_MAX_LENGTH = 64
 _MCP_TOOL_NAME_HASH_LENGTH = 8
 _clamped_names_warned: set[str] = set()
+# Suffixed non-ASCII name -> the unsuffixed name the same tool registered under before the suffix existed.
+_unsuffixed_names: dict[str, str] = {}
 
 
 def mcp_prefixed_tool_name(server_name: str, tool_name: str) -> str:
     """Registry/wire name: ``mcp__<sanitizedServer>__<sanitizedTool>``, clamped to 64 chars with a
-    stable hash suffix when the natural name is longer."""
+    stable hash suffix for non-ASCII components or names exceeding the length limit."""
     full_name = f"{MCP_TOOL_NAME_PREFIX}{sanitize_mcp_name_component(server_name)}__{sanitize_mcp_name_component(tool_name)}"
+    # Equal-length Unicode names otherwise collapse to identical underscores. Hash the
+    # original components, with an unambiguous boundary, before sanitization loses identity.
+    original = f"{server_name}\0{tool_name}"
+    if original.isascii():
+        return _clamped_tool_name(full_name)
+    suffix = "_" + hashlib.sha256(original.encode("utf-8")).hexdigest()[:_MCP_TOOL_NAME_HASH_LENGTH]
+    name = full_name[:_MCP_TOOL_NAME_MAX_LENGTH - len(suffix)] + suffix
+    _unsuffixed_names[name] = _clamped_tool_name(full_name)
+    return name
+
+
+def names_for_user_rules(tool_name: str) -> tuple[str, ...]:
+    """The names a user-written rule may know this tool by: its registered name, plus the unsuffixed
+    one for a non-ASCII MCP tool, so a deny written before the suffix existed still covers it."""
+    old_name = _unsuffixed_names.get(tool_name)
+    return (tool_name,) if old_name is None else (tool_name, old_name)
+
+
+def load_cached_tool_names() -> None:
+    """Name every tool in the schema cache, so a dry run that connects no server knows both names."""
+    with _cache_lock:
+        entries = _load_all()
+    for server_name, entry in entries.items():
+        if isinstance(entry, dict):
+            rows = [row.get("name") for row in tools_from_cache_entry(entry) if isinstance(row, dict)]
+            rows += [row.get("handler_key") for row in utility_tools_from_cache_entry(entry) if isinstance(row, dict)]
+            for tool_name in filter(None, rows):
+                mcp_prefixed_tool_name(server_name, tool_name)
+
+
+def _clamped_tool_name(full_name: str) -> str:
     if len(full_name) <= _MCP_TOOL_NAME_MAX_LENGTH:
         return full_name
     suffix = "_" + hashlib.sha256(full_name.encode("utf-8")).hexdigest()[:_MCP_TOOL_NAME_HASH_LENGTH]

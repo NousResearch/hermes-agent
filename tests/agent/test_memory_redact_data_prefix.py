@@ -6,7 +6,8 @@ import base64
 
 import pytest
 
-from agent.memory_manager import _redact_for_provider
+from agent.memory_manager import MemoryManager, _redact_for_provider
+from agent.memory_provider import MemoryProvider
 
 KEY = "sk-" + "proj-" + "A" * 30
 
@@ -48,3 +49,34 @@ def test_real_inline_media_passes_through_untouched() -> None:
         assert _redact_for_provider(url) is url
         nested = ["before", {"url": url}]
         assert _redact_for_provider(nested) is nested
+
+
+@pytest.mark.parametrize("gap", [" ", "\n", "\t"])
+def test_words_after_a_media_header_are_scrubbed(gap: str) -> None:
+    # An AWS key id is plain base64 characters, so only the whitespace tells these words from a payload.
+    key_id = "AKIA" + "IOSFODNN7" + "ABCDEFG"
+    assert key_id not in _redact_for_provider(f"data:image/png;base64,AAAA{gap}my{gap}key{gap}is{gap}{key_id}")
+
+
+class _Recorder(MemoryProvider):
+    name = "recorder"
+
+    def __init__(self) -> None:
+        self.turns: list = []
+
+    def initialize(self, session_id="", **kwargs): pass
+    def is_available(self): return True
+    def get_tool_schemas(self): return []
+
+    def sync_turn(self, user_content, assistant_content, *, session_id="", messages=None, **kwargs):
+        self.turns.append((user_content, messages))
+
+
+def test_a_synced_turn_that_starts_with_data_reaches_the_provider_scrubbed() -> None:
+    text = f"data: export OPENAI_API_KEY={KEY} why does auth fail"
+    manager, provider = MemoryManager(), _Recorder()
+    manager.add_provider(provider)
+    manager.sync_all(text, "Checking.", messages=[{"role": "user", "content": text}])
+    manager.flush_pending(timeout=5.0)
+    assert len(provider.turns) == 1
+    assert KEY not in repr(provider.turns) and "why does auth fail" in provider.turns[0][0]

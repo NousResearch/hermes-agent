@@ -114,25 +114,28 @@ def _scrub(text: str, *, urls: bool = True) -> str:
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_\-./+]{16,}")
-# Inline media the scrubber must not touch: a well-formed base64 data URL with a real MIME type.
-# A turn string that merely starts with ``data:`` (``data: export OPENAI_API_KEY=...``) is prose
-# and is scrubbed like any other provider egress.
-_DATA_MEDIA_URL_RE = re.compile(
-    r"data:[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?:;[A-Za-z0-9!#$&^_.+-]+=[^;,]*)*;base64,"
-    r"[A-Za-z0-9+/=\s]+",
-    re.IGNORECASE,
-)
+# The header of inline media: a base64 data URL with a real MIME type. A turn string that merely starts
+# with ``data:`` (``data: export OPENAI_API_KEY=...``) is prose and is scrubbed like any other egress.
+_DATA_MEDIA_HEADER_RE = re.compile(
+    r"data:[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?:;[A-Za-z0-9!#$&^_.+-]+=[^;,]*)*;base64,", re.IGNORECASE)
+_BASE64_CHARS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 
 
 def _inline_media_payload_start(value: str) -> int:
     """Index where a base64 media data URL's payload begins, or -1 when ``value`` is not one.
 
     Only the encoded payload is exempt from scrubbing: the header before it carries free-text MIME
-    parameters (``data:image/png;note=<anything>;base64,...``) and is scrubbed like any other text.
+    parameters (``data:image/png;note=<anything>;base64,...``) and is scrubbed like any other text. Any
+    other character after the header, a space included, makes the whole string text: words can follow it.
     """
-    if not value.lower().startswith("data:") or _DATA_MEDIA_URL_RE.fullmatch(value) is None:
+    header = _DATA_MEDIA_HEADER_RE.match(value)
+    if header is None:
         return -1
-    return value.lower().index(";base64,") + len(";base64,")
+    payload = value[header.end():]
+    # Not a regex: this runs over every image of the chat on every turn, holding the interpreter lock.
+    if not payload.isascii() or payload.encode("ascii").translate(None, _BASE64_CHARS):
+        return -1
+    return header.end()
 
 
 def _copy_containers(value: Any) -> Any:

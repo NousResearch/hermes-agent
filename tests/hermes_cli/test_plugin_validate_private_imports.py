@@ -323,3 +323,17 @@ def test_a_published_module_moved_under_hermes_agent_is_public_in_every_spelling
     )})
 
     assert _private_warnings(validate_plugin_dir(plugin)) == []
+
+
+def test_user_cron_provider_validates_and_loads(tmp_path, monkeypatch):
+    from plugins.cron_providers import load_cron_scheduler
+    from tests.plugins.test_user_provider_module_namespace import _CRON_SRC
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    plugin = _plugin(tmp_path / "plugins" / "alarm", {"__init__.py": _CRON_SRC.format(tag="alarm")})
+    report = validate_plugin_dir(plugin)
+    assert report.ok, report.failures
+    assert _private_warnings(report) == []
+
+    provider = load_cron_scheduler("alarm")
+    assert provider is not None and provider.name == "alarm"

@@ -241,9 +241,9 @@ drain) stops a run that still holds its claim.
 
 In gateway mode, the cron **trigger** (the part that decides *when* a due job
 fires — "Axis B") is selected through a pluggable `CronScheduler` provider. The
-gateway calls `resolve_cron_scheduler()` (`cron/scheduler_provider.py`) and runs
-the resolved provider's `start()` in a dedicated background thread, alongside a
-separate gateway-housekeeping thread.
+gateway resolves the configured provider with `resolve_cron_scheduler()`, then
+calls `effective_cron_scheduler()` to account for the profiles it serves. The
+selected provider's `start()` runs on a dedicated thread alongside gateway housekeeping.
 
 The active provider is chosen by the `cron.provider` config key:
 
@@ -277,6 +277,63 @@ Upgrade notes for the gateway-owned runtime (the retired
 `cron.bot_chat_delivery_timeout_seconds` key, legacy `cron/bot_chat_pending/` records,
 and runs interrupted by the cutover restart) are in
 [Updating](../getting-started/updating.md#upgrading-to-the-gateway-owned-session-runtime).
+
+### Cron scheduler providers
+
+`cron.scheduler_provider.CronScheduler` is an **experimental native provider
+API**. Use [`services.cron`](./plugins/sdk-guide.md) to manage a plugin's own
+jobs. Implement a scheduler only to control when jobs fire.
+
+Create `$HERMES_HOME/plugins/alarm/plugin.yaml` with a name, version and
+description. Use `kind: exclusive` for a provider selected by configuration.
+Set `cron.provider` to the directory name (`alarm` here). Bundled names win
+collisions. Put this registration in the package's `__init__.py`:
+
+```python
+from cron.scheduler_provider import CronScheduler
+
+def register(ctx):
+    ctx.register_cron_scheduler(Alarm())
+```
+
+Define `Alarm` as a `CronScheduler` subclass with a `name` property and
+`start(self, stop_event, *, adapters=None, loop=None, interval=60)`.
+The loader looks for `CronScheduler` or `register_cron_scheduler` in the first
+8,192 characters of `__init__.py`. Bare subclass discovery is a runtime
+fallback. Include `register(ctx)` for `hermes plugins validate`.
+
+Use the default `plugins.isolation: in_process` for trusted schedulers that need
+the live stop event, gateway adapters or event loop. The isolated plugin host
+cannot pass those objects to the provider, even when the static plugin audit
+reports host compatibility. Loading a provider alone does not test startup.
+
+- **Startup and shutdown.** Keep `is_available()` local. Even if `start()`
+  returns immediately, end background work when `stop_event` is set. The
+  gateway can switch to the built-in ticker without calling `stop()`.
+- **Creation and edits.** Hermes calls `register_job(job)` after saving an
+  enabled job and `on_jobs_changed()` after edits, pauses, resumes or deletions.
+  Either hook can run on a fresh instance without `start()`, even in another
+  process. Initialize clients on demand, keep durable state outside the
+  provider object and make registration safe to repeat. A registration error
+  leaves the job saved and reports the failure. Change notification errors
+  are logged at debug level. On multi-profile fallback, the gateway calls
+  `unregister_job(job_id)` to disarm external job triggers.
+- **Execution and delivery.** Use `fire_due()` or the split `claim_fire()` and
+  `fire_claimed()` flow. Pass the gateway's `adapters` and `loop` to the method
+  that runs the job. The `/api/cron/fire` endpoint verifies Chronos credentials.
+  Other providers need their own authenticated trigger mechanism.
+- **Recurring jobs.** Providers using one-shot alarms must arm the next
+  occurrence after a run. Hermes sends no separate change notification then.
+  Chronos overrides `fire_claimed()`, calls `super().fire_claimed(...)`, then
+  rereads the saved job after execution and arms it only if still enabled with
+  a next run. The claimed snapshot can be stale. Without a new alarm, recovery
+  may wait for the misfire sweep. Its default grace is 10 minutes. Setting
+  `cron.misfire_grace_minutes` to zero or below disables that sweep.
+
+**API limitation.** Full reconciliation and re-arming require access to all
+jobs and their updated records. The public SDK exposes only the calling
+plugin's jobs. Chronos uses private `cron.jobs` helpers for those reads, and
+`hermes plugins validate` warns about those imports in third-party plugins.
 
 ### Managed cron (Chronos) for scale-to-zero
 

@@ -16,14 +16,18 @@ import subprocess
 from typing import Optional
 
 _UTF8_BOM = b"\xef\xbb\xbf"
-# What both write lanes say after a directory target's path.
+# What both write lanes say after a directory or non-regular target's path.
 DIRECTORY_TARGET_ERROR = "is a directory, not a file. Pass the path of a file inside it."
+NON_REGULAR_TARGET_ERROR = "is not a regular file (FIFO, socket, or device). Refusing to replace it."
 
 
 def _open_regular(path: str) -> Optional[int]:
     """fd of ``path`` when it is a regular file; None when missing; raises ``_NotRegular`` otherwise.
-    One lookup with O_NONBLOCK, judged by fstat: a FIFO swapped in never blocks this thread."""
+    Stat first so a live FIFO writer is never woken and hit with EPIPE by an O_NONBLOCK open+close,
+    then confirm with fstat on the open fd so a swapped-in FIFO still never blocks this thread."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise _NotRegular(path)
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return None
@@ -39,13 +43,15 @@ class _NotRegular(OSError):
 
 def probe(path: str, want_text: bool) -> Optional[tuple[bool, Optional[bytes]]]:
     """``(has_bom, body)`` for a write target: ``body`` is the whole file when ``want_text`` else its
-    first 4 KB (the line-ending sample); ``(False, None)`` when the file is missing; None = ask the shell."""
+    first 4 KB (the line-ending sample); ``(False, None)`` when missing or non-regular; None = ask the shell."""
     try:
         fd = _open_regular(path)
         if fd is None:
             return False, None
         with open(fd, "rb") as fh:
             data = fh.read() if want_text else fh.read(4096)
+    except _NotRegular:
+        return False, None
     except OSError:
         return None
     return data.startswith(_UTF8_BOM), data
@@ -81,15 +87,19 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
     0o600 and ``fchmod``-ed to the target's mode, so a private file's new contents are never readable
     through a wider temp (the shell script's ``mktemp`` 0600 temp gave the same guarantee)."""
     target = os.path.realpath(path) if os.path.islink(path) else path
-    if os.path.isdir(target):
-        return f"{target} {DIRECTORY_TARGET_ERROR}"
     parent = os.path.dirname(target) or "."
     try:
-        os.makedirs(parent, exist_ok=True)
         try:
-            mode: Optional[int] = stat.S_IMODE(os.stat(target).st_mode)
+            st = os.stat(target)
         except FileNotFoundError:
-            mode = None
+            mode: Optional[int] = None
+        else:
+            if stat.S_ISDIR(st.st_mode):
+                return f"{target} {DIRECTORY_TARGET_ERROR}"
+            if not stat.S_ISREG(st.st_mode):
+                return f"{target} {NON_REGULAR_TARGET_ERROR}"
+            mode = stat.S_IMODE(st.st_mode)
+        os.makedirs(parent, exist_ok=True)
         tmp = os.path.join(parent, f".hermes-tmp.{secrets.token_hex(6)}")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
                      0o666 if mode is None else 0o600)
@@ -126,4 +136,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["DIRECTORY_TARGET_ERROR", "atomic_write", "probe", "read_capped", "sha256_of"]
+__all__ = ["DIRECTORY_TARGET_ERROR", "NON_REGULAR_TARGET_ERROR", "atomic_write", "probe", "read_capped", "sha256_of"]

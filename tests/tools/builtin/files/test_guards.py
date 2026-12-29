@@ -1,8 +1,13 @@
 """Behavior contracts and Hypothesis state machine for write guards, safety gates, and atomic writes."""
 
+import contextlib
 import json
 import os
+import socket
 import stat
+import sys
+import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +19,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_stat
 from agent.file_safety import get_write_denied_error, is_pseudo_filesystem_write_path, is_write_approval_required
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.local import LocalEnvironment
+from tests.waiting import wait_until
 from tools.builtin.files import (
     guards as file_tools_write_guards,
     state as file_state,
@@ -360,6 +366,114 @@ def test_write_file_on_a_directory_names_it_and_leaves_it_untouched(tmp_path, mo
         assert f"{adir} is a directory" in (res.get("error") or ""), res
         assert "files_modified" not in res
     assert list(adir.iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_write_file_refuses_fifo_and_socket_and_leaves_them_intact(tmp_path, monkeypatch, native):
+    """Regression for #175079: both write lanes silently replaced FIFOs and sockets with regular files."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+
+    fifo = tmp_path / "control.fifo"
+    os.mkfifo(fifo)
+    fifo_ino = fifo.lstat().st_ino
+    fifo_link = tmp_path / "link_to_fifo"
+    fifo_link.symlink_to(fifo)
+
+    for target in (fifo, fifo_link):
+        res = _j(write_file_tool(str(target), "x\n", task_id="tfifo"))
+        assert f"{fifo} is not a regular file" in (res.get("error") or ""), res
+        assert "files_modified" not in res
+
+    # Exercise in-lane symlink resolution directly: write_file_tool resolves host symlinks first,
+    # while remote/container backends and direct callers pass the symlink path into _atomic_write().
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    w_fifo_link = ops.write_file(str(fifo_link), "x\n")
+    assert f"{fifo} is not a regular file" in (w_fifo_link.error or ""), w_fifo_link
+    assert stat.S_ISFIFO(fifo.lstat().st_mode) and fifo.lstat().st_ino == fifo_ino
+    assert fifo_link.is_symlink()
+
+    # Keep the Unix socket path short so macOS's 104-byte AF_UNIX sun_path limit never trips.
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="hs-") as sock_tmp:
+        sock_dir = Path(sock_tmp).resolve()
+        sock_path = sock_dir / "app.sock"
+        sock_link = tmp_path / "link_to_sock"
+        sock_link.symlink_to(sock_path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        try:
+            sock_ino = sock_path.lstat().st_ino
+            for target in (sock_path, sock_link):
+                res = _j(write_file_tool(str(target), "x\n", task_id="tsock"))
+                assert f"{sock_path} is not a regular file" in (res.get("error") or ""), res
+                assert "files_modified" not in res
+            w_sock_link = ops.write_file(str(sock_link), "x\n")
+            assert f"{sock_path} is not a regular file" in (w_sock_link.error or ""), w_sock_link
+            assert stat.S_ISSOCK(sock_path.lstat().st_mode) and sock_path.lstat().st_ino == sock_ino
+            assert sock_link.is_symlink()
+            assert [p.name for p in sock_dir.iterdir() if p.name.startswith(".hermes-tmp.")] == []
+        finally:
+            srv.close()
+
+    # A blocked FIFO writer must stay parked (never woken and hit with EPIPE by an O_NONBLOCK open+close).
+    writer_fifo = tmp_path / "live_writer.fifo"
+    os.mkfifo(writer_fifo)
+    writer_woken = threading.Event()
+    writer_errors: list[BaseException] = []
+
+    def _open_fifo_writer() -> int:
+        return os.open(writer_fifo, os.O_WRONLY)
+
+    def _blocked_writer() -> None:
+        try:
+            fd = _open_fifo_writer()
+        except BaseException as exc:
+            writer_errors.append(exc)
+            writer_woken.set()
+            return
+        writer_woken.set()
+        try:
+            os.write(fd, b"ping")
+        except BaseException as exc:
+            writer_errors.append(exc)
+        finally:
+            os.close(fd)
+
+    def _in_open_fifo_writer() -> bool:
+        frame = sys._current_frames().get(writer_thread.ident or -1)
+        while frame is not None:
+            if frame.f_code.co_name == "_open_fifo_writer":
+                return True
+            frame = frame.f_back
+        return False
+
+    writer_thread = threading.Thread(target=_blocked_writer, daemon=True)
+    writer_thread.start()
+    try:
+        wait_until(_in_open_fifo_writer, timeout=5, what="FIFO writer parked in os.open(O_WRONLY)")
+        assert not writer_woken.wait(timeout=0.05), f"FIFO writer did not block: {writer_errors!r}"
+        res_live = _j(write_file_tool(str(writer_fifo), "x\n", task_id="tlive"))
+        assert f"{writer_fifo} is not a regular file" in (res_live.get("error") or ""), res_live
+        assert not writer_woken.wait(timeout=0.1), f"write_file woke blocked FIFO writer: {writer_errors!r}"
+        assert stat.S_ISFIFO(writer_fifo.lstat().st_mode)
+    finally:
+        if writer_thread.is_alive():
+            with contextlib.suppress(OSError):
+                rfd = os.open(writer_fifo, os.O_RDONLY | os.O_NONBLOCK)
+                os.close(rfd)
+        writer_thread.join(timeout=5)
+
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".hermes-tmp.")] == []
+
+    # Regular files and symlinks pointing to regular files stay writable.
+    reg = tmp_path / "regular.txt"
+    reg.write_text("before\n", encoding="utf-8")
+    reg_link = tmp_path / "link_to_reg"
+    reg_link.symlink_to(reg)
+    assert not _j(read_file_tool(str(reg_link), task_id="treg")).get("error")
+    assert not _j(write_file_tool(str(reg_link), "after\n", task_id="treg")).get("error")
+    assert reg_link.is_symlink() and reg.read_text(encoding="utf-8-sig") == "after\n"
 
 
 def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_path, monkeypatch):

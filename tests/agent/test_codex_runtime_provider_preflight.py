@@ -8,18 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent import codex_runtime
-from agent.transports import codex_app_server as app_server_mod
 from agent.transports import codex_app_server_session as sess_mod
-
-
-@pytest.fixture(autouse=True)
-def codex_version(monkeypatch):
-    """Pin the codex CLI version (default: one that validates the current provider)."""
-    def use(version):
-        monkeypatch.setattr(app_server_mod, "check_codex_binary", lambda *_a, **_k: (True, version))
-
-    use("0.167.2")
-    return use
 
 
 def _agent(**overrides):
@@ -135,9 +124,11 @@ def test_reserved_builtin_id_warning_does_not_need_readable_config(tmp_path, mon
 
 
 def test_present_table_does_not_warn(tmp_path, monkeypatch, caplog):
+    """The table alone is enough: codex is launched with ``-c model_provider=<id>``, so the config's
+    top-level ``model_provider`` is not needed (and codex 0.166/0.167's launch check is satisfied)."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text(
-        'model_provider = "opencode-go"\n[model_providers.opencode-go]\nwire_api = "responses"\n',
+        '[model_providers.opencode-go]\nwire_api = "responses"\n',
         encoding="utf-8",
     )
     agent = _agent()
@@ -147,27 +138,8 @@ def test_present_table_does_not_warn(tmp_path, monkeypatch, caplog):
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def test_table_without_current_provider_warns(tmp_path, monkeypatch, caplog):
-    """A table alone is not enough: codex validates each turn against its config's current provider."""
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    (tmp_path / "config.toml").write_text(
-        '[model_providers.opencode-go]\nwire_api = "responses"\n', encoding="utf-8",
-    )
-    agent = _agent()
-    with caplog.at_level(logging.WARNING, logger="agent.codex_runtime"):
-        codex_runtime._warn_codex_provider_preflight(agent, "opencode-go")
-        codex_runtime._warn_codex_provider_preflight(agent, "opencode-go")
-    assert len(agent.warnings) == 1
-    assert 'model_provider = "opencode-go"' in agent.warnings[0]
-    logged = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert len(logged) == 1
-    assert 'model_provider = "opencode-go"' in logged[0]
-    assert "[model_providers." not in logged[0].split("model_provider =")[0], (
-        "the missing-table snippet must not be offered when the table exists"
-    )
-
-
-def test_mismatched_current_provider_names_it(tmp_path, monkeypatch, caplog):
+def test_mismatched_top_level_provider_does_not_warn(tmp_path, monkeypatch, caplog):
+    """The launch override wins over a stale config top-level value, so warn nothing."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text(
         'model_provider = "openai"\n[model_providers.opencode-go]\nwire_api = "responses"\n',
@@ -176,20 +148,8 @@ def test_mismatched_current_provider_names_it(tmp_path, monkeypatch, caplog):
     agent = _agent()
     with caplog.at_level(logging.WARNING, logger="agent.codex_runtime"):
         codex_runtime._warn_codex_provider_preflight(agent, "opencode-go")
-    assert len(agent.warnings) == 1
-    assert "openai" in agent.warnings[0]
-    assert 'model_provider = "opencode-go"' in agent.warnings[0]
-
-
-@pytest.mark.parametrize("version,warns", [("0.165.0", 0), ("0.166.0", 1), ("0.168.0", 0), ("0.178.0", 0)])
-def test_current_provider_warning_follows_codex_version(tmp_path, monkeypatch, codex_version, version, warns):
-    """A table alone runs fine outside 0.166-0.167, so claiming the turn will be rejected would be false."""
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    (tmp_path / "config.toml").write_text("[model_providers.opencode-go]\n", encoding="utf-8")
-    codex_version(version)
-    agent = _agent()
-    codex_runtime._warn_codex_provider_preflight(agent, "opencode-go")
-    assert len(agent.warnings) == warns
+    assert agent.warnings == []
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 def test_none_provider_does_not_read_config(monkeypatch):

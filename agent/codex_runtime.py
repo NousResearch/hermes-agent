@@ -634,17 +634,6 @@ def _codex_turn_service_tier(agent) -> str | None:
     return CODEX_TIER_WORDS.get(effective_request_overrides(agent).get("service_tier"))
 
 
-def _codex_checks_current_provider() -> bool:
-    """Codex 0.166.0-0.167.x refuses a turn whose provider is not the config's ``model_provider``;
-    0.165 and 0.168+ run it. An unreadable version counts as unknown, so nothing is claimed."""
-    from agent.transports.codex_app_server import check_codex_binary, parse_codex_version
-    from hermes_cli.codex_runtime_switch import get_configured_codex_binary
-    from hermes_cli.config import load_config
-    ok, version = check_codex_binary(get_configured_codex_binary(load_config()))
-    parsed = parse_codex_version(version) if ok else None
-    return parsed is not None and (0, 166, 0) <= parsed < (0, 168, 0)
-
-
 def _hermes_named_provider_settings(provider_name: str) -> dict[str, str]:
     """``base_url`` / ``key_env`` Hermes holds for a named provider, for the TOML snippet only."""
     try:
@@ -673,12 +662,13 @@ _CODEX_BUILTIN_PROVIDER_IDS = frozenset({"ollama", "lmstudio"})
 def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
     """Tell the user once per provider when codex's config is missing what ``modelProvider`` needs.
 
-    Hermes sends only the provider id; codex resolves the endpoint from its own config.toml, and
-    some versions also validate every turn against its *current* provider. Either gap fails the first
-    turn with an opaque ``-32600`` and no hint, so name the missing piece before it runs. The turn
-    still proceeds — this is a heads-up, not a gate (fix the config, or ``/codex-runtime auto``).
-    Unknown config (missing file, invalid TOML) is not treated as missing, so a profile or ``-c``
-    override never draws a false warning. Preflight must never fail the turn.
+    Hermes sends only the provider id; codex resolves the endpoint from its own config.toml, so a
+    missing ``[model_providers.<id>]`` table fails the first turn with an opaque ``-32600`` and no
+    hint. Name the missing piece before it runs; the turn still proceeds — this is a heads-up, not a
+    gate (add the table, or ``/codex-runtime auto``). The top-level ``model_provider`` that codex
+    0.166-0.167 also checks is supplied by the launch override (``-c model_provider=<id>``), so it is
+    not worth warning about. Unknown config (missing file, invalid TOML) is not treated as missing,
+    so a profile or ``-c`` override never draws a false warning. Preflight must never fail the turn.
     """
     if not model_provider:
         return
@@ -720,12 +710,8 @@ def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
             # Unreadable / unparsable config: we cannot say what to add. Do not memoize — the file
             # may be fixed (or created) before the next turn.
             return
-        table_ids, current = snapshot
-        if model_provider not in table_ids:
-            reason = "table"
-        elif current != model_provider and _codex_checks_current_provider():
-            reason = "current"
-        else:
+        table_ids, _current = snapshot
+        if model_provider in table_ids:
             checked[model_provider] = "ok"
             return
         config_path = codex_config_path()
@@ -735,36 +721,22 @@ def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
         except (OSError, ValueError):
             display = str(config_path)
         table_header = f"[model_providers.{toml_key(model_provider)}]"
-        if reason == "table":
-            base_url = str(getattr(agent, "base_url", "") or "")
-            env_key = str(getattr(agent, "key_env", "") or getattr(agent, "api_key_env", "") or "")
-            if not (base_url and env_key):
-                settings = _hermes_named_provider_settings(model_provider)
-                base_url = base_url or settings.get("base_url", "")
-                env_key = env_key or settings.get("key_env", "")
-            snippet = model_provider_table_snippet(model_provider, base_url=base_url, env_key=env_key)
-            logger.warning(
-                "codex has no %s table in %s; this turn will fail until you add:\n%s",
-                table_header, display, snippet.rstrip(),
-            )
-            user_message = (
-                f"Codex has no {table_header} table in {display}; "
-                "this turn will fail until you add it (see log) or switch runtime with /codex-runtime auto."
-            )
-        else:
-            shown = current or "codex's default (openai)"
-            logger.warning(
-                "codex's current provider is %s, but this thread asks for %s (%s); every turn will be "
-                "rejected until %s sets at the top level:\nmodel_provider = \"%s\"\n"
-                "(top level, not inside %s)",
-                shown, model_provider, display, display, model_provider, table_header,
-            )
-            user_message = (
-                f"Codex's current provider is {shown}, but this chat needs {model_provider}; "
-                f"set model_provider = \"{model_provider}\" at the top of {display} "
-                f"(top level, not inside {table_header}) or switch runtime with /codex-runtime auto."
-            )
-        checked[model_provider] = reason
+        base_url = str(getattr(agent, "base_url", "") or "")
+        env_key = str(getattr(agent, "key_env", "") or getattr(agent, "api_key_env", "") or "")
+        if not (base_url and env_key):
+            settings = _hermes_named_provider_settings(model_provider)
+            base_url = base_url or settings.get("base_url", "")
+            env_key = env_key or settings.get("key_env", "")
+        snippet = model_provider_table_snippet(model_provider, base_url=base_url, env_key=env_key)
+        logger.warning(
+            "codex has no %s table in %s; this turn will fail until you add:\n%s",
+            table_header, display, snippet.rstrip(),
+        )
+        user_message = (
+            f"Codex has no {table_header} table in {display}; "
+            "this turn will fail until you add it (see log) or switch runtime with /codex-runtime auto."
+        )
+        checked[model_provider] = "table"
         agent._emit_warning(user_message)
     except Exception:  # health: allow BLE001 -- preflight must never fail the turn
         logger.debug("codex model-provider preflight failed", exc_info=True)
@@ -779,10 +751,9 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     turn's transcript (current user row last); a thread started from scratch is seeded with the prior turns."""
     developer_instructions = _codex_developer_instructions(agent)
     model_provider = _codex_model_provider(agent)
-    # Codex resolves [model_providers.<id>] itself, and 0.166/0.167 also validate the turn against its
-    # config's top-level model_provider; either one missing fails the first turn as JSON-RPC -32600 with no
-    # hint. Warn now so the config can be fixed (or the runtime switched) before decoding a
-    # traceback. Continue either way — this is not a gate.
+    # Codex resolves [model_providers.<id>] itself; a missing table fails the first turn as JSON-RPC
+    # -32600 with no hint. Warn now so the table can be added (or the runtime switched) before
+    # decoding a traceback. Continue either way — this is not a gate.
     _warn_codex_provider_preflight(agent, model_provider)
     if getattr(agent, "_codex_session", None) is not None:
         # Only a session whose recorded composition differs is stale; one attached without a record is kept.

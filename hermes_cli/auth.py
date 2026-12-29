@@ -1714,11 +1714,11 @@ def _tls_state_from_verify(verify: Any) -> dict[str, Any]:
     return {"insecure": verify is False, "ca_bundle": verify if isinstance(verify, str) else None}
 
 
-def _last_auth_error_marker(
-    provider: str, error: AuthError, *, reason: str, tokens: dict[str, Any], default_code: Optional[str] = None,
-) -> dict[str, Any]:
+def _last_auth_error_marker(provider: str, error: AuthError, *, reason: str, tokens: dict[str, Any],
+                            default_code: Optional[str] = None) -> dict[str, Any]:
     """The ``last_auth_error`` record persisted when dead OAuth ``tokens`` are quarantined; a server can echo them."""
-    message = redact_error_text(str(error), [tokens.get(k) for k in ("access_token", "refresh_token", "agent_key")])
+    secrets = [tokens.get(k) for k in ("access_token", "refresh_token", "agent_key")]
+    message = error.saved_message = redact_error_text(error.saved_message or str(error), secrets)
     return {"provider": provider, "message": message, "reason": reason, "relogin_required": True,
             "code": error.code or default_code, "at": datetime.now(UTC).isoformat()}
 

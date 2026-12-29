@@ -116,6 +116,24 @@ def test_nous_pool_keeps_a_rotated_token_masked(tmp_path, monkeypatch):
     assert _REFRESH not in (tmp_path / "auth.json").read_text(encoding="utf-8")
 
 
+def test_nous_pool_saves_a_later_errors_own_message(tmp_path, monkeypatch):
+    """Another process was rejected and cleared the shared login; this pool's next refresh fails differently."""
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared-login"))
+    row_state = _nous_state("K1", _REFRESH, issued=-1000)
+    _home(tmp_path, monkeypatch, {"active_provider": "nous", "providers": {"nous": row_state}})
+    pool = load_pool("nous")
+    cleared = dict(row_state)
+    auth_mod._quarantine_nous_oauth_state(cleared, _error("nous"), reason="runtime_access_refresh_failure")
+    _home(tmp_path, monkeypatch, {"active_provider": "nous", "providers": {"nous": cleared}})
+
+    assert pool._refresh_entry(pool.entries()[0], force=True) is None
+
+    record = _saved(tmp_path, "nous")
+    assert record["reason"] == "credential_pool_refresh_failure"
+    assert (record["code"], record["message"]) == (
+        "nous_auth_missing_access_token", "No access token found for Nous Portal login.")
+
+
 def test_xai_profile_record_masks_the_global_sign_ins_tokens(tmp_path, monkeypatch):
     """The profile's own entry is empty, so the refresh sends the tokens of the global sign-in."""
     root, profile = tmp_path / "root", tmp_path / "root" / "profiles" / "work"

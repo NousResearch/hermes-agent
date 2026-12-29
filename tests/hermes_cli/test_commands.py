@@ -53,7 +53,9 @@ class TestCommandRegistry:
     def test_skills_desktop_meta_limits_exec_to_review_subcommands(self):
         # #98330: /skills mixes desktop-relevant write-approval review verbs with CLI-hub
         # mutations; desktop_subcommands exposes only the review slice to the desktop
-        # surface (completion + exec) without widening the whole family.
+        # surface (completion + exec) without widening the whole family. The gateway
+        # scope mirrors it: gateway-attached clients complete and run the same review
+        # slice, never the CLI-hub mutations the gateway /skills handler refuses.
         skills = resolve_command("skills")
         assert skills is not None
         assert skills.desktop is None
@@ -61,8 +63,10 @@ class TestCommandRegistry:
             "argument_mode": "options",
             "desktop": None,
             "desktop_subcommands": ["pending", "approve", "reject", "diff", "approval"],
+            "gateway_subcommands": ["pending", "approve", "reject", "diff", "approval"],
         }
         assert set(skills.desktop_subcommands or ()) <= set(skills.subcommands)
+        assert set(skills.gateway_subcommands or ()) <= set(skills.subcommands)
 
     def test_empty_desktop_subcommand_scope_serializes_as_deny_all(self):
         assert command_desktop_meta(

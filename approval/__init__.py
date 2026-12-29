@@ -9,6 +9,7 @@
 - ``gateway_wait``: the blocking gateway approval wait.
 - ``human_wait``: per-session accounting of time spent waiting on a person.
 - ``notify_lease``: the dispatch-owned approval transport for background children.
+- ``deny_hold``: a person's Deny holds for the background subagent that got it.
 - ``provenance``: why a flagged command ran without a prompt.
 - ``allowlist_file``: the ``command_allowlist`` config value: parse it, roll back an unverified write.
 - ``expired_rules``: save an expired prompt's proposal as a rule for next time.

@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
+from approval import deny_hold
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compaction.stubs import elide
@@ -678,7 +679,7 @@ def _validate_child_output_schema(
         from agent.subagents.routes import child_profile_scope
         with child_profile_scope(child), delegated_child_context(
             str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
-        ):
+        ), deny_hold.bound(getattr(child, "_delegate_deny_hold", None)):
             _retry_prompt = append_output_contract(build_retry_message(_schema_errors), _output_schema)
             _retry_result = child.run_conversation(
                 user_message=_retry_prompt,
@@ -801,6 +802,18 @@ def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> No
             release(session_id)
 
 
+def _mark_denied_approval(entry: dict[str, Any], child: Any) -> None:
+    """A background run a person said Deny to is reported as blocked, with the reason, even when the child then
+    wrote an ordinary summary: a parent or a goal judge that reads only "Done." must not take the task as done."""
+    hold = getattr(child, "_delegate_deny_hold", None)
+    denied = hold.denied if isinstance(hold, deny_hold.DenyHold) else None
+    if denied is not None and entry["status"] == "completed":
+        entry["status"], entry["exit_reason"] = "blocked", "approval_denied"
+        entry["error"] = (f"The user denied an approval request from this subagent ({denied}): that action did not "
+                          "run, and its later requests were refused without asking. This is the user's decision, "
+                          "not a failure: do not re-dispatch the task for that action unless the user asks for it.")
+
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -890,6 +903,7 @@ def _build_result_entry(
     if _route is not None:
         entry["route"] = _route
     _mark_fenced_attempt(entry, getattr(child, "session_id", None))
+    _mark_denied_approval(entry, child)
     if status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")
@@ -1189,6 +1203,8 @@ class _ChildRun:
         task_text = self.goal if resume else _brief
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 
+        child._delegate_deny_hold = hold = deny_hold.new()
+
         def _run_with_thread_capture():
             worker_thread_holder["t"] = threading.current_thread()
             from agent.delegation_context import delegated_child_context
@@ -1196,7 +1212,7 @@ class _ChildRun:
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
             with child_profile_scope(child), delegated_child_context(
                 str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
-            ):
+            ), deny_hold.bound(hold):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
                 )

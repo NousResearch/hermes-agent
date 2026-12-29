@@ -22,7 +22,7 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-from approval import preapproved
+from approval import deny_hold, preapproved
 from agent.file_safety import (
     deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path, write_approval_key)
 from agent.redact import redact_approval_display
@@ -454,6 +454,8 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     session_key = get_current_session_key()
     if refusal := preapproved.refuse(session_key, kind="write", target=label):
         return refusal
+    if (earlier := deny_hold.denied_earlier()) is not None:
+        return blocked.format(why="needs approval, but " + deny_hold.HELD.format(denied=earlier))
     display, file_diff = _write_approval_display(preview, label)
     notify_cb = _approval._gateway_notify_cb(session_key)
 
@@ -472,6 +474,8 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
         if decision.get("cancelled"):
             return blocked.format(why=f"approval was withdrawn before the user answered ({decision['cancelled']}).")
         choice, timed = decision.get("choice"), not decision.get("resolved")
+        if not timed and choice not in {"once", "session", "always"}:
+            deny_hold.note(f"write to {targets}")
     else:
         # CLI surface: per-thread approval callback (prompt_toolkit panel).
         try:

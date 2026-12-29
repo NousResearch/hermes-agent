@@ -37,6 +37,8 @@ A background child that needs approval for a command after the parent's turn has
 
 Where no chat can show the prompt once the parent's turn is over (API-server runs, webhooks, local viewers), the child's command is refused with an explicit "no approval channel" result. It is never reported as pending.
 
+A Deny holds for the background child that got it: after you deny one of its prompts, that child's later commands, code and protected-file writes that need approval are refused without another card, and its result reports `status: "blocked"` with `exit_reason: "approval_denied"` and the reason, even when its own summary reads as a success. A prompt that timed out, was withdrawn or could not be delivered is not an answer, so the child may still ask again. Other children are not affected, and `delegate_task(action='continue')` starts the child with a clean slate.
+
 ## Single Task
 
 ```python

@@ -14,7 +14,7 @@ from tests.tools.test_delegate_continue import _parent, _ScriptedModel
 from tests.tools.test_delegate_resumable import _db_rows
 from tests.tools.test_delegate_resumable_pins import _store_path
 from tests.waiting import wait_until
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 def _events(delegation_id):
@@ -38,7 +38,7 @@ def _ledger(parent, delegation_id):
 
 
 def _silent_stop(tmp_path, parent):
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     from tools.terminal_tool import record_session_cwd
     parent._current_task_id = "parent-task"
     record_session_cwd("parent-task", str(_repo(tmp_path, "repo")))
@@ -50,7 +50,7 @@ def _silent_stop(tmp_path, parent):
 
 
 def test_a_promised_stop_delivers_nothing_and_list_shows_it_waiting(tmp_path):
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -63,7 +63,7 @@ def test_a_promised_stop_delivers_nothing_and_list_shows_it_waiting(tmp_path):
 
 def test_past_the_deadline_the_parent_gets_exactly_one_failure(tmp_path):
     from hermes_constants import get_hermes_home
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     _enable()
     parent, dispatched = _parent(), []
     sid, unit = _silent_stop(tmp_path, parent)
@@ -88,8 +88,8 @@ def _deadline(minutes):
 
 
 def test_a_waiting_child_is_not_listed_as_failed_until_it_gives_up(tmp_path):
-    from tools.async_delegation import failed_delegations_for_session
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.background import failed_delegations_for_session
+    from agent.subagents.auto_resume import tick
     _enable()
     parent = _parent()
     _sid, unit = _silent_stop(tmp_path, parent)
@@ -100,10 +100,71 @@ def test_a_waiting_child_is_not_listed_as_failed_until_it_gives_up(tmp_path):
     assert [(f["delegation_id"], f["goal"]) for f in failed] == [(f"{unit}:auto:{_sid}", "write the parser")], failed
 
 
+def test_boot_keeps_a_recorded_batch_stop_silent_until_its_promised_outcome(tmp_path):
+    from agent.subagents.background import recover_abandoned_delegations
+    from agent.subagents.auto_resume import tick
+    _enable()
+    parent = _parent()
+    sid, unit = _silent_stop(tmp_path, parent)
+    # The child committed its stop and partial result, but the unit owner exited before finalizing.
+    partial = {"partial": True, "results": [{"task_index": 0, "status": "failed",
+                                             "auto_resume": {"attempt": 1}}]}
+    with contextlib.closing(sqlite3.connect(_store_path(parent))) as conn, conn:  # health: allow HX015 -- temp store
+        conn.execute("UPDATE async_delegations SET state='running', owner_pid=NULL, delivery_state='pending', "
+                     "task_json=json_set(task_json, '$.is_batch', json('true'), '$.task_indexes', json('[0]')), "
+                     "result_json=? WHERE delegation_id=?", (json.dumps(partial), unit))
+    recover_abandoned_delegations()
+    assert _ledger(parent, unit) == ("unknown", "delivered")
+    _deadline(1)
+    tick(lambda *args: None, capacity=0, now=time.time() + 120)
+    assert [e["results"][0]["subagent_id"] for e in _events(unit)] == [sid]
+
+
+@pytest.mark.parametrize("swept", [False, True])
+def test_boot_leaves_expired_promises_to_the_scheduler(tmp_path, swept):
+    from agent.subagents.background import restore_undelivered_completions
+    from agent.subagents.auto_resume import tick
+    _enable()
+    parent = _parent()
+    sid, unit = _silent_stop(tmp_path, parent)
+    _sql(parent, "UPDATE async_delegations SET state='running', owner_pid=NULL, delivery_state='pending', "
+                 "result_json=NULL WHERE delegation_id=?", (unit,))
+    if swept:
+        _expire(parent, sid)
+    else:
+        _sql(parent, "UPDATE resumable_subagents SET expires_at=1 WHERE subagent_id=?", (sid,))
+    restore_undelivered_completions(process_registry.completion_queue)
+    assert _events(unit) == []
+    for _ in range(2):
+        tick(lambda *args: None, capacity=0)
+    events = _events(unit)
+    assert len(events) == 1 and "expired" in events[0]["results"][0]["error"]
+
+
+def test_pool_refusal_refunds_an_automatic_attempt(tmp_path):
+    from agent.subagents.auto_resume import tick
+    _enable()
+    parent = _parent()
+    sid, _ = _silent_stop(tmp_path, parent)
+    registrations = []
+
+    @contextlib.contextmanager
+    def full(units, **_kwargs):
+        registrations.append(units)
+        yield lambda _delegation_id, _runner: {"status": "rejected", "error": "full"}
+
+    with patch("run_agent.AIAgent", side_effect=_ScriptedModel()), \
+            patch("agent.subagents.background.registered_dispatches", full):
+        assert tick(_scheduler(parent, []), capacity=1) == []
+    assert len(registrations) == 1
+    state, _, record = _db_rows(parent)[sid]
+    assert (state, record["auto_attempts"], record["auto_promised"]) == ("resumable", 0, True)
+
+
 def test_a_crash_during_the_last_attempt_reports_the_give_up_once_not_outcome_unknown(tmp_path):
     import sqlite3
-    from tools.async_delegation import recover_abandoned_delegations
-    from tools.delegate_tool_auto_resume import MAX_AUTO_ATTEMPTS, tick
+    from agent.subagents.background import recover_abandoned_delegations
+    from agent.subagents.auto_resume import MAX_AUTO_ATTEMPTS, tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -127,7 +188,7 @@ def test_a_crash_during_the_last_attempt_reports_the_give_up_once_not_outcome_un
 
 def test_a_spawn_with_a_waiting_childs_exact_goal_is_refused_until_it_is_stopped(tmp_path):
     from tests.tools.test_delegate_continue import _ScriptedModel
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     _enable()
     parent = _parent()
     sid, _unit = _silent_stop(tmp_path, parent)
@@ -143,7 +204,7 @@ def test_a_spawn_with_a_waiting_childs_exact_goal_is_refused_until_it_is_stopped
 def test_the_duplicate_guard_is_off_without_auto_resume(tmp_path):
     from hermes_constants import get_hermes_home
     from tests.tools.test_delegate_continue import _ScriptedModel
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     _enable()
     parent = _parent()
     _sid, _unit = _silent_stop(tmp_path, parent)
@@ -155,7 +216,7 @@ def test_the_duplicate_guard_is_off_without_auto_resume(tmp_path):
 
 # ── delivery: each child reports once, on its own row, whatever the pool or a crash does ──────────────────────────
 def _deliver_all(events):
-    from tools.async_delegation import claim_event_delivery, complete_completion_delivery
+    from agent.subagents.background import claim_event_delivery, complete_completion_delivery
     delivered = []
     for event in events:
         token = claim_event_delivery(event, "test")
@@ -177,7 +238,7 @@ class _LimitedWhenSlow(_ScriptedModel):
             if "slow" not in user_message:
                 # Finishes only after its limited sibling was recorded, so that one's early-notice check runs while
                 # this child is still running (dispatch records a finished child right before that check).
-                from tools.async_delegation import _records, _records_lock
+                from agent.subagents.background import _records, _records_lock
 
                 def sibling_recorded():
                     with _records_lock:
@@ -190,18 +251,121 @@ class _LimitedWhenSlow(_ScriptedModel):
         return child
 
 
+@pytest.mark.parametrize("mixed, auto", [(False, True), (True, True), (True, False)])
+def test_session_stop_keeps_late_results_without_a_retry_or_parent_wake(mixed, auto):
+    from agent.subagents import auto_resume, background, resumable
+    from agent.subagents.spawn import delegate_task
+
+    _enable(auto_resume=auto, independent_completions=False, worktree_isolation=False, max_concurrent_children=3)
+    parent = _parent()
+    original = resumable.record_stop
+    stops = []
+
+    def stop_before_write(run, entry):
+        if entry and entry.get("failure_reason") == "rate_limit":
+            # Race an already-built promise, or an early failure notice when retries are off.
+            count = auto_resume.supersede_for_session(parent_session_id=parent.session_id, reason="stop_command")
+            stops.append((bool(entry.get("auto_resume")), count))
+        return original(run, entry)
+
+    tasks = [{"goal": "slow: write the tests"}]
+    if mixed:
+        tasks.insert(0, {"goal": "write the parser"})
+    with patch.object(resumable, "record_stop", stop_before_write), patch("run_agent.AIAgent", side_effect=_LimitedWhenSlow()):
+        out = json.loads(delegate_task(tasks=tasks, background=True, parent_agent=parent))
+        unit = out["delegation_id"]
+        wait_until(lambda: not background.has_live_for_session(parent_session_id=parent.session_id), what="unit completion")
+    assert stops == [(auto, 0)]
+    assert _db_rows(parent)[out["subagent_ids"][-1]][0] == "superseded"
+    stored = background.get_durable_delegation(unit)
+    assert stored is not None and stored["delivery_state"] == "dropped"
+    assert not _events(unit)
+    results = stored["result"]["results"]
+    assert results[-1]["failure_reason"] == "rate_limit" and "auto_resume" not in results[-1]
+    assert results[-1]["status"] != "waiting_to_resume"
+    if mixed:
+        assert results[0]["status"] == "completed" and results[0]["summary"]
+
+
+@pytest.mark.parametrize("scenario", ["waiting", "cancelled", "missing", "dismissed", "reported"])
+def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_path, scenario):
+    from agent.subagents.background import failed_delegations_for_session
+    from agent.subagents import batch
+    from agent.subagents.background import recover_abandoned_delegations
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    _enable(independent_completions=False, worktree_isolation=False, max_concurrent_children=3)
+    parent = _parent()
+    partials = []
+    record = batch.record_unit_child
+
+    def capture(unit, entry):
+        partials.append(dict(entry))
+        return record(unit, entry)
+
+    with patch.object(batch, "record_unit_child", capture), patch("run_agent.AIAgent", side_effect=_LimitedWhenSlow()):
+        out = json.loads(delegate_task(tasks=[{"goal": "write the parser"}, {"goal": "slow: write the tests"}],
+                                       background=True, parent_agent=parent))
+        unit = out["delegation_id"]
+        wait_until(lambda: _events(unit), what="the batch's completion event")
+    waiting = next(r for r in partials if r["task_index"] == 1)
+    cancelled, missing = scenario == "cancelled", scenario == "missing"
+    if scenario == "dismissed":
+        _stop(parent, waiting["subagent_id"])
+    elif scenario == "reported":
+        _deadline(1)
+        tick(lambda *args: None, capacity=0, now=time.time() + 120)
+        assert len(_events(unit)) == 1
+    if missing:
+        partials.remove(waiting)
+        _sql(parent, "UPDATE resumable_subagents SET state='running', owner_pid=NULL, "
+                     "record_json=json_set(record_json, '$.outcome', 'running', '$.auto_promised', json('false')) "
+                     "WHERE subagent_id=?", (waiting["subagent_id"],))
+    with contextlib.closing(sqlite3.connect(_store_path(parent))) as conn, conn:  # health: allow HX015 -- temp store
+        conn.execute("UPDATE async_delegations SET state='running', owner_pid=NULL, delivery_state=?, result_json=? "
+                     "WHERE delegation_id=?", ("dropped" if cancelled else "pending",
+                                               json.dumps({"partial": True, "results": partials}), unit))
+    recover_abandoned_delegations()
+    with contextlib.closing(sqlite3.connect(_store_path(parent))) as conn:  # health: allow HX015 -- temp store
+        evt, result = conn.execute("SELECT event_json, result_json FROM async_delegations WHERE delegation_id=?",
+                                   (unit,)).fetchone()
+    assert json.loads(result)["results"][1]["status"] == ("unknown" if missing else waiting["status"])
+    if scenario in ("dismissed", "reported"):
+        assert [r["status"] for r in json.loads(evt)["results"]] == ["completed"]
+        assert _ledger(parent, unit)[1] == "pending"
+        return
+    if missing:
+        assert failed_delegations_for_session(parent_session_id="parent-sess") == []
+        assert json.loads(evt)["results"][1]["subagent_id"] == waiting["subagent_id"]
+    assert json.loads(evt)["results"][1]["status"] == (waiting["status"] if cancelled else "waiting_to_resume")
+    if not cancelled:
+        _deadline(1)
+        tick(lambda *args: None, capacity=0, now=time.time() + 120)
+        assert [e["results"][0]["task_index"] for e in _events(unit)] == [1]
+
+
+def test_give_up_without_a_partial_never_borrows_a_siblings_transcript():
+    from agent.subagents.auto_resume import _gave_up_completion
+    record = {"unit_id": "unit", "subagent_id": "tests", "task_index": 1}
+    row = {"parent_session_id": "parent", "task": {"goals": ["parser", "tests"]}}
+    with patch("agent.subagents.recovery_hints.transcript_tails", return_value={"0": "parser tail"}):
+        event, _ = _gave_up_completion(record, "expired", row)
+    entry = event["results"][0]
+    assert (entry["task_index"], entry.get("transcript_tail")) == (1, None)
+
+
 def test_a_mixed_batch_reports_each_child_once_and_no_early_failure_for_the_waiting_one(tmp_path):
     """One child completes, one is limit-stopped and promised a resume: no early per-task failure notice for the
     waiting one; the batch's own completion carries the finished child, and the give-up its own row and ack."""
-    from tools.delegate_tool import delegate_task
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents.auto_resume import tick
     _enable(independent_completions=False, worktree_isolation=False, max_concurrent_children=3)
     parent = _parent()
     with patch("run_agent.AIAgent", side_effect=_LimitedWhenSlow()):
         out = json.loads(delegate_task(tasks=[{"goal": "write the parser"}, {"goal": "slow: write the tests"}],
                                        background=True, parent_agent=parent))
-        wait_until(lambda: (_ledger(parent, out["delegation_id"]) or ("running",))[0] != "running", what="the unit")
-    first = _events(out["delegation_id"])
+        # The unit's row is written before its event is queued, so wait for the event itself.
+        first = wait_until(lambda: _events(out["delegation_id"]), what="the batch's completion event")
     assert [e.get("task_failure_notice") for e in first] == [None], first  # the batch result only, no early notice
     _deadline(1)
     for _ in range(3):
@@ -212,7 +376,7 @@ def test_a_mixed_batch_reports_each_child_once_and_no_early_failure_for_the_wait
 
 
 def test_a_full_pool_still_settles_a_deadline(tmp_path):
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -222,16 +386,42 @@ def test_a_full_pool_still_settles_a_deadline(tmp_path):
     assert len(events) == 1 and events[0]["results"][0]["subagent_id"] == sid, events
 
 
+def test_a_late_give_up_cannot_consume_a_new_stop_of_the_same_child(tmp_path):
+    import agent.subagents.auto_resume as ar
+    from tests.tools.test_delegate_auto_resume import _settled
+
+    _enable()
+    parent, dispatched = _parent(), []
+    sid, original = _silent_stop(tmp_path, parent)
+    _deadline(1)
+    give_up = ar._give_up
+
+    def retry_before_settlement(record, reason):
+        with patch("run_agent.AIAgent", side_effect=_AlwaysLimited()):
+            assert ar.tick(_scheduler(parent, dispatched), capacity=1) == [sid]
+            _settled(dispatched[0])
+        return give_up(record, reason)
+
+    later = time.time() + 120
+    with patch.object(ar, "_give_up", side_effect=retry_before_settlement):
+        ar.tick(_scheduler(parent, dispatched), capacity=0, now=later)
+    assert _events(original) == []
+    assert _ledger(parent, f"{original}:auto:{sid}") is None
+    ar.tick(_scheduler(parent, dispatched), capacity=0, now=later)
+    assert _ledger(parent, f"{dispatched[0]}:auto:{sid}") == ("failed", "pending")
+    assert len(_events(dispatched[0])) == 1
+
+
 def test_a_give_up_interrupted_before_its_commit_reports_once_on_a_later_tick(tmp_path):
     """The gave-up mark and the replayable failure commit together: a failure between them loses neither, and the
     retry neither repeats nor drops the one report (its row stays pending for restart replay until acked)."""
     import contextlib
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
     _deadline(1)
-    with patch("tools.async_delegation_recovery_hints.transcript_tails", side_effect=RuntimeError("disk full")), \
+    with patch("agent.subagents.recovery_hints.transcript_tails", side_effect=RuntimeError("disk full")), \
             contextlib.suppress(RuntimeError):
         tick(lambda *args: None, capacity=3, now=time.time() + 120)
     assert _events(unit) == []
@@ -254,8 +444,8 @@ def _sql(parent, sql, params=()):
 
 def test_turning_auto_resume_off_still_reports_a_promised_child_once_and_the_guard_follows_its_deadline(tmp_path):
     from hermes_constants import get_hermes_home
-    from tools.delegate_tool import delegate_task
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents.auto_resume import tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -275,7 +465,7 @@ def test_turning_auto_resume_off_still_reports_a_promised_child_once_and_the_gua
 
 def test_a_stop_while_auto_resume_is_off_still_cancels_a_promised_child(tmp_path):
     from hermes_constants import get_hermes_home
-    from tools.delegate_tool_auto_resume import supersede_for_session, tick
+    from agent.subagents.auto_resume import supersede_for_session, tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -293,10 +483,10 @@ def test_a_stop_while_auto_resume_is_off_still_cancels_a_promised_child(tmp_path
 def test_retention_limits_never_eat_a_waiting_childs_report(tmp_path):
     import sqlite3
 
-    from tools.async_delegation import _MAX_RETAINED_COMPLETED, _prune_durable_records
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.background import _MAX_RETAINED_COMPLETED, _prune_durable_records
+    from agent.subagents.auto_resume import tick
     from pathlib import Path
-    from tools.delegate_tool_resumable import _apply_limits, _write
+    from agent.subagents.resumable import _apply_limits, _write
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -326,14 +516,14 @@ def test_retention_limits_never_eat_a_waiting_childs_report(tmp_path):
 
 def _expire(parent, sid):
     from pathlib import Path
-    from tools.delegate_tool_resumable import _apply_limits, _write
+    from agent.subagents.resumable import _apply_limits, _write
     _sql(parent, "UPDATE resumable_subagents SET expires_at=? WHERE subagent_id=?", (time.time() - 1, sid))
     _write(Path(_store_path(parent)), _apply_limits)
 
 
 def _cancelled_then_expired(tmp_path, cancel, *, expire_first):
     from hermes_constants import get_hermes_home
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -349,18 +539,18 @@ def _cancelled_then_expired(tmp_path, cancel, *, expire_first):
 
 
 def _slash_stop(parent, _sid):
-    from tools.delegate_tool_auto_resume import supersede_for_session
+    from agent.subagents.auto_resume import supersede_for_session
     assert supersede_for_session(parent_session_id=parent.session_id, reason="/stop") == 1
 
 
 def _stop(parent, sid):
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     out = json.loads(delegate_task(action="stop", subagent_id=sid, parent_agent=parent))
     assert out.get("status") == "dismissed", out
 
 
 def _stop_claimed(parent, sid):  # the parent's own continue holds it: not a dismiss, but the stop is kept
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     out = json.loads(delegate_task(action="stop", subagent_id=sid, parent_agent=parent))
     assert out.get("status") == "stop_recorded", out
 
@@ -393,8 +583,24 @@ def _no_commits(path):
         conn.close()
 
 
+def test_a_pruned_unit_does_not_leave_a_child_owed_on_every_disabled_tick(tmp_path):
+    from agent.subagents.auto_resume import NO_COMPLETION_ROUTE, tick
+    _enable()
+    parent = _parent()
+    sid, unit = _silent_stop(tmp_path, parent)
+    _sql(parent, "DELETE FROM async_delegations WHERE delegation_id=?", (unit,))
+    _turn_off()
+    assert tick(_scheduler(parent, []), capacity=0) == []
+    record = _db_rows(parent)[sid][2]
+    assert record["auto_gave_up"] and NO_COMPLETION_ROUTE in record["auto_note"]
+    with _no_commits(_store_path(parent)):
+        assert tick(_scheduler(parent, []), capacity=0) == []
+    assert _ledger(parent, f"{unit}:auto:{sid}") is None
+    assert _events(unit) == []
+
+
 def test_a_disabled_tick_with_nothing_owed_never_writes_the_store(tmp_path):
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -410,8 +616,8 @@ def _manual_claim_then(tmp_path, cancel):
     """The parent's own continue claims a promised child and *cancel* (or nothing) lands while it holds the claim;
     a disabled tick runs inside that window, then the continue is refused before anything ran and ticks follow
     (enabled ones only after a cancel: a cancelled child must not be resumed)."""
-    from tools.delegate_tool_auto_resume import tick
-    from tools.delegate_tool_resumable import claim, release
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.resumable import claim, release
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -439,6 +645,111 @@ def test_a_refused_manual_continue_hands_the_promise_back_and_it_reports_once(tm
     assert dispatched == [] and len(events) == 1, events
 
 
+@pytest.mark.parametrize("stop", [False, True])
+def test_refused_manual_dispatch_keeps_the_original_report_unless_stopped(tmp_path, stop):
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    _enable()
+    parent, dispatched = _parent(), []
+    sid, unit = _silent_stop(tmp_path, parent)
+
+    def refuse(*_records):
+        if stop:
+            _stop_claimed(parent, sid)
+        raise OSError("registration failed")
+
+    model = _ScriptedModel()
+    with patch("run_agent.AIAgent", side_effect=model), \
+            patch("agent.subagents.background._persist_dispatch", side_effect=refuse):
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="finish the parser",
+                                       background=True, parent_agent=parent))
+    assert out.get("reason") == "admission_failed" and not model.turns, out
+    assert _db_rows(parent)[sid][0] == ("stopped" if stop else "resumable")
+    _turn_off()
+    for _ in range(2):
+        tick(_scheduler(parent, dispatched), capacity=3)
+    assert not dispatched
+    assert [event["delegation_id"] for event in _events(unit)] == ([] if stop else [f"{unit}:auto:{sid}"])
+
+
+def test_a_refused_manual_dispatch_whose_hand_back_was_busy_still_reports_once(tmp_path):
+    import agent.subagents.resumable as dr
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    _enable()
+    parent, dispatched = _parent(), []
+    sid, unit = _silent_stop(tmp_path, parent)
+    real, busy = dr._write, []
+
+    def write(path, fn, **kwargs):  # the refused claim's first hand-back hits the busy timeout
+        if fn.__qualname__.startswith("_hand_back_pending.") and not busy:
+            busy.append(sid)
+            return None
+        return real(path, fn, **kwargs)
+
+    model = _ScriptedModel()
+    with patch.object(dr, "_write", write), patch("run_agent.AIAgent", side_effect=model), \
+            patch("agent.subagents.background._persist_dispatch", side_effect=OSError("registration failed")):
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="finish the parser",
+                                       background=True, parent_agent=parent))
+    assert out.get("reason") == "admission_failed" and not model.turns and busy, out
+    assert _db_rows(parent)[sid][0] == "claimed"  # the retry queue owns the claim until a tick hands it back
+    _turn_off()
+    for _ in range(2):
+        tick(_scheduler(parent, dispatched), capacity=3)
+    assert not dispatched
+    assert [event["delegation_id"] for event in _events(unit)] == [f"{unit}:auto:{sid}"]
+
+
+def test_a_stale_continue_cannot_hand_back_a_promise_another_continue_spent(tmp_path):
+    """Continue A reads a promised child and stalls before its claim; continue B runs, fails and reports. A's claim
+    must then refuse, or its refusal at admission would hand A's stale promise to B's row and report B twice."""
+    import threading
+    import agent.subagents.background as ad
+    import agent.subagents.resumable as dr
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    _enable()
+    parent, dispatched = _parent(), []
+    sid, _unit = _silent_stop(tmp_path, parent)
+    owner, persist, refuse = dr._owner_identity, ad._persist_dispatch, threading.Event()
+    stalled, resume, a_out = threading.Event(), threading.Event(), []
+
+    def stall_a():  # between continue A's read and its claim update
+        if threading.current_thread().name == "continue-a":
+            stalled.set()
+            assert resume.wait(30)
+        return owner()
+
+    def persist_unless_refused(*records):
+        if refuse.is_set():
+            raise OSError("registration failed")
+        return persist(*records)
+
+    def continue_a():
+        a_out.append(json.loads(delegate_task(action="continue", subagent_id=sid, message="from A",
+                                              background=True, parent_agent=parent)))
+
+    with patch.object(dr, "_owner_identity", stall_a), patch.object(ad, "_persist_dispatch", persist_unless_refused), \
+            patch("run_agent.AIAgent", side_effect=_AlwaysLimited()):
+        a = threading.Thread(target=continue_a, name="continue-a", daemon=True)
+        a.start()
+        assert stalled.wait(10)
+        b_unit = json.loads(delegate_task(action="continue", subagent_id=sid, message="from B",
+                                          background=True, parent_agent=parent))["delegation_id"]
+        # B's row is written before its event is queued, so wait for the event itself (``_events`` drains).
+        events = wait_until(lambda: _events(b_unit), what="continue B's completion event")
+        assert [result["status"] for event in events for result in event["results"]] == ["failed"]
+        assert _db_rows(parent)[sid][0] == "resumable" and not _db_rows(parent)[sid][2].get("auto_promised")
+        refuse.set()
+        resume.set()
+        a.join(10)
+    assert a_out and a_out[0].get("status") != "dispatched", a_out
+    assert not _db_rows(parent)[sid][2].get("auto_promised")
+    tick(_scheduler(parent, dispatched), capacity=3)
+    assert not dispatched and _events(b_unit) == []
+
+
 @pytest.mark.parametrize("cancel", [_slash_stop, _stop_claimed], ids=["slash-stop", "action-stop"])
 def test_a_stop_during_the_parents_own_continue_claim_is_never_lost(tmp_path, cancel):
     dispatched, (state, _pinned, rec), events = _manual_claim_then(tmp_path, cancel)
@@ -449,9 +760,9 @@ def test_a_stop_during_the_parents_own_continue_claim_is_never_lost(tmp_path, ca
 def test_a_stop_racing_the_refused_continues_hand_back_is_never_lost(tmp_path):
     """The refused continue hands the row back while ``action='stop'`` is deciding: the read and the cancel are one
     transaction, so the stop lands on whichever row it sees and the child is never resumed."""
-    import tools.delegate_tool_resumable as res
-    from tools.delegate_tool import delegate_task
-    from tools.delegate_tool_auto_resume import tick
+    import agent.subagents.resumable as res
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents.auto_resume import tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -459,11 +770,11 @@ def test_a_stop_racing_the_refused_continues_hand_back_is_never_lost(tmp_path):
     assert record and not err
     real, calls = res._write, []
 
-    def hand_back_first(path, fn):  # the refused continue's hand-back reaches the store just before the stop does
+    def hand_back_first(path, fn, **kwargs):  # the refused continue's hand-back reaches the store just before the stop does
         calls.append(1)
         if len(calls) == 1:
             res.release(parent, sid, record)
-        return real(path, fn)
+        return real(path, fn, **kwargs)
     with patch.object(res, "_write", side_effect=hand_back_first):
         out = json.loads(delegate_task(action="stop", subagent_id=sid, parent_agent=parent))
     assert out.get("status") == "dismissed", out
@@ -477,7 +788,7 @@ def test_a_stop_racing_the_refused_continues_hand_back_is_never_lost(tmp_path):
 
 # ── an automatic attempt that never started is not an outcome; a cancel the tick did not see still wins ──────────
 def _cancel_after_confirm(parent, sid):
-    import tools.delegate_tool_auto_resume as ar
+    import agent.subagents.auto_resume as ar
     real = ar.confirm_start
 
     def confirm_then_stop(path, subagent_id):
@@ -488,14 +799,14 @@ def _cancel_after_confirm(parent, sid):
 
 
 def _first_run_record_busy(_parent, _sid):
-    import tools.delegate_tool_resumable as dr
+    import agent.subagents.resumable as dr
     from tests.tools.test_delegate_auto_resume_parent_wins import _busy_run_record
     return patch.object(dr, "_write", _busy_run_record(dr))
 
 
 @pytest.mark.parametrize("unstarted", [_cancel_after_confirm, _first_run_record_busy])
 def test_an_automatic_attempt_that_never_started_reports_nothing(tmp_path, unstarted):
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     from tests.tools.test_delegate_auto_resume import _settled
     _enable()
     parent, dispatched = _parent(), []
@@ -514,7 +825,7 @@ def test_an_automatic_attempt_that_never_started_reports_nothing(tmp_path, unsta
 
 
 def test_a_cancel_after_the_tick_read_an_expired_child_still_wins(tmp_path):
-    import tools.delegate_tool_auto_resume as ar
+    import agent.subagents.auto_resume as ar
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -531,7 +842,7 @@ def test_a_cancel_after_the_tick_read_an_expired_child_still_wins(tmp_path):
 
 def test_an_expired_record_without_auto_resume_fields_is_still_deleted():
     from pathlib import Path
-    from tools.delegate_tool_resumable import _apply_limits, _write
+    from agent.subagents.resumable import _apply_limits, _write
     parent = _parent()
     _sql(parent, "INSERT INTO resumable_subagents (subagent_id,state,pinned,record_json,created_at,updated_at,"
                  "expires_at) VALUES ('legacy','expired',0,'{}',1,1,1)")
@@ -540,19 +851,19 @@ def test_an_expired_record_without_auto_resume_fields_is_still_deleted():
 
 
 def test_a_failed_start_whose_hand_back_also_failed_still_reports_once_after_the_store_recovers(tmp_path):
-    import tools.delegate_tool_resumable as dr
+    import agent.subagents.resumable as dr
     from tests.tools.test_delegate_auto_resume import _settled
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     _enable()
     parent, dispatched = _parent(), []
     sid, unit = _silent_stop(tmp_path, parent)
     real = dr._write
 
-    def busy(path, fn):  # the run record and the claim's hand-back both hit the busy timeout
+    def busy(path, fn, **kwargs):  # the run record and the claim's hand-back both hit the busy timeout
         if fn.__qualname__ == "record_start.<locals>._do" or fn.__qualname__.startswith(
                 ("release_unstarted.", "_hand_back_pending.")):
             return None
-        return real(path, fn)
+        return real(path, fn, **kwargs)
     with patch.object(dr, "_write", busy), patch("run_agent.AIAgent", side_effect=_ScriptedModel()):
         tick(_scheduler(parent, dispatched), capacity=3)
         _settled(dispatched[0])

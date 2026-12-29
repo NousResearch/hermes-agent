@@ -59,6 +59,7 @@ SESSION_RECORD_DEFAULTS: dict[str, Any] = {
     "last_activity_at": None,
     "last_activity_description": None,
     "last_activity_provenance": None,
+    "turn_started_at": None,
     "handoff_state": None,
     "handoff_platform": None,
     "handoff_error": None,
@@ -68,6 +69,7 @@ SESSION_RECORD_DEFAULTS: dict[str, Any] = {
     "compression_ineffective_count": 0,
     "compression_recovery_deadline": None,
     "compression_overload_streak": 0,
+    "compression_count": 0,
     "profile_name": None,
     "transport_profile": None,
     "rewind_count": 0,
@@ -86,6 +88,8 @@ SESSION_RECORD_DEFAULTS: dict[str, Any] = {
     "origin_json": None,
     "tool_names": None,
     "prompt_cache_clock": None,
+    "project_id": None,
+    "fork_after_row_id": None,
 }
 
 

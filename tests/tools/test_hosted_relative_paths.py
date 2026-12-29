@@ -11,7 +11,7 @@ import pytest
 
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
 from tests.tools.test_sandbox_scope_conformance import A
-from tools.environments import sandbox_conformance as c
+from terminal_backends import conformance as c
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 
@@ -87,8 +87,9 @@ def test_local_relative_path_still_anchors_on_the_process_cwd(monkeypatch, host_
     """With no scope bound and no configured cwd a relative write lands in the process cwd, as it always did."""
     import os
 
-    import model_tools  # registers the tools dispatched through the registry
-    from tools import file_tools, terminal_tool
+    import tools.schemas  # registers the tools dispatched through the registry
+    from tools import terminal_tool
+    from tools.builtin.files import tool as file_tools
 
     _, host_cwd = host_paths
     monkeypatch.setenv("TERMINAL_ENV", "local")

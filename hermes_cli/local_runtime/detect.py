@@ -13,7 +13,8 @@ import urllib.request
 from dataclasses import dataclass
 
 # Always 127.0.0.1 — resolving localhost costs ~2s/request on Windows.
-DEFAULT_PROBE_PORTS = (8080,)  # llama-server default; managed port comes from config
+# llama-server defaults: 9931 since ggml-org/llama.cpp#30159, 8080 before it. Managed port comes from config.
+DEFAULT_PROBE_PORTS = (8080, 9931)
 
 
 @dataclass
@@ -58,8 +59,9 @@ def probe_port(port: int) -> DetectedServer | None:
 
 
 def detect_server(extra_ports: tuple[int, ...] = ()) -> DetectedServer | None:
-    """First hit across default + extra ports (managed port, config port)."""
-    for port in dict.fromkeys((*DEFAULT_PROBE_PORTS, *extra_ports)):
+    """First hit: 8080, then the extra (configured) ports, then 9931, so a server the user listed in
+    ``detect_ports`` is never shadowed by another one on the newer default port."""
+    for port in dict.fromkeys((*DEFAULT_PROBE_PORTS[:1], *extra_ports, *DEFAULT_PROBE_PORTS[1:])):
         hit = probe_port(port)
         if hit:
             return hit

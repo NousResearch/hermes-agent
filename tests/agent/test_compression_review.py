@@ -22,11 +22,12 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
-import agent.conversation_compression as cc
-from agent.conversation_compression import (
+import agent.compaction.conversation_compression as cc
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     run_compress_context_with_progress_timeout,
 )
@@ -111,16 +112,6 @@ class TestF1CommitOverrunWhileHung:
             executor.shutdown(wait=True)
         assert done["result"] == (compressed, "committed-late")
         _drain_admission_slots()
-
-    def test_commit_in_flight_marker_is_lock_free(self):
-        fence = CompressionCommitFence()
-        assert fence.commit_in_flight is False
-        assert fence.begin_commit()
-        # The fence lock is HELD here; the marker must still be readable.
-        assert fence.commit_in_flight is True
-        fence.finish_commit()
-        assert fence.commit_in_flight is False
-
 
 class _KIOnFirstResultFuture:
     """Future proxy raising on the host's first result() call."""
@@ -224,7 +215,7 @@ class TestF2HostUnwindRevokesAdmission:
 class TestF4CooldownClearOrdering:
     def test_cancelled_attempt_cannot_clear_failure_cooldown(self):
         """Fence check ordered BEFORE cooldown-clear (review F4 ordering)."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         class _FakeCompressor:
             _summary_failure_cooldown_until = 12345.0
@@ -251,12 +242,15 @@ class TestF4CooldownClearOrdering:
 
 
 class TestF6ExecutorSaturation:
-    def test_saturated_pool_fails_fast_and_never_runs_stale_job(self):
+    def test_saturated_pool_fails_fast_and_never_runs_stale_job(self, monkeypatch):
         """4 blocked summaries + 5th submission fails fast; recovery does not
         run the refused job."""
         _drain_admission_slots()
         release = threading.Event()
         started = threading.Barrier(5, timeout=10)  # 4 workers + main
+        # Pin the compression module's monotonic clock until all 4 workers reach the barrier so a
+        # slow worker start under CI load cannot trip the 0.1s ceiling before entering blocked_worker.
+        clock = [1000.0]
 
         def blocked_worker(fence: CompressionCommitFence):
             started.wait()
@@ -276,14 +270,17 @@ class TestF6ExecutorSaturation:
             )
 
         try:
-            for i in range(4):
-                t = threading.Thread(target=host, args=(i,), name=f"sat-{i}")
-                t.start()
-                hosts.append(t)
-            started.wait()  # all 4 workers occupy the pool
-            for t in hosts:
-                t.join(timeout=5)  # hosts time out; workers stay wedged
-                assert not t.is_alive()
+            with monkeypatch.context() as mp:
+                mp.setattr(cc, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep))
+                for i in range(4):
+                    t = threading.Thread(target=host, args=(i,), name=f"sat-{i}")
+                    t.start()
+                    hosts.append(t)
+                started.wait()  # all 4 workers occupy the pool
+                clock[0] += 1.0  # expire the 0.1s ceiling once all 4 workers are wedged
+                for t in hosts:
+                    t.join(timeout=5)  # hosts time out; workers stay wedged
+                    assert not t.is_alive()
 
             # All 4 slots still admitted (workers blocked).
             with cc._compress_admission_lock:

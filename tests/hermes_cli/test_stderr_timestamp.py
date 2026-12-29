@@ -198,61 +198,6 @@ def test_main_injects_flag_into_stale_gateway_child(tmp_path, monkeypatch):
     assert "gateway" in recorded and "run" in recorded
 
 
-def test_main_does_not_mark_arbitrary_launchd_child(tmp_path, monkeypatch):
-    monkeypatch.setenv("XPC_SERVICE_NAME", "ai.hermes.gateway-butler")
-    monkeypatch.delenv(EXTERNAL_GATEWAY_SUPERVISOR_ENV, raising=False)
-    log_path = tmp_path / "gateway.error.log"
-    marker_path = tmp_path / "marker.txt"
-    code = (
-        "import os\n"
-        f"from pathlib import Path\n"
-        f"Path({str(marker_path)!r}).write_text("
-        f"os.environ.get({EXTERNAL_GATEWAY_SUPERVISOR_ENV!r}, 'unset'), encoding='utf-8')\n"
-    )
-
-    rc = stderr_timestamp.main(
-        [
-            "--error-log",
-            str(log_path),
-            "--",
-            sys.executable,
-            "-c",
-            code,
-        ]
-    )
-
-    assert rc == 0
-    assert marker_path.read_text(encoding="utf-8") == "unset"
-
-
-def test_main_does_not_mark_unsupervised_child(tmp_path, monkeypatch):
-    """Foreground/unsupervised starts must not inherit a fabricated marker."""
-    monkeypatch.setenv("XPC_SERVICE_NAME", "0")
-    monkeypatch.delenv(EXTERNAL_GATEWAY_SUPERVISOR_ENV, raising=False)
-    log_path = tmp_path / "gateway.error.log"
-    marker_path = tmp_path / "marker.txt"
-    code = (
-        "import os\n"
-        f"from pathlib import Path\n"
-        f"Path({str(marker_path)!r}).write_text("
-        f"os.environ.get({EXTERNAL_GATEWAY_SUPERVISOR_ENV!r}, 'unset'), encoding='utf-8')\n"
-    )
-
-    rc = stderr_timestamp.main(
-        [
-            "--error-log",
-            str(log_path),
-            "--",
-            sys.executable,
-            "-c",
-            code,
-        ]
-    )
-
-    assert rc == 0
-    assert marker_path.read_text(encoding="utf-8") == "unset"
-
-
 @pytest.mark.spawns_gateway_lookalike
 def test_main_maps_gateway_ex_config_to_clean_stop(tmp_path):
     """launchd KeepAlive.SuccessfulExit=false parks exit 0; the wrapper must

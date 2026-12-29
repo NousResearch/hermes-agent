@@ -205,21 +205,6 @@ async def test_send_typing_tags_egress_platform():
     assert t.sent_platform == "discord"
 
 
-# ── Phase 7 Unit 7d-B: terminal auth revocation → clean "relay disabled" ─────
-
-
-class _RevokedTransport:
-    """Transport stand-in that reports a terminal auth revocation (the
-    production WebSocketRelayTransport latches this after a 4401 close that
-    follows a successful handshake)."""
-
-    def __init__(self):
-        self.auth_revoked = True
-
-    def set_inbound_handler(self, h):
-        self._h = h
-
-
 # ─────────────── get_chat_info gated on supported_ops (Phase 1) ───────────────
 
 

@@ -93,11 +93,12 @@ def probe_vscode_images() -> bool | None:
         return None
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return None
+    from hermes_cli.cli_typeahead import end_probe
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     buf = b""
     try:
-        tty.setcbreak(fd)
+        tty.setcbreak(fd, termios.TCSANOW)
         sys.stdout.write(_VSCODE_PROBE)
         sys.stdout.flush()
         deadline = time.monotonic() + _VSCODE_PROBE_TIMEOUT_S
@@ -111,12 +112,14 @@ def probe_vscode_images() -> bool | None:
         # without a newline is invisible to select and would reach the prompt as typed text).
         # Skipped once the DA1 fence arrived, so a normal start pays no extra wait.
         drain = time.monotonic() + (0 if _DA1_REPLY.search(buf) else 0.05)
-        while (left := drain - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
-            chunk = os.read(fd, 256)
-            buf += chunk
-            if not chunk or _DA1_REPLY.search(buf):
-                break
-        termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+        try:
+            while (left := drain - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
+                chunk = os.read(fd, 256)
+                buf += chunk
+                if not chunk or _DA1_REPLY.search(buf):
+                    break
+        finally:
+            end_probe(fd, old, buf)
     _VSCODE_IMAGES = _SIXEL_REPLY in buf
     return _VSCODE_IMAGES
 

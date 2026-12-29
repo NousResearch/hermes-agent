@@ -18,6 +18,8 @@ MINIMAX_OAUTH = "minimax-oauth"
 
 # Attribute read with getattr only: reading it never invokes the callable.
 SOURCE_ATTR = "hermes_credential_source"
+# Stable credential identity read the same way (``CommandTokenSource.cache_identity``, ``endpoint_memo_key``).
+IDENTITY_ATTR = "cache_identity"
 
 # Credential source -> i18n key. Both display surfaces resolve labels here.
 SOURCE_LABEL_KEYS = {
@@ -31,10 +33,13 @@ UNKNOWN_LABEL_KEY = "cli.config.token_provider"
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 
-def tag_credential_source(provider: _F, source: str) -> _F:
-    """Record *source* on *provider* and return it (a no-op for objects that refuse attributes)."""
+def tag_credential_source(provider: _F, source: str, *, identity: Optional[str] = None) -> _F:
+    """Record *source* on *provider* and return it (a no-op for objects that refuse attributes). *identity*, when
+    given, becomes its ``cache_identity``: the stable account it mints for, which callers compare without calling it."""
     try:
         setattr(provider, SOURCE_ATTR, source)
+        if identity is not None:
+            setattr(provider, IDENTITY_ATTR, identity)
     except (AttributeError, TypeError):
         pass
     return provider
@@ -55,3 +60,23 @@ def credential_label(key: Any) -> Optional[str]:
     from agent.i18n import t
 
     return t(SOURCE_LABEL_KEYS.get(credential_source(key) or "", UNKNOWN_LABEL_KEY))
+
+
+def anthropic_auth_method_lines(key: Any) -> list[str]:
+    """How a rejected Anthropic key was obtained, and the first thing to check, for the 401 help."""
+    source = credential_source(key)
+    if source == ENTRA_ID:
+        # Azure Foundry Entra ID: JWT minted per-request by an httpx hook; 401 = Azure
+        # rejected it (RBAC, az login, IMDS).
+        return ["   Auth method: Microsoft Entra ID (httpx event hook)",
+                "   Run `hermes doctor` for credential-chain diagnostics, or",
+                "   `az login` if your developer session expired."]
+    label = credential_label(key)
+    if label is not None:  # Callable key minted at request time: name its source, never mask it.
+        check = ["   Run the configured `key_cmd` manually and verify the token it prints."] if source == KEY_CMD else []
+        return [f"   Auth method: {label}", *check]
+    from agent.anthropic_credentials import _is_oauth_token
+
+    method = "Bearer (OAuth/setup-token)" if _is_oauth_token(key) else "x-api-key (API key)"
+    shown = f"   Token prefix: {key[:12]}..." if isinstance(key, str) and len(key) > 12 else "   Token: (empty or short)"
+    return [f"   Auth method: {method}", shown]

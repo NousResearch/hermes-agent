@@ -13,17 +13,14 @@ token: nobody is there to read an answer bought with the main model's tokens.
 
 from __future__ import annotations
 
-import contextvars
-import copy
 import logging
 import secrets
 import threading
 import time
-import weakref
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from agent.side_question_request import SideQuestionCapture, ask_text_only, runtime_key
+from agent.side_question_request import SideQuestionCapture, ask_text_only, capture_turn
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +39,7 @@ class _Lease:
     capture: SideQuestionCapture
     expires_at: float
     home_key: str  # hermes_home_key() of the profile the turn ran under
+    command: bool = False  # a slash command's lease: a new turn lease for the same turn keeps it
 
 
 _leases: dict[str, _Lease] = {}
@@ -63,9 +61,12 @@ def _consented_plugin_loaded() -> bool:
 
 
 def _purge_locked(now: float, agent: Any = None) -> None:
-    """Drop expired leases, leases whose parent is gone, and (on a new turn) ``agent``'s older ones."""
+    """Drop expired leases, leases whose parent is gone, and (on a new turn lease) ``agent``'s older
+    ones, except a slash command's lease taken in that same turn: it is still redeemable."""
+    turn_id = getattr(agent, "_current_turn_id", None) if agent is not None else None
     for stale in [t for t, lease in _leases.items()
-                  if lease.expires_at < now or (parent := lease.capture.parent_ref()) is None or parent is agent]:
+                  if lease.expires_at < now or (parent := lease.capture.parent_ref()) is None
+                  or (parent is agent and not (lease.command and lease.capture.turn_id == turn_id))]:
         del _leases[stale]
 
 
@@ -75,32 +76,67 @@ def is_unattended_turn(agent: Any) -> bool:
             or getattr(agent, "_delegate_depth", 0) > 0)
 
 
-def issue_side_question_token(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> Optional[str]:
+# Sessions started by an event, not a person. ``api_server`` is not one: a person's chat client talks through it.
+_EVENT_PLATFORMS = frozenset({"cron", "subagent", "webhook", "msgraph_webhook"})
+
+
+def no_person_asked(agent: Any) -> bool:
+    """A session whose request no person typed: cron, a webhook, a delegated child, a Kanban card, ``hermes -z``, or a run a
+    Hermes turn launched. Unlike ``is_unattended_turn`` it leaves out persistence-detached forks: ``/btw`` is a person asking,
+    and a same-model fork replays its parent's prompt. Frozen on *agent* at the first prompt build, so a rebuild outside the
+    turn's scope answers the same (prompt cache)."""
+    cached = getattr(agent, "_no_person_asked", None)
+    if not isinstance(cached, bool):
+        from agent.delegation_context import owned_kanban_task
+        cached = (getattr(agent, "platform", None) in _EVENT_PLATFORMS or getattr(agent, "_delegate_depth", 0) > 0
+                  or bool(owned_kanban_task()) or _scripted_turn())
+        agent._no_person_asked = cached
+    return cached
+
+
+def _scripted_turn() -> bool:
+    try:
+        from gateway.session_finite import hermes_launched_turn, unattended_turn
+    except ImportError:  # install without the gateway package
+        return False
+    return unattended_turn() or hermes_launched_turn()
+
+
+def issue_command_token(agent: Any) -> Optional[str]:
+    """Lease the live session ``agent``'s conversation as it stands now, for a plugin slash command
+    (its handler's ``side_question_token`` keyword); None before the session's first turn, for an
+    unattended agent, or when no consented plugin is loaded. Same lease rules as the turn's token
+    (one request, 60 s, void once the next turn starts), but it leaves that turn's own token alone.
+    A turn still running is trimmed to its last finished assistant reply when the lease is spent
+    (``trim_snapshot_for_fork``), so the fork never replays half a tool round. Call it on the
+    command's own context: the lease binds the profile and secret scope found there."""
+    turn_id = getattr(agent, "_current_turn_id", None)
+    if agent is None or not turn_id or not getattr(agent, "_cached_system_prompt", None):
+        return None
+    return issue_side_question_token(agent, list(getattr(agent, "_session_messages", None) or []), turn_id,
+                                     replace_older=False)
+
+
+def issue_side_question_token(
+    agent: Any, messages: list[dict[str, Any]], turn_id: str, *, replace_older: bool = True,
+) -> Optional[str]:
     """Capture the finished turn and lease it under a fresh token; None (nothing captured) for an
     unattended turn (fork, cron run, subagent) or when no consented plugin is loaded. Turn thread
-    only: the captured context and profile are the turn's."""
+    only: the captured context and profile are the turn's. ``replace_older`` drops ``agent``'s
+    earlier leases (a new turn); a command lease keeps them."""
     from hermes_constants import hermes_home_key
 
     if is_unattended_turn(agent) or not _consented_plugin_loaded():
         return None
-    capture = SideQuestionCapture(
-        parent_ref=weakref.ref(agent),
-        messages=copy.deepcopy(messages),
-        system_prompt=agent._cached_system_prompt,
-        system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
-        tools=copy.deepcopy(agent.tools or []),
-        session_id=agent.session_id,
-        turn_id=turn_id,
-        runtime=runtime_key(agent),
-        context=contextvars.copy_context(),
-    )
+    capture = capture_turn(agent, messages, turn_id)
     token = secrets.token_urlsafe(24)
     now = time.monotonic()
     with _lock:
         # Drop this agent's older leases (a new turn) and every expired or orphaned one (each holds
-        # a transcript), so the table holds at most one lease per live session agent.
-        _purge_locked(now, agent)
-        _leases[token] = _Lease(capture, now + LEASE_TTL_SECONDS, hermes_home_key())
+        # a transcript), so the table holds one turn lease per live session agent plus the
+        # command leases of the last 60 s.
+        _purge_locked(now, agent if replace_older else None)
+        _leases[token] = _Lease(capture, now + LEASE_TTL_SECONDS, hermes_home_key(), command=not replace_older)
     return token
 
 
@@ -118,6 +154,15 @@ def _redeemable(lease: Optional[_Lease], prompt: Any, max_prompt_chars: int = MA
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > max_prompt_chars:
         return "bad_prompt"
     return None
+
+
+def lease_capture(token: Any) -> Optional[SideQuestionCapture]:
+    """The frozen capture held by an active lease ``token``, or None (read-only; does not spend it)."""
+    if not isinstance(token, str) or not token:
+        return None
+    with _lock:
+        lease = _leases.get(token)
+        return lease.capture if lease is not None else None
 
 
 def lease_parent(token: Any, home: Any = None) -> Any:

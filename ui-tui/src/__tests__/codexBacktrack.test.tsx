@@ -292,7 +292,7 @@ const targets = [
 ]
 
 function mountBrowse(native = false, cols = 100) {
-  const handlers = { onBack: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onFork: vi.fn(), onPaste: vi.fn(), onType: vi.fn() }
+  const handlers = { onComposerEnter: vi.fn(), onBack: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onFork: vi.fn(), onPaste: vi.fn(), onType: vi.fn() }
 
   const req: RewindOverlay = {
     messages: rows.map(row => ({ role: row.role as 'assistant' | 'user', text: row.text })),
@@ -357,6 +357,31 @@ describe('RewindBrowse keys', () => {
     instance.unmount()
   })
 
+  it('hands keys in the same read as a paste to the composer, not the selected prompt', async () => {
+    const { handlers, instance, key } = mountBrowse()
+
+    await key('\x1b[200~hello\x1b[201~f')
+
+    instance.unmount()
+    expect(handlers.onFork).not.toHaveBeenCalled()
+    expect(handlers.onEdit).not.toHaveBeenCalled()
+    expect(handlers.onPaste).toHaveBeenCalledWith('hello')
+    expect(handlers.onType).toHaveBeenCalledWith('f')
+    const modified = mountBrowse()
+
+    await modified.key('\x1b[200~again\x1b[201~\x1b[13;2u')
+    modified.instance.unmount()
+    expect(modified.handlers.onComposerEnter).not.toHaveBeenCalled()
+    expect(modified.handlers.onType).toHaveBeenCalledWith('\n')
+
+    const next = mountBrowse()
+
+    await next.key('\x1b[200~again\x1b[201~\r')
+    next.instance.unmount()
+    expect(next.handlers.onEdit).not.toHaveBeenCalled()
+    expect(next.handlers.onComposerEnter).toHaveBeenCalledOnce()
+  })
+
   it('a pasted "f" or "q" is text: it is pasted into the composer, never forks or closes', async () => {
     const { handlers, instance, key } = mountBrowse()
 
@@ -400,7 +425,7 @@ describe('RewindBrowse keys', () => {
       { role: 'assistant' as const, text: `reply ${i + 1}` }
     ]).flat()
 
-    const handlers = { onBack: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onFork: vi.fn(), onPaste: vi.fn(), onType: vi.fn() }
+    const handlers = { onComposerEnter: vi.fn(), onBack: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onFork: vi.fn(), onPaste: vi.fn(), onType: vi.fn() }
     const manyTargets = Array.from({ length: 12 }, (_, i) => ({ rowId: 100 + 2 * i, text: `PROMPT ${i + 1}`, turn: i + 1 }))
     const stdin = new FakeInput()
     const stdout = Object.assign(new PassThrough(), { columns: 100, isTTY: false, rows: 24 })
@@ -580,7 +605,7 @@ describe('native pager paging', () => {
       { role: 'assistant' as const, text: `reply ${i + 1}` }
     ]).flat()
 
-    const handlers = { onBack: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onFork: vi.fn(), onPaste: vi.fn(), onType: vi.fn() }
+    const handlers = { onComposerEnter: vi.fn(), onBack: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onFork: vi.fn(), onPaste: vi.fn(), onType: vi.fn() }
     const manyTargets = Array.from({ length: 30 }, (_, i) => ({ rowId: 100 + 2 * i, text: `PROMPT ${i + 1}`, turn: i + 1 }))
     const stdin = new FakeInput()
     const stdout = Object.assign(new PassThrough(), { columns: 100, isTTY: false, rows: 24 })

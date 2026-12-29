@@ -21,9 +21,7 @@ if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
 
 
-# Notifier reaction to a terminal event: "notify" = passive adapter.send only
-# (default); "notify+wake" = send AND wake the destination agent; "wake" = wake only.
-_NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
+from hermes_cli.kanban_constants import NOTIFY_DELIVERY_MODES as _NOTIFY_DELIVERY_MODES
 
 _SCALAR_TYPES = (str, int, float, bool)
 
@@ -403,6 +401,31 @@ def claim_unseen_events_for_sub(
             return old_cursor, old_cursor, []
         _cas_cursor(conn, _sub_key(task_id, platform, chat_id, thread_id), new_cursor, old_cursor)
         return old_cursor, new_cursor, events
+
+
+def result_names_deliverables(conn: sqlite3.Connection, task_id: str) -> bool:
+    """False when the card's current ``result`` was written with ``deliver_files=False``: the notifier
+    reads the result when it sends a notice, whoever wrote it last. False too when no event says who did."""
+    for row in conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? AND kind IN ('completed', 'edited') "
+        "ORDER BY id DESC", (task_id,),
+    ):
+        payload = _kb._json_dict(row["payload"])
+        if row["kind"] == "completed" or "result_len" in payload:  # a title edit leaves the result alone
+            return payload.get("deliver_files") is not False
+    return False
+
+
+def task_and_result_files(conn: sqlite3.Connection, task_id: str) -> tuple[Any, bool]:
+    """The card, and whether files its result names may be sent (:func:`result_names_deliverables`), read
+    from one snapshot: a result written in between would vouch for the text read before it."""
+    conn.execute("BEGIN")
+    try:
+        task = _kb.get_task(conn, task_id)
+        return task, bool(task and task.result) and result_names_deliverables(conn, task_id)
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
 
 
 def _cas_cursor(conn: sqlite3.Connection, key: tuple, new_cursor: int, expected: int) -> sqlite3.Cursor:

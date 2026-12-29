@@ -524,7 +524,7 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
             _mark_local_browser(env, session, key)
             reason = str(session.get("fallback_reason") or "no reason given")
             env[_CLOUD_FALLBACK_SENTINEL] = (
-                f"The cloud browser ({provider_name}) could not be started, so this ran in a local browser on Hermes's "
+                f"The cloud browser ({provider_key or provider_name}) could not be started, so this ran in a local browser on Hermes's "
                 f"own network instead. Tell the user. Reason: {_short_reason(reason)}")
         return err
     if err is None:
@@ -1222,7 +1222,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                     "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
                     "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
                     f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
-                    "append to workspace files — anything already written to the workspace is preserved."
+                    "append to workspace files — anything already written to the workspace is preserved.",
+                    **cloud_fallback,  # the script may have acted in that browser
                 )}
             except OSError as e:
                 return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}

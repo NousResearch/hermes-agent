@@ -79,25 +79,32 @@ class TestCloudProviderRuntimeFallback:
 
 
 @pytest.mark.platforms("posix")
-def test_browser_exec_reports_the_fallback(monkeypatch, tmp_path):
+@pytest.mark.parametrize("times_out", [False, True])
+def test_browser_exec_reports_the_fallback(monkeypatch, tmp_path, times_out):
     """The user picked a cloud browser: a call that ran in a local one says so, every time, without the provider's
-    secrets, and the note stays out of the harness's environment."""
+    secrets, and the note stays out of the harness's environment. A script that timed out may have acted there too."""
     _reset_session_state(monkeypatch)
     provider = Mock()
+    provider.name = "acme-cloud"
     provider.create_session.side_effect = RuntimeError("429 for key sk-" + "a1B2" * 12 + " " + "x" * 2000)
     monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: provider)
     monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: None)
     monkeypatch.setattr(browser_launcher, "get_browser", lambda key: SimpleNamespace(cdp_url=_LOCAL_CDP))
     monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY", Mock(get=lambda task_id: None))
     cli = tmp_path / "browser-use"
-    cli.write_text("#!/bin/sh\ncat > /dev/null\nenv | grep -c CLOUD_FALLBACK\nexit 0\n", encoding="utf-8")
+    end = "sleep 30" if times_out else "exit 0"
+    cli.write_text(f"#!/bin/sh\ncat > /dev/null\nenv | grep -c CLOUD_FALLBACK\n{end}\n", encoding="utf-8")
     cli.chmod(0o755)
     monkeypatch.setattr(bu_cli, "_find_cli", lambda: [str(cli)])
+    monkeypatch.setattr(bu_cli, "_MIN_TIMEOUT_S", 1)
 
     for _call in range(2):  # the second call reuses the session
-        result = json.loads(bu_cli.browser_exec("print(1)", task_id="task-note"))
-        assert result["success"] is True and result["output"].strip() == "0"
+        result = json.loads(bu_cli.browser_exec("print(1)", task_id="task-note", timeout_s=1 if times_out else 60))
+        if times_out:
+            assert "timed out" in result["error"]
+        else:
+            assert result["success"] is True and result["output"].strip() == "0"
         note = result["cloud_fallback"]
-        assert "Mock" in note and "local browser" in note and "429" in note
+        assert "acme-cloud" in note and "local browser" in note and "429" in note
         assert "a1B2a1B2a1B2" not in note and len(note) < 600
     assert provider.create_session.call_count == 1

@@ -107,7 +107,7 @@ cd "$DE_DIR" && \
 Inspect the result with `scripts/show_snapshot.py`:
 
 ```bash
-uv run --with openai python "$SKILL_DIR/scripts/show_snapshot.py" \
+uv run --with openai python "$SKILL_DIR/scripts/show_snapshot.py" --i-trust-this-file \
   ~/.hermes/cache/scratch/parrot_or/snapshots/iteration_3.pkl
 ```
 
@@ -189,13 +189,20 @@ ls "$DE_DIR/darwinian_evolver/lineage_visualizer.html" >/dev/null && \
 cd "$DE_DIR" && uv run darwinian_evolver --help >/dev/null && \
 echo "darwinian-evolver: OK"
 ```
+
 ## Security
 
-⚠️ **Pickle deserialization risk.** Snapshots produced by `darwinian_evolver` are Python pickle files. Loading a pickle from an untrusted source can execute arbitrary code on your machine.
+**Snapshots are pickle files, and loading a pickle runs any code inside it.**
+`scripts/show_snapshot.py` therefore refuses to open one without
+`--i-trust-this-file`.
 
-- Only load snapshots you generated yourself, or that come from a source you fully trust.
-- Never load snapshots shared over chat, email, or unverified Git repos without inspecting them first.
-- If you need to distribute snapshots, prefer signing them (e.g. with `gpg --detach-sign`) and verifying signatures before load.
+- Pass the flag only for a snapshot from the user's own run, or from a source
+  the user has said they trust. Never add it just to get past the refusal.
+- Do not load snapshots received over chat or email, or found in a repository
+  nobody has verified.
+- To share snapshots, sign them (e.g. `gpg --detach-sign`) and verify the
+  signature before loading.
+
 ## References
 
 - [Imbue research post](https://imbue.com/research/2026-02-27-darwinian-evolver/)

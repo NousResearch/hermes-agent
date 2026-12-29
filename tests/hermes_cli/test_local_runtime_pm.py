@@ -27,14 +27,14 @@ def test_auto_backend_uses_only_compatible_pins(target, vendor, expected):
 @pytest.fixture
 def nvidia_driver(monkeypatch):
     """Set what the NVIDIA driver reports, relative to the toolkit of the pinned CUDA build."""
-    from hermes_platform.host import cuda_driver
+    from hermes_cli.local_runtime import cuda_probe
 
     package = pm.get_package("llamacpp-cuda")
     major, minor = package.toolkit(Lockfile(paths.lockfile_path()).version("llamacpp-cuda"))
 
     def report(*, releases_behind: int, capabilities: list[tuple[int, int]]) -> None:
-        monkeypatch.setattr(cuda_driver, "cuda_driver_version", lambda: (major, minor - releases_behind))
-        monkeypatch.setattr(cuda_driver, "cuda_compute_capabilities", lambda: tuple(capabilities))
+        monkeypatch.setattr(cuda_probe, "driver_version", lambda: (major, minor - releases_behind))
+        monkeypatch.setattr(cuda_probe, "compute_capabilities", lambda: tuple(capabilities))
 
     return report
 
@@ -53,6 +53,20 @@ def test_auto_leaves_cuda_only_when_the_driver_cannot_load_the_pinned_build(nvid
 
     nvidia_driver(releases_behind=1, capabilities=[(12, 0)])
     assert binaries.resolve_backend("auto", gpu_vendor="nvidia", target=target) == with_current_driver
+
+
+def test_a_driver_of_an_older_major_version_is_refused_without_listing_the_gpus(monkeypatch):
+    """Its version alone rules the build out; listing the GPUs would wake a sleeping one."""
+    from hermes_cli.local_runtime import cuda_probe
+
+    package = pm.get_package("llamacpp-cuda")
+    major, _ = package.toolkit(Lockfile(paths.lockfile_path()).version("llamacpp-cuda"))
+    listed = []
+    monkeypatch.setattr(cuda_probe, "driver_version", lambda: (major - 1, 9))
+    monkeypatch.setattr(cuda_probe, "compute_capabilities", lambda: listed.append(1) or ((8, 6),))
+
+    assert binaries._pinned_cuda_driver_reason() is not None
+    assert not listed
 
 
 @pytest.mark.platforms("linux", "windows")

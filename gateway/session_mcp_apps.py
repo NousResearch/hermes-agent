@@ -2,8 +2,8 @@
 turn, so its views are requested here, not from the legacy ``tui_gateway`` session table.
 
 Authority: the connection must hold the capability on the session (``authorize``), and the request
-must carry the view's unguessable token, which ``app_host`` only resolves inside the session key the
-call ran under (``LiveSession.route``). The bodies are the legacy host's (``tui_gateway/methods_mcp_apps``),
+must carry the view's unguessable token, which ``app_host`` only resolves inside the live conversation
+that opened it, independently of its current approval route. The bodies are the legacy host's (``tui_gateway/methods_mcp_apps``),
 so both hosts read the same ``ui://`` documents and send a view's ``tools/call`` through the model's own
 MCP handler: an untrusted server's tool asks for approval exactly like a model call, and with no turn
 running to show that prompt it fails closed and nothing runs.
@@ -15,8 +15,14 @@ from functools import partial
 from gateway.session_busy_controls import authorize
 from gateway.session_context import clear_session_vars, set_session_vars
 from persistence.core.errors import AuthorityRefusal
+from tools.mcp import app_host
 
 logger = logging.getLogger(__name__)
+
+
+def turn_view_session(owner):
+    live = owner[0].sessions.get(owner[1]) if owner is not None else None
+    return app_host.view_session(getattr(live, 'mcp_view_key', ''))
 
 
 def handlers(connection):
@@ -52,15 +58,14 @@ async def _rpc(connection, verb, capability, ref, params):
         raise AuthorityRefusal('not_found')
     session_key = str(getattr(live, 'route', '') or '')
     platform = live.source.platform.value if live.source is not None else 'local'
-    return await asyncio.to_thread(_run, verb, session_key, platform, request)
+    return await asyncio.to_thread(_run, verb, live.mcp_view_key, session_key, platform, request)
 
 
-def _run(verb, session_key, platform, request):
+def _run(verb, view_key, session_key, platform, request):
     from approval.context import reset_current_session_key, set_current_session_key
-    from tools.mcp import app_host
     from tui_gateway import methods_mcp_apps as legacy
 
-    view = app_host.get_view(session_key, request.view_token)
+    view = app_host.get_view(view_key, request.view_token)
     if view is None:
         raise _refusal(4064, 'unknown MCP App view')
     # The approval key identifies the callback. The platform keeps consent off the daemon's stdin.

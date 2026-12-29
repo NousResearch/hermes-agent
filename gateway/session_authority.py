@@ -76,6 +76,7 @@ def admission_row(record):
 class LiveSession:
     source: object
     route: str
+    mcp_view_key: str = field(default_factory=lambda: uuid.uuid4().hex, init=False)
     task: asyncio.Task | None = None
     subscribers: dict = field(default_factory=dict)
     event_stream: SessionEvents = field(default_factory=SessionEvents)
@@ -184,7 +185,6 @@ def _log_drain_failure(task):
         return
     import logging
     logging.getLogger(__name__).error('Session drain task died: %r', task.exception())
-
 
 
 @contextlib.asynccontextmanager

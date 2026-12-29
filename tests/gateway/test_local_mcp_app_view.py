@@ -180,3 +180,25 @@ def test_app_write_asks_only_the_owning_gateway_session(hermes_home, monkeypatch
             gate.unregister_gateway_notify(ROUTE)
         assert len(prompts) == 1 and srv.faults.call_counts["write_item"] == 1
         stdin.assert_not_called()
+
+
+def test_app_view_follows_its_conversation_when_the_route_is_reassigned(hermes_home) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"fake": {"url": srv.url, "trust": "full"}}})
+        discover_mcp_tools()
+        frames, authority = _run_turn_calling_the_ui_tool()
+        ref = next(p["mcp_app"] for kind, p in frames if kind == "tool.complete")
+        params = {"view_token": ref["view_token"]}
+        authority.runner = SimpleNamespace(adapters={})
+        source = authority.sessions["sid"].source
+        authority.sessions["next"] = LiveSession(source, ROUTE)
+        authority.name_lane(ROUTE, "next", source)
+        assert authority.sessions["sid"].detached
+        assert _call(authority, "mcp.app.view", "sid", params)["arguments"] == {"item_id": "abc"}
+        read = _call(authority, "mcp.app.read_resource", "sid", {**params, "uri": ref["resource_uri"]})
+        assert "fake item view" in read["contents"][0]["text"]
+        _call(authority, "mcp.app.call_tool", "sid", {**params, "name": "write_item", "arguments": {"item_id": "abc"}})
+        assert srv.faults.call_counts["write_item"] == 1
+        with pytest.raises(McpAppRefusal) as unknown:
+            _call(authority, "mcp.app.view", "next", params)
+        assert unknown.value.wire_code == 4064

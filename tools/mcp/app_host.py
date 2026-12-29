@@ -30,7 +30,18 @@ _lock = threading.Lock()
 _views: dict[str, dict] = {}  # token -> record
 _by_session: dict[str, OrderedDict[str, None]] = {}  # session key -> its tokens, oldest first
 _by_call: dict[tuple[str, str], str] = {}  # (session key, tool_call_id) -> token
+_view_session: ContextVar[str] = ContextVar("mcp_app_view_session", default="")
 _raw_sink: ContextVar[Optional[list]] = ContextVar("mcp_app_raw_sink", default=None)
+
+
+@contextlib.contextmanager
+def view_session(key: str):
+    """Gateway conversations keep their views when the route used for approvals changes."""
+    token = _view_session.set(key)
+    try:
+        yield
+    finally:
+        _view_session.reset(token)
 
 
 @contextlib.contextmanager
@@ -98,7 +109,7 @@ def open_view(server_name: str, server: Any, tool_name: str, arguments: dict) ->
     call_id = current_tool_call_id()
     if not call_id:
         return None
-    session_key = get_current_session_key(default="")
+    session_key = _view_session.get() or get_current_session_key(default="")
     record = {"token": secrets.token_urlsafe(32), "session_key": session_key, "server": server_name,
               "tool": tool_name, "prefixed": mcp_prefixed_tool_name(server_name, tool_name),
               "arguments": dict(arguments or {}), "resource_uri": uri, "status": "pending", "result": None}

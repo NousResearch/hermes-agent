@@ -9,8 +9,17 @@ committed for it is restored by ``_schedule``/``_publish_pending`` before the FI
 """
 import asyncio
 import contextvars
+from functools import partial
+import logging
 
 from gateway.config import Platform
+from gateway.session_acp_lifecycle import end_idle_acp_session
+from gateway.session_prompt_suggestion import retire_or_offer_at_idle
+from gateway.session_runtime_workers import tracked_write
+from gateway.session_viewer_close import settle_viewer_close
+from persistence.core.errors import STORE_FAILURES, CorruptStoreError, StoreReplaced
+
+logger = logging.getLogger(__name__)
 
 _RETIRABLE = frozenset({Platform.LOCAL, Platform.API_SERVER})
 # How long a retired conversation an RPC brought back stays after its last authorize: longer than any
@@ -82,6 +91,26 @@ def retire_at_idle(authority, ref, live):
         from gateway.session_viewer_close import _physical_target
         return retire_idle(authority, ref.session_id, live, _physical_target(authority, ref.session_id))
     return False
+
+
+async def idle_exit(authority, ref, live):
+    """The drain found its FIFO empty: end or retire what nobody uses any more. Returns whether the drain may
+    exit; input scheduled meanwhile only set ``rescan`` on it, so it must go back and claim that instead.
+
+    A storage failure skips the rest and never kills the drain, which would drop that ``rescan``. It is not
+    retried here: a drain with nothing to run would pin the session until storage recovers."""
+    try:
+        # A write (idle check + stamp in one txn): off-loop.
+        await tracked_write(authority, partial(end_idle_acp_session, authority, ref.session_id))
+        if not live.rescan:
+            await settle_viewer_close(authority, ref.session_id)  # a close that arrived mid-turn
+        if not live.rescan:
+            retire_or_offer_at_idle(authority, ref, live)
+    except (CorruptStoreError, StoreReplaced):
+        raise
+    except STORE_FAILURES as exc:
+        logger.warning('Session %s idle exit cut short by storage: %r', ref.session_id, exc)
+    return not live.rescan
 
 
 def retire_after_review(authority, ref, live):

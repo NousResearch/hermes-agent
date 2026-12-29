@@ -1,5 +1,6 @@
 """Cancelling a queued admission settles every observer kind in the authority, not per caller."""
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -386,6 +387,83 @@ async def test_claim_retries_every_operational_storage_error_in_place(tmp_path, 
         assert 'claim deferred by storage' in caplog.text
     else:
         assert isinstance(task.exception(), (errors.CorruptStoreError, errors.StoreReplaced)) and ran == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('step, queued_before', [('acp end', True), ('viewer close', True), ('acp end', False)])
+async def test_input_around_an_idle_exit_that_storage_fails_still_runs(tmp_path, monkeypatch, step, queued_before):
+    """Without WAL a read waits for the writer mutex and times out behind a long scan (#178417). At the drain's
+    idle exit that must not kill the drain: input admitted meanwhile only set ``rescan`` on it, and nothing else
+    schedules the session. With no input waiting the drain exits, and the next message starts a new one."""
+    from gateway import session_finite
+    from gateway.session_viewer_close import _PendingClose
+    from persistence.core.errors import StoreContention
+    from persistence.sqlite import _holder
+    from tests.waiting import async_wait_until
+
+    (tmp_path / 'config.yaml').write_text('database:\n  journal_mode: delete\n', encoding='utf-8')
+    monkeypatch.setattr(_holder, '_READ_WRITER_LOCK_TIMEOUT_S', 0.2)
+    db, authority = _authority(tmp_path, monkeypatch)
+    repository, name = {'acp end': (authority.persistence.bindings, 'receipt'),
+                        'viewer close': (authority.persistence.admissions, 'ledger_busy')}[step]
+    read = getattr(repository, name)
+    reached, resume, timed_out = threading.Event(), threading.Event(), threading.Event()
+    ran = []
+
+    async def execute(authority, ref, row):
+        ran.append(row['request_id'])
+        return 'done'
+
+    def first_read_waits(*args):
+        if reached.is_set() or threading.current_thread() is threading.main_thread():
+            return read(*args)
+        reached.set()
+        assert resume.wait(10)
+        try:
+            return read(*args)
+        except StoreContention:
+            timed_out.set()
+            raise
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+    monkeypatch.setattr(repository, name, first_read_waits)
+    if step == 'viewer close':
+        authority.pending_closes['s'] = _PendingClose('cli_close')
+    with db:
+        await _submit(authority, 'first')
+        drain = authority.sessions['s'].task
+        await async_wait_until(reached.is_set, timeout=10, what='the drain to reach its idle exit')
+        if queued_before:
+            await _submit(authority, 'second')
+        with raw_holder(authority.persistence)._lock:
+            resume.set()
+            await async_wait_until(timed_out.is_set, timeout=10, what='the idle exit to time out on the mutex')
+        await asyncio.wait({drain}, timeout=10)
+        assert drain.done() and drain.exception() is None
+        if not queued_before:
+            await _submit(authority, 'second')
+            await asyncio.wait_for(authority.sessions['s'].task, 10)
+    assert ran == ['first', 'second']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', ['StoreQuarantined', 'StoreReplaced'])
+async def test_a_corrupt_or_replaced_store_at_the_idle_exit_ends_the_drain(tmp_path, monkeypatch, error):
+    from gateway import session_finite
+    from persistence.core import errors
+
+    async def execute(authority, ref, row):
+        return 'done'
+
+    def broken(session_id):
+        raise getattr(errors, error)('state.db is gone')
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+    monkeypatch.setattr(authority.persistence.bindings, 'receipt', broken)
+    with db:
+        await _submit(authority, 'only')
+        task = authority.sessions['s'].task
+        await asyncio.wait({task}, timeout=10)
+    assert task.done() and isinstance(task.exception(), getattr(errors, error))
 
 
 @pytest.mark.asyncio

@@ -30,6 +30,7 @@ from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
+from gateway.session_retirement import idle_exit
 from gateway.session_runtime_workers import cancel_turn_warmup, track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.session_worker_return import clear_worker_returned, spare_finished_agent, worker_returned
@@ -1898,19 +1899,9 @@ class SessionAuthority:
             # The FIFO is moving again (or empty): the next pause is a new episode.
             live.pause_notified_at = None
             if row is None:
-                from gateway.session_acp_lifecycle import end_idle_acp_session
-                # A write (idle check + stamp in one txn): off-loop. Input scheduled meanwhile set
-                # ``rescan`` on this still-live drain, which must claim it rather than exit.
-                await tracked_write(self, partial(end_idle_acp_session, self, ref.session_id))
-                if live.rescan:
-                    continue
-                from gateway.session_viewer_close import settle_viewer_close
-                await settle_viewer_close(self, ref.session_id)  # a close that arrived mid-turn
-                if live.rescan:
-                    continue
-                from gateway.session_prompt_suggestion import retire_or_offer_at_idle
-                retire_or_offer_at_idle(self, ref, live)
-                return
+                if await idle_exit(self, ref, live):
+                    return
+                continue
             if not await self._run_claimed(ref, live, row):
                 return
 

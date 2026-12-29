@@ -5,6 +5,10 @@ import type { Translations } from './types'
 export const frLocalModels: TranslationOverride<Translations['settings']['localModels']> = {
   connectionChanged: 'La connexion des modèles locaux a changé',
   title: 'Modèles locaux',
+  endpointsTitle: 'Modèles des points de terminaison locaux',
+  endpointsDetail:
+    'Les modèles enregistrés dans « Points de terminaison personnalisés » apparaissent ici même si le serveur est hors ligne. Choisissez un modèle dans le chat.',
+  optionalRuntimeTitle: 'Moteur llama.cpp facultatif',
   runtimeTitle: 'Moteur local',
   runtimeReady: backend => `Prêt · ${backend}`,
   serverRunning: 'En cours',

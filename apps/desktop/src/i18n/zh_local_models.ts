@@ -5,6 +5,9 @@ import type { Translations } from './types'
 export const zhLocalModels: TranslationOverride<Translations['settings']['localModels']> = {
   connectionChanged: '本地模型连接已更改',
   title: '本地模型',
+  endpointsTitle: '本地端点的模型',
+  endpointsDetail: '即使服务器离线，这里也会列出在「自定义端点」中保存的模型。请在聊天中选择模型。',
+  optionalRuntimeTitle: 'llama.cpp 运行时（可选）',
   runtimeTitle: '本地运行时',
   runtimeReady: backend => `就绪 · ${backend}`,
   serverRunning: '运行中',

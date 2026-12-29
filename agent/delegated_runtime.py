@@ -415,10 +415,7 @@ def run_delegated_runtime_turn(agent: Any, state: Any, spec: DelegatedRuntimeSpe
     # Fallback rewrote provider/model/api_mode: settle the acquired runtime generation
     # (its closer runs once) and retry this user turn generically, keeping accounting.
     release_delegated_runtime(agent)
-    from agent.conversation_loop import _sync_failover_system_message
-
     state.api_call_count = int(delegated_result.get("api_calls") or 0)
-    state.active_system_prompt = _sync_failover_system_message(agent, None, state.active_system_prompt)
     return None
 
 

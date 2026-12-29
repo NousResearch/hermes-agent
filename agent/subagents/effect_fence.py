@@ -127,8 +127,8 @@ def _attempt(row: dict[str, Any]) -> _Attempt:
 
 def _outcome(row: dict[str, Any]) -> dict[str, Any]:
     """A tool row without the text of a finished result: a long-lived child's outputs are most of its history."""
-    kept = {key: row[key] for key in ("role", "tool_call_id", "tool_name", "name", TOOL_CALL_UID, "effect_disposition")
-            if key in row}
+    kept = {key: row[key] for key in (
+        "role", "tool_call_id", "tool_name", "name", MESSAGE_UID, TOOL_CALL_UID, "effect_disposition") if key in row}
     return {**kept, "content": row["content"] if is_unfinished_tool_result(row) else ""}
 
 
@@ -141,21 +141,43 @@ def _reply_keys(row: dict[str, Any]) -> tuple[Any, ...]:
             call_id and tool and (call_id, tool), call_id)
 
 
+def _restore_lost(row: dict[str, Any], before: dict[str, Any]) -> None:
+    row.update({field: before[field] for field in ("content", "effect_disposition") if field in before})
+
+
+def _distinct(before: dict[str, Any], row: dict[str, Any], receipts_kept: bool) -> bool:
+    """Whether two results are told apart by what each row says of itself: their own ids, or (when the rotation kept
+    the message's uid, so it kept its results' too) their own uids. A call key they share cannot make them one."""
+    own = [(a, b) for a, b in ((before.get("tool_call_id"), row.get("tool_call_id")),
+                               *([(before.get(MESSAGE_UID), row.get(MESSAGE_UID))] if receipts_kept else ())) if a and b]
+    return any(a != b for a, b in own)
+
+
 def _keep_lost_replies(original: _Attempt, copy: _Attempt) -> None:
     """Results are carried with their call and may be shortened on the way, which cuts what said a reply was lost. So
     the original's word on those stands and only a further result settles the call. The copy's text is no evidence
-    either way: a shortened result can read like a finished one. Order pairs only results nothing else tells apart."""
-    left, carried = original.rows[1:], copy.rows[1:]
+    either way: a shortened result can read like a finished one. A copy keeping its own uid was already given back its
+    word (:func:`saved_transcript`); a result with a uid of its own on a call that kept its uid is a later one, not a
+    copy. Order pairs only results nothing else tells apart."""
+    left = [row for row in original.rows[1:] if row["role"] == "tool"]
+    carried = [row for row in copy.rows[1:] if row["role"] == "tool"]
+    receipts_kept = any(kind == "message" for kind, _ in set(original.names) & set(copy.names))
+    for before in list(left):  # the same receipt, carried
+        result = next((row for row in carried if before.get(MESSAGE_UID) and row.get(MESSAGE_UID) == before[MESSAGE_UID]), None)
+        if result is not None:
+            left.remove(before)
+            carried.remove(result)
     for rank in range(6):  # every result a stronger key names is paired before a weaker one may take its copy
         for before in list(left):
             key = _reply_keys(before)[rank]
-            result = next((row for row in carried if key and _reply_keys(row)[rank] == key), None)
+            result = next((row for row in carried if key and _reply_keys(row)[rank] == key
+                           and not _distinct(before, row, receipts_kept)), None)
             if result is None:
                 continue
             left.remove(before)
             carried.remove(result)
             if is_unfinished_tool_result(before):
-                result.update({field: before[field] for field in ("content", "effect_disposition") if field in before})
+                _restore_lost(result, before)
 
 
 def _replace_carried(known: dict[tuple[str, Any], list[_Attempt]], segment: list[_Attempt]) -> None:
@@ -202,6 +224,7 @@ def saved_transcript(store: Any, sid: str, session_id: str) -> list[dict[str, An
     from persistence.conversation.messages import ConversationRequest, TranscriptView
     evidence: list[_Attempt] = []
     known: dict[tuple[str, Any], list[_Attempt]] = {}
+    lost: dict[str, dict[str, Any]] = {}  # result uid -> that unfinished result, so a copy anywhere keeps its word
     for segment in _segments(store, session_id):
         if segment != session_id and store.sessions.get(segment).model_config.get(SUBAGENT_ID_KEY) != sid:
             continue
@@ -210,12 +233,23 @@ def saved_transcript(store: Any, sid: str, session_id: str) -> list[dict[str, An
         # crash-after-effect evidence.
         for message in store.messages.read_conversation(segment, ConversationRequest(view=TranscriptView.DISPLAY)):
             row = message.as_openai_message()
-            if message.role != "tool":
-                saved.append(_attempt(row))
-            elif saved:
-                saved[-1].rows.append(_outcome(row))
+            if message.role == "tool":
+                outcome, uid = _outcome(row), row.get(MESSAGE_UID)
+                if is_unfinished_tool_result(outcome):
+                    if uid:
+                        lost[uid] = outcome
+                elif uid in lost:
+                    _restore_lost(outcome, lost[uid])
+                if saved:
+                    saved[-1].rows.append(outcome)
+                else:
+                    saved.append(_Attempt([outcome]))
+                continue
+            attempt = _attempt(row)
+            if saved and message.role != "user" and len(attempt.rows[0]) == 1:  # a note between a call and its results
+                saved[-1].rows.append(attempt.rows[0])
             else:
-                saved.append(_Attempt([_outcome(row)]))
+                saved.append(attempt)
         _replace_carried(known, saved)
         evidence += saved
     return [row for attempt in evidence for row in attempt.rows]

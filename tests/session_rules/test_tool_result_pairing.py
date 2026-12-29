@@ -128,3 +128,14 @@ def test_a_composite_id_is_looked_up_in_one_order_in_every_process():
     whole = [calls_for_rows([_named((f"c{n}|f{n}", None, WRITE)), _named((f"c{n}", None, READ)), _result(call_id=f"c{n}|f{n}")])[2]
              for n in range(40)]
     assert whole == [WRITE] * 40  # the id exactly as stored beats either half
+
+
+@pytest.mark.parametrize("item", ["a1", "fc_1", "zz_1"], ids=["item sorts first", "item sorts middle", "item sorts last"])
+def test_a_composite_id_names_the_newest_call_carrying_a_part_of_it(item):
+    """An older read carries both halves of ``toolu_1|<item>``, a newer write only ``toolu_1``: the newer row owns it,
+    whichever half sorts first."""
+    older, newer = _named(("toolu_1", item, READ)), _named(("toolu_1", None, WRITE))
+    for n in range(40):  # a set of strings iterates in another order per process
+        assert calls_for_rows([older, newer, _result(call_id=f"toolu_1|{item}")])[2] == WRITE, n
+    exact = _named((f"toolu_1|{item}", None, READ))
+    assert calls_for_rows([exact, newer, _result(call_id=f"toolu_1|{item}")])[2] == READ  # the id as stored still wins

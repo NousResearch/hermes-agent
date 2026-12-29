@@ -66,19 +66,22 @@ def calls_for_rows(messages: list[Any]) -> list[tuple[str, str]]:
     the arguments are left empty. Arguments are the raw string (a dict-shaped argument payload is JSON-encoded)."""
     from session_rules.turns import tool_call_id_variants, tool_result_id_variants
 
-    latest: dict[str, tuple[dict[str, Any], list[int]]] = {}  # alias -> its newest assistant row, the calls there
+    # alias -> (index of its newest assistant row, that row, the calls there)
+    latest: dict[str, tuple[int, dict[str, Any], list[int]]] = {}
     out: list[tuple[str, str]] = []
-    for msg in messages:
+    for at, msg in enumerate(messages):
         role = msg.get("role") if isinstance(msg, dict) else None
         if role == "tool":
             raw_id = msg.get("tool_call_id")
-            # The id as stored first, then its parts in a fixed order: a set of strings iterates differently per process.
-            variants = sorted(tool_result_id_variants(raw_id), key=lambda v: (v != raw_id, v))
-            owner = next((latest[v] for v in variants if v in latest), None)
+            # The id as stored wins; else the newest row naming a part of it, its parts in a fixed order only within
+            # one row (a set of strings iterates differently per process).
+            hits = [latest[v] for v in sorted(tool_result_id_variants(raw_id)) if v in latest]
+            exact = latest.get(raw_id) if isinstance(raw_id, str) else None
+            owner = exact or max(hits, key=lambda hit: hit[0], default=None)
             if owner is None:
                 out.append(UNPAIRED)
                 continue
-            assistant, siblings = owner
+            _, assistant, siblings = owner
             out.append(_label(assistant["tool_calls"][siblings[0]]) if len(siblings) == 1
                        else _shared_label(assistant, msg))
             continue
@@ -89,5 +92,6 @@ def calls_for_rows(messages: list[Any]) -> list[tuple[str, str]]:
         for i, tc in enumerate(msg.get("tool_calls") or ()):
             for variant in tool_call_id_variants(tc):
                 named.setdefault(variant, []).append(i)
-        latest.update((variant, (msg, siblings)) for variant, siblings in named.items())
+        for variant, siblings in named.items():
+            latest[variant] = (at, msg, siblings)
     return out

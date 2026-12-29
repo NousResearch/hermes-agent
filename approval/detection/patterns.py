@@ -409,7 +409,23 @@ def detect_hardline_command(command: str) -> tuple:
         fallback = _hardline_fallback(command)
         verdict, complete = ((True, fallback + _FALLBACK_MATCH_SUFFIX) if fallback else (False, None)), False
     _parser_budget.record_scan(command, complete)
+    if not verdict[0] and (description := _helper_calls_finding(command, lambda text: _detect_hardline_command(text)[1])):
+        return (True, description)
     return verdict
+
+
+def _helper_calls_finding(command: str, scan) -> str | None:
+    """The rule *scan* finds in the calls of functions and aliases that *command* defines, written out. An extra
+    read with a budget of its own: when it cannot finish, the verdict on the command as written stands."""
+    from approval.detection.shell_helpers import inline_shell_helpers  # health: allow PLC0415 -- it imports this module's word walkers
+    try:
+        with _parser_budget.parser_budget(command):
+            sources = heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=False)
+            text = "\n".join(filter(None, map(inline_shell_helpers, sources)))
+            description = scan(text) if text else None
+    except (_parser_budget.ParserBudgetExceeded, RecursionError):
+        return None
+    return None if description in (_PARSER_LIMIT_DESCRIPTION, _MALFORMED_EXEC_DESCRIPTION) else description
 
 
 # Where a command may start, for the fallback below: separators, grouping, substitution openers,
@@ -1945,6 +1961,8 @@ def detect_dangerous_command(command: str) -> tuple:
         description = _PARSER_LIMIT_DESCRIPTION
     if description is None and hardline_scan_incomplete(command):
         description = _SCAN_INCOMPLETE_DESCRIPTION
+    if description is None:
+        description = _helper_calls_finding(command, lambda text: next(_iter_dangerous_descriptions(text), None))
     if description is None:
         return (False, None, None)
     return (True, description, description)

@@ -138,6 +138,8 @@ def test_clipboard_and_image_tools_never_see_hermes_credentials(tmp_path, monkey
     image.write_bytes(b"image")
 
     if site == "copy_text":
+        monkeypatch.delenv("HOME")  # a service without HOME: the account's home, not the profile's
+        monkeypatch.setenv("HERMES_REAL_HOME", str(tmp_path))
         assert clipboard.write_clipboard_text("hello")
     elif site == "paste_image":
         assert clipboard.has_clipboard_image()

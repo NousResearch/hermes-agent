@@ -27,8 +27,7 @@ def _run_tool(argv: list, *, timeout: int, **kwargs) -> subprocess.CompletedProc
     from terminal_backends.local import hermes_subprocess_env
 
     env = hermes_subprocess_env()
-    if home := os.environ.get("HOME"):  # xclip and xsel read ~/.Xauthority when XAUTHORITY is unset
-        env["HOME"] = home
+    env["HOME"] = os.environ.get("HOME") or env["HERMES_REAL_HOME"]  # xclip and xsel read ~/.Xauthority
     return subprocess.run(argv, env=env, timeout=timeout, **kwargs)  # noqa: PLW1510 -- callers pass check
 
 

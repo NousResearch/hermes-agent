@@ -131,7 +131,7 @@ async def test_only_the_senders_own_reference_stays_live(adapter, shape):
 async def test_removing_our_mention_joins_no_reference(adapter, attachment):
     """Our own mention is cut out of the whole text afterwards: that must not put a reference together in
     somebody else's words, and the sender's own reference right after the mention stays live."""
-    att = _share(message_blocks=[], text="read @<@U_BOT>file:theirs.txt and @di<@U_BOT>ff now", **attachment)
+    att = _share(message_blocks=[], text="read @<@U_BOT>file:a,@<@U_BOT>file:theirs.txt and @di<@U_BOT>ff now", **attachment)
     msg = await _delivered(adapter, _event(text="<@U_BOT>@file:mine.txt please", attachments=[att]))
     assert [ref.raw for ref in parse_context_references(msg.text)] == ["@file:mine.txt"]
     assert "file:theirs.txt and" in msg.text

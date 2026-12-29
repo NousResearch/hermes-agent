@@ -43,13 +43,14 @@ def inert_special_labels(text: str) -> str:
 def strip_own_mention(text: str, bot_uid: str) -> str:
     """``text`` without our ``<@bot_uid>`` tokens. Text the sender did not write (a forward, a link preview)
     is already literal here, but cutting a token out of ``@<@U…>diff`` would join a new ``@`` reference:
-    one that starts only after the cut goes inert, one that was whole before it stays as it was."""
+    one that starts only after the cut goes inert, with any other inside its value; one that was whole
+    before it stays as it was."""
     token = f"<@{bot_uid}>"
     stripped = text.replace(token, "")
     if stripped == text:
         return text
     whole = {ref.start - text.count(token, 0, ref.start) * len(token) for ref in parse_context_references(text)}
-    joined = [(ref.start, ref.start + 1) for ref in parse_context_references(stripped) if ref.start not in whole]
+    joined = [(ref.start, ref.end) for ref in parse_context_references(stripped) if ref.start not in whole]
     return inert_references(stripped, within=joined) if joined else stripped
 
 

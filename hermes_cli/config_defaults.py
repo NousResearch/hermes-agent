@@ -1389,6 +1389,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # review fork. true = ALWAYS stage (SKILL.md too large for an inline prompt): /skills
         # pending, /skills diff <id>, /skills approve|reject <id>.
         "write_approval": False,
+        # Require review for edits/deletion of upstream-tracked bundled packages only.
+        # Other skills continue to follow write_approval and existing ownership guards.
+        "bundled_write_approval": True,
+        "hub_write_approval": True,
         # Audit ledger: every skill mutation appends to ~/.hermes/skills/.curator_ledger.jsonl with
         # before/after hashes (blobs under ~/.hermes/.curator_backups/blobs/); powers `hermes
         # curator ledger` / `rollback <entry-id>`. Never a gate — failures can't block.

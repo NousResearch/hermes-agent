@@ -186,6 +186,44 @@ class TestSkillPendingDiffBatch(unittest.TestCase):
         self.assertIn("(patch would fail:", out)
         self.assertIn("Found 2 matches", out)
 
+    def test_gated_legacy_default_name_survives_preview_and_approved_replay(self):
+        import json
+        from pathlib import Path
+        from tools import skill_manager_tool as smt
+
+        home = Path(self.home)
+        config = home / "config.yaml"
+        config.write_text("skills:\n  write_approval: true\n", encoding="utf-8")
+        self.assertTrue(self.wa.write_approval_enabled(self.wa.SKILLS))
+        primary = home / "skills/probe/SKILL.md"
+        other = home / "skills/other/SKILL.md"
+        other.parent.mkdir()
+        other.write_text(SK.format(n="other"), encoding="utf-8")
+        operations = [
+            {"action": "patch", "old_string": "Step 1.", "new_string": "Primary first."},
+            {"action": "patch", "name": "other", "old_string": "Step 1.", "new_string": "Other lesson."},
+            {"action": "patch", "name": "", "old_string": "Primary first.", "new_string": "Primary final."},
+        ]
+        result = json.loads(smt.skill_manage(action="", name="probe", operations=operations))
+        self.assertTrue(result.get("staged"), result)
+        self.assertEqual(primary.read_text(), SK.format(n="probe"))
+        self.assertEqual(other.read_text(), SK.format(n="other"))
+        pending = self.wa.get_pending(self.wa.SKILLS, result["pending_id"])
+        self.assertIsNotNone(pending)
+        self.assertEqual([op["name"] for op in pending["payload"]["operations"]],
+                         ["probe", "other", "probe"])
+        self.assertNotIn("name", operations[0])
+        self.assertEqual(operations[2]["name"], "")
+        preview = self.wa.skill_pending_diff(pending)
+        self.assertIn("+Primary first.", preview)
+        self.assertIn("+Other lesson.", preview)
+        self.assertIn("-Primary first.", preview)
+        self.assertIn("+Primary final.", preview)
+        approved = json.loads(smt.apply_skill_pending(pending["payload"]))
+        self.assertTrue(approved["success"], approved)
+        self.assertEqual(primary.read_text(), SK.format(n="probe").replace("Step 1.", "Primary final."))
+        self.assertEqual(other.read_text(), SK.format(n="other").replace("Step 1.", "Other lesson."))
+
     def test_diff_subcommand_end_to_end(self):
         from hermes_cli.write_approval_commands import handle_pending_subcommand
         rec = self.wa.stage_write(

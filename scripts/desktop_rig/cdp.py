@@ -91,6 +91,19 @@ class Leg:
             const hit = document.elementFromPoint(x, y); if (hit && e.contains(hit)) return [x, y] }}
             return null }})()""")
 
+    def _hovered_center(self, candidates: str) -> list[float] | None:
+        """The same for a control that takes the mouse only while its row or tab is hovered: move
+        there first, as a hand does. Nothing is pressed."""
+        for index in range(self.eval(f"{candidates}.length")):
+            only = f"[{candidates}[{index}]].filter(Boolean)"
+            at = self.eval(f"""(() => {{ for (const e of {only}) {{ e.scrollIntoView({{block: 'center'}});
+                const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] }} return null }})()""")
+            if at:
+                self.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=at[0], y=at[1])
+                if point := self._center(only):
+                    return point
+        return None
+
     def _press(self, point: list[float]) -> None:
         for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
             self.cdp("Input.dispatchMouseEvent", type=kind, x=point[0], y=point[1], button="left", clickCount=1)
@@ -107,7 +120,7 @@ class Leg:
                           f"{json.dumps((text or '').lower())}).reverse()")
         self.wait_for(f"{candidates}.length > 0", timeout, f"clickable {text or selector!r}")
         deadline = time.monotonic() + timeout
-        while (point := self._center(candidates)) is None and time.monotonic() < deadline:
+        while (point := self._center(candidates) or self._hovered_center(candidates)) is None and time.monotonic() < deadline:
             time.sleep(0.25)
         if point is None:
             raise RuntimeError(f"[{self.name}] no {text or selector!r} a press can reach (left the DOM or covered)")

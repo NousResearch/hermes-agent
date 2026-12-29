@@ -36,6 +36,10 @@ TAIL = '<div style="height:3000px"></div><script>window.__hits = []</script>'
 PAGES = {
     "parked first": f'<!doctype html><body style="margin:0">{PARKED}{PANE}{ACTIVE}{TAIL}</body>',
     "parked last": f'<!doctype html><body style="margin:0">{ACTIVE}{PANE}{PARKED}{TAIL}</body>',
+    # A row action that takes the mouse only while its row is hovered, as the app's tab actions do.
+    "hover only": '<!doctype html><style>#act{pointer-events:none}#row:hover #act{pointer-events:auto}</style>'
+                  '<body style="margin:0"><div id="row" style="padding:40px">' + BUTTON.format(who="active")
+                  .replace("<button", '<button id="act"') + '</div><p id="doc">Forecast</p>' + TAIL + "</body>",
     "parked only": f'<!doctype html><body style="margin:0">{PARKED}{PANE}{TAIL}</body>',
 }
 DEVTOOLS = re.compile(r"DevTools listening on ws://127\.0\.0\.1:(\d+)/")
@@ -104,6 +108,10 @@ def test_click_presses_only_a_copy_a_press_reaches(leg: Leg):
     leg.click(selector='[data-slot="act"]')
     # The reachable copy was below the fold: it is still scrolled to and pressed.
     assert leg.eval("[window.__hits, window.scrollY > 0]") == [["active"], True]
+
+    _load(leg, "hover only")
+    leg.click(selector='[data-slot="act"]')
+    assert leg.eval("window.__hits") == ["active"]
 
     _load(leg, "parked last")
     leg.click("Ask about selection")

@@ -250,6 +250,20 @@ def test_command_in_the_middle_of_a_cut_script_is_found(blocked):
     assert blocked("bash /srv/tool", {"/srv/tool": before + RESTART + _PADDING[:MIB // 2 - 60]}, _desktop_tail)
 
 
+@pytest.mark.parametrize("skew", [1, 2])
+def test_character_across_the_cut_of_a_script_is_kept(refusal, skew):
+    """A path that is misread names a file that does not exist, and bash runs the real one."""
+    line = "bash /srv/n\u20acw.sh\n".encode()
+    at = MIB // 2 - skew - line.index("\u20ac".encode())
+    before = _PADDING[:at // 100 * 100 - 100]
+    script = before + b"#" * (at - len(before) - 1) + b"\n" + line
+    script += _PADDING[:(MIB - 60 - len(script)) // 100 * 100]
+    files = {"/srv/tool": script, "/srv/n\u20acw.sh": b"echo ok\n"}
+    assert refusal("bash /srv/tool", files, _desktop_tail) is None
+    answer = refusal("bash /srv/tool", {**files, "/srv/n\u20acw.sh": RESTART}, _desktop_tail)
+    assert answer is not None and "cannot restart, stop, or uninstall the gateway" in answer
+
+
 @pytest.mark.parametrize("header", [
     b"#!/usr/bin/env python3\nprint('1 << 3')\n'''it's an installer'''\n", b"#!/bin/sh\ncat <<'EOF'\nno end\n",
     b"#!/bin/sh\necho $((1 << 3))\n",
@@ -340,11 +354,12 @@ def test_archive_is_known_by_a_nul_in_the_part_that_was_cut(refusal):
     assert refusal("bash /srv/tool", {"/srv/tool": tool}, _desktop_tail) is None
 
 
-def test_failing_second_read_is_refused(refusal, monkeypatch):
+@pytest.mark.parametrize("reads", [1, 2])
+def test_failing_later_read_is_refused(refusal, monkeypatch, reads):
     execute = _RemoteEnv.execute
 
     def _once(self, command, **kwargs):
-        if self.calls:
+        if self.calls == reads:
             raise TimeoutError
         return execute(self, command, **kwargs)
     monkeypatch.setattr(_RemoteEnv, "execute", _once)
@@ -352,8 +367,23 @@ def test_failing_second_read_is_refused(refusal, monkeypatch):
     assert answer is not None and "exceeds the scan cap" in answer
 
 
-def test_cut_script_is_refused_where_tail_is_missing(refusal, monkeypatch):
-    monkeypatch.setattr(_RemoteEnv, "setup", "tail() { return 127; }; ")
+@pytest.mark.parametrize("size", [MIB - 60, 3 * MIB])
+def test_cut_script_is_read_where_the_shell_uses_pipefail(refusal, monkeypatch, size):
+    monkeypatch.setattr(_RemoteEnv, "setup", "set -o pipefail; ")
+    tool = b"echo ok\n\x00\n" + (_PADDING * 3)[:size - 10]
+    assert refusal("bash /srv/tool", {"/srv/tool": tool}, _desktop_tail) is None
+
+
+def test_script_with_a_notice_inside_a_later_read_is_refused(refusal):
+    def _noisy(output):
+        return _desktop_tail(output).replace(b"ZWNobwpl", b"tput: no terminal\n", 1)
+    answer = refusal("bash /srv/tool", {"/srv/tool": b"echo\n" * 100 + b"\x00\n" + _PADDING * 2}, _noisy)
+    assert answer is not None and "exceeds the scan cap" in answer
+
+
+@pytest.mark.parametrize("tool", ["tail", "base64"])
+def test_cut_script_is_refused_where_a_tool_is_missing(refusal, monkeypatch, tool):
+    monkeypatch.setattr(_RemoteEnv, "setup", f"{tool}() {{ return 127; }}; ")
     answer = refusal("bash /srv/tool", {"/srv/tool": b"echo\n" * 100 + b"\x00\n" + _PADDING * 2}, _desktop_tail)
     assert answer is not None and "exceeds the scan cap" in answer
 

@@ -9,6 +9,7 @@ module re-imports every public helper so ``tools.terminal_tool.<name>``
 keeps resolving.
 """
 
+import base64
 import functools
 import json
 import logging
@@ -654,9 +655,10 @@ def trailing_amp_background_command(command: str) -> str | None:
 _OD_BYTES_RE = re.compile(r"(?:\s+[0-9a-f]{2}\b)+")
 
 
-def _read_remote_part(env: Any, path: str, size: int, skip: int = 0) -> Optional[tuple[str, bool, bytes]]:
-    """``(text, complete, first_bytes)``: *size* bytes of the remote file at the quoted *path* after the
-    first *skip*, whether all that was sent arrived, and the file's first bytes. None when it cannot be read.
+def _read_remote_part(env: Any, path: str, size: int, skip: Optional[int] = None) -> Optional[tuple[str, bool, bytes]]:
+    """``(text, complete, first_bytes)``: *size* bytes of the remote file at the quoted *path*, whether all
+    that was sent arrived, and the file's first bytes. None when it cannot be read. With *skip* the bytes
+    after the first *skip*, as base64: backends return decoded text, and a character can lie across a cut.
 
     The output is not always the file alone: ssh and login-shell notices can come first, and the
     Desktop app keeps only the last 1 MiB. So the text travels between two markers, and the first
@@ -665,7 +667,9 @@ def _read_remote_part(env: Any, path: str, size: int, skip: int = 0) -> Optional
 
     mark = f"__HERMES_SCRIPT_{uuid.uuid4().hex}"
     begin, end = f"{mark}_BEGIN__", f"{mark}_END__"
-    read = f"tail -c +{skip + 1} < {path} | head -c {size}" if skip else f"head -c {size} < {path}"
+    read = f"head -c {size} < {path}"
+    if skip is not None:  # `|| :`: under pipefail, `head` closing the pipe early would fail the read
+        read = f"{{ tail -c +{skip + 1} < {path} || :; }} | head -c {size} | base64"
     try:
         result = env.execute(
             f"printf %s {begin}; {read} && "
@@ -723,9 +727,13 @@ def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes
     if complete:
         return text
     half = max_bytes // 2
-    halves = [_read_remote_part(env, path, half), _read_remote_part(env, path, max_bytes + 1 - half, half)]
-    if all(part and part[0] and part[1] for part in halves):  # an empty half: the backend has no `tail`
-        return "".join(part[0] for part in halves if part)
+    parts = [_read_remote_part(env, path, half, 0), _read_remote_part(env, path, max_bytes + 1 - half, half)]
+    try:
+        halves = [base64.b64decode("".join(part[0].split()), validate=True) for part in parts if part and part[1]]
+    except ValueError:  # something else was printed into it
+        halves = []
+    if len(halves) == 2 and all(halves):  # an empty half: the backend has no `tail` or no `base64`
+        return b"".join(halves).decode("utf-8", errors="replace")
     script, nul, data = text.partition("\x00")
     return f"{script.ljust(max_bytes + 1)}\n{nul}{data}"
 

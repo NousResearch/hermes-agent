@@ -1566,6 +1566,10 @@ def _run_review_fork(
         if st.review_agent is not None:
             st.review_usage.update(_snapshot_review_usage(st.review_agent))
             _record_review_usage_to_parent(agent, st.review_usage, store=st.store)
+        if review_run is not None and st.review_usage.get("api_calls"):
+            # It got a model reply and may have written: owing it again could repeat the edit, and a fast
+            # conversation would pay for a new partial review every turn.
+            review_run.owed_scope = None
         # Publish completion as soon as the provider-capable phase has returned or startup
         # cancellation has fenced it out (unregister + finish are identity-scoped and idempotent).
         _track_review_fork(agent, st.review_agent, register=False)

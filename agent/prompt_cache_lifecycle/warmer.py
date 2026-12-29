@@ -144,6 +144,8 @@ class _Run:
     upstream: Optional[str] = None
     #: Rough size of the stable system + tools prefix: a miss that read at least half of it was a routing blip.
     stable_prefix_tokens: int = 0
+    #: Armed after the turn's idle keep-alives were spent: it sends only while a tool runs.
+    tool_only: bool = False
     #: What the last keep-alive was billed (``None`` when unpriced).
     last_billed_usd: Optional[float] = None
 
@@ -231,7 +233,8 @@ class PromptCacheWarmer:
     def start(self, api_kwargs: dict[str, Any], response: Any) -> Optional[str]:
         """Arm keep-alives for the request that just produced ``response``. Returns the reason nothing
         was armed, ``None`` when a timer is scheduled. A new user message opens a new budget and idle
-        stretch; a tool-round request inside the same turn carries the budget it already used."""
+        stretch; a tool-round request inside the same turn carries the budget it already used, and once
+        that is spent its run sends only while a tool executes."""
         self._clear_run()
         agent = self.agent
         turn = getattr(agent, "_user_turn_count", None)
@@ -247,10 +250,11 @@ class PromptCacheWarmer:
                 budget.ended = True
                 self._carry_ended_budget()
                 return self._stop(WARMING_DISABLED)
-            if budget.ended or budget.used >= WARM_BUDGET:
+            tool_only = budget.ended or budget.used >= WARM_BUDGET
+            if tool_only:  # no idle keep-alive is left this turn; a tool run is never counted against them
                 self._carry_ended_budget()
-                return self._stop("warm budget spent this turn")
-            self._spent = None
+            else:
+                self._spent = None
         refused = self._refusal(api_kwargs)
         if refused is not None:
             return self._stop(refused)
@@ -281,7 +285,7 @@ class PromptCacheWarmer:
             cached_tokens=cached_tokens, uncached_tokens=uncached_tokens, ttl_s=window[1],
             deadline_at=window[0], is_current=self._currency(), api_mode=agent.api_mode,
             witness=context_witness(agent), billing=self._billing_snapshot(),
-            idle_ok=human_paced(agent), budget=budget,
+            idle_ok=human_paced(agent) and not tool_only, budget=budget, tool_only=tool_only,
             upstream=response_upstream(response),
             stable_prefix_tokens=_stable_prefix_tokens(api_kwargs, agent.api_mode),
         )
@@ -515,8 +519,9 @@ class PromptCacheWarmer:
         # A timer can fire late after sleep or a blocked interpreter. Keep half of the planned
         # pre-expiry margin for that: a late refresh is a full-price write, not a warm.
         run.refresh_deadline_at = run.next_warm_at + margin / 2
-        if not self._booked_on_run(run) and (run.budget.ended or run.budget.used >= WARM_BUDGET):
-            # Step 2 decides at the moment the next keep-alive would have gone out.
+        if not run.tool_only and not self._booked_on_run(run) and (run.budget.ended or run.budget.used >= WARM_BUDGET):
+            # Step 2 decides at the moment the next keep-alive would have gone out. (A ``tool_only`` run is
+            # armed before its tool starts: ``_admit`` decides when its keep-alive comes due.)
             self._end_budget(run, "warm budget spent", due_at=run.next_warm_at)
             return
         # Secret scope and other ContextVars live on the loop thread; the timer thread must

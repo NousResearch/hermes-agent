@@ -182,11 +182,17 @@ def test_ruling_2_two_real_misses_in_a_row_end_warming_for_the_rest_of_the_sessi
     assert not pcl.prompt_cache_warming_disabled(agent)
 
 
-def test_ruling_3_a_running_tool_is_kept_warm_until_it_returns_bounded_by_one_rewrite():
+@pytest.mark.parametrize("idle_spent", [0, pcl.WARM_BUDGET])
+def test_ruling_3_a_running_tool_is_kept_warm_until_it_returns_bounded_by_one_rewrite(idle_spent):
+    """Also in a turn that has already spent its idle keep-alives, for example while it compacted."""
     client = _Client()
     agent = _chat(client=client)
     warmer = pcl.get_prompt_cache_warmer(agent)
     assert _respond(agent) is None
+    for _ in range(idle_spent):
+        _fire(warmer)  # no tool is executing
+    assert _respond(agent) is None  # the next tool round of the same user turn
+    client.calls.clear()
     agent._executing_tools = True  # the model asked for a long tool call; it is running
     while warmer._run is not None and len(client.calls) < 100:
         _fire(warmer)
@@ -195,7 +201,7 @@ def test_ruling_3_a_running_tool_is_kept_warm_until_it_returns_bounded_by_one_re
     assert sent > pcl.WARM_BUDGET, "a running tool keeps warming past the idle budget"
     per = run_decision.warm_cost
     assert sent * per <= run_decision.miss_cost < (sent + 1) * per  # stopped at one rewrite's cost
-    assert warmer._budget.used == 0  # the idle budget was not touched
+    assert warmer._budget.used == idle_spent  # the idle budget was not touched
 
     agent._executing_tools = False  # the tool returned; the model answered; the turn ended
     assert _respond(agent) is None
@@ -204,7 +210,7 @@ def test_ruling_3_a_running_tool_is_kept_warm_until_it_returns_bounded_by_one_re
     while warmer._run is not None and idle < 10:
         _fire(warmer)
         idle += 1
-    assert len(client.calls) - sent == pcl.WARM_BUDGET  # idle: three per user message, as before
+    assert len(client.calls) - sent == pcl.WARM_BUDGET - idle_spent  # idle: three per user message, as before
 
 
 # ── Nous catalog rule: input_cache_write in /v1/models = explicit markers (Anthropic spec) ──────────

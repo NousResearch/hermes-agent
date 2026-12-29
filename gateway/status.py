@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 from hermes_dir_acl import make_user_dir
 
+from gateway.runtime_status import masked_error_text
 from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
 from gateway.status_launcher import resolve_cli_launcher_names
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home, profile_layout_name
@@ -1103,7 +1104,7 @@ def _prepare_runtime_status_update(
         payload["updated_at"] = _utc_now_iso()
         payload.update(_get_code_identity_fields())
         _apply_set_fields(payload, (
-            ("gateway_state", gateway_state, None), ("exit_reason", exit_reason, None),
+            ("gateway_state", gateway_state, None), ("exit_reason", exit_reason, masked_error_text),
             ("restart_requested", restart_requested, bool),
             ("active_agents", active_agents, parse_active_agents),
             ("active_work", active_work, lambda v: list(v) if v else None),
@@ -1122,8 +1123,7 @@ def _prepare_runtime_status_update(
                 retrying_since = None if retrying_since is _UNSET else retrying_since
             _apply_set_fields(platform_payload, (
                 ("state", platform_state, None), ("error_code", error_code, None),
-                ("error_message", error_message, None),
-                ("needs_attention", needs_attention, bool),
+                ("error_message", error_message, masked_error_text), ("needs_attention", needs_attention, bool),
                 ("retrying_since", retrying_since, None),
                 ("metrics", platform_metrics, None),
                 ("ingress_url", ingress_url, None),

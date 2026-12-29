@@ -53,10 +53,14 @@ export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
   }
 
   // A report reads its tab's own chat on the backend the tab recorded, never a
-  // same-id chat of another gateway or profile. Tabs from earlier builds (no
-  // stamped profile) and legacy ones pass none; a pinned tab follows focus.
-  const ownerRoute =
-    tab?.connectionId && tab.ownerProfile ? { connectionId: tab.connectionId, profile: tab.ownerProfile } : undefined
+  // same-id chat of another gateway or profile. A chat's tab with no recorded
+  // route (legacy, an earlier build, or an owner openPreview could not vouch
+  // for) reads nothing; a pinned tab follows focus, a draft's tab its drawer.
+  const ownerRoute = !tab?.sessionId
+    ? undefined
+    : tab.connectionId && tab.ownerProfile
+      ? { connectionId: tab.connectionId, profile: tab.ownerProfile }
+      : null
 
   return (
     <ReportOwnerFollowsFocus.Provider value={Boolean(tab?.pinned)}>

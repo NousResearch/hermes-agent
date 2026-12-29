@@ -29,7 +29,7 @@ function primaryOnA(others: Record<string, unknown> = {}, primaryOwner: null | S
   $sessionStates.set({ 'runtime-a': runtime(primaryOwner ?? undefined, onA), ...others } as never)
 }
 
-function owner(sessionId: string | undefined, route?: SessionOwnerRoute, pinned = false) {
+function owner(sessionId: string | undefined, route?: null | SessionOwnerRoute, pinned = false) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <ReportOwnerFollowsFocus.Provider value={pinned}>{children}</ReportOwnerFollowsFocus.Provider>
   )
@@ -93,6 +93,16 @@ describe('useOwnerMessages with one stored id on two backends', () => {
     expect(owner('chat-1').result.current).toBeNull()
     expect(owner('chat-1', GATEWAY_B).result.current?.messages).toBe(onB)
     expect(owner('chat-1', GATEWAY_A).result.current?.messages).toBe(onA)
+  })
+
+  it('reads nothing for a tab that recorded no owner route (null), loaded chats or not', () => {
+    primaryOnA()
+    expect(owner('chat-1', null).result.current).toBeNull()
+
+    primaryOnA({ 'runtime-b': runtime(GATEWAY_B, onB) })
+    expect(owner('chat-1', null).result.current).toBeNull()
+    // A pinned tab follows focus whatever its route.
+    expect(owner('chat-1', null, true).result.current?.messages).toBe(onA)
   })
 
   it('keeps a pinned tab on the focused chat whatever its stored id', () => {

@@ -163,13 +163,29 @@ describe('a report tab reads its own backend’s chat', () => {
 
   it.each([
     ['a legacy tab (no connection)', {}],
-    ['a tab stamped by an earlier build (connection, no profile)', { connectionId: 'gateway-b' }]
-  ])('passes no route for %s: an id held on two backends stays unknown', async (_, stamp) => {
+    ['a tab with a connection but no vouched profile', { connectionId: 'gateway-b' }]
+  ])('fails closed for %s, whichever same-id chats are loaded', async (_, stamp) => {
     primaryOnA({ 'runtime-b': runtime(GATEWAY_B, onB) })
 
-    const { container } = showTab({ ...stamp, pinned: false })
+    const both = showTab({ ...stamp, pinned: false })
 
-    expect(await chips(container)).toBe('unavailable')
+    expect(await chips(both.container)).toBe('unavailable')
+    both.unmount()
+
+    // Only one chat with the id is loaded: it may be another backend's, so still nothing.
+    primaryOnA()
+
+    const one = showTab({ ...stamp, pinned: false })
+
+    expect(await chips(one.container)).toBe('unavailable')
+  })
+
+  it('keeps a pinned tab without a route on the focused chat', async () => {
+    primaryOnA({ 'runtime-b': runtime(GATEWAY_B, onB) })
+
+    const { container } = showTab({ pinned: true })
+
+    expect(await chips(container)).toBe('ok')
   })
 
   it('keeps a pinned tab on the focused chat whatever backend it was stamped with', async () => {
@@ -201,8 +217,9 @@ describe('openPreview stamps the owner’s profile from the source that names it
     expect([opened().connectionId, opened().ownerProfile]).toEqual(['gateway-c', 'bot-q'])
   })
 
-  it('stamps the viewed profile with the viewed connection in front, and nothing without a connection', () => {
+  it('stamps the primary chat on screen with the viewed connection and profile, and nothing without a connection', () => {
     $selectedStoredSessionId.set('chat-2')
+    $activeSessionId.set('runtime-2')
     openPreview(TARGET, 'chat-2')
     expect(opened().connectionId).toBeUndefined()
     expect(opened().ownerProfile).toBeUndefined()
@@ -211,6 +228,12 @@ describe('openPreview stamps the owner’s profile from the source that names it
     $connection.set({ connectionId: 'local' } as never)
     openPreview(TARGET, 'chat-2')
     expect([opened().connectionId, opened().ownerProfile]).toEqual(['local', 'default'])
+
+    // Still loading (no runtime): the viewed profile is not vouched for.
+    $previewTabs.set([])
+    $activeSessionId.set(null)
+    openPreview(TARGET, 'chat-2')
+    expect([opened().connectionId, opened().ownerProfile]).toEqual(['local', undefined])
   })
 
   it('renames a local owner’s stamped profile with the profile, and leaves a remote one', () => {

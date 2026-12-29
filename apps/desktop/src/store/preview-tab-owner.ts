@@ -2,7 +2,15 @@ import type { PreviewTab } from './preview'
 import { currentSessionId } from './preview-ownership'
 import { normalizeProfileKey } from './profile'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
-import { $connection, $sessions, getSessionOwnerHint, sessionMatchesStoredId } from './session'
+import {
+  $activeSessionId,
+  $connection,
+  $selectedStoredSessionId,
+  $sessions,
+  getSessionOwnerHint,
+  sessionMatchesStoredId
+} from './session'
+import { $focusedSessionIsTile } from './session-focus'
 
 /** The owner a preview tab records when opened: its connection and, from the
  *  same source, its profile. Together they are the tab's exact owner route,
@@ -35,13 +43,49 @@ export function sessionConnectionOwner(
     : undefined
 }
 
-function stamp(connectionId: string | undefined, ownerProfile: string | undefined): PreviewTabOwnerStamp {
-  return connectionId ? { connectionId, ...(ownerProfile ? { ownerProfile } : {}) } : {}
+type OwnerRoute = { connectionId: string; profile: string }
+
+const routeKey = (route: OwnerRoute) => JSON.stringify([route.connectionId, route.profile])
+
+/** The owner route a session's records name without doubt: every row of that
+ *  stored id that names a connection agrees on one connection and profile, else
+ *  its single owner hint. Rows of one id on two backends name no owner. */
+function unambiguousOwnerRoute(sid: string): OwnerRoute | undefined {
+  const routes = new Map<string, OwnerRoute>()
+
+  for (const row of $sessions.get()) {
+    const connectionId = row.connection_id?.trim()
+
+    if (connectionId && sessionMatchesStoredId(row, sid)) {
+      const route = { connectionId, profile: normalizeProfileKey(row.profile) }
+
+      routes.set(routeKey(route), route)
+    }
+  }
+
+  if (routes.size > 0) {
+    return routes.size === 1 ? [...routes.values()][0] : undefined
+  }
+
+  const hint = getSessionOwnerHint(sid)
+  const connectionId = hint?.connectionId?.trim()
+
+  return connectionId ? { connectionId, profile: normalizeProfileKey(hint?.targetProfile ?? hint?.profile) } : undefined
+}
+
+/** Whether `owner` is the primary chat on screen, bound to a runtime and not
+ *  behind a focused tile: only then does the viewed profile name its owner. */
+function ownerIsPrimaryOnScreen(owner: string): boolean {
+  return (
+    owner === currentSessionId($selectedStoredSessionId.get()) &&
+    Boolean($activeSessionId.get()) &&
+    !$focusedSessionIsTile.get()
+  )
 }
 
 export interface OpenPreviewOwnerInput {
   activeRuntimeId: null | string
-  existing: PreviewTabOwnerStamp | undefined
+  existing: (PreviewTabOwnerStamp & Pick<PreviewTab, 'sessionId'>) | undefined
   explicitConnectionId: null | string | undefined
   explicitProfile: null | string | undefined
   focusedOwner: null | string
@@ -51,31 +95,76 @@ export interface OpenPreviewOwnerInput {
   viewedProfile: string
 }
 
-/** The stamp of a new or re-fronted tab: the caller's explicit owner (its
- *  profile, else the viewed one), the owner session's row, else (in front) the
- *  existing stamp or the viewed connection and profile; offscreen, the existing
- *  stamp. The connection rules are unchanged; the profile rides with them. */
-export function resolveOpenPreviewOwner(input: OpenPreviewOwnerInput): PreviewTabOwnerStamp {
-  const { activeRuntimeId, existing, focusedOwner, owner, runtimeId, viewedProfile } = input
+/** The connection a new or re-fronted tab is stamped with (rules unchanged):
+ *  the caller's explicit owner, the owner session's row, else in front the
+ *  existing stamp or the viewed connection, else the existing stamp. */
+function openPreviewConnection(input: OpenPreviewOwnerInput): string | undefined {
+  const { activeRuntimeId, existing, focusedOwner, owner, runtimeId } = input
   const explicit = input.explicitConnectionId?.trim()
 
   if (explicit) {
-    return stamp(explicit, input.explicitProfile?.trim() ? normalizeProfileKey(input.explicitProfile) : viewedProfile)
+    return explicit
   }
 
-  const ownerRoute = sessionConnectionOwner(owner)
+  const ownerConnection = sessionConnectionOwner(owner)?.connectionId
 
-  if (ownerRoute) {
-    return stamp(ownerRoute.connectionId, ownerRoute.profile)
+  if (ownerConnection) {
+    return ownerConnection
   }
 
   const isForeground = owner !== null ? owner === focusedOwner : !runtimeId || runtimeId === activeRuntimeId
 
-  if (isForeground && !existing?.connectionId) {
-    return stamp($connection.get()?.connectionId?.trim() || undefined, viewedProfile)
+  return existing?.connectionId ?? (isForeground ? $connection.get()?.connectionId?.trim() || undefined : undefined)
+}
+
+/** The owner route openPreview can vouch for, or undefined: the caller's
+ *  explicit owner (its profile, else the viewed one, per openPreview's
+ *  contract), the owner's unambiguous session records, the primary chat on
+ *  screen (the viewed connection and profile), else a stamp the tab already
+ *  holds for this same owner. Never a guess from the viewed profile for a tile,
+ *  a loading chat or an offscreen agent. */
+function reliableOwnerRoute(input: OpenPreviewOwnerInput): OwnerRoute | undefined {
+  const { existing, owner, viewedProfile } = input
+  const explicit = input.explicitConnectionId?.trim()
+
+  if (explicit) {
+    return {
+      connectionId: explicit,
+      profile: input.explicitProfile?.trim() ? normalizeProfileKey(input.explicitProfile) : viewedProfile
+    }
   }
 
-  return stamp(existing?.connectionId, existing?.ownerProfile)
+  const sid = owner ? currentSessionId(owner) : null
+  const recorded = sid ? unambiguousOwnerRoute(sid) : undefined
+
+  if (recorded) {
+    return recorded
+  }
+
+  const viewed = $connection.get()?.connectionId?.trim()
+
+  if (sid && viewed && ownerIsPrimaryOnScreen(sid)) {
+    return { connectionId: viewed, profile: viewedProfile }
+  }
+
+  return existing?.connectionId && existing.ownerProfile && existing.sessionId === owner
+    ? { connectionId: existing.connectionId, profile: existing.ownerProfile }
+    : undefined
+}
+
+/** The stamp of a new or re-fronted tab. `ownerProfile` is recorded only with
+ *  a route openPreview can vouch for on the very connection stamped, so a tab
+ *  without one reads no evidence rather than another backend's. */
+export function resolveOpenPreviewOwner(input: OpenPreviewOwnerInput): PreviewTabOwnerStamp {
+  const connectionId = openPreviewConnection(input)
+
+  if (!connectionId) {
+    return {}
+  }
+
+  const route = reliableOwnerRoute(input)
+
+  return route?.connectionId === connectionId ? { connectionId, ownerProfile: route.profile } : { connectionId }
 }
 
 function renamedOwnerProfile(tab: PreviewTab, from: string, to: string): string | undefined {

@@ -32,8 +32,10 @@ export interface OwnerTranscript {
 export const ReportOwnerFollowsFocus = createContext(false)
 
 /** The exact owner of the preview tab a report renders in (its stamped
- *  connection and profile), when the tab recorded one. */
-export const ReportOwnerRoute = createContext<SessionOwnerRoute | undefined>(undefined)
+ *  connection and profile). `null`: a chat's tab that recorded no owner route
+ *  it can vouch for, whose evidence is therefore unknown. Undefined outside a
+ *  preview tab. */
+export const ReportOwnerRoute = createContext<null | SessionOwnerRoute | undefined>(undefined)
 
 type Rotated = Parameters<typeof latestSessionId>[1]
 
@@ -152,10 +154,13 @@ function ownerRuntime(
  *  each hold a chat with the same id. `ownerRoute`, the tab's exact owner,
  *  admits only a transcript positively on that backend (an unknown owner never
  *  matches). Without it, a tab's id held on more than one backend is
- *  ambiguous, so its reads are unknown rather than another chat's. */
-export function useOwnerMessages(sessionId?: string, ownerRoute?: SessionOwnerRoute): null | OwnerTranscript {
+ *  ambiguous, so its reads are unknown rather than another chat's. A `null`
+ *  route (a tab with no owner route it can vouch for) reads nothing at all: no
+ *  loaded transcript can be shown to be its chat's. */
+export function useOwnerMessages(sessionId?: string, ownerRoute?: null | SessionOwnerRoute): null | OwnerTranscript {
   const followsFocus = useContext(ReportOwnerFollowsFocus)
   const tabOwner = followsFocus ? undefined : sessionId
+  const unrouted = tabOwner !== undefined && ownerRoute === null
   // Held as plain values so a new route object naming the same owner keeps the store.
   const routeConnection = tabOwner ? ownerRoute?.connectionId : undefined
   const routeProfile = ownerRoute ? (ownerRoute.targetProfile ?? ownerRoute.profile) : ''
@@ -187,6 +192,10 @@ export function useOwnerMessages(sessionId?: string, ownerRoute?: SessionOwnerRo
           activeRuntime,
           provisional
         ): null | OwnerTranscript => {
+          if (unrouted) {
+            return null
+          }
+
           const owner = latestSessionId(tabOwner ?? focused, rotated)
           const route =
             routeConnection === undefined ? undefined : { connectionId: routeConnection, profile: routeProfile }
@@ -226,7 +235,7 @@ export function useOwnerMessages(sessionId?: string, ownerRoute?: SessionOwnerRo
           return runtime && loaded(runtime.state.messages, runtime.scope)
         }
       ),
-    [routeConnection, routeProfile, tabOwner]
+    [routeConnection, routeProfile, tabOwner, unrouted]
   )
 
   return useStore($owned)

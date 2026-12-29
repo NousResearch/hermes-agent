@@ -1,6 +1,7 @@
 """Invariant: a child's entry names the reason its own turn recorded. Only an iteration-budget stop is
 ``max_iterations``/``truncated``; any other unfinished turn is ``incomplete``, keeps its ``failure_reason`` and
 tells the parent the work may be unfinished."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -172,7 +173,8 @@ def test_late_steer_leaves_a_schema_valid_reply_exact_and_notices_render_it(reas
     assert json.loads(entry["summary"]) == {"city": "Berlin"} and entry["missed_steer"] == "use metric units"
     single = {"type": "async_delegation", "delegation_id": "d", "goal": "g", "status": entry["status"],
               "summary": entry["summary"], "exit_reason": entry["exit_reason"], "schema_valid": True,
-              "missed_steer": entry["missed_steer"], "dispatched_at": 1.0, "completed_at": 2.0}
+              "missed_steer": entry["missed_steer"], "missed_steer_beside": entry["missed_steer_beside"],
+              "dispatched_at": 1.0, "completed_at": 2.0}
     batch = {"type": "async_delegation", "delegation_id": "d", "goals": ["g"], "is_batch": True,
              "results": [entry], "dispatched_at": 1.0, "completed_at": 2.0}
     for notice in (_format_async_delegation(single), _format_async_delegation(batch)):
@@ -183,6 +185,73 @@ def test_late_steer_leaves_a_schema_valid_reply_exact_and_notices_render_it(reas
 def test_background_single_event_carries_the_late_steer():
     from agent.subagents.background import completion_event
     entry = {"summary": '{"a": 1}', "status": "completed", "exit_reason": "completed", "schema_valid": True,
-             "missed_steer": "late"}
+             "missed_steer": "late", "missed_steer_beside": True}
     evt, _result, _silent = completion_event({"delegation_id": "d", "goal": "g"}, entry, "completed")
-    assert evt["missed_steer"] == "late" and evt["summary"] == '{"a": 1}'
+    assert evt["missed_steer"] == "late" and evt["summary"] == '{"a": 1}' and evt["missed_steer_beside"] is True
+
+
+def _notices(entry):
+    """Both parent notices for one child entry: the single async event and a one-child batch."""
+    from agent.completion_notices.rendering import _format_async_delegation
+    from agent.subagents.background import completion_event
+    single, _result, _silent = completion_event({"delegation_id": "d", "goal": "g", "dispatched_at": 1.0}, entry,
+                                                entry["status"])
+    batch = {"type": "async_delegation", "delegation_id": "d", "goals": ["g"], "is_batch": True,
+             "results": [entry], "dispatched_at": 1.0, "completed_at": 2.0}
+    return _format_async_delegation(single), _format_async_delegation(batch)
+
+
+def _typed_late_steer_entry(text='{"city": "Berlin"}'):
+    result = _finalized("text_response(finish_reason=stop)", api_calls=3, text=text)
+    result["pending_steer"] = "use metric units"
+    return _entry(result, _SchemaOutcome({}, True, [], 0))
+
+
+def test_missed_steer_survives_redaction_that_revokes_the_schema_verdict():
+    """Redaction rewrites the exact typed summary and clears ``schema_valid``; the steer was never added to that
+    summary, so the notice must still show it — once."""
+    from agent.subagents.redaction import redact_child_result
+    from tests.tools.test_delegated_output_redaction import SECRET
+    entry = redact_child_result(_typed_late_steer_entry(json.dumps({"key": SECRET})))
+
+    assert entry["schema_valid"] is False and SECRET not in entry["summary"]
+    assert "steer did not land" not in entry["summary"]
+    for notice in _notices(entry):
+        assert notice.count("steer did not land") == 1 and "use metric units" in notice
+
+
+def test_missed_steer_survives_a_blocked_typed_child():
+    entry = {**_typed_late_steer_entry(), "status": "blocked", "exit_reason": "blocked_by_effect_fence"}
+
+    for notice in _notices(entry):
+        assert notice.count("steer did not land") == 1 and "use metric units" in notice
+        assert '{"city": "Berlin"}' in notice
+
+
+@pytest.mark.parametrize("schema", [_SchemaOutcome(None, None, [], 0), _SchemaOutcome({}, False, ["bad"], 0)])
+def test_missed_steer_already_in_the_summary_is_not_repeated(schema):
+    result = _finalized("text_response(finish_reason=stop)", api_calls=3, text="plain answer")
+    result["pending_steer"] = "use metric units"
+    entry = _entry(result, schema)
+
+    assert entry["summary"].count("steer did not land") == 1
+    for notice in _notices(entry):
+        assert notice.count("steer did not land") == 1
+
+
+def test_failure_path_steer_is_reported_once():
+    from agent.subagents.child_run import _append_missed_steer
+    entry = {"status": "failed", "summary": None, "error": "boom", "schema_valid": False}
+    _append_missed_steer(entry, "use metric units")
+
+    for notice in _notices(entry):
+        assert notice.count("use metric units") == 1
+
+
+def test_completion_rendering_formats_the_note_without_the_child_runner():
+    import subprocess
+    import sys
+    code = ("import sys, agent.completion_notices.rendering as r; "
+            "assert r._missed_steer_lines({'missed_steer': 's', 'missed_steer_beside': True, 'schema_valid': True}); "
+            "assert 'agent.subagents.child_run' not in sys.modules")
+    subprocess.run([sys.executable, "-c", code], check=True)

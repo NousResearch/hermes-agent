@@ -15,6 +15,7 @@ from agent.compaction._scaffolding import HOOK_WAKE_PREFIX
 from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import receipt_lines
+from agent.subagents.steer_notice import MISSED_STEER_BESIDE, missed_steer_note
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
@@ -268,12 +269,13 @@ def _schema_lines(entry: dict, status: str) -> list[str]:
 
 
 def _missed_steer_lines(entry: dict) -> list[str]:
-    """A steer accepted after the child's last delivery boundary. A schema-valid summary stays the exact validated
-    deliverable, so its ``missed_steer`` is rendered here beside it; any other summary already carries the note."""
+    """A steer accepted after the child's last delivery boundary that the child runner kept out of an exact
+    schema-valid summary. The runner's placement decides, not the current verdict or status: redaction can revoke
+    ``schema_valid`` and a fence can mark the child blocked, yet the summary still lacks the note. Any other
+    missed steer already sits in the summary or error text."""
     steer = entry.get("missed_steer")
-    if entry.get("schema_valid") is not True or not isinstance(steer, str) or not steer.strip():
+    if entry.get(MISSED_STEER_BESIDE) is not True or not isinstance(steer, str) or not steer.strip():
         return []
-    from agent.subagents.child_run import missed_steer_note
     return [missed_steer_note(steer)]
 
 
@@ -381,13 +383,14 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
             elif r_incomplete:
                 lines.append(_INCOMPLETE_SUMMARY_NOTE)
-            lines += [_frame_subagent_text(r_summary), *_missed_steer_lines(r)]
+            lines.append(_frame_subagent_text(r_summary))
         elif r_summary:
             if r_error:
                 lines.append(f"({r_status}: {r_error})")
             lines += ["Partial output:", _frame_subagent_text(r_summary)]
         else:
             lines.append(f"(no summary — status={r_status}" + (f": {r_error}" if r_error else "") + ")")
+        lines += _missed_steer_lines(r)
         if r_status not in _DONE:
             lines += _auto_resume_lines(r) or _failure_recovery_lines(r)
         if r.get("live_transcript"):
@@ -447,7 +450,6 @@ def _format_async_delegation(evt: dict) -> str:
             lines.append(_INCOMPLETE_SUMMARY_NOTE)
         # A manual cron run's text is Hermes' own run report (tools/cronjob_tools.py), not a child's summary.
         lines.append(summary if evt.get("role") == "cron_run" else _frame_subagent_text(summary))
-        lines += _missed_steer_lines(evt)
     else:
         if status == "interrupted":
             lines.append("The subagent was interrupted before completing" + (f": {error}" if error else "."))
@@ -457,7 +459,7 @@ def _format_async_delegation(evt: dict) -> str:
             lines += _recovery_lines(evt)
         if summary:
             lines += ["Partial output:", _frame_subagent_text(summary)]
-    return "\n".join(lines)
+    return "\n".join(lines + _missed_steer_lines(evt))
 
 
 def async_delegation_display_text(evt: dict) -> str:

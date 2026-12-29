@@ -24,6 +24,7 @@ from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 
 _CACHE_FILENAME = "mcp_schema_cache.json"
+_CACHE_SCHEMA_VERSION = 2  # Earlier manifests lacked MCP App visibility.
 _cache_lock = threading.Lock()
 _VIEW_POLICY_KEYS = frozenset({
     "tools",
@@ -491,6 +492,7 @@ def _cache_path() -> Path:
 def config_fingerprint(config: dict) -> str:
     tools_filter = config.get("tools") or {}
     payload = {
+        "schema_version": _CACHE_SCHEMA_VERSION,
         "command": config.get("command"),
         "args": config.get("args") or [],
         "url": config.get("url"),

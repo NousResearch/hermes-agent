@@ -1,12 +1,13 @@
 import { isAuthRejectionError } from './backend-health'
 import type { GatewayEndpoint } from './gateway-endpoint'
 import { isLightVariant } from './install-stamp'
+import type { DialedGateway } from './user-device/target'
 
 interface ResolvedPrimaryRemote {
   authMode?: 'native' | 'oauth' | 'token'
   baseUrl: string
   connectionId?: string
-  deviceTarget?: string
+  deviceTarget?: DialedGateway
   /** An SSH connection attached to the host's own gateway (ssh-gateway-attach.ts): its REST and
    *  socket grants are minted per request, so the descriptor must keep the endpoint. */
   gatewayEndpoint?: GatewayEndpoint

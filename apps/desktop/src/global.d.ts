@@ -16,6 +16,7 @@ import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../ele
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
+import type { DialedGateway } from '../electron/user-device/target'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
 import type { DesktopSyncReceipt } from './lib/sync-receipt'
@@ -1340,7 +1341,7 @@ export interface HermesConnection {
   // secondaries carry it directly; legacy primary remotes preserve it from
   // their selected stored route before dialing.
   connectionId?: string
-  deviceTarget?: string // Light: digest of the saved gateway this was dialled for (dialedSource)
+  deviceTarget?: DialedGateway // Light only
   // A desktop plugin runs this profile's backend on this computer
   // (host.setProfileBackend). It lists this host's profiles, not its own.
   launcher?: { plugin: string }

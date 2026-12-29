@@ -27,7 +27,7 @@ import { atom } from 'nanostores'
 import { hostHas } from '@/lib/host-capabilities'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
-import { DEVICE_TARGET_CHANGED, userDeviceTargetKey } from '../../electron/user-device/target'
+import { DEVICE_PORTAL_AGENT_CHANGED, DEVICE_TARGET_CHANGED, userDeviceTargetKey } from '../../electron/user-device/target'
 
 import { $deviceConsents, type DeviceConsentRequest } from './device-consents'
 import { respondToServerRequest } from './server-requests'
@@ -250,9 +250,11 @@ export async function answerDeviceConsent(card: DeviceConsentRequest, allowed: b
     try {
       await setUserDeviceMode(card.agent, allowed ? 'on' : 'off', allowed ? card.agent.target : undefined)
     } catch (error) {
-      // Its chat is still on the gateway the connection named before: nothing on this card can be allowed.
-      if (String(error).endsWith(DEVICE_TARGET_CHANGED) && clearDeviceConsent(card.requestId)) {
-        respondToServerRequest(card.requestId, { denied: true, reason: DEVICE_TARGET_CHANGED })
+      // The gateway or Portal agent it was shown for is not the saved one any more: nothing on this card can be allowed.
+      const reason = [DEVICE_TARGET_CHANGED, DEVICE_PORTAL_AGENT_CHANGED].find(text => String(error).endsWith(text))
+
+      if (reason && clearDeviceConsent(card.requestId)) {
+        respondToServerRequest(card.requestId, { denied: true, reason })
       }
 
       throw error

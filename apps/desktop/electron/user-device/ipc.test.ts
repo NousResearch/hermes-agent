@@ -468,6 +468,15 @@ describe('Lite device consent', () => {
     expect(authorize('coder')).toEqual(unasked)
     expect(fs.readFileSync(full, 'utf8')).toBe(legacy)
 
+    // Removed while Lite was closed: the no goes too, or a new gateway given the same id would inherit it.
+    call('set-mode', { ...agent, profile: 'quiet' }, 'off')
+    api.dispose()
+    rows = []
+    api = start()
+    expect((call('state') as UserDeviceState).agents).toEqual({})
+    rows = [row]
+    expect(authorize('quiet')).toEqual(unasked)
+
     // Another writer can repoint a saved id while Lite is closed, without a live eviction.
     // The Allow goes; a sibling's Off, which gives nothing away, stays.
     const quiet = { '["spark","quiet"]': 'off' }
@@ -508,7 +517,9 @@ describe('Lite device consent', () => {
     const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
     const agent = { connectionId: 'spark', profile: 'coder', target: deviceTarget(row) }
     let job = Promise.withResolvers<boolean>()
-    const packed = vi.spyOn(LightTools.prototype, 'packedShell').mockReturnValue(bash)
+    const git = { gaveUp: false, shell: bash }
+    let left: null | typeof git = git
+    const packed = vi.spyOn(LightTools.prototype, 'packedGit').mockImplementation(() => left)
     const unpack = vi.spyOn(LightTools.prototype, 'unpackBundled').mockImplementation(() => job.promise)
     const api = registerUserDeviceIpc({
       findOnPath: () => null,
@@ -534,15 +545,21 @@ describe('Lite device consent', () => {
 
       await expect(Promise.race([held, Promise.resolve('waiting')])).resolves.toBe('waiting')
       // Cancelled or failed: no grant, and the waiting agent does not start it over.
+      git.gaveUp = true
       job.resolve(false)
       await expect(held).resolves.toMatchObject({ code: 4500, ok: false })
-      expect(unpack).toHaveBeenCalledOnce()
+      // One that asks only after the try ended is told the same: no grant, and no new try.
+      const tries = unpack.mock.calls.length
+      expect(call('authorize', params, agent)).toMatchObject({ code: 4500, ok: false })
+      expect(unpack).toHaveBeenCalledTimes(tries)
 
+      // Where Allow is not saved, it is the user's only way to ask for another try.
       job = Promise.withResolvers<boolean>()
-      const next = Promise.resolve(call('authorize', params, agent))
-
+      const unsaved = Promise.resolve(call('authorize', params, { connectionId: null }, true))
+      left = null
       job.resolve(true)
-      await expect(next).resolves.toMatchObject({ ok: true, result: { scope: 'session' } })
+      await expect(unsaved).resolves.toMatchObject({ ok: true, result: { scope: 'session' } })
+      expect(unpack).toHaveBeenCalledTimes(tries + 1)
     } finally {
       api.dispose()
       packed.mockRestore()
@@ -671,14 +688,16 @@ it('only Light names the saved gateway a descriptor was dialled for, and never t
     version: 2
   }
   const connection = { authMode: 'token', baseUrl: row.url, mode: 'remote' as const, remoteKind: 'url' as const }
-  const spark = { connectionId: 'spark', deviceTarget: deviceTarget(row) }
+  const deviceTargetOf = { connectionId: 'spark', target: deviceTarget(row) }
+  const spark = { connectionId: 'spark', deviceTarget: deviceTargetOf }
 
   electron.light = true
   expect(dialedSource(row)).toEqual(spark)
   expect(dialedSource(local)).toEqual({ connectionId: 'local' })
   expect(dialedRoute(registry, { connectionId: 'spark' }, connection)).toEqual({ ...connection, ...spark })
-  // An address set outside the list still finds its row, whose id the caller fills in; an unknown one has none.
-  expect(dialedRoute(registry, {}, connection)).toEqual({ ...connection, deviceTarget: spark.deviceTarget })
+  // An address set outside the list still finds its row, and keeps that row's id with its digest: resolved again
+  // after the row was pointed elsewhere, it would match none. An unknown address has neither.
+  expect(dialedRoute(registry, {}, connection)).toEqual({ ...connection, deviceTarget: deviceTargetOf })
   const unknown = { ...connection, baseUrl: 'https://other.test' }
   expect(dialedRoute(registry, {}, unknown)).toEqual(unknown)
   electron.light = false

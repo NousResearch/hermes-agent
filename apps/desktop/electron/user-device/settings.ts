@@ -13,7 +13,7 @@ import {
 } from '../connection-registry'
 import { isLightVariant } from '../install-stamp'
 
-import { userDeviceTargetKey } from './target'
+import { type DialedGateway, userDeviceTargetKey } from './target'
 
 export interface UserDeviceSettings {
   agents: Record<string, UserDeviceMode>
@@ -26,33 +26,26 @@ export function deviceTarget(row: RegistryConnection): string {
   return crypto.createHash('sha256').update(userDeviceTargetKey(row)).digest('hex')
 }
 
-/**
- * Light: a connection descriptor names the saved gateway it was dialled for, and keeps that name while it is
- * reused, so a request on its socket is never judged by a gateway the saved connection was pointed at later.
- */
-export function dialedSource(row: RegistryConnection): { connectionId: string; deviceTarget?: string } {
-  const target = isLightVariant() && row.kind !== 'local' ? { deviceTarget: deviceTarget(row) } : {}
+const dialedGateway = (row: RegistryConnection): { deviceTarget?: DialedGateway } =>
+  isLightVariant() && row.kind !== 'local' ? { deviceTarget: { connectionId: row.id, target: deviceTarget(row) } } : {}
 
-  return { connectionId: row.id, ...target }
-}
+/** What a connection descriptor says about the saved connection it was dialled for. */
+export const dialedSource = (row: RegistryConnection) => ({ connectionId: row.id, ...dialedGateway(row) })
 
-/** The same for a primary dialled by address: the saved gateway it was matched to, when there is one. */
+/** The same for a route that may name none: Light still records the saved gateway its address matched. */
 export function dialedRoute<C extends ResolvedConnectionDescriptor>(
   registry: ConnectionRegistry,
   route: { connectionId?: string },
   connection: C
-): C & { connectionId?: string; deviceTarget?: string } {
-  const named = route.connectionId ? { connectionId: route.connectionId } : {}
-
-  if (!isLightVariant()) {
-    return { ...connection, ...named }
-  }
-
-  const id = route.connectionId ?? resolvedConnectionId(registry, connection)
+): C & { connectionId?: string; deviceTarget?: DialedGateway } {
+  const id = route.connectionId ?? (isLightVariant() ? resolvedConnectionId(registry, connection) : null)
   const row = registry.connections.find(entry => entry.id === id)
-  const { connectionId: _matched, ...target } = row ? dialedSource(row) : {}
 
-  return { ...connection, ...target, ...named }
+  return {
+    ...connection,
+    ...(row ? dialedGateway(row) : {}),
+    ...(route.connectionId ? { connectionId: route.connectionId } : {})
+  }
 }
 
 export const USER_DEVICE_SETTINGS_FILE = 'user-device.json'

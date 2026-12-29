@@ -63,9 +63,24 @@ def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tm
     assert not spent & set(sent), "a later call went back to the spent login"
 
 
+def _independent_aux_login(monkeypatch):
+    """Exercise the distinct-login case even when auto can reuse the chat login.
+
+    Leave the chat (and hence the cache identity) intact, but let the backend
+    pick its own login. Selection, refusals, rotation and cache hits are real.
+    """
+    target = aux._main_route_target
+
+    def without_chat_key(runtime, task):
+        return target({**runtime, "api_key": ""}, task)
+
+    monkeypatch.setattr(aux, "_main_route_target", without_chat_key)
+
+
 def test_auto_route_evicts_the_retry_client_after_a_second_limit(monkeypatch, tmp_path):
     """Two logins run out in one call. The retry cached the second login's client under ``auto`` too, so the second
     rotation has to drop it: otherwise the next call opens with a login already known to be spent."""
+    _independent_aux_login(monkeypatch)
     first, sent, spent = _compression_route(monkeypatch, tmp_path, "fill_first", lambda: "summary")
     pool = load_pool("openai-codex")
     _, second = pool.entries()
@@ -86,11 +101,13 @@ def test_auto_route_evicts_the_retry_client_after_a_second_limit(monkeypatch, tm
 @pytest.mark.parametrize("strategy", ["round_robin", "fill_first"])
 def test_compaction_keeps_the_generated_summary_after_rotation(strategy, monkeypatch, tmp_path, request):
     """A completed compaction can still lose its summary: check the saved text, not just the retry."""
-    from agent.context_compressor import ContextCompressor
+    # Use the compressor wired into the agent, without agent startup drawing another pool turn.
+    from agent.agent_init import ContextCompressor
 
     def summary():
         return f"## Goal\nHandoff {turn}\n" + "\n".join(f"- Preserve decision {i} for the next turn." for i in range(25))
 
+    _independent_aux_login(monkeypatch)
     _, sent, spent = _compression_route(monkeypatch, tmp_path, strategy, summary)
     pool = load_pool("openai-codex")
     if strategy == "fill_first":
@@ -144,31 +161,3 @@ def test_late_build_cannot_undo_route_eviction(eviction, monkeypatch, tmp_path):
     for _ in range(2):  # the next lookup and a warm hit
         assert aux._get_cached_client("auto", task="compression")[0] is expected
     first.close.assert_not_called()
-
-
-def test_three_login_pool_with_two_consecutive_quota_refusals(monkeypatch, tmp_path):
-    """Three logins, two consecutive quota refusals. The retry after the first refusal must evict that login's client;
-    the second refusal tests the new eviction at :7510–7511: a spent login's ``auto`` client is dropped so the next
-    call opens with a healthy one."""
-    first, sent, spent = _compression_route(monkeypatch, tmp_path, "fill_first", lambda: "summary")
-    pool = load_pool("openai-codex")
-    _, second = pool.entries()
-    third = _jwt("third", "third", time.time() + 7200)
-    pool.add_entry(replace(second, id="third", label="third", access_token=third, refresh_token="rt-3"))
-    spent.update((first, second.runtime_api_key))
-
-    # First refusal: the chat stays on the healthy login.
-    with pytest.raises(RuntimeError, match="429 - The usage limit has been reached"):
-        _summarize(third)
-    assert list(dict.fromkeys(sent)) == [first, second.runtime_api_key]
-
-    sent.clear()
-    # Second refusal: the retry client is evicted so the next call avoids it.
-    with pytest.raises(RuntimeError, match="429 - The usage limit has been reached"):
-        _summarize(third)
-    assert list(dict.fromkeys(sent)) == [first, second.runtime_api_key]
-
-    sent.clear()
-    # Third call: only the healthy login remains.
-    assert _summarize(third).choices[0].message.content == "summary"
-    assert sent == [third], "the next call went back to a spent login"

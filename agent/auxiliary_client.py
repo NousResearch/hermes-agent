@@ -5753,8 +5753,7 @@ def _get_cached_client(
         provider, async_mode=async_mode, base_url=base_url, api_key=api_key, api_mode=api_mode,
         main_runtime=main_runtime, is_vision=is_vision, task=task, model=model,
     )
-    normalized = _normalize_aux_provider(provider)
-    scope = (cache_key[0], normalized)
+    scope = (cache_key[0], _normalize_aux_provider(provider))
     with _client_cache_lock:
         if cache_key in _client_cache:
             cached_client, cached_default, cached_loop = _client_cache[cache_key]
@@ -5772,9 +5771,9 @@ def _get_cached_client(
     # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
     # and retry an exhausted key. A custom entry peeks only its rows bound to the address called.
     effective_api_key = api_key
-    if not effective_api_key and normalized != "anthropic":  # it picks its own (#154242)
+    if not effective_api_key and _normalize_aux_provider(provider) != "anthropic":  # it picks its own (#154242)
         from hermes_cli.runtime_provider import choose_pool_key
-        _pool = pool_for_aux_provider(provider, normalized, lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
+        _pool = pool_for_aux_provider(provider, _normalize_aux_provider(provider), lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
         with contextlib.suppress(Exception):  # an unreadable pool leaves the resolver's own key, as before
             if (_row := main_pool_row(provider, runtime, _pool)) is not None:  # the main turn's row, as the cache key
                 effective_api_key = _pool_runtime_api_key(_row) or api_key

@@ -433,6 +433,32 @@ def test_a_streamed_secret_straddling_the_flush_cap_is_redacted(secret, part, ta
     assert part not in w.path.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("other", ["append", "finalize"])
+def test_a_flush_that_overlaps_another_thread_keeps_every_word_once(other):
+    """An interrupted batch finalizes the log from the parent's thread while the child still streams."""
+    w = LiveTranscriptWriter("deleg_stream_race", 0, "g")
+    w.observe("subagent.text", preview="early words ")
+    write, threads = w.assistant_text, []
+
+    def overlapped(text):
+        if not threads:
+            act = (lambda: w.observe("subagent.text", preview="late words")) if other == "append" else (
+                lambda: w.finalize({"status": "interrupted"}))
+            threads.append(threading.Thread(target=act, daemon=True))
+            threads[0].start()
+            threads[0].join(0.5)  # finishes here only when nothing holds it back
+        write(text)
+
+    w.assistant_text = overlapped
+    w.flush_stream()
+    threads[0].join(10)
+    assert not threads[0].is_alive()
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert body.count("early words") == 1
+    assert body.count("late words") == (other == "append")
+
+
 def test_text_after_a_streamed_secret_longer_than_the_cap_is_still_written():
     """No cut in front of the secret is possible, so the line ends behind it."""
     w = LiveTranscriptWriter("deleg_redact_long", 0, "g")

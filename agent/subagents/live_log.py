@@ -112,6 +112,8 @@ class LiveTranscriptWriter:
         self.task_index = task_index
         self._ok = False
         self._lock = threading.Lock()
+        # Held across a whole append or flush: an interrupted batch finalizes the log while the child still streams.
+        self._stream_lock = threading.Lock()
         self._stream_buf: list[str] = []
         self._stream_len = 0
         self.path: Optional[Path] = None
@@ -176,18 +178,21 @@ class LiveTranscriptWriter:
         """Buffer streamed assistant reply text; flushed as one line."""
         if not delta or not self._ok:
             return
-        self._stream_buf.append(delta)
-        self._stream_len += len(delta)
-        # Text past the cap stays buffered, so a secret at the cut is seen whole before either half is written.
-        if self._stream_len >= _STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS:
-            self._write_stream(keep=_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS - 1)
+        with self._stream_lock:
+            self._stream_buf.append(delta)
+            self._stream_len += len(delta)
+            # Text past the cap stays buffered, so a secret at the cut is seen whole before either half is written.
+            if self._stream_len >= _STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS:
+                self._write_stream(keep=_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS - 1)
 
     def flush_stream(self) -> None:
-        self._write_stream(keep=0)
+        with self._stream_lock:
+            self._write_stream(keep=0)
 
     def _write_stream(self, keep: int) -> None:
         """Write buffered reply text, one line per cap, until at most *keep* chars are left. A cut that would go
-        through a secret moves in front of it, or behind it when the secret starts the text."""
+        through a secret moves in front of it, or behind it when the secret starts the text.
+        The caller holds ``_stream_lock``."""
         text = "".join(self._stream_buf)
         while len(text) > keep:
             cut = (clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="head")

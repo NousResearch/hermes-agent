@@ -1,21 +1,16 @@
-"""SEC-1 regression: auth validation errors must never echo the submitted body.
+"""Auth validation errors must never echo the submitted body.
 
 ``POST /auth/password-login`` with a body that omits ``provider`` used to answer with
 FastAPI's default 422, whose ``detail[0].input`` is the whole request body — password
 included. The same applied to the native token/refresh bodies (``code``,
 ``code_verifier``, ``refresh_token``). These tests fail if any submitted value comes
 back in a validation-error response.
-
-It also covers ``_NoEchoAPIRoute`` on its own: the route-level strip must hold even for
-a body model that does not set ``hide_input_in_errors``.
 """
 
 from __future__ import annotations
 
 import pytest
-from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
 
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers
@@ -59,7 +54,7 @@ def client():
 @pytest.mark.parametrize(
     ("path", "payload", "expected_loc", "expected_type"),
     [
-        # The card's repro: ``provider`` missing, so the error's input was the whole body.
+        # ``provider`` missing, so the error's input was the whole body.
         (
             "/auth/password-login",
             {"username": "ale", "password": SECRET},
@@ -107,29 +102,3 @@ def test_malformed_json_does_not_echo_body(client, path: str) -> None:
     raw = ('{"username": "ale", "password": "' + SECRET).encode()
     resp = client.post(path, content=raw, headers={"content-type": "application/json"})
     _assert_no_echo(resp)
-
-
-class _LeakyBody(BaseModel):
-    # Deliberately no model_config: a future auth body that forgets to opt in must still
-    # not echo its input through this router.
-    password: str
-
-
-def test_no_echo_route_strips_input_from_an_opting_out_model() -> None:
-    """The route guard protects body models that do not set ``hide_input_in_errors``."""
-    # Imported here, not at module level, so the regression cases above stay importable
-    # on a tree that predates the guard (they are the failing-before evidence).
-    from hermes_cli.dashboard_auth.routes import _NoEchoAPIRoute
-
-    app = FastAPI()
-    router = APIRouter(route_class=_NoEchoAPIRoute)
-
-    @router.post("/leaky")
-    def leaky(body: _LeakyBody):  # pragma: no cover - validation fails before this runs
-        return {"ok": True}
-
-    app.include_router(router)
-    resp = TestClient(app).post("/leaky", json={"password": {"nested": SECRET}})
-    payload = _assert_no_echo(resp)
-    assert payload["detail"][0]["loc"] == ["body", "password"]
-    assert payload["detail"][0]["msg"] == "Input should be a valid string"

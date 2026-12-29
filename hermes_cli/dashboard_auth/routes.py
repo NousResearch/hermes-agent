@@ -31,7 +31,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
@@ -620,10 +620,6 @@ def _reset_password_rate_limit() -> None:
 
 
 class _PasswordLoginBody(BaseModel):
-    # Belt and braces with ``_NoEchoAPIRoute``: a validation error must never quote the
-    # submitted body back, because that body is the password (SEC-1).
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     # Providers use short stable IDs, not display names or URLs.
     provider: str = Field(max_length=128)
     username: str
@@ -768,9 +764,6 @@ async def api_auth_ws_ticket(request: Request):
 # --- Public: RFC 8252 native-app token exchange + refresh ------------------
 
 class _NativeTokenBody(BaseModel):
-    # ``code`` and ``code_verifier`` are credentials: never echo them on a 422 (SEC-1).
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     code: str
     code_verifier: str
 
@@ -813,9 +806,6 @@ async def auth_native_logout(request: Request, body: _NativeLogoutBody):
 
 
 class _NativeRefreshBody(BaseModel):
-    # ``refresh_token`` is a credential: never echo it on a 422 (SEC-1).
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     refresh_token: str
     provider: str = ""
 

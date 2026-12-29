@@ -219,7 +219,13 @@ def test_a_new_writer_connection_runs_the_table_step_again(backend, scope_a):
 def test_a_delivered_or_abandoned_row_keeps_no_reply_text(backend, scope_a):
     """A multiplexed gateway keeps every served profile's obligations in the launch home's store, so a row that is
     never sent again must not keep another profile's reply text there for the retention window."""
-    coord = _ready(backend, scope_a, [ob("gone", attempts=OBLIGATION_MAX_ATTEMPTS)])
+    coord = _ready(backend, scope_a, [ob("gone", attempts=OBLIGATION_MAX_ATTEMPTS),
+                                      mine("retried", state="failed", attempts=OBLIGATION_MAX_ATTEMPTS),
+                                      mine("x-purged", adapter_profile="old")])
+    due = RetryDue(obligation_id="retried", updated_at=NOW - 600, last_error=None, attempts=OBLIGATION_MAX_ATTEMPTS,
+                   not_before=NOW)
+    coord.sweep_failed_obligations_for_runtime("telegram", now=NOW, owner=LIVE, due=[due])
+    backend.open(scope_a).profile_identity.purge_profile("old")
     coord.record_delivery_obligation(obligation_id="sent", session_key="k", platform="telegram", chat_id="42",
                                      thread_id=None, content="a private reply", owner=LIVE)
     coord.mark_obligation_delivered(obligation_id="sent")
@@ -227,7 +233,8 @@ def test_a_delivered_or_abandoned_row_keeps_no_reply_text(backend, scope_a):
     with sqlite3.connect(store_for(scope_a)) as conn:
         rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations ORDER BY 1").fetchall()
     conn.close()
-    assert rows == [("gone", "abandoned", ""), ("sent", "delivered", "")]
+    assert rows == [("gone", "abandoned", ""), ("retried", "abandoned", ""), ("sent", "delivered", ""),
+                    ("x-purged", "abandoned", "")]
 
 
 def test_a_late_state_write_does_not_revive_a_settled_row(backend, scope_a):

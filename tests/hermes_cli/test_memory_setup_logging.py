@@ -22,7 +22,7 @@ def test_discovery_failure_warns_and_returns_empty(monkeypatch, caplog):
 
 
 def test_broken_candidate_warns_and_is_skipped_others_kept(monkeypatch, caplog):
-    good = SimpleNamespace(get_config_schema=lambda: [])
+    good = SimpleNamespace(get_config_schema=list)
 
     def load(name):
         if name == "broken":

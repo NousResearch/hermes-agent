@@ -334,7 +334,8 @@ def _instantiate_subclass(namespace) -> Optional[MemoryProvider]:
                 return attr()
             except Exception as exc:
                 logger.warning("Memory provider class %s.%s failed to instantiate: %s",
-                               getattr(namespace, "__name__", namespace), attr_name, exc)
+                               getattr(namespace, "__name__", namespace), attr_name, exc,
+                               exc_info=True)
     return None
 
 
@@ -352,7 +353,7 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
             return loaded()
         except Exception as exc:
             logger.warning("Memory provider entry point '%s' failed to instantiate: %s",
-                           entry_point.name, exc)
+                           entry_point.name, exc, exc_info=True)
     collector = None
     if (collect := memory_registration(loaded)) is not None:
         collector = _ProviderCollector(entry_point.name, register_skills=register_skills)

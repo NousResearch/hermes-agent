@@ -134,7 +134,7 @@ def _get_available_providers() -> list:
         from plugins.memory import discover_memory_providers, load_memory_provider
         raw = discover_memory_providers()
     except Exception as exc:
-        logger.warning("Memory provider discovery via plugins.memory failed: %s", exc)
+        logger.warning("Memory provider discovery via plugins.memory failed: %s", exc, exc_info=True)
         raw = []
 
     results = []
@@ -144,7 +144,7 @@ def _get_available_providers() -> list:
             if not provider:
                 continue
         except Exception as exc:
-            logger.warning("Memory provider '%s' failed to load: %s", name, exc)
+            logger.warning("Memory provider '%s' failed to load: %s", name, exc, exc_info=True)
             continue
         schema = _schema_of(provider)
         has_secrets = any(f.get("secret") for f in schema)

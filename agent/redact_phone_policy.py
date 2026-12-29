@@ -37,9 +37,9 @@ def chat_keeps_phone_numbers() -> bool:
 
 def redact_for_chat_egress(text: str) -> str:
     """``redact_for_egress`` for text sent to a chat platform, honouring the phone-number opt-in."""
-    return redact_for_egress(text, keep_phone_numbers=chat_keeps_phone_numbers())
+    return redact_for_egress(text, keep_phone_numbers=chat_keeps_phone_numbers(), keep_presigned_links=True)
 
 
 def redact_assistant_reply(text: str) -> str:
     """The stored assistant reply's scrub (follows ``security.redact_secrets``), with the same opt-in."""
-    return redact_sensitive_text(text, keep_phone_numbers=chat_keeps_phone_numbers())
+    return redact_sensitive_text(text, keep_phone_numbers=chat_keeps_phone_numbers(), keep_presigned_links=True)

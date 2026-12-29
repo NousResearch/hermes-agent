@@ -75,7 +75,7 @@ def _redact_cdp_output(
     if _depth >= REDACT_WALK_MAX_DEPTH:
         return REDACT_WALK_DEPTH_MARKER
     if isinstance(value, str):
-        return redact_sensitive_text(value, force=True)
+        return redact_sensitive_text(value, force=True, keep_presigned_links=True)
     if isinstance(value, (list, tuple)):
         return type(value)(
             _redact_cdp_output(item, _depth=_depth + 1) for item in value

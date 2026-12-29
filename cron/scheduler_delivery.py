@@ -190,7 +190,7 @@ def _redact_cron_payload(text: str, what: str) -> str:
         return text
     try:
         from agent.redact import redact_sensitive_text
-        return redact_sensitive_text(text, force=True)
+        return redact_sensitive_text(text, force=True, keep_presigned_links=True)
     except Exception as e:
         logger.warning("Failed to redact secrets from cron %s: %s", what, e)
         return "[REDACTED - redaction failed]"

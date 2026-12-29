@@ -4,6 +4,9 @@
 link: the key ID alone opens nothing, and masking it breaks the link the agent was asked to make. Only
 that query value of an ``http(s)`` URL is exempt. The same ID in an ``Authorization`` header, however it
 is serialized, or anywhere else keeps its mask.
+
+The link as a whole is a working credential until it expires, so the exemption is off unless a caller asks for
+it (``keep_presigned_links``): an upload scan, a secret registry or a log must go on treating it as secret.
 """
 
 import re

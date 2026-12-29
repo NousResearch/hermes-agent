@@ -140,22 +140,86 @@ interface ToolCallPart {
   type: string
 }
 
-/** The reads this chat made of each listed source, keyed by source id, in
- *  transcript order. A source with no entry was never read in this chat. */
-export function retrievalsBySource(
-  messages: readonly ChatMessage[],
-  sources: Map<string, CitationSource | null>
-): Map<string, Retrieval[]> {
-  const byPage = new Map<string, CitationSource[]>()
+type Sources = ReadonlyMap<string, CitationSource | null>
 
-  for (const source of sources.values()) {
-    const key = source && pageKey(source.url)
+/** One read part's contribution: `[source id, retrieval]` in request order. */
+type PartReads = readonly (readonly [string, Retrieval])[]
 
-    if (key) {
-      byPage.set(key, [...(byPage.get(key) ?? []), source])
+/** A part's reads, valid while the fields they were derived from are the same
+ *  values. Only the small outcome is kept, never the page text. */
+interface CachedPartReads {
+  args: unknown
+  isError: unknown
+  reads: PartReads
+  result: unknown
+  timestamp: unknown
+}
+
+interface SourcesReads {
+  byPage: Map<string, CitationSource[]>
+  parts: WeakMap<ToolCallPart, CachedPartReads>
+}
+
+// Every streaming update hands the reader a new messages array, but settled
+// parts keep their identity and values, so each page's text is normalized and
+// searched once per sources map rather than on every update. Keyed weakly by
+// the sources map and the part, so a closed report or a dropped transcript
+// frees its entries.
+const readsCache = new WeakMap<Sources, SourcesReads>()
+
+function sourcesReads(sources: Sources): SourcesReads {
+  let cached = readsCache.get(sources)
+
+  if (!cached) {
+    const byPage = new Map<string, CitationSource[]>()
+
+    for (const source of sources.values()) {
+      const key = source && pageKey(source.url)
+
+      if (key) {
+        byPage.set(key, [...(byPage.get(key) ?? []), source])
+      }
     }
+
+    cached = { byPage, parts: new WeakMap() }
+    readsCache.set(sources, cached)
   }
 
+  return cached
+}
+
+function partReads(part: ToolCallPart, byPage: Map<string, CitationSource[]>): PartReads {
+  const reads: (readonly [string, Retrieval])[] = []
+  const urls = requestedUrls(part.args)
+
+  urls.forEach((entry, index) => {
+    const url = requestedAddress(entry)
+    const listed = url && byPage.get(pageKey(url) ?? '')
+
+    if (!listed) {
+      return
+    }
+
+    const outcome = pageOutcome(part, url, index, urls.length)
+    const text = outcome.content && squash(outcome.content)
+
+    for (const source of listed) {
+      const quote = squash(source.excerpt?.replace(/…$/, '') ?? '')
+      // A quote with no words (`"…"`) is in every page: it proves nothing.
+      const quoteFound = Boolean(text && /[\p{L}\p{N}]/u.test(quote) && text.includes(quote))
+
+      reads.push([source.id, { at: part.timestamp, status: outcome.status, ...(quoteFound && { quoteFound }) }])
+    }
+  })
+
+  return reads
+}
+
+/** The reads this chat made of each listed source, keyed by source id, in
+ *  transcript order. A source with no entry was never read in this chat.
+ *  `sources` must not be changed after the call: its outcomes are cached. */
+export function retrievalsBySource(messages: readonly ChatMessage[], sources: Sources): Map<string, Retrieval[]> {
+  const { byPage, parts } = sourcesReads(sources)
   const found = new Map<string, Retrieval[]>()
 
   for (const message of messages) {
@@ -164,30 +228,29 @@ export function retrievalsBySource(
         continue
       }
 
-      const urls = requestedUrls(part.args)
+      let cached = parts.get(part)
 
-      urls.forEach((entry, index) => {
-        const url = requestedAddress(entry)
-        const listed = url && byPage.get(pageKey(url) ?? '')
-
-        if (!listed) {
-          return
+      // A part edited in place (a late result, an error, a retry) is read again.
+      if (
+        !cached ||
+        cached.args !== part.args ||
+        cached.result !== part.result ||
+        cached.isError !== part.isError ||
+        cached.timestamp !== part.timestamp
+      ) {
+        cached = {
+          args: part.args,
+          isError: part.isError,
+          reads: partReads(part, byPage),
+          result: part.result,
+          timestamp: part.timestamp
         }
+        parts.set(part, cached)
+      }
 
-        const outcome = pageOutcome(part, url, index, urls.length)
-        const text = outcome.content && squash(outcome.content)
-
-        for (const source of listed) {
-          const quote = squash(source.excerpt?.replace(/…$/, '') ?? '')
-          // A quote with no words (`"…"`) is in every page: it proves nothing.
-          const quoteFound = Boolean(text && /[\p{L}\p{N}]/u.test(quote) && text.includes(quote))
-
-          found.set(source.id, [
-            ...(found.get(source.id) ?? []),
-            { at: part.timestamp, status: outcome.status, ...(quoteFound && { quoteFound }) }
-          ])
-        }
-      })
+      for (const [id, retrieval] of cached.reads) {
+        found.set(id, [...(found.get(id) ?? []), retrieval])
+      }
     }
   }
 

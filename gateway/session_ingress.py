@@ -34,6 +34,17 @@ busy_acceptance: ContextVar[asyncio.Future | None] = ContextVar('busy_acceptance
 # commit task, which command barriers and /restart wait on): ``busy_acceptance`` may already resolve
 # once the input's FIFO position is fixed behind an earlier input of its chat still capturing.
 busy_commit: ContextVar[asyncio.Future | None] = ContextVar('busy_commit', default=None)
+# Set by an opted-in idle adapter's admission wait: resolved once the input's disposition is
+# settled (a handled effect ran or an in-process turn was claimed), so the transport gets its
+# verdict without waiting for the task; never resolved by cancellation or bare task completion.
+idle_receipt_settled: ContextVar[asyncio.Future | None] = ContextVar('idle_receipt_settled', default=None)
+
+
+def settle_idle_receipt() -> None:
+    """Resolve the current opt-in idle wait (no-op outside one): its input proved consumed."""
+    future = idle_receipt_settled.get()
+    if future is not None and not future.done():
+        future.set_result(None)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',

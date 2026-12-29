@@ -411,9 +411,10 @@ async def test_cancelling_the_admission_wait_never_cancels_or_loses_the_input(tm
 
 
 @pytest.mark.asyncio
-async def test_idle_command_on_an_opted_in_adapter_acks_scheduling_and_runs_once(tmp_path, monkeypatch):
-    """Finding: an idle bypass command has no FIFO admission. Its ACK follows the scheduling of its
-    task (busy inline ACKs once it ran); the command runs exactly once and is not left RETRY."""
+async def test_idle_command_on_an_opted_in_adapter_acks_once_it_ran(tmp_path, monkeypatch):
+    """An idle command is dispatched and answered by its task: the opt-in wait settles on that
+    consumed effect (never on task completion, which a refusal also reaches), ACK follows the run,
+    and the command runs exactly once."""
     monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
     monkeypatch.setattr(chat_mute, 'get_process_hermes_home', lambda: tmp_path)
     runner = GatewayRunner(GatewayConfig())
@@ -428,10 +429,100 @@ async def test_idle_command_on_an_opted_in_adapter_acks_scheduling_and_runs_once
         mute = MessageEvent(text='/mute', source=source, message_id='m1')
         await adapter.handle_message(mute)
         assert (mute.gateway_status, mute.gateway_drop_reason) == ('ACK', None)
-        await async_wait_until(lambda: chat_mute.is_muted(runner._voice_key_for_source(source)), timeout=10,
-                               what='the scheduled command to run')
-        confirmations = [text for text in adapter.sent if text]
-        assert len(confirmations) == 1, adapter.sent
+        assert chat_mute.is_muted(runner._voice_key_for_source(source))
+        await async_wait_until(lambda: len([text for text in adapter.sent if text]) == 1, timeout=10,
+                               what='the command confirmation')
+    finally:
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_queue_and_steer_overflow_retry_like_text_on_an_opted_in_adapter(monkeypatch):
+    """P1: ``/queue <payload>`` and ``/steer <payload>`` become FIFO turns on the idle path (the
+    dispatcher strips the prefix), so a full queue must not ACK them: RETRY, no row, and the same
+    GUID admitted exactly once after the drain — the transport retires on nothing else."""
+    from gateway import session_finite
+    from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX
+
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    executed = []
+
+    async def execute(auth, ref, row):
+        executed.append(row['request_id'])
+        return 'ok'
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='cmd-full')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='cmd-full-chat', chat_type='dm', user_id=SOURCE_USER)
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(authority, '_schedule', lambda ref: None)  # drain stopped: rows stay queued
+            for i in range(ADMISSION_QUEUE_MAX):
+                seed = MessageEvent(text=f'seed {i}', source=source, message_id=f'seed-{i}')
+                await authority.admit_native(seed)
+            for text, mid in (('/queue overflow', 'q1'), ('/steer overflow', 's1')):
+                event = MessageEvent(text=text, source=source, message_id=mid)
+                await adapter.handle_message(event)
+                assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None), text
+                assert any('Too many messages' in sent for sent in adapter.sent), adapter.sent
+
+        from gateway.session_contract import SessionRef
+        for sid in list(authority.sessions):  # the refusals' own wake was stubbed too: start the drain
+            authority._schedule(SessionRef(authority.profile_id, sid))
+        await async_wait_until(lambda: len(executed) == ADMISSION_QUEUE_MAX, timeout=15,
+                               what='the full FIFO to drain')
+        assert 'q1' not in executed and 's1' not in executed, 'a command turn ran although it was refused'
+
+        retries = [MessageEvent(text='/queue overflow', source=source, message_id='q1'),
+                   MessageEvent(text='/steer overflow', source=source, message_id='s1')]
+        for retry in retries:
+            await adapter.handle_message(retry)
+            assert (retry.gateway_status, retry.gateway_drop_reason) == ('ACK', None), retry.text
+        await async_wait_until(lambda: executed.count('q1') == 1 and executed.count('s1') == 1, timeout=15,
+                               what='both retried command turns run exactly once')
+    finally:
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_rewrite_into_an_idle_command_acks_the_consumed_effect(tmp_path, monkeypatch):
+    """P1: plain text enters the idle wait, a ``pre_gateway_dispatch`` rewrite turns it into
+    ``/mute``. The command ran, so the receipt must be ACK on the transport's own event — RETRY
+    after an executed effect makes a polling transport replay the GUID and toggle the mute off."""
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    monkeypatch.setattr(chat_mute, 'get_process_hermes_home', lambda: tmp_path)
+
+    async def rewrite(name, **kwargs):
+        return [{'action': 'rewrite', 'text': '/mute'}] if name == 'pre_gateway_dispatch' else []
+    monkeypatch.setattr('hermes_cli.plugins.ainvoke_hook', rewrite)
+
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='rewrite-cmd')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='rewrite-chat', chat_type='dm', user_id=SOURCE_USER)
+    key = runner._voice_key_for_source(source)
+    try:
+        event = MessageEvent(text='please mute this chat', source=source, message_id='m1')
+        await adapter.handle_message(event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('ACK', None)
+        assert chat_mute.is_muted(key)
+        await async_wait_until(lambda: len([text for text in adapter.sent if text]) == 1, timeout=10,
+                               what='the mute confirmation')
+        # The hazard ACK retires: a replay of the same GUID (what a transport does on RETRY) toggles off.
+        await adapter.handle_message(MessageEvent(text='please mute this chat', source=source, message_id='m1'))
+        assert not chat_mute.is_muted(key)
     finally:
         await adapter.cancel_background_tasks()
         close_stores_under(authority.persistence.scope.profile_dir)

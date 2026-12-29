@@ -121,7 +121,18 @@ def test_remote_script_without_a_lifecycle_command_stays_allowed(blocked):
         assert not blocked("bash /srv/nightly-task.sh", {"/srv/nightly-task.sh": b"printf a\x00b\n"}, wire)
 
 
+@pytest.mark.platforms("posix")
+def test_child_script_is_read_beside_its_remote_parent(blocked, tmp_path):
+    """The remote directory is not resolved through this host's symlinks (`/tmp` is one on macOS)."""
+    (tmp_path / "elsewhere").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "elsewhere")
+    assert blocked(f"bash {link}/parent.sh", {f"{link}/parent.sh": b"bash child.sh\n", f"{link}/child.sh": RESTART})
+
+
 @pytest.mark.platforms("windows")
 def test_windows_host_reads_the_posix_path_of_the_backend(blocked):
     assert blocked("bash /srv/nightly-task.sh", {"/srv/nightly-task.sh": RESTART})
     assert blocked("bash nightly-task.sh", {"/srv/nightly-task.sh": RESTART})
+    assert blocked("bash /srv/parent.sh", {"/srv/parent.sh": b"bash child.sh\n", "/srv/child.sh": RESTART})
+    assert blocked("bash /srv/parent.sh", {"/srv/parent.sh": b"bash /opt/child.sh\n", "/opt/child.sh": RESTART})

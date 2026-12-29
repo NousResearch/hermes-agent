@@ -503,6 +503,7 @@ class _LifecycleScanBudget:
         "paths_remaining",
         "read_texts",
         "refusal",
+        "remote_dirs",
         "remote_reads_remaining",
         "scanned_bodies",
     )
@@ -522,6 +523,9 @@ class _LifecycleScanBudget:
         # and the texts that passed a full charge (only those may be re-scanned).
         self.read_texts: dict[Path, str] = {}
         self.accepted_texts: set[str] = set()
+        # Directory of each path a remote backend supplied, as the backend spells it: resolving it here
+        # would follow this host's symlinks (macOS `/tmp`) or add its drive (`C:/srv`).
+        self.remote_dirs: dict[Path, str] = {}
         # (path, heredoc body) -> strongest check level it was scanned at.
         self.body_levels: dict[tuple[Path, str], int] = {}
 
@@ -1537,6 +1541,7 @@ def _read_walk_candidate(
                     f"({_MAX_REFERENCED_SCRIPT_BYTES} bytes) or the remaining walk budget",
                 )
             return None, None
+        budget.remote_dirs[_resolve_lenient(script_path)] = str(script_path.parent)
     return script_text, None
 
 
@@ -1677,8 +1682,8 @@ def _contains_unsafe_gateway_action(
         run = candidate_executed or (soft and as_shell)
         if run and as_shell:
             visited[resolved] = _CHECKED_AS_SHELL
-        if recurse(script_text, _resolve_script_directory(str(resolved)) or cwd, run,
-                   rescan=rescan, soft_refs=(candidate_executed or soft) and not as_shell):
+        script_dir = budget.remote_dirs.get(resolved) or _resolve_script_directory(str(resolved)) or cwd
+        if recurse(script_text, script_dir, run, rescan=rescan, soft_refs=(candidate_executed or soft) and not as_shell):
             return True
     return False
 

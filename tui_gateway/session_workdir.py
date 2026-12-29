@@ -170,7 +170,12 @@ def _profile_default_cwd(profile_home) -> str | None:
 
 def _workspace_cwd(profile_home, raw: str) -> str:
     """A picked workspace for a session bound to ``profile_home``: an ssh dir raw, else an existing host dir.
-    Raises ValueError when a host dir does not exist."""
+    Raises ValueError when a host dir does not exist, and for a plugin backend that runs where this host's
+    directories do not exist (or is not loaded): a host ``isdir`` cannot vouch for its working directory."""
+    from terminal_backends.config import _BUILTIN_BACKENDS
+    backend = _bound_terminal_backend(profile_home)
+    if backend not in _BUILTIN_BACKENDS and not _host_cwd_is_terminal_cwd(profile_home):
+        raise ValueError(f"a working directory cannot be picked for terminal backend '{backend}'")
     if _cwd_is_remote(profile_home):
         if _is_remote_cwd_shape(raw):
             return raw

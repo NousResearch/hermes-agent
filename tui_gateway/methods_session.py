@@ -998,8 +998,8 @@ def _(rid, params: dict) -> dict:
     home = live.get("profile_home") if live is not None else _profile_home(params.get("profile"))
     try:
         target_cwd = _workspace_cwd(home, translate_cwd_for_wsl_backend(raw))
-    except ValueError:
-        return _err(rid, 4017, f"working directory does not exist: {raw}")
+    except ValueError as e:
+        return _err(rid, 4017, str(e))
     branch, root = git_probe.branch(target_cwd), git_probe.common_repo_root(target_cwd)
     with _profile_db(params, writer=True) as db, _persistence_for(db) as persistence:
         if persistence is None:

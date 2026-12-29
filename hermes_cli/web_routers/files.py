@@ -49,7 +49,7 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace, save_in_place,
+    _resolve_managed_path, _session_workspace, refuse_off_host_backend, save_in_place,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -528,7 +528,7 @@ def _remote_fs_backend(path: str, profile: Optional[str]):
     machine is down; every other path is the SSH machine's to answer (see ``_fs_backend``)."""
     if _is_host_file(path, profile):
         return None
-    return _fs_backend(profile)
+    return _fs_backend(profile) or refuse_off_host_backend(_configured_terminal_backend(profile), profile)
 
 
 def _is_sent_copy(path: str, profile: Optional[str]) -> bool:
@@ -1309,6 +1309,7 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
         # Entry paths are the SSH host's own: hide its credential stores as the local scan does.
         listing["entries"] = [e for e in listing["entries"] if not _is_sensitive_path(PurePosixPath(e["path"]))]
         return listing
+    await asyncio.to_thread(lambda: refuse_off_host_backend(_configured_terminal_backend(profile), profile))
     target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
     await asyncio.to_thread(_hosted_fs_read_guard, target, request)
     # Windows has no folder above its drives, so ``/`` lists them (``Path("/")`` is the current drive's root).

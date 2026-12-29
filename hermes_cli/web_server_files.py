@@ -275,6 +275,27 @@ def _agent_container_path(
 SANDBOX_NOT_FOUND = "File not found on the gateway host: the path may live inside the agent sandbox"
 
 
+def refuse_off_host_backend(backend: str, profile: Optional[str] = None) -> None:
+    """501 when *profile*'s terminal backend is a plugin whose files are not this host's: it declares
+    ``is_remote`` or ``is_container``, or the profile has not loaded it, so nothing vouches for a host
+    path. A path would otherwise list, open and save this host's file of the same name as the agent's.
+    Built-in backends keep their own handling (ssh has a reader, docker paths are translated)."""
+    from agent.terminal_env_registry import BUILTIN_BACKEND_NAMES, provider_flag
+    from hermes_cli.web_server_profiles import _config_profile_scope
+
+    if backend in BUILTIN_BACKEND_NAMES:
+        return
+    with _config_profile_scope(profile):
+        with suppress(Exception):  # a failed scan leaves the backend unloaded, which is refused below
+            from hermes_cli.plugins import discover_plugins
+
+            discover_plugins()  # idempotent: a profile nobody opened a chat in has not registered its backends
+        off_host = provider_flag(backend, "is_remote", True) or provider_flag(backend, "is_container", True)
+    if off_host:
+        raise HTTPException(
+            status_code=501, detail=f"Workspace files are not available for terminal backend '{backend}'")
+
+
 def _agent_fs_path(
     raw_path: str, *, cwd: str | None = None, profile_home: Path | None = None,
     workspace_key: str = "", decode_fallback: bool = True, own_sandbox_only: bool = False,

@@ -270,7 +270,8 @@ def decision_session(agent: Any) -> CompactionSession:
 def compaction_turn_state(agent: Any) -> CompactionTurnState:
     """The agent's ``CompactionTurnState`` (overflow-deferral streak, cooldown-resend record), created on first
     use: the single owner of that bookkeeping; nothing keeps it on loose agent attributes any more."""
-    from agent.compaction.turn_state import turn_state_of
+    # A leaf that did not exist before this release: a process holding the older ``turn_state`` still loads it.
+    from agent.compaction.turn_state_access import turn_state_of
 
     return turn_state_of(agent)
 

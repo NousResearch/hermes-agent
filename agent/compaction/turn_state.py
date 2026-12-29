@@ -20,9 +20,9 @@ Importing this module loads only the standard library.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Optional
 
-__all__ = ["CompactionTurnState", "CooldownResend", "SessionStamp", "TurnStateHolder", "turn_state_of"]
+__all__ = ["CompactionTurnState", "CooldownResend", "SessionStamp"]
 
 # ``(session_id, session-reset epoch)``: see ``preflight_flow._session_stamp``.
 SessionStamp = tuple[Any, int]
@@ -133,20 +133,3 @@ class CompactionTurnState:
         fresh = CompactionTurnState()
         for slot in fields(CompactionTurnState):
             setattr(self, slot.name, getattr(fresh, slot.name))
-
-
-@runtime_checkable
-class TurnStateHolder(Protocol):
-    """A host that keeps its ``CompactionTurnState`` on ``compaction_state`` (``AIAgent``; None until first use)."""
-
-    compaction_state: Optional[CompactionTurnState]
-
-
-def turn_state_of(host: Any) -> CompactionTurnState:
-    """``host``'s ``CompactionTurnState``, created on first use and kept on ``host.compaction_state``: the single
-    owner of that bookkeeping, for an ``AIAgent`` and for a bare test or gateway host alike."""
-    state = host.compaction_state if isinstance(host, TurnStateHolder) else None
-    if not isinstance(state, CompactionTurnState):
-        state = CompactionTurnState()
-        host.compaction_state = state
-    return state

@@ -29,7 +29,8 @@ from agent.compaction.modes.native import apply_live_compaction_settings
 from agent.compaction.summary import SummaryDispatchMixin
 from agent.compaction.transcript_anchors import conversation_history_after_compression
 from agent.compaction.turn.admission import compaction_config as admission_config
-from agent.compaction.turn_state import CompactionTurnState, turn_state_of
+from agent.compaction.turn_state import CompactionTurnState
+from agent.compaction.turn_state_access import turn_state_of
 from agent.compaction.ui.display import manual_compaction_done_status, manual_compress_outcome
 from hermes_cli.route_identity import normalize_route_base_url
 from run_agent import AIAgent
@@ -244,47 +245,62 @@ def test_turn_state_of_creates_once_and_replaces_a_non_state(junk):
     assert turn_state_of(agent) is turn_state_of(agent) is agent.compaction_state
 
 
-def _fallback_agent(primary_model: str) -> Any:
-    """A real agent whose turn moved to a fallback route after ``primary_model``'s route answered."""
+def _counting_compressor():
     from agent.compaction.context_compressor import ContextCompressor
+
+    class Counting(ContextCompressor):
+        def prune_tool_results_only(self, messages, current_tokens=None, **_kw):
+            self.prune_calls.append(current_tokens)
+            return messages, 0
+
+    cc = Counting(model="test/model", config_context_length=200_000, quiet_mode=True)
+    cc.prune_calls = []
+    cc._session_db, cc._session_id = SimpleNamespace(), "s1"  # the built-in prunes only a session with a row
+    return cc
+
+
+def _clock_event(primary_model: str) -> Any:
     from agent.prompt_cache_clock import CacheEvent, _route_key
 
+    old = _route_key("anthropic", "https://api.anthropic.com", primary_model)
+    return CacheEvent(route=old, destination=old, route_class="openai_spec", requested_ttl=None, sent_at=0.0,
+                      read_tokens=10, write_tokens=0, tier="5m", confidence="proven", reason="test",
+                      guaranteed_until=9e18, estimated_until=9e18, session_id="s1")
+
+
+def _fallback_agent(primary_model: str) -> Any:
+    """A real agent whose turn moved to a fallback route after ``primary_model``'s route answered."""
     agent = _bare_agent()
     agent.provider, agent.base_url, agent.model = "openrouter", "https://openrouter.ai/api/v1", "test/fallback"
     agent.api_mode, agent.session_id, agent.compression_enabled, agent._session_db, agent.tools = (
         "chat_completions", "s1", True, None, [])
-    agent.context_compressor = ContextCompressor(model="test/model", config_context_length=200_000, quiet_mode=True)
-    old = _route_key("anthropic", "https://api.anthropic.com", primary_model)
-    agent._prompt_cache_clock = CacheEvent(
-        route=old, destination=old, route_class="openai_spec", requested_ttl=None, sent_at=0.0, read_tokens=10,
-        write_tokens=0, tier="5m", confidence="proven", reason="test", guaranteed_until=9e18, estimated_until=9e18,
-        session_id="s1")
+    agent.context_compressor = _counting_compressor()
+    agent._prompt_cache_clock = _clock_event(primary_model)
     agent._prompt_cache_compression_mark, agent._prompt_cache_clock_restored = 0, True
     return agent
 
 
 @settings(max_examples=8, deadline=None)
-@given(primary=st.sampled_from(["test/primary", "test/other"]), retries=st.integers(min_value=1, max_value=3))
-def test_route_offload_checks_each_clock_event_once_on_the_turn_state(primary, retries):
-    """The route-change offload records ``(clock event, route)`` on the turn state; a retry on the same route and
-    event stands down, and a new clock event is checked again."""
+@given(primary=st.sampled_from(["test/primary", "test/other"]), retries=st.integers(min_value=1, max_value=4),
+       events=st.integers(min_value=1, max_value=3))
+def test_route_offload_prunes_once_per_clock_event(primary, retries, events):
+    """Each clock event is offloaded once on a changed route: retries on the same event and route stand down (no
+    second estimate or prune), and every new clock event runs the prune again. The check is kept on the turn state."""
     from agent.compaction.stubs import route_change_offload
     from agent.prompt_cache_clock import _display_route
 
     agent = _fallback_agent(primary)
     messages = [{"role": "user", "content": "hi"}]
-    for _ in range(retries):
-        verdict = route_change_offload(agent, messages=messages, current_turn_user_idx=0, active_system_prompt="s",
-                                       effective_task_id="t")
-        assert verdict.action == "fallthrough"
+    for event in range(events):
+        if event:
+            agent._prompt_cache_clock = _clock_event(primary)
+        for _ in range(retries):
+            verdict = route_change_offload(agent, messages=messages, current_turn_user_idx=0,
+                                           active_system_prompt="s", effective_task_id="t")
+            assert verdict.action == "fallthrough"
+        assert len(agent.context_compressor.prune_calls) == event + 1
         checked = agent.compaction_state.route_offload_checked
-        assert checked is not None and checked[0] is agent._prompt_cache_clock
-        assert checked[1] == _display_route(agent)
-    replaced = _fallback_agent(primary)._prompt_cache_clock
-    agent._prompt_cache_clock = replaced
-    route_change_offload(agent, messages=messages, current_turn_user_idx=0, active_system_prompt="s",
-                         effective_task_id="t")
-    assert agent.compaction_state.route_offload_checked[0] is replaced
+        assert checked[0] is agent._prompt_cache_clock and checked[1] == _display_route(agent)
 
 
 # --- adopt_main_credential through the route-credential role ---------------------------------------------------

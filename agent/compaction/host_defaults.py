@@ -25,7 +25,8 @@ from typing import Any, Protocol, runtime_checkable
 
 from agent.compaction.config import CompactionConfig
 from agent.compaction.host_views import assemble_compaction_config
-from agent.compaction.turn_state import CompactionTurnState, turn_state_of
+from agent.compaction.turn_state import CompactionTurnState
+from agent.compaction.turn_state_access import turn_state_of
 
 __all__ = [
     "AttemptInPlaceSlot", "AttemptRecordedSlot", "CompactionHostDefaults", "CompactionInPlaceSlot",

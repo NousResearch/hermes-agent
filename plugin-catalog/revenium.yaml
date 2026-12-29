@@ -1,6 +1,6 @@
 name: revenium
 repo: https://github.com/revenium/hermes-revenium
-sha: 91c3c02132cc1e125ba3a170807be7d8745ea538
+sha: 8359742fac6b5cd3d6c7759f47e6e359c04f8687
 subdir: skills/revenium
 description: >-
   Track AI costs and token usage per task and job. Set budget guardrails to limit

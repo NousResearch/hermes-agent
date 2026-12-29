@@ -437,3 +437,80 @@ def test_the_item_id_on_a_reply_outranks_the_uid_two_writes_share(store, monkeyp
         _resume(reopened, monkeypatch)
     assert _refused("T-0")
     assert _refused("T-1") is (1 not in copied)  # a finished write whose reply was dropped only costs a readback
+
+
+def _hand_over(db, old, new, rows, watermark=None):
+    """The store's own publication of *old* into *new*, handing over exactly *rows* (live dicts, uids kept) and
+    cloning every row of *old* after *watermark*."""
+    db.lineage.publish_compression_child(
+        old, CompressionChild(session_id=new, source="subagent", model_config=dict(db.sessions.get(old).model_config)),
+        [NewMessage.from_live(row) for row in ({"role": "user", "content": "SUMMARY"}, *rows)],
+        require_compression_lease=False, watermark=watermark)
+
+
+def _uids(db, session_id, role):
+    return [row["message_uid"] for row in _live(db, session_id) if row["role"] == role]
+
+
+@pytest.mark.parametrize("late", ["cloned", "appended", None], ids=["late reply cloned", "late reply appended", "no late reply"])
+def test_a_later_reply_to_a_carried_call_is_its_own_receipt_not_the_lost_one(store, monkeypatch, tmp_path, late):
+    """The hand-over keeps the call (same message uid) but not its lost reply R1. A later conclusive R2 has a uid of its
+    own and settles the call; only a call left with no conclusive reply stays fenced."""
+    _segment(store, "child-old", "p")
+    _write(store, "child-old", LOST)
+    rows = _live(store, "child-old", include_row_ids=True)
+    call = {key: value for key, value in rows[1].items() if key != "_row_id"}
+    if late == "cloned":  # appended while the summary was written: the real watermark clone carries it over
+        store.messages.append("child-old", NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(DONE)))
+    _hand_over(store, "child-old", TIP, [call], watermark=rows[-1]["_row_id"] if late == "cloned" else None)
+    if late == "appended":
+        store.messages.append(TIP, NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(DONE)))
+    if late:
+        [r1], [r2] = _uids(store, "child-old", "tool")[:1], _uids(store, TIP, "tool")
+        assert r1 != r2 and _uids(store, TIP, "assistant") == _uids(store, "child-old", "assistant")
+    with open_persistence(profile_scope(home=tmp_path)) as reopened:
+        _resume(reopened, monkeypatch)
+    assert _refused() is (late is None)
+
+
+SHORT = "[Old tool output cleared to save context space]"
+
+
+@pytest.mark.parametrize("carried", ["system row between", "reply alone", "reply a segment later"])
+def test_a_shortened_lost_reply_keeps_its_word_wherever_it_is_carried(store, monkeypatch, tmp_path, carried):
+    _segment(store, "child-old", "p")
+    store.messages.append("child-old", NewMessage(role="user", content="file T-1"))
+    call = {"id": "call_1", "type": "function", "function": {"name": "remote_submit", "arguments": json.dumps({"ticket": "T-1"})}}
+    store.messages.append("child-old", NewMessage(role="assistant", content="", tool_calls=(call,)))
+    if carried == "system row between":
+        store.messages.append("child-old", NewMessage(role="system", content="note"))
+    store.messages.append("child-old", NewMessage(role="tool", tool_call_id="call_1", content=json.dumps(LOST)))
+    _, *rows = _live(store, "child-old")
+    cut = [{**row, "content": SHORT, "effect_disposition": None} if row["role"] == "tool" else row for row in rows]
+    if carried == "reply a segment later":
+        _hand_over(store, "child-old", "child-mid", rows[:1])
+        _hand_over(store, "child-mid", TIP, cut[-1:])
+    else:
+        _hand_over(store, "child-old", TIP, cut if carried == "system row between" else cut[-1:])
+    with open_persistence(profile_scope(home=tmp_path)) as reopened:
+        _resume(reopened, monkeypatch)
+    assert _refused()
+
+
+def test_a_uid_two_writes_share_never_pairs_replies_with_different_ids(store, monkeypatch, tmp_path):
+    """Two writes share one call uid; their replies name ``fc_0`` (finished) and ``fc_1`` (lost). Only fc_1's shortened
+    reply is carried, by a build that gave every copy a new uid: the shared uid must not pair it with fc_0's."""
+    calls = tuple({"id": "call_1", "response_item_id": f"fc_{i}", "type": "function", "function": {
+        "name": "remote_submit", "arguments": json.dumps({"ticket": f"T-{i}"})}} for i in (0, 1))
+    _segment(store, "child-old", "p")
+    store.messages.append("child-old", NewMessage(role="user", content="file both"))
+    store.messages.append("child-old", NewMessage(role="assistant", content="", tool_calls=calls))
+    for i in (0, 1):
+        store.messages.append("child-old", NewMessage(
+            role="tool", tool_call_id=f"fc_{i}", tool_name="remote_submit", content=json.dumps((DONE, LOST)[i])))
+    _carry_shortened(store, [1], one_uid=True)
+    raw_holder(store)._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE session_id = ?", (TIP,)))
+    with open_persistence(profile_scope(home=tmp_path)) as reopened:
+        _resume(reopened, monkeypatch)
+    assert _refused("T-1")

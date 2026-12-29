@@ -14,11 +14,17 @@ vi.mock('@/store/session', () => ({
 }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
 
-const { closeSecondaryGateways, configureGatewayRegistry, ensureGatewayForProfile, setPrimaryGateway } =
-  await import('./gateway')
+const {
+  closeSecondaryGateways,
+  configureGatewayRegistry,
+  ensureGatewayForProfile,
+  requestGatewayForProfile,
+  setPrimaryGateway
+} = await import('./gateway')
 
 const { setApiRequestProfile } = await import('@/api/client')
-const { confirmSendDiagnostics, dismissSendDiagnostics, requestSendDiagnostics } = await import('./send-diagnostics')
+const { $sendDiagnostics, confirmSendDiagnostics, dismissSendDiagnostics, requestSendDiagnostics } =
+  await import('./send-diagnostics')
 
 afterEach(() => {
   dismissSendDiagnostics()
@@ -51,4 +57,23 @@ it('uploads the logs of the profile on screen when it shares the primary socket'
   expect(request.mock.calls[0]).toEqual(
     expect.arrayContaining(['diagnostics.share_nous', expect.objectContaining({ profile: 'work' })])
   )
+})
+
+it('uploads at once on a click, inside the cooldown a failed background lookup opened', async () => {
+  const request = vi.fn(async () => ({ ok: true, view_url: 'https://nas.example/view/u2' }))
+  const getConnection = vi.fn().mockRejectedValueOnce(new Error('gateway is booting'))
+  getConnection.mockImplementation(async (profile: string) => ({ mode: 'remote', profile, sharedPrimary: true }))
+
+  vi.stubGlobal('hermesDesktop', { getConnection })
+  configureGatewayRegistry({ onEvent: vi.fn() })
+  setPrimaryGateway({ connectionState: 'open', request } as never, 'default')
+
+  await expect(requestGatewayForProfile('research', 'session.list')).rejects.toThrow('gateway is booting')
+  await expect(requestGatewayForProfile('research', 'session.list')).rejects.toThrow('reconnecting')
+
+  requestSendDiagnostics('crash', { owner: { connectionId: null, profile: 'research' } })
+  await confirmSendDiagnostics()
+
+  expect($sendDiagnostics.get()).toMatchObject({ phase: 'done', result: { viewUrl: 'https://nas.example/view/u2' } })
+  expect(request).toHaveBeenCalledOnce()
 })

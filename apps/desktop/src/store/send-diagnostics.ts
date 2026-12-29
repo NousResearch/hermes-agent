@@ -151,7 +151,10 @@ export async function confirmSendDiagnostics(): Promise<void> {
         ...(current.errorContext ? { error_context: current.errorContext } : {}),
         ...(Object.keys(extraFiles).length ? { extra_files: extraFiles } : {})
       },
-      SHARE_TIMEOUT_MS
+      SHARE_TIMEOUT_MS,
+      undefined,
+      // The user just clicked Upload: a dial cooldown is for background callers.
+      { spawnPriority: 'foreground' }
     )
 
     if (!stillCurrent()) {

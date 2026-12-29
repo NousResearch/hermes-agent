@@ -160,10 +160,11 @@ def _load_review_credentials_cfg() -> Optional[dict[str, Any]]:
 
 
 def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str = "",
-                 images: Optional[list[str]] = None) -> dict[str, Any]:
+                 images: Optional[list[str]] = None, sender_id: Optional[str] = None) -> dict[str, Any]:
     """Dispatch the reviewer subagent; returns the parsed ``delegate_task`` dict (``status: "dispatched"`` +
     ``delegation_id``, or the synchronous result on channels without async completions). Raises ValueError
-    when there is nothing to review or the dispatch is rejected/errored."""
+    when there is nothing to review or the dispatch is rejected/errored. ``sender_id``: the messaging user who
+    asked (``parent_agent`` is the session's, so it may be the previous speaker's)."""
     if parent_agent is None:
         raise ValueError("No active agent — send a message first.")
     snapshot = snapshot_recent_messages(messages)
@@ -175,7 +176,7 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
 
     from agent.subagents.spawn import delegate_task
     raw = delegate_task(goal=goal, context=context, background=True, parent_agent=parent_agent, credentials_cfg=credentials_cfg,
-                        images=list(images) if images else None)
+                        images=list(images) if images else None, sender_id=sender_id)
     try:
         result = json.loads(raw)
     except Exception:

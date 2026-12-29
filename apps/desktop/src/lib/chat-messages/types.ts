@@ -195,6 +195,8 @@ export type GatewayEventPayload = {
   code?: string
   /** message.complete: the reply's `display.runtime_footer`, which `text` also ends with. */
   runtime_footer?: string | null
+  /** message.complete: a background wake that ended without a reply; its stored rows are hidden. */
+  silent?: boolean | null
   // message.complete with status "error" — structured {layer, code, retryable}
   // descriptor naming which stack layer failed (agent/error_surface.py).
   // Absent on older gateways; consumers must fall back to string heuristics.

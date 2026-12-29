@@ -501,8 +501,18 @@ describe('Portal sidebar', () => {
       const menu = await screen.findByRole('menu')
       expect([/Rename/, /Archive/, /Delete/].some(name => within(menu).queryByRole('menuitem', { name }))).toBe(false)
       fireEvent.click(within(menu).getByRole('menuitem', { name: 'Unpin' }))
-      await waitFor(() => expect(update).toHaveBeenCalledWith('twin', 'PATCH', { pinned: false },
-        { connectionId: 'local', profile: 'default' }))
+      await waitFor(() =>
+        expect(update).toHaveBeenCalledWith(
+          'twin',
+          'PATCH',
+          { pinned: false },
+          { connectionId: 'local', profile: 'default' },
+          undefined,
+          undefined,
+          undefined,
+          expect.objectContaining({ shouldRetry: expect.any(Function) })
+        )
+      )
     } finally {
       update.mockRestore()
     }
@@ -1020,7 +1030,11 @@ describe('Portal sidebar', () => {
         'cached',
         'PATCH',
         { pinned: true },
-        { connectionId: 'local', profile: 'default' }
+        { connectionId: 'local', profile: 'default' },
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ shouldRetry: expect.any(Function) })
       )
     )
     await act(async () => {
@@ -1122,7 +1136,11 @@ describe('Portal sidebar', () => {
           'pinned',
           'PATCH',
           { pinned: false },
-          expect.objectContaining({ profile: 'research' })
+          expect.objectContaining({ profile: 'research' }),
+          undefined,
+          undefined,
+          undefined,
+          expect.objectContaining({ shouldRetry: expect.any(Function) })
         )
       )
     } finally {

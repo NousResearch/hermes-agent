@@ -2258,7 +2258,7 @@ export interface ClientCapabilitiesParams {
   client?: CanonicalClientIdentity | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
 }
-/** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
+/** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``, ``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
   name: string
   version?: string | null
@@ -2522,6 +2522,7 @@ export interface ProfilesDescribeResult {
   skills?: CapabilityEntry[]
   toolsets?: ToolsetEntry[]
   toolsets_pinned?: boolean
+  takes_offered_toolsets?: boolean
   mcp_servers?: McpServerEntry[]
 }
 export interface ProfileModelPin {
@@ -2557,6 +2558,7 @@ export interface ProfilesConfigureParams {
   confirm_expensive_model?: boolean | string | null
   disabled_skills?: string[] | null
   enabled_toolsets?: string[] | null
+  offered_toolsets?: string[] | null
   enabled_mcp_servers?: string[] | null
 }
 /** ``confirm_required`` mirrors ``config.set``: a guarded model pick wrote nothing yet. */
@@ -6184,6 +6186,7 @@ export interface CanonicalSubmitParams {
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
   observe_computer?: boolean
+  automatic?: boolean
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -6813,6 +6816,7 @@ export interface GatewayReadyPayload {
   reply_surface?: boolean | null
   hud_origin?: boolean | null
   observe_computer?: boolean | null
+  automatic_turns?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
@@ -6914,6 +6918,7 @@ export interface StreamDeltaPayload {
   rendered?: string | null
   verbose?: boolean | null
 }
+export type EmptyPayload = Record<string, never>
 /** ``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback. */
 export interface MessageInterimPayload {
   text: string
@@ -6941,6 +6946,7 @@ export interface MessageCompletePayload {
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
   unsaved?: string | null
+  silent?: boolean | null
   runtime_footer?: string | null
 }
 /** ``prompt_turn._result_status``. */
@@ -8535,6 +8541,8 @@ export interface BackendGatewayEventMap {
   'reasoning.available': StreamDeltaPayload
   /** One streamed chunk of the model's reasoning. */
   'reasoning.delta': StreamDeltaPayload
+  /** The model opened a thinking block; its text may come much later, in one piece, or never. */
+  'reasoning.started': EmptyPayload
   /** The backend withdrew an open server→client request; clear the matching card only. */
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
@@ -8654,6 +8662,7 @@ export const GATEWAY_EVENT_TYPES = [
   'reaction',
   'reasoning.available',
   'reasoning.delta',
+  'reasoning.started',
   'request.cancel',
   'review.summary',
   'session.control.update',

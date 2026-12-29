@@ -8,6 +8,7 @@
  */
 
 import { SLASH_COMMAND_RE } from '@hermes/shared'
+import { clipUnits } from '@hermes/shared/text-clip'
 
 /** Characters beyond which a plain-text paste becomes a `.txt` attachment. */
 export const LARGE_PASTE_ATTACHMENT_THRESHOLD = 10_000
@@ -20,6 +21,19 @@ export const LARGE_PASTE_MAX_BYTES = 64 * 1024 * 1024
 
 /** Maximum source text retained exclusively for automatic title generation. */
 export const LARGE_PASTE_TITLE_PREVIEW_CHARS = 1_000
+
+/**
+ * The paste's title preview: the longest grapheme prefix that fits in `maxChars` UTF-16 units.
+ *
+ * `slice(0, maxChars)` counts code UNITS, so a cut inside an astral character kept half of the
+ * surrogate pair (`…context_engine  <half of 🧩>`). That half survives `JSON.stringify`, rides the
+ * `prompt.submit` params as `title_preview`, and then aborts the admission's sqlite bind with
+ * `UnicodeEncodeError: surrogates not allowed` — reported to the user as a bare "internal error"
+ * with the prompt lost (#150281).
+ */
+export function pasteTitlePreview(text: string, maxChars: number = LARGE_PASTE_TITLE_PREVIEW_CHARS): string {
+  return clipUnits(text, maxChars)
+}
 
 /**
  * True when a plain-text paste should be converted into a text attachment

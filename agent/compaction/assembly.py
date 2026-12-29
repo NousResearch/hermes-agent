@@ -30,7 +30,9 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.stubs import elide
-from agent.compaction.attempt import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
+from agent.compaction.attempt import (
+    lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor, unread_delegation_result_cut,
+)
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
     align_boundary_forward as _cut_align_boundary_forward,
@@ -1203,6 +1205,7 @@ class HandoffAndInflightMixin:
             cut_idx = self._ensure_last_assistant_message_in_tail(
                 messages, cut_idx, head_end, allow_split_turn=allow_split_turn, soft_ceiling=soft_ceiling,
             )
+        cut_idx = unread_delegation_result_cut(self, messages, head_end, cut_idx)  # unread results stay verbatim
 
         # Optional multi-user anchor; n<=1 is gated here (not delegated): re-running the single-user anchor after
         # the assistant anchor could re-trigger its forward turn-pair push. Runs even under the split: the

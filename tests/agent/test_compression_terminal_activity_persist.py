@@ -152,9 +152,9 @@ def _seed_aged_conversation(db, session_id: str, *, base_ts: float, read_at: flo
 
 def _attach_real_compressor(agent, monkeypatch):
     """Real ``ContextCompressor`` with a fast stubbed summary (no network) and in-place compaction."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(
             model="test/model", provider="test", threshold_percent=0.50, protect_first_n=3, protect_last_n=4,
             quiet_mode=True, config_context_length=100_000,

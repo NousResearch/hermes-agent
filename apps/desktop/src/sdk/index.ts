@@ -46,7 +46,7 @@ import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
-import { traceIdentityChange } from '@/lib/identity-trace'
+import { safeConnectionId, traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
@@ -1436,6 +1436,8 @@ export const host = {
   /** Change-only desktop.log line for multi-connection identity diagnostics
    *  (`[category win=…] tag detail`). Call as `host.traceIdentityChange?.(…)`. */
   traceIdentityChange,
+  /** Log-safe registry id for route diagnostics. Legacy ids can contain credentials. */
+  safeConnectionId,
 
   composer: composerHost,
 

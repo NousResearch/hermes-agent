@@ -32,7 +32,7 @@ from agent.auxiliary_client import (
     aux_interrupt_protection,
     extract_content_or_reasoning,
 )
-from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, gate_anchor_trailer
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
@@ -56,6 +56,8 @@ from agent.compaction.skills import (
     _build_verbatim_user_section,
     _collect_ghosted_skill_names,
     _reinject_pruned_skill_markers,
+    _strip_recovery_footer,
+    regate_recovery_text,
 )
 from agent.compaction.stubs import (
     _MAX_PRUNED_SKILL_MARKERS,
@@ -64,6 +66,7 @@ from agent.compaction.stubs import (
     _extract_pruned_skill_names,
     elide,
     fallback_tool_action,
+    shortened_result,
     tool_calls_by_result_index,
     unfinished_outcome,
 )
@@ -88,7 +91,7 @@ from session_rules.turns import (
 )
 
 if TYPE_CHECKING:
-    from agent.context_compressor import _HandoffScan
+    from agent.compaction.context_compressor import _HandoffScan
 
 logger = logging.getLogger(__name__)
 
@@ -616,13 +619,14 @@ def salvage_grown_transcript(
     out = [dict(msg) if isinstance(msg, dict) else msg for msg in candidate]
     tool_indices = [i for i, msg in enumerate(out) if isinstance(msg, dict) and msg.get("role") == "tool"]
     keep_tools = set(tool_indices[-_SALVAGE_KEEP_RECENT_TOOLS:])
+    calls = tool_calls_by_result_index(out)
     for index, msg in enumerate(out):
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "tool" and index not in keep_tools:
             content = msg.get("content")
             if isinstance(content, str) and len(content) > _PRUNE_MIN_CHARS:
-                msg["content"] = _PRUNED_TOOL_PLACEHOLDER
+                out[index] = msg = shortened_result(msg, _PRUNED_TOOL_PLACEHOLDER, calls.get(index, ("unknown", ""))[0])
         content = msg.get("content")
         if (
             isinstance(content, str)
@@ -740,7 +744,7 @@ class SummaryDispatchMixin:
         """Run the summary LLM; a cancellation rolls back the handoff scan's self-heal mutation first.
         A deterministic pin (repeated stall, #112420) skips the LLM: ``None`` lets Phase 3 insert the static
         fallback summary, or abort under ``abort_on_summary_failure`` exactly like a failed summary call."""
-        from agent.context_compressor import take_deterministic_summary_pin
+        from agent.compaction.context_compressor import take_deterministic_summary_pin
         if take_deterministic_summary_pin():
             # A detached stale attempt must not stamp error state or mutate the shared telemetry dict
             # the fallback owns; unwind as a cancellation before any write lands.
@@ -835,6 +839,7 @@ class SummaryGenerationMixin:
 
     if TYPE_CHECKING:
         _SUMMARY_INPUT_MAX_CHARS: int
+        _session_id: str
         _apply_summary_route: Any
         _bound_summary_input: Any
         _clear_compression_failure_cooldown: Any
@@ -943,7 +948,7 @@ class SummaryGenerationMixin:
         active_task = f"User asked: {user_asks[-1]!r}" if user_asks else carried_task(self._previous_summary) or _NO_USER_TASK_SENTINEL
         previous_summary_note = ""
         if self._previous_summary:
-            previous_summary = redact_sensitive_text(self._previous_summary.strip())
+            previous_summary = redact_sensitive_text(self._carried_previous_summary().strip())
             previous_summary = elide(previous_summary, _FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS)
             previous_summary_note = (
                 "\n\n## Previous Summary Snapshot\n"
@@ -1016,24 +1021,58 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 return [*turns_to_summarize[:idx], *turns_to_summarize[idx + 1:]]
         return turns_to_summarize
 
-    # Tool names the session's model can call, when the host knows them; ``None`` (unknown) keeps every
-    # ``session_search`` recovery pointer. A pointer to a tool the model does not have sends it to a dead call.
-    available_tool_names: Optional[frozenset[str]] = None
+    # Reads the tool names the session's model can call now; the host binds it (``bind_tool_names``). Read at
+    # each compaction, not copied: the session's tool list changes after the compressor is built.
+    _tool_names_reader: Optional[Callable[[], Optional[frozenset[str]]]] = None
+
+    @property
+    def available_tool_names(self) -> Optional[frozenset[str]]:
+        """Tool names the session's model can call, when the host knows them; ``None`` (unknown) keeps every
+        ``session_search`` recovery pointer. A pointer to a tool the model does not have sends it to a dead call."""
+        reader = self._tool_names_reader
+        if reader is None:
+            return None
+        try:
+            names = reader()
+        except Exception:
+            logger.debug("could not read the session's tool names; keeping recovery pointers", exc_info=True)
+            return None
+        return None if names is None else frozenset(names)
+
+    @available_tool_names.setter
+    def available_tool_names(self, names: Optional[frozenset[str]]) -> None:
+        fixed = None if names is None else frozenset(names)
+        self._tool_names_reader = None if fixed is None else (lambda: fixed)
+
+    def bind_tool_names(self, reader: Optional[Callable[[], Optional[frozenset[str]]]]) -> None:
+        """Bind the host's live reader of the session's callable tool names; ``None`` unbinds (unknown)."""
+        self._tool_names_reader = reader
 
     def _session_search_available(self) -> bool:
+        """Whether recovery text may name ``session_search``: the tool is callable, or the toolset is unknown."""
         names = getattr(self, "available_tool_names", None)
         return names is None or "session_search" in names
 
-    def _recovery_session_id(self) -> str:
-        """The session id a ``session_search`` recovery pointer names; ``""`` (no pointer) without the tool."""
-        return (getattr(self, "_session_id", "") or "") if self._session_search_available() else ""
+    def _regate_recovery_text(self, text: str) -> str:
+        """*text*'s generated recovery footer and anchor trailer rewritten for the tools the session has now: a
+        prepared summary was written when the pass ran, maybe for another agent or a pre-gate build."""
+        return regate_recovery_text(text, self._session_id, self._session_search_available())
+
+    def _carried_previous_summary(self) -> str:
+        """The previous summary as this compaction reuses it (iterative prompt, fallback snapshot): without its
+        recovery footer, which names the earlier region's count and is rebuilt for this one, and with its anchor
+        trailer naming ``session_search`` only when the session can call it now."""
+        if not self._previous_summary:
+            return ""
+        text, _ = _strip_recovery_footer(self._previous_summary)
+        return gate_anchor_trailer(text, self._session_search_available())
 
     def _bounded_previous_summary(self) -> str:
         """The previous summary as the iterative prompt carries it: at most its share of the input cap."""
         if not self._previous_summary:
             return ""
         return self._bound_summary_input(
-            self._previous_summary, int(self._SUMMARY_INPUT_MAX_CHARS * _PREVIOUS_SUMMARY_INPUT_SHARE))
+            self._carried_previous_summary(), int(self._SUMMARY_INPUT_MAX_CHARS * _PREVIOUS_SUMMARY_INPUT_SHARE))
 
     def _turns_input_cap(self) -> int:
         """What the new turns may use of the input cap once the previous summary took its part."""
@@ -1041,21 +1080,30 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _demote_stale_tail_tools(self, messages: list[dict[str, Any]], tail_start: int) -> list[dict[str, Any]]:
         """Lean mode: demote stale tail tool results to recovery stubs (``demote_stale_tail_tools``)."""
-        result, demoted = demote_stale_tail_tools(messages, tail_start, self._recovery_session_id())
+        result, demoted = demote_stale_tail_tools(messages, tail_start, self._session_id,
+                                                  searchable=self._session_search_available())
         if demoted and not self.quiet_mode:
             logger.info("Lean tail: demoted %d stale tool result(s)", demoted)
         return result
 
     def _augment_summary_lean(self, summary: str, turns_to_summarize: list[dict[str, Any]]) -> str:
         """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
+        searchable = self._session_search_available()
         if getattr(self, "tail_mode", "lean") != "lean":
+            summary = self._regate_recovery_text(summary)
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
+        # A summarizer that repeats the previous summary's sections repeats its footer (the earlier region's
+        # count) and anchor trailer: drop the footer so this region's is built, and gate the trailer.
+        summary, _ = _strip_recovery_footer(summary)
+        summary = gate_anchor_trailer(summary, searchable)
         for heading, build in (
-            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
+            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(
+                turns_to_summarize, searchable=searchable))),
             (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
-            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(self._recovery_session_id(), len(turns_to_summarize))),
+            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(
+                self._session_id, len(turns_to_summarize), searchable=searchable)),
         ):
             if heading not in summary:
                 summary += build()

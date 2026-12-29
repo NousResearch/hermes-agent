@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.compaction.conversation_compression import _emit_aborted_attempt_telemetry, compress_context
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from tests.fakes.fake_llm_provider import Text
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -45,7 +45,7 @@ class _Agent:
     def _build_system_prompt(self, system_message):
         return system_message
 
-    def commit_memory_session(self, _messages):
+    def flush_memory_session(self, _messages):
         pass
 
 

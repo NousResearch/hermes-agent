@@ -563,15 +563,18 @@ def _gh_authenticated() -> bool:
     field, so ``--json authenticated`` exits 1 even when logged in. Availability is resolved
     through shutil.which (the same probe every other doctor tool check uses); an OS-level
     launch failure (a Store/MSIX shim, a deleted binary) reads as "not authenticated" rather
-    than crashing the Skills Hub check.
+    than crashing the Skills Hub check. ``gh auth status`` exits 1 when ANY stored account is
+    stale, so ``gh api user`` then asks whether the login gh really uses works.
     """
     from hermes_cli.doctor_tools import _safe_which
 
     if not _safe_which("gh"):
         return False
     try:
-        result = subprocess.run(["gh", "auth", "status"], capture_output=True, timeout=10, check=False)
-        return result.returncode == 0
+        return any(
+            subprocess.run(["gh", *args], capture_output=True, timeout=10, check=False).returncode == 0
+            for args in (("auth", "status"), ("api", "user", "--silent"))
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
 

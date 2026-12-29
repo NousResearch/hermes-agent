@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
+from hermes_cli.config_store import managed_key_refusal
 from hermes_cli.plugin_capabilities import _child_dict
 from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
@@ -46,7 +47,7 @@ from hermes_cli.plugins_cmd_install import (
     _read_manifest_for_install, cmd_install, dashboard_install_plugin,
 )
 from hermes_cli.plugins_cmd_listing import (
-    _filter_plugin_entries, _literal, cmd_list, cmd_show,
+    _entry_status, _filter_plugin_entries, _literal, cmd_list, cmd_show,
 )
 from hermes_cli.plugins_cmd_remove import (
     _marker_names, _remove_plugin_core, cmd_remove, dashboard_remove_user_plugin,
@@ -721,9 +722,6 @@ def _refuse_pinned_selection(changes, enabled: set, disabled: set, keys: set) ->
     *changes* (``(entry, enable)`` pairs): saving would report success and change nothing. *enabled* and
     *disabled* are the lists about to be saved, *keys* every discovered plugin key (:func:`_plugin_status`).
     A plugin that needs no list entry can still be switched through the list that is not pinned."""
-    from hermes_cli.config_store import managed_key_refusal
-    from hermes_cli.plugins_cmd_listing import _entry_status
-
     pinned_enabled, pinned_disabled = (managed_key_refusal(f"plugins.{name}", "change") for name in ("enabled", "disabled"))
     if not (pinned_enabled or pinned_disabled):
         return

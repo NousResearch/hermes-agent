@@ -10,10 +10,11 @@ import os
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import heredoc_scan_sources
+from approval.detection.git_options import GIT_GLOBAL_OPTIONS_WITH_VALUE
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
     _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
-    _nested_payloads, _normalize_command_for_detection, _shell_command_segment, _shell_segment_tokens,
+    _nested_payloads, _normalize_command_for_detection, _read_shell_word, _shell_command_segment, _shell_segment_tokens,
 )
 
 # Characters of projected payloads (env -S, -c, eval) the deny walk reads, per character of the command:
@@ -27,6 +28,16 @@ def _dequoted_escape(char: str, quote: str | None) -> str:
     if char == "\n":
         return ""
     return char if quote is None or char in '$`"\\' else "\\" + char
+
+
+def _git_subcommand_start(segment: str, pos: int) -> int:
+    """Where git's subcommand starts, past the global options after *pos* (`git -C <dir> --no-pager push`)."""
+    start, end, word = _read_shell_word(segment, pos)
+    while (option := _deobfuscate_shell_word_for_detection(word)).startswith("-"):
+        if option in GIT_GLOBAL_OPTIONS_WITH_VALUE:
+            _, end, _ = _read_shell_word(segment, end)
+        start, end, word = _read_shell_word(segment, end)
+    return start
 
 
 def _deny_projection_variants(command: str, capped: list[str]):
@@ -78,6 +89,11 @@ def _deny_projection_variants(command: str, capped: list[str]):
                 # Apply the existing text matching semantics only AFTER locating
                 # executable positions; never parse its rewritten quotes again.
                 yield _normalize_command_for_detection(candidate)
+            if os.path.basename(executable) == "git":
+                # `git -C <dir> push` is the `git push` a rule names; the spelling as typed is a candidate too.
+                subcommand = _git_subcommand_start(segment, end - start)
+                if segment[end - start:subcommand].strip():
+                    pending.append((f"{word} {segment[subcommand:]}", eval_depth))
             if os.path.basename(executable) == "env":
                 tokens = _shell_segment_tokens(segment, 0)
                 if tokens:

@@ -66,6 +66,35 @@ class TestMatchUserDenyRule:
         assert mod._match_user_deny_rule('git "sta tus"') is None
         assert mod._match_user_deny_rule(r'git "st\atus"') is None  # a backslash inside "..." stays
 
+def test_git_global_options_do_not_hide_the_denied_subcommand(deny_config, clean_env, monkeypatch):
+    """`git -C <dir> push` is the `git push` a rule names, under yolo too; the typed spelling still matches."""
+    monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", True)
+    deny_config(["git push --force*", "git push -f *"])
+    for command in (
+        "git -C /srv/repo push --force origin main",
+        "git -c push.default=simple push --force origin main",
+        "git --git-dir=/srv/repo.git --work-tree /srv/repo push -f origin main",
+        "git --no-pager push --force origin main",
+        "git '-C' \"/srv/my repo\" push --force origin main",
+        r"git -C /srv/my\ repo push --force origin main",
+        "git -C $(git rev-parse --show-toplevel) push --force origin main",
+        "cd /srv && sudo -E /usr/bin/git -C repo push --force origin main; true",
+        "bash -c 'git -C /srv/repo push --force'",
+    ):
+        result = mod.check_all_command_guards(command, "local")
+        assert result.get("user_deny") is True and result["approved"] is False, command
+    for command in (
+        "git -C /srv/repo push origin main", "git -C push --force", "git -c alias.x='push --force' status",
+        "git -C /srv/repo log --grep 'git push --force'", "git -C", "git --no-pager", "git log -C push --force",
+    ):
+        assert approval_floors._match_user_deny_rule(command) is None, command
+    deny_config(["git -C /srv/*"])
+    assert approval_floors._match_user_deny_rule("git -C /srv/repo status") == "git -C /srv/*"
+    deny_config(["/usr/bin/git push*"])
+    assert approval_floors._match_user_deny_rule("/usr/bin/git -C r push")
+    assert approval_floors._match_user_deny_rule("git -C r push") is None
+
+
 def test_deny_follows_executable_identity(deny_config, clean_env, monkeypatch):
     """Paths, prefixes and shell carriers cannot outrank an explicit deny."""
     commands = [

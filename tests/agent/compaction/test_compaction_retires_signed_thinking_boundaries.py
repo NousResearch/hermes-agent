@@ -1,4 +1,4 @@
-"""#139791 boundaries: which compactions retire signed thinking and which routes store none.
+"""#139791 boundaries: plugin engines, ``/compress here N``, and a compaction on a route that does not sign.
 
 See ``test_compaction_retires_signed_thinking_properties.py`` for the core property and its setup.
 """
@@ -9,10 +9,11 @@ from typing import Any
 
 from hypothesis import example as hypothesis_example, given, strategies as st
 
-from agent.anthropic_thinking_replay import rejected_thinking_fingerprints
 from agent.compaction.modes.manual import CompressRequest, compress_now
 from tests.fixtures.signed_thinking import (
-    KIMI, SETTINGS, TailEngine, blocks, committed, compact, example, history, kept_opaques, turns, wire_opaques)
+    ANTHROPIC, KIMI, MODEL, SETTINGS, TailEngine, blocks, committed, compact, example, history, kept_opaques, real_agent,
+    turns, wire_opaques)
+from tests.fixtures.storage_seed import seed_session
 
 
 @SETTINGS
@@ -47,13 +48,18 @@ def test_manual_compress_here_retires_its_verbatim_tail(data: Any, head_turns: i
 
 
 @SETTINGS
-@given(data=st.data(), before=st.integers(8, 12))
-def test_routes_without_signed_replay_store_nothing(data: Any, before: int) -> None:
-    """A route whose upstream does not sign replayed thinking keeps its own replay contract: compaction stores no
-    fingerprint for the session, so nothing is suppressed there or after a later switch to a signed route."""
-    old = data.draw(blocks("old", before))
+@given(data=st.data(), before=st.integers(8, 12), after=st.integers(0, 3))
+def test_compacting_on_an_unsigned_route_still_retires_for_a_later_signed_route(data: Any, before: int, after: int) -> None:
+    """Compacting while on a route that does not sign replayed thinking (Kimi) leaves that route's replay exactly as
+    an agent that never compacted builds it; once the session continues on a signed route (a model switch, or a
+    resume there), none of the kept blocks replay and every block produced after the boundary still does."""
+    old, new = data.draw(blocks("old", before)), data.draw(blocks("new", after))
     with example(base_url=KIMI) as (agent, store):
         compressed = compact(agent, history(old))
         assert committed(agent) and kept_opaques(compressed)
+        later = [*compressed, *turns(new, start=100)]
 
-        assert rejected_thinking_fingerprints(store, agent.session_id, persistence=store) == set()
+        seed_session(store, "never-compacted", "cli", model=MODEL)
+        assert wire_opaques(agent, later) == wire_opaques(real_agent(store, "never-compacted", base_url=KIMI), later)
+        signed = real_agent(store, agent.session_id, base_url=ANTHROPIC)
+        assert wire_opaques(signed, later) == [opaque for _, opaque in new]

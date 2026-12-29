@@ -45,18 +45,14 @@ def _fingerprint(block: Any) -> str | None:
     return hashlib.sha256(f"{kind}\0{payload}".encode("utf-8", "replace")).hexdigest()
 
 
-def signs_replayed_thinking(api_mode: Any, base_url: Any, model: Any) -> bool:
+def tracks_rejected_thinking(agent: Any) -> bool:
     """Signed-replay routes only (Anthropic and its cloud platforms, MiniMax): Kimi, DeepSeek and
     third-party routes keep their own replay contract and the one-request ``reasoning_details`` repair."""
     from agent.anthropic_thinking_policy import SIGNED_REPLAY_ROUTES, anthropic_thinking_route
 
-    return api_mode == "anthropic_messages" and anthropic_thinking_route(base_url, model) in SIGNED_REPLAY_ROUTES
-
-
-def tracks_rejected_thinking(agent: Any) -> bool:
-    """Whether ``agent``'s route signs replayed thinking (``signs_replayed_thinking``)."""
-    return signs_replayed_thinking(
-        getattr(agent, "api_mode", None), getattr(agent, "base_url", None), getattr(agent, "model", None))
+    return getattr(agent, "api_mode", None) == "anthropic_messages" and anthropic_thinking_route(
+        getattr(agent, "base_url", None), getattr(agent, "model", None)
+    ) in SIGNED_REPLAY_ROUTES
 
 
 def _sealed_details(message: Any) -> set[str]:
@@ -84,12 +80,16 @@ def rejected_thinking_fingerprints(session_db: Any, session_id: Any, *, persiste
 
 
 def session_rejected_thinking(holder: Any, session_db: Any, session_id: Any, *, persistence: Any = None) -> set[str]:
-    """``holder``'s in-memory fingerprints for ``session_id``, else the persisted ones. The in-memory
-    set is authoritative: it outlives a failed or disabled persist."""
+    """``holder``'s fingerprints for ``session_id``: the persisted ones merged into its in-memory set. The merge
+    keeps local entries whose persist failed, and picks up what another live client on the same session stored
+    (a compaction there commits in place, so the id never changes), so a later write-back carries the other
+    client's entries instead of erasing them. Merged into the cached set itself, which the compressor shares."""
+    persisted = rejected_thinking_fingerprints(session_db, session_id, persistence=persistence)
     cached = getattr(holder, "_anthropic_rejected_thinking", None)
     if isinstance(cached, tuple) and cached[0] == session_id:
+        cached[1].update(persisted)
         return cached[1]
-    return rejected_thinking_fingerprints(session_db, session_id, persistence=persistence)
+    return persisted
 
 
 def _bind(agent: Any, session_id: Any, rejected: set[str]) -> None:
@@ -230,7 +230,7 @@ def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
     return sum(strip_rejected_thinking(message, rejected) for message in api_messages)
 
 
-def thinking_retired_by_compaction(api_mode: Any, base_url: Any, model: Any, kept: list) -> set[str]:
+def thinking_retired_by_compaction(kept: list) -> set[str]:
     """The fingerprints a committed compaction retires: every signed block in the rows it kept.
 
     A signature binds the system prompt, the tools and every message before its block. Compaction
@@ -238,17 +238,17 @@ def thinking_retired_by_compaction(api_mode: Any, base_url: Any, model: Any, kep
     against a prefix the API never sees again, and preserved-thinking enforcement refuses the first
     one with a 400 (#139791). Retiring them through the same store the 400 recovery writes spares
     that failed request and its second full-prompt cache write; blocks produced after the boundary
-    still replay. Empty on routes that do not sign replayed thinking. Both commit paths use it: the
-    agent's ``compress_context`` and the gateway's ``session.mutate compress`` receipt."""
-    return _signed_fingerprints(kept) if signs_replayed_thinking(api_mode, base_url, model) else set()
+    still replay. Recorded whatever route compacts: a session that compacts on another provider and
+    switches back to a signed route would otherwise replay them, and the suppression itself stays
+    gated by the route each request is built for (``apply_rejected_thinking_suppression``). Both commit
+    paths use it: the agent's ``compress_context`` and the gateway's ``session.mutate compress`` receipt."""
+    return _signed_fingerprints(kept)
 
 
 def retire_thinking_at_compaction(agent: Any, kept: list) -> int:
     """Store ``thinking_retired_by_compaction`` for ``agent``'s session before its next request is
     built. Returns how many fingerprints were retired."""
-    if not tracks_rejected_thinking(agent):
-        return 0
-    current = _signed_fingerprints(kept)
+    current = thinking_retired_by_compaction(kept)
     if not current:
         return 0
     rejected = _rejected(agent)

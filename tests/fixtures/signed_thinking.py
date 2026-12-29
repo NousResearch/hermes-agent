@@ -119,12 +119,13 @@ def _profile() -> Iterator[Any]:
             store.close()
 
 
-def real_agent(store: Any, session_id: str, *, base_url: str = ANTHROPIC, engine: ContextEngine | None = None) -> Any:
+def real_agent(store: Any, session_id: str, *, base_url: str = ANTHROPIC, engine: ContextEngine | None = None,
+               api_mode: str = "anthropic_messages", provider: str = "anthropic") -> Any:
     """A real agent on ``session_id``; only its summary model call is replaced."""
     from run_agent import AIAgent
 
     agent = AIAgent(
-        api_key="sk-ant-test-loopback", base_url=base_url, provider="anthropic", api_mode="anthropic_messages",
+        api_key="sk-ant-test-loopback", base_url=base_url, provider=provider, api_mode=api_mode,
         model=MODEL, quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[],
         session_id=session_id, session_db=store, persistence=store,
     )

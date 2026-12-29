@@ -148,7 +148,7 @@ async def prepare_compress(authority, live, payload, prepared):
         'after_tokens': estimate_messages_tokens_rough(compressed), 'messages_removed': len(messages) - len(compressed)}
     # The receipt transaction stores the kept rows' signed thinking as retired, as ``compress_context`` does (#139791).
     from agent.anthropic_thinking_replay import thinking_retired_by_compaction
-    retired = thinking_retired_by_compaction(runtime.get('api_mode'), runtime.get('base_url'), model, compressed)
+    retired = thinking_retired_by_compaction(compressed)
     # The committed boundary is announced to the engine that compressed (``on_session_start``
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,

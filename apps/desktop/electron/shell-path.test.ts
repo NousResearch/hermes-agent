@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
 
 import { beforeEach, test } from 'vitest'
 
@@ -189,37 +192,43 @@ test('ensureLoginShellPath never rejects', async () => {
   assert.equal(result.applied, false)
 })
 
-test('the login-shell probe uses no POSIX-only expansion, so fish can run it (#107845)', async () => {
-  const calls: any[] = []
-  const execFileFn = fakeExecFile({ '-ilc': `${START}/opt/homebrew/bin:/usr/bin${END}` }, { calls })
-
-  await applyLoginShellPath({
-    env: { SHELL: '/opt/homebrew/bin/fish', PATH: '/usr/bin' },
-    platform: 'darwin',
-    execFileFn
-  })
-
-  const command = calls[0].args[1]
-  assert.ok(!command.includes('${'), `fish rejects bracketed variables: ${command}`)
-  assert.ok(command.includes('printenv PATH'))
+test('extractSentinelPath drops the newline that terminates the printed PATH', () => {
+  assert.equal(extractSentinelPath(`${START}/opt/homebrew/bin\n${END}`), '/opt/homebrew/bin')
 })
 
 // Runs the real probe under each login shell installed on this host. fish is the one the
 // unit tests above can't stand in for: it parses the command itself.
 const REAL_SHELLS = ['/bin/bash', '/bin/zsh', '/usr/bin/fish', '/usr/local/bin/fish', '/opt/homebrew/bin/fish']
 
+// Startup files would rewrite PATH and make the result depend on the host's profiles.
+const NO_STARTUP_FILES = { bash: ['--noprofile', '--norc'], zsh: ['-f'], fish: ['--no-config'] }
+
 for (const shell of REAL_SHELLS) {
   test.skipIf(process.platform === 'win32' || !existsSync(shell))(
-    `captureLoginShellPath resolves a colon-joined PATH from a real ${shell} login shell`,
+    `captureLoginShellPath resolves the exact PATH from a real ${shell} login shell`,
     async () => {
-      const captured = await captureLoginShellPath({
-        env: { ...process.env, SHELL: shell },
-        platform: process.platform
-      })
+      const home = mkdtempSync(join(tmpdir(), 'hermes-shell-path-'))
+      const path = `${join(home, 'dir with spaces')}:/usr/bin:/bin`
 
-      assert.ok(captured, `no sentinel captured from ${shell}`)
-      assert.ok(captured.includes(':'), `expected a colon-joined PATH from ${shell}, got ${captured}`)
-      assert.ok(!captured.includes(' /'), `PATH entries joined with spaces from ${shell}: ${captured}`)
+      const execFileFn = (file, args, options, callback) =>
+        execFile(
+          file,
+          [...NO_STARTUP_FILES[basename(shell)], ...args],
+          { ...options, env: { HOME: home, PATH: path } },
+          callback
+        )
+
+      try {
+        const captured = await captureLoginShellPath({
+          env: { SHELL: shell },
+          platform: process.platform,
+          execFileFn
+        })
+
+        assert.equal(captured, path)
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
     },
     20000
   )

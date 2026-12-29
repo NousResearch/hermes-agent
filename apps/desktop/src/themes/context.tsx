@@ -38,7 +38,6 @@ import {
   $backendCustomCSS,
   $backendProfileSkins,
   $backendThemes,
-  $backgroundSkinSwitch,
   $pendingSkinApply,
   localDisplaySkinProfile,
   skinConnectionOnScreen
@@ -805,22 +804,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  // A skin the gateway switched an agent to is that agent's, not a pick for the window: with no pick
-  // over it the live fallback already paints it, and a saved pick is replaced for that agent alone.
+  // A skin the gateway switched the focused agent to is that agent's, not a pick for the window: with
+  // no pick over it the live fallback already paints it, and a saved pick is replaced for it alone.
   const followBackendSkin = useCallback((name: string, profile: string) => {
-    const focused = profile === $focusedWindowProfile.get()
-
-    if (focused) {
-      setPreview(null)
-    }
+    setPreview(null)
 
     if (pickOver(profile, skinPref.stored(profile)) !== null) {
-      // Raw name: a background agent's skin is not in the registry until that agent is on screen.
-      skinPref.override(profile, RETIRED_SKINS.has(name) ? normalizeSkin(name) : name)
-
-      if (focused) {
-        setAppearanceState(readAppearance(profile))
-      }
+      const next = normalizeSkin(name)
+      skinPref.override(profile, next)
+      setAppearanceState(current => ({ ...current, themeName: next }))
     }
   }, [])
 
@@ -849,12 +841,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         $pendingSkinApply.set(null)
       }
     })
-    const stopBackground = $backgroundSkinSwitch.subscribe(change => {
-      if (change) {
-        followBackendSkin(change.name, change.profile)
-        $backgroundSkinSwitch.set(null)
-      }
-    })
     const stopPick = $pendingThemePick.subscribe(name => {
       if (name) {
         commitTheme(name, $focusedWindowProfile.get())
@@ -870,7 +856,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
     return () => {
       stopSkin()
-      stopBackground()
       stopPick()
       stopMode()
     }

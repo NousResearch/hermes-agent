@@ -7,9 +7,9 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { $backendThemes, __resetBackendSkinSync, ingestBackendSkin } from './backend-sync'
+import { $backendThemes, __resetBackendSkinSync, activateConnectionSkins, ingestBackendSkin } from './backend-sync'
 import { readableInk } from './color'
-import { skinPref, ThemeProvider, useTheme } from './context'
+import { exportedSkin, skinPref, ThemeProvider, useTheme } from './context'
 import { everforestTheme, midnightTheme } from './presets'
 import type { DesktopTheme } from './types'
 import { installUserTheme } from './user-themes'
@@ -188,30 +188,22 @@ describe("an agent's own backend skin versus the window-wide pick", () => {
     expect(painted()).toBe('nous')
   })
 
-  it("leaves an agent's pick alone when the stock skin it always had is edited", () => {
+  it("keeps the saved theme of agents that are not on screen, a namesake's on another gateway included", () => {
+    skinPref.assign('default', 'everforest')
     skinPref.assign('other', 'midnight', false)
     mount()
+    act(() => activateConnectionSkins('homelab'))
 
-    act(() => ingestBackendSkin({ name: 'default' }, { apply: true, background: true, profile: 'other' }))
-    show('other')
-    expect(painted()).toBe('midnight')
-  })
+    // A switch, and the first report of a profile served after the connect, look the same here.
+    for (const profile of ['work', 'other']) {
+      act(() => ingestBackendSkin({ name: 'mono' }, { apply: false, background: true, profile }))
+    }
 
-  it('replaces the saved pick of an agent switched while another one is on screen', () => {
-    skinPref.assign('default', 'everforest')
-    mount()
-
-    const mono = { name: 'mono', colors: {} }
-    act(() => ingestBackendSkin(mono, { apply: true, background: true, profile: 'work' }))
+    expect(exportedSkin('work', 'local')).toBe('everforest')
+    act(() => activateConnectionSkins('local'))
+    show('work')
     expect(painted()).toBe('everforest')
-    show('work')
-    expect(painted()).toBe('mono')
-
-    // An edit to that skin's file is not a switch: a pick made since then stays.
-    act(() => skinPref.assign('work', 'midnight', false))
-    show('default')
-    act(() => ingestBackendSkin(mono, { apply: true, background: true, profile: 'work' }))
-    show('work')
+    show('other')
     expect(painted()).toBe('midnight')
   })
 

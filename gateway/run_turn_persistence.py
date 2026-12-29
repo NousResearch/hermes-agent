@@ -15,7 +15,7 @@ import time
 import uuid
 from agent.i18n import t
 from agent.turn_facade_lease import STOPPED_BEFORE_START_EXIT
-from agent.turn_failure_copy import failed_turn_notice
+from agent.turn_failure_copy import failed_turn_notice, without_provider_text
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
@@ -116,8 +116,8 @@ class GatewayTurnPersistenceMixin:
         post-compression session_id propagation. Returns
         ``(response, _intentional_silence, agent_messages)``."""
         from gateway.run import (
-            _is_gateway_hidden_reasoning_incomplete_turn, _normalize_empty_agent_response,
-            _sanitize_gateway_final_response, _should_clear_resume_pending_after_turn,
+            _gateway_surface_passes_raw_text, _is_gateway_hidden_reasoning_incomplete_turn,
+            _normalize_empty_agent_response, _sanitize_gateway_final_response, _should_clear_resume_pending_after_turn,
         )
         response = agent_result.get("final_response") or ""
         # Hidden-reasoning-only retry exhaustion: the loop's sentinel text doubles as final_response
@@ -189,6 +189,9 @@ class GatewayTurnPersistenceMixin:
             # processed" lines are new inbound messages for its turn loop (#137027).
             if _notices_allowed:
                 response = _normalize_empty_agent_response(agent_result, response, history_len=len(history))
+            if not _gateway_surface_passes_raw_text(source.platform):
+                # Everybody in a chat reads the reply: the provider's own error text stays in the log.
+                response = without_provider_text(response, agent_result)
             response = _sanitize_gateway_final_response(source.platform, response)
 
         # The agent thread already updated the contextvar; propagate to SessionEntry + _save() only
@@ -1111,6 +1114,7 @@ class GatewayTurnPersistenceMixin:
             logger.debug("Failed to retain the refused user message after agent exception", exc_info=True)
         from agent.api_error_summary import ApiErrorSummaryMixin
         from agent.turn_failure_copy import content_policy_copy, provider_label_for
+        from gateway.run import _gateway_surface_passes_raw_text
         from gateway.session_results import record_unexecuted_failure
         if not automatic_notices_allowed(source):
             record_unexecuted_failure(t("gateway.errors.generic_failed"))
@@ -1118,9 +1122,11 @@ class GatewayTurnPersistenceMixin:
         turn_agent = getattr(self._session_state(session_key).turn, "agent", None)
         provider = getattr(turn_agent, "provider", None)
         label = provider_label_for(provider) if provider else "The provider"
-        return record_unexecuted_failure(
-            "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(e)),
-            "content_policy_blocked")
+        summary = ApiErrorSummaryMixin._summarize_api_error(e)
+        reply = record_unexecuted_failure("⚠️ " + content_policy_copy(label=label, summary=summary), "content_policy_blocked")
+        if _gateway_surface_passes_raw_text(source.platform):
+            return reply
+        return without_provider_text(reply, {"failed": True, "error": summary})
 
     def _hmwa_discard_stale_result(self, source, _quick_key, run_generation):
         """A newer run generation superseded this turn: drop its deferred post-delivery callback."""

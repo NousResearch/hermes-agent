@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, Literal, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Literal, Mapping, NamedTuple, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
 from agent.stream_max_lifetime import StreamLifetimeExceeded
@@ -715,6 +715,20 @@ def content_policy_copy(*, label: str, summary: str) -> str:
         f"{label}'s safety filter refused this request, so the model didn't answer. "
         f"{CONTENT_POLICY_NEXT_STEPS}\n\nProvider said: {summary}"
     )
+
+
+def without_provider_text(response: str, result: Mapping[str, Any]) -> str:
+    """A failed turn's reply without the provider's own words, for a chat that everybody in it reads:
+    the sentence and its next step stay, the quoted error (host names, account and request ids) does
+    not. Only the result's own ``error`` text is cut, so an answer delivered before the failure is
+    kept whole. The log, the CLI, Desktop, the API and webhooks keep the full reply."""
+    detail = str(result.get("error") or "").removeprefix("content_policy_blocked: ")
+    if not (response and detail and result.get("failed")):
+        return response
+    response = response.replace(f"\n\nProvider said: {detail}", "")
+    if result.get("failure_reason") == FailoverReason.billing.value:
+        response = response.replace(f": {detail}", ".", 1)  # "Billing or credits exhausted: <error>"
+    return response
 
 
 def short_detail(exc: Any, limit: int = 200) -> str:

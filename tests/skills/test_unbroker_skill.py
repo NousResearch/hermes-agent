@@ -464,6 +464,47 @@ def test_verification_link_from_messages_is_domain_scoped():
     assert emailer.link_from_messages([phish], broker) is None
 
 
+_SPOKEO_LINK = "https://www.spokeo.com/optout/verify/abc123"
+_VERIFICATION_LINK_ROWS = [
+    # (email text, link the CLI may hand to the browser)
+    ("About your spokeo.com request: https://other.example/optout/confirm?id=1", None),
+    ("spokeo.com https://other.example/verify?site=www.spokeo.com", None),
+    ("spokeo.com https://www.spokeo.com.other.example/optout/verify", None),
+    ("spokeo.com https://notspokeo.com/optout/verify", None),
+    ("spokeo.com https://www.spokeo.com@other.example/optout/verify", None),
+    ("spokeo.com https://other.example\\@www.spokeo.com/optout/verify", None),
+    ("spokeo.com https://other.example%2f.www.spokeo.com/optout/verify", None),
+    ("spokeo.com https:///optout/verify", None),
+    ("spokeo.com https://[www.spokeo.com/optout/verify", None),
+    (f"Confirm here: {_SPOKEO_LINK}", _SPOKEO_LINK),
+    (f"https://other.example/optout/verify first, then {_SPOKEO_LINK}", _SPOKEO_LINK),
+    (f"https://www.spokeo.com/about and {_SPOKEO_LINK}", _SPOKEO_LINK),
+    ("Open https://email.spokeo.com/c/abc to continue", "https://email.spokeo.com/c/abc"),
+    ("Finish at https://www.spokeo.com.", "https://www.spokeo.com."),
+]
+
+
+def test_verification_link_is_only_ever_on_the_brokers_own_host():
+    """An email is third-party text: naming the broker in its body or inside a URL must not make a link
+    on another host the broker's verification link, in the IMAP poll or in the pasted-text command."""
+    broker = brokers.get("spokeo")
+    with temp_env():
+        sid = _run(["intake", "--full-name", "Jane Q. Public", "--email", "jane@example.com",
+                    "--consent"])["subject_id"]
+        for text, expected in _VERIFICATION_LINK_ROWS:
+            message = {"from": "Someone <x@other.example>", "subject": "s", "date": "", "text": text}
+            hit = emailer.link_from_messages([message], broker)
+            assert (hit or {}).get("link") == expected, text
+            assert _run(["verify-link", sid, "spokeo", "--text", text])["verification_link"] == expected, text
+
+
+def test_verification_link_accepts_the_optout_address_domain():
+    broker = {"id": "x", "search": {"url": "https://www.x.example/"},
+              "optout": {"url": "https://www.x.example/optout", "email": "privacy@x-mail.example"}}
+    text = "Confirm: https://links.x-mail.example/confirm/1"
+    assert emailer.link_from_messages([{"from": "a@b.example", "text": text}], broker)["link"].endswith("/confirm/1")
+
+
 # --- ledger: follow-up scheduling + due queue ------------------------------------------------
 
 

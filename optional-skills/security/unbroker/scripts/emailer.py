@@ -23,7 +23,6 @@ import email.utils
 import imaplib
 import json
 import os
-import re
 import smtplib
 import ssl
 import time
@@ -299,22 +298,6 @@ def message_text(msg) -> str:
     return "\n".join(c for c in chunks if c)
 
 
-def _broker_domains(broker: dict) -> list[str]:
-    """Domains this broker legitimately mails from (site domains + optout email domain)."""
-    domains: list[str] = []
-    for section in ("optout", "search"):
-        url = ((broker.get(section) or {}).get("url")) or ""
-        m = re.search(r"https?://([^/]+)", url)
-        if m:
-            domains.append(m.group(1).lower().removeprefix("www."))
-    opt_email = (broker.get("optout") or {}).get("email")
-    if opt_email and "@" in opt_email:
-        domains.append(_domain(opt_email))
-    # strip subdomains to the registrable-ish tail (mailer.intelius.com -> intelius.com)
-    tails = {".".join(d.split(".")[-2:]) for d in domains if d}
-    return sorted(tails)
-
-
 def fetch_recent(env: dict | None = None, since_days: int = 3, limit: int = 30,
                  _imap_factory=None) -> list[dict]:
     """Fetch recent inbox messages: [{from, subject, date, text}], newest first."""
@@ -363,7 +346,7 @@ def link_from_messages(messages: list[dict], broker: dict) -> dict | None:
     A message is only considered if its From domain OR any contained link matches
     the broker's own domains; the link itself must pass the anti-phishing scorer.
     """
-    domains = _broker_domains(broker)
+    domains = email_modes.broker_domains(broker)
     for m in messages:
         sender = (m.get("from") or "").lower()
         text = m.get("text") or ""

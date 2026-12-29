@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import legal
 import paths
@@ -46,31 +47,52 @@ def render_request_draft(broker: dict, fields: dict, kind: str = "generic",
     return fp
 
 
+def broker_domains(broker: dict) -> list[str]:
+    """Domains this broker legitimately mails from (site domains + optout email domain)."""
+    domains: list[str] = []
+    for section in ("optout", "search"):
+        url = ((broker.get(section) or {}).get("url")) or ""
+        m = re.search(r"https?://([^/]+)", url)
+        if m:
+            domains.append(m.group(1).lower().removeprefix("www."))
+    opt_email = (broker.get("optout") or {}).get("email")
+    if opt_email and "@" in opt_email:
+        domains.append(opt_email.rsplit("@", 1)[-1].lower())
+    # strip subdomains to the registrable-ish tail (mailer.intelius.com -> intelius.com)
+    tails = {".".join(d.split(".")[-2:]) for d in domains if d}
+    return sorted(tails)
+
+
+def _on_broker_domain(link: str, domains: list[str]) -> bool:
+    """True when the link's host is one of the broker's domains or a subdomain of one.
+
+    The host is what a browser would open, so a spelling that parsers read differently
+    (a backslash, a host with other characters) never counts.
+    """
+    try:
+        host = (urlsplit(link).hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if "\\" in link or not re.fullmatch(r"[a-z0-9.-]+", host):
+        return False
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
 def extract_verification_link(email_body: str, broker: dict | None = None) -> str | None:
     """Return the most likely opt-out/verification link from an email body.
 
-    Anti-phishing: a link is only returned if its URL matches an opt-out hint
-    and/or the broker's own domain; arbitrary links score 0 and are ignored.
+    Anti-phishing: a link is only returned if its host is on one of the broker's own
+    domains; an opt-out hint in the URL ranks it higher. The broker's name elsewhere in
+    a URL, or in the email text, never makes a link on another host eligible.
     """
-    candidates = _LINK_RE.findall(email_body or "")
-    if not candidates:
-        return None
-
-    domain = ""
-    if broker:
-        url = (broker.get("optout") or {}).get("url") or (broker.get("search") or {}).get("url") or ""
-        m = re.search(r"https?://([^/]+)", url)
-        if m:
-            domain = m.group(1).replace("www.", "")
-
+    domains = broker_domains(broker or {})
     best_score, best_link = 0, None
-    for link in candidates:
-        low = link.lower()
-        score = 0
-        if any(h in low for h in _VERIFY_HINTS):
+    for link in _LINK_RE.findall(email_body or ""):
+        if not _on_broker_domain(link, domains):
+            continue
+        score = 3
+        if any(h in link.lower() for h in _VERIFY_HINTS):
             score += 2
-        if domain and domain in low:
-            score += 3
         if score > best_score:
             best_score, best_link = score, link
     return best_link

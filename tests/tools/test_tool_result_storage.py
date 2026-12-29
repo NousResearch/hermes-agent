@@ -707,11 +707,48 @@ class TestSpillover:
             outside.write_text("secret", encoding="utf-8")
             os.symlink(outside, tmp_path / ".hermes" / "cache" / "pruned" / link_name)
 
+        # Timestamp typo carrying the oldest archive's digest keeps that digest match first before the 5-item cap.
         win_req = "C:\\Users\\alice\\.hermes\\cache\\pruned\\" + re.sub(
             r"_\d{8}T\d{6}Z_", "_20990101T000000Z_", os.path.basename(paths[0]))
         fields = expired_archive_fields(win_req)
-        assert "expired" not in fields and fields["archive_candidates"] == list(reversed(paths[-5:]))
+        assert "expired" not in fields
+        assert fields["archive_candidates"] == [paths[0], *reversed(paths[-4:])]
+        assert "only matched by call ID" not in fields["hint"]
         assert all(link_name not in c for c in fields["archive_candidates"])
+
+        # When neither stem nor digest matches, weaker call-ID matches sort newest-first and say so.
+        wrong_digest = re.sub(r"_[0-9a-f]{16}\.txt$", "_0000000000000000.txt", win_req)
+        weak = expired_archive_fields(wrong_digest)
+        assert "expired" not in weak and weak["archive_candidates"] == list(reversed(paths[-5:]))
+        assert "only matched by call ID" in weak["hint"]
+
+    def test_repeated_spillover_call_id_ranks_strong_matches_and_flags_id_only_hint(self):
+        from tools.builtin.files.tool import read_file_tool
+
+        paths = []
+        for i in range(7):
+            path = extract_persisted_path(
+                maybe_persist_tool_result(f"session {i} output\n" * 400, "terminal", "call_0", env=None, threshold=1_000))
+            assert path
+            os.utime(path, (20_000 + i, 20_000 + i))
+            paths.append(path)
+
+        # Exact-stem (wrong extension) on the oldest file ranks it first ahead of newer same-ID spills.
+        wrong_ext = paths[0][:-4] + ".json"
+        strong_reply = json.loads(read_file_tool(wrong_ext, task_id="t_repeat_strong"))
+        assert "expired" not in strong_reply
+        assert strong_reply["archive_candidates"] == [paths[0], *reversed(paths[-4:])]
+        assert "only matched by call ID" not in strong_reply["hint"]
+        assert "session 0 output" in json.loads(
+            read_file_tool(strong_reply["archive_candidates"][0], task_id="t_repeat_open"))["content"]
+
+        # Call-ID-only miss (wrong digest across sessions sharing call_0) warns that matches may be unrelated.
+        wrong_digest = re.sub(r"_[0-9a-f]{16}\.txt$", "_0000000000000000.txt", paths[0])
+        weak_reply = json.loads(read_file_tool(wrong_digest, task_id="t_repeat_weak"))
+        assert "expired" not in weak_reply
+        assert weak_reply["archive_candidates"] == list(reversed(paths[-5:]))
+        assert "only matched by call ID" in weak_reply["hint"]
+        assert "unrelated" in weak_reply["hint"]
 
 # ── recovery hint in the persisted preview ────────────────────────────
 

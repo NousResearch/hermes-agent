@@ -29,7 +29,6 @@ else a copy in the sandbox temp dir; (3) ``enforce_turn_budget``.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 import logging
 import math
@@ -313,76 +312,92 @@ _ARCHIVE_PATH_RE = re.compile(r"(?:^|[/\\])(spillover|hermes-results|pruned)[/\\
 _ARCHIVE_KIND_SUBDIRS = {"pruned": PRUNED_SUBDIR, "spillover": SPILLOVER_SUBDIR}
 _MAX_ARCHIVE_CANDIDATES = 5
 _ARCHIVE_EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
-_SPILLOVER_DIGEST_RE = re.compile(r"_(?P<digest>[0-9a-f]{16})(?:_[0-9a-f]{32})?$")
+_ARCHIVE_DIGEST_RE = re.compile(r"_(?P<digest>[0-9a-f]{16})(?:_[0-9a-f]{32})?$")
 _PRUNED_ID_RE = re.compile(
     r"^(?:(?P<session>.+)_)?\d{6,8}T\d{4,6}Z?_(?:.*?_)?(?P<short_id>[0-9a-f]{8})"
     r"(?:_\d{1,3})?(?:_[0-9a-f]{10,32}){0,3}(?:\.[A-Za-z0-9]{1,8})?$"
 )
+_STRONG_CANDIDATE_RANK = 2
 
 
-def _archive_candidate_matcher(kind: str, basename: str):
-    """Return a predicate matching sibling archive filenames in *kind* for a miscopied *basename*."""
+def _archive_candidate_ranker(kind: str, basename: str):
+    """Return a scorer ranking sibling archive filenames in *kind* for a miscopied *basename*:
+    4 = exact stem, 3 = matching 16-hex digest, 2 = matching digest prefix, 1 = call-ID-only, 0 = no match."""
     req_stem = _ARCHIVE_EXT_RE.sub("", basename)
     if not req_stem:
         return None
+    req_dm = _ARCHIVE_DIGEST_RE.search(req_stem)
+    req_digest = req_dm.group("digest") if req_dm else ""
     if kind == "pruned":
         m = _PRUNED_ID_RE.match(basename)
         req_key = (m.group("session") or "", m.group("short_id")) if m else None
 
-        def _match_pruned(name: str) -> bool:
-            if _ARCHIVE_EXT_RE.sub("", name) == req_stem:
-                return True
+        def _rank_pruned(name: str) -> int:
+            cand_stem = _ARCHIVE_EXT_RE.sub("", name)
+            if cand_stem == req_stem:
+                return 4
             cand = _PRUNED_ID_RE.match(name) if req_key is not None else None
-            return cand is not None and (cand.group("session") or "", cand.group("short_id")) == req_key
-        return _match_pruned
+            if cand is None or (cand.group("session") or "", cand.group("short_id")) != req_key:
+                return 0
+            cand_dm = _ARCHIVE_DIGEST_RE.search(cand_stem) if req_digest else None
+            return 3 if cand_dm is not None and cand_dm.group("digest") == req_digest else 1
+        return _rank_pruned
 
-    rm = _SPILLOVER_DIGEST_RE.search(req_stem)
-    req_id = req_stem[:rm.start()] if rm else req_stem
+    req_id = req_stem[:req_dm.start()] if req_dm else req_stem
 
-    def _match_spillover(name: str) -> bool:
+    def _rank_spillover(name: str) -> int:
         cand_stem = _ARCHIVE_EXT_RE.sub("", name)
         if cand_stem == req_stem:
-            return True
-        cm = _SPILLOVER_DIGEST_RE.search(cand_stem)
+            return 4
+        cm = _ARCHIVE_DIGEST_RE.search(cand_stem)
         cand_id = cand_stem[:cm.start()] if cm else cand_stem
+        cand_digest = cm.group("digest") if cm else ""
         if cand_id and (cand_id == req_id or cand_id == req_stem):
-            return True
-        return bool(cand_id and cm and req_stem.startswith(cand_id + "_")
-                    and len(tail := req_stem[len(cand_id) + 1:]) >= 6 and cm.group("digest").startswith(tail))
-    return _match_spillover
+            return 3 if req_digest and cand_digest == req_digest else 1
+        if (cand_id and cand_digest and req_stem.startswith(cand_id + "_")
+                and len(tail := req_stem[len(cand_id) + 1:]) >= 6 and cand_digest.startswith(tail)):
+            return 2
+        return 0
+    return _rank_spillover
 
 
-def _find_archive_candidates(kind: str, basename: str) -> list[str]:
-    """Up to 5 readable sibling archive paths inside this home's archive dir, newest first."""
+def _find_archive_candidates(kind: str, basename: str) -> tuple[list[str], bool]:
+    """Up to 5 readable sibling archive paths inside this home's archive dir, strongest then newest first,
+    along with whether any returned candidate matched the exact stem or content digest."""
     subdir = _ARCHIVE_KIND_SUBDIRS.get(kind)
     backend = _archive_backend() if subdir and basename not in (".", "..") else None
-    matcher = _archive_candidate_matcher(kind, basename) if backend is not None else None
-    if subdir is None or matcher is None:
-        return []
+    ranker = _archive_candidate_ranker(kind, basename) if backend is not None else None
+    if subdir is None or ranker is None:
+        return [], False
     home = hermes_constants.get_hermes_home()
     archive_dir = home / subdir
-    scored: list[tuple[int, str, str]] = []
+    scored: list[tuple[int, int, str, str]] = []
     try:
         if not archive_dir.is_dir() or not archive_dir.resolve().is_relative_to(home.resolve()):
-            return []
+            return [], False
         with os.scandir(archive_dir) as entries:
             for entry in entries:
                 name = entry.name
                 if (name == basename or not name.endswith((".json", ".txt"))
-                        or not _ARCHIVE_NAME_RE.fullmatch(name) or not matcher(name)):
+                        or not _ARCHIVE_NAME_RE.fullmatch(name) or not (rank := ranker(name))):
                     continue
                 try:
                     info = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
                 if stat.S_ISREG(info.st_mode):
-                    scored.append((info.st_mtime_ns, name, str(archive_dir / name)))
+                    scored.append((rank, info.st_mtime_ns, name, str(archive_dir / name)))
     except OSError:
-        return []
-    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    if backend == "local":
-        return [host_path for _, _, host_path in scored[:_MAX_ARCHIVE_CANDIDATES]]
-    return list(itertools.islice((shown for _, _, host_path in scored if (shown := _archive_stub_path(host_path))), _MAX_ARCHIVE_CANDIDATES))
+        return [], False
+    scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    picked: list[tuple[int, str]] = []
+    for rank, _, _, host_path in scored:
+        shown = host_path if backend == "local" else _archive_stub_path(host_path)
+        if shown:
+            picked.append((rank, shown))
+            if len(picked) == _MAX_ARCHIVE_CANDIDATES:
+                break
+    return [path for _, path in picked], any(rank >= _STRONG_CANDIDATE_RANK for rank, _ in picked)
 
 
 def expired_archive_fields(path: str) -> dict:
@@ -391,12 +406,20 @@ def expired_archive_fields(path: str) -> dict:
     match = _ARCHIVE_PATH_RE.search(path) if isinstance(path, str) else None
     if match is None:
         return {}
-    if (candidates := _find_archive_candidates(match.group(1), match.group(2))):
-        return {"archive_candidates": candidates, "hint": (
+    candidates, has_strong_match = _find_archive_candidates(match.group(1), match.group(2))
+    if candidates:
+        hint = (
             "No archive exists at that exact path; the filename may have been miscopied "
-            "(for example, a wrong timestamp or extension). A saved result for this call may "
-            "still exist at archive_candidates — try read_file on a candidate path before "
-            "re-running the original tool.")}
+            "(for example, a wrong timestamp or extension). A matching saved result may "
+            "still exist at archive_candidates — try read_file on the top candidate before "
+            "re-running the original tool."
+            if has_strong_match else
+            "No archive exists at that exact path; archive_candidates only matched by call ID "
+            "(not exact filename stem or content digest). Different sessions or resumed runs "
+            "can reuse a call ID with unrelated output, so inspect any candidate with read_file "
+            "to verify its content before relying on it."
+        )
+        return {"archive_candidates": candidates, "hint": hint}
     return {"expired": True, "hint": (
             "This was a persisted tool result archive and it has expired (pruned with its "
             "session or by the cache sweep); the full output is no longer recoverable. Inspect "

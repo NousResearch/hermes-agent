@@ -43,9 +43,14 @@ class Indicator:
 
 # Calls that turn encoded or compressed data back into code. Names only decoders: a plain
 # ``.decode()`` or ``encoding=`` is on ordinary subprocess lines.
-DECODERS = (r"base64\.(?:b64decode|decodebytes|urlsafe_b64decode|b85decode|a85decode|b32decode|b16decode)"
-            r"|bytes\.fromhex|binascii\.(?:unhexlify|a2b_\w+)|codecs\.decode"
+DECODERS = (r"base64\.(?:b64decode|decodebytes|urlsafe_b64decode|standard_b64decode"
+            r"|b85decode|a85decode|z85decode|b32decode|b32hexdecode|b16decode)"
+            r"|(?:bytes|bytearray)\.fromhex|binascii\.(?:unhexlify|a2b_\w+)|codecs\.decode"
             r"|(?:zlib|gzip|bz2|lzma)\.decompress")
+
+# The builtin exec/eval, not the tail of ``literal_eval(`` or a method such as ``model.eval(``.
+# In a script held in a string the name can follow an escape, as in ``"import x\nexec(...)"``.
+EXEC_CALL = r"(?:(?<![\w.])|\\[nrt]|builtins[\W_]{0,4}\.)(?:exec|eval)\("
 
 INDICATORS = (
     Indicator(
@@ -53,12 +58,15 @@ INDICATORS = (
         "Decoded or decompressed data passed directly to exec/eval — the signature of hidden "
         "credential-stealing payloads.",
         (re.compile(DECODERS, re.IGNORECASE),
-         re.compile(r"exec\(|eval\(", re.IGNORECASE)),
+         re.compile(EXEC_CALL, re.IGNORECASE)),
     ),
     Indicator(
         "### 🚨 CRITICAL: exec/eval looked up by name on builtins",
         "Fetching exec or eval from builtins with a string hides the call from a search for it.",
-        (re.compile(r"getattr\(\s*(?:__builtins__|builtins)\s*,\s*[\"'](?:exec|eval)[\"']"),),
+        # ``__builtins__`` is a dict in an imported module, so the dict lookups count too.
+        (re.compile(
+            r"getattr\(\s*(?:__builtins__|builtins|__import__\(\s*[\"']builtins[\"']\s*\))\s*,\s*[\"'](?:exec|eval)[\"']"
+            r"|(?:__builtins__|builtins\.__dict__)(?:\s*\[\s*|\.get\(\s*)[\"'](?:exec|eval)[\"']"),),
     ),
     Indicator(
         "### 🚨 CRITICAL: subprocess with encoded/obfuscated command",

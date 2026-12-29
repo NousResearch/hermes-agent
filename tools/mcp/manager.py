@@ -70,8 +70,14 @@ def _discovery_connect_concurrency() -> int:
     return raw
 
 
-def _record_connect_failure(server_name: str, retry_after: Optional[float] = None,
-                            config: Optional[Mapping[str, Any]] = None) -> None:
+def _record_connect_failure(
+    server_name: str,
+    retry_after: Optional[float] = None,
+    config: Optional[Mapping[str, Any]] = None,
+    *,
+    retry_identity: Optional[_models.TransportIdentity] = None,
+    rate_limited: bool = False,
+) -> None:
     """Stamp a geometric, capped retry cooldown after a failed connect (under ``_lock``); a rate-limited
     server's ``retry_after`` extends it so no discovery pass or lazy connect asks again before then. That
     extension remembers the endpoint (*config*) that asked for it: it does not hold a different one."""
@@ -81,7 +87,10 @@ def _record_connect_failure(server_name: str, retry_after: Optional[float] = Non
     backoff = min(_models._CONNECT_RETRY_BASE_BACKOFF_SEC * (2 ** (n - 1)), _models._CONNECT_RETRY_MAX_BACKOFF_SEC)
     retry_after = min(retry_after or 0.0, _models._PARKED_RETRY_INTERVAL)  # the recorder's one Retry-After cap
     _store.connect_retry_after[key] = time.monotonic() + max(backoff, retry_after)
-    if retry_after > 0 and config is not None:
+    scoped = retry_after > 0 or rate_limited
+    if scoped and retry_identity is not None:
+        _store.connect_retry_identity[key] = retry_identity
+    elif scoped and config is not None:
         _store.connect_retry_identity[key] = _models.ServerSpec.from_config(server_name, config).transport_identity
     else:
         _store.connect_retry_identity.pop(key, None)
@@ -254,21 +263,28 @@ def _resolve_server_lazy(name: str, config: dict) -> bool:
     return _parse_boolish(config.get("lazy", False), default=False)
 
 
-def _retry_after_from_error(exc: Optional[BaseException]) -> Optional[float]:
+def _rate_limit_from_error(
+    exc: Optional[BaseException],
+) -> tuple[Optional[float], Optional[_models.TransportIdentity], bool]:
     if exc is None:
-        return None
-    return next((node.retry_after for node in _errors._iter_exception_nodes(exc)
-                 if isinstance(node, _errors.McpRateLimitedError)), None)
+        return None, None, False
+    node = next((n for n in _errors._iter_exception_nodes(exc)
+                 if isinstance(n, _errors.McpRateLimitedError)), None)
+    if node is None:
+        return None, None, False
+    wait = max(0.0, node.retry_at - time.monotonic()) if node.retry_at is not None else node.retry_after
+    return wait, node.retry_identity, True
 
 
 def _note_connect_failure(name: str, exc: BaseException, config: Optional[Mapping[str, Any]] = None) -> str:
     """Record a failed connect of *config* (under ``_lock``): error text for status, cooldown stamp."""
     message = _errors._format_connect_error(exc)
+    retry_after, retry_identity, rate_limited = _rate_limit_from_error(exc)
     with _store.lock:
         key = _server_key(name)
         _store.connecting.discard(key)
         _store.connect_errors[key] = message
-        _record_connect_failure(name, _retry_after_from_error(exc), config)
+        _record_connect_failure(name, retry_after, config, retry_identity=retry_identity, rate_limited=rate_limited)
     return message
 
 
@@ -428,12 +444,9 @@ async def _discover_and_register_server(
         if can_park and _adopt_server(name, server, aborted=aborted):
             pass
         elif server is not None:
-            try:
-                await server.shutdown(timeout=_DISCOVERY_TEARDOWN_TIMEOUT)
-            except asyncio.CancelledError:
-                # Tearing down the timed-out connect re-raises its cancel; nothing cancelled this task.
-                if rate_limited is None or getattr(current, "cancelling", lambda: 1)():
-                    raise
+            await server.shutdown(timeout=_DISCOVERY_TEARDOWN_TIMEOUT)
+        if timed_out and server is not None:
+            rate_limited = server._rate_limit_error() or rate_limited
         if rate_limited is not None:
             raise rate_limited from exc
         raise
@@ -685,12 +698,16 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
                          if (rl := srv._rate_limit_error()) is not None),
                         None,
                     )
-                    if claimed_rl is not None and (err is None or _retry_after_from_error(err) is not None):
+                    retry_after, retry_identity, rate_limited = _rate_limit_from_error(err)
+                    if claimed_rl is not None and (err is None or rate_limited):
                         err = claimed_rl
+                        retry_after, retry_identity, rate_limited = _rate_limit_from_error(err)
                     msg = _errors._format_connect_error(err) if err is not None else f"Connection attempt {how} during discovery"
                     _store.connecting.discard(key)
                     _store.connect_errors.setdefault(key, msg)
-                    _record_connect_failure(_sn, _retry_after_from_error(err), new_servers.get(_sn))
+                    _record_connect_failure(
+                        _sn, retry_after, new_servers.get(_sn),
+                        retry_identity=retry_identity, rate_limited=rate_limited)
         raise
     finally:
         if _was_interrupted:

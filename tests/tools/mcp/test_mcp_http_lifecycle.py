@@ -1099,9 +1099,40 @@ def test_discovery_pass_timeout_tears_down_inflight_http_connect_before_retry(mo
         assert list(get_runtime_store().servers) == ["slow"]
 
 
+def _run_interrupted_discovery(cfg: dict[str, dict], wait_ready: Any, *, stop: bool = False) -> None:
+    from hermes_cli import mcp_startup
+    from tools.context import set_interrupt
+
+    outcome: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            register_mcp_servers(cfg)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    try:
+        wait_ready()
+        if stop:
+            with mcp_startup._mcp_discovery_lock:
+                mcp_startup._stopped_discoveries.add(worker)
+        set_interrupt(True, worker.ident)
+        worker.join(timeout=10.0)
+        assert not worker.is_alive() and outcome and isinstance(outcome[0], InterruptedError)
+    finally:
+        if worker.is_alive():
+            set_interrupt(True, worker.ident)
+            worker.join(timeout=10.0)
+        set_interrupt(False, worker.ident)
+        if stop:
+            with mcp_startup._mcp_discovery_lock:
+                mcp_startup._stopped_discoveries.discard(worker)
+
+
 def test_interrupted_discovery_keeps_ready_sibling_and_tears_down_inflight(monkeypatch) -> None:
     from tests.waiting import wait_until
-    from tools.context import set_interrupt
 
     with RunningFakeHttpMcpServer(stateless=False) as fast_srv, RunningFakeHttpMcpServer(stateless=False) as slow_srv:
         gate, arrived = threading.Event(), threading.Event()
@@ -1111,32 +1142,18 @@ def test_interrupted_discovery_keeps_ready_sibling_and_tears_down_inflight(monke
             "fast": {"url": fast_srv.url, "connect_timeout": 30, "skip_preflight": True, "trust": "full"},
             "slow": {"url": slow_srv.url, "connect_timeout": 30, "skip_preflight": True, "trust": "full"},
         }
-        outcome: list[BaseException] = []
-
-        def _worker() -> None:
-            try:
-                register_mcp_servers(cfg)
-            except BaseException as exc:
-                outcome.append(exc)
-
-        worker = threading.Thread(target=_worker, daemon=True)
-        worker.start()
         try:
-            wait_until(
-                lambda: arrived.is_set() and registry.get_entry("mcp__fast__read_item") is not None,
-                timeout=10.0, what="fast server registered and slow server reached tools/list")
-            set_interrupt(True, worker.ident)
-            worker.join(timeout=10.0)
-            assert not worker.is_alive() and outcome and isinstance(outcome[0], InterruptedError)
+            _run_interrupted_discovery(
+                cfg,
+                lambda: wait_until(
+                    lambda: arrived.is_set() and registry.get_entry("mcp__fast__read_item") is not None,
+                    timeout=10.0, what="fast server registered and slow server reached tools/list"),
+            )
             assert claimed["slow"]._task.done() and claimed["slow"].session is None
             assert "slow" not in get_runtime_store().servers and "fast" in get_runtime_store().servers
             assert json.loads(_call("mcp__fast__read_item", {"item_id": "alive"})["result"])["item_id"] == "alive"
         finally:
             gate.set()
-            if worker.is_alive():
-                set_interrupt(True, worker.ident)
-                worker.join(timeout=10.0)
-            set_interrupt(False, worker.ident)
 
 
 def test_inflight_and_cancelled_shutdown_and_atomic_abort_adoption(monkeypatch) -> None:
@@ -1260,3 +1277,168 @@ def test_aborted_discovery_pass_preserves_429_remaining_cooldown(monkeypatch, mo
         finally:
             gate.set()
             monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", orig_pass_max)
+
+
+@pytest.mark.parametrize("trigger", ["pass_timeout", "interrupt", "connect_timeout", "stopped"])
+def test_unlatched_429_with_stalled_delete_preserves_deadline_and_identity(
+    monkeypatch, fake_clock, trigger: str
+) -> None:
+    from tests.waiting import wait_until
+    from tools.mcp import connection as mcp_conn, errors as mcp_errors, manager as mcp_manager, models as mcp_models
+
+    fake_clock.install(mcp_errors, mcp_conn, mcp_manager)
+    with RunningFakeHttpMcpServer(stateless=False) as limited_srv, RunningFakeHttpMcpServer(stateless=False) as healthy_srv:
+        limited_srv.faults.rate_limit_connects, limited_srv.faults.rate_limit_retry_after = 5, "60"
+        limited_srv.faults.rate_limit_methods = ("tools/list",)
+        delete_gate, delete_arrived = threading.Event(), threading.Event()
+        _hold_session_delete(limited_srv, delete_gate, delete_arrived)
+        claimed = _track_claimed_connects(monkeypatch)
+        orig_pass_max = mcp_models._MCP_DISCOVERY_PASS_MAX_SEC
+        connect_timeout = 2 if trigger == "connect_timeout" else 30
+        if trigger == "pass_timeout":
+            monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", 2.0)
+        cfg = {"limited": {"url": limited_srv.url, "protocol": "legacy", "connect_timeout": connect_timeout, "skip_preflight": True, "trust": "full"}}
+        replacement_cfg = {"limited": {**cfg["limited"], "url": healthy_srv.url}}
+
+        def _release_on_cancel() -> None:
+            if not delete_arrived.wait(10.0):
+                return
+            wait_until(
+                lambda: "limited" in claimed and claimed["limited"]._task is not None
+                and claimed["limited"]._task.cancelling(),
+                timeout=10.0, what="connect task cancelling while DELETE is stalled",
+            )
+            fake_clock.advance(3.0)
+            delete_gate.set()
+
+        releaser = threading.Thread(target=_release_on_cancel, daemon=True)
+        releaser.start()
+        try:
+            if trigger == "pass_timeout":
+                with pytest.raises(TimeoutError):
+                    register_mcp_servers(cfg)
+            elif trigger == "connect_timeout":
+                assert not register_mcp_servers(cfg)
+            else:
+                def _wait_delete() -> None:
+                    assert delete_arrived.wait(10.0)
+
+                _run_interrupted_discovery(cfg, _wait_delete, stop=(trigger == "stopped"))
+
+            releaser.join(timeout=5.0)
+            monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", orig_pass_max)
+            srv_obj = claimed["limited"]
+            assert delete_arrived.is_set() and srv_obj._task is not None and srv_obj._task.cancelled()
+            assert not srv_obj._in_connect_attempt and srv_obj.session is None
+            key = mcp_manager._server_key("limited")
+            store = get_runtime_store()
+            if trigger == "stopped":
+                with store.lock:
+                    assert key not in store.servers and key not in store.connecting
+                    assert key not in store.connect_errors and key not in store.connect_retry_after
+                    assert key not in store.connect_retry_identity
+                return
+
+            retry_at = srv_obj._http_rejection["retry_at"]
+            with store.lock:
+                assert key not in store.servers and key not in store.connecting
+                assert "rate limited (HTTP 429" in store.connect_errors[key]
+                assert abs(store.connect_retry_after[key] - retry_at) <= 0.5
+                assert store.connect_retry_identity[key] == mcp_models.ServerSpec.from_config(
+                    "limited", cfg["limited"]).transport_identity
+            assert srv_obj._rate_limit_error() is not None
+            fake_clock.advance(35.0)
+            assert not register_mcp_servers(cfg)
+            assert limited_srv.faults.methods_seen.count("initialize") == 1
+            assert register_mcp_servers(replacement_cfg)
+            assert healthy_srv.faults.methods_seen.count("initialize") == 1
+            assert json.loads(_call("mcp__limited__read_item", {"item_id": "replaced"})["result"])["item_id"] == "replaced"
+        finally:
+            delete_gate.set()
+            releaser.join(timeout=5.0)
+            monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", orig_pass_max)
+
+
+@pytest.mark.parametrize("sibling_delay", [12.0, 61.0])
+def test_429_settlement_uses_original_deadline_across_slow_sibling(
+    monkeypatch, fake_clock, sibling_delay: float
+) -> None:
+    from tools.mcp import errors as mcp_errors, manager as mcp_manager, models as mcp_models
+
+    fake_clock.install(mcp_errors, mcp_manager)
+    cfg_a = {"url": "http://127.0.0.1:1/a", "connect_timeout": 10, "skip_preflight": True}
+    cfg_b = {"url": "http://127.0.0.1:2/b", "connect_timeout": 10, "skip_preflight": True}
+    retry_at = fake_clock.monotonic_now + 60.0
+
+    async def _fake_discover(name: str, _cfg: dict, **_kw: Any) -> list[str]:
+        if name == "limited":
+            raise mcp_errors._rate_limited_error(
+                name, {"status": 429, "method": "POST", "url": cfg_a["url"], "body": "", "retry_at": retry_at}, 60.0)
+        fake_clock.advance(sibling_delay)
+        return []
+
+    monkeypatch.setattr(mcp_manager, "_discover_and_register_server", _fake_discover)
+    asyncio.run(mcp_manager._discover_all({"limited": cfg_a, "slow": cfg_b}))
+    key = mcp_manager._server_key("limited")
+    expected_deadline = max(retry_at, fake_clock.monotonic_now + mcp_models._CONNECT_RETRY_BASE_BACKOFF_SEC)
+    store = get_runtime_store()
+    with store.lock:
+        assert store.connect_retry_after[key] == pytest.approx(expected_deadline, abs=0.01)
+        assert store.connect_retry_identity[key] == mcp_models.ServerSpec.from_config("limited", cfg_a).transport_identity
+        assert mcp_manager._connect_cooldown_active("limited", cfg_a)
+        assert not mcp_manager._connect_cooldown_active("limited", cfg_b)
+
+
+@pytest.mark.parametrize("mode", ["rebound", "live_session"])
+def test_cancelled_429_run_scopes_rebound_endpoint_and_ignores_live_session(
+    monkeypatch, fake_clock, mode: str
+) -> None:
+    import httpx
+    from tools.mcp import connection as mcp_conn, errors as mcp_errors, manager as mcp_manager, models as mcp_models, transport as mcp_transport
+
+    fake_clock.install(mcp_errors, mcp_conn, mcp_manager)
+    cfg_a = {"url": "http://127.0.0.1:1/a", "connect_timeout": 10, "skip_preflight": True}
+    cfg_b = {"url": "http://127.0.0.1:2/b", "connect_timeout": 10, "skip_preflight": True}
+
+    async def _exercise() -> None:
+        srv = mcp_conn.MCPServerTask("srv")
+        attempts = 0
+        entered = asyncio.Event()
+
+        async def _run_http(cfg: dict) -> str:
+            nonlocal attempts
+            attempts += 1
+            if mode == "rebound" and attempts == 1:
+                raise ConnectionError("endpoint A down")
+            if mode == "live_session":
+                srv._in_connect_attempt = False
+            await mcp_errors._make_http_rejection_recorder(srv._http_rejection)(
+                httpx.Response(429, headers={"retry-after": "60"}, request=httpx.Request("POST", cfg["url"])))
+            entered.set()
+            await asyncio.Event().wait()
+            return "shutdown"
+
+        if mode == "rebound":
+            monkeypatch.setattr(mcp_transport, "_load_mcp_config", lambda: {"srv": cfg_b})
+            monkeypatch.setattr(srv, "_backoff_sleep", lambda _budget: asyncio.sleep(0))
+        monkeypatch.setattr(srv, "_run_http", _run_http)
+        task = asyncio.create_task(srv.run(cfg_a))
+        await asyncio.wait_for(entered.wait(), timeout=5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        rl_err = srv._rate_limit_error()
+        if mode == "live_session":
+            assert srv._rate_limit is None and rl_err is None
+            return
+        assert rl_err is not None
+        mcp_manager._note_connect_failure("srv", rl_err, cfg_a)
+        key = mcp_manager._server_key("srv")
+        with get_runtime_store().lock:
+            assert get_runtime_store().connect_retry_identity[key] == mcp_models.ServerSpec.from_config("srv", cfg_b).transport_identity
+            fake_clock.advance(35.0)
+            assert mcp_manager._connect_cooldown_active("srv", cfg_b)
+            assert not mcp_manager._connect_cooldown_active("srv", cfg_a)
+
+    asyncio.run(_exercise())

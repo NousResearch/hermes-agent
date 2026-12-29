@@ -164,6 +164,7 @@ class MCPServerTask:
         # succeeds or fails for another reason. Every Retry-After wait reads this, never ``_http_rejection``,
         # which also records 429s a live session's tool calls get. Only latched while ``_in_connect_attempt``.
         self._rate_limit: Optional[dict] = None
+        self._rebound_config: Optional[dict] = None
         self._was_parked: bool = False
         self._park_reason: Optional[str] = None
         self._last_park_line: Optional[str] = None
@@ -732,6 +733,7 @@ class MCPServerTask:
             fresh.get("url"),
         )
         self._config = fresh
+        self._rebound_config = fresh
         self._auth_type = (fresh.get("auth") or "").lower().strip()
         self._sse_fallback = False
         self._rate_limit = None  # the old endpoint's Retry-After says nothing about the new one
@@ -765,9 +767,13 @@ class MCPServerTask:
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None
                 self._reconnect_event.clear()
+                self._http_rejection = {}
                 self._in_connect_attempt = True
                 try:
                     lifecycle_reason = await self._run_attempt(config, run_transport)
+                except BaseException:
+                    self._rate_limit_failure()
+                    raise
                 finally:
                     self._in_connect_attempt = False
                 if not await self._on_clean_return(lifecycle_reason, budget):
@@ -1354,12 +1360,18 @@ class MCPServerTask:
         retry_at = (rate_limit or self._rate_limit or {}).get("retry_at")
         return None if retry_at is None else max(0.0, retry_at - time.monotonic())
 
+    def _rate_limit_snapshot(self) -> dict:
+        snap = dict(self._http_rejection)
+        if self._rebound_config is not None:
+            snap["identity"] = _models.ServerSpec.from_config(self.name, self._rebound_config).transport_identity
+        return snap
+
     def _rate_limit_error(self) -> Optional[_errors.McpRateLimitedError]:
         """The rate-limit error for the last failed connect, with what is left of its wait; while a connect
         is still running (a timeout cut it short before it could fail), the 429 that connect phase got."""
         rate_limit = self._rate_limit
         if rate_limit is None and self._in_connect_attempt and self._rate_limited():
-            rate_limit = dict(self._http_rejection)
+            rate_limit = self._rate_limit_snapshot()
         if rate_limit is None:
             return None
         return _errors._rate_limited_error(self.name, rate_limit, self._rate_limit_wait(rate_limit))
@@ -1371,7 +1383,7 @@ class MCPServerTask:
         live session's tool call got, or one an earlier request recovered from, never labels a later failure."""
         if not self._in_connect_attempt or not self._rate_limited():
             return None
-        self._rate_limit = dict(self._http_rejection)
+        self._rate_limit = self._rate_limit_snapshot()
         return self._rate_limit_error()
 
     def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
@@ -1461,7 +1473,6 @@ class MCPServerTask:
         self._sends_header_credentials = bool(configured_header_names)
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
-        self._http_rejection = {}
         mode = str(config.get("protocol", "auto")).lower().strip()
         if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):
             headers["mcp-protocol-version"] = LATEST_HANDSHAKE_VERSION

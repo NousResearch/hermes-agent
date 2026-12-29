@@ -18,6 +18,8 @@ _PLUGIN_IMPORTS = {
     "agent.skill_commands": ("extract_user_instruction_from_skill_message",),
     "hermes_state_common": ("TITLE_SOURCE_DERIVED", "TITLE_SOURCE_LLM"),
     "hermes_state_wal": ("apply_wal_with_fallback",),
+    # The live-voice turn note, from before it moved to speech.voice.live_policy.
+    "tools.voice_live": ("voice_live_turn_note",),
 }
 
 

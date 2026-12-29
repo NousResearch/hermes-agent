@@ -77,7 +77,6 @@ from hermes_cli.backup_keep_host.undo import (
     _PROFILES_MANIFEST,
     _UNDO_KEEP,
     _UNDO_PREFIX,
-    _UNFINISHED_MARKER,
     KeepHostRefused,
     _directory_receipt,
     _extend_undo_point,
@@ -111,6 +110,7 @@ from hermes_cli.backup_restore import (
 )
 from hermes_cli.config import _env_write_lock, atomic_config_replace
 from hermes_cli.home_data_layout import HOME_ENV_FILES
+from hermes_cli.import_record import UNFINISHED_MARKER, record_undo_point
 from hermes_cli.profiles import ProfileIdentitySettlementPending, get_profile_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
 from hermes_cli.service_manager import (
@@ -154,7 +154,7 @@ _HOST_ROOT_DIRS = frozenset({"webapp"})
 # Written by the host's running services, so a replace leaves them.
 _RUNTIME_ENTRIES = frozenset({
     "logs", "state", "runtime", ".local", "spawn-ledger.json", "channel_directory.json",
-    "gateway-starts.log", "plugin-update-checks",
+    "gateway-starts.log", "plugin-update-checks", "cache",  # Stored tool results can belong to retained databases.
 })
 _RUNTIME_FILES = frozenset({("cron", "ticker_last_success"), ("cron", "ticker_heartbeat")})
 # A skill's or plugin's own *.lock is content; every other lock file is a kernel-lock inode that
@@ -380,7 +380,7 @@ class KeepHostImport:
                                       "Replace the link with a real folder, or import without --keep-host")
 
     def _marker(self) -> Path:
-        return self.root / "backups" / _UNFINISHED_MARKER
+        return self.root / "backups" / UNFINISHED_MARKER
 
     def _unfinished_undo(self) -> Optional[Path]:
         try:
@@ -420,6 +420,7 @@ class KeepHostImport:
         if reused:
             print("  An earlier transfer into this agent did not finish; its undo point still applies.")
         print(f"{UNDO_POINT_LINE}{self.undo}\n  To put this agent back: hermes import {self.undo} --force --keep-host")
+        record_undo_point(self.undo, self.source)
 
         # Import explicitly recreates these profiles, even after Undo retired them, but only from a
         # finished delete: one that started after the check above (during the undo point) refuses.

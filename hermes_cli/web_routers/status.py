@@ -8,7 +8,6 @@ Extracted from ``hermes_cli.web_server``; app state and helpers are late-bound t
 import concurrent.futures
 import importlib
 import logging
-import re
 import asyncio
 import os
 import sys
@@ -24,6 +23,11 @@ from gateway.status import (
     profile_platforms_from_multiplexer, resolve_gateway_liveness,
     retained_gateway_state,
     runtime_status_heartbeat_age_s, runtime_status_is_stale)
+from gateway.status_report.public import (
+    is_profile_platform_status_key as _is_profile_platform_status_key,
+    merge_profile_gateway_platforms as _merge_profile_gateway_platforms,
+    project_gateway_platforms as _project_gateway_platforms,
+)
 from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
 from hermes_cli.browser_connect import real_profile_blocker
@@ -229,72 +233,6 @@ async def post_health_retirement(request: Request):
     return getattr(retirement, action)(token)
 
 
-# Platform segment mirrors the Platform enum's normalized values: built-in members plus plugin
-# directory names (lowercased), which allow hyphens as well as underscores (``reviewer:foo-bar``).
-_STATUS_KEY_PLATFORM_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
-
-
-def _is_profile_platform_status_key(key: object) -> bool:
-    """Accept only the runner's public ``<profile>:<platform>`` key grammar."""
-    from hermes_constants import PROFILE_ID_RE
-
-    if not isinstance(key, str):
-        return False
-    profile, sep, platform = key.partition(":")
-    return bool(sep and PROFILE_ID_RE.fullmatch(profile) and _STATUS_KEY_PLATFORM_RE.fullmatch(platform))
-
-
-def _status_platform_key_allowed(key: object, configured: set[str] | None) -> bool:
-    """Whether a runtime-status platform key may appear publicly: namespaced
-    ``<profile>:<platform>`` keys are validated against the grammar *unconditionally* (a
-    failed config-set load must not fail open into projecting arbitrary keys from a
-    process-local JSON file); plain keys are checked against the configured set when it
-    loaded, passed through when it did not."""
-    if not isinstance(key, str):
-        return False
-    if ":" in key:
-        return _is_profile_platform_status_key(key)
-    return configured is None or key in configured
-
-
-# Per-entry writer-identity stamps (added by gateway.status.write_runtime_status for the
-# aggregation ownership check) are process recon — the same class of detail as the
-# auth-gated top-level ``gateway_pid`` — and must not project onto the public endpoint.
-_PRIVATE_PLATFORM_ENTRY_KEYS = frozenset({"writer_pid", "writer_start_time"})
-
-
-def _public_platform_entry(value: Any) -> Any:
-    """Strip writer-identity stamps from a platform entry before projection."""
-    if not isinstance(value, dict):
-        return value
-    return {k: v for k, v in value.items() if k not in _PRIVATE_PLATFORM_ENTRY_KEYS}
-
-
-def _merge_profile_gateway_platforms(gateway_platforms: dict, profile_platforms: dict) -> dict:
-    """Merge independent per-profile gateway platform states: hosts running separate gateway
-    services per profile (``gateway_mode == "multiple"``) persist each profile's platform
-    failures in its own ``gateway_state.json``, invisible to the machine-level probe NAS
-    reads unless folded in under the validated ``<profile>:<platform>`` grammar. The active
-    profile's own map is skipped (already present); existing keys are never overwritten."""
-    try:
-        from hermes_cli.profiles import get_active_profile_name
-        active = get_active_profile_name()
-    except Exception:
-        active = "default"
-    merged = dict(gateway_platforms)
-    for prof, plats in (profile_platforms or {}).items():
-        if prof == active or not isinstance(plats, dict):
-            continue
-        for key, value in plats.items():
-            if not isinstance(key, str) or ":" in key or not isinstance(value, dict):
-                continue
-            namespaced = f"{prof}:{key}"
-            if not _is_profile_platform_status_key(namespaced):
-                continue
-            merged.setdefault(namespaced, _public_platform_entry(value))
-    return merged
-
-
 # --- Gateway liveness detection --- Delegated to the single shared ladder in gateway.status so this
 # endpoint and /api/messaging/platforms can never disagree about whether the gateway is up (they used to:
 # sidebar "running" while the Channels page rendered "The gateway is not running"). When ?profile=<name> was
@@ -318,24 +256,6 @@ def _bounded_health_probe():
             return False, None
         except Exception:
             return False, None
-
-
-def _project_gateway_platforms(gateway_platforms: dict, configured: set[str] | None,
-                               gateway_running: bool, gateway_state) -> dict:
-    """Public projection of a runtime's platform map (see ``_status_platform_key_allowed``
-    for the key rules). A cleanly stopped gateway's platform states are stale noise and are
-    cleared so a dead process can't report "connected"; a startup_failed gateway's FATAL
-    entries are the diagnosis (credential collisions, auth failures) that the single
-    exit_reason string can't express, so they are kept — upstream writer-identity/freshness
-    filtering already dropped other processes' entries."""
-    platforms = {key: _public_platform_entry(value) for key, value in gateway_platforms.items()
-                 if _status_platform_key_allowed(key, configured)}
-    if gateway_running:
-        return platforms
-    if gateway_state == "startup_failed":
-        return {key: value for key, value in platforms.items()
-                if isinstance(value, dict) and value.get("state") == "fatal"}
-    return {}
 
 
 async def _resolve_gateway_status(profile_dir: Optional[Path], health_url) -> dict[str, Any]:
@@ -436,7 +356,20 @@ async def _resolve_gateway_status(profile_dir: Optional[Path], health_url) -> di
         "gateway_shared_with": [str(p) for p in shared_with] if isinstance(shared_with, list) else None}
 
 
-def _auth_gate_status() -> dict[str, Any]:
+def _auth_registrations() -> dict[str, Any]:
+    """One read of the dashboard-auth registry as ``{registry key: provider}``, in registration
+    order. Both status projections (``auth_providers`` and ``auth_provider_issuers``) come from this
+    single snapshot, keyed by the name ``get_provider`` dispatches on, never by re-reading
+    ``provider.name``: a provider whose name later reports another provider's must not appear twice
+    in one field and under its own key in the other."""
+    try:
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
+        return {entry.name: entry.provider for entry in list_provider_entries()}
+    except Exception:  # health: allow BLE001 -- early startup: the registry is not importable yet
+        return {}
+
+
+def _auth_gate_status(registrations: dict[str, Any]) -> dict[str, Any]:
     """Dashboard auth gate readout: gate engaged, registered providers, and the RFC 8252
     native-app capability advertisement ``auth_flows`` the desktop reads to pick the
     system-browser + loopback + PKCE flow over the embedded-webview cookie flow. "cookie" is
@@ -450,11 +383,9 @@ def _auth_gate_status() -> dict[str, Any]:
     auth_flows: list[str] = []
     peer_access = 0
     try:
-        from hermes_cli.dashboard_auth import (
-            list_interactive_providers as _list_interactive_providers,
-            list_providers as _list_providers)
+        from hermes_cli.dashboard_auth import list_interactive_providers as _list_interactive_providers
         from hermes_cli.dashboard_auth.peer_pass import peer_access_contract
-        auth_providers = [p.name for p in _list_providers()]
+        auth_providers = list(registrations)
         peer_access = peer_access_contract()
         if auth_required:
             auth_flows.append("cookie")
@@ -465,6 +396,37 @@ def _auth_gate_status() -> dict[str, Any]:
         pass
     return {"auth_required": auth_required, "auth_providers": auth_providers,
             "auth_flows": auth_flows, "peer_access": peer_access}
+
+
+def _provider_issuer_id(key: str, provider) -> Optional[str]:
+    """``provider.issuer_id`` read once; a plugin property that raises reports None rather than
+    failing the public status probe."""
+    try:
+        issuer_id = provider.issuer_id
+    except Exception:  # health: allow BLE001 -- a plugin property must not fail the public probe
+        _log.debug("issuer_id of dashboard auth provider %r failed", key, exc_info=True)
+        return None
+    return issuer_id if isinstance(issuer_id, str) and issuer_id else None
+
+
+def _loopback_gate_snapshot(request: Optional[Request], registrations: dict[str, Any]) -> dict[str, Any]:
+    """What a supervisor on this machine needs to confirm the gate it relies on: the address this
+    listener bound (``bound_host``) and each registered provider's public ``issuer_id`` (the Nous
+    provider's effective client id). Only for a direct local connection
+    (``is_direct_loopback_request``): a tunnel's callers arrive with the public Host or with
+    forwarding headers. A local proxy that rewrites Host and strips those headers still passes,
+    which is acceptable only because both values are public. Empty for any other caller.
+
+    Issuers are keyed like ``auth_providers``, from the same ``_auth_registrations`` snapshot: a
+    provider whose name later reports another provider's must not overwrite that provider's issuer."""
+    from hermes_cli.web_server_boundary import is_direct_loopback_request
+
+    if request is None or not is_direct_loopback_request(request):
+        return {}
+    bound_host = getattr(request.app.state, "bound_host", None)
+    return {"bound_host": bound_host if isinstance(bound_host, str) and bound_host else None,
+            "auth_provider_issuers": {key: _provider_issuer_id(key, provider)
+                                      for key, provider in registrations.items()}}
 
 
 def _nous_session_validity() -> str:
@@ -588,13 +550,14 @@ def _fts_rebuild_status() -> Optional[dict[str, Any]]:
 
 
 #: What the gateway's Webapp answers a caller who has not signed in: liveness, version and the
-#: sign-in shape (the native-app login probe and uptime checks read nothing else). Profile names,
+#: sign-in shape (the native-app login probe and uptime checks read nothing else), and whether it
+#: takes peer passes, which their issuer asks before it mints one. Profile names,
 #: the install id and host figures wait for sign-in, since a Webapp on a wildcard bind is reachable
 #: by everyone on the network. The standalone dashboard keeps its public body: Hermes Cloud reads
 #: the profile list there without a session (#60585).
 _WEBAPP_SIGNED_OUT_STATUS_KEYS = frozenset({
     "version", "release_date", "gateway_running", "gateway_state", "overall", "components",
-    "auth_required", "auth_providers", "auth_flows"})
+    "auth_required", "auth_providers", "auth_flows", "peer_access", "bound_host", "auth_provider_issuers"})
 
 
 async def _status_caller_verified(request: Request) -> bool:
@@ -665,12 +628,18 @@ async def get_status(profile: Optional[str] = None,
         # Off-loop: on a cold Windows install the first import of hermes_cli.gateway blocks
         # 15-30s (.pyc compilation + Defender), exceeding the desktop handshake's 15s timeout.
         restart_drain_timeout = await run_in_threadpool(_resolve_restart_drain_timeout)
-        auth = _auth_gate_status()
+        auth_registrations = _auth_registrations()
+        auth = _auth_gate_status(auth_registrations)
 
         status = {
             "version": local["version"], "release_date": __release_date__,
             # `hermes import --keep-host` and /api/ops/transfer/*: a client checks it before a transfer.
             "import_keep_host": 1,
+            # One import at a time, action ids with request keys, per-import status and undo
+            # ordering (web_routers/import_ops.py).
+            "import_operations": 1,
+            # /api/ops/transfer/profiles: a computer's agents added beside this machine's own.
+            "profile_import": 1,
             "config_version": local["config_version"], "latest_config_version": local["latest_config_version"],
             "can_update_hermes": local["can_update_hermes"],
             "gateway_running": gateway_running, "gateway_state": gateway_state,
@@ -689,7 +658,8 @@ async def get_status(profile: Optional[str] = None,
             "gateway_drainable": derive_gateway_drainable(
                 gateway_running=gateway_running, gateway_state=gateway_state),
             "restart_drain_timeout": restart_drain_timeout, "active_sessions": active_sessions,
-            **auth, "nous_session_valid": local["nous_session_valid"]}
+            **auth, "nous_session_valid": local["nous_session_valid"],
+            **_loopback_gate_snapshot(request, auth_registrations)}
 
         # Stable per-install identity (first call may touch disk). Omitted (not null) when
         # unpersistable so older-client behavior and the no-identity fallback stay identical.

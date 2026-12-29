@@ -215,7 +215,6 @@ class TestRetrieval:
     def _fake_catalog(self):
         """Build a catalog directly without touching the registry."""
         from tools.deferral import CatalogEntry
-        from tools.tool_search_catalog import _tokenize, _entry_search_text
         defs = [
             _td("github_create_issue", "Open a new issue in a GitHub repository",
                 {"title": {"type": "string"}, "body": {"type": "string"}}),
@@ -233,7 +232,6 @@ class TestRetrieval:
                 name=fn["name"], description=fn["description"],
                 schema=d, source="mcp", source_name="mcp-test",
             )
-            e._tokens = _tokenize(_entry_search_text(d))
             catalog.append(e)
         return catalog
 
@@ -310,6 +308,20 @@ def test_search_stops_rephrased_misses_without_blocking_progress_or_new_turns():
     loaded, fresh = search(turn + "2", "terminal", "unknown")
     assert loaded["loaded"] == ["terminal"]
     assert not fresh.get("notice")
+
+
+def test_a_loaded_tool_that_only_mentions_the_words_does_not_claim_a_publish_request():
+    from tools.deferral import dispatch_tool_search
+
+    delegate = _td("delegate_task", "Spawn isolated subagents that run and publish work. Never wait on transcripts, "
+                                    "artifact files or CI.")
+    groups = json.loads(dispatch_tool_search(
+        {"queries": ["hosted artifacts", "artifact_publish", "spawn subagents", "attach a pdf"]},
+        current_tool_defs=[delegate]))["results"]
+
+    assert [(g["outcome"], g.get("loaded")) for g in groups] == [
+        ("none", None), ("none", None), ("loaded", ["delegate_task"]), ("none", None)]
+    assert ["third-party public host" in g["hint"] for g in groups] == [True, True, False, False]
 
 
 class TestRelevanceFloor:
@@ -1041,3 +1053,38 @@ class TestDeferredCallSchemaProbe:
         }, calls)
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
+
+
+class TestRegression_OpenClaw143729_FlatArgumentsBesideEmptyWrapper:
+    """Local models sometimes emit an empty ``arguments`` wrapper while flattening the real
+    parameters to the top level; those parameters must reach the tool instead of ``{}``."""
+
+    def test_flat_parameters_survive_empty_or_missing_wrapper(self):
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        for shape in (
+            {"name": "read_file", "arguments": {}, "path": "/tmp/x"},
+            {"name": "read_file", "path": "/tmp/x"},
+            {"calls": [{"name": "read_file", "arguments": "{}", "path": "/tmp/x"}]},
+        ):
+            entries, err = normalize_tool_call_entries(shape)
+            assert err is None
+            assert entries == [{"name": "read_file", "arguments": {"path": "/tmp/x"}}]
+
+    def test_nested_wrapper_keeps_precedence_and_empty_call_stays_empty(self):
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        entries, _ = normalize_tool_call_entries({"name": "read_file", "arguments": {"path": "/a"}, "path": "/b"})
+        assert entries[0]["arguments"] == {"path": "/a"}
+        entries, _ = normalize_tool_call_entries({"name": "list_dir"})
+        assert entries[0]["arguments"] == {}
+
+    @pytest.mark.parametrize("beside", [
+        {"id": "call_1", "type": "function"}, {"index": 0}, {"parameters": {"path": "/a"}}, {"calls": [], "path": "/a"},
+    ], ids=["call_id", "index", "other_wrapper", "calls"])
+    def test_wrapper_fields_beside_an_empty_wrapper_are_not_parameters(self, beside):
+        """Reading these as parameters would break a call that takes none, or guess at what was meant."""
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        entries, err = normalize_tool_call_entries({"calls": [{"name": "list_dir", "arguments": {}, **beside}]})
+        assert err is None and entries == [{"name": "list_dir", "arguments": {}}]

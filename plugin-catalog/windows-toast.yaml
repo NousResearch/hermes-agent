@@ -1,0 +1,22 @@
+name: windows-toast
+title: Windows Toast
+repo: https://github.com/aph2gu/hermes-windows-toast
+sha: "55cd49f451248632acaea833711d1833bd79a319"
+description: "Native Windows toast notifications for long Hermes Agent turns, from inside WSL: a toast titled \"Hermes: task complete\" (or \"Hermes: task stopped\") with the duration and a short reply summary (default 80 chars) for turns that ran at least 30 seconds. Derived from linux-notify (https://github.com/codepilots/hermes-linux-notify, MIT, Copyright (c) 2026 Autumn Thomson): its hook timing/gating structure and config helpers are adapted with the transport swapped from Linux notify-send/D-Bus to Windows toasts via powershell.exe + WinRT ToastNotificationManager; the upstream copyright notice is retained in the pinned LICENSE. Disclosure — Derived from linux-notify. For Hermes inside WSL. Starts Windows PowerShell once per notification to show it, passing the title and a short summary of the reply; no Hermes settings or keys are passed. Creates one Start Menu shortcut, \"Hermes Toast\". The text appears on screen and stays in Windows notification history. No network calls or telemetry."
+maintainer: aph2gu
+tier: community
+category: desktop
+requires_hermes: ">=0.21.6"
+version: "0.1.1"
+readme: true
+platforms: [linux]
+docs_url: https://github.com/aph2gu/hermes-windows-toast#readme
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - on_session_end
+    - subagent_start
+  provides_middleware: []
+  requires_env: []

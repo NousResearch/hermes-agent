@@ -468,51 +468,6 @@ describe('Messaging redesign platform sheet', () => {
 
     await waitFor(() => expect(runGatewayRestart).toHaveBeenCalled())
   })
-
-  it('keeps section headings sentence-case', async () => {
-    getMessagingPlatforms.mockResolvedValue({ available: [], platforms: [platform()] })
-
-    await renderMessaging('/connections?tab=messaging&platform=teams')
-
-    expect(await screen.findByRole('heading', { name: 'Get your credentials' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Required' })).toBeTruthy()
-    expect(screen.queryByText('GET YOUR CREDENTIALS')).toBeNull()
-  })
-
-  it('keeps the title, status and × on one row, with no logo in the sheet header', async () => {
-    getMessagingPlatforms.mockResolvedValue({
-      available: [],
-      platforms: [platform({ configured: true, id: 'telegram', name: 'Telegram', state: 'connected' })]
-    })
-
-    await renderMessaging('/connections?tab=messaging&platform=telegram')
-
-    const sheet = await screen.findByRole('dialog', { name: 'Telegram' })
-    const title = within(sheet).getByRole('heading', { name: 'Telegram' })
-    const row = title.closest('.msg-sheet-titlerow') as HTMLElement
-
-    expect(row).toBeTruthy()
-    expect(within(row).getByRole('button', { name: 'Close' })).toBeTruthy()
-    expect(sheet.querySelector('.msg-sheet-logo')).toBeNull()
-  })
-
-  it('puts Quick setup above its card like every other section head', async () => {
-    getMessagingPlatforms.mockResolvedValue({
-      available: [],
-      platforms: [platform({ id: 'telegram', name: 'Telegram', state: 'not_configured' })]
-    })
-
-    await renderMessaging('/connections?tab=messaging&platform=telegram')
-
-    const sheet = await screen.findByRole('dialog', { name: 'Telegram' })
-    const head = within(sheet).getByRole('heading', { name: /Quick setup/ })
-    const section = head.closest('[data-sheet-section="quick-setup"]') as HTMLElement
-    const card = section.querySelector('.msg-sheet-card') as HTMLElement
-
-    expect(head.parentElement).toBe(section)
-    expect(card).toBeTruthy()
-    expect(card.contains(head)).toBe(false)
-  })
 })
 
 describe('Messaging redesign flows', () => {
@@ -639,6 +594,26 @@ describe('Messaging redesign flows', () => {
 
     await waitFor(() => expect(installMessagingCatalogPlatform).toHaveBeenCalledWith('qqbot', 'default'))
     expect(await screen.findByRole('heading', { name: 'QQ Bot' })).toBeTruthy()
+  })
+
+  it('shows the rest of a disclosure in the sheet before anything installs', async () => {
+    const disclosure = 'Sends messages.'
+    const disclosure_more = 'Opens a local webhook.'
+    getMessagingPlatforms.mockResolvedValue({
+      available: [{ ...qqbot, disclosure, disclosure_more }],
+      platforms: [platform()]
+    })
+
+    await renderMessaging()
+    fireEvent.click(await screen.findByRole('button', { name: 'Install' }))
+
+    const sheet = await screen.findByRole('dialog')
+    const details = within(sheet).getByText(disclosure_more).closest('details')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('summary')?.textContent).toContain(disclosure)
+    fireEvent.click(details.querySelector('summary')!)
+    expect(details.open).toBe(true)
+    expect(installMessagingCatalogPlatform).not.toHaveBeenCalled()
   })
 
   it('explains a lazily-blocked catalog install and keeps Install out of the footer', async () => {

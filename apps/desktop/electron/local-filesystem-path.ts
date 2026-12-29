@@ -49,9 +49,12 @@ const LAUNCHABLE_EXTENSIONS = new Set(
     '.exe .com .scr .pif .cpl .msc .msi .msp .mst .msix .msixbundle .appx .appxbundle .appinstaller',
     '.application .appref-ms .gadget .bat .cmd .ps1 .psm1 .psd1 .ps1xml .psc1 .vb .vbs .vbe .js .jse',
     '.ws .wsf .wsh .wsc .hta .chm .lnk .url .scf .inf .reg .settingcontent-ms .shs .shb .msu',
+    '.website .library-ms .search-ms .searchconnector-ms .diagcab',
     // macOS bundles, installers, disk images and launchers.
     '.app .pkg .mpkg .dmg .command .tool .terminal .workflow .action .scpt .scptd .applescript',
     '.prefpane .kext .saver .screensaver .webloc .term',
+    // Location files open the URL, file or share they name; profiles start an install.
+    '.inetloc .fileloc .afploc .ftploc .vncloc .mailloc .mobileconfig .provisionprofile .mobileprovision',
     // Linux launchers and packages.
     '.desktop .appimage .run .bin .deb .rpm .snap .flatpak .flatpakref',
     // Scripts any OS can associate with an interpreter.

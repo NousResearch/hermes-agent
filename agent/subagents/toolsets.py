@@ -129,3 +129,33 @@ def _resolve_child_toolsets(
         dict.fromkeys(inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"])
     )
     return child_toolsets, child_disabled_toolsets
+
+
+def child_role(tool_list: Optional[list[str]], *, orchestrator_enabled: bool, child_depth: int, max_spawn: int) -> str:
+    """The role a child is built with: an orchestrator when orchestration is on and depth remains, unless it is
+    built from an explicit tool list (a route's cap, or a continued child's saved toolsets) that leaves out the
+    delegation toolset. One rule for the cap check and the child build."""
+    if tool_list and "delegation" not in tool_list:
+        return "leaf"
+    return "orchestrator" if orchestrator_enabled and child_depth < max_spawn else "leaf"
+
+
+def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
+    """Why a route's toolset cap leaves a child of ``parent_agent`` no tool (None when it keeps one): the same
+    narrowing and deny subtraction the child gets, so a cap naming only toolsets the parent lacks or disables
+    is refused before any child is built."""
+    from agent.subagents.config import _get_max_spawn_depth, _get_orchestrator_enabled
+    from tools.registry import registry
+    from tools.toolsets import _select_tool_names
+    role = child_role(cap, orchestrator_enabled=_get_orchestrator_enabled(),
+                      child_depth=getattr(parent_agent, "_delegate_depth", 0) + 1, max_spawn=_get_max_spawn_depth())
+    enabled, disabled = _resolve_child_toolsets(parent_agent, cap, role)
+    # Judge the cap's own toolsets: parent MCP toolsets appended by inherit_mcp_toolsets would otherwise let a cap
+    # naming only absent or disabled toolsets pass while the child gets none of what it asked for. Same selection
+    # and availability filter the child's tool list is built with (tools/schemas.py).
+    capped = [name for name in enabled if name in set(cap)]
+    if registry.get_definitions(_select_tool_names(capped, disabled, quiet_mode=True), quiet=True):
+        return None
+    return (f"none of this route's toolsets ({', '.join(cap)}) gives the subagent a tool in this session "
+            "(the parent lacks or disables them, or they are unavailable here). Fix the route's toolsets or pick "
+            "another route.")

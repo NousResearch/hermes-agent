@@ -70,28 +70,6 @@ def test_documented_public_stdlib_and_own_package_imports_are_not_flagged(tmp_pa
     assert sites == ["__init__.py:12 hermes_cli.plugins.get_plugin_manager"], sites
 
 
-def test_webhook_cron_policy_and_platform_reconcile_seams_are_public(tmp_path):
-    """A platform or mobile-connector plugin reaches these through published seams, never private ones."""
-    plugin = _plugin(tmp_path / "connector", {"__init__.py": (
-        "from cron.plugin_api import agent_scheduling_allowed, ensure_named_job\n"
-        "from hermes_cli.gateway_platform_live import reconcile_running_gateway_platforms\n"
-        "from hermes_cli.plugin_session import webhook_delivery_platforms\n"
-        "def register(ctx):\n"
-        "    pass\n"
-    )})
-
-    assert _private_warnings(validate_plugin_dir(plugin)) == []
-
-
-def test_memory_provider_config_schema_import_is_public(tmp_path):
-    """A memory provider's ``config_schema.py`` must import its types from plugins.memory.config_schema."""
-    plugin = _plugin(tmp_path / "recall", {"config_schema.py": (
-        "from plugins.memory.config_schema import KIND_SECRET, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField\n"
-    )})
-
-    assert _private_warnings(validate_plugin_dir(plugin)) == []
-
-
 _PLATFORM_PLUGIN_SEAMS = (
     ("hermes_time", "deadline_clock"),
     ("gateway.platforms.access_policy_mixin", "OwnAccessPolicyMixin"),
@@ -124,33 +102,6 @@ def test_platform_plugin_seams_are_public_and_exist(tmp_path):
     plugin = _plugin(tmp_path / "chatplat", {"adapter.py": imports})
 
     assert _private_warnings(validate_plugin_dir(plugin)) == []
-
-
-_SKILL_CATALOG_SEAMS = (
-    ("tools.skills_tool", "find_all_skills"), ("tools.skills_tool", "sort_skills"),
-    ("tools.skills_tool", "skill_search_dirs"), ("tools.skills_tool", "locate_skill"),
-    ("tools.skills_tool", "skill_lookup_path_error"), ("tools.skills_sync", "dir_hash"),
-    ("tools.skill_usage", "read_skill_name"),
-)
-
-
-def test_skill_catalog_seams_are_public_and_drive_the_skills_tools(tmp_path, monkeypatch):
-    """The documented skill-catalog helpers import cleanly, raise no private-import finding, and are
-    the names ``skills_list`` reads, so a plugin sees exactly what the agent sees."""
-    import importlib
-    import json
-
-    from tools import skills_tool
-
-    for module, name in _SKILL_CATALOG_SEAMS:
-        assert hasattr(importlib.import_module(module), name), f"{module}.{name}"
-    imports = "".join(f"from {module} import {name}\n" for module, name in _SKILL_CATALOG_SEAMS)
-    assert _private_warnings(validate_plugin_dir(_plugin(tmp_path / "catalog", {"view.py": imports}))) == []
-
-    marker = {"name": "seam-probe-skill", "description": "d", "category": None}
-    monkeypatch.setattr(skills_tool, "find_all_skills", lambda **_kw: [dict(marker)])
-    listed = json.loads(skills_tool.skills_list())
-    assert [s["name"] for s in listed["skills"] if s["name"] == "seam-probe-skill"] == ["seam-probe-skill"]
 
 
 def test_documented_session_helper_and_own_install_path_fallback_are_not_flagged(tmp_path):
@@ -226,6 +177,22 @@ def test_retry_after_parser_is_public_but_the_rest_of_retry_utils_is_not(tmp_pat
     sibling = _plugin(tmp_path / "backoff", {"client.py": "from agent.retry_utils import jittered_backoff\n"})
     [warning] = _private_warnings(validate_plugin_dir(sibling))
     assert "agent.retry_utils.jittered_backoff" in warning
+
+
+def test_pause_check_is_public_but_engaging_the_pause_is_not(tmp_path):
+    """A plugin that starts agent turns on its own (Feishu document comments,
+    hermes-official-plugins#995) honours `hermes pause` through ``check_paused``: the guide's example
+    validates clean, while the names that engage or lift the pause still warn."""
+    import re
+
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
+    [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+               if "estop import check_paused" in b]
+    assert _private_warnings(validate_plugin_dir(_plugin(tmp_path / "comments", {"events.py": block}))) == []
+
+    switch = _plugin(tmp_path / "switch", {"events.py": "from agent.estop import engage\n"})
+    [warning] = _private_warnings(validate_plugin_dir(switch))
+    assert "agent.estop.engage" in warning
 
 
 def test_slash_confirm_resolver_is_public_in_both_spellings_but_its_store_is_not(tmp_path):

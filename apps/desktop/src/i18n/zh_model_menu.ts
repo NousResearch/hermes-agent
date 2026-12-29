@@ -37,6 +37,9 @@ export const zhModelMenu = {
   poolLimited: (limited: number, total: number) => `${limited}/${total} 个账户已限额`,
   poolAccount: (number: number) => `账户 ${number}`,
   poolUnknown: '用量暂不可用',
+  sessionExpired: '会话已过期',
+  sessionExpiredDetail: '你的会话已过期。请重新连接以继续。',
+  signInExpired: (provider: string) => (provider ? `${provider} 登录已过期` : '登录已过期'),
   poolUnavailable: '请重新登录',
   usageTip: (provider: string) => `${provider} 即将达到用量上限。`,
   usageWindow: (label: string, percent: number, time: null | string) =>

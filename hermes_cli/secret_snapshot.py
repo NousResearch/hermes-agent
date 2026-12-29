@@ -24,7 +24,7 @@ import enum
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import AbstractSet, Callable, Collection, Mapping, Optional
+from typing import Callable, Collection, Mapping, Optional
 
 from hermes_cli import profile_env, profiles_run_elsewhere
 
@@ -100,7 +100,7 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
         for name, value in layers[layer].items():
             values[name] = value
             provenance[name] = layer
-    _expand_winning_templates(home, values, provenance, managed_applied=layers[Layer.MANAGED_DOTENV].keys(),
+    _expand_winning_templates(home, values, provenance, layers=layers,
                               process_home=process_home, template_env=template_env)
     from hermes_cli.env_loader import cleaned_credential
 
@@ -112,13 +112,14 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
     return ProfileSecretSnapshot(home, values, provenance)
 
 
-def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
+def current_profile_secret_snapshot(*, read: Optional[tuple[Path, Mapping[str, str]]] = None) -> ProfileSecretSnapshot:
     """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
     Empty in a frozen-policy worker, whose installed scope is its only source. Under multiplexing with no scope
     bound, only that home's own ``.env`` as written, as the readers read it before: no profile is named, so no
     source or managed value is lent. A home not the process's own sets no process-global name (the process's, as
     ``get_secret`` reads it); the process's own takes the managed ``.env``'s too, launch-only keys still dropped,
-    as the load applies them over the user's. Built on every call, from the files as they are."""
+    as the load applies them over the user's. Built on every call, from the files as they are; *read* is a
+    ``.env`` path and what ``load_env_file`` returned for it just now, used instead of reading that file again."""
     from agent.safe_worker_policy import worker_config_snapshot
     from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
     from hermes_constants import get_hermes_home
@@ -127,11 +128,17 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     if worker_config_snapshot() is not None:
         return ProfileSecretSnapshot(home, {}, {})
     if is_multiplex_active() and current_secret_scope() is None:
-        own = profile_env.load_env_file(home / ".env")
+        own = _own_dotenv(home, read)
         return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
     owned = _owns(home, None)
-    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
+    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else (),
+                     read=read)
     return _walk(home, layers, process_home=owned, template_env=None)
+
+
+def _own_dotenv(home: Path, read: Optional[tuple[Path, Mapping[str, str]]]) -> Mapping[str, str]:
+    path = home / ".env"
+    return read[1] if read is not None and read[0] == path else profile_env.load_env_file(path)
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],
@@ -148,7 +155,8 @@ def prefer_profile_value(name: str, values: Mapping[str, str],
 
 
 def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Mapping[str, str]],
-            process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,)) -> dict[Layer, dict[str, str]]:
+            process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,),
+            read: Optional[tuple[Path, Mapping[str, str]]] = None) -> dict[Layer, dict[str, str]]:
     """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first. A dotenv
     layer keeps its process-global names only if in *process_globals*: a scope's ``.env`` (whatever the file
     says), the readers' both files for the process's own home (as the load applies them) and neither for another."""
@@ -163,7 +171,7 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
         return {k: v for k, v in values.items()
                 if not is_launch_only_env_key(k) and (keep_global or not profile_env.is_global_env(k))}
 
-    dotenv = dotenv_layer(Layer.PROFILE_DOTENV, profile_env.load_env_file(home / ".env"))
+    dotenv = dotenv_layer(Layer.PROFILE_DOTENV, _own_dotenv(home, read))
     managed = dotenv_layer(Layer.MANAGED_DOTENV, load_managed_env())
     try:
         from hermes_cli.env_loader import get_secret_source_record
@@ -196,14 +204,14 @@ _DOTENV_LAYERS = (Layer.PROFILE_DOTENV, Layer.MANAGED_DOTENV)
 
 
 def _expand_winning_templates(home: Path, values: dict[str, str], provenance: Mapping[str, Layer], *,
-                              managed_applied: AbstractSet[str], process_home: Optional[bool],
+                              layers: Mapping[Layer, Mapping[str, str]], process_home: Optional[bool],
                               template_env: Optional[dict[str, str]]) -> None:
     """Resolve ``${VAR}`` / ``${VAR:-default}`` in each value a dotenv layer won, in place, with
     ``load_hermes_dotenv``'s own resolver, so the scope and ``os.environ`` agree on what a file says:
     ``TELEGRAM_HOME_CHANNEL=${TELEGRAM_USER_ID}`` otherwise reached cron delivery as the literal template
     (#137080). A value another layer won (a secret source's) is used as given.
 
-    Another profile's references resolve against process-global vars only: the launch process's shell exports
+    Another profile's fallback is limited to process-global vars: the launch process's shell exports
     and external secrets are the launch profile's, and ``${OPENAI_API_KEY:-default}`` in a satellite must take its
     default, never the gateway's key."""
     templated = [k for k, v in values.items() if provenance[k] in _DOTENV_LAYERS and "${" in v]
@@ -214,12 +222,16 @@ def _expand_winning_templates(home: Path, values: dict[str, str], provenance: Ma
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it.
     live_names = profile_env.is_global_env if owned and template_env is not None else None
-    own, managed = resolve_home_dotenv_layers(home, process_home=owned,
-                                              lookup_env=template_env if owned else None, live_names=live_names)
+    # The launch environment already reflects its sources. A satellite has only its private source record.
+    own, managed = resolve_home_dotenv_layers(
+        home, process_home=owned, lookup_env=template_env if owned else None, live_names=live_names,
+        source_fill=None if owned else layers[Layer.SOURCE_FILL],
+        source_overrides=None if owned else layers[Layer.SECRET_SOURCES],
+    )
     # A name the managed file sets but the managed layer left out (a process-global one, or every name when the
     # layer could not read the file) resolves through the managed file's value, as the load publishes it. Every
     # other profile winner keeps its own file's resolution; references inside that file resolve within it.
-    managed_dropped = {k: v for k, v in managed.items() if k not in managed_applied}
+    managed_dropped = {k: v for k, v in managed.items() if k not in layers[Layer.MANAGED_DOTENV]}
     resolved = {Layer.PROFILE_DOTENV: {**own, **managed_dropped}, Layer.MANAGED_DOTENV: managed}
     for name in templated:
         if name in resolved[provenance[name]]:

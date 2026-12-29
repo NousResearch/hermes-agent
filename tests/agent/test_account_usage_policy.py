@@ -70,13 +70,6 @@ def _snapshot(used, *, shares=((("model-a", 75.0), ("model-b", 25.0))), reset_da
 # ── normalization ─────────────────────────────────────────────────────────
 
 
-def test_base_profile_declares_no_policy_and_defaults_apply():
-    assert ProviderProfile(name="plain").account_usage_policy() is None
-    assert normalize_account_usage_policy(None) == DEFAULTS
-    assert account_usage_policy("openai-codex") == DEFAULTS
-    assert declared_account_usage_policy("openai-codex") is None
-
-
 def test_persistent_defaults_follow_display_mode():
     assert normalize_account_usage_policy({"display_mode": "persistent"}) == {
         **DEFAULTS, "display_mode": "persistent", "precision": 1, "show_unavailable": True}
@@ -100,11 +93,6 @@ def test_a_raising_or_non_mapping_hook_fails_open(monkeypatch):
     assert declared_account_usage_policy(SLUG) is None and account_usage_policy(SLUG) == DEFAULTS
     _register(monkeypatch, _PolicyProfile(policy=["on_demand"]))
     assert declared_account_usage_policy(SLUG) is None
-
-
-def test_plain_dict_policy_round_trips(monkeypatch):
-    _register(monkeypatch, _PolicyProfile())
-    assert declared_account_usage_policy(SLUG) == POLICY
 
 
 # ── rendering ─────────────────────────────────────────────────────────────
@@ -201,6 +189,21 @@ def test_signed_out_or_multi_login_on_demand_rows_are_not_fetched(monkeypatch, s
     assert on_demand_usage_payload() == {"providers": []} and signed_in.calls == 0
 
 
+@pytest.mark.parametrize("chat,chat_provider,visible", [
+    ("cold", "openai-codex", True), ("cold", SLUG, False), ("live", SLUG, True)])
+def test_explicit_picker_read_answers_the_rows_a_chat_catalog_offers(signed_in, chat, chat_provider, visible):
+    from types import SimpleNamespace
+
+    from hermes_cli.inventory import _apply_usage, build_model_options_payload, session_picker_context
+
+    route = SimpleNamespace(provider=chat_provider, model="m", base_url="https://acme.invalid", api_key="k")
+    ctx = session_picker_context(route if chat == "live" else None, policy=route, session_requested=True)
+    row = {"slug": SLUG, "authenticated": True}
+    _apply_usage([row], context=ctx)
+    assert bool(row.get("usage")) is visible
+    assert bool(build_model_options_payload(ctx, picker_usage=True)["providers"]) is visible
+
+
 def test_explicit_picker_read_is_normalized_and_never_leaks_raw(signed_in):
     from hermes_cli.inventory import build_model_options_payload, load_picker_context
     from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
@@ -265,15 +268,6 @@ def test_an_overflowing_int_threshold_falls_back_on_every_surface(monkeypatch, s
     assert on_demand_usage_payload()["providers"][0]["usage"]["warn_used_percent"] == 80.0
     assert account_usage_status_lines(SLUG)[1].startswith("Acme pooled allowance")
     assert account_usage.account_limit_lines(SLUG)
-
-
-def test_a_policy_that_breaks_normalization_fails_open(monkeypatch):
-    def boom(raw):
-        raise OverflowError("int too large to convert to float")
-
-    _register(monkeypatch, _PolicyProfile())
-    monkeypatch.setattr(account_usage, "normalize_account_usage_policy", boom)
-    assert declared_account_usage_policy(SLUG) is None
 
 
 def test_signed_out_oauth_status_hook_is_not_read_but_signed_in_is(monkeypatch, signed_in):

@@ -11,7 +11,7 @@ caller passes the environment it means (including the console's ``PATH`` and ``P
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 import ntpath
 import os
 import sys
@@ -20,8 +20,24 @@ import sys
 _FULL_NAME_FIELDS = 5
 
 
+def _plain(path: str) -> str:
+    """``path`` normalized without its ``\\\\?\\`` / ``\\\\.\\`` prefix (``\\\\?\\UNC\\`` names a share):
+    the same file, spelled the way the package roots are."""
+    path = path.replace("/", "\\")
+    for prefix, plain in (("\\\\?\\unc\\", "\\\\"), ("\\\\?\\", ""), ("\\\\.\\", "")):
+        if path[:len(prefix)].casefold() == prefix:
+            path = plain + path[len(prefix):]
+            break
+    return ntpath.normpath(path)
+
+
+def _realpath(path: str) -> str:
+    """Where a junction or symlink in ``path`` leads (Windows only; elsewhere ``path``). A seam."""
+    return _plain(os.path.realpath(path)) if sys.platform == "win32" else path
+
+
 def _parts(path: str) -> list[str]:
-    drive, rest = ntpath.splitdrive(ntpath.normpath(path))
+    drive, rest = ntpath.splitdrive(path)
     return [drive.casefold(), *(part.casefold() for part in rest.split("\\") if part)]
 
 
@@ -30,23 +46,78 @@ def _is_full_name(name: str) -> bool:
     return len(fields) == _FULL_NAME_FIELDS and all(fields[index] for index in (0, 1, 2, 4))
 
 
-def package_full_name(path: str, environ: Mapping[str, str]) -> str | None:
-    """The package full name when ``path`` lies inside an installed package's folder, else ``None``.
+def _package_roots(parts: list[str], environ: Mapping[str, str]) -> list[list[str]]:
+    folders = [_plain(ntpath.join(environ[key], "WindowsApps"))
+               for key in ("ProgramW6432", "ProgramFiles") if environ.get(key)]
+    roots = [_parts(folder) for folder in (*folders, *map(_realpath, folders))]
+    if len(parts) > 2 and parts[1] == "windowsapps" and parts[0]:
+        roots.append(parts[:2])  # a moved volume: the drive's own top-level WindowsApps
+    return roots
+
+
+def _member(path: str, environ: Mapping[str, str]) -> tuple[str, str, str] | None:
+    parts = _parts(path)
+    for root in _package_roots(parts, environ):
+        if len(parts) > len(root) + 1 and parts[:len(root)] == root:
+            # The original spelling: the family name is matched case-insensitively, but shown as is.
+            drive, rest = ntpath.splitdrive(path)
+            segments = [drive, *(part for part in rest.split("\\") if part)]
+            name = segments[len(root)]
+            if _is_full_name(name):
+                return "\\".join(segments[:len(root)]), name, "\\".join(segments[len(root) + 1:])
+    return None
+
+
+def package_member(path: str, environ: Mapping[str, str]) -> tuple[str, str, str] | None:
+    """``(WindowsApps root, package full name, package-relative member)`` for a path inside an
+    installed package, else ``None``. Every spelling of one file gives the same answer (compare
+    ``member`` with ``casefold``): any case, ``/`` or ``\\``, a ``\\\\?\\`` long-path prefix, and on
+    Windows a junction or symlink to the folder.
 
     The folder is ``%ProgramFiles%\\WindowsApps\\<full name>`` (``ProgramW6432`` too, for a 32-bit
     caller), or ``<drive>:\\WindowsApps\\<full name>`` when Settings moved new apps to another drive.
     """
-    parts = _parts(path)
-    roots = [_parts(ntpath.join(environ[key], "WindowsApps"))
-             for key in ("ProgramW6432", "ProgramFiles") if environ.get(key)]
-    if len(parts) > 2 and parts[1] == "windowsapps" and parts[0]:
-        roots.append(parts[:2])  # a moved volume: the drive's own top-level WindowsApps
-    for root in roots:
-        if len(parts) > len(root) + 1 and parts[:len(root)] == root:
-            # The original spelling: the family name is matched case-insensitively, but shown as is.
-            name = ntpath.normpath(path).split("\\")[len(root)]
-            return name if _is_full_name(name) else None
-    return None
+    plain = _plain(path)
+    found = _member(plain, environ)
+    if found is None and (real := _realpath(plain)) != plain:
+        found = _member(real, environ)
+    return found
+
+
+def package_full_name(path: str, environ: Mapping[str, str]) -> str | None:
+    """The package full name when ``path`` lies inside an installed package's folder, else ``None``."""
+    location = package_member(path, environ)
+    return location[1] if location is not None else None
+
+
+def same_family_packages(full_name: str, entries: Iterable[str]) -> list[str]:
+    """Installed package folders of the SAME family — name, architecture and publisher id — under
+    one ``WindowsApps`` root, newest version first.
+
+    A Store update replaces the versioned folder but keeps the family, so the newest sibling is
+    the current package. ``entries`` is the root's listing; caller enumerates it.
+    """
+    fields = full_name.split("_")
+    if not _is_full_name(full_name):
+        return []
+    wanted = (fields[0].casefold(), fields[2].casefold(), fields[4].casefold())
+    candidates = []
+    for entry in entries:
+        candidate = str(entry).split("_")
+        if not _is_full_name(str(entry)):
+            continue
+        if (candidate[0].casefold(), candidate[2].casefold(), candidate[4].casefold()) != wanted:
+            continue
+        candidates.append((_version_key(candidate[1]), str(entry)))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [entry for _key, entry in candidates]
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in version.split("."))
+    except ValueError:
+        return ()
 
 
 def package_family_name(full_name: str) -> str:

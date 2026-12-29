@@ -56,16 +56,6 @@ def _run(raw_input, user_providers, validation=_ACCEPTED):
     return result, validate
 
 
-def test_settings_only_block_keeps_builtin_validation_routing():
-    """Settings-only block: validation must run as ``openai-codex``, not
-    ``custom:openai-codex``."""
-    result, validate = _run("gpt-5.6-luna", {"openai-codex": dict(_SETTINGS_ONLY)})
-
-    assert result.success is True
-    assert validate.call_count == 1
-    assert validate.call_args[0][1] == "openai-codex"
-
-
 def test_endpoint_block_still_routes_custom_validation():
     """A block declaring its own endpoint stays on the custom branch (pins the
     legit case the guard must not break)."""

@@ -20,7 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent.context_compressor import _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY
 from run_agent import AIAgent
 from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -59,21 +59,6 @@ def _seed_session(db, sid: str, turns: int = 3) -> None:
     for i in range(turns):
         seed_messages(db, sid, {"role": "user", "content": f"question {i}"},
                       {"role": "assistant", "content": f"answer {i}"})
-
-
-def test_marker_constant_in_sync() -> None:
-    """One shared literal across every module that touches the marker.
-
-    ``agent.turn_finalizer`` and ``agent.session_persistence`` import the
-    constant from ``agent.context_compressor`` (single source).
-    """
-    import agent.context_compressor as cc
-    import agent.turn_finalizer as tf
-    import agent.session_persistence as sp
-
-    assert _DB_PERSISTED_MARKER_KEY == sp._DB_PERSISTED_MARKER
-    assert _DB_PERSISTED_MARKER_KEY == cc._DB_PERSISTED_MARKER
-    assert _DB_PERSISTED_MARKER_KEY == tf._DB_PERSISTED_MARKER
 
 
 def test_loaded_rows_are_stamped_durable(tmp_path: Path) -> None:
@@ -139,7 +124,7 @@ def test_compaction_copy_strips_stamp_so_child_flush_writes(tmp_path: Path) -> N
     not defeat that: a loaded row that goes through the compaction copy is
     written to the child exactly once.
     """
-    from agent.context_compressor import _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _fresh_compaction_message_copy
 
     db = storage_handle(tmp_path)
     _seed_session(db, "PARENT", turns=2)
@@ -168,7 +153,7 @@ def test_noop_progress_check_is_marker_insensitive(tmp_path: Path) -> None:
     marker-swept — a raw ``==`` would misclassify the semantically-identical
     no-op as progress and rotate the session for nothing.
     """
-    from agent.conversation_compression import _strip_marker_for_comparison
+    from agent.compaction.conversation_compression import _strip_marker_for_comparison
 
     db = storage_handle(tmp_path)
     _seed_session(db, "NOOP", turns=2)

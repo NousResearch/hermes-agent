@@ -323,7 +323,7 @@ The double-underscore delimiter (`mcp__…__…`) matches the convention used by
 
 ### Name sanitization
 
-Any character that is not a letter, digit, or underscore (hyphens, dots, spaces, etc.) in both server names and tool names is replaced with an underscore before registration. This ensures tool names are valid identifiers for LLM function-calling APIs.
+Any character outside ASCII letters, digits, or underscores (hyphens, dots, spaces, etc.) in both server names and tool names is replaced with an underscore before registration. This ensures tool names are valid identifiers for LLM function-calling APIs.
 
 For example, a server named `my-api` exposing a tool called `list-items.v2` becomes:
 
@@ -331,7 +331,9 @@ For example, a server named `my-api` exposing a tool called `list-items.v2` beco
 mcp__my_api__list_items_v2
 ```
 
-Keep this in mind when writing `include` / `exclude` filters — use the **original** MCP tool name (with hyphens/dots), not the sanitized version.
+When either component contains non-ASCII characters, Hermes also appends a stable hash of the original server and tool names. This keeps names such as `天气实况` and `生活指数` distinct after their characters become underscores. Generated names remain within the 64-character provider limit, and calls still use the original tool name on the MCP server. Existing ASCII naming behavior is unchanged.
+
+Keep this in mind when writing `include` / `exclude` filters — use the **original** MCP tool name (including Unicode characters or hyphens/dots), not the sanitized version.
 
 ## OAuth 2.1 authentication
 
@@ -401,7 +403,9 @@ another explicit login.
 ### Client identification: CIMD and DCR
 
 Hermes identifies itself to authorization servers with a **Client ID Metadata Document** (CIMD), the mechanism the MCP `2026-07-28` spec adopted in place of Dynamic Client Registration. The document is published at
-`https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json`, and that URL *is* the `client_id` — the authorization server fetches it to learn Hermes' name, logo, and permitted redirect URIs. Nothing is registered per install, and nothing is user-specific.
+`https://hermesagent.com/oauth/client-metadata.json`, and that URL *is* the `client_id` — the authorization server fetches it to learn Hermes' name, logo, and permitted redirect URIs. Nothing is registered per install, and nothing is user-specific.
+
+Earlier releases used `https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json`. A server login made with one of them keeps that `client_id`, because Hermes reuses a saved client registration instead of starting a new one, so it goes on working after an upgrade. The old document stays published for those logins. Run `hermes mcp login <server>` to move one to the new `client_id`.
 
 The final choice belongs to the authorization server: the SDK sends the document URL as the `client_id` only when the server advertises `client_id_metadata_document_supported: true` in its metadata, and otherwise registers via DCR exactly as before. DCR is deprecated in the MCP spec but still what almost every deployed server uses today.
 

@@ -111,6 +111,24 @@ def test_giant_line_containment_and_dash_named_file_preview(tmp_path):
     assert len(r.matches[0].content) < 1200
 
 
+@pytest.mark.parametrize("native", ["1", "0"])
+def test_end_anchored_patterns_match_crlf_files_like_lf_files(tmp_path, monkeypatch, native):
+    """``$`` must match at a CRLF line end on both rg lanes; a pattern naming the CR keeps working."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    (tmp_path / "win.txt").write_bytes(b"alpha one\r\nbeta two\r\n")
+    (tmp_path / "unix.txt").write_bytes(b"alpha one\nbeta two\n")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    if not ops.shell.has_command("rg"):
+        pytest.skip("the grep fallback has no CRLF mode")
+    for pattern in ("one$", "^beta two$"):
+        r = ops.search(pattern, path=str(tmp_path), target="content")
+        assert r.error is None
+        assert sorted(Path(m.path).name for m in r.matches) == ["unix.txt", "win.txt"], pattern
+    for pattern in ("two\\r$", "two\\x{0D}$", "two\\u000D$", "two[\\r]$"):
+        r = ops.search(pattern, path=str(tmp_path), target="content")
+        assert r.error is None and [Path(m.path).name for m in r.matches] == ["win.txt"], pattern
+
+
 def test_dead_session_cwd_still_searches_absolute_path(tmp_path):
     """Replays d5df86b4a01: native rg must not fail with [Errno 2] after session cwd is deleted."""
     gone = tmp_path / "gone_cwd"
@@ -245,6 +263,27 @@ def test_repeat_guard_distinguishes_search_result_shapes(tmp_path, monkeypatch, 
     search(**change)
     assert "_warning" in search(**change)
     assert search(**change)["already_searched"] == 4
+
+
+@pytest.mark.parametrize("tool", ["search", "read"])
+def test_repeat_guard_does_not_claim_changed_files_are_unchanged(tmp_path, monkeypatch, tool):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "moving.txt"
+    task = f"moving-{tool}"
+    results = []
+    for i in range(1, 5):
+        path.write_text("hit" * i if tool == "search" else "hithithit\n" + "x" * i, encoding="utf-8")
+        raw = (search_tool("hit", path=str(path), task_id=task) if tool == "search"
+               else file_tool.read_file_tool(str(path), limit=1, task_id=task))
+        results.append(_j(raw))
+    assert "hithithit" in json.dumps(results[2])
+    assert "not changed" not in results[2]["_warning"].lower()
+    assert "BLOCKED" in results[3]["error"]
+    assert "not changed" not in results[3]["error"].lower()
+    if tool == "search":
+        assert "requested" in results[2]["_warning"]
+        assert "requested" in results[3]["error"]
+        assert "not run" in results[3]["error"]
 
 
 def test_negative_context_values_share_one_repeat_key(tmp_path, monkeypatch):

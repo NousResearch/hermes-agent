@@ -211,8 +211,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("yolo", "Toggle YOLO mode (skip all dangerous command approvals)",
                "Configuration", busy_policy="dispatch"),
     CommandDef("approvals", "Show or set the persistent dangerous-command approval mode",
-               "Configuration", args_hint="[manual|smart|off]",
-               subcommands=("manual", "smart", "off")),
+               "Configuration", args_hint="[manual|smart|off|preapproved]",
+               subcommands=("manual", "smart", "off", "preapproved")),
     CommandDef("reasoning", "Manage reasoning effort and display", "Configuration",
                args_hint="[level|show|hide|full|clamp] [--global]",
                subcommands=("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "show", "hide", "on", "off", "full", "clamp", "--global")),
@@ -257,6 +257,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                                     "approval")),
     CommandDef("memory", "Review pending memory writes / toggle the approval gate",
                "Tools & Skills", args_hint="[pending|approve|reject|approval] [id|on|off]",
+               folded_hints=(("memory approval", "on|off"),),
                subcommands=("pending", "approve", "reject", "approval")),
     CommandDef("bundles", "List skill bundles (aliases /<name> for multiple skills)",
                "Tools & Skills", execute="bundles"),
@@ -602,7 +603,8 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
 FOLDED_PERMISSION_FORMS: dict[str, str] = {
     "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
     "status-egress": "/status (egress)", "help-pages": "/help <page>",
-    "reload-mcp": "/reload mcp", "reload-skills": "/reload skills"}
+    "reload-mcp": "/reload mcp", "reload-skills": "/reload skills",
+    "memory approval": "/memory approval", "skills approval": "/skills approval"}
 def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
     """``cmd``'s usage hint, minus the ``folded_hints`` alternatives ``allowed_set`` (a restricted
     caller) holds no grant for, with the ``|`` separator beside each one."""

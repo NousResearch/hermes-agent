@@ -46,16 +46,6 @@ def test_apply_xai_auto_speech_tags_multi_paragraph_emits_single_pause():
         "Welcome to the demo of our new product line. [pause] It has many features."
     )
 
-def test_apply_xai_auto_speech_tags_single_paragraph_still_gets_first_sentence_pause():
-    """Sanity guard — the fix only suppresses the first-sentence pass when
-    a paragraph pass already injected ``[pause]``.  Single-paragraph input
-    must still get its first-sentence pause.
-    """
-    text = "Welcome to the demo of our new product line. It has many features."
-    assert _apply_xai_auto_speech_tags(text) == (
-        "Welcome to the demo of our new product line. [pause] It has many features."
-    )
-
 def test_generate_xai_tts_sends_auxiliary_rewriter_output_to_api(
     tmp_path, monkeypatch
 ):

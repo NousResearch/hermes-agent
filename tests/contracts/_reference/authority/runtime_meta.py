@@ -27,6 +27,9 @@ from persistence.authority.runtime import (
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
+from session_rules.state_compat import (
+    STATE_FEATURES, StateRelease, assess_state_compatibility, declared_features, require_compatible,
+)
 
 from .._authority import session_runtime
 from ..conversation.sessions import _now
@@ -36,6 +39,13 @@ from . import mutation_guards as guards
 from .mutation_commands import DEFERRED_PICK_PREFIX, VIEWER_CLOSE_PREFIX
 
 _RECEIPT_PREFIX = "gateway.mutation.v1."
+# The reference keeps no writer stamp: its saved-state check is the markers alone.
+_RELEASE = StateRelease("reference", 0, STATE_FEATURES)
+
+
+def refuse_unknown_markers(meta: Mapping[Any, Any]) -> None:
+    """``begin_epoch``'s saved-state check: a marker for a feature this build does not read refuses."""
+    require_compatible(assess_state_compatibility(declared_features(meta), source=_RELEASE, target=_RELEASE))
 
 
 def _derive(chain: GenerationChain, generation: int) -> str:
@@ -71,6 +81,7 @@ class RuntimeMetaMixin:
 
     def begin_epoch(self, *, instance_id: str) -> int:
         rows.text(instance_id)
+        refuse_unknown_markers(self._state().snapshot["meta"])
         return int(self._state().begin_epoch(instance_id))
 
     def current_epoch(self) -> int | None:

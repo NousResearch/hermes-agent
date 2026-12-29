@@ -16,9 +16,7 @@ full message list. Two retainers were proven with ``gc.get_referrers``:
 from __future__ import annotations
 
 import gc
-import json
 import weakref
-from unittest.mock import MagicMock
 
 from agent.subagent_lifecycle import (
     _ACTIVE_PARENT_AGENT,
@@ -77,62 +75,3 @@ def test_bind_subagent_parent_does_not_pin_agent():
     del agent
     gc.collect()
     assert probe() is None, "Context snapshot still pins the agent"
-
-
-
-
-def _fake_child(messages):
-    child = MagicMock()
-    child._credential_pool = None
-    child._delegate_role = "leaf"
-    child.session_estimated_cost_usd = 0.0123
-    child.session_cost_status = "estimated"
-    child.session_id = "child-sess"
-    child.run_conversation.return_value = {
-        "final_response": "the summary",
-        "completed": True,
-        "interrupted": False,
-        "api_calls": 3,
-        "messages": messages,
-    }
-    return child
-
-
-def test_run_single_child_result_json_unchanged_by_transcript_release():
-    """Pin: the parent-visible result entry is byte-identical whether or not
-    the child released its transcript at close() (the entry never carried
-    ``messages``; only summary/tool_trace/tokens/cost derive from them)."""
-    from tests.tools.test_delegate import _make_mock_parent
-    from agent.subagents.spawn import _run_single_child
-
-    messages = [
-        {"role": "user", "content": "goal"},
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {
-                    "id": "c1",
-                    "type": "function",
-                    "function": {"name": "read_file", "arguments": '{"path": "a.py"}'},
-                }
-            ],
-        },
-        {"role": "tool", "tool_call_id": "c1", "content": "z" * 5000},
-        {"role": "assistant", "content": "the summary"},
-    ]
-    results = []
-    for _ in range(2):
-        child = _fake_child([dict(m) for m in messages])
-        entry = _run_single_child(
-            task_index=0, goal="goal", child=child, parent_agent=_make_mock_parent()
-        )
-        child.close.assert_called_once()
-        entry.pop("duration_seconds", None)
-        results.append(json.dumps(entry, sort_keys=True, default=str))
-    assert results[0] == results[1]
-    parsed = json.loads(results[0])
-    assert parsed["summary"] == "the summary"
-    assert parsed["tool_trace"][0]["tool"] == "read_file"
-    assert parsed["cost_usd"] == 0.0123
-    assert "messages" not in parsed

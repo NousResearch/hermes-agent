@@ -62,10 +62,16 @@ class GatewayClientError(ValueError):
     pass
 
 
+class GatewayControlInterrupted(GatewayClientError):
+    """The control connection ended or timed out before a complete reply."""
+
+
 DISCONNECTED = ("Gateway disconnected; turn outcome is unknown. "
                 "Resume the printed session ID to check whether it completed or was interrupted; do not resend the work.")
 # A request refused before it reached any socket: nothing is in doubt, so never DISCONNECTED.
 NOT_SENT = "Gateway disconnected before the request was sent; nothing was sent."
+NO_ANSWER = ("Hermes is taking too long to answer; it may be busy, and it may still finish this. "
+            "Wait a moment before trying again; if it keeps happening, run `hermes gateway restart`.")
 
 
 class GatewayRPCError(GatewayClientError):
@@ -84,6 +90,13 @@ class GatewayRPCError(GatewayClientError):
         """The owner has no such method (it predates this client): ``-32601``, or only the reason
         name from an owner that sends no code."""
         return self.code == -32601 or str(self) == "unknown_method"
+
+
+def command_refusal(command, exc) -> str:
+    """The line the CLI prints for a refused slash command: the owner's own sentence when it sent one
+    (``unsupported_command`` with ``data.detail``), else *command* and the error's text."""
+    detail = exc.data.get("detail") if isinstance(exc, GatewayRPCError) and str(exc) == "unsupported_command" else None
+    return str(detail or f"{command}: {exc}")
 
 
 def _bounded_reason(value):
@@ -183,6 +196,7 @@ class GatewayClient:
         self.websocket = websocket
         self.events = EventQueue(maxsize=4096)
         self.reply_surface_supported = False
+        self.observe_computer_supported = False
         self.pending = {}
         self.sequence = 0
         self.reader = None
@@ -200,6 +214,7 @@ class GatewayClient:
         if frame.get("method") == "event" and isinstance(event, dict) and event.get("type") == "gateway.ready":
             payload = event.get("payload")
             self.reply_surface_supported = isinstance(payload, dict) and payload.get("reply_surface") is True
+            self.observe_computer_supported = isinstance(payload, dict) and payload.get("observe_computer") is True
         self.events.hold(frame, size)
         if self._read_on():
             return
@@ -291,10 +306,12 @@ def private_control_query(home: Path, request: bytes, timeout: float = 5) -> byt
         while b"\n" not in data:
             budget = deadline - time.monotonic()
             if budget <= 0:
-                raise GatewayClientError("Gateway bootstrap timed out")
+                raise GatewayControlInterrupted("Gateway bootstrap timed out")
             peer.settimeout(budget)
             chunk = peer.recv(4096)
-            if not chunk or len(data) + len(chunk) > 65536:
+            if not chunk:
+                raise GatewayControlInterrupted("Invalid gateway bootstrap response")
+            if len(data) + len(chunk) > 65536:
                 raise GatewayClientError("Invalid gateway bootstrap response")
             data.extend(chunk)
     return bytes(data)

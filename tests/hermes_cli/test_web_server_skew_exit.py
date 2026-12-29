@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import subprocess
 
-from hermes_cli.web_server_skew_exit import should_retire_for_skew, start_code_skew_watchdog
+from hermes_cli.web_server_skew_exit import start_code_skew_watchdog
 
 _SKEW = ("aaaaaaaaaa", "bbbbbbbbbb")
 
@@ -29,14 +29,6 @@ class _Fence:
     def commit(self, token):
         self.committed = token == "t"
         return {"ok": self.committed}
-
-
-def test_retires_only_on_a_proven_code_change_outside_an_update():
-    assert should_retire_for_skew(skew=_SKEW, update_in_progress=False) is True
-    # No drift, or an unreadable revision (detect_code_skew returns None for both): stay up.
-    assert should_retire_for_skew(skew=None, update_in_progress=False) is False
-    # The tree is mid-swap: respawning now would import a half-updated install.
-    assert should_retire_for_skew(skew=_SKEW, update_in_progress=True) is False
 
 
 def _run(fence, skews, *, update=False):

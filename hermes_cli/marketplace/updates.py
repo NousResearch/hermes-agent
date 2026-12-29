@@ -16,7 +16,7 @@ from typing import Any
 from packaging.version import InvalidVersion, Version
 
 from agent.runtime_scope import bind_profile_scope
-from hermes_cli import config_backend, profiles
+from hermes_cli import agent_catalog, config_backend, profiles
 from hermes_cli import profile_distribution as dist
 from hermes_cli.agent_catalog import AgentCatalogEntry
 from hermes_cli.config_effective import load_user_config_effective
@@ -114,19 +114,31 @@ def _profile_scope(key: str, name: str) -> Generator[Path, None, None]:
         ) from None
 
 
+def _newer_release(key: str, installed: str) -> AgentCatalogEntry | None:
+    entry = install.resolve_market_entry(key)
+    if entry.name != key:
+        raise StalePreview("The catalog agent changed. Review it again.")
+    if (
+        not installed
+        or not entry.version
+        or Version(entry.version) <= Version(installed)
+    ):
+        return None
+    return entry
+
+
 @contextmanager
 def _candidate(key: str, name: str) -> Generator[_Candidate | None, None, None]:
     with _profile_scope(key, name) as home:
         baseline = ownership.read_baseline(home)
         installed = baseline.version if baseline else ownership.identity(home)[1]
-        entry = install.resolve_market_entry(key)
-        if entry.name != key:
-            raise StalePreview("The catalog agent changed. Review it again.")
-        if (
-            not installed
-            or not entry.version
-            or Version(entry.version) <= Version(installed)
-        ):
+        entry = _newer_release(key, installed)
+        if entry is not None:
+            # The saved feed can be hours old and miss a recall. Only an update on offer pays for a
+            # download; when that fails, the saved and shipped removals still apply.
+            agent_catalog.fetch_live_catalog(force=True)
+            entry = _newer_release(key, installed)
+        if entry is None:
             yield None
             return
         # TMPDIR can be *inside* this profile. Like fresh provisioning, use a

@@ -5,10 +5,12 @@ import json
 import os
 import time
 from contextlib import nullcontext
+from pathlib import Path
 
 import httpx
 import pytest
 
+from agent.runtime_scope import bind_profile_scope
 from hermes_cli import _startup_fast, agent_catalog as catalog
 
 ENTRY = {
@@ -297,6 +299,35 @@ def test_live_override_stale_fallback_and_permanent_removals(tree, monkeypatch):
     data["removed"] = []
     catalog.fetch_live_catalog(force=True)
     assert len(calls) == 3 and catalog.is_removed("old")
+
+
+def test_a_named_profile_also_reads_its_own_roots_removals_and_no_others(
+    tree, monkeypatch
+):
+    root = tree.parent / "home"
+    monkeypatch.setattr(catalog, "fetch_live_catalog", lambda: None)
+    monkeypatch.setattr(Path, "home", lambda: tree.parent)
+    homes = {
+        "mine": root,
+        "copy": root / "profiles" / "copy",
+        "native": tree.parent / ".hermes",
+    }
+    for name, home in homes.items():
+        (home / "cache").mkdir(parents=True)
+        (home / "cache/agent-catalog.json").write_text(
+            json.dumps({"entries": [], "removed": [{"name": name}]})
+        )
+
+    def known(**asked):
+        return {name for name in homes if catalog.is_removed(name, **asked)}
+
+    for live in (True, False):
+        assert known(live=live) == {"mine"}
+        assert known(live=live, home=homes["copy"]) == {"mine", "copy"}
+        with bind_profile_scope(homes["copy"], hydrate_secrets=False):
+            assert known(live=live) == {"mine", "copy"}
+    with bind_profile_scope(homes["copy"], hydrate_secrets=False):
+        assert {r.name for r in catalog.load_catalog()[1]} == {"mine"}
 
 
 @pytest.mark.parametrize(

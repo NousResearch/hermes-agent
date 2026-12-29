@@ -22,11 +22,11 @@ export function dropMarketSkips(connectionId: string, profile: string, client = 
   clearMarketCache(connectionId, profile, client)
 }
 
-export function migrateMarketSkips(from: string, to: string) {
-  const previous = marketSkipKey(LOCAL_CONNECTION_ID, from)
-  const next = marketSkipKey(LOCAL_CONNECTION_ID, to)
+export function migrateMarketSkips(from: string, to: string, connectionId: string = LOCAL_CONNECTION_ID) {
+  const previous = marketSkipKey(connectionId, from)
+  const next = marketSkipKey(connectionId, to)
   // Absence also replaces any skips left behind under the destination name.
   writeKey(next, readKey(previous))
-  dropMarketSkips(LOCAL_CONNECTION_ID, from)
-  clearMarketCache(LOCAL_CONNECTION_ID, to)
+  dropMarketSkips(connectionId, from)
+  clearMarketCache(connectionId, to)
 }

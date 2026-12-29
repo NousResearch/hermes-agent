@@ -16,6 +16,7 @@ import pytest
 from agent import outbound_webhooks
 from agent.redact import REDACTION_UNAVAILABLE, clear_vault_redaction_values, register_vault_redaction_value
 from agent.redact_secret_sources import publish_secret_source_values
+from agent.redact_vault_values import REDACTED_VAULT_VALUE
 from hermes_cli.plugins import get_plugin_manager
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 
@@ -231,6 +232,20 @@ def test_secret_unregistered_while_its_event_is_queued_is_masked(fire, while_que
     assert payload["tool_input"]["text"].startswith("saw ") and payload["tool_input"]["text"].endswith(" here")
     assert list(payload["tool_input"]["seen"].values()) == [1]
     assert len(json.loads(payload["extra"]["result"])) == 2
+
+
+@pytest.mark.parametrize("while_queued", [None, clear_vault_redaction_values])
+def test_registered_secret_that_is_a_json_document_is_masked(fire, while_queued):
+    secret = '{"region": "eu", "pin": "plain opaque value 99"}'
+    register_vault_redaction_value(secret)
+    try:
+        _, body = fire(while_queued, args={"text": secret}, result=json.dumps({"output": f"{secret}\n", "exit_code": 0}))
+    finally:
+        clear_vault_redaction_values()
+    assert "value 99" not in body.decode("utf-8")
+    payload = json.loads(body)
+    assert json.loads(payload["tool_input"]["text"]) == REDACTED_VAULT_VALUE  # still parses
+    assert json.loads(payload["extra"]["result"])["exit_code"] == 0
 
 
 def test_signature_covers_the_masked_body(fire):

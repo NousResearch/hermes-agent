@@ -319,7 +319,8 @@ def _redact_text(text: str, secrets: _Secrets, key: str) -> str:
         except (ValueError, RecursionError):
             pass
         else:
-            return _redact_json_strings(text, secrets, key)
+            whole = dict(secrets).get(text.strip())  # a registered value can itself be a JSON document
+            return json.dumps(whole, ensure_ascii=False) if whole else _redact_json_strings(text, secrets, key)
     if _names_a_secret(key):
         # An opaque value, or the opaque rest of a partly recognised one, only shows next to its field name.
         field_text = json.dumps({key: text}, ensure_ascii=False)

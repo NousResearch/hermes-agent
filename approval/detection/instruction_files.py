@@ -11,8 +11,9 @@ This is heuristic hardening of the in-process approval gate, not a security boun
 """
 import os
 import re
+from bisect import bisect_left
 
-from approval.detection.parser_budget import charge
+from approval.detection.parser_budget import _scan_shell, charge
 from approval.detection.patterns import (
     _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment,
     _shell_segment_tokens,
@@ -23,12 +24,13 @@ INSTRUCTION_FILE_WRITE_DESCRIPTION = "write to an agent instruction file (AGENTS
 
 _NAMES = frozenset({"agents.md", "claude.md", "soul.md", ".cursorrules"})
 _NAME_RE = re.compile("|".join(map(re.escape, sorted(_NAMES))), re.IGNORECASE)
-# A redirection and the word it writes. Like the `~/.bashrc` rule this reads every `>`, quoted or not:
-# the detector's variants have lost their escapes, so quote state cannot say which `>` is prose, and a
-# wrong guess would hide a real write. Only the arrows `->` and `=>` are left out. The word is read
-# from the operator on, so a quoted or substituted directory (`>> "$REPO"/AGENTS.md`) is part of it.
-_REDIRECT_RE = re.compile(
-    r'''(?<![-=])>[>|&]?[ \t]*((?:[^\s"'`;|&<>()$]|\$(?!\()|"[^"]*"|'[^']*'|\$\([^()]*\))+)''')
+# The operator of a redirection. Like the `~/.bashrc` rule this tries every `>`, quoted or not: the
+# detector's variants have lost their escapes, so quote state cannot say which `>` is prose, and a
+# wrong guess would hide a real write. Only the arrows `->` and `=>` are left out.
+_REDIRECT_RE = re.compile(r'(?<![-=])>[>|&]?[ \t]*')
+_MAX_TARGET = 1024  # characters read after one operator, so many `>` in a long command stay cheap
+_WORD_END = frozenset(" \t\r\n;&|<>()")
+_AFTER_CLOSING_QUOTE = _WORD_END | {",", ":"}
 _COPY_TOOLS = frozenset({"cp", "mv", "install", "ln"})
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _PROGRAMS = _COPY_TOOLS | _IN_PLACE_EDITORS | {"tee"}
@@ -46,7 +48,21 @@ def _gate_enabled() -> bool:
 
 
 def _is_instruction_file(word: str) -> bool:
-    return os.path.basename(word.replace('"', "").replace("'", "")).lower() in _NAMES
+    return os.path.basename(word).lower() in _NAMES
+
+
+def _redirect_target(text: str) -> str:
+    """The word a redirection writes, read from just after its operator. When that ``>`` was itself
+    quoted, the next quote closes it: a blank or operator follows, or the file name is already complete."""
+    end = 0
+    for kind, i, j, quote in _scan_shell(text, subst="uq", brace=True):
+        if quote is None and (
+                (kind == "char" and text[i] in _WORD_END)
+                or (kind == "quote" and (text[j:j + 1] in _AFTER_CLOSING_QUOTE or _is_instruction_file(text[:i])))
+                or (text[i] == "`" and text[j:j + 1] != "/")):  # not a directory, so it closes an outer span
+            break
+        end = j
+    return _deobfuscate_shell_word_for_detection(text[:end])
 
 
 def _operands(args: list[str]) -> list[str]:
@@ -79,9 +95,13 @@ def instruction_file_write_findings(command: str):
     names = [match.start() for match in _NAME_RE.finditer(command)]
     if not names or not _gate_enabled():
         return
-    if any(_is_instruction_file(target) for target in _REDIRECT_RE.findall(command)):
-        yield INSTRUCTION_FILE_WRITE_DESCRIPTION
-        return
+    for operator in _REDIRECT_RE.finditer(command):
+        start = operator.end()
+        upcoming = bisect_left(names, start)
+        if upcoming < len(names) and names[upcoming] < start + _MAX_TARGET and _is_instruction_file(
+                _redirect_target(command[start:start + _MAX_TARGET])):
+            yield INSTRUCTION_FILE_WRITE_DESCRIPTION
+            return
     programs = [(span[0], os.path.basename(_deobfuscate_shell_word_for_detection(span[2])).lower())
                 for span in _iter_shell_command_word_spans(command)]
     for start, name in programs:

@@ -85,6 +85,21 @@ def _manual_clean_state(monkeypatch):
     "echo \\# Title >> AGENTS.md",
     'git commit -m "$(cat <<\'EOF\'\nfix(docs): one place (#12)\nEOF\n)" && cp /tmp/new.md AGENTS.md',
     "git commit -F - <<'EOF'\ndocs: it's one place\nEOF\necho marker >> AGENTS.md",
+    'echo "Contact <me@example.com>" >> "AGENTS.md"',
+    'echo "<h1>Rules</h1>" > AGENTS.md && echo "done"',
+    "awk 'NR>1' notes.txt > AGENTS.md && echo 'done'",
+    'echo "a > b" > AGENTS.md; echo "done"',
+    "sed 's/<br>//g' notes.md > AGENTS.md && sed 's/x/y/' b.md",
+    'ssh host "echo x >> AGENTS.md" && echo "ok"',
+    "ssh host \"bash -c 'echo x > docs/AGENTS.md'\" && echo \"ok\"",
+    "echo x >> `pwd`/AGENTS.md",
+    'echo x >> "`pwd`/AGENTS.md"',
+    "echo x >> $(dirname $(pwd))/AGENTS.md",
+    'echo x >> $(dirname "$(pwd)")/AGENTS.md',
+    'echo x >> "$(dirname "$(pwd)")/AGENTS.md"',
+    'echo x >> "$(cd "$(dirname "$0")" && pwd)/AGENTS.md"',
+    'cat new.md > "${OUT:-AGENTS.md}"',
+    "cat new.md > ${1:-AGENTS.md}",
 ])
 def test_shell_write_to_an_instruction_file_asks(cmd):
     assert detect_dangerous_command(cmd) == (True, RULE, RULE)
@@ -124,6 +139,13 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
     "# rules -> AGENTS.md\ncat AGENTS.md",
     'git commit -m "$(cat <<\'EOF\'\ndocs: a\n\nrules -> AGENTS.md\nEOF\n)"',
     "git commit -F - <<'EOF'\ndocs: move rules\n\nrules -> AGENTS.md, see => CLAUDE.md\nEOF",
+    'git log -1 --format="%an <%ae>" -- "$REPO/AGENTS.md"',
+    'grep -q "<rules>" "$REPO/AGENTS.md" && echo ok',
+    "grep -c '>' 'docs/AGENTS.md'",
+    "awk 'NR>1' 'docs/AGENTS.md'",
+    'echo "=== <AGENTS> ==="; cat "$REPO/AGENTS.md"',
+    "x=`date > /tmp/log`; y=`cat docs/AGENTS.md`",
+    """echo '{"a>": "docs/AGENTS.md", "b>", "CLAUDE.md"}'""",
 ])
 def test_reads_and_neighbouring_names_stay_quiet(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)

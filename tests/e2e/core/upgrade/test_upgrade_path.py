@@ -3,7 +3,7 @@
 Class C6 (bricked installs, stale code, lost state after `hermes update`). Each leg:
 
 1. stages a local bare ``origin`` (``--shared`` onto this repository, so no network and no
-   object copy) with ``main`` parked at release N-1 (``git describe --tags --abbrev=0 HEAD~1``);
+   object copy) with ``main`` parked at release N-1 (``_install_helpers.upgrade_base``);
 2. clones it as a git-mode install with its own venv (``uv sync --locked --extra all`` from N-1's
    own uv.lock and the warm uv cache: the installer's tier 0 and its editable layout; the installer
    script itself is covered by ``.github/workflows/install-e2e*.yml``);
@@ -499,16 +499,13 @@ def assert_healthy_at_head(leg: Leg, provider: FakeLLMServer, final: subprocess.
             assert (home / ".env").read_bytes() == before[name]["env"], f"{name} .env rewritten by the update"
     jobs_after = json.loads((leg.hermes_home / "cron" / "jobs.json").read_text(encoding="utf-8"))
     assert _job_ids(jobs_after) == _job_ids(before["cron"]) and _job_ids(jobs_after), "cron jobs lost/changed"
-    # 3. config: exactly HEAD's documented migrations, nothing else (asserted last, see the end)
-    drift = []
+    # 3. config: exactly HEAD's documented migrations, nothing else
     for name, home in _profile_homes(leg).items():
         orig = before[name]["config"]
         after = (home / "config.yaml").read_bytes()
         expected = migrate_oracle(leg, name, orig)
-        if after != expected:
-            drift.append(f"{name} config.yaml differs from HEAD's own migration of the pre-update file\n"
-                         f"--- after update ---\n{after.decode()}\n--- expected ---\n{expected.decode()}")
-            assert after == expected.replace(b"    enabled: false\n", b"    disabled: true\n", 1), drift[-1]
+        assert after == expected, (f"{name} config.yaml differs from HEAD's own migration of the pre-update file\n"
+                                   f"--- after update ---\n{after.decode()}\n--- expected ---\n{expected.decode()}")
         # Independent of the oracle (a clobbering migration would be mirrored by it): the user's
         # values survive semantically and every comment line survives verbatim.
         o, a = yaml.safe_load(orig), yaml.safe_load(after)
@@ -545,10 +542,6 @@ def assert_healthy_at_head(leg: Leg, provider: FakeLLMServer, final: subprocess.
     calls = (leg.root / "shims" / "shim-calls.log")
     text = calls.read_text() if calls.exists() else ""
     assert not any(w in text for w in (" restart ", " stop ", " kill ", " kickstart ")), text
-    with known_failure(r"(?s)differs from HEAD's own migration.*--- after update ---.*disabled: true",
-                       "#150362 (fix #150370 open): an update from a release at the current config schema skips "
-                       "the stamp-independent steps, so a legacy `disabled: true` MCP entry stays enabled at runtime"):
-        assert not drift, "\n".join(drift)
 
 
 # ---------------------------------------------------------------------------

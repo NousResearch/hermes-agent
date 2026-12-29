@@ -25,6 +25,15 @@ from gateway.relay.ws_transport import PassthroughForward, _passthrough_from_wir
 from tests.gateway.relay.stub_connector import StubConnector
 
 
+@pytest.fixture(autouse=True)
+def _interaction_senders_admitted(monkeypatch):
+    """These tests cover how a Discord interaction is decoded and routed, so its sender counts as
+    admitted; admission itself: test_relay_discord_command_answer_authority.py."""
+    from gateway.relay import admitted_authors
+
+    monkeypatch.setattr(admitted_authors, "interaction_admitted", lambda *_args, **_kwargs: True)
+
+
 def _desc() -> CapabilityDescriptor:
     return CapabilityDescriptor(
         contract_version=CONTRACT_VERSION,
@@ -95,8 +104,6 @@ def test_passthrough_from_wire_stamps_routed_profile():
     }
     fwd = _passthrough_from_wire(wire)
     assert fwd.profile == "reviewer"
-
-
 
 
 @pytest.mark.asyncio
@@ -257,8 +264,6 @@ async def test_dm_interaction_keys_as_discord_dm(adapter, monkeypatch):
     assert ev.source.scope_id is None
     assert ev.source.user_id == "u9"
     assert ev.source.delivered_via_upstream_relay is True
-
-
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   appLogTail,
@@ -39,6 +39,7 @@ import {
   freePort,
   hermesCli,
   launchCoreApp,
+  launchCoreChromium,
   recordWebSockets,
   REPO_ROOT,
   sandboxProcesses,
@@ -114,7 +115,7 @@ test('the gateway serves the Webapp and runs every turn its browser sends', asyn
   try {
     const link = webappLaunchLink(sandbox)
     expect(new URL(link).port).toBe(String(port))
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page: Page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
     await page.goto(link)
@@ -232,7 +233,7 @@ test('a Webapp tab opened on a named profile runs and reads that profile', async
   try {
     webappLaunchLink(sandbox)
     const link = webappLaunchLink(sandbox, 'p2')
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page: Page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
     await page.goto(link)
@@ -311,7 +312,7 @@ test("the Webapp and Electron Desktop answer and stop each other's turns on one 
   let desktop: Awaited<ReturnType<typeof launchCoreApp>> | null = null
 
   try {
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page: Page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
     await page.goto(webappLaunchLink(sandbox))
@@ -442,7 +443,7 @@ function python(sandbox: CoreSandbox, code: string, ...args: string[]): string {
 /**
  * Behind the sign-in gate the browser signs in with the dashboard's password, not the browser
  * credential `hermes webapp` hands out; `hermes webapp --sign-out` must still sign it out: the open
- * tab is cut off, a reload lands on the sign-in page, and signing in again works.
+ * tab returns to sign-in, a fresh load of the Webapp still requires it, and signing in again works.
  */
 test('signing out of a Webapp behind sign-in signs the browser out', async () => {
   test.skip(process.platform !== 'linux', 'runs with the other Webapp journeys (Linux CI)')
@@ -475,7 +476,7 @@ test('signing out of a Webapp behind sign-in signs the browser out', async () =>
     const started = hermesWebapp(sandbox, '--no-open', '--skip-build')
     expect(started.code, started.output).toBe(0)
     expect(started.output).toContain('sign in with your dashboard account')
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page: Page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
 
@@ -485,11 +486,17 @@ test('signing out of a Webapp behind sign-in signs the browser out', async () =>
         data: { provider: 'basic', username: 'owner', password }
       })
 
+    const expectSignInPage = async () => {
+      await expect(page).toHaveURL(url => url.origin === origin && url.pathname === '/login')
+      await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
+      await expect(composer(page)).toBeHidden()
+    }
+
     expect((await signIn()).status()).toBe(200)
     await page.goto(`${origin}/`)
     await expect(composer(page)).toBeVisible({ timeout: 180_000 })
     await expect
-      .poll(() => ws.sockets.some(socket => socket.url.startsWith(`ws://127.0.0.1:${port}/api/ws`)))
+      .poll(() => ws.sockets.some(socket => !socket.closed && socket.url.startsWith(`ws://127.0.0.1:${port}/api/ws`)))
       .toBe(true)
 
     const open = ws.sockets.filter(socket => !socket.closed)
@@ -501,9 +508,13 @@ test('signing out of a Webapp behind sign-in signs the browser out', async () =>
     expect(signedOut.output).toMatch(/closed [1-9]\d* browser connections?\./)
     expect(signedOut.output).toContain('Every browser login behind sign-in has ended')
     expect((await page.request.get(`${origin}/api/sessions`)).status()).toBe(401)
-    await page.reload()
-    await expect(page).toHaveURL(/\/login/, { timeout: 60_000 })
-    await expect(composer(page)).toBeHidden()
+
+    // A reload would race the tab's own redirect or just reload /login. Let it finish, then
+    // check that the gateway redirects a fresh request for the protected page in the same tab.
+    await expectSignInPage()
+    const response = await page.goto(`${origin}/`)
+    expect(response?.request().redirectedFrom()?.url()).toBe(`${origin}/`)
+    await expectSignInPage()
 
     expect((await signIn()).status()).toBe(200)
     await page.goto(`${origin}/`)

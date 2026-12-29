@@ -1,6 +1,7 @@
 """Tests for gateway /yolo session scoping."""
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,7 +9,8 @@ import gateway.run as gateway_run
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
-from tools.approval import disable_session_yolo, is_session_yolo_enabled
+from approval.context import reset_current_session_key, set_current_session_key
+from approval.gate import check_dangerous_command, disable_session_yolo, enable_session_yolo, is_session_yolo_enabled
 
 
 @pytest.fixture(autouse=True)
@@ -29,13 +31,20 @@ def _make_runner():
     return runner
 
 
-def _make_event(chat_id: str) -> MessageEvent:
+def _make_event(
+    chat_id: str,
+    *,
+    user_id: str | None = None,
+    chat_type: str = "dm",
+    thread_id: str | None = None,
+) -> MessageEvent:
     source = SessionSource(
         platform=Platform.TELEGRAM,
-        user_id=f"user-{chat_id}",
+        user_id=user_id or f"user-{chat_id}",
         chat_id=chat_id,
         user_name="tester",
-        chat_type="dm",
+        chat_type=chat_type,
+        thread_id=thread_id,
     )
     return MessageEvent(text="/yolo", source=source)
 
@@ -90,7 +99,7 @@ def test_launch_yolo_revocation_survives_the_next_turn(monkeypatch):
         turn()
         assert is_session_yolo_enabled(key) is False
     finally:
-        from tools.approval import clear_session
+        from approval.gate import clear_session
         clear_session(key)
 
 
@@ -100,7 +109,7 @@ async def test_yolo_survives_gateway_restart_and_dies_at_session_boundary(tmp_pa
     conversation boundary (/new, /resume) clears both copies so a restart cannot revive it."""
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
-    from tools.approval_yolo import restore_session_yolo
+    from approval.yolo import restore_session_yolo
 
     def _runner():
         runner = _make_runner()
@@ -134,7 +143,7 @@ async def test_owner_yolo_off_is_not_revived_by_the_persisted_restore(tmp_path):
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.session_busy_controls import busy_config
-    from tools.approval_yolo import restore_session_yolo
+    from approval.yolo import restore_session_yolo
 
     runner = _make_runner()
     runner.session_store = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
@@ -150,3 +159,184 @@ async def test_owner_yolo_off_is_not_revived_by_the_persisted_restore(tmp_path):
     assert off["value"] == "0" and is_session_yolo_enabled(key) is False
     restore_session_yolo(key, runner.session_store.get_or_create_session(event.source).yolo)
     assert is_session_yolo_enabled(key) is False
+
+
+@pytest.mark.parametrize("secondary_profile", [False, True])
+@pytest.mark.asyncio
+async def test_yolo_command_rechecks_admin_at_side_effect_boundary(secondary_profile):
+    runner = _make_runner()
+    runner.config = SimpleNamespace(
+        platforms={
+            Platform.TELEGRAM: SimpleNamespace(
+                extra={
+                    "allow_admin_from": ["admin-1"],
+                    "user_allowed_commands": ["yolo"],
+                }
+            )
+        }
+    )
+
+    if secondary_profile:
+        runner._primary_profile_name = "primary"
+        runner._profile_configs = {"beta": runner.config}
+        runner.config = SimpleNamespace(multiplex_profiles=True, platforms={})
+
+    user_event = _make_event("chat-a", user_id="user-1")
+    if secondary_profile:
+        user_event.source.profile = "beta"
+    user_session = runner._session_key_for_source(user_event.source)
+    assert runner._check_slash_access(user_event.source, "yolo") is None
+
+    denied = await runner._handle_yolo_command(user_event)
+
+    assert "admin" in denied.lower()
+    assert is_session_yolo_enabled(user_session) is False
+
+    admin_event = _make_event("chat-b", user_id="admin-1")
+    if secondary_profile:
+        admin_event.source.profile = "beta"
+    admin_session = runner._session_key_for_source(admin_event.source)
+    enabled = await runner._handle_yolo_command(admin_event)
+
+    assert "ON" in enabled
+    assert is_session_yolo_enabled(admin_session) is True
+
+
+@pytest.mark.parametrize(
+    ("chat_type", "thread_id", "group_per_user", "thread_per_user"),
+    [
+        ("group", None, False, False),
+        ("thread", "topic-1", True, False),
+        ("thread", "topic-1", False, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_yolo_command_cannot_enable_bypass_for_shared_sessions(
+    monkeypatch, chat_type, thread_id, group_per_user, thread_per_user
+):
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    runner = _make_runner()
+    runner.config = SimpleNamespace(
+        group_sessions_per_user=group_per_user,
+        thread_sessions_per_user=thread_per_user,
+        platforms={
+            Platform.TELEGRAM: SimpleNamespace(
+                extra={
+                    "group_allow_admin_from": ["admin-1"],
+                    "group_user_allowed_commands": ["yolo"],
+                }
+            )
+        },
+    )
+    admin_event = _make_event(
+        "shared-chat", user_id="admin-1", chat_type=chat_type, thread_id=thread_id
+    )
+    member_event = _make_event(
+        "shared-chat", user_id="member-1", chat_type=chat_type, thread_id=thread_id
+    )
+    shared_session = runner._session_key_for_source(admin_event.source)
+    assert runner._session_key_for_source(member_event.source) == shared_session
+    assert runner._check_slash_access(member_event.source, "yolo") is None
+
+    try:
+        response = await runner._handle_yolo_command(admin_event)
+
+        assert "shared" in response.lower()
+        assert is_session_yolo_enabled(shared_session) is False
+
+        token = set_current_session_key(shared_session)
+        try:
+            denied = check_dangerous_command(
+                "rm -rf /tmp/hermes-yolo-shared-session",
+                "local",
+                approval_callback=lambda *args: "deny",
+            )
+            assert denied["approved"] is False
+        finally:
+            reset_current_session_key(token)
+    finally:
+        disable_session_yolo(shared_session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["ntfy", "raft", "a2a"])
+async def test_yolo_command_rejects_broadcast_sources_that_report_dm(platform):
+    dynamic_platform = Platform(platform)
+    runner = _make_runner()
+    runner.config = SimpleNamespace(
+        platforms={
+            dynamic_platform: SimpleNamespace(extra={"allow_admin_from": ["admin-1"]})
+        }
+    )
+    event = MessageEvent(
+        text="/yolo",
+        source=SessionSource(
+            platform=dynamic_platform,
+            user_id="admin-1",
+            chat_id="shared-topic",
+            chat_type="dm",
+        ),
+    )
+    session_key = runner._session_key_for_source(event.source)
+
+    try:
+        response = await runner._handle_yolo_command(event)
+
+        assert "shared" in response.lower()
+        assert is_session_yolo_enabled(session_key) is False
+    finally:
+        disable_session_yolo(session_key)
+
+
+@pytest.mark.parametrize("source", [
+    # A Slack group DM keys "dm" but is shared by every member.
+    SessionSource(platform=Platform.SLACK, chat_id="G1", chat_type="dm", user_id="admin-1", shared_session=True),
+    # A Discord channel message keys on the auto-thread it opens, shared by default.
+    SessionSource(platform=Platform.DISCORD, chat_id="c1", chat_type="group", user_id="admin-1",
+                  prospective_thread_id="t1"),
+    # A participant-less group message keys the whole chat.
+    SessionSource(platform=Platform.TELEGRAM, chat_id="g1", chat_type="group"),
+    # A webhook route: one fixed sender id for whoever holds the route secret.
+    SessionSource(platform=Platform.WEBHOOK, chat_id="webhook:r1:d1", chat_type="webhook", user_id="webhook:r1"),
+], ids=["slack-group-dm", "discord-auto-thread", "no-participant", "webhook"])
+@pytest.mark.asyncio
+async def test_yolo_command_refuses_every_shared_key_shape(source):
+    """Each shape shares its session key with other senders, so enabling YOLO there is refused."""
+    runner = _make_runner()
+    key = runner._session_key_for_source(source)
+    response = await runner._handle_yolo_command(MessageEvent(text="/yolo", source=source))
+    assert "shared" in response.lower() and is_session_yolo_enabled(key) is False
+
+
+@pytest.mark.asyncio
+async def test_yolo_off_is_never_refused():
+    """A bypass already on (set before the guard existed) can be switched off by anyone allowed /yolo."""
+    runner = _make_runner()
+    runner.config = SimpleNamespace(group_sessions_per_user=False, platforms={
+        Platform.TELEGRAM: SimpleNamespace(extra={"group_allow_admin_from": ["admin-1"],
+                                                  "group_user_allowed_commands": ["yolo"]})})
+    event = _make_event("shared-chat", user_id="member-1", chat_type="group")
+    key = runner._session_key_for_source(event.source)
+    enable_session_yolo(key)
+    response = await runner._handle_yolo_command(event)
+    assert "OFF" in response and is_session_yolo_enabled(key) is False
+
+
+@pytest.mark.asyncio
+async def test_yolo_checks_guard_the_direction_actually_written(monkeypatch):
+    """A non-admin whose /yolo saw the bypass still on (a concurrent turn-off had saved OFF but not yet
+    cleared the live flag) is turning it OFF: the toggle must write OFF, never re-read the flag after
+    the clear and turn the bypass back on unchecked."""
+    import approval.gate
+    runner = _make_runner()
+    runner.config = SimpleNamespace(platforms={
+        Platform.TELEGRAM: SimpleNamespace(extra={"allow_admin_from": ["admin-1"], "user_allowed_commands": ["yolo"]})})
+    event = _make_event("chat-a", user_id="user-1")
+    key = runner._session_key_for_source(event.source)
+    reads = iter([True])  # the handler's read sees the flag still on; every later read sees it cleared
+    real = approval.gate.is_session_yolo_enabled
+    monkeypatch.setattr(approval.gate, "is_session_yolo_enabled", lambda k: next(reads, None) or real(k))
+
+    response = await runner._handle_yolo_command(event)
+
+    assert "OFF" in response and real(key) is False

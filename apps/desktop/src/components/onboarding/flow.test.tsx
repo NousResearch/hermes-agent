@@ -3,7 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
-import { $desktopOnboarding, type DesktopOnboardingState, type OnboardingContext } from '@/store/onboarding'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import {
+  $desktopOnboarding,
+  type DesktopOnboardingState,
+  type OnboardingContext,
+  startCliSignIn
+} from '@/store/onboarding'
+import { makeOAuthProvider } from '@/test/oauth-provider'
 
 import { FlowPanel } from './flow'
 
@@ -59,12 +66,12 @@ function confirmingModelState(): DesktopOnboardingState {
   }
 }
 
-function Harness() {
+function Harness({ scope }: { scope?: OnboardingContext['scope'] }) {
   const state = $desktopOnboarding.get()
 
   return (
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <FlowPanel ctx={ctx} flow={state.flow} leaving={false} onBegin={() => undefined} />
+      <FlowPanel ctx={{ ...ctx, scope }} flow={state.flow} leaving={false} onBegin={() => undefined} />
     </QueryClientProvider>
   )
 }
@@ -141,8 +148,148 @@ describe('ConfirmingModelPanel sign-in result', () => {
     })
 
     render(<Harness />)
-
     expect(screen.getByText('someone@example.com')).toBeTruthy()
     expect(screen.getByText('Your apps moved.')).toBeTruthy()
+  })
+
+  it('shows Done and unchanged-default messaging when keepExistingDefault is true', () => {
+    $desktopOnboarding.set({
+      ...confirmingModelState(),
+      configured: true,
+      manual: true,
+      flow: {
+        currentModel: 'claude-opus-5-6',
+        keepExistingDefault: true,
+        label: 'ChatGPT or Codex Subscription',
+        providerSlug: 'anthropic',
+        saving: false,
+        status: 'confirming_model'
+      }
+    })
+
+    render(<Harness />)
+
+    expect(screen.getByText('ChatGPT or Codex Subscription connected')).toBeTruthy()
+    expect(screen.getByText("Your default model wasn't changed. New models are ready in the model picker.")).toBeTruthy()
+    expect(screen.getByText('claude-opus-5-6')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Begin' })).toBeNull()
+  })
+})
+
+describe('external CLI sign-in step', () => {
+  const longCommand = '/Users/someone/.nvm/current/bin/claude auth login'
+
+  beforeEach(() => {
+    $desktopOnboarding.set({
+      ...confirmingModelState(),
+      flow: {
+        copied: false,
+        provider: {
+          cli_command: longCommand,
+          docs_url: '',
+          flow: 'external',
+          id: 'claude-subscription-directsdk-experimental',
+          name: 'Claude Subscription DirectSDK (Experimental)',
+          status: { logged_in: false }
+        },
+        status: 'external_pending'
+      }
+    })
+  })
+
+  it('keeps the command selectable and the Copy and continue actions rendered', () => {
+    render(<Harness />)
+
+    const command = screen.getByText(longCommand, { exact: false }).closest('code')
+
+    const selectable = command?.querySelector('[data-selectable-text="true"]')
+
+    // Only the command is selectable: a copied "$" prompt would not run in a shell.
+    expect(selectable?.textContent).toBe(longCommand)
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: "I've signed in" })).toBeTruthy()
+  })
+
+  it('names the machine to run it on when the agent lives elsewhere, and nothing for this computer', () => {
+    const row = { authMode: 'token' as const, tokenPreview: null, tokenSet: false, url: '' }
+    $connectionsRegistry.set({
+      connections: [
+        { ...row, id: 'local', kind: 'local', label: 'This device' },
+        { ...row, id: 'studio', kind: 'ssh', label: 'Studio box' }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    })
+    const view = render(<Harness scope={{ connectionId: 'studio', profile: 'default' }} />)
+    expect(screen.getByText('Run it on Studio box, not on this computer.')).toBeTruthy()
+
+    view.rerender(<Harness scope={{ connectionId: 'local', profile: 'default' }} />)
+    expect(screen.queryByText(/not on this computer/)).toBeNull()
+    $connectionsRegistry.set(null)
+  })
+})
+
+describe('discontinued Qwen OAuth sign-in step', () => {
+  it('says the login was discontinued and to pick an API-key Qwen provider, not that it signs in itself', () => {
+    $desktopOnboarding.set({
+      ...confirmingModelState(),
+      flow: {
+        copied: false,
+        provider: {
+          cli_command: 'hermes model',
+          completion: 'saved_model',
+          docs_url: '',
+          flow: 'external',
+          id: 'qwen-oauth',
+          name: 'Qwen (legacy Qwen CLI login, discontinued)',
+          status: { logged_in: false }
+        },
+        status: 'external_pending'
+      }
+    })
+
+    render(<Harness />)
+
+    expect(screen.getByText(/Qwen OAuth sign-in was discontinued/)).toBeTruthy()
+    expect(screen.getByText(/pick an API-key Qwen provider/)).toBeTruthy()
+    expect(screen.queryByText(/signs in through its own CLI/)).toBeNull()
+  })
+})
+
+describe('a failed CLI account sign-in', () => {
+  it('Try again signs the same account in again, never the profile\'s own login', async () => {
+    const starts: unknown[] = []
+    const claude = {
+      ...makeOAuthProvider('claude-cli', 'Claude'),
+      cli_login: { accounts: true },
+      flow: 'external' as const
+    }
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        api: async ({ body, path }: { body?: unknown; path: string }) => {
+          if (path.endsWith('/start')) {
+            starts.push(body)
+
+            return { account: (body as { account: string }).account, expires_in: 900, flow: 'cli_login', poll_interval: 1, session_id: `s${starts.length}` }
+          }
+
+          if (path.includes('/poll/')) {
+            return { error_message: 'Login failed', status: 'error' }
+          }
+
+          return { ok: true }
+        }
+      }
+    })
+
+    await startCliSignIn(claude, ctx, 'acc001')
+    await waitFor(() => expect($desktopOnboarding.get().flow.status).toBe('error'))
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(starts).toEqual([{ account: 'acc001' }, { account: 'acc001' }]))
   })
 })

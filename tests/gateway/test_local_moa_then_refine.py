@@ -1,7 +1,7 @@
 """``/moa`` then ``/refine`` on a local session (T7).
 
-``/moa`` arms a one-shot model swap and drops the session's cached agent; when its turn settles the
-restore drops the MoA-built agent too. ``/refine`` used to read the conversation off the cached
+``/moa``'s turn runs on an agent built for the preset, and that agent is dropped when the turn
+settles, so no cached agent is left. ``/refine`` used to read the conversation off the cached
 agent, so straight after a ``/moa`` turn it answered "Nothing to refine yet". The conversation
 belongs to the session (its stored transcript), so ``/refine`` still finds it.
 
@@ -11,7 +11,6 @@ loopback model.
 import asyncio
 import json
 import signal
-import sqlite3
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -39,6 +38,9 @@ def test_local_refine_finds_the_conversation_after_a_moa_turn(tmp_path):
         'gateway': {'multiplex_profiles': False},
         'model': {'provider': 'custom', 'default': 'refine-model', 'base_url': url},
         'auxiliary': {'title_generation': {'enabled': False}},
+        # /moa runs the default preset: its references and aggregator stay on the loopback model.
+        'moa': {'presets': {'default': {'reference_models': [{'provider': 'custom', 'model': 'refine-model'}],
+                                        'aggregator': {'provider': 'custom', 'model': 'refine-model'}}}},
     }))
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
@@ -51,24 +53,24 @@ def test_local_refine_finds_the_conversation_after_a_moa_turn(tmp_path):
                                 cwd=str(work))
             sid = created['result']['session_id']
 
-            def rows():
-                with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:
-                    return dict(db.execute('SELECT request_id,status FROM session_admissions'))
+            async def submit_and_settle(input_id, text, marker=None):
+                ack = (await rpc(ws, 'prompt.submit', session_id=sid, input_id=input_id, text=text))['result']
 
-            async def settle(input_id, marker):
-                await async_wait_until(lambda: rows().get(input_id) == 'terminal', timeout=45,
-                                       what=f'{input_id} turn terminal')
+                async def terminal():
+                    # A committed row can still be presented as running until message.complete is published.
+                    receipt = await rpc(ws, 'prompt.receipt', session_id=sid, admission_id=ack['admission_id'])
+                    return receipt['result']['status'] == 'terminal'
+
+                await async_wait_until(terminal, timeout=45, what=f'{input_id} turn terminal')
                 if marker is not None:
                     snap = (await rpc(ws, 'session.resume', session_id=sid))['result']
                     assert marker in json.dumps(snap['messages']), snap
 
-            await rpc(ws, 'prompt.submit', session_id=sid, input_id='warm', text='WARM_REFINE')
-            await settle('warm', 'RECOVERY_ACK_WARM_REFINE')
+            await submit_and_settle('warm', 'WARM_REFINE', 'RECOVERY_ACK_WARM_REFINE')
             moa = (await rpc(ws, 'slash.exec', session_id=sid, command='moa compare the options'))['result']
             out['moa'] = moa
             # The client submits /moa's rewritten turn with its own input id; it settles either way.
-            await rpc(ws, 'prompt.submit', session_id=sid, input_id='moa', text=moa['message'])
-            await settle('moa', None)
+            await submit_and_settle('moa', moa['message'])
             reply = await rpc(ws, 'slash.exec', session_id=sid, command='refine keep the naming')
             out['refine'] = reply.get('result') or reply.get('error')
             # The review fork reaches the model with the session's conversation and the focus.

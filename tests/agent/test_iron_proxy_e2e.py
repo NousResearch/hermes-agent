@@ -5,7 +5,7 @@ a curl request through it against a local fake upstream, and verifies that
 the Authorization header was swapped from a proxy token to a real secret.
 
 Gated on the network: skipped unless HERMES_RUN_E2E=1 (no CI lane sets it;
-it is a manual smoke, see website/docs/developer-guide/egress-internals.md).
+it is a manual smoke, see apps/docs/content/en/developer-guide/egress-internals.md).
 This is intentional — the test downloads ~16MB and requires both `openssl`
 and `curl` to be present.
 """
@@ -13,7 +13,6 @@ and `curl` to be present.
 from __future__ import annotations
 
 import os
-import socket
 import subprocess
 import threading
 import time
@@ -24,6 +23,7 @@ from typing import Optional
 import pytest
 
 from agent.proxy_sources import iron_proxy as ip
+from tests.loopback_ports import listen_port as _free_port
 
 
 pytestmark = pytest.mark.skipif(
@@ -38,12 +38,6 @@ def hermes_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     return home
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class _CaptureHandler(BaseHTTPRequestHandler):

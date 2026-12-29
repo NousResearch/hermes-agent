@@ -1,15 +1,15 @@
 name: hireko
 title: Hireko
-repo: https://github.com/HireKoAI/HirekoAiPluginPublicRepo
+repo: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin
 subdir: .hermes-plugin
-sha: 4af68d73ac89e67f8bc5f4a68d1079f1dc2c8294
-version: "0.1.0"
-image: https://raw.githubusercontent.com/HireKoAI/HirekoAiPluginPublicRepo/hermes/.hermes-plugin/assets/hireko-image.png
-description: "Hireko Recruiter MCP gateway: Cognito authentication, candidate screening interview link creation, and candidate search scoring. Hosted connector: tool arguments are sent to Hireko; an authenticated account is required. Disclosure — sends tool arguments and the user's Hireko bearer token to Hireko's hosted MCP endpoint (an AWS Lambda URL) and recruiter-<tenant>.hireko.ai, POSTs the password (env only) to AWS Cognito, opens a local 127.0.0.1 callback server during browser login, and stores Hireko access/refresh tokens under ~/.HirekoOpenPlugin/credentials."
+sha: 0507e82e6d8d4c62eb74039dcebe135f328bc102
+version: "0.3.2"
+image: https://raw.githubusercontent.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/0507e82e6d8d4c62eb74039dcebe135f328bc102/.hermes-plugin/assets/hireko-image.png
+description: "Find jobs by title or skill, create screening links to share with candidates, and review candidate match scores in Hermes. Disclosure — A helper on your computer sends your recruiting requests and access token to Hireko. You sign in on your company’s Hireko page, and Hireko’s sign-in provider renews your session. The plugin uses a connection limited to your computer for browser sign-in and the optional settings page. Hermes profiles under the same computer account share sign-in tokens stored in the macOS Keychain or a private file."
 maintainer: HireKoAI
 tier: community
 category: tools
-docs_url: https://github.com/HireKoAI/HirekoAiPluginPublicRepo/tree/hermes/.hermes-plugin#readme
+docs_url: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/tree/0507e82e6d8d4c62eb74039dcebe135f328bc102/.hermes-plugin#readme
 readme: true
 platforms: []
 capabilities:

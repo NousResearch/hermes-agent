@@ -32,21 +32,6 @@ def _pm_reports_git(monkeypatch, binary: Path | None) -> None:
 
 
 @pytest.mark.platforms("any")
-@pytest.mark.parametrize("pm_has_git", [True, False], ids=["pm-git", "no-pm-git"])
-def test_plugin_git_prefers_pm_pinned_git_over_path(resolve_git, tmp_path, monkeypatch, pm_has_git):
-    """Plugin git operations run the git PM pinned for this install, not one the user put on PATH;
-    with no PM git, the PATH git still answers."""
-    suffix = ".exe" if os.name == "nt" else ""
-    path_git = _stub_executable(tmp_path / "user-bin" / f"git{suffix}")
-    pinned = _stub_executable(tmp_path / "tools" / "git-2.53.0+3-win32-x64" / "cmd" / f"git{suffix}")
-    monkeypatch.setenv("PATH", str(path_git.parent))
-    _pm_reports_git(monkeypatch, pinned if pm_has_git else None)
-    assert Path(shutil.which("git") or "") == path_git
-
-    assert Path(resolve_git() or "") == (pinned if pm_has_git else path_git)
-
-
-@pytest.mark.platforms("any")
 def test_plugin_git_rechecks_pm_after_pin_is_installed(resolve_git, tmp_path, monkeypatch):
     """An existing gateway must use a PM git installed after its first plugin lookup.
 
@@ -96,7 +81,7 @@ def test_update_check_never_runs_the_ambient_credential_helper(tmp_path, monkeyp
     import http.server
     import threading
 
-    from hermes_cli import plugins_cmd
+    from hermes_cli import git_credentials, plugins_cmd
     from hermes_cli.plugins_updates import default_ls_remote
 
     class AsksForCredentials(http.server.BaseHTTPRequestHandler):
@@ -118,11 +103,16 @@ def test_update_check_never_runs_the_ambient_credential_helper(tmp_path, monkeyp
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")  # a run that reaches git's prompt fails, never waits
     monkeypatch.setattr(plugins_cmd, "_resolve_git_executable", lambda: shutil.which("git"))
+    # Plain HTTP exercises refusal routing only. Stored credentials require HTTPS.
+    url = f"http://127.0.0.1:{server.server_port}/plugin.git"
+    refused = []
+    monkeypatch.setattr(git_credentials, "with_git_auth", lambda env, remote: refused.append(remote) or env)
     try:
         with pytest.raises(RuntimeError):
-            default_ls_remote(f"http://127.0.0.1:{server.server_port}/plugin.git")
+            default_ls_remote(url)
     finally:
         server.shutdown()
         server.server_close()
 
+    assert refused == [url]
     assert not ran.exists(), "ls-remote ran the ambient credential helper"

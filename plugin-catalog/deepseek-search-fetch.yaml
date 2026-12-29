@@ -1,19 +1,21 @@
 name: deepseek-search-fetch
 repo: https://github.com/JasonSwindle/hermes-deepseek-search-fetch
-sha: 95738a9913ac6595b73e655fad1d79414b1311dc
-description: "DeepSeek Search & Fetch as a backend for the built-in web_search and web_extract. Disclosure — sends web_search queries and web_extract URLs to api.deepseek.com with your DEEPSEEK_API_KEY and DeepSeek fetches the pages server-side; billed to your DeepSeek balance per successful request; no other endpoint, no telemetry, no file or shell access."
+sha: e72e66769e1e8a0f6f4a68419f5a31f66cd0d466
+description: "DeepSeek Search & Fetch as a backend for the built-in web_search and web_extract, plus a deepseek_image_search tool for the Search API's text-to-image and image-to-image modes (image_url only; DeepSeek fetches the URL server-side). Disclosure — sends web_search queries, web_extract URLs, and image-search queries and image URLs to api.deepseek.com (POST /v1/tools/search for text and image search, POST /v1/tools/fetch) with your DEEPSEEK_API_KEY, and DeepSeek fetches the pages and the image URL server-side; the plugin reads no local files and uploads nothing from this machine. Image-result links point at DeepSeek's image host and are not fetched by the plugin. Billed to your DeepSeek balance per successful request ($0.75 per 1,000 for search, image search and fetch); no other endpoint, no telemetry, no shell access."
 maintainer: JasonSwindle
 tier: community
 category: web
 docs_url: https://github.com/JasonSwindle/hermes-deepseek-search-fetch#readme
-version: "1.0.10"
+version: "1.0.13"
 title: "DeepSeek Search & Fetch"
-image: https://raw.githubusercontent.com/JasonSwindle/hermes-deepseek-search-fetch/95738a9913ac6595b73e655fad1d79414b1311dc/docs/banner.png
+image: https://raw.githubusercontent.com/JasonSwindle/hermes-deepseek-search-fetch/e72e66769e1e8a0f6f4a68419f5a31f66cd0d466/docs/banner.png
 platforms: []
 known_issues:
   - "Billed by DeepSeek per successful request (list price $0.75 per 1,000; failed calls are free); web_extract calls Fetch one URL at a time, so multi-URL extracts run sequentially to the effective deadline (min(extract_deadline, web.extract_timeout - 1.5s), with bodies aborted at that deadline) and return the pages already fetched; and ori_question is not forwarded, because Hermes hands the provider only the query and a result limit."
+  - "deepseek_image_search accepts an image_url only: a local image_path is refused before any request and the plugin reads no local files. It shares the Search API's $0.75 per 1,000 price and its 100 QPS quota; image_url and thumbnail_url are temporary opaque links that expire after 7 days (HTTP 410); query images must be JPEG, PNG, GIF (first frame) or WebP, 10 to 8192 px per side and at most 32 MiB, with image_url at most 8192 characters."
 capabilities:
-  provides_tools: []
+  provides_tools:
+    - deepseek_image_search
   provides_hooks: []
   provides_middleware: []
   requires_env:

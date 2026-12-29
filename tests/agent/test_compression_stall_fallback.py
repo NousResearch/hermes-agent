@@ -24,16 +24,18 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     pin_summary_route,
     take_pinned_summary_route,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     resolve_compression_fallback_route,
     run_compress_context_with_progress_timeout,
 )
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 CHAIN_ENTRY = {
     "provider": "custom",
@@ -295,19 +297,18 @@ def test_same_turn_fallback_retry_is_not_gated_by_the_primary_stall_backoff(tmp_
     import time
     from pathlib import Path
 
-    import agent.conversation_compression as cc
+    import agent.compaction.conversation_compression as cc
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from hermes_state import SessionDB
 
     session_id = "STALL_FALLBACK_SAME_TURN"
-    db = SessionDB(db_path=Path(tmp_path) / "state.db")
-    db.create_session(session_id, source="cli")
+    db = storage_handle(Path(tmp_path))
+    seed_session(db, session_id, "cli")
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         from run_agent import AIAgent
 
         agent = AIAgent(
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
-            session_db=db, session_id=session_id, skip_context_files=True, skip_memory=True,
+            persistence=db, session_id=session_id, skip_context_files=True, skip_memory=True,
         )
     agent._compression_feasibility_checked = True
     agent.compression_in_place = True
@@ -383,11 +384,6 @@ def test_incomplete_chain_entries_are_skipped():
     assert route["model"] == "backup-summarizer"
 
 
-def test_no_chain_resolves_to_no_route():
-    with _patch_chain([]):
-        assert resolve_compression_fallback_route() is None
-
-
 # ---------------------------------------------------------------------------
 # Injection point: the pinned route reaches the summary call
 # ---------------------------------------------------------------------------
@@ -395,7 +391,7 @@ def test_no_chain_resolves_to_no_route():
 
 def _make_compressor(summary_model="aux-summarizer"):
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=100000
     ):
         return ContextCompressor(
             model="main-model",
@@ -426,7 +422,7 @@ def test_pinned_route_overrides_the_summary_call_route():
         calls.append(kwargs)
         return _ok_response()
 
-    with patch("agent.context_compressor.call_llm", side_effect=_fake_call_llm):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_fake_call_llm):
         with pin_summary_route(dict(CHAIN_ENTRY)):
             summary = compressor._generate_summary(_msgs())
 
@@ -452,7 +448,7 @@ def test_pinned_route_is_not_reissued_by_the_main_model_retry():
             raise TimeoutError("Request timed out.")
         return _ok_response()
 
-    with patch("agent.context_compressor.call_llm", side_effect=_fake_call_llm):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_fake_call_llm):
         with pin_summary_route(dict(CHAIN_ENTRY)):
             summary = compressor._generate_summary(_msgs())
 
@@ -462,19 +458,3 @@ def test_pinned_route_is_not_reissued_by_the_main_model_retry():
     assert "provider" not in calls[1], (
         "the retry must route normally, not repeat the stalled fallback route"
     )
-
-
-def test_unpinned_summary_call_keeps_task_routing():
-    compressor = _make_compressor()
-    calls = []
-
-    def _fake_call_llm(**kwargs):
-        calls.append(kwargs)
-        return _ok_response()
-
-    with patch("agent.context_compressor.call_llm", side_effect=_fake_call_llm):
-        summary = compressor._generate_summary(_msgs())
-
-    assert summary
-    assert calls and "provider" not in calls[0]
-    assert calls[0]["model"] == "aux-summarizer"

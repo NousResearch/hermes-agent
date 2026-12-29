@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopTheme } from '@/themes/types'
@@ -9,12 +10,14 @@ vi.mock('@/store/gateway', async () => {
 
   return {
     $gateway: atom<unknown>(null),
+    activeGatewayConnectionId: () => null,
     ensureGatewayForProfile: vi.fn(async () => undefined),
+    isActivePrimary: () => true,
     openGatewayForProfile: vi.fn(async () => undefined)
   }
 })
 vi.mock('@/hermes', () => ({
-  exportProfileArchive: vi.fn(async () => ({ archive: '/tmp/out.tar.gz', ok: true })),
+  getApiRequestConnection: vi.fn<() => null | string>(() => null),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   importProfileArchive: vi.fn(async () => ({ desktop: null, name: 'imported', ok: true, path: '/tmp/p' })),
   setApiRequestProfile: vi.fn()
@@ -22,12 +25,12 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
 vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph: vi.fn() }))
 
-const { applyDesktopOverlay, buildDesktopOverlay, exportProfileBundle } = await import('./profile-share')
+const { applyDesktopOverlay, buildDesktopOverlay } = await import('./profile-share')
 const { $profileColors, setProfileColor } = await import('./profile')
 const { modePref, skinPref } = await import('@/themes/context')
 const { $userThemes } = await import('@/themes/user-themes')
 const { $layoutTree } = await import('@/components/pane-shell/tree/store')
-const { exportProfileArchive } = await import('@/hermes')
+const { getApiRequestConnection } = await import('@/hermes')
 
 // isValidTheme only requires background/foreground/primary at runtime; the
 // static type wants the full palette, hence the cast.
@@ -103,35 +106,179 @@ describe('applyDesktopOverlay', () => {
     expect(skinPref.resolve('glam-copy')).toBe(skinPref.resolve('some-unassigned'))
     expect($layoutTree.get()).toBe(before)
   })
-
-  it('is a no-op for a plain CLI archive (no overlay)', () => {
-    expect(() => applyDesktopOverlay('glam-copy', null)).not.toThrow()
-    expect(() => applyDesktopOverlay('glam-copy', undefined)).not.toThrow()
-  })
 })
 
 describe('runExportProfileFlow', () => {
-  // The browser Webapp bridge has no save dialog: Export must say so, not do nothing.
-  it('explains itself in the browser Webapp instead of silently returning', async () => {
+  async function withBrowserWebapp(
+    fetchImpl: typeof fetch,
+    run: (ctx: {
+      clickSpy: ReturnType<typeof vi.spyOn>
+      createObjectUrl: ReturnType<typeof vi.fn>
+      fetchMock: ReturnType<typeof vi.fn>
+      revokeObjectUrl: ReturnType<typeof vi.fn>
+    }) => Promise<void>
+  ) {
     const { installBrowserDesktopBridge } = await import('@/lib/browser-desktop-bridge')
     const { clearWebappSession, seedWebappSession } = await import('@/test/webapp-session')
-    const { runExportProfileFlow } = await import('./profile-share')
     const { $notifications } = await import('./notifications')
+    $notifications.set([])
     seedWebappSession('served-token')
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    const fetchMock = vi.fn(fetchImpl)
+    vi.stubGlobal('fetch', fetchMock)
+    const createObjectUrl = vi.fn(() => 'blob:http://localhost/profile-archive')
+    const revokeObjectUrl = vi.fn()
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(createObjectUrl)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(revokeObjectUrl)
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
 
     try {
       expect(installBrowserDesktopBridge()).toBe(true)
       expect(window.hermesDesktop.selectSavePath).toBeUndefined()
-      await expect(runExportProfileFlow('glam')).resolves.toBeNull()
-      expect(exportProfileArchive).not.toHaveBeenCalled()
-      expect($notifications.get().at(-1)).toMatchObject({ kind: 'error', title: 'Failed to export profile' })
-      expect($notifications.get().at(-1)?.message).toContain('hermes profile export glam')
+      await run({ clickSpy, createObjectUrl, fetchMock, revokeObjectUrl })
     } finally {
       clearWebappSession()
       Reflect.deleteProperty(window, 'hermesDesktop')
       document.documentElement.removeAttribute('data-hermes-desktop-host')
+      $notifications.set([])
+      vi.restoreAllMocks()
       vi.unstubAllGlobals()
+    }
+  }
+
+  it('streams the archive download with desktop.json overlay in the browser Webapp', async () => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+    skinPref.assign('glam', 'mono')
+
+    await withBrowserWebapp(
+      async () =>
+        new Response(new Uint8Array([0x1f, 0x8b, 0x08]), {
+          headers: {
+            'cache-control': 'no-store',
+            'content-disposition': 'attachment; filename="glam.tar.gz"',
+            'content-type': 'application/gzip'
+          },
+          status: 200
+        }),
+      async ({ clickSpy, createObjectUrl, fetchMock }) => {
+        await expect(runExportProfileFlow('glam')).resolves.toBe('glam.tar.gz')
+
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        const [url, init] = fetchMock.mock.calls[0] as [URL | string, RequestInit]
+        expect(String(url)).toContain('/api/profiles/glam/export/download')
+        expect(String(url)).not.toContain('served-token')
+        expect(init.method).toBe('POST')
+        const headers = new Headers(init.headers)
+        expect(headers.get('X-Hermes-Session-Token')).toBe('served-token')
+        const sentBody = JSON.parse(String(init.body)) as { extra_files?: Record<string, string> }
+        const overlay = JSON.parse(sentBody.extra_files?.['desktop.json'] ?? '{}') as ProfileDesktopOverlay
+        expect(overlay.skin).toBe('mono')
+        expect(createObjectUrl).toHaveBeenCalledTimes(1)
+        expect(clickSpy).toHaveBeenCalledTimes(1)
+        expect($notifications.get().at(-1)?.kind).toBe('success')
+        expect($notifications.get().at(-1)?.message).toBe('glam.tar.gz')
+      }
+    )
+  })
+
+  it.each([
+    ['405 Method Not Allowed', 405, 'application/json', JSON.stringify({ detail: 'Method Not Allowed' })],
+    ['404 Not Found', 404, 'application/json', JSON.stringify({ detail: 'Not Found' })],
+    ['200 HTML SPA fallback', 200, 'text/html; charset=utf-8', '<!doctype html><html><body>SPA</body></html>']
+  ])('falls back to profiles.exportNeedsHost on older gateways (%s)', async (_label, status, contentType, body) => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+
+    await withBrowserWebapp(
+      async () => new Response(body, { headers: { 'content-type': contentType }, status }),
+      async ({ clickSpy }) => {
+        await expect(runExportProfileFlow('glam')).resolves.toBeNull()
+
+        expect(clickSpy).not.toHaveBeenCalled()
+        expect($notifications.get().at(-1)?.kind).toBe('error')
+        expect($notifications.get().at(-1)?.message).toContain('hermes profile export glam')
+      }
+    )
+  })
+
+  it('surfaces real missing-profile 404 errors instead of falling back to exportNeedsHost', async () => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+
+    await withBrowserWebapp(
+      async () =>
+        new Response(JSON.stringify({ detail: "Profile 'ghost' does not exist." }), {
+          headers: { 'content-type': 'application/json' },
+          status: 404
+        }),
+      async ({ clickSpy }) => {
+        await expect(runExportProfileFlow('ghost')).resolves.toBeNull()
+
+        expect(clickSpy).not.toHaveBeenCalled()
+        expect($notifications.get().at(-1)?.kind).toBe('error')
+        expect($notifications.get().at(-1)?.message).toContain("Profile 'ghost' does not exist.")
+        expect($notifications.get().at(-1)?.message).not.toContain('hermes profile export')
+      }
+    )
+  })
+
+  it('falls back to profiles.exportNeedsHost when the host exposes neither selectSavePath nor downloadArchive', async () => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+    $notifications.set([])
+    window.hermesDesktop = {} as Window['hermesDesktop']
+
+    try {
+      await expect(runExportProfileFlow('glam')).resolves.toBeNull()
+      expect($notifications.get().at(-1)?.kind).toBe('error')
+      expect($notifications.get().at(-1)?.message).toContain('hermes profile export glam')
+    } finally {
+      Reflect.deleteProperty(window, 'hermesDesktop')
+      $notifications.set([])
+    }
+  })
+
+  // #170264: the picked path used to go to whichever gateway was active, and the menu's machine was dropped.
+  it.each([
+    { source: "the menu's machine", selected: 'ssh-1', active: null, reached: 'ssh-1' },
+    { source: "the menu's machine over the active one", selected: 'local', active: 'ssh-1', reached: 'local' },
+    { source: 'the active machine', selected: undefined, active: 'remote-1', reached: 'remote-1' }
+  ])('saves an Electron export from $source and sends no path of this computer', async ({ active, reached, selected }) => {
+    const { runExportProfileFlow } = await import('./profile-share')
+    const { $notifications } = await import('./notifications')
+    $notifications.set([])
+    vi.mocked(getApiRequestConnection).mockReturnValue(active)
+    const selectSavePath = vi.fn()
+
+    const downloadArchive = vi.fn(async (..._args: unknown[]) => {
+      expect($notifications.get()).toMatchObject([{ kind: 'info', message: 'glam' }])
+
+      return { filename: 'glam.tar.gz', path: 'C:\\Users\\Example\\agent.tar.gz' }
+    })
+
+    window.hermesDesktop = { profile: { downloadArchive }, selectSavePath } as unknown as Window['hermesDesktop']
+
+    try {
+      await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBe(
+        'C:\\Users\\Example\\agent.tar.gz'
+      )
+      expect(downloadArchive).toHaveBeenCalledExactlyOnceWith('glam', {
+        connectionId: reached,
+        extraFiles: { 'desktop.json': expect.any(String) },
+        title: expect.any(String)
+      })
+      expect(selectSavePath).not.toHaveBeenCalled()
+      expect($notifications.get()).toMatchObject([
+        { kind: 'success', message: 'C:\\Users\\Example\\agent.tar.gz' }
+      ])
+      downloadArchive.mockResolvedValueOnce(null as never)
+      $notifications.set([])
+      await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBeNull()
+      expect($notifications.get()).toEqual([])
+    } finally {
+      vi.mocked(getApiRequestConnection).mockReturnValue(null)
+      Reflect.deleteProperty(window, 'hermesDesktop')
+      $notifications.set([])
     }
   })
 })
@@ -178,20 +325,5 @@ describe('importProfileBundle', () => {
     await expect(importProfileBundle('/tmp/in.tar.gz')).resolves.toBe('imported')
     expect(window.localStorage.getItem(folderKey('imported'))).toBe('/srv/deleted-imported')
     expect(window.localStorage.getItem(startupKey)).not.toBeNull()
-  })
-})
-
-describe('exportProfileBundle', () => {
-  it('stages desktop.json into the archive through extra_files', async () => {
-    skinPref.assign('glam', 'mono')
-
-    const archive = await exportProfileBundle('glam', '/tmp/glam.tar.gz')
-
-    expect(archive).toBe('/tmp/out.tar.gz')
-    const call = vi.mocked(exportProfileArchive).mock.calls[0]
-    expect(call[0]).toBe('glam')
-    const overlay = JSON.parse(call[1]?.extraFiles?.['desktop.json'] ?? '{}') as ProfileDesktopOverlay
-    expect(overlay.skin).toBe('mono')
-    expect(call[1]?.output).toBe('/tmp/glam.tar.gz')
   })
 })

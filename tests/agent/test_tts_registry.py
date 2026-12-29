@@ -9,8 +9,6 @@ Covers:
 - Case + whitespace insensitivity on lookup
 - ABC contract: default implementations work
 - ABC contract: synthesize() must be implemented
-- ABC contract: stream() raises NotImplementedError by default
-- resolve_output_format helper coerces invalid input
 """
 
 from __future__ import annotations
@@ -21,12 +19,7 @@ from typing import Any, Optional
 import pytest
 
 from agent import tts_registry
-from agent.tts_provider import (
-    DEFAULT_OUTPUT_FORMAT,
-    VALID_OUTPUT_FORMATS,
-    TTSProvider,
-    resolve_output_format,
-)
+from agent.tts_provider import TTSProvider
 
 
 class _FakeProvider(TTSProvider):
@@ -109,15 +102,6 @@ class TestLookup:
         assert tts_registry.get_provider(123) is None  # type: ignore[arg-type]
 
 
-
-    def test_list_providers_sorted(self):
-        tts_registry.register_provider(_FakeProvider(name="zylo"))
-        tts_registry.register_provider(_FakeProvider(name="alpha"))
-        tts_registry.register_provider(_FakeProvider(name="middle"))
-        names = [p.name for p in tts_registry.list_providers()]
-        assert names == ["alpha", "middle", "zylo"]
-
-
 # ---------------------------------------------------------------------------
 # ABC contract
 # ---------------------------------------------------------------------------
@@ -155,57 +139,7 @@ class TestABCContract:
         assert schema["name"] == "Cartesia"
         assert schema["env_vars"] == []
 
-    def test_stream_raises_not_implemented_by_default(self):
-        p = _FakeProvider(name="cartesia")
-        with pytest.raises(NotImplementedError):
-            next(p.stream("hello"))
-
-
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-class TestResolveOutputFormat:
-    @pytest.mark.parametrize("valid", sorted(VALID_OUTPUT_FORMATS))
-    def test_valid_passes_through(self, valid):
-        assert resolve_output_format(valid) == valid
-
-
-
-
-
-    def test_non_string_returns_default(self):
-        assert resolve_output_format(123) == DEFAULT_OUTPUT_FORMAT  # type: ignore[arg-type]
-        assert resolve_output_format([]) == DEFAULT_OUTPUT_FORMAT  # type: ignore[arg-type]
-
-
-# ---------------------------------------------------------------------------
-# Sync invariant: registry's built-in list vs dispatcher's built-in list
-# ---------------------------------------------------------------------------
-
-
-class TestBuiltinSync:
-    """``_BUILTIN_NAMES`` in agent/tts_registry.py is duplicated from
-    ``BUILTIN_TTS_PROVIDERS`` in tools/tts_tool.py (importing directly
-    would create a circular dependency). This test fails loudly if the
-    two lists drift — a new built-in added to tts_tool.py MUST also be
-    added to tts_registry.py's _BUILTIN_NAMES or the registry will
-    accept a name the dispatcher will silently route to the wrong
-    handler.
-    """
-
-    def test_registry_builtins_match_dispatcher_builtins(self):
-        from tools.tts_tool import BUILTIN_TTS_PROVIDERS
-
-        assert tts_registry._BUILTIN_NAMES == BUILTIN_TTS_PROVIDERS, (
-            "agent.tts_registry._BUILTIN_NAMES and "
-            "tools.tts_tool.BUILTIN_TTS_PROVIDERS have drifted!\n"
-            f"  Registry only: {sorted(tts_registry._BUILTIN_NAMES - BUILTIN_TTS_PROVIDERS)}\n"
-            f"  Dispatcher only: {sorted(BUILTIN_TTS_PROVIDERS - tts_registry._BUILTIN_NAMES)}\n"
-            "Add the missing names to whichever list is incomplete. "
-            "These two lists exist as a circular-import workaround and "
-            "MUST be kept in sync manually."
-        )

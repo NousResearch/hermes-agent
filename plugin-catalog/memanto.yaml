@@ -1,13 +1,13 @@
 name: memanto
 repo: https://github.com/moorcheh-ai/memanto
 subdir: integrations/hermes-agents/hermes_memanto
-sha: 21554fe8ac40685a45f222022b08e58459760b7d
+sha: 887feff6e5b45fac431d4a858615918730f3e050
 version: "0.1.1"
 description: "Memanto memory agent — typed long-term memory (remember/recall/answer) with auto-recall, turn capture, and RAG answers. Disclosure — each user turn (as a recall query), completed user+assistant turns, Hermes memory writes and memanto_answer questions are sent to Moorcheh cloud (api.moorcheh.ai) under a per-profile agent namespace by default; requires MOORCHEH_API_KEY; settings in $HERMES_HOME/memanto.json."
 maintainer: moorcheh-ai
 tier: community
 category: memory
-docs_url: https://github.com/moorcheh-ai/memanto/tree/main/integrations/hermes-agents#readme
+docs_url: https://github.com/moorcheh-ai/memanto/blob/887feff6e5b45fac431d4a858615918730f3e050/integrations/hermes-agents/hermes_memanto/README.md
 readme: true
 capabilities:
   provides_tools:

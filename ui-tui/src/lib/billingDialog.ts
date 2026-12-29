@@ -14,7 +14,7 @@ export interface BillingDialogCopy {
  * Copy for the out-of-credits confirm dialog (the TUI's billing wall). The
  * dialog is the actionable layer — the full provider guidance already lands in
  * the transcript — so `detail` stays to one concise, non-truncating line and the
- * confirm button carries the recovery: Nous → `/topup`, other providers → their
+ * confirm button carries the recovery: Nous → `/billing topup`, other providers → their
  * billing page (or `/model` to switch when we have no URL). Pure + exported so
  * the wording is unit-tested without driving the gateway.
  */
@@ -41,7 +41,7 @@ export function billingDialogCopy(block: BillingBlock): BillingDialogCopy {
 }
 
 export interface UsageLimitDialog extends BillingDialogCopy {
-  /** `/model` argument for the switch (this session only), or null: open /topup instead. */
+  /** `/model` argument for the switch (this session only), or null: open /billing topup instead. */
   switchValue: null | string
 }
 
@@ -55,7 +55,7 @@ const CREDITS_STEP: Record<string, () => string> = {
 /**
  * A usage-window plan's limit (error_surface.usage_limit, agent/plan_limits.py): the confirm button
  * switches THIS session to the plan's recommended model and re-sends the message; the detail names the
- * other way on (credits, via /topup). With no model to offer, the confirm opens /topup instead. Never
+ * other way on (credits, via /billing topup). With no model to offer, the confirm opens /billing topup instead. Never
  * switches on its own: the dialog is the ask.
  */
 export function usageLimitDialog(limit: UsageLimit): UsageLimitDialog {

@@ -16,16 +16,15 @@ import base64
 import hashlib
 import hmac
 import logging
-import re
 import urllib.parse
 from typing import Any, Dict, Optional
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms.helpers import redact_phone, send_chunks, strip_markdown
+from gateway.platforms.helpers import MessageDeduplicator, redact_phone, send_chunks, strip_markdown
 from gateway.platforms._shared import (
-    env_is_connected as _env_is_connected, get_scoped_secret as _get_scoped_secret, send_error
+    env_is_connected as _env_is_connected, get_scoped_secret as _get_scoped_secret, secrets_match, send_error
 )
 from gateway.platforms.send_targets import StandaloneSendPolicy
 
@@ -45,6 +44,7 @@ MAX_SMS_LENGTH = 1600  # ~10 SMS segments
 DEFAULT_WEBHOOK_PORT = 8080
 DEFAULT_WEBHOOK_HOST = "127.0.0.1"
 _TWILIO_WEBHOOK_MAX_BODY_BYTES = 65_536  # 64 KiB — Twilio payloads are small
+_MESSAGE_SID_TTL_SECONDS = 86_400  # Twilio's signature carries no nonce: replays are only caught by SID
 _EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
 
 
@@ -105,6 +105,7 @@ class SmsAdapter(BasePlatformAdapter):
         self._webhook_url: str = _get_scoped_secret("SMS_WEBHOOK_URL", "").strip()
         self._runner = None
         self._http_session: Optional[aiohttp.ClientSession] = None
+        self._seen_message_sids = MessageDeduplicator(ttl_seconds=_MESSAGE_SID_TTL_SECONDS)
 
     # -- Lifecycle -----------------------------------------------------------
 
@@ -211,9 +212,7 @@ class SmsAdapter(BasePlatformAdapter):
         data_to_sign = url + "".join(key + post_params[key] for key in sorted(post_params.keys()))
         mac = hmac.new(self._auth_token.encode("utf-8"), data_to_sign.encode("utf-8"), hashlib.sha1)
         computed = base64.b64encode(mac.digest()).decode("utf-8")
-        # Compare as bytes: compare_digest raises TypeError on non-ASCII str,
-        # and the signature is a raw request header.
-        return hmac.compare_digest(computed.encode(), signature.encode())
+        return secrets_match(signature, computed)
 
     @staticmethod
     def _port_variant_url(url: str) -> str | None:
@@ -262,7 +261,10 @@ class SmsAdapter(BasePlatformAdapter):
         if from_number == self._from_number:  # echo prevention
             logger.debug("[sms] ignoring echo from own number %s", redact_phone(from_number))
             return _twiml_response()
-        logger.info("[sms] inbound from %s -> %s: %s", redact_phone(from_number), redact_phone(to_number), text[:80])
+        if self._seen_message_sids.is_duplicate(message_sid):  # replayed or retried signed POST
+            logger.info("[sms] ignoring repeat MessageSid %s", message_sid)
+            return _twiml_response()
+        logger.info("[sms] inbound from %s -> %s (%d chars)", redact_phone(from_number), redact_phone(to_number), len(text))
         source = self.build_source(
             chat_id=from_number, chat_name=from_number, chat_type="dm", user_id=from_number, user_name=from_number,
             message_id=message_sid)
@@ -277,30 +279,13 @@ class SmsAdapter(BasePlatformAdapter):
 
 # -- Plugin registration (TWILIO_* env→PlatformConfig seeding stays in gateway/config.py)
 
-# Standalone-send markdown stripping: looser than helpers.strip_markdown (no
-# word-boundary guards on underscores, ``[a-z]*`` fence tags) — kept for parity.
-_SMS_MARKDOWN_SUBS = (
-    (re.compile(r"\*\*(.+?)\*\*", re.DOTALL), r"\1"), (re.compile(r"\*(.+?)\*", re.DOTALL), r"\1"),
-    (re.compile(r"__(.+?)__", re.DOTALL), r"\1"), (re.compile(r"_(.+?)_", re.DOTALL), r"\1"),
-    (re.compile(r"```[a-z]*\n?"), ""), (re.compile(r"`(.+?)`"), r"\1"),
-    (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""), (re.compile(r"\[([^\]]+)\]\([^\)]+\)"), r"\1"),
-    (re.compile(r"\n{3,}"), "\n\n"))
-
-
 # ────────────────────────────────────────────────────────────────────────── Plugin migration glue (#41112 /
 # #3823) Added when the SMS (Twilio) adapter moved from gateway/platforms/sms.py into this bundled plugin.
 # register() exposes the platform via the registry, replacing the Platform.SMS elif in gateway/run.py, the
 # _PLATFORM_CONNECTED_CHECKERS entry in gateway/config.py, the _PLATFORMS["sms"] static dict in
-# hermes_cli/gateway.py, and the _send_sms dispatch in tools/send_message_tool.py. TWILIO_*
+# hermes_cli/gateway.py, and the _send_sms dispatch in gateway/outbound/send.py. TWILIO_*
 # env→PlatformConfig seeding lives in this plugin's gateway_env.py.
 # ──────────────────────────────────────────────────────────────────────────
-def _strip_markdown_for_sms(message: str) -> str:
-    """Strip markdown — SMS renders it as literal characters."""
-    for pattern, repl in _SMS_MARKDOWN_SUBS:
-        message = pattern.sub(repl, message)
-    return message.strip()
-
-
 async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None, force_document=False):
     """Out-of-process SMS delivery via the Twilio REST API (standalone_sender_fn contract)."""
     auth_token = str(getattr(pconfig, "api_key", None) or _get_scoped_secret("TWILIO_AUTH_TOKEN", "") or "").strip()
@@ -316,7 +301,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(proxy)
         url, headers = _messages_endpoint(account_sid, auth_token)
         async with _new_session(**_sess_kw) as session:
-            form_data = _twilio_form(from_number, chat_id, _strip_markdown_for_sms(message))
+            form_data = _twilio_form(from_number, chat_id, strip_markdown(message))
             async with session.post(url, data=form_data, headers=headers, **_req_kw) as resp:
                 body = await resp.json()
                 if resp.status >= 400:

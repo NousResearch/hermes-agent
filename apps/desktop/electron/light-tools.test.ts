@@ -228,6 +228,15 @@ it('stops counting on its packed Git once the user cancels unpacking it', async 
   expect(await joined).toBe(false)
   expect((await light.act('state')).status).toBe('cancelled')
   expect(existsSync(path.join(root, 'git-2.0.0'))).toBe(false)
+
+  // Nor is Git the user removed counted on again, until something asks for it anew.
+  await light.act('install')
+  expect(light.packedGit()).toBeNull()
+  await light.act('remove')
+  expect(light.packedGit()).toMatchObject({ gaveUp: true })
+  expect(await light.unpackBundled()).toBe(true)
+  rmSync(root, { recursive: true })
+  expect(light.packedGit()).toMatchObject({ gaveUp: false })
 })
 
 it('unpacks the package this build carries when something needs it, without downloading', async () => {

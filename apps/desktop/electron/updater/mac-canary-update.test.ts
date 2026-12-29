@@ -270,7 +270,7 @@ describe('real macOS electron-updater same-base canary checks', () => {
   })
 
   it('preserves pinned 0.0.0 channel-build checks without reverting to the installed version', async () => {
-    const installed = '0.23.5+canary.20261201T024413Z'
+    const installed = '0.0.41'
     const pinned = '0.0.42'
     servedFeedYaml = feedYaml(pinned)
 

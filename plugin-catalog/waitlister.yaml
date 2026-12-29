@@ -1,0 +1,37 @@
+name: waitlister
+title: Waitlister
+repo: https://github.com/ilpr/waitlister-mcp
+sha: c7177bb11fbc609afc857a9d8916a87f328eb3b5
+subdir: hermes-plugin
+description: >-
+  Waitlists for product launches in Hermes: create a waitlist, build and publish its hosted landing
+  page (from structured fields or with the AI builder), add signups, read stats, and manage
+  subscribers and tags (Growth plan or higher), through Waitlister's own MCP server (pinned
+  @waitlister/mcp@1.5.0 over npx stdio), with a setup skill and a launch skill bundled. Portable
+  Agent Plugins v1 package (plugin.json + mcp.json + skills/). Needs WAITLISTER_ACCOUNT_KEY (the
+  free plan works) and Node.js 18+. Disclosure — first start downloads the pinned server from npm
+  through npx, so the pinned commit doesn't cover it; it sends the API requests the agent makes to
+  waitlister.me/api/v1 under your key, gets only WAITLISTER_ACCOUNT_KEY from your profile, and has
+  no telemetry (its User-Agent names the server, SDK, Node and Hermes versions). Tools change your
+  Waitlister account: they create waitlists, publish and unpublish public landing pages, and add,
+  update and delete subscribers (a delete can't be undone); generate_landing_page spends one AI
+  credit per call and sends the design prompt to Waitlister's AI page builder. The server is
+  declared trust: untrusted, so Hermes asks before every write-capable tool call and refuses those
+  calls in unattended runs.
+maintainer: ilpr
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/ilpr/waitlister-mcp/tree/c7177bb11fbc609afc857a9d8916a87f328eb3b5/hermes-plugin
+version: "1.5.0"
+image: https://raw.githubusercontent.com/ilpr/waitlister-mcp/c7177bb11fbc609afc857a9d8916a87f328eb3b5/hermes-plugin/assets/catalog-card.png
+platforms: []
+known_issues:
+  - "Needs Node.js 18+ with npx on PATH; the first start downloads the pinned server from npm."
+  - "Write-capable Waitlister tools ask for approval until you approve them for the session or always."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - WAITLISTER_ACCOUNT_KEY

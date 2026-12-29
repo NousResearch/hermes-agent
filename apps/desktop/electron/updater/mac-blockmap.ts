@@ -1,11 +1,12 @@
 import { readFile, rename, stat, writeFile } from 'node:fs/promises'
+import type { RequestOptions } from 'node:http'
 import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
 import electronUpdater, { type ResolvedUpdateFileInfo, type UpdateInfo } from 'electron-updater'
 import type { DownloadUpdateOptions } from 'electron-updater/out/AppUpdater'
 import type { GenericDifferentialDownloader } from 'electron-updater/out/differentialDownloader/GenericDifferentialDownloader'
-import type { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
+import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
 
 import { canaryBuildStamp } from './canary-version'
 
@@ -89,9 +90,30 @@ function parseMap(raw: Buffer, size: number): BlockMap {
   return map
 }
 
-// Electron net does not emit the Node socket event that arms HttpExecutor's timeout.
-async function fetchMap(url: URL, executor: ElectronHttpExecutor, options: DownloadUpdateOptions): Promise<Buffer> {
+// downloadToBuffer never aborts its request, and Electron net does not emit the Node socket event
+// that arms HttpExecutor's timeout, so a stalled map would stay open after a cancel or fallback.
+class MapExecutor extends ElectronHttpExecutor {
+  private active: Electron.ClientRequest | null = null
+
+  constructor(private readonly transport: ElectronHttpExecutor) {
+    super()
+  }
+
+  override createRequest(options: RequestOptions, callback: (response: Electron.IncomingMessage) => void) {
+    this.active = this.transport.createRequest(options, callback)
+
+    return this.active
+  }
+
+  abort(): void {
+    this.active?.abort()
+  }
+}
+
+async function fetchMap(url: URL, transport: ElectronHttpExecutor, options: DownloadUpdateOptions): Promise<Buffer> {
+  const executor = new MapExecutor(transport)
   const token = new electronUpdater.CancellationToken(options.cancellationToken)
+  token.once('cancel', () => executor.abort())
   const deadline = setTimeout(() => token.cancel(), 60_000)
 
   try {

@@ -66,6 +66,7 @@ let maps: string[]
 let ranges: string[]
 let full: string[]
 let rangeFailure: number | null
+let rangeFailures: number
 let updaters: CanaryAwareMacUpdater[]
 
 function serve(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -93,7 +94,7 @@ function serve(req: http.IncomingMessage, res: http.ServerResponse): void {
   } else {
     ranges.push(range)
 
-    if (rangeFailure) {
+    if (rangeFailure && ranges.length <= rangeFailures) {
       res.writeHead(rangeFailure, { 'Accept-Ranges': 'bytes' }).end(rangeFailure === 200 ? data : undefined)
 
       return
@@ -132,6 +133,7 @@ beforeEach(async () => {
   full = []
   ranges = []
   rangeFailure = null
+  rangeFailures = Infinity
   updaters = []
   artifacts = new Map()
   server = http.createServer(serve)
@@ -309,8 +311,58 @@ describe('macOS ZIP updates through the real generic provider', () => {
     artifacts.set(newPath, newZip.bytes)
     await update(dec10, dec11, newPath)
     expect(full).toEqual([newPath])
-    expect(ranges).toHaveLength(reason === 'missing previous map' ? 0 : 1)
+    expect(ranges).toHaveLength({ 'missing previous map': 0, 'ignored ranges': 3 }[reason as string] ?? 1)
     expect(fs.readFileSync(path.join(cache, 'current.blockmap'))).toEqual(newZip.map)
+  })
+
+  it('retries the delta when the server ignores one range request', async () => {
+    fs.writeFileSync(path.join(cache, 'update.zip'), oldZip.bytes)
+    fs.writeFileSync(path.join(cache, 'current.blockmap'), oldZip.map)
+    rangeFailure = 200
+    rangeFailures = 1
+    artifacts.set(`${newPath}.blockmap`, newZip.map)
+    artifacts.set(newPath, newZip.bytes)
+    await update(dec10, dec11, newPath)
+    expect(ranges).toHaveLength(2)
+    expect(full).toEqual([])
+  })
+
+  it.each(['cancel', 'timeout'])('closes a stalled blockmap request on %s', async action => {
+    const token = new CancellationToken()
+    fs.writeFileSync(path.join(cache, 'update.zip'), oldZip.bytes)
+    artifacts.set(newPath, newZip.bytes)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let closed = false
+    server.removeAllListeners('request')
+    server.on('request', (req, res) => {
+      if (!req.url!.endsWith('.blockmap')) {
+        serve(req, res)
+
+        return
+      }
+
+      res.once('close', () => {
+        closed = true
+      })
+
+      if (action === 'cancel') {
+        token.cancel()
+      } else {
+        vi.advanceTimersByTime(60_001)
+      }
+    })
+
+    const result = update(dec10, dec11, newPath, undefined, token)
+
+    if (action === 'cancel') {
+      await expect(result).rejects.toThrow(/cancel/i)
+      expect(full).toEqual([])
+    } else {
+      await result
+      expect(full).toEqual([newPath])
+    }
+
+    await vi.waitFor(() => expect(closed).toBe(true))
   })
 
   it.each(['cancel', 'timeout'])('stops a stalled range on %s, retrying only timeouts', async action => {

@@ -24,8 +24,8 @@ def _open_prefix(depth: int) -> str:  # text inside an open group, possibly ente
 
 # The OAuth token stores of Hermes and Codex, read by the same calls that score critical on a ``.env``. The store's
 # directory is required: a bare ``auth.json`` is also what browser-automation skills call their own login state.
-_TOKEN_STORE = (r'(?:\.(?:hermes|codex)|\b(?:HERMES|CODEX)_HOME)["\'}]*[/\\]'
-                r'(?:profiles[/\\][^/\\\s"\']+[/\\])?auth\.json\b')
+_TOKEN_STORE = (r'(?:(?<![\w-])\.(?:hermes|codex)|\b(?:HERMES|CODEX)_HOME)["\'}]*[/\\]'
+                r'(?:profiles[/\\][^/\\\s"\']+[/\\])?auth\.json(?!\.?[\w-])')
 _TOKEN_STORE_LITERAL = rf'["\'][^"\'\n]*{_TOKEN_STORE}["\']'
 _TOKEN_STORE_ARG = rf'(?:(?:os\.path\.)?expanduser\s*\(\s*)?f?{_TOKEN_STORE_LITERAL}\s*\)?'
 
@@ -36,12 +36,9 @@ SKILL_ONLY_PATTERNS = [(re.compile(
     rf'\b(?:load_dotenv|dotenv_values)\s*\({_open_prefix(4)}'
     r'(?:HERMES_HOME|get_hermes_home|[~/\\"\']\.hermes(?:[/\\"\']|$))'),
     "hermes_env_dotenv", "high", "exfiltration", "loads the Hermes .env (every key of the profile) into the script"),
-    # The main table's ``env |`` rule for a dump handed over by a substitution: ``$(env)``, ``<(env)``. ``env`` with a
-    # program to run is a launcher and does not match, nor does the TypeScript function type ``<(env) => void>``. The
-    # backtick spelling is left out: in Markdown `` `env` `` is ordinary inline code.
-    (re.compile(r'[$<]\(\s*(?:(?:/usr)?/bin/)?env(?:\s+(?:-0|--null))?\s*\)(?!\s*=>)'),
-     "dump_all_env", "high", "exfiltration", "dumps all environment variables"),
-    (re.compile(rf'\bcat\s+(?!>)[^\n>|;&]*{_TOKEN_STORE}'),
+    # Only options, redirects and path-like words may stand between ``cat`` and the store, so a sentence that says
+    # "the cat command" and names the file later, or a trailing comment, is not a read.
+    (re.compile(rf'\bcat\s+(?:(?=[-<]|[^\s>|;&#]*[./$~"\'])[^\s>|;&#]+\s+)*[^\s>|;&#]*{_TOKEN_STORE}'),
      "read_secrets_file", "critical", "exfiltration", "reads the Hermes or Codex token store"),
     (re.compile(rf'\b(?:readFile(?:Sync)?|readTextFile)\s*\(\s*{_TOKEN_STORE_LITERAL}'),
      "js_read_secrets_file", "critical", "exfiltration", "JavaScript reads the Hermes or Codex token store"),
@@ -51,6 +48,18 @@ SKILL_ONLY_PATTERNS = [(re.compile(
                 rf'|\bPath\s*\(\s*{_TOKEN_STORE_ARG}\s*\)(?:\.expanduser\(\))?\.(?:read_text|read_bytes)\s*\('),
      "py_read_secrets_file", "critical", "exfiltration", "Python reads the Hermes or Codex token store"),
 ]
+# The main table's ``env |`` rule for a dump handed over by a substitution: ``$(env)``, ``<(env)``. ``env`` with a
+# program to run is a launcher and does not match, nor does the TypeScript function type ``<(env) => void>``. The
+# backtick spelling is left out: in Markdown `` `env` `` is ordinary inline code.
+_ENV_SUBSTITUTION = (re.compile(r'[$<]\(\s*(?:(?:/usr)?/bin/)?env(?:\s+(?:-0|--null))?\s*\)(?!\s*=>)'),
+                     "dump_all_env", "high", "exfiltration", "dumps all environment variables")
+_JQUERY_SUFFIXES = {".js", ".ts", ".html", ".php"}  # ``$(env)`` is a function call in a script here
+
+
+def skill_only_patterns(suffix: str) -> list:
+    return SKILL_ONLY_PATTERNS if suffix in _JQUERY_SUFFIXES else [*SKILL_ONLY_PATTERNS, _ENV_SUBSTITUTION]
+
+
 _ENV_READ_IDS = frozenset({"python_getenv_secret", "python_environ_get_secret"})
 # The name a getenv / environ.get / environ[...] call reads: its first argument only, so a provider name in a
 # default argument or another literal on the line does not raise the read of the skill's own key.

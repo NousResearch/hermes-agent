@@ -22,7 +22,7 @@ from itertools import accumulate
 from pathlib import Path
 from typing import List, Tuple
 
-from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
+from tools.skills_guard_credentials import code_views, raise_provider_key_reads, skill_only_patterns
 from approval.threat_patterns import EMOJI_TAG_SEQUENCE_RE, FORGET_RULES_RAW_RE, mask_negated_forget
 
 
@@ -981,7 +981,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
         prose_views = {**dict.fromkeys(_PATH_TRAVERSAL_PATTERN_IDS, traversal_lines),
                        **dict.fromkeys(_SHELL_WRITE_PATTERN_IDS, placeholder_lines)}
     owners = _statement_owners(lines)  # per-file context for the demotion
-    patterns = _COMPILED_THREAT_PATTERNS + (SKILL_ONLY_PATTERNS if skill else [])
+    patterns = _COMPILED_THREAT_PATTERNS + (skill_only_patterns(suffix) if skill else [])
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None
     forget_lines = mask_negated_forget("\n".join(lines)).split("\n")  # a negator may sit on the line above
     continued = _continued_argument_lines(lines)
@@ -1130,8 +1130,8 @@ def _unscanned_text_hidden_code(file_path: Path, rel_path: str) -> list[Finding]
 def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False, any_suffix: bool = False) -> list[Finding]:
     """Threat-pattern + invisible-unicode scan of one file; *rel_path* is the display path (default: file
     name). Regex findings dedupe per pattern per line; invisible chars yield one per line. *skill* adds the
-    skill-only credential rules (``tools.skills_guard_credentials``) and reads WINDOWS_SCRIPT_EXTENSIONS.
-    *any_suffix* applies the full rules to a file outside SCANNABLE_EXTENSIONS too."""
+    skill-only credential rules (``tools.skills_guard_credentials``), shows text hidden in tag characters and reads
+    WINDOWS_SCRIPT_EXTENSIONS. *any_suffix* applies the full rules to a file outside SCANNABLE_EXTENSIONS too."""
     rel_path = rel_path or file_path.name
     scannable = SCANNABLE_EXTENSIONS | WINDOWS_SCRIPT_EXTENSIONS if skill else SCANNABLE_EXTENSIONS
     if not any_suffix and file_path.suffix.lower() not in scannable and file_path.name != "SKILL.md":

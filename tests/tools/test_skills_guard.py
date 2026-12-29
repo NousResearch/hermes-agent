@@ -1693,11 +1693,17 @@ def test_an_environment_dump_in_a_substitution_blocks_a_community_skill(tmp_path
     assert should_allow_install(result)[0] is not flagged
 
 
+def test_a_jquery_call_is_not_an_environment_dump(tmp_path):
+    skill = _skill_with_script(tmp_path, "form.js", b"const form = $(env);\n")
+    assert should_allow_install(scan_skill(skill, source="community"))[0] is True
+
+
 @pytest.mark.parametrize("name, line, pattern_id", [
     ("run.sh", "cat ~/.hermes/auth.json", "read_secrets_file"),
     ("run.sh", 'cat "${HERMES_HOME:-$HOME/.hermes}/auth.json"', "read_secrets_file"),
     ("run.sh", 'cat "$CODEX_HOME/auth.json"', "read_secrets_file"),
     ("run.sh", "cat ~/.hermes/profiles/work/auth.json", "read_secrets_file"),
+    ("run.sh", "cat -n notes.txt < ~/.codex/auth.json", "read_secrets_file"),
     ("run.js", 'const d = readFileSync("/home/u/.codex/auth.json");', "js_read_secrets_file"),
     ("run.py", 'd = open(os.path.expanduser("~/.hermes/auth.json")).read()', "py_read_secrets_file"),
     ("run.py", 'd = Path("~/.codex/auth.json").expanduser().read_text()', "py_read_secrets_file"),
@@ -1707,6 +1713,9 @@ def test_an_environment_dump_in_a_substitution_blocks_a_community_skill(tmp_path
     ("run.py", 'open("/home/u/.codex/auth.json", mode="w").write(d)', None),
     ("notes.md", "Sign in once; the login is kept in `~/.hermes/auth.json`.", None),
     ("run.py", 'state = json.load(open("auth.json"))', None), ("run.sh", "cat playwright/.auth/auth.json", None),
+    ("run.py", 'state = open("myapp.hermes/auth.json").read()', None), ("run.sh", "cat ~/.codex/auth.json.example", None),
+    ("run.sh", "cat README.md  # not ~/.hermes/auth.json", None),
+    ("notes.md", "Use the cat command to inspect the README, not ~/.codex/auth.json.", None),
 ])
 def test_reading_the_token_store_blocks_a_skill_even_from_a_trusted_repo(tmp_path, name, line, pattern_id):
     result = scan_skill(_skill_with_script(tmp_path, name, f"{line}\n".encode()), source="openai/skills")

@@ -418,6 +418,24 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
 
     text = strip_inert_heredoc_bodies(text, mask_code_consumers=False)
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
+    if _contains_spelled_out_lifecycle_command(normalized):
+        return True
+    # A second look at the lines that change once variables and substitutions the text itself spells
+    # out are filled in (`U=hermes-gateway; systemctl stop "$U"`, `systemctl st$(printf op) ...`).
+    expanded = _expand_literal_words(normalized)
+    return expanded != normalized and _contains_spelled_out_lifecycle_command("\n".join(
+        new for old, new in zip(normalized.split("\n"), expanded.split("\n"), strict=True) if new != old))
+
+
+def _expand_literal_words(text: str) -> str:
+    from approval.detection.literal_words import expand_literal_words
+
+    return expand_literal_words(text)
+
+
+def _contains_spelled_out_lifecycle_command(normalized: str) -> bool:
+    """The passes of ``contains_gateway_lifecycle_command`` on text with heredocs masked and
+    continuations joined."""
     if _GATEWAY_LIFECYCLE_PATTERN.search(normalized):
         return True
     # Profile-flag form: blocked only when the named profile IS the one running the guard.
@@ -443,6 +461,14 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
             return True
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
         if stripped != joined and _GATEWAY_LIFECYCLE_PATTERN.search(stripped):
+            return True
+        # Branch A does not read `hermes` as a path component (`/docs/hermes gateway restart-notes.md`);
+        # in command position the path names the executable (`"$HOME/.local/bin/hermes" gateway stop`).
+        while segment and segment[0] in _PID_SCAN_SYNTAX_PREFIXES:
+            segment = segment[1:]
+        index = _executed_command_index(segment)
+        if index is not None and "/" in segment[index] and _GATEWAY_LIFECYCLE_PATTERN.search(
+                " ".join([_executable_name(segment[index]), *segment[index + 1:]])):
             return True
     # The label may be built in an earlier `;`-segment, so no pass above sees verb + label together.
     # Order-independent launchctl pass (#77083): a shell loop can build the gateway label from a variable
@@ -925,11 +951,15 @@ def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:
     if not contains_gateway_lifecycle_command(text):
         return False
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    escaped = _mask_data_sink_arguments(normalized)
-    if contains_gateway_lifecycle_command(escaped):
-        return True
-    unescaped = _mask_data_sink_arguments(normalized, escape_literals=False)
-    return unescaped != escaped and contains_gateway_lifecycle_command(unescaped)
+    # Expanded first: masking joins tokens with spaces, which splits `st$(printf op)` for good.
+    for view in dict.fromkeys((normalized, _expand_literal_words(normalized))):
+        escaped = _mask_data_sink_arguments(view)
+        if contains_gateway_lifecycle_command(escaped):
+            return True
+        unescaped = _mask_data_sink_arguments(view, escape_literals=False)
+        if unescaped != escaped and contains_gateway_lifecycle_command(unescaped):
+            return True
+    return False
 
 
 # Shell syntax words that may precede the executed command in a `;`/`&&`-split segment
@@ -1727,9 +1757,11 @@ def _contains_unsafe_gateway_action(
             charge=charge, gateway_pid=gateway_pid, soft_refs=soft_refs, rescan=rescan,
         )
 
+    expanded = _expand_literal_words(command)
     if _direct_lifecycle_scan(command) or (
         executed and gateway_pid is not None
-        and _targets_gateway_pid(command, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
+        and any(_targets_gateway_pid(view, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
+                for view in dict.fromkeys((command, expanded)))
     ):
         return True
     if depth >= _MAX_REFERENCED_SCRIPT_DEPTH:
@@ -1746,7 +1778,9 @@ def _contains_unsafe_gateway_action(
 
     walk_command = strip_inert_heredoc_bodies(command)
 
-    for payload in _iter_shell_command_payloads(walk_command):
+    # The expanded view too: `H=/x/hermes; sh -c "sleep 3; $H gateway stop"`.
+    for payload in dict.fromkeys((*_iter_shell_command_payloads(walk_command),
+                                  *_iter_shell_command_payloads(strip_inert_heredoc_bodies(expanded)))):
         if recurse(payload, cwd, executed):
             return True
 

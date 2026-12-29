@@ -8,7 +8,7 @@ import sqlite3
 
 def _approve_all(monkeypatch):
     """Patch the shared approval gate to approve every write; returns recorded calls."""
-    import approval.gate as gate
+    from approval import gate
     calls = []
 
     def fake_gate(**kwargs):
@@ -20,7 +20,7 @@ def _approve_all(monkeypatch):
 
 
 def _deny_all(monkeypatch):
-    import approval.gate as gate
+    from approval import gate
 
     def fake_gate(**kwargs):
         return {"approved": False, "message": "denied by user"}
@@ -268,8 +268,8 @@ class TestDatabaseToolsetScope:
     """Opt-in `database` toolset, never in the core schema or platform bundles."""
 
     def test_database_tools_are_opt_in_not_core(self):
-        import tools.database_schema  # noqa: F401  (registers database_schema)
-        import tools.sqlite_query  # noqa: F401  (registers sqlite_query)
+        import tools.database_schema
+        import tools.sqlite_query
         from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
 
         for tool in ("sqlite_query", "database_schema"):

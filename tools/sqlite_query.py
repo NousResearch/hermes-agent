@@ -23,7 +23,7 @@ def _dict_factory(cursor: sqlite3.Cursor, row: tuple) -> dict:
     return {col[0]: row[i] for i, col in enumerate(cursor.description)}
 
 
-def _resolve_db_path(db_path: str, working_dir: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+def _resolve_db_path(db_path: str, working_dir: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
     """Validate *db_path* is contained in *working_dir* (default cwd) and not read-denied.
 
     Relative paths resolve against *working_dir* (not the process cwd when they differ).
@@ -72,7 +72,7 @@ def _strip_leading_sql_comments(sql: str) -> str:
             return s
 
 
-def _classify_statement(query: str) -> Tuple[str, str]:
+def _classify_statement(query: str) -> tuple[str, str]:
     """Return ``(kind, keyword)`` where kind is ``read``, ``write`` or ``blocked``.
 
     * ``SELECT`` / ``EXPLAIN`` are reads.
@@ -92,7 +92,7 @@ def _classify_statement(query: str) -> Tuple[str, str]:
         return "read", keyword
     if keyword == "PRAGMA":
         rest = stripped[m.end():].strip().rstrip(";").strip()
-        pm = re.match(r"^(?:\w+\s*\.\s*)?(\w+)\s*(.*)$", rest, re.S)
+        pm = re.match(r"^(?:\w+\s*\.\s*)?(\w+)\s*(.*)$", rest, re.DOTALL)
         if not pm:
             return "blocked", keyword
         name, arg = pm.group(1).lower(), pm.group(2).strip()
@@ -140,12 +140,12 @@ def _approve_mutation(abs_path: str, keyword: str) -> Optional[str]:
 def sqlite_query(
     db_path: str,
     query: str,
-    params: Optional[Dict[str, Any]] = None,
+    params: Optional[dict[str, Any]] = None,
     fetch: str = "all",
     timeout: float = 10.0,
     working_dir: Optional[str] = None,
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     """
     Execute safe, parameterized SQLite queries.
 
@@ -247,7 +247,7 @@ def sqlite_query(
 
         cursor.execute(query, params or {})
 
-        result: Dict[str, Any] = {"success": True, "read_only": kind == "read"}
+        result: dict[str, Any] = {"success": True, "read_only": kind == "read"}
 
         if kind == "read":
             if fetch == "all":

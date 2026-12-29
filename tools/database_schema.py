@@ -23,7 +23,7 @@ def database_schema(
     table_name: Optional[str] = None,
     working_dir: Optional[str] = None,
     task_id: Optional[str] = None,
-) -> str:  # noqa: D205
+) -> str:
     """
     Inspect SQLite database schema.
 
@@ -75,7 +75,7 @@ def database_schema(
         if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", table_name):
             return json.dumps({
                 "success": False,
-                "error": f"Invalid table name: must be alphanumeric and underscore only",
+                "error": "Invalid table name: must be alphanumeric and underscore only",
             })
 
     conn = None
@@ -92,7 +92,7 @@ def database_schema(
             )
             tables = cursor.fetchall()
 
-            result: Dict[str, Any] = {
+            result: dict[str, Any] = {
                 "success": True,
                 "operation": "list_tables",
                 "database": os.path.basename(db_path),
@@ -103,13 +103,6 @@ def database_schema(
         elif operation == "describe_table":
             cursor.execute(f"PRAGMA table_info(\"{table_name}\")")
             columns = cursor.fetchall()
-
-            cursor.execute(
-                "SELECT name, type FROM sqlite_master "
-                "WHERE type='table' AND name=?",
-                (table_name,),
-            )
-            table_info = cursor.fetchone()
 
             result = {
                 "success": True,

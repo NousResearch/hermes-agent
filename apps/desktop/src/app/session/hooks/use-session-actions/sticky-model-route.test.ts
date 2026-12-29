@@ -8,6 +8,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $currentProvider,
+  $currentReasoningEffort,
   $currentReasoningEffortWire,
   clearComposerSelectionOwner,
   markComposerSelectionManual,
@@ -18,6 +19,7 @@ import {
   setCurrentModelSource,
   setCurrentProvider,
   setCurrentProviderTransient,
+  setCurrentReasoningEffort,
   setCurrentReasoningEffortWire
 } from '@/store/session'
 
@@ -90,11 +92,28 @@ afterEach(() => {
   clearComposerSelectionOwner()
   $activeSessionId.set(null)
   setCurrentModelSource('')
+  setCurrentReasoningEffort('')
   setConnection(null)
   window.localStorage.clear()
 })
 
 describe('new chats launch on the picked route', () => {
+  it('keeps Persistent on the active profile and off a chat created on another one', async () => {
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
+    $activeGatewayProfile.set('athena')
+    setComposerSelectionOwner('local', 'athena')
+    setCurrentReasoningEffort('persistent')
+
+    const create = (profile: string) => desktopSessionCreateParams('/repo', { connectionId: 'local', profile })
+
+    expect((await create('delphi')).reasoning_effort).toBeUndefined()
+    expect((await create('athena')).reasoning_effort).toBe('persistent')
+    expect($currentReasoningEffort.get()).toBe('persistent')
+
+    setCurrentReasoningEffort('high')
+    expect((await create('delphi')).reasoning_effort).toBe('high')
+  })
+
   it('does not leak a multiplexed secondary profile’s manual pick onto the primary profile', async () => {
     setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
     $activeGatewayProfile.set('work')

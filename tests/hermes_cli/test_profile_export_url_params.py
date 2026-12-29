@@ -15,10 +15,10 @@ def export(tmp_path, monkeypatch):
         home = tmp_path / "live"
         for rel, text in files.items():
             (home / rel).parent.mkdir(parents=True, exist_ok=True)
-            (home / rel).write_text(text, encoding="utf-8")
+            (home / rel).write_bytes(text.encode())
         monkeypatch.setattr(profiles, "_existing_profile_dir", lambda name: ("sample", home))
         archive = profiles.export_profile("sample", str(tmp_path / "out.tar.gz"))
-        assert {rel: (home / rel).read_text(encoding="utf-8") for rel in files} == files  # the live profile
+        assert {rel: (home / rel).read_bytes().decode() for rel in files} == files  # the live profile
         with tarfile.open(archive) as tar:
             return {rel: tar.extractfile(f"sample/{rel}").read().decode() for rel in files}
     return run
@@ -40,6 +40,11 @@ def test_config_url_loses_its_credential_and_nothing_else(export):
     assert yaml.safe_load(exported)["mcp_servers"]["args"] == ["--url", "https://mcp.example.test/?token=***"]
 
 
+def test_percent_encoded_credential_is_masked(export):
+    exported = export({"SOUL.md": "https://api.example.test/?token=opaque%2F9988%3D%3D&a=1\n"})
+    assert exported["SOUL.md"] == "https://api.example.test/?token=***&a=1\n"
+
+
 def test_text_file_url_loses_its_credential(export):
     text = ("Ask [the API](https://api.example.test/v1?view=public&access_token=opaque99887766), then\n"
             "open https://app.example.test/cb#id_token=opaque99887766.\n")
@@ -57,6 +62,9 @@ def test_text_file_url_loses_its_credential(export):
     'const url = `https://api.example.test/v1?token=${session.tokenValue}`',
     'curl "https://api.example.test/v1?api_key=$SEARCH_API_KEY"',
     'curl https://api.example.test/v1?api_key=%SEARCH_API_KEY%',
+    'curl https://api.example.test/v1?api_key=%SearchKey%',
+    'url = "https://api.example.test/v1?auth=Bearer-%s" % secret_value',
+    'url: https://api.example.test/v1?api_key=op://vault/item/field',
     'see https://api.example.test/v1?token=<your-token>&page=2',
     'see https://api.example.test/list?page=12345678&author=somebody-long',
     'git clone ssh://git@example.test/a/b https://git@example.test/a/b',

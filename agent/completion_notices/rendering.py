@@ -13,6 +13,7 @@ from typing import Callable
 from agent.compaction._scaffolding import HOOK_WAKE_PREFIX
 
 from agent.error_classifier_missing_model import names_missing_model
+from agent.steer_marker import neutralize_steer_marker
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import receipt_lines
 from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
@@ -694,7 +695,14 @@ def _completion_status(evt: dict) -> str:
 
 
 def format_process_notification(evt: dict) -> str | None:
-    """Format a completion_queue event into an ``[IMPORTANT: ...]`` message."""
+    """Format a completion_queue event into an ``[IMPORTANT: ...]`` message.
+
+    The notice is delivered as a ``role=user`` row, where a genuine steer sits, and quotes process, hook or
+    subagent output, so a /steer marker in it is relabelled."""
+    return neutralize_steer_marker(_render_process_notification(evt))
+
+
+def _render_process_notification(evt: dict) -> str | None:
     evt_type = evt.get("type", "completion")
     # watch_disabled and overflow events carry their own human-readable `message`;
     # otherwise overflow events would fall through to the completion formatter as a

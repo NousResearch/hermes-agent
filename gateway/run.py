@@ -2733,11 +2733,9 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
     evt_type = evt.get("type", "completion")
 
     # watch_disabled / overflow events carry their summary in `message` (process_registry formatter).
-    if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released"):
-        return f"[IMPORTANT: {evt.get('message', '')}]"
-
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS, format_process_notification
-    if evt_type in ("async_delegation", "heartbeat", "watch_match", *WAKE_NOTICE_KINDS):
+    if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released",
+                    "async_delegation", "heartbeat", "watch_match", *WAKE_NOTICE_KINDS):
         return format_process_notification(evt)
 
     return None

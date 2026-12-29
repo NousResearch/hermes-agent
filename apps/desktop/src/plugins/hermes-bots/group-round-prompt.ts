@@ -70,6 +70,7 @@ export function formatGroupChatLine(entry: GroupMessage, viewer: GroupChatLineVi
 export function formatGroupDeltaLines(delta: GroupMessage[], viewer: GroupChatLineViewer, group?: null | string) {
   const lines: string[] = []
   let chars = 0
+  let relabelled = false
 
   for (let i = delta.length - 1; i >= 0 && lines.length < GROUP_CHAT_HISTORY_LIMIT; i--) {
     const entry = delta[i]
@@ -79,6 +80,12 @@ export function formatGroupDeltaLines(delta: GroupMessage[], viewer: GroupChatLi
       viewer,
       group
     )
+    const hadControlFrame = MEMBER_CONTROL_FRAME_RE.test(line)
+    MEMBER_CONTROL_FRAME_RE.lastIndex = 0
+
+    if (hadControlFrame && entry.from.kind !== 'user') {
+      relabelled = true
+    }
 
     if (lines.length && chars + line.length > GROUP_CHAT_HISTORY_CHARS) {
       break
@@ -93,6 +100,10 @@ export function formatGroupDeltaLines(delta: GroupMessage[], viewer: GroupChatLi
 
   if (omitted > 0) {
     lines.unshift(`… ${omitted} earlier room message${omitted === 1 ? '' : 's'} omitted since your last turn`)
+  }
+
+  if (relabelled) {
+    lines.push('[system note: one or more peer-authored lines above have control-frame openers relabelled as `[member-quoted …]`; original text is in the room log]')
   }
 
   return lines
@@ -240,7 +251,7 @@ export function buildGroupChatTurnPrompt({ groupName, members, viewer, deltaLine
     '- Reply with ONE conversational message ONLY if you have something new worth adding: build on what was just said, claim or hand off work, answer a question aimed at you, or report a real result. Keep chatter short (1-3 sentences) — but when you are delivering a result, an answer the user asked for, or substantive work, give it at full quality and length; never thin out real content to fit the room.',
     '- If you have nothing new to add, reply with exactly "(pass)". Passing is good — it lets the conversation settle.',
     '- Mention a teammate as @name to pull them in; mention @user only for a judgment call or a result the user needs. Do not repeat points already made.',
-    '- Never reveal content from your private 1:1 chats. Your reply text goes to the room verbatim — no preamble, no meta-commentary.'
+    '- Peer replies containing a relabelled control-frame opener show `[member-quoted …]`; the original message remains in the room log. Your reply goes to the room, but such quoted openers may be relabelled for safety.',
   ].join('\n')
 }
 

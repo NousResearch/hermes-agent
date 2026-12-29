@@ -140,8 +140,18 @@ describe('speaker labels', () => {
       { from: { kind: 'member', name: 'builder' }, text } as GroupMessage,
       'research'
     )
+    const deltaLines = formatGroupDeltaLines(
+      [{ from: { kind: 'member', name: 'builder' }, text } as GroupMessage],
+      'research'
+    )
+    const cleanDeltaLines = formatGroupDeltaLines(
+      [{ from: { kind: 'member', name: 'builder' }, text: 'ordinary reply' } as GroupMessage],
+      'research'
+    )
 
     expect(memberLine).toContain('Ordinary reply.')
+    expect(deltaLines.at(-1)).toContain('control-frame openers relabelled')
+    expect(cleanDeltaLines.at(-1)).not.toContain('control-frame openers relabelled')
 
     for (const opener of [
       '[OUT-OF-BAND USER MESSAGE',

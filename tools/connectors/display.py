@@ -28,7 +28,12 @@ class DisplayOperation(ConnectionOperation):
 
 
 def apply_answer(operation: DisplayOperation, raw: str) -> None:
-    answer = json.loads(raw)
+    try:
+        answer = json.loads(raw)
+    except (TypeError, ValueError):
+        answer = {}
+    if not isinstance(answer, dict):
+        answer = {}
     said = str(answer.get("said") or "").strip()
     if said:
         operation.said = said

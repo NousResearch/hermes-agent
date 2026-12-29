@@ -190,3 +190,37 @@ def test_an_empty_value_is_not_refused_because_it_is_never_moved(homes, typed_ke
 
     set_config_value(typed_key, "")
     assert "base_url" not in _user_config(homes)["model"]
+
+
+def test_unset_removes_a_legacy_entry_when_the_managed_key_is_not_in_the_user_file(homes, capsys):
+    from hermes_cli.config import unset_config_value
+
+    (homes / "config.yaml").write_text(
+        "gateway:\n  platforms:\n    telegram:\n      streaming: true\n", encoding="utf-8")
+    unset_config_value("gateway.platforms.telegram.streaming")
+    assert not _user_config(homes)
+    assert "Unset gateway.platforms.telegram.streaming" in capsys.readouterr().out
+
+
+def test_unset_refuses_when_the_legacy_and_the_managed_key_are_both_in_the_user_file(homes, capsys):
+    from hermes_cli.config import unset_config_value
+
+    config_path = homes / "config.yaml"
+    config_path.write_text(
+        "gateway:\n  platforms:\n    telegram:\n      streaming: true\n"
+        "display:\n  platforms:\n    telegram:\n      streaming: true\n", encoding="utf-8")
+    before = config_path.read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        unset_config_value("gateway.platforms.telegram.streaming")
+    assert exc.value.code != 0
+    assert "Cannot unset 'display.platforms.telegram.streaming'" in capsys.readouterr().err
+    assert config_path.read_bytes() == before
+
+
+def test_unset_of_a_legacy_list_item_removes_only_that_item(homes):
+    from hermes_cli.config import unset_config_value
+
+    (homes / "config.yaml").write_text(
+        "gateway:\n  platforms:\n    telegram:\n      allow_from: [alice, bob, cara]\n", encoding="utf-8")
+    unset_config_value("gateway.platforms.telegram.allow_from.0")
+    assert _user_config(homes)["gateway"]["platforms"]["telegram"]["allow_from"] == ["bob", "cara"]

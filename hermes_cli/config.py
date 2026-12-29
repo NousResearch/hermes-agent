@@ -3052,7 +3052,11 @@ def unset_config_value(key: str):
 def _unset_user_key(config_path: Path, user_config: dict, key: str) -> str:
     legacy_key = _legacy_gateway_platforms_key(key)
     key, _redirect_note = _redirect_platform_display_key(key)
-    if _redirect_note:
+    if (legacy_key and _get_nested(user_config, key) is _MISSING
+            and _get_nested(user_config, legacy_key) is not _MISSING):
+        # Only the typed spelling is in the file, and its own pin was checked. Remove it once.
+        key, legacy_key = legacy_key, None
+    elif _redirect_note:
         # Mirror set_config_value's display.platforms canonicalization (#71047).
         print(_redirect_note.replace("saved as", "resolved as"))
         _exit_if_key_managed(key, "unset")

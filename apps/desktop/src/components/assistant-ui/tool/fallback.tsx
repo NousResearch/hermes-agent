@@ -391,6 +391,36 @@ function ToolTitle({
   )
 }
 
+function ToolTargetHint({ target, title }: { target: null | string; title: string }) {
+  if (!target || title.toLowerCase().includes(target.toLowerCase())) {
+    return null
+  }
+
+  return (
+    <span className={cn(SCAFFOLD_META_CLASS, 'max-w-44 truncate')} data-slot="tool-target" title={target}>
+      {target}
+    </span>
+  )
+}
+
+function useServiceInputInfo(
+  serviceSubject: ConnectorLogoSubject | null,
+  showPayload: boolean,
+  isFileEdit: boolean,
+  args: unknown
+) {
+  const inputEntries = useMemo(
+    () => (serviceSubject && !showPayload ? toolInputEntries(args) : []),
+    [args, serviceSubject, showPayload]
+  )
+  const primaryTarget = useMemo(
+    () => (serviceSubject && !isFileEdit ? toolPrimaryTarget(args) : null),
+    [args, isFileEdit, serviceSubject]
+  )
+
+  return { hasInputSection: inputEntries.length > 0, inputEntries, primaryTarget }
+}
+
 /** Where a failed app call stopped ("Not sent", "Outcome unknown"), beside the row's title once it settles. */
 function ToolOutcomeLabel({ isPending, label }: { isPending: boolean; label?: string }) {
   if (isPending || !label) {
@@ -718,15 +748,12 @@ function ToolEntry({ part }: ToolEntryProps) {
 
   const hasSearchHits = Boolean(view.searchHits?.length)
   const searchResultsLabel = part.toolName === 'web_search' ? 'Search results' : view.detailLabel
-  const inputEntries = useMemo(
-    () => (serviceSubject && !showPayload ? toolInputEntries(stablePart.args) : []),
-    [serviceSubject, showPayload, stablePart.args]
+  const { hasInputSection, inputEntries, primaryTarget } = useServiceInputInfo(
+    serviceSubject,
+    showPayload,
+    isFileEdit,
+    stablePart.args
   )
-  const primaryTarget = useMemo(
-    () => (serviceSubject && !isFileEdit ? toolPrimaryTarget(stablePart.args) : null),
-    [isFileEdit, serviceSubject, stablePart.args]
-  )
-  const hasInputSection = inputEntries.length > 0
 
   const hasExpandableContent = hasExpandableToolContent({
     hasInputSection,
@@ -857,15 +884,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               title={view.title}
               titleAction={view.titleAction}
             />
-            {primaryTarget && !view.title.toLowerCase().includes(primaryTarget.toLowerCase()) && (
-              <span
-                className={cn(SCAFFOLD_META_CLASS, 'max-w-44 truncate')}
-                data-slot="tool-target"
-                title={primaryTarget}
-              >
-                {primaryTarget}
-              </span>
-            )}
+            <ToolTargetHint target={primaryTarget} title={view.title} />
             <ToolOutcomeLabel isPending={isPending} label={view.outcomeLabel} />
             {!isPending && view.countLabel && (
               <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">
@@ -1064,6 +1083,61 @@ function ToolInputSection({
   )
 }
 
+function ToolOutputSection({
+  detailSections,
+  fullHeight,
+  hasInputSection,
+  hasSearchHits,
+  isPending,
+  maxRenderChars,
+  renderDetailAsCode,
+  showDetail,
+  showPayload,
+  view
+}: {
+  detailSections: { body: string; summary: string }
+  fullHeight: boolean
+  hasInputSection: boolean
+  hasSearchHits: boolean
+  isPending: boolean
+  maxRenderChars?: number
+  renderDetailAsCode: boolean
+  showDetail: boolean
+  showPayload: boolean
+  view: ToolView
+}) {
+  if (showPayload) {
+    return null
+  }
+
+  if (showDetail) {
+    const showHeading = hasInputSection && view.status !== 'error' && !view.detailLabel
+
+    return (
+      <div className="min-w-0">
+        {showHeading && <p className={TOOL_SECTION_LABEL_CLASS}>Output</p>}
+        <ToolDetailBody
+          detailSections={detailSections}
+          fullHeight={fullHeight}
+          maxRenderChars={maxRenderChars}
+          renderDetailAsCode={renderDetailAsCode}
+          view={view}
+        />
+      </div>
+    )
+  }
+
+  if (hasInputSection && !isPending && !hasSearchHits && !view.imageUrl) {
+    return (
+      <p className="m-0 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] italic text-(--ui-text-tertiary)">
+        No output.
+      </p>
+    )
+  }
+
+  return null
+}
+
 /** The expanded body of one tool row: preview, diff, search hits, stdout/stderr, raw payload. */
 function ToolEntryBody({
   copy,
@@ -1090,7 +1164,6 @@ function ToolEntryBody({
 }: ToolEntryBodyProps) {
   const hasCopyableOutput = typeof copyAction.text === 'function' || Boolean(copyAction.text)
   const hasInputSection = inputEntries.length > 0 && !showPayload
-  const showEmptyOutputNote = hasInputSection && !isPending && !showDetail && !hasSearchHits && !view.imageUrl
 
   return (
     <div
@@ -1133,25 +1206,18 @@ function ToolEntryBody({
       {showInlineDiff && (
         <FileDiffPanel className="-mt-1.5" diff={view.inlineDiff} path={isFileEdit ? view.subtitle : undefined} />
       )}
-      {showDetail && !showPayload && (
-        <div className="min-w-0">
-          {hasInputSection && view.status !== 'error' && !view.detailLabel && (
-            <p className={TOOL_SECTION_LABEL_CLASS}>Output</p>
-          )}
-          <ToolDetailBody
-            detailSections={detailSections}
-            fullHeight={part.toolName === 'cronjob'}
-            maxRenderChars={maxRenderChars}
-            renderDetailAsCode={renderDetailAsCode}
-            view={view}
-          />
-        </div>
-      )}
-      {showEmptyOutputNote && (
-        <p className="m-0 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] italic text-(--ui-text-tertiary)">
-          No output.
-        </p>
-      )}
+      <ToolOutputSection
+        detailSections={detailSections}
+        fullHeight={part.toolName === 'cronjob'}
+        hasInputSection={hasInputSection}
+        hasSearchHits={hasSearchHits}
+        isPending={isPending}
+        maxRenderChars={maxRenderChars}
+        renderDetailAsCode={renderDetailAsCode}
+        showDetail={showDetail}
+        showPayload={showPayload}
+        view={view}
+      />
       {showPayload && <ToolPayloadDisclosure args={part.args} maxChars={maxRenderChars} result={part.result} />}
       {isTruncatedPreview && (
         <ToolOutputPreviewBar

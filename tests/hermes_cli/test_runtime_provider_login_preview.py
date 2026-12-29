@@ -21,13 +21,19 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     for variable in ("GLM_API_KEY", "GLM_BASE_URL", "ZAI_API_KEY", "Z_AI_API_KEY", "MINIMAX_API_KEY"):
         monkeypatch.delenv(variable, raising=False)
-    import hermes_cli.auth_zai_kimi as zai
+    from unittest.mock import Mock
 
-    def offline(*_args, **_kwargs):
-        raise AssertionError("the preview must not probe the network")
+    probe = Mock(return_value=None)
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", probe)
+    yield home
+    probe.assert_not_called()
 
-    monkeypatch.setattr(zai, "detect_zai_endpoint", offline)
-    return home
+
+def test_uncached_login_preview_never_probes(home, monkeypatch):
+    before = _write(home, {"model": {"provider": "zai", "default": "glm-5"}}, {})
+    monkeypatch.setenv("GLM_API_KEY", "uncached-preview-key")
+    assert _identity("glm", GENERIC) == ("builtin", "zai")
+    assert (home / "auth.json").read_bytes() == before
 
 
 def _write(home, config, store):

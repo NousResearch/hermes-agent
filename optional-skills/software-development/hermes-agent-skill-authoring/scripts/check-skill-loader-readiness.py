@@ -69,6 +69,8 @@ FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.DOTALL)
 # --------------------------------------------------------------------------
 
 _TIMEOUT = 60.0  # seconds; a hung child must not wedge the run
+# The Hermes loader tree needs Python 3.11+ (datetime.UTC, PEP 604 unions).
+_MIN_PY = (3, 11)
 
 
 def profile_root(name, home):
@@ -169,25 +171,58 @@ def prepare_sys_path(home, payload=None, extra_payloads=()):
     return payload_root, added
 
 
+def _interpreter_version(path):
+    """(major, minor) of the interpreter at `path`, or None."""
+    try:
+        proc = subprocess.run(
+            [path, "-c", "import sys;print('%d.%d' % sys.version_info[:2])"],
+            capture_output=True, text=True, check=False, timeout=_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (proc.stdout or "").strip()
+    try:
+        major, minor = out.split(".")
+        return (int(major), int(minor))
+    except ValueError:
+        return None
+
+
 def newer_interpreter(home):
-    """A 3.11+ interpreter, for when the current one is too old."""
+    """A 3.11+ interpreter, for when the current one is too old.
+
+    The loader tree needs 3.11+ (`datetime.UTC`), so the version test must
+    compare the FULL version: reading the major version alone accepts a 3.9
+    interpreter, which then fails to import the loader and makes every
+    package look broken.  The search covers this profile's install
+    environments, the sibling profiles' environments, and the payload
+    repository's own virtualenv.
+    """
     import glob
+    homes = [home]
+    base = os.path.dirname(os.path.abspath(home))
+    try:
+        homes.extend(sorted(glob.glob(os.path.join(base, "profiles", "*"))))
+    except OSError:
+        pass
     cands = []
-    cands.extend(sorted(glob.glob(os.path.join(
-        home, "installs", "*", "environments", "*", "venv", "bin", "python3"))))
-    cands.extend(sorted(glob.glob(os.path.join(
-        home, "installs", "*", "environments", "*", "venv", "bin", "python"))))
+    for h in homes:
+        cands.extend(sorted(glob.glob(os.path.join(
+            h, "installs", "*", "environments", "*", "venv", "bin", "python3"))))
+        cands.extend(sorted(glob.glob(os.path.join(
+            h, "installs", "*", "environments", "*", "venv", "bin", "python"))))
+    # The payload repository's own virtualenv, found by walking up from this
+    # script rather than by assuming a fixed directory depth.
+    here = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(6):
+        here = os.path.dirname(here)
+        if not here or here == os.path.dirname(here):
+            break
+        cands.append(os.path.join(here, ".venv", "bin", "python"))
     for c in cands:
         if os.path.isfile(c) and os.access(c, os.X_OK):
-            try:
-                proc = subprocess.run(
-                    [c, "-c", "import sys;print(sys.version_info[0])"],
-                    capture_output=True, text=True, check=False, timeout=_TIMEOUT,
-                )
-                out = (proc.stdout or "").strip()
-            except (OSError, subprocess.SubprocessError):
-                continue
-            if out.isdigit() and int(out) >= 3:
+            version = _interpreter_version(c)
+            if version and version >= _MIN_PY:
                 return c
     return None
 
@@ -198,17 +233,26 @@ def reexec_if_too_old(home):
     The loader tree imports stdlib symbols that only exist from 3.11 (e.g.
     `datetime.UTC`), so a 3.9 system python fails at IMPORT time with an
     error that reads like a missing dependency rather than an old
-    interpreter. Returns only when no re-exec happened.
+    Returns only when no re-exec happened.
     """
-    return
+    if sys.version_info >= _MIN_PY:
+        return
     alt = newer_interpreter(home)
-    if not alt:
-        return
-    if os.environ.get("_HERMES_CHECKER_REEXEC"):
-        return
-    env = dict(os.environ)
-    env["_HERMES_CHECKER_REEXEC"] = "1"
-    os.execve(alt, [alt, os.path.abspath(__file__)] + sys.argv[1:], env)
+    if alt and not os.environ.get("_HERMES_CHECKER_REEXEC"):
+        env = dict(os.environ)
+        env["_HERMES_CHECKER_REEXEC"] = "1"
+        os.execve(alt, [alt, os.path.abspath(__file__)] + sys.argv[1:], env)
+    # No usable interpreter: refuse loudly.  Continuing under an old
+    # interpreter would report EVERY package as "loader import failed", a false
+    # verdict for the whole estate, so an explicit refusal is the honest
+    # outcome.  The sentinel means a re-exec has already happened.
+    sys.stderr.write(
+        "check-skill-loader-readiness.py: this checker needs Python 3.11+ "
+        f"(running {sys.version.split()[0]}). The Hermes loader tree uses 3.10+ "
+        "annotations and 3.11+ stdlib, so under an older interpreter EVERY "
+        "package is reported as 'loader import failed', which is a false "
+        f"failure. No 3.11+ interpreter was found under {home}.\n")
+    raise SystemExit(2)
 
 
 # --------------------------------------------------------------------------

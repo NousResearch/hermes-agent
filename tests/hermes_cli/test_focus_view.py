@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.compaction.stubs import _unwrapped
 from hermes_cli.focus_view import (
     FOCUS_CONFIG_KEY,
     FOCUS_STATUSBAR_LABEL,
@@ -311,7 +312,7 @@ class TestModelFacingMessagesUnchanged:
         )
         # Sanity: the turn really did produce tool results to compare.
         assert [m["role"] for m in focus_on].count("tool") == 3
-        assert json.loads(focus_on[-1]["content"]) == {"ok": "gamma"}
+        assert json.loads(_unwrapped(focus_on[-1]["content"])) == {"ok": "gamma"}
 
 
 # =========================================================================

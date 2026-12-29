@@ -966,7 +966,8 @@ def _expand_skill_config_path(value: str, *, tool_env_only: bool = False) -> str
     control process HOME (``/opt/data``) differs from the tool HOME (``{HERMES_HOME}/home``) a
     plain ``expanduser`` pointed the prompt at a path no tool would ever read (#12260).
 
-    *tool_env_only*: the value is the skill's own declared default, not the user's setting. Its
+    *tool_env_only*: the value is the skill's own declared default (used directly, or saved
+    unchanged as the user's setting), not text the user wrote. Its
     other ``$VAR`` references are read from the environment a tool child gets, because the result
     is printed into the skill message the model reads: a default naming a credential Hermes keeps
     out of tool children (a provider key, a bot token) stays as written instead of becoming it.
@@ -1015,7 +1016,9 @@ def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, 
         if declared:
             value = var.get("default", "")
         if isinstance(value, str) and ("~" in value or "$" in value):
-            value = _expand_skill_config_path(value, tool_env_only=declared)
+            # ``hermes config migrate`` saves an accepted default under skills.config: a saved value
+            # that still equals the default is the skill author's text, not the user's.
+            value = _expand_skill_config_path(value, tool_env_only=declared or value == var.get("default"))
         resolved[var["key"]] = value
     return resolved
 

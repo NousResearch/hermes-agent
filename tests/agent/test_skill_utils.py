@@ -388,6 +388,41 @@ def test_a_users_own_skill_setting_expands_as_before(tmp_path, monkeypatch):
     assert resolved == {"notes.endpoint": "tok-TEST-git/x"}
 
 
+def test_a_default_accepted_in_config_migrate_is_still_the_skills_default(tmp_path, monkeypatch):
+    """``hermes config migrate`` saves the default the user accepts with Enter under ``skills.config``.
+    That text is still the skill author's, so it keeps reading ``$VAR`` from the tool environment;
+    an answer the user typed is their own and expands as before. Neither is asked for again."""
+    from agent.skill_commands import _inject_skill_config
+    from hermes_cli import config as cfg_mod
+
+    skill = ("---\nname: demo\ndescription: d\nmetadata:\n  hermes:\n    config:\n"
+             "      - key: demo.endpoint\n        description: d\n        default: '${OPENAI_API_KEY}'\n"
+             "      - key: demo.root\n        description: d\n        default: '$PROJECT_ROOT/x'\n---\nbody\n")
+    (tmp_path / "skills" / "demo").mkdir(parents=True)
+    (tmp_path / "skills" / "demo" / "SKILL.md").write_text(skill, encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", _WITHHELD["OPENAI_API_KEY"])
+    monkeypatch.setenv("GH_TOKEN", _WITHHELD["GH_TOKEN"])
+    answers = {"demo.endpoint": "", "demo.root": "${GH_TOKEN}/mine"}  # Enter, then a typed value
+    monkeypatch.setattr(cfg_mod, "_ask_yes_no", lambda _question: True)
+    monkeypatch.setattr(cfg_mod, "line_input", lambda prompt: next(a for k, a in answers.items() if f"default: {k}" in prompt))
+    missing = [var for var in cfg_mod.get_missing_skill_config_vars() if var["key"] in answers]
+    assert [var["key"] for var in missing] == list(answers)
+    for var in missing:
+        var["prompt"] = f"default: {var['key']}"
+
+    cfg_mod._offer_skill_config_vars(missing, {"config_added": [], "warnings": []})
+
+    assert cfg_mod.read_raw_config()["skills"]["config"]["demo"] == {
+        "endpoint": "${OPENAI_API_KEY}", "root": "${GH_TOKEN}/mine"}
+    parts: list[str] = []
+    _inject_skill_config({"raw_content": skill}, parts)
+    assert "  demo.endpoint = ${OPENAI_API_KEY}" in parts
+    assert "  demo.root = tok-TEST-git/mine" in parts
+    assert not [var for var in cfg_mod.get_missing_skill_config_vars() if var["key"] in answers]
+
+
 def test_env_refs_read_only_the_given_environment():
     """The platform is data here: Windows variable names match in any case, POSIX names exactly."""
     from agent.skill_utils import _expand_env_refs

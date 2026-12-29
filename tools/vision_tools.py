@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
 from agent.image_replay import retain_tool_image
+from agent.subagent_lifecycle import get_active_subagent_parent
 from hermes_dir_acl import make_user_dir
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
@@ -592,7 +593,6 @@ def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str
     route accepts images inside tool results. One predicate, so the lane never depends on which
     tool produced the image."""
     from agent.image_routing import decide_image_input_mode
-    from agent.subagent_lifecycle import get_active_subagent_parent
 
     # The turn's agent may already have learned that this route rejects image
     # parts in tool messages. Message prep would strip the pixels and leave

@@ -1,7 +1,7 @@
 name: hermes-cortex
 title: Hermes Cortex
 repo: https://github.com/Skedar/hermes-cortex
-sha: 565846ff1c76f50432260257682f3c65dc868b9d
+sha: 5bdd78fee1f1bd8550abd051b0f06390bf63cd58
 subdir: hermes_plugin/hermes_cortex
 version: "0.2.0"
 description: >-
@@ -19,7 +19,7 @@ tier: community
 category: memory
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/Skedar/hermes-cortex#readme
-image: https://raw.githubusercontent.com/Skedar/hermes-cortex/565846ff1c76f50432260257682f3c65dc868b9d/assets/banner.png
+image: https://raw.githubusercontent.com/Skedar/hermes-cortex/5bdd78fee1f1bd8550abd051b0f06390bf63cd58/assets/marketplace-banner.png
 readme: true
 platforms: []
 capabilities:

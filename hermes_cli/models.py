@@ -1922,8 +1922,8 @@ def _credential_fingerprint(provider: str) -> str:
         from agent.credential_sources import adopt_external_logins_enabled
         from providers import list_providers
         profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
-        for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json") if adopt_external_logins_enabled() else ():
-            path = os.path.expanduser(rel)
+        with_borrowed = ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json")
+        for path in map(os.path.expanduser, with_borrowed if adopt_external_logins_enabled() else profile_files):
             _mtime_part(path, path)
     blob = "|".join(parts).encode("utf-8", errors="replace")
     # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's

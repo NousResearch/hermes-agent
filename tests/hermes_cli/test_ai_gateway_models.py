@@ -45,7 +45,7 @@ def test_ai_gateway_pricing_translates_input_output_to_prompt_completion():
             }
         ]
     }
-    with patch("urllib.request.urlopen", return_value=_mock_urlopen(payload)):
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
         result = fetch_ai_gateway_pricing(force_refresh=True)
 
     entry = result["moonshotai/kimi-k2.5"]
@@ -57,7 +57,7 @@ def test_ai_gateway_pricing_translates_input_output_to_prompt_completion():
 
 def test_ai_gateway_pricing_returns_empty_on_fetch_failure():
     _reset_caches()
-    with patch("urllib.request.urlopen", side_effect=OSError("network down")):
+    with patch("hermes_cli.models._urlopen_model_catalog_request", side_effect=OSError("network down")):
         result = fetch_ai_gateway_pricing(force_refresh=True)
     assert result == {}
 
@@ -70,7 +70,7 @@ def test_ai_gateway_pricing_skips_entries_without_pricing_dict():
             {"id": "a/b", "pricing": {"input": "0", "output": "0"}},
         ]
     }
-    with patch("urllib.request.urlopen", return_value=_mock_urlopen(payload)):
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
         result = fetch_ai_gateway_pricing(force_refresh=True)
     assert "x/y" not in result
     assert result["a/b"] == {"prompt": "0", "completion": "0"}

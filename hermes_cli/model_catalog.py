@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
 from utils import atomic_json_write
 from utils.response_body import read_json_limited
@@ -216,7 +217,7 @@ def _fetch_manifest(url: str, timeout: float, etag: str = "") -> FetchOutcome:
         headers["If-None-Match"] = etag
     try:
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_credentialed_url(req, timeout=timeout) as resp:
             data = read_json_limited(resp)
             new_etag = resp.headers.get("ETag") or ""
     except urllib.error.HTTPError as exc:

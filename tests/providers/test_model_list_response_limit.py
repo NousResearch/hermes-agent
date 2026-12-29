@@ -132,6 +132,17 @@ def test_a_normal_model_list_still_loads(server):
 def test_the_body_of_a_redirect_is_not_read(server):
     base = f"http://127.0.0.1:{server.server_port}/moved/v1"
     assert ProviderProfile(name="t", base_url=base).fetch_models() == ["model-a", "model-b"]
+    _manifest(base)  # a document without the manifest's fields: only what it read counts
+    assert server.paths.count("/ok/v1/models") == 2
+    assert server.sent < SERVER_CAP
+
+
+def test_public_pricing_does_not_read_the_body_of_a_redirect(server, monkeypatch):
+    from hermes_cli.models_pricing import fetch_ai_gateway_pricing
+
+    monkeypatch.setattr("hermes_constants.AI_GATEWAY_BASE_URL", f"http://127.0.0.1:{server.server_port}/moved/v1")
+    fetch_ai_gateway_pricing(force_refresh=True)
+    assert server.paths[-1] == "/ok/v1/models"
     assert server.sent < SERVER_CAP
 
 

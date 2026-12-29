@@ -190,13 +190,13 @@ def compute_sale_discount(prompt: str, completion: str, original: Any) -> tuple[
     return None
 
 
-def _get_json(url: str, headers: dict[str, str], timeout: float, opener=None) -> Optional[dict]:
-    """GET *url* as JSON via the origin's catalog opener (or *opener*); None on any failure."""
+def _get_json(url: str, headers: dict[str, str], timeout: float) -> Optional[dict]:
+    """GET *url* as JSON via the origin's catalog opener; None on any failure."""
     from hermes_cli.models import _urlopen_model_catalog_request
 
     try:
         req = urllib.request.Request(url, headers=headers)
-        with (opener or _urlopen_model_catalog_request)(req, timeout=timeout) as resp:
+        with _urlopen_model_catalog_request(req, timeout=timeout) as resp:
             return read_json_limited(resp)
     except Exception:
         return None
@@ -353,7 +353,7 @@ def fetch_ai_gateway_pricing(timeout: float = 8.0, *, force_refresh: bool = Fals
         if cached is not None:
             return cached
 
-    payload = _get_json(f"{cache_key}/models", {"Accept": "application/json"}, timeout, opener=urllib.request.urlopen)
+    payload = _get_json(f"{cache_key}/models", {"Accept": "application/json"}, timeout)
     if payload is None:
         return _cache_catalog(cache_key, {})
 

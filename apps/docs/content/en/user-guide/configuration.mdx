@@ -2649,6 +2649,9 @@ display:
   # notification; other terminals ignore it) and, inside Warp (TERM_PROGRAM=WarpTerminal with the CLI-agent
   # protocol advertised), a warp://cli-agent OSC 777 event (`stop` on completion, `permission_request` on
   # blocking prompts) so Warp's tab status and notification mailbox track Hermes. No extra keys needed.
+  # Inside tmux the notification is sent through tmux's passthrough, which you allow in ~/.tmux.conf:
+  # `set -g allow-passthrough on` (tmux 3.3+) covers only the window you are looking at, `all` (tmux 3.4+)
+  # also covers background windows but lets every pane send raw codes to your terminal. The bell always works.
   program_status: true    # CLI + TUI: OSC 7501 Program Status reports (idle, working, blocked on approval/question/credential,
                           # done, error) so terminals that track them show each Hermes tab's state; others ignore it
   program_resume: true    # CLI + TUI: OSC 7577 Program Resume reports (authenticated with OSC7577_TOKEN) so supporting

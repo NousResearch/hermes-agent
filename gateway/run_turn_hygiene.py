@@ -44,6 +44,8 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+# Hygiene warns when a turn would still carry this share of the route plan's window after compressing.
+_HYGIENE_WARN_RATIO = 0.95
 
 
 def _route(hs) -> tuple[str | None, str | None, str | None]:
@@ -321,13 +323,17 @@ class GatewayTurnHygieneMixin:
     async def _hmwa_hygiene_plan(self, hs, history, session_entry, session_key):
         """Decide whether hygiene compression fires this turn (token/message thresholds, DB-backed
         failure cooldown, in-flight compression)."""
+        from agent.compaction.route_plan import hypothetical_route_plan
         from agent.model_metadata import get_model_context_length_async
         _hyg_context_length = await get_model_context_length_async(
             hs.model, base_url=hs.base_url or "", api_key=hs.api_key or "",
             config_context_length=hs.config_context_length, provider=hs.provider or "",
         )
-        _compress_token_threshold = int(_hyg_context_length * hs.threshold_pct)
-        _warn_token_threshold = int(_hyg_context_length * 0.95)
+        # No agent exists yet: the pre-agent plan for this route at hygiene's own (higher) ratio, so the
+        # trigger is decided by the same resolver as the agent's and is never above the window.
+        _hyg_plan = hypothetical_route_plan(context_window=_hyg_context_length, threshold_percent=hs.threshold_pct)
+        _compress_token_threshold = _hyg_plan.threshold_tokens
+        _warn_token_threshold = int(_hyg_plan.context_window * _HYGIENE_WARN_RATIO)
         _msg_count = len(history)
 
         # Real usage decides: the API-reported prompt count, else a local figure for the whole history.
@@ -372,7 +378,7 @@ class GatewayTurnHygieneMixin:
                 "Session hygiene: %s messages, ~%s tokens (%s) — auto-compressing "
                 "(threshold: %s%% of %s = %s tokens)",
                 _msg_count, f"{_approx_tokens:,}", _token_source,
-                int(hs.threshold_pct * 100), f"{_hyg_context_length:,}", f"{_compress_token_threshold:,}",
+                int(hs.threshold_pct * 100), f"{_hyg_plan.context_window:,}", f"{_compress_token_threshold:,}",
             )
         return self._HygienePlan(_needs_compress, _approx_tokens, _msg_count, _warn_token_threshold)
 
@@ -769,8 +775,10 @@ class GatewayTurnHygieneMixin:
         )
         # Summary failure aborts the compressor (nothing dropped). Warn the user visibly — agent.log
         # is invisible on TG/Discord — so they know the chat is "frozen" and can /compress or /reset.
-        _comp = getattr(attempt.agent, "context_compressor", None)
-        _hyg_aborted = _comp is not None and getattr(_comp, "_last_compress_aborted", False)
+        from agent.compaction.host_views import agent_engine
+        from agent.compaction.ui.display import engine_outcome
+        _outcome = engine_outcome(agent_engine(attempt.agent))
+        _hyg_aborted = _outcome.aborted
         # A fence-cancelled _compress_context returns the original transcript with
         # _last_compress_aborted False: treat that no-op as an abort so hygiene records a cooldown
         # instead of retrying into the 600s wait. A committed rotate/in-place is never an abort.
@@ -789,7 +797,7 @@ class GatewayTurnHygieneMixin:
             await self._hmwa_hygiene_record_failure_cooldown(
                 hs, session_key, session_entry.session_id,
                 "session hygiene compression cancelled at commit fence" if _hyg_fence_cancelled
-                else getattr(_comp, "_last_summary_error", None),
+                else _outcome.failure_text,
             )
             self._hmwa_hygiene_stamp(
                 attempt.agent, "session hygiene compression aborted",
@@ -798,18 +806,17 @@ class GatewayTurnHygieneMixin:
             if not _hyg_fence_cancelled:
                 # Force-redact: provider exception text may contain credentials; this reaches users.
                 from agent.redact import redact_sensitive_text
-                _err = redact_sensitive_text(
-                    getattr(_comp, "_last_summary_error", None) or t("gateway.shared.unknown_error"), force=True)
+                _err = redact_sensitive_text(_outcome.failure_text or t("gateway.shared.unknown_error"), force=True)
                 logger.warning("Session hygiene compression aborted: %s", _err)
                 await self._hmwa_hygiene_notify(
                     source, attempt.meta, t("gateway.compress.hygiene_failed"), "compression-failure warning",
                 )
         # Configured aux model failed, recovered on the main model: only the user can fix that config.
-        elif _comp is not None and getattr(_comp, "_last_aux_model_failure_model", None):
-            _aux_model = getattr(_comp, "_last_aux_model_failure_model", "")
-            _aux_err = getattr(_comp, "_last_aux_model_failure_error", None) or t("gateway.shared.unknown_error")
+        elif _outcome.aux_fallback_model:
+            _aux_err = _outcome.aux_fallback_error or t("gateway.shared.unknown_error")
             await self._hmwa_hygiene_notify(
-                source, attempt.meta, t("gateway.compress.aux_failed", model=_aux_model, error=_aux_err),
+                source, attempt.meta,
+                t("gateway.compress.aux_failed", model=_outcome.aux_fallback_model, error=_aux_err),
                 "aux-model-fallback notice",
             )
 

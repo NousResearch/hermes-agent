@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from terminal_backends.terminal_scope import bound_terminal_task
-from hermes_cli.config import cfg_get
-from hermes_cli.config_effective import effective_config_version, load_user_config_effective
+from hermes_cli.config import _load_config_cache_sig, cfg_get, get_config_path
+from hermes_cli.config_effective import load_user_config_effective
 from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
 from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home, hermes_home_key
 
@@ -41,7 +41,7 @@ _MOUNTABLE_SERVICE_TOKENS = frozenset({"google_token.json", "google_client_secre
 _registered_files_var: ContextVar[dict[str, str]] = ContextVar("_registered_files")
 
 # Cache for config-based file list, one entry per profile home (tests reset it), with the
-# effective_config_version it was read under so an edit to either config file re-reads it.
+# config signature it was read under so an edit to either config file re-reads it.
 _config_files: dict[str, tuple[tuple | None, list[dict[str, str]]]] = {}
 # Reused across calls so sanitized skill copies don't accumulate.
 _safe_skills_tempdir: Path | None = None
@@ -190,7 +190,7 @@ def _load_config_files() -> list[dict[str, str]]:
     mount takes effect on the next sandbox without a restart."""
     home_key = hermes_home_key()
     try:
-        sig = effective_config_version()
+        sig = _load_config_cache_sig(get_config_path())[1]
     except OSError:
         sig = None
     cached = _config_files.get(home_key)

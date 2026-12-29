@@ -9,8 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Iterable
 from agent import secret_scope
-from hermes_cli.config import cfg_get
-from hermes_cli.config_effective import effective_config_version, load_user_config_effective
+from hermes_cli.config import _load_config_cache_sig, cfg_get, get_config_path
+from hermes_cli.config_effective import load_user_config_effective
 from hermes_cli.profile_env import is_global_env
 from hermes_constants import hermes_home_key
 
@@ -44,7 +44,7 @@ def _get_allowed() -> set[str]:
 # Config-based allowlist, keyed by Hermes home: under gateway.multiplex_profiles one process serves
 # many profiles, and a single slot would let the first profile's operator allowlist decide which env
 # vars tunnel into every other profile's sandbox children. Each entry carries the
-# effective_config_version it was read under, so an edit to either config file re-reads it.
+# config signature it was read under, so an edit to either config file re-reads it.
 _config_passthrough: dict[str, tuple[tuple | None, frozenset[str]]] = {}
 
 
@@ -113,8 +113,10 @@ def _load_config_passthrough() -> frozenset[str]:
     # A revocation must reach the next spawn without a restart. The allowlist comes from the
     # user config.yaml AND the managed overlay, so the key covers both files; a bare
     # (mtime, size) of config.yaml missed managed edits and mtime-preserving replacements.
+    # Only names a gateway started before an update already holds: it may load this module after
+    # the files on disk moved on.
     try:
-        sig = effective_config_version()
+        sig = _load_config_cache_sig(get_config_path())[1]
     except (RuntimeError, OSError):
         sig = None
     cached = _config_passthrough.get(home_key)

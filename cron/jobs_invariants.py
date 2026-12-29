@@ -6,6 +6,7 @@ bypass a rule the create door enforces.
 from typing import Optional
 
 from hermes_constants import display_hermes_home
+from utils.booleans import parse_bool
 
 NO_AGENT_WITHOUT_SCRIPT_ERROR = (
     "no_agent=True requires a script — with no agent and no script "
@@ -17,15 +18,37 @@ SCRIPT_IS_COMMAND_LINE_ERROR = (
     "{script!r} has no such file. Write the command into a script there and pass its filename."
 )
 
+MONITOR_URL_DISABLED_ERROR = (
+    "monitor_url is turned off in this profile (cron.monitor_url_enabled: false): Hermes fetches a "
+    "monitor URL itself, outside the agent's terminal sandbox. Use a normal scheduled job that "
+    "fetches the page with its own tools and replies [SILENT] when nothing changed."
+)
+# What a tick reports for a URL monitor stored before the switch was turned off (fixed text, no URL).
+MONITOR_URL_DISABLED_FAILURE = "monitor_url blocked: URL monitors are turned off (cron.monitor_url_enabled: false)"
+
+
+def monitor_url_enabled() -> bool:
+    """``cron.monitor_url_enabled`` of the bound profile (default true). Off, no ``monitor_url`` is
+    stored or fetched: the fetch runs in the gateway process, so it is the one request an agent
+    whose terminal has no network could still cause."""
+    from cron.jobs import _cron_config_number
+
+    return _cron_config_number("monitor_url_enabled", True, lambda raw: parse_bool(raw, True))
+
 
 def _validate_job_mode_invariants(
     monitor_script: Optional[str],
     monitor_url: Optional[str],
     no_agent: bool,
     script: Optional[str],
+    *,
+    url_set: bool = True,
 ) -> None:
     """Execution-mode invariants shared by create_job and update_job (no bypass via the update
-    door)."""
+    door). *url_set*: this write sets ``monitor_url`` (an edit of another field of a stored URL
+    monitor is not refused for the switch, so the job can still be changed or paused)."""
+    if monitor_url and url_set and not monitor_url_enabled():
+        raise ValueError(MONITOR_URL_DISABLED_ERROR)
     if monitor_script and monitor_url:
         raise ValueError(
             "monitor_script and monitor_url are mutually exclusive — a job "

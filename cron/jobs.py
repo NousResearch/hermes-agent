@@ -2118,8 +2118,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
     if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
         _validate_job_mode_invariants(
-            updated.get("monitor_script") or None, updated.get("monitor_url") or None,
-            bool(updated.get("no_agent")), _normalize_job_optional_text(updated.get("script")))
+            updated.get("monitor_script") or None, updated.get("monitor_url") or None, bool(updated.get("no_agent")),
+            _normalize_job_optional_text(updated.get("script")), url_set="monitor_url" in updates)
     if any(k in updates for k in _PAYLOAD_FIELDS) and job_payload_is_empty(updated):
         raise ValueError(EMPTY_PAYLOAD_ERROR)
     if {"timezone", "grace_minutes"}.intersection(updates):

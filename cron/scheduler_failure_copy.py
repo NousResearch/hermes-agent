@@ -254,6 +254,7 @@ _PLAIN_PATH = re.compile(
     r"(?:(?:[A-Za-z]:)?[\w.~+\\/-]*[\\/])?(?:[\w.+-]+\.(?:py|sh|bash)|pythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?)")
 # Monitor refusals whose whole text is fixed (no URL, body or captured output) and names the fix.
 _FIXED_DIAGNOSTIC = re.compile(
+    r"monitor_url blocked: URL monitors are turned off \(cron\.monitor_url_enabled: false\)|"
     r"monitor_url exceeded \d+ redirects"
     r"|monitor_url redirect without a Location header|monitor_url blocked: private/internal or unsafe "
     r"destination \(intranet monitors need security\.allow_private_urls: true\)")

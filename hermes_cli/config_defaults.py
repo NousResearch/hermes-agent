@@ -1706,6 +1706,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Let cron-spawned agents use the cronjob toolset (the "cron-librarian" pattern). Off by default:
         # policy-denied in cron to prevent unattended scheduling loops (messaging/clarify stay denied).
         "allow_agent_scheduling": False,
+        "monitor_url_enabled": True,  # False: no monitor_url is stored or fetched (the gateway host makes that request)
         # Hermes proposes jobs and adds suggestions on its own (off, or an unreadable value: only what you ask for).
         "proactive": True,
         # Pre-dispatch validation: before building any agent machinery, verify the provider API key
@@ -1759,8 +1760,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max due jobs run in parallel per tick. None/0 = unbounded (thread count only); 1 = serial.
         # Env override: HERMES_CRON_MAX_PARALLEL.
         "max_parallel_jobs": None,
-        # save_job_output keeps the N most recent .md files per job; 0 or negative disables pruning
-        # (for externally managed cleanup).
+        # save_job_output keeps the N most recent .md files per job; 0 or negative disables pruning (for externally managed cleanup).
         "output_retention": 50,
         # Timeout (seconds) for a no-agent cron script. Env: HERMES_CRON_SCRIPT_TIMEOUT. Keep in
         # sync with cron.scheduler._DEFAULT_SCRIPT_TIMEOUT.

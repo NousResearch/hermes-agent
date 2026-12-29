@@ -20,6 +20,7 @@ from typing import Optional
 
 from agent.hook_output_spill import save_full_text
 from cron import prompt_scan
+from cron.jobs_invariants import MONITOR_URL_DISABLED_FAILURE, monitor_url_enabled
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
 logger = logging.getLogger(__name__)
@@ -176,6 +177,8 @@ def _run_monitor_source(job: dict) -> tuple[bool, str]:
                                interpreter=job.get("interpreter"))
     monitor_url = _field(job, "monitor_url")
     if monitor_url:
+        if not monitor_url_enabled():  # a URL stored before the switch was turned off is not fetched
+            return False, MONITOR_URL_DISABLED_FAILURE
         return _fetch_monitor_url(monitor_url)
     return False, "monitor job has neither monitor_script nor monitor_url"
 

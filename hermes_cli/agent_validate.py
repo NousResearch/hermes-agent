@@ -47,6 +47,9 @@ MAX_TOTAL_BYTES = 10 * 1024 * 1024
 _JOBS = "cron/jobs.json"
 _MANIFEST = "distribution.yaml"
 _LISTING = "catalog entry"
+# Names Hermes opens by exact path. macOS and Windows also open another casing of one, so the checks below,
+# which run on Linux too, must not see it as some other file.
+_FIXED_NAME = r"\A(?:SOUL\.md\Z|distribution\.yaml\Z|cron/jobs\.json\Z|skills/(?:.*/SKILL\.md\Z)?)"
 _PLACEHOLDER = re.compile(r"\$\{[^}]*\}")
 _SHOWN = 5
 _ADDRESS_SHOWN = 300
@@ -150,12 +153,27 @@ def _check_names(report: ValidationReport, files: list[str]) -> None:
         if private
         else "",
     )
-    skills = {rel.removesuffix("SKILL.md") for rel in files if rel.endswith("/SKILL.md")}
+    # A SKILL.md directly in skills/ has no folder of its own, so ownership and recalls would not cover it.
+    skills = {
+        rel.removesuffix("SKILL.md") for rel in files if rel.endswith("/SKILL.md") and rel.count("/") >= 2
+    }
     loose = [rel for rel in files if rel.startswith("skills/") and not rel.startswith(tuple(skills))]
     unprintable = [rel for rel in files if not rel.isprintable()]
     problems = [f"rename, the name has hidden characters: {_listed(unprintable)}"] if unprintable else []
     if loose:
         problems.append(f"move into a folder with a SKILL.md: {_listed(loose)}")
+    folded: dict[str, list[str]] = {}
+    for rel in files:
+        folded.setdefault(rel.casefold(), []).append(rel)
+    if same := [" and ".join(names) for names in folded.values() if len(names) > 1]:
+        problems.append(f"rename, one file on macOS and Windows: {_listed(same)}")
+    miscased = [
+        rel for rel in files if re.findall(_FIXED_NAME, rel) != re.findall(_FIXED_NAME, rel, re.IGNORECASE)
+    ]
+    if miscased:
+        problems.append(
+            f"use the exact names SOUL.md, distribution.yaml, cron/jobs.json, skills/ and SKILL.md: {_listed(miscased)}"
+        )
     report.add("file names", not problems, "; ".join(problems))
 
 

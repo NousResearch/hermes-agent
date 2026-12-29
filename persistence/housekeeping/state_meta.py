@@ -42,7 +42,8 @@ class StateMetaRepository(Protocol):
         ...
 
     def set(self, key: str, value: str, *, patience_s: Optional[float] = None,
-            on_rolled_back: Optional[Callable[[], None]] = None) -> None:
+            on_rolled_back: Optional[Callable[[], None]] = None,
+            on_attempt_settled: Optional[Callable[[bool], None]] = None) -> None:
         """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. ``patience_s`` bounds the wait for a busy store (exhausted: ``StoreContention``, nothing written); ``None`` is the store's default. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing.
 
         ``on_rolled_back``, when supplied, runs only for an attempt that CERTAINLY stored nothing
@@ -54,7 +55,8 @@ class StateMetaRepository(Protocol):
         ...
 
     def replace(self, key: str, expected: str, value: str, *,
-                on_rolled_back: Optional[Callable[[], None]] = None) -> bool:
+                on_rolled_back: Optional[Callable[[], None]] = None,
+                on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
         """Compare-and-set: write ``value`` only when ``key`` still holds exactly ``expected``; ``True`` when it wrote,
         ``False`` (nothing written) when the key holds anything else or was never set. The check and the write are one
         store operation, so a writer that read ``expected`` loses cleanly to any write made since. Empty ``key`` raises
@@ -66,7 +68,8 @@ class StateMetaRepository(Protocol):
         ...
 
     def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None,
-                                  on_rolled_back: Optional[Callable[[], None]] = None) -> bool:
+                                  on_rolled_back: Optional[Callable[[], None]] = None,
+                                  on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
         """Atomically store encode(highest admission sequence), optionally only over expected.
 
         Later admissions have strictly greater sequences. The encoder must be safe to retry

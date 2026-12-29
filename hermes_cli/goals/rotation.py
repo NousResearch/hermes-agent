@@ -38,7 +38,11 @@ def moved_by_compression(db: Any, session_id: str) -> Optional[str]:
 def locate(db: Any, session_id: str, key: Callable[[str], str],
            matches: Callable[[str], bool]) -> Optional[tuple[str, str]]:
     """``(session_id, raw)`` of the row *matches* accepts: the session's own, else on the continuation a
-    compression moved it to. None when the row changed (or the store cannot say)."""
+    compression moved it to. None when the row changed.
+
+    A read that raises is NOT "the row changed": it is an unestablished row, and letting it look like
+    a lost comparison would let a caller call a store outage a stale decision. Store errors propagate
+    so the caller settles them as what they are."""
     sid = session_id
     for _ in range(_MAX_HOPS if db is not None else 0):
         raw = db.state_meta.get(key(sid))

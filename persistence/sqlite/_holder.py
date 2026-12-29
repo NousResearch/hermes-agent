@@ -928,9 +928,20 @@ class StoreHolder:
             self._wal_lock_guard = _lockguard.hold(self.db_path)
         return conn
 
+    @staticmethod
+    def _report_terminal(callback: Optional[Callable[[bool], None]], stored_nothing: bool) -> None:
+        """Tell the caller what the FINAL attempt of this logical write settled.
+
+        Kept separate from ``on_rolled_back`` (which is per-attempt) so a retry that contended once
+        and then committed cannot leave its earlier rollback looking like the operation's outcome.
+        """
+        if callback is not None:
+            callback(bool(stored_nothing))
+
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
         *, on_rolled_back: Optional[Callable[[], None]] = None,
+        on_attempt_settled: Optional[Callable[[bool], None]] = None,
     ) -> T:
         """Run *fn(conn)* inside BEGIN IMMEDIATE with jittered lock retry; commit
         is handled here (callers must not commit). Returns *fn*'s result.
@@ -938,7 +949,11 @@ class StoreHolder:
         immediately; on locked/busy the Python lock is released, a jitter slept,
         and the WHOLE callback retried — *fn* must stay idempotent under retry.
         *on_rolled_back* runs after each attempt that certainly stored nothing: its transaction was still open
-        when it failed, also at COMMIT, and the rollback succeeded."""
+        when it failed, also at COMMIT, and the rollback succeeded.
+        *on_attempt_settled* is the TERMINAL signal for this logical write: called exactly once with
+        whether the final attempt certainly stored nothing. A retry that later commits overwrites the
+        earlier attempt's report, so a caller cannot classify the operation from an intermediate
+        failure. *on_rolled_back* stays per-attempt for consumers that only need to know one happened."""
         joined = self._joined_write
         if joined is not None and joined[0] == threading.get_ident():
             return fn(joined[1])  # one delta of a token batch: the batch's write commits, retries and reports
@@ -992,7 +1007,10 @@ class StoreHolder:
                         raise
                 # Success: this attempt stored its work, so any earlier failed attempt's
                 # "stored nothing" report no longer describes the outcome the caller sees.
+                # The terminal report is what a caller classifies from — an intermediate retry's
+                # rollback must not survive a commit as evidence the operation stored nothing.
                 settled_nothing = False
+                self._report_terminal(on_attempt_settled, False)
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
                 if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
@@ -1004,6 +1022,7 @@ class StoreHolder:
                 # No transaction began; preserve local contention attribution and never replay it.
                 if on_rolled_back is not None:
                     on_rolled_back()  # the callback never ran: nothing was stored
+                self._report_terminal(on_attempt_settled, True)
                 raise
             except (SessionCompressionInProgressError, CompressionInProgress):
                 # Transient (see _COMPRESSION_BUSY_WAIT_S): a steer landing mid-compression must not abort.
@@ -1057,6 +1076,9 @@ class StoreHolder:
                         # POSIX locks for every sibling (howtocorrupt §2.2).
                         ioerr_begin_retried = True
                         continue
+                    # Terminal for this logical write: report what the FINAL attempt settled, so a
+                    # caller cannot inherit an earlier retry's "stored nothing" as the outcome.
+                    self._report_terminal(on_attempt_settled, not fn_started or settled_nothing)
                     raise  # non-lock error, callback already ran, or patience exhausted
                 if isinstance(exc, sqlite3.DatabaseError):
                     # An out-of-band replace surfaces as this same corruption class; in-file repair
@@ -1074,6 +1096,9 @@ class StoreHolder:
                     # What survives both checks is structural damage: quarantine.
                     if self._is_structural_corruption_error(exc):
                         self._halt_db_corrupt(exc)
+                # Terminal for this logical write: report what the FINAL attempt settled, so a
+                # caller cannot inherit an earlier retry's "stored nothing" as the outcome.
+                self._report_terminal(on_attempt_settled, not fn_started or settled_nothing)
                 raise
 
     def _write_sql(
@@ -1613,7 +1638,8 @@ class StoreHolder:
 
     def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None,
                  patience_s: Optional[float] = None,
-                 on_rolled_back: Optional[Callable[[], None]] = None) -> None:
+                 on_rolled_back: Optional[Callable[[], None]] = None,
+                 on_attempt_settled: Optional[Callable[[bool], None]] = None) -> None:
         """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
         transaction — nesting BEGIN IMMEDIATE would deadlock).
 
@@ -1628,10 +1654,12 @@ class StoreHolder:
             cursor.execute(sql, (key, value))
         else:
             self._execute_write(lambda conn: conn.execute(sql, (key, value)),
-                                patience_s=patience_s, on_rolled_back=on_rolled_back)
+                                patience_s=patience_s, on_rolled_back=on_rolled_back,
+                                on_attempt_settled=on_attempt_settled)
 
     def replace_meta(self, key: str, expected: str, value: str, *,
-                     on_rolled_back: Optional[Callable[[], None]] = None) -> bool:
+                     on_rolled_back: Optional[Callable[[], None]] = None,
+                     on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
         """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``.
 
         ``on_rolled_back`` runs only for an attempt that certainly stored nothing; a ``False``
@@ -1643,7 +1671,8 @@ class StoreHolder:
             if rowcount is None or rowcount < 0:
                 rowcount = conn.execute("SELECT changes()").fetchone()[0]
             return rowcount
-        return self._execute_write(do, on_rolled_back=on_rolled_back) == 1
+        return self._execute_write(do, on_rolled_back=on_rolled_back,
+                                   on_attempt_settled=on_attempt_settled) == 1
 
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """Literal prefix matches, ASCII case folded, in stored (rowid) order.

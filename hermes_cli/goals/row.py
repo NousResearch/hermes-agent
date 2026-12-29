@@ -35,20 +35,36 @@ class GoalRowStatus(Enum):
 
 
 class WriteOutcome:
-    """Whether the store proved a write stored nothing.
+    """Terminal settlement of one logical write, as the store reported it.
 
-    The holder calls ``rolled_back`` only for an attempt whose transaction was still open when it
-    failed, which is the store's own proof of a noncommit. Every other failure leaves the flag
-    unset, because an error raised after the commit is indistinguishable from one raised before it.
+    Two signals exist and they answer different questions:
+
+    * ``rolled_back`` is PER-ATTEMPT. A retry loop that contended once and then committed fires it,
+      and that firing is truthful about that attempt but false about the operation. It is kept for
+      consumers that only need to know an attempt happened.
+    * ``settled`` is TERMINAL. The store calls it once, for the attempt whose outcome the caller
+      sees, so a rollback that a later retry overwrote cannot survive as evidence the write stored
+      nothing.
+
+    A caller that classifies from ``rolled_back`` alone reports a committed operation as a refusal.
     """
 
-    __slots__ = ("certain_noncommit",)
+    __slots__ = ("certain_noncommit", "settled")
 
     def __init__(self) -> None:
         self.certain_noncommit = False
+        self.settled: Optional[bool] = None
 
     def rolled_back(self) -> None:
         self.certain_noncommit = True
+
+    def attempt_settled(self, stored_nothing: bool) -> None:
+        self.settled = stored_nothing
+
+    @property
+    def terminal_noncommit(self) -> bool:
+        """Whether the store proved the FINAL attempt stored nothing."""
+        return self.settled is True
 
 
 def read_goal_strict(session_id: str, get_db: Callable[[], Any], decode: Callable[[str], Any],
@@ -81,22 +97,29 @@ def read_goal_strict(session_id: str, get_db: Callable[[], Any], decode: Callabl
 
 
 def write_goal(db: Any, key: str, state: Any, new_blocker: bool, *, expected: Optional[str] = None,
-               on_rolled_back: Optional[Callable[[], None]] = None) -> bool:
+               outcome: Optional[WriteOutcome] = None) -> bool:
     """Store ``state`` as ``key``, optionally only over ``expected``.
 
-    ``on_rolled_back`` carries the store's proof that an attempt stored nothing; a ``False``
-    return is itself a certain noncommit (the comparison wrote nothing).
+    ``outcome`` receives BOTH signals: the per-attempt rollback report and the terminal settlement.
+    Only the terminal one describes the operation the caller performed; a retry that contended once
+    and then committed reports a rollback that must not survive as a refusal. A ``False`` return is
+    itself a certain noncommit (the comparison wrote nothing).
     """
+    rolled_back = outcome.rolled_back if outcome is not None else None
+    attempt_settled = outcome.attempt_settled if outcome is not None else None
     if new_blocker:
         def encode(seq: int) -> str:
             state.blocker_since, state.blocker_seq = time.time(), seq
             return state.to_json()
         return db.state_meta.set_at_admission_boundary(
-            key, encode, expected=expected, on_rolled_back=on_rolled_back)
+            key, encode, expected=expected, on_rolled_back=rolled_back,
+            on_attempt_settled=attempt_settled)
     if expected is not None:
         return db.state_meta.replace(key, expected, state.to_json(),
-                                     on_rolled_back=on_rolled_back)
-    db.state_meta.set(key, state.to_json(), on_rolled_back=on_rolled_back)
+                                     on_rolled_back=rolled_back,
+                                     on_attempt_settled=attempt_settled)
+    db.state_meta.set(key, state.to_json(), on_rolled_back=rolled_back,
+                      on_attempt_settled=attempt_settled)
     return True
 
 

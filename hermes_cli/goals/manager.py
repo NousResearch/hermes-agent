@@ -29,7 +29,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from home_retirement import per_home
-from persistence.core.errors import PersistenceError
+from persistence.core.errors import (PersistenceError, StoreContention, StoreQuarantined,
+                                     StoreReplaced, StoreUnavailable)
 from hermes_cli.goals import rotation
 from hermes_cli.goals.row import (
     GoalRowStatus,
@@ -962,6 +963,10 @@ class GoalManager:
         # The snapshot the outermost open block is guarding, or None outside one. A settlement
         # restores it, so the rest of the block keeps the authority it started with.
         self._guard_snapshot: Optional[dict[str, Any]] = None
+        # True once a row for this session has been READ or WRITTEN. Without it, a store that
+        # vanishes is a bootstrap window (in-memory state is the whole truth); with it, the same
+        # store is gone and a mutation cannot be persisted — which is a lost update, not a drop.
+        self._had_persisted = self._state is not None
 
     @contextlib.contextmanager
     def unless_replaced(self):
@@ -1093,24 +1098,19 @@ class GoalManager:
 
     # --- mutation -----------------------------------------------------
 
-    def _save(self, *, new_blocker: bool = False) -> GoalState:
-        """Persist ``self._state``, advancing the persisted identity only on a CONFIRMED write.
+    def _save(self, *, new_blocker: bool = False, state: Optional[GoalState] = None) -> GoalState:
+        """Persist a state, advancing the persisted identity only on a CONFIRMED write.
 
-        The store tells the truth about a landed write by returning normally; it cannot tell the
-        truth about a failed one by raising, because the error may have been raised after the
-        commit. So the three outcomes are separated by evidence:
+        The store tells the truth about a landed write by returning; it cannot tell the truth about
+        a failed one by raising, because the error may follow the commit. Outcomes are therefore
+        separated by evidence, using the store's TERMINAL report — an earlier retry's rollback is
+        not evidence about the attempt whose outcome the caller sees.
 
-        * **confirmed** — the write returned; identity advances.
-        * **certain noncommit** — the write path proved the transaction was still open and rolled
-          back (``on_rolled_back``). Identity does not advance and the write is reported as a
-          refusal.
-        * **uncertain** — any other store error. Nothing is assumed; the manager is invalidated
-          and the error propagates unchanged.
-
-        A missing store is a best-effort drop, not a write: the row does not exist, so the
-        persisted identity must not claim it does.
+        A missing store is a drop, not a write, and the identity must not claim it does. ``state``
+        overrides the working state for an unpublished write (a replacement candidate).
         """
-        state = self._state
+        if state is None:
+            state = self._state
         assert state is not None
         outcome = WriteOutcome()
         try:
@@ -1122,8 +1122,8 @@ class GoalManager:
                     db, self.session_id, _meta_key,
                     rotation.matches_snapshot(GoalState.from_json, self._judged),
                     lambda sid, raw: write_goal(db, _meta_key(sid), state, new_blocker,
-                                                expected=raw, on_rolled_back=outcome.rolled_back))
-                if landed is None and not outcome.certain_noncommit:
+                                                expected=raw, outcome=outcome))
+                if landed is None and not outcome.terminal_noncommit:
                     # Not a lost comparison: the row could not be located at all, which is a
                     # stale decision, not a store refusal.
                     self.superseded = True
@@ -1136,37 +1136,39 @@ class GoalManager:
             db = _get_session_db()
             if db is None:
                 return self._save_best_effort(state, new_blocker)
-            write_goal(db, _meta_key(self.session_id), state, new_blocker,
-                       on_rolled_back=outcome.rolled_back)
+            write_goal(db, _meta_key(self.session_id), state, new_blocker, outcome=outcome)
             self._confirm_write(state)
             return state
         except PersistenceError as exc:
-            exc.certain_noncommit = outcome.certain_noncommit
+            # Classify from the TERMINAL report: an earlier attempt's rollback is not evidence
+            # about the attempt whose outcome the caller sees.
+            exc.certain_noncommit = outcome.terminal_noncommit
             raise
 
     def _confirm_write(self, state: GoalState) -> None:
         """The only path that advances the persisted identity: a write the store confirmed."""
         self._persisted_identity = _identity(state)
         self._writes_committed += 1
-
+        self._had_persisted = True
     def _save_best_effort(self, state: GoalState, new_blocker: bool) -> GoalState:
-        """No store (bootstrap window): keep the working state, advance nothing.
+        """No store available: keep the working state, advance nothing.
 
-        A row that was never written is not a persisted snapshot, so the identity stays put and a
-        later write is judged against the real row (or against nothing, a clean create).
+        A **bootstrap window** (no row was ever read or written) drops the write: in-memory state is
+        the whole truth. A **lost store** (a row exists and cannot be reached) is refused — reporting
+        success would claim a change the store does not hold.
         """
+        if self._had_persisted:
+            raise GoalStoreUnavailable(
+                "Goal was not saved: the session store is unavailable")
         _warn_dropped_write("GoalManager", "goal", self.session_id)
         return state
 
     def _reconcile_after_refusal(self) -> None:
-        """Drop an uncommitted mutation and re-read the row the refusal left standing.
+        """Drop an uncommitted mutation and re-read the row that stands.
 
-        The mutation is already in ``self._state`` and cannot be un-applied field by field without
-        re-implementing every mutator, so the row is the truth to reload.
-
-        A read that cannot establish the row (unavailable or unparseable) is NOT absence: it
-        invalidates the manager instead. Only ``ABSENT`` clears the state, because only that is
-        evidence of no goal.
+        The mutation is already in ``self._state`` and cannot be un-applied field by field, so the
+        row is reloaded. A read that cannot establish the row (unavailable or unparseable) is NOT
+        absence: it invalidates the manager. Only ``ABSENT`` clears the state.
         """
         self.superseded = False
         status, state = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
@@ -1187,10 +1189,7 @@ class GoalManager:
         self._authority_invalid = True
 
     def _restore_guard_snapshot(self) -> None:
-        """Put the enclosing guard's snapshot back after a settlement cleared it.
-
-        A settlement drops ``_judged``, which would leave the rest of the block unguarded.
-        """
+        """Put the enclosing guard's snapshot back after a settlement cleared it."""
         if self._guard_depth and self._guard_snapshot is not None:
             self._judged = self._guard_snapshot
 
@@ -1241,12 +1240,10 @@ class GoalManager:
     def set(self, goal: str, *, max_turns: Optional[int] = None, contract: Optional[GoalContract] = None) -> GoalState:
         """Create or replace the goal. The replacement is published only after it is persisted.
 
-        A create and a modification have different concurrency semantics, so this does not go
-        through the persisted-snapshot guard: replacing a goal is an intentional overwrite of
-        whatever stands. But the goal is built as a CANDIDATE and installed only once the write is
-        confirmed. Installing it first left the cache holding a goal the store had refused, and the
-        next unrelated mutation wrote that rejected candidate through a comparison that legitimately
-        passed against the real row. A failed replacement must not become durable later by accident.
+        A create and a modification have different concurrency semantics, so this does not use the
+        persisted-snapshot guard: replacing is an intentional overwrite. The goal is built as a
+        CANDIDATE and installed only once the write is confirmed, so a refused replacement cannot be
+        committed later by an unrelated mutation.
         """
         goal = (goal or "").strip()
         if not goal:
@@ -1257,16 +1254,20 @@ class GoalManager:
             contract=contract if contract is not None else GoalContract(),
         )
         previous, previous_identity = self._state, self._persisted_identity
-        self._state = candidate
         try:
-            self._save()
+            # Persist the CANDIDATE without publishing it: the working state still holds the goal
+            # that stands, so a failed write cannot contaminate it.
+            self._save(state=candidate)
         except PersistenceError as exc:
-            # Restore the working state so a later mutation cannot commit the refused candidate.
-            self._state, self._persisted_identity = previous, previous_identity
             if exc.certain_noncommit:
+                # Proven not to have landed: the previous state is still the truth.
                 raise GoalStoreUnavailable(f"Goal was not saved: {exc}") from exc
-            raise
-        return self._state
+            # Uncertain: the candidate may have committed, so the previous state is not provably
+            # authoritative either. Adopt what the row holds; an unreadable row invalidates.
+            self._state, self._persisted_identity = previous, previous_identity
+            self._invalidate_uncertain(exc)
+        self._state = candidate
+        return candidate
 
     def edit(self, text: str, *, expected_title: str, expected_created_at: float | None = None) -> GoalState:
         """Edit the current objective without restarting the round or replacing a concurrent update."""
@@ -1280,37 +1281,34 @@ class GoalManager:
     def _guarded_apply(self, apply: Callable[[], None], *, guarded: bool = True) -> None:
         """Run one mutation and its save under the persisted-snapshot guard, and settle the outcome.
 
-        Three refusals are possible and they are not the same thing:
-
-        * **superseded** — another writer won the row. Nothing landed; the cache is refreshed to
-          what is durable and ``RuntimeError`` is raised.
-        * **certain noncommit** — the store proved the write stored nothing. The cache is
-          reconciled to the row that still stands and ``GoalStoreUnavailable`` is raised, chained
-          to the store's own error.
-        * **uncertain** — the store raised without proving a rollback, so the write may have
-          committed. Nothing is asserted either way: the manager is reconciled (or invalidated if
-          the row cannot be read) and ``GoalOutcomeUnknown`` is raised, so the caller cannot
-          report a refusal it cannot stand behind.
-
-        A mutation that bypasses this path can leave memory and the row disagreeing silently, and
-        one that guesses at a raised error can deny a write that landed.
+        Three refusals are possible and they are not the same thing: **superseded** (another writer
+        won the row; the cache refreshes and ``RuntimeError`` is raised), **certain noncommit** (the
+        store proved nothing landed; the cache reconciles and ``GoalStoreUnavailable`` is raised),
+        and **uncertain** (the store raised without proving a rollback; the cache reconciles or the
+        manager is invalidated, and ``GoalOutcomeUnknown`` is raised). A caller must not report a
+        refusal it cannot stand behind, nor claim success for a write it cannot confirm.
         """
         self.superseded = False  # this write's own verdict, not an earlier refusal's
         self._require_authority()
         try:
-            try:
-                with self.unless_replaced() if guarded else contextlib.nullcontext():
-                    apply()
+            with self.unless_replaced() if guarded else contextlib.nullcontext():
+                # ``apply`` is the caller's mutation: an error here is a programming error and
+                # propagates as itself. Only the store interaction below is a persistence
+                # outcome, so only it is settled as one — otherwise a bug in ``apply`` would be
+                # reported as "the store could not confirm this change".
+                apply()
+                try:
                     self._save()
-            except PersistenceError as exc:
-                if exc.certain_noncommit:
-                    self._refuse_uncommitted(exc)
-                self._invalidate_uncertain(exc)
-            except RuntimeError as exc:
-                # A read failure inside the comparison (the store could not answer) is not a lost
-                # comparison: nothing proves what the row holds, so the outcome is unknown rather
-                # than superseded.
-                self._invalidate_uncertain(exc)
+                except PersistenceError as exc:
+                    if exc.certain_noncommit:
+                        self._refuse_uncommitted(exc)
+                    self._invalidate_uncertain(exc)
+                except (StoreUnavailable, StoreReplaced, StoreQuarantined, StoreContention,
+                        RuntimeError) as exc:
+                    # The comparison could not read the row (a plain RuntimeError arrives from a
+                    # reader that does not translate). That is not a lost comparison: nothing
+                    # proves what the row holds, so the outcome is unknown rather than superseded.
+                    self._invalidate_uncertain(exc)
         except GoalOutcomeUnknown:
             # This settlement's own outcome. The clauses above are ordered so a refusal they
             # raise is never re-read as an uncertain one.
@@ -1417,8 +1415,8 @@ class GoalManager:
         ``cleared`` onto the newer goal, and does not report success. Raises
         ``RuntimeError`` when superseded, matching ``_mutate``.
         """
-        # An invalid manager holds no established authority, so it must not settle a clear either:
-        # returning silently here would let a command report success for a goal it could not read.
+        # An invalid manager holds no authority: returning silently would report a success it
+        # could not stand behind.
         self._require_authority()
         state = self._state
         if state is None:

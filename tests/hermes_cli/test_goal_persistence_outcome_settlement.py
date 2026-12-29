@@ -61,8 +61,8 @@ class _LateFailure:
         self._error = error
         self._real = goals.write_goal
 
-        def late_failure(db, key, state, new_blocker, *, expected=None, on_rolled_back=None):
-            self._real(db, key, state, new_blocker, expected=expected, on_rolled_back=on_rolled_back)
+        def late_failure(db, key, state, new_blocker, *, expected=None, outcome=None):
+            self._real(db, key, state, new_blocker, expected=expected, outcome=outcome)
             raise error
 
         monkeypatch.setattr(goals, "write_goal", late_failure)
@@ -116,7 +116,7 @@ class TestUncertainOutcomeIsNotReportedAsNoncommit:
         mgr.set("objective")
         calls = {"n": 0}
 
-        def late_failure(db, key, state, new_blocker, *, expected=None, on_rolled_back=None):
+        def late_failure(db, key, state, new_blocker, *, expected=None, outcome=None):
             calls["n"] += 1
             raise TransientStoreError("injected after the write returned")
 
@@ -138,9 +138,10 @@ class TestUncertainOutcomeIsNotReportedAsNoncommit:
 
         cause = TransientStoreError("the disk is on fire")
 
-        def refused(db, key, state, new_blocker, *, expected=None, on_rolled_back=None):
-            if on_rolled_back is not None:
-                on_rolled_back()
+        def refused(db, key, state, new_blocker, *, expected=None, outcome=None):
+            if outcome is not None:
+                outcome.rolled_back()
+                outcome.attempt_settled(True)
             raise cause
 
         monkeypatch.setattr("hermes_cli.goals.manager.write_goal", refused)
@@ -277,9 +278,10 @@ class TestReconciliationIsNotAbsence:
         real = goals._get_session_db
         real_write = goals.write_goal
 
-        def refused(db, key, state, new_blocker, *, expected=None, on_rolled_back=None):
-            if on_rolled_back is not None:
-                on_rolled_back()
+        def refused(db, key, state, new_blocker, *, expected=None, outcome=None):
+            if outcome is not None:
+                outcome.rolled_back()
+                outcome.attempt_settled(True)
             raise TransientStoreError("refused")
 
         monkeypatch.setattr(goals, "write_goal", refused)
@@ -319,9 +321,10 @@ class TestReconciliationIsNotAbsence:
         real = goals._get_session_db
         real_write = goals.write_goal
 
-        def refused(db, key, state, new_blocker, *, expected=None, on_rolled_back=None):
-            if on_rolled_back is not None:
-                on_rolled_back()
+        def refused(db, key, state, new_blocker, *, expected=None, outcome=None):
+            if outcome is not None:
+                outcome.rolled_back()
+                outcome.attempt_settled(True)
             raise TransientStoreError("refused")
 
         monkeypatch.setattr(goals, "write_goal", refused)
@@ -381,9 +384,10 @@ class TestNestedGuardAuthority:
         mgr = GoalManager(sid)
         mgr.set("objective")
 
-        def refused(db, key, state, new_blocker, *, expected=None, on_rolled_back=None):
-            if on_rolled_back is not None:
-                on_rolled_back()
+        def refused(db, key, state, new_blocker, *, expected=None, outcome=None):
+            if outcome is not None:
+                outcome.rolled_back()
+                outcome.attempt_settled(True)
             raise TransientStoreError("refused")
 
         monkeypatch.setattr(goals, "write_goal", refused)

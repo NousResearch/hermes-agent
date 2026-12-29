@@ -565,7 +565,8 @@ def is_disabled_entry(entry: dict[str, Any], disabled: set[str]) -> bool:
 def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Copies of scanned skills (each with ``name``, ``tier``, ``root`` and ``path`` = its SKILL.md)
     annotated with what skill_view() resolves, using its aliases (declared name, directory name, path
-    relative to the root) and :func:`pick_skill_candidate`. Adds ``relative_path`` and ``status``:
+    relative to the root) and :func:`pick_skill_candidate`. Adds ``relative_path``, ``path_name`` (that path
+    when skill_view loads this very skill by it, else None) and ``status``:
     ``unique`` (``load_name`` = name), ``ambiguous`` (``load_name`` = the exact relative path, or None
     when even that is shared) or ``shadowed`` (a higher tier owns the name: hidden, warned once)."""
     out = [dict(e) for e in entries]
@@ -586,6 +587,7 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
         winner[alias] = None if won is None else idxs[won]
     for i, e in enumerate(out):
         name, rel = str(e["name"]), e["relative_path"]
+        e["path_name"] = rel if winner[rel] == i else None
         higher = [j for j in owners[name] if out[j]["tier"] < e["tier"]]
         if higher or winner[name] not in (None, i):  # lower tier, or an identical same-root copy
             e.update(status="shadowed", load_name=None)
@@ -599,7 +601,7 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
         elif winner[name] == i:
             e.update(status="unique", load_name=name)
         else:
-            e.update(status="ambiguous", load_name=rel if winner[rel] == i else None)
+            e.update(status="ambiguous", load_name=e["path_name"])
     return out
 
 

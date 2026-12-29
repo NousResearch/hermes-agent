@@ -1328,7 +1328,7 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
         if entry["tier"] == TIER_PROJECT:
             desc = f"[project] {desc}".strip()
         category = _index_label(entry.get("category")) or "general"
-        if name := _index_label(entry["load_name"], entry["relative_path"]):
+        if name := _index_label(entry["load_name"], entry["path_name"]):
             skills_by_category.setdefault(category, []).append((name, desc))
 
 

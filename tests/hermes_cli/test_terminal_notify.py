@@ -82,16 +82,23 @@ def test_cut_off_turn_with_only_a_hermes_notice_reports_error():
         partial_result)
     from hermes_cli.cli_chat_turn_mixin import _program_outcome
 
+    from gateway.session_cli_turn import take_cli_result_fields
+
+    def receipt(raw):
+        projected = {key: raw[key] for key in ('partial', 'completed', 'error')}
+        return {**projected, **take_cli_result_fields(raw)}
+
     notices = [(user, error) for _line, user, error in (
         _THINKING_EXHAUSTED, _REPETITION_DOMINATED, _REPETITION_STREAM_CUT, _REPETITION_STOPPED)]
     notices += [(_CEILING_NO_TEXT, "Response remained truncated after 4 continuation attempts"),
                 (_WINDOW_FILLED.format(prompt=9, ctx=10), "Prompt used 9 of 10 context tokens; no room to answer")]
     for user, error in notices:
         assert user.strip() != error.strip()
-        assert _program_outcome(partial_result([], 3, user, error)) == ("error", error)
+        raw = partial_result([], 3, user, error)
+        assert _program_outcome(raw) == _program_outcome(receipt(raw)) == ("error", error)
     kept = partial_result([], 3, "half an answer\n\n" + _WINDOW_FILLED.format(prompt=9, ctx=10), "no room",
                           answer_kept=True)
-    assert _program_outcome(kept) == ("done", "")
+    assert _program_outcome(kept) == _program_outcome(receipt(kept)) == ("done", "")
 
 
 def test_program_status_follows_the_screen_through_one_owner(monkeypatch):

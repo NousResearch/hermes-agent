@@ -1188,3 +1188,16 @@ def test_catalog_correction_wire_values_match_vendor_enums():
     assert build("minimax-h3", resolution="480p")["resolution"] == "480P"
     assert build("minimax-h3-max", resolution="1080p")["resolution"] == "1080P"
     assert build("happy-wan-prime", resolution="4k")["resolution"] == "4k"
+
+
+def test_kling_v4_payload_keys_match_published_schema():
+    """Kling 4.0 (kling/v4/*): every key we send is declared by the endpoint's
+    OpenAPI — int duration 3-30, no seed/negative/audio, aspect t2v-only."""
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+
+    meta = FAL_FAMILIES["kling-v4"]
+    kwargs: dict = {"resolution": "1080p", "negative_prompt": "blurry", "audio": True, "seed": 7}
+    t2v = _build_payload(meta, prompt="a heist", image_url=None, duration=40, aspect_ratio="21:9", **kwargs)
+    assert t2v == {"prompt": "a heist", "aspect_ratio": "21:9", "resolution": "1080p", "duration": 30}
+    i2v = _build_payload(meta, prompt="go", image_url="https://e.x/i.png", duration=2, aspect_ratio="16:9", **kwargs)
+    assert i2v == {"prompt": "go", "start_image_url": "https://e.x/i.png", "resolution": "1080p", "duration": 3}

@@ -220,6 +220,12 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "kling-o3": _family("Kling O3 (Standard)", "~60-180s", "premium", "Kuaishou frontier. Multi-shot native storytelling, optional audio, 3-15s.",
                         "fal-ai/kling-video/o3/standard/text-to-video", "fal-ai/kling-video/o3/standard/image-to-video",
                         image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1"), durations=(3, 15), audio=True, end_image=True),
+    # Kling 4.0: integer duration 3-30 (single pass), 720p/1080p, aspect_ratio t2v-only (i2v follows `start_image_url`);
+    # no seed, negative_prompt or audio keys in either schema. multi_prompt / end_image_url are left off the tool surface.
+    "kling-v4": _family("Kling 4.0", "~90-240s", "premium", "Kuaishou flagship. Native 30s single-pass clips, multi-shot cinematic motion, 720p/1080p.",
+                        "kling/v4/text-to-video", "kling/v4/image-to-video", image_param_key="start_image_url", duration_int=True,
+                        image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1", "21:9"), resolutions=("720p", "1080p"),
+                        durations=(3, 30)),
     # Kling 4.5 Preview (Dec 2026): integer duration 3-45, 480p (draft) / 1080p, i2v takes `start_image_url` and follows the image's
     # aspect; neither endpoint declares `seed`, `negative_prompt` or an audio toggle (output always carries an audio track).
     # i2v also takes an optional `end_image_url` beside `start_image_url` on both routes (managed: hermes-portal#2733, rollout

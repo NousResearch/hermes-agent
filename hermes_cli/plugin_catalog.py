@@ -398,7 +398,8 @@ def _normalize_repo(url: str) -> str:
     """Canonical ``host/path`` for a repo URL: scheme, user, ``www.``, ``.git`` and trailing slashes are
     spelling, not identity — the kill list must match ``git@github.com:Evil/Bad.git`` when it names
     ``https://github.com/evil/bad``. So are the spellings a git host resolves to the same repository:
-    a root-dot host, ``//`` and dot segments, percent-escapes, a query or a fragment."""
+    a root-dot host, ``//`` and dot segments, percent-escapes (in a real URL: an scp-style path is sent as
+    written), a query or a fragment."""
     import posixpath
     from urllib.parse import unquote, urlsplit
     text = url.strip()
@@ -410,9 +411,9 @@ def _normalize_repo(url: str) -> str:
             parts = urlsplit(text) if "://" in text else None
         except ValueError:  # a malformed URL (``https://[bad``) is compared as plain text
             parts = None
-        host, path = (parts.hostname or "", parts.path) if parts else ("", text)
+        host, path = (unquote(parts.hostname or ""), unquote(parts.path)) if parts else ("", text)
     host = host.lower().rstrip(".").removeprefix("www.")
-    path = posixpath.normpath("/" + unquote(path)).strip("/").lower()
+    path = posixpath.normpath("/" + path).strip("/").lower()
     while path.endswith(".git"):
         path = path.removesuffix(".git").rstrip("/")
     return f"{host}/{path}" if host else path

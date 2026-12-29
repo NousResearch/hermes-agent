@@ -387,9 +387,10 @@ TWO_ROWS = "removed:\n- name: bad\n  repo: https://github.com/o/bad\n  reason: r
     ("removed: [\n", ["name bad", "name worse", "repo github.com/o/bad"]),  # Hermes reads a broken list as empty
     (TWO_ROWS + "- name: third\n", []),
     (TWO_ROWS.replace("reason: r", "reason: reworded"), []),
-    # A name is matched as a name, so a URL there no longer refuses its other spellings.
+    # A name is matched as it is written, so a URL there no longer refuses its other spellings.
     ("removed:\n- name: bad\n- name: https://github.com/o/bad\n- name: worse\n", ["repo github.com/o/bad"]),
-    (TWO_ROWS.replace("name: bad", "name: Bad"), []),  # Hermes matches names in any case
+    # Released versions match a name exactly, so a respelled one no longer refuses the plugin there.
+    (TWO_ROWS.replace("name: bad", "name: Bad"), ["name bad"]),
     (TWO_ROWS.replace("https://github.com/o/bad", "git@github.com:O/Bad.git"), []),  # the same repo
 ])
 def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch, head, gated):
@@ -407,9 +408,9 @@ def test_a_repo_url_is_read_as_hermes_reads_it():
     urls = [f"{pad}{start}{host}{sep}{path}{end}{pad}"
             for start, sep in (("https://", "/"), ("http://", ":8443/"), ("ssh://git@", "/"), ("git@", ":"), ("", ":"),
                                ("", "/"), ("https://[", "/"))
-            for host in ("github.com", "WWW.GitHub.com", "www.gitlab.com", "github.com.")
+            for host in ("github.com", "WWW.GitHub.com", "www.gitlab.com", "github.com.", "github%2ecom")
             for path in ("o/bad", "O/Bad", "/o/bad", "o/bad.git/x", "o//bad", "o/./bad", "x/../o/bad", "o/%62ad")
-            for end in ("", ".git", "/", ".git/", "/.git", ".GIT", "//", "?tab=readme", "#sub")
+            for end in ("", ".git", "/", ".git/", "/.git", ".GIT", ".git.git", "//", "?tab=readme", "#sub")
             for pad in ("", " ")]
     urls += ["", "/", "bad", "https://", "file:///srv/bad.git"]
     assert {url: gate._normalize_repo(url) for url in urls} == {url: plugin_catalog._normalize_repo(url) for url in urls}

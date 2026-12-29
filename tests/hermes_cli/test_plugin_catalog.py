@@ -124,10 +124,12 @@ def test_find_removed_is_not_dodged_by_respelling_the_name_or_repo(tmp_path):
     for spelling in ("Evil", "EVIL", "https://github.com./x/evil", "https://github.com/x//evil",
                      "https://github.com/x/./evil", "https://github.com/y/../x/evil",
                      "https://github.com/x/%65vil", "https://github.com/x/evil.git/", "https://github.com/x/evil.git.git",
+                     "https://github%2ecom/x/evil", "ssh://git@github%2Ecom/x/evil",
                      "https://github.com/x/evil?ref=main", "https://github.com/x/evil#readme",
                      "git@github.com:x/evil#readme", "git@github.com:x/evil.git?ref=main"):
         assert pc.find_removed(spelling, tmp_path) is not None, spelling
-    for other in ("evil2", "https://github.com/x/evil2", "https://github.com/x/evil/sub"):
+    for other in ("evil2", "git@github.com:x/%65vil",  # git sends an scp-style path as written
+                   "https://github.com/x/evil2", "https://github.com/x/evil/sub"):
         assert pc.find_removed(other, tmp_path) is None, other
 
 

@@ -197,20 +197,22 @@ def _normalize_repo(url: str) -> str:
             parts = urllib.parse.urlsplit(text) if "://" in text else None
         except ValueError:
             parts = None
-        host, path = (parts.hostname or "", parts.path) if parts else ("", text)
+        host, path = ((urllib.parse.unquote(parts.hostname or ""), urllib.parse.unquote(parts.path)) if parts
+                      else ("", text))
     host = host.lower().rstrip(".").removeprefix("www.")
-    path = posixpath.normpath("/" + urllib.parse.unquote(path)).strip("/").lower()
+    path = posixpath.normpath("/" + path).strip("/").lower()
     while path.endswith(".git"):
         path = path.removesuffix(".git").rstrip("/")
     return f"{host}/{path}" if host else path
 
 
 def _blocked(removed_list: dict | str | None) -> set[str]:
-    """What ``removed.yaml`` refuses, as Hermes matches it: names in any case, repos in any spelling. A missing
-    or broken list refuses nothing."""
+    """What ``removed.yaml`` refuses in every Hermes version that reads it: names exactly (older releases do not
+    fold case, so a respelled name counts as taken off), repos in any spelling. A missing or broken list
+    refuses nothing."""
     listed = removed_list.get("removed") if isinstance(removed_list, dict) else None
     rows = [row for row in (listed if isinstance(listed, list) else []) if isinstance(row, dict) and row.get("name")]
-    return ({f"name {str(row['name']).casefold()}" for row in rows}
+    return ({f"name {row['name']}" for row in rows}
             | {f"repo {_normalize_repo(str(row['repo']))}" for row in rows if row.get("repo")})
 
 

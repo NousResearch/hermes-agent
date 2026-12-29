@@ -13,7 +13,7 @@ import threading
 import time
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
 from agent.display import redact_tool_args_for_display
 from agent.provider_error_resets import responses_reset_fields
@@ -267,6 +267,13 @@ def _measured_thread(turn) -> bool:
     return isinstance(usage, dict) and (usage.get("inputTokens") or 0) > 0
 
 
+@runtime_checkable
+class _DurableCompactionCounter(Protocol):
+    """An engine that stores its committed-compaction count on the bound session row (#146153)."""
+
+    def record_committed_compaction_count(self) -> None: ...
+
+
 def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | None = None, force: bool = False) -> bool:
     """Record a Codex-native compaction boundary: the app-server owns the compacted thread,
     so local transcript rows are NOT rewritten — only session event/usage counters."""
@@ -282,6 +289,9 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
     compressor = getattr(agent, "context_compressor", None)
     if compressor is not None:
         compressor.compression_count = getattr(compressor, "compression_count", 0) + 1
+        # No transcript commit follows (the app-server owns the thread): this boundary is the commit to count.
+        if isinstance(compressor, _DurableCompactionCounter):
+            compressor.record_committed_compaction_count()
         compressor.last_compression_rough_tokens = approx_tokens or 0
         # Codex owns this summary: a prior Hermes deterministic-fallback flag must not leak into it.
         record_boundary = getattr(type(compressor), "record_completed_compaction", None)

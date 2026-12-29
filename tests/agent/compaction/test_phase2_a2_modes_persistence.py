@@ -205,3 +205,139 @@ def test_optional_slot_readers_read_a_host_that_has_the_slots(timed_out, report)
     assert host_defaults.compression_timeout_mirror(host) is (timed_out is True)
     assert host_defaults.compression_report(host) == report
     assert host_defaults.tool_schemas(host) == [{"type": "function"}]
+
+
+# --- the production entry points ------------------------------------------------------------------------------
+
+
+class _ScriptedSummaryCompressor(ContextCompressor):
+    """The shipped compressor with its one summary-model call answered locally (no network); ``during`` runs
+    inside that call, where a concurrent writer can act on the store mid-attempt."""
+
+    during = None
+
+    def _call_summary_llm(self, messages, prompt_started_at, data_use=frozenset()):
+        if self.during is not None:
+            self.during()
+        return "## Goal\nContinue the current task.\n## Progress\nCondensed earlier turns."
+
+
+def _chat() -> list[dict]:
+    rows = []
+    for i in range(14):
+        rows += [{"role": "user", "content": f"question {i} " + "x" * 400},
+                 {"role": "assistant", "content": f"answer {i} " + "y" * 400}]
+    return rows
+
+
+def _agent(store, cc=None):
+    agent = AIAgent(model="test/model", api_key="sk-local", base_url="http://127.0.0.1:9/v1", provider="custom",
+                    session_id="s1", session_db=store, persistence=store, quiet_mode=True, skip_memory=True,
+                    skip_context_files=True, skip_background_review=True)
+    if cc is not None:
+        cc.bind_session_state(store, "s1", persistence=store)
+        agent.context_compressor = cc
+    return agent
+
+
+def _scripted() -> _ScriptedSummaryCompressor:
+    return _ScriptedSummaryCompressor(model="test/model", config_context_length=200_000, quiet_mode=True,
+                                      protect_first_n=1, protect_last_n=2)
+
+
+def test_a_committed_compaction_survives_an_agent_restart(tmp_path, monkeypatch):
+    """``AIAgent._compress_context`` commits in place; a new agent on a reopened store continues the count."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tests.fixtures.storage_seed import seed_messages
+
+    with _store(tmp_path) as store:
+        seed_session(store, "s1", "cli")
+        seed_messages(store, "s1", *_chat())
+        cc = _scripted()
+        compressed, _ = _agent(store, cc)._compress_context(_chat(), "sys", approx_tokens=150_000)
+        assert len(compressed) < len(_chat())
+        assert cc.compression_count == store.lineage.compression_count("s1") == 1
+    with _store(tmp_path) as store:
+        assert _agent(store).context_compressor.compression_count == 1
+
+
+def test_a_commit_a_concurrent_writer_defeats_stores_nothing(tmp_path, monkeypatch):
+    """Another holder takes the compaction lease mid-summary: the in-place commit fails, and neither the row nor
+    the compressor counts the compaction, so the next commit cannot store it either."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tests.fixtures.storage_seed import seed_messages
+
+    with _store(tmp_path) as store:
+        seed_session(store, "s1", "cli")
+        seed_messages(store, "s1", *_chat())
+        cc = _scripted()
+
+        def take_the_lease():
+            holder = store.coordination.get_compression_lock_holder(session_id="s1")
+            store.coordination.release_compression_lock(session_id="s1", holder=holder)
+            assert store.coordination.try_acquire_compression_lock(session_id="s1", holder="intruder")
+
+        cc.during = take_the_lease
+        compressed, _ = _agent(store, cc)._compress_context(_chat(), "sys", approx_tokens=150_000)
+        assert len(compressed) == len(_chat())
+        assert cc.compression_count == store.lineage.compression_count("s1") == 0
+
+
+def test_a_refused_attempt_is_not_stored_by_the_next_commit(tmp_path):
+    """``compress()`` counts an attempt the caller may still refuse; the next commit stores row + 1, not memory."""
+    with _store(tmp_path) as store:
+        seed_session(store, "s1", "cli")
+        cc = _compressor(store, "s1")
+        cc.compression_count += 1  # summarized, then refused (it would have grown the chat): never committed
+        _commit(cc)
+        assert cc.compression_count == store.lineage.compression_count("s1") == 1
+
+
+def test_a_codex_app_server_compaction_survives_a_restart(tmp_path):
+    """The app-server owns the compacted thread, so no transcript commit runs: its boundary stores the count."""
+    from types import SimpleNamespace
+
+    from agent.codex_runtime import _record_codex_app_server_compaction
+
+    with _store(tmp_path) as store:
+        seed_session(store, "s1", "cli")
+        cc = _compressor(store, "s1")
+        host = SimpleNamespace(session_id="s1", context_compressor=cc, _emit_status=lambda *_: None)
+        turn = SimpleNamespace(thread_id="t", turn_id="u", compacted=True)
+        assert _record_codex_app_server_compaction(host, turn) is True
+    with _store(tmp_path) as store:
+        assert _compressor(store, "s1").compression_count == 1
+
+
+@_SETTINGS
+@given(count=st.integers(min_value=0, max_value=500))
+def test_an_exported_session_imports_with_its_count(count):
+    with tempfile.TemporaryDirectory() as tmp:
+        with _store(Path(tmp) / "a") as source:
+            seed_session(source, "s1", "cli")
+            source.lineage.set_compression_count("s1", count)
+            export = source.maintenance.export_session("s1")
+            payload = {**export.session.as_dict(), "messages": [m.as_wire_row() for m in export.messages]}
+        with _store(Path(tmp) / "b") as target:
+            assert target.maintenance.import_sessions([payload]).ok
+            assert target.lineage.compression_count("s1") == count
+
+
+@_SETTINGS
+@given(live=st.integers(min_value=0, max_value=50), stored=st.integers(min_value=0, max_value=50))
+def test_a_gateway_compress_keeps_the_row_at_the_live_count(live, stored):
+    """The gateway's own compress commits through the owner with an unbound compressor: noting it stores the live
+    count, never lowering the row, so the agent built after a restart restores it."""
+    from types import SimpleNamespace
+
+    from gateway.session_usage import note_compression
+
+    with tempfile.TemporaryDirectory() as tmp, _store(Path(tmp)) as store:
+        seed_session(store, "s1", "cli")
+        store.lineage.set_compression_count("s1", stored)
+        session = SimpleNamespace(compression_count=live)
+        note_compression(SimpleNamespace(persistence=store), SimpleNamespace(session_id="s1"), session,
+                         SimpleNamespace(context_compressor=None))
+        assert session.compression_count == live + 1
+        assert store.lineage.compression_count("s1") == max(stored, live + 1)
+        assert _compressor(store, "s1").compression_count == max(stored, live + 1)

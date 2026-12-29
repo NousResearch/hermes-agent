@@ -139,13 +139,21 @@ def _builtin_compressor(compressor: Any) -> Any:
     return compressor if isinstance(compressor, ContextCompressor) else None
 
 
+def _restore_compression_count(compressor: Any, snapshot: dict) -> None:
+    """Undo compress()'s count of an attempt whose session commit failed, so a later durable write (the next
+    commit, or a rebind) does not store a compaction that never happened."""
+    builtin = _builtin_compressor(compressor)
+    if builtin is not None and isinstance(snapshot.get("compression_count"), int):
+        builtin.compression_count = snapshot["compression_count"]
+
+
 def _persist_compression_count(compressor: Any, *, committed: bool = True) -> None:
     """Store the built-in compressor's committed-compaction count on its bound row, so a resumed or rebuilt
     agent restores it instead of counting from 0 (#146153). Nothing is stored for an attempt whose session
     commit failed; other engines keep their own counters."""
     builtin = _builtin_compressor(compressor)
     if committed and builtin is not None:
-        builtin.sync_durable_compression_count()
+        builtin.record_committed_compaction_count()
 
 
 def _last_summary_error(compressor: Any) -> Optional[str]:
@@ -1265,6 +1273,9 @@ def _commit_compaction(
                 rolled_back = True
                 made_progress = False
                 _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
+            if split_status != "in_place_committed":
+                # compress() counted this compaction before the commit: nothing was stored, so neither is it.
+                _restore_compression_count(agent.context_compressor, attempt.snapshot)
             split_status = "failed_not_indexed"
             logger.warning("Session DB compaction commit failed: %s", e, exc_info=True)
             _arm_split_failure_cooldown(agent, e)

@@ -30,6 +30,7 @@ from agent.secret_sources.base import (
     ErrorKind, FetchResult, SecretSource, classify_cli_error, coerce_float,
     is_valid_env_name as _is_valid_env_name, build_minimal_provider_env, get_source_environment, run_cli,
 )
+from agent.secret_sources.cli_errors import mask_cli_auth
 
 logger = logging.getLogger(__name__)
 
@@ -479,7 +480,7 @@ def _run_bws_list(bws: Path, access_token: str, project_id: str, server_url: str
                    timeout_message=f"bws timed out after {_BWS_RUN_TIMEOUT}s fetching secrets")
 
     if proc.returncode != 0:
-        err = _summarize_bws_stderr(proc.stderr or proc.stdout or "")
+        err = _summarize_bws_stderr(mask_cli_auth(proc.stderr or proc.stdout or "", env))
         raise BwsCommandError(f"bws exited {proc.returncode}: {err[:200]}", err)
 
     raw = proc.stdout.strip()

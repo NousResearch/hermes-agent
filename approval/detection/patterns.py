@@ -414,7 +414,7 @@ def detect_hardline_command(command: str) -> tuple:
 
 def _helper_calls_finding(command: str) -> str | None:
     """The rule found in the calls of functions and aliases that *command* defines, written out. An extra read
-    with a budget of its own: when it cannot finish, the verdict on the command as written stands. A hardline
+    with budgets of its own: when it cannot finish, the verdict on the command as written stands. A hardline
     rule is a question here, never a refusal: the written-out text is a guess at what the call runs, and a
     wrong refusal could not be approved."""
     from approval.detection.shell_helpers import inline_shell_helpers  # health: allow PLC0415 -- it imports this module's word walkers
@@ -422,10 +422,18 @@ def _helper_calls_finding(command: str) -> str | None:
         with _parser_budget.parser_budget(command):
             sources = heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=False)
             text = "\n".join(filter(None, map(inline_shell_helpers, sources)))
-            description = text and (_detect_hardline_command(text)[1] or next(_iter_dangerous_descriptions(text), None))
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
         return None
-    return None if description in (_PARSER_LIMIT_DESCRIPTION, _MALFORMED_EXEC_DESCRIPTION) else description or None
+    # One budget per rule set: the hardline rules can spend theirs on text the ordinary rules read cheaply.
+    for scan in (lambda: _detect_hardline_command(text)[1], lambda: next(_iter_dangerous_descriptions(text), None)):
+        try:
+            with _parser_budget.parser_budget(command):
+                description = text and scan()
+        except (_parser_budget.ParserBudgetExceeded, RecursionError):
+            continue
+        if description and description not in (_PARSER_LIMIT_DESCRIPTION, _MALFORMED_EXEC_DESCRIPTION):
+            return description
+    return None
 
 
 # Where a command may start, for the fallback below: separators, grouping, substitution openers,

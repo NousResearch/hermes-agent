@@ -140,6 +140,23 @@ def test_long_script_with_many_helper_calls_gets_the_verdict_it_had():
     assert detect_dangerous_command('k(){ rm "$@"; }\nk -rf /\n' + script)[0]
 
 
+_NOTE = 'note(){ echo "\\`\\`\\`" >> notes.md; "$@" >> notes.md; echo "\\`\\`\\`" >> notes.md; }\n'
+_NOTES = "".join(f"note ls -la dir{i}\n" for i in range(20))
+
+
+@pytest.mark.parametrize("command, description", [
+    # Escaped backticks are dear for the hardline rules to read and cheap for the ordinary ones.
+    (_NOTE + 'clean(){ rm "$@"; }\nclean -rf build\n' + _NOTES, "recursive delete"),
+    (_NOTE + 'g(){ git -C repo "$@"; }\n' + _NOTES + "g push --force origin main",
+     "git force push (rewrites remote history)"),
+    # The hardline rules give up on a grep left without its pattern; the ordinary rules still read the rest.
+    ('d(){ rm "$@"; }; s(){ cat log | grep -e "${@:2}"; }; s x; d -rf build', "recursive delete"),
+])
+def test_rule_set_that_cannot_finish_does_not_hide_the_other(command, description):
+    assert detect_hardline_command(command)[0] is False
+    assert detect_dangerous_command(command)[1] == description
+
+
 @pytest.mark.parametrize("command", [
     # Written out, this is one long text without a separator, which the size limits refuse as a command.
     'f() ( echo "$@" )\nf ' + "word " * 1000,

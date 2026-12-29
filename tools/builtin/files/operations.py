@@ -1347,8 +1347,8 @@ class ShellFileOperations(FileOperations):
         mangled with U+FFFD and trips the binary guard. Probe the raw bytes via the backend's Python and
         transcode to UTF-8 when a BOM or the zero-byte parity heuristic identifies UTF-16.
         """
-        utf16_result = self._try_read_utf16(path, offset, limit, file_size)
-        if utf16_result is not None:
+        columnar = is_columnar_data(path, sample_bytes)  # a few NULs in its header would pass for UTF-16
+        if not columnar and (utf16_result := self._try_read_utf16(path, offset, limit, file_size)) is not None:
             return utf16_result
         return ReadResult(
             is_binary=True, file_size=file_size,

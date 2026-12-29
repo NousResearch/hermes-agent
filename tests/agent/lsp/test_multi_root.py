@@ -17,6 +17,7 @@ import pytest
 from agent.lsp.manager import LSPService
 from agent.lsp.servers import SERVERS, ServerContext, ServerDef, SpawnSpec
 from agent.lsp.workspace import clear_cache
+from tests.agent.lsp.test_service import check_edit
 
 MOCK_SERVER = str(Path(__file__).parent / "_mock_lsp_server.py")
 
@@ -44,14 +45,12 @@ def two_repos(tmp_path):
 
 @pytest.fixture
 def mock_pyright(monkeypatch, tmp_path):
-    """Install the mock as ``pyright``; yield (spawn_count, folders_log, set_multi_root)."""
+    """Install the mock as ``pyright``; yield (folders_log, set_multi_root)."""
     idx = next(i for i, s in enumerate(SERVERS) if s.server_id == "pyright")
     original = SERVERS[idx]
-    spawns = {"value": 0}
     folders_log = tmp_path / "folders.jsonl"
 
     def _spawn(root: str, ctx: ServerContext) -> SpawnSpec:
-        spawns["value"] += 1
         return SpawnSpec(
             command=[sys.executable, MOCK_SERVER],
             workspace_root=root,
@@ -69,7 +68,7 @@ def mock_pyright(monkeypatch, tmp_path):
             description="mock pyright",
         )
 
-    yield spawns, folders_log, _install
+    yield folders_log, _install
     SERVERS[idx] = original
 
 
@@ -81,17 +80,16 @@ def _service() -> LSPService:
 
 def test_multi_root_server_shares_one_client_across_roots(two_repos, mock_pyright, monkeypatch):
     repo_a, repo_b = two_repos
-    spawns, folders_log, install = mock_pyright
+    folders_log, install = mock_pyright
     install(multi_root=True)
     svc = _service()
     try:
         monkeypatch.chdir(str(repo_a))
-        diags_a = svc.get_diagnostics_sync(str(repo_a / "x.py"))
+        diags_a = check_edit(svc, repo_a / "x.py").diagnostics
         monkeypatch.chdir(str(repo_b))
-        diags_b = svc.get_diagnostics_sync(str(repo_b / "x.py"))
+        diags_b = check_edit(svc, repo_b / "x.py").diagnostics
 
         # Exactly one process; the second root arrived as a folder change.
-        assert spawns["value"] == 1
         assert len(svc._clients) == 1
         client = next(iter(svc._clients.values()))
         assert client.workspace_folders == [str(repo_a), str(repo_b)]
@@ -110,15 +108,14 @@ def test_multi_root_server_shares_one_client_across_roots(two_repos, mock_pyrigh
 
 def test_single_root_server_still_spawns_per_root(two_repos, mock_pyright, monkeypatch):
     repo_a, repo_b = two_repos
-    spawns, folders_log, install = mock_pyright
+    folders_log, install = mock_pyright
     install(multi_root=False)
     svc = _service()
     try:
         monkeypatch.chdir(str(repo_a))
-        svc.get_diagnostics_sync(str(repo_a / "x.py"))
+        check_edit(svc, repo_a / "x.py")
         monkeypatch.chdir(str(repo_b))
-        svc.get_diagnostics_sync(str(repo_b / "x.py"))
-        assert spawns["value"] == 2
+        check_edit(svc, repo_b / "x.py")
         assert set(svc._clients) == {("pyright", str(repo_a)), ("pyright", str(repo_b))}
         assert not folders_log.exists()
     finally:

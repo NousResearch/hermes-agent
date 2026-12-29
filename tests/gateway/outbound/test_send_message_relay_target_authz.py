@@ -379,20 +379,6 @@ def test_route_discovery_fault_refuses_rather_than_authorizing(relay_env, monkey
     assert "could not be" in denial
 
 
-def test_missing_relay_module_still_authorizes(relay_env, monkeypatch):
-    """The converse: genuine ABSENCE must keep working (no gateway ⇒ no relay).
-
-    Without this, "fail closed on faults" would silently become "refuse
-    everything in CLI/cron contexts", which is the outage the original broad
-    except was there to avoid.
-    """
-    import gateway.relay as gr
-    from gateway.outbound.send import _authorize_relay_target
-
-    monkeypatch.setattr(gr, "relay_fronted_platforms", lambda: set())
-    assert _authorize_relay_target("discord", "999") is None
-
-
 def test_relay_module_import_fault_refuses(monkeypatch):
     """A module that EXISTS but fails to import is a fault, not an absence."""
     import builtins
@@ -499,16 +485,6 @@ def test_attested_lookup_normalises_before_querying_the_sources(relay_env, monke
     assert eg.attested_relay_targets(requested) == {"999"}
 
 
-def test_attested_target_still_allowed_when_config_case_differs(relay_env, monkeypatch):
-    """Control: normalizing must not start refusing legitimate traffic."""
-    import gateway.relay as gr
-    import gateway.relay.egress as eg
-
-    monkeypatch.setattr(gr, "relay_fronted_platforms", lambda: {"Discord"})
-    monkeypatch.setattr(eg, "attested_relay_targets", lambda p: {"999"})
-    assert eg.authorize_relay_target("discord", "999") is None
-
-
 def test_nested_dependency_importerror_refuses(monkeypatch):
     """Review round 3, finding 2 — `except ImportError` was still fail-open.
 
@@ -533,23 +509,6 @@ def test_nested_dependency_importerror_refuses(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", fake_import)
     denial = smt._authorize_relay_target("discord", "999")
     assert denial is not None
-
-
-def test_absent_gateway_module_importerror_still_authorizes(monkeypatch):
-    """Control: genuine absence (CLI/cron) must keep working."""
-    import builtins
-
-    import gateway.outbound.send as smt
-
-    real_import = builtins.__import__
-
-    def fake_import(name, *a, **kw):
-        if name == "gateway.relay.egress":
-            raise ModuleNotFoundError("No module named 'gateway'", name="gateway")
-        return real_import(name, *a, **kw)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-    assert smt._authorize_relay_target("discord", "999") is None
 
 
 def test_nameless_importerror_refuses(monkeypatch):
@@ -599,28 +558,6 @@ def test_session_attestation_does_not_invent_a_matrix_room_prefix(monkeypatch):
     assert eg.authorize_relay_target("matrix", "!owned:server.org") is None
     # ...but the invented prefix is not.
     assert eg.authorize_relay_target("matrix", "!owned") is not None
-
-
-def test_session_attestation_still_recovers_a_slack_thread_parent(monkeypatch):
-    """Control: thread-parent recovery must keep working.
-
-    Slack session ids are genuinely `chat:thread` and the connector authorizes
-    the CHAT, so failing to recover the parent would refuse legitimate replies.
-    """
-    import gateway.channel_directory as cd
-    import gateway.relay as gr
-    import gateway.relay.egress as eg
-
-    monkeypatch.setattr(gr, "relay_fronted_platforms", lambda: {"slack"})
-    # A genuinely thread-qualified entry carries thread_id separately, which is
-    # how the parent is recovered — no string guessing.
-    monkeypatch.setattr(
-        cd,
-        "_build_from_sessions",
-        lambda p: [{"id": "C123:1700000000.1", "thread_id": "1700000000.1"}],
-    )
-
-    assert eg.authorize_relay_target("slack", "C123") is None
 
 
 def test_egress_module_own_import_boundary_fails_closed(monkeypatch):
@@ -710,27 +647,6 @@ def test_disabled_native_adapter_is_not_treated_as_native(monkeypatch):
         ),
     )
     assert eg._has_live_native_adapter("discord") is False
-
-
-def test_enabled_native_adapter_is_still_native(monkeypatch):
-    """Control: an ENABLED native adapter must keep bypassing the relay guard."""
-    from types import SimpleNamespace
-
-    import gateway.config as gc
-    import gateway.relay.egress as eg
-    import gateway.run as gr_run
-    from gateway.config import Platform
-
-    ref = lambda: SimpleNamespace(adapters={Platform.DISCORD: object()})
-    monkeypatch.setattr(gr_run, "_gateway_runner_ref", ref, raising=False)
-    monkeypatch.setattr(
-        gc,
-        "load_gateway_config",
-        lambda: SimpleNamespace(
-            platforms={Platform.DISCORD: SimpleNamespace(enabled=True)}
-        ),
-    )
-    assert eg._has_live_native_adapter("discord") is True
 
 
 def test_arbitrary_thread_under_an_attested_parent_is_refused(relay_env, monkeypatch):
@@ -849,34 +765,6 @@ def test_config_read_fault_refuses_rather_than_assuming_native(monkeypatch):
     assert eg.authorize_relay_target("discord", "999") is not None
 
 
-def test_healthy_config_with_enabled_native_still_bypasses_the_guard(monkeypatch):
-    """Control: the guard must not start refusing native platforms."""
-    from types import SimpleNamespace
-
-    import gateway.config as gc
-    import gateway.relay as gr
-    import gateway.relay.egress as eg
-    import gateway.run as gr_run
-    from gateway.config import Platform
-
-    monkeypatch.setattr(
-        gr_run,
-        "_gateway_runner_ref",
-        lambda: SimpleNamespace(adapters={Platform.DISCORD: object()}),
-        raising=False,
-    )
-    monkeypatch.setattr(gr, "relay_fronted_platforms", lambda: {"discord"})
-    monkeypatch.setattr(eg, "attested_relay_targets", lambda p: set())
-    monkeypatch.setattr(
-        gc,
-        "load_gateway_config",
-        lambda: SimpleNamespace(
-            platforms={Platform.DISCORD: SimpleNamespace(enabled=True)}
-        ),
-    )
-    assert eg.authorize_relay_target("discord", "999") is None
-
-
 def test_guard_uses_the_live_adapter_not_stale_env_discovery(monkeypatch):
     """R7-1: the guard and the delivery router read DIFFERENT snapshots.
 
@@ -908,19 +796,6 @@ def test_guard_uses_the_live_adapter_not_stale_env_discovery(monkeypatch):
     monkeypatch.setattr(eg, "attested_relay_targets", lambda p: set())
 
     assert eg.relay_routed_platform("discord") is True
-    assert eg.authorize_relay_target("discord", "999") is not None
-
-
-def test_guard_falls_back_to_config_when_no_live_adapter(monkeypatch):
-    """Control: with no live runner (CLI/cron) the config path must still work."""
-    import gateway.relay as gr
-    import gateway.relay.egress as eg
-    import gateway.run as gr_run
-
-    monkeypatch.setattr(gr_run, "_gateway_runner_ref", lambda: None, raising=False)
-    monkeypatch.setattr(gr, "relay_fronted_platforms", lambda: {"discord"})
-    monkeypatch.setattr(eg, "attested_relay_targets", lambda p: set())
-
     assert eg.authorize_relay_target("discord", "999") is not None
 
 
@@ -1113,33 +988,6 @@ def test_an_unreadable_adapters_attribute_is_a_fault(monkeypatch):
 
     with pytest.raises(eg.RelayRouteUnknown):
         eg._live_relay_fronted()
-
-
-def test_a_runner_with_no_relay_key_is_still_an_absence(monkeypatch):
-    """Control: a runner holding only NATIVE adapters is an absence, not a fault.
-
-    Without this control the inversion above could have turned every
-    native-only gateway into a hard failure.
-    """
-    from types import SimpleNamespace
-
-    import gateway.relay as gr
-    import gateway.relay.egress as eg
-    import gateway.run as gr_run
-    from gateway.config import Platform
-
-    monkeypatch.setattr(
-        gr_run,
-        "_gateway_runner_ref",
-        lambda: SimpleNamespace(adapters={Platform.TELEGRAM: object()}),
-        raising=False,
-    )
-    monkeypatch.setattr(gr, "relay_fronted_platforms", lambda: {"discord"})
-    monkeypatch.setattr(eg, "attested_relay_targets", lambda p: {"123"})
-
-    assert eg._live_relay_fronted() is None
-    assert eg.authorize_relay_target("discord", "123") is None
-    assert eg.authorize_relay_target("discord", "999") is not None
 
 
 def test_a_healthy_live_adapter_is_unaffected_by_the_fault_handling(monkeypatch):

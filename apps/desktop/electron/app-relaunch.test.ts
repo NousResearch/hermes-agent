@@ -153,6 +153,96 @@ test.skipIf(process.platform !== 'linux')('a Linux relaunch starts only once the
   }
 })
 
+// The updater starts the new image under a rollback supervisor. --no-sandbox or a GPU fallback can
+// make that image restart itself before its launch guards run, which the supervisor sees as exit 0.
+const UPDATED_IMAGE_PROCESS = `
+import { createAppRelauncher } from './app-relaunch'
+import { spawnRelaunch } from './relaunch-target'
+
+const [step, image, backup, current] = process.argv.slice(2)
+
+if (step === 'update') {
+  const rollback = { backup, current, ...(image === current ? {} : { removeOnRestore: image }) }
+  spawnRelaunch(image, [], process.env, process.execPath, { rollback })
+  process.exit(0)
+}
+
+const app = {
+  commandLine: { hasSwitch: () => false },
+  relaunch: () => process.exit(1),
+  releaseSingleInstanceLock: () => {},
+  exit: code => process.exit(code)
+}
+const relauncher = createAppRelauncher(app, 'linux', process.env.APPDIR + '/hermes', process.env)
+relauncher.relaunch({ args: ['--no-sandbox'] })
+relauncher.exit(0)
+`
+
+test.skipIf(process.platform !== 'linux')(
+  'an updated AppImage that restarts itself before refusing to start still gives the old image back',
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-relaunch-rollback-'))
+    const program = path.join(dir, 'updated-image.cjs')
+
+    buildSync({
+      stdin: { contents: UPDATED_IMAGE_PROCESS, resolveDir: import.meta.dirname, loader: 'ts' },
+      outfile: program,
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      external: ['electron'],
+      logLevel: 'silent'
+    })
+
+    try {
+      for (const [updatedName, outcome, left] of [
+        ['Hermes.AppImage', 'refuses', { 'Hermes.AppImage': 'old' }],
+        ['Hermes-0.99.1.AppImage', 'refuses', { 'Hermes.AppImage': 'old' }],
+        ['Hermes-0.99.1.AppImage', 'starts', { 'Hermes-0.99.1.AppImage': 'new' }]
+      ] as const) {
+        const apps = path.join(dir, `${updatedName}-${outcome}`)
+        const report = path.join(dir, `${updatedName}-${outcome}.report`)
+        const image = path.join(apps, updatedName)
+        const backup = path.join(apps, '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc')
+
+        fs.mkdirSync(apps)
+        fs.writeFileSync(backup, '#!/bin/sh\n# old\n', { mode: 0o755 })
+        fs.writeFileSync(
+          image,
+          [
+            '#!/bin/sh',
+            '# new',
+            'export APPIMAGE="$0" APPDIR="${0%/*}/.mount_HermesQ7x2Lp"',
+            '[ "$1" = --no-sandbox ] || exec "$NODE" "$PROGRAM" restart',
+            ': > "$REPORT"',
+            '[ "$OUTCOME" = refuses ] && exit 4',
+            'rm "${0%/*}/$HERMES_APPIMAGE_ROLLBACK_BACKUP"',
+            ''
+          ].join('\n'),
+          { mode: 0o755 }
+        )
+
+        spawnSync(process.execPath, [program, 'update', image, backup, path.join(apps, 'Hermes.AppImage')], {
+          env: { PATH: process.env.PATH, NODE: process.execPath, PROGRAM: program, REPORT: report, OUTCOME: outcome }
+        })
+
+        await vi.waitFor(
+          () => {
+            expect(fs.existsSync(report)).toBe(true)
+            const files = fs.readdirSync(apps).map(name => [name, fs.readFileSync(path.join(apps, name), 'utf8')])
+
+            expect(Object.fromEntries(files.map(([name, text]) => [name, /^# (\w+)$/m.exec(text)?.[1]]))).toEqual(left)
+          },
+          { timeout: 10_000 }
+        )
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  40_000
+)
+
 test('macOS and Windows keep Electron app.relaunch', () => {
   for (const platform of ['darwin', 'win32']) {
     const events: string[] = []

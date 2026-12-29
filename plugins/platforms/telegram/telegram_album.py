@@ -67,10 +67,11 @@ def _uncertain(result: SendResult) -> bool:
 
 
 async def send_animations(adapter: Any, chat_id: str, animations: list[tuple], metadata: Optional[dict],
-                          human_delay: float) -> tuple[bool, bool]:
-    """GIFs one by one (``send_animation``: they cannot join a media group) -> ``(delivered, ambiguous)``,
-    with the photos' verdict: a GIF that may be in the chat counts as both, never as a failure."""
-    delivered = ambiguous = False
+                          human_delay: float) -> tuple[bool, bool, list]:
+    """GIFs one by one (``send_animation``: they cannot join a media group) -> ``(delivered, ambiguous, linked)``,
+    with the photos' verdict: a GIF that may be in the chat counts as both, never as a failure; ``linked``
+    = URLs that went out as text instead."""
+    delivered, ambiguous, linked = False, False, []
     for image_url, alt_text in animations:
         if human_delay > 0:
             await asyncio.sleep(human_delay)
@@ -86,7 +87,8 @@ async def send_animations(adapter: Any, chat_id: str, animations: list[tuple], m
             logger.error("[%s] Failed to send image: %s", adapter.name, result.error)
         ambiguous = ambiguous or uncertain
         delivered = delivered or (result.success and not result.link_fallback) or uncertain
-    return delivered, ambiguous
+        linked += [image_url] if result.success and result.link_fallback else []
+    return delivered, ambiguous, linked
 
 
 async def _send_each(adapter: Any, chat_id: str, photos: list[tuple], metadata: Optional[dict], human_delay: float,
@@ -190,7 +192,7 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
 
 async def send_photo_album(
     adapter: Any, chat_id: str, photos: list[tuple], metadata: Optional[dict] = None, human_delay: float = 0.0,
-    *, delivered: bool = False, ambiguous: bool = False, per_photo_fallback: bool = True,
+    *, delivered: bool = False, ambiguous: bool = False, per_photo_fallback: bool = True, linked: Optional[list] = None,
 ) -> SendResult:
     """Send ``(url, alt)`` photos as albums. ``success`` = at least one photo delivered or possibly
     delivered; ``raw_response`` carries ``failed`` (``[(photo, error)]``), ``deferred`` (the photo
@@ -202,7 +204,7 @@ async def send_photo_album(
     from plugins.platforms.telegram.adapter import _redact_telegram_error_text as redact
     failed: list[tuple[str, str]] = []
     deferred: list[str] = []
-    linked: list[str] = []
+    linked = list(linked or [])  # incl. GIF links sent before the album
     refused: list[tuple] = []
     try:
         from telegram import InputMediaPhoto

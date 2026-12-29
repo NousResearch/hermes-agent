@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "@types/js-yaml": "4.0.9",
-    "@types/node": "22.20.5",
+    "@types/node": "22.20.7",
     "@types/plist": "3.0.5",
     "esbuild": "0.28.2",
     "get-windows": "9.3.0",
@@ -23,9 +23,9 @@
     "jsdom": "29.1.1",
     "node-pty": "1.1.0",
     "plist": "3.1.1",
-    "semver": "7.7.4",
+    "semver": "7.8.6",
     "typescript": "6.0.3",
-    "vite": "8.3.7",
+    "vite": "8.4.1",
     "vitest": "4.1.12"
   },
   "dependencies": {

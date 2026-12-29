@@ -4,6 +4,11 @@ sidebar_position: 9
 
 # Adding a Platform Adapter
 
+:::caution[Legacy native API]
+`ctx.register_platform` is deprecated for new Python plugins. Use `plugin.platform(...)` with [`Platform` and `PlatformAdapter`](./plugins/sdk/platform.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API. The built-in path for core contributors is unchanged.
+:::
+
 This guide covers adding a new messaging platform to the Hermes gateway. A platform adapter connects Hermes to an external messaging service (Telegram, Discord, WeCom, etc.) so users can interact with the agent through that service.
 
 :::tip
@@ -39,6 +44,45 @@ The plugin system lets you add a platform adapter without modifying any core Her
   plugin.yaml      # Plugin metadata
   adapter.py       # Adapter class + register() entry point
 ```
+
+### Transport protocol
+
+An adapter can implement `PlatformAdapter` without inheriting `BasePlatformAdapter`.
+Import the types from `gateway.platform_registry`. Keep the existing registration
+and wrap the transport constructor with `AdapterFactory`:
+
+```python
+from gateway.platform_registry import AdapterFactory
+
+
+def register(ctx):
+    ctx.register_platform(
+        name="my-platform", label="My Platform",
+        adapter_factory=AdapterFactory("my-platform", MyTransport, cards=True),
+        check_fn=check_requirements,
+    )
+```
+
+`MyTransport(config)` owns one account connection. Implement four async methods:
+
+- `connect(dispatch, *, report_failure, is_reconnect)` starts the listener and returns whether it connected.
+  If the listener stops unexpectedly, await `report_failure(reason, retryable=True)` to request
+  a reconnect. Use `retryable=False` when the operator needs to intervene. Both callbacks expire
+  when the connection ends. Use a short reason without credentials.
+  Await `dispatch(Inbound(...))` for each message. Use the platform's sender, chat,
+  message and thread IDs. Pair each local media path with its MIME type in `Attachment`.
+  The gateway builds the source and applies its existing routing and access rules.
+- `disconnect()` stops the listener. Discard the dispatch callback when the connection closes.
+- `get_chat_info(chat_id)` returns `ChatInfo(name, kind)`.
+- `send(message)` takes an `Outbound` and returns a `Receipt`. Respect its reply and thread
+  targets. `payload` is absent for text or carries `Media`, `ApprovalCard` or `ClarifyCard`.
+  Report success only for complete delivery. Never report a truncated command as delivered.
+
+Leave `cards` off for the built-in text prompts. With cards enabled, render exactly the
+supplied approval actions, even when only Deny remains. Keep the request ID and session
+key together. Clarification cards include the prompt ID and whether multiple choices are
+allowed. Rendering a card does not authorize a response. Apply the same sender checks and
+answer handling as a native adapter. Open questions still use the text path.
 
 ### plugin.yaml
 
@@ -988,6 +1032,14 @@ async def _handle_callback(self, request):
 
 For platforms with tight response deadlines (e.g., WeCom's 5-second limit), always acknowledge immediately and deliver the agent's reply proactively via API later. Agent sessions run 3–30 minutes — inline replies within a callback response window are not feasible.
 
+### Native Streams That Can Only Grow
+
+An adapter with `SUPPORTS_NATIVE_STREAMING` gets every frame through `send_stream_frame()`. If the platform refuses a
+frame that does not start with the previous one (QQ private chats), also set the class attribute
+`NATIVE_STREAM_PREFIX_STABLE = True`. Frames then carry no cursor, no tool lines and no temporary closing code fence,
+and the final frame keeps the text shown before the last tool call. A final that does not continue the shown text is
+sent as its own message after the bubble was closed. The default is `False`.
+
 ### Inbound Deduplication
 
 Platforms redeliver: websocket resumes replay recent events, webhooks retry, and an unacknowledged poll batch comes back. Drop repeats with the shared helper, keyed on the platform's message ID:
@@ -1002,6 +1054,18 @@ if self._dedup.is_duplicate(msg_id):  # in the inbound handler
 ```
 
 When the gateway's reconnect watcher replaces a failed adapter with a new instance, it copies every `MessageDeduplicator` attribute's live IDs from the old instance to the new one, so a replay right after the reconnect is still dropped. A cache kept in another structure (a plain dict or set) starts empty on the new instance.
+
+### Platforms That Only Take Replies
+
+Some platforms refuse a bot's message until the contact has written again. If nothing of a send was accepted for that
+reason, start `SendResult.error` (and the `error` of a standalone sender's result) with
+`gateway.delivery_ledger.PEER_WAIT_ERROR`. Nothing else is needed: Hermes then neither retries nor resends as plain text.
+Do not use it once part of the message was accepted.
+
+Then call `await self.redeliver_after_peer_wrote(chat_id, text)` once for each accepted inbound message. Hermes keeps
+the text of a final reply or cron report for up to 24 hours and sends it once, marked as delayed, when that contact
+writes. It is dropped if the conversation was reset or deleted, and only the newest 20 per chat are sent. Attachments
+are not kept.
 
 ### Token Locks
 

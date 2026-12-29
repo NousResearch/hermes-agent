@@ -122,6 +122,22 @@ def test_owner_approval_mode_refusal_names_a_pinned_key(home, monkeypatch, pins_
     assert yaml.safe_load((home / "config.yaml").read_text()) == {"display": {"tui_theme": "dark"}}
 
 
+@pytest.mark.parametrize("value", ["preapproved", " Preapproved "])
+def test_owner_approval_mode_refuses_the_per_chat_preapproved_mode(home, monkeypatch, value):
+    """The owner's write is profile-wide and repaints every open chat, so the per-chat mode is refused as an
+    unsupported control before the shared command runs; nothing is written and no chat turns it on."""
+    from gateway import session_tui_config
+    from hermes_cli import approval_mode
+    calls = []
+    monkeypatch.setattr(approval_mode, "run_approval_mode_command", lambda *a, **k: calls.append((a, k)))
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(home)))
+    with pytest.raises(AuthorityRefusal) as refused:
+        session_tui_config._set_approval_mode(connection, value)
+    assert refused.value.reason == "unsupported_control"
+    assert calls == []
+    assert yaml.safe_load((home / "config.yaml").read_text()) == {"display": {"tui_theme": "dark"}}
+
+
 @pytest.mark.parametrize(("key", "value"), [("reasoning", "high"), ("reasoning", "show"), ("yolo", "on")])
 def test_owner_global_command_setting_under_ignore_user_config_changes_nothing(home, monkeypatch, key, value):
     """A ``scope=global`` command setting saves config.yaml, which the run refuses: it is refused

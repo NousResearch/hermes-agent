@@ -26,10 +26,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+from scripts.run_tests import slots
 
 # Strictly ratcheted quarantine: tests that send process-group signals, spawn
 # interactive TTY loops, or intentionally wedge the interpreter in a pooled run.
@@ -254,6 +256,7 @@ def _run_one_batch(
     env = os.environ.copy()
     env["PYTEST_DEBUG_TEMPROOT"] = temproot
     env["TMPDIR"] = temproot
+    env[slots.WORKER_SLOT_ENV] = "1"
     env["HERMES_TEST_POOLED_REPORT"] = str(report_file)
     # The runner's own knob: tests never see it (start_pytest drops it per file too),
     # or a test driving run_tests_launch in-process starts a real fork server.
@@ -265,31 +268,33 @@ def _run_one_batch(
 
     rel_args = [_rel_posix(p, repo_root) for p in batch]
     cmd = [sys.executable, "-m", "pytest", *pytest_args, *rel_args]
-    t0 = time.monotonic()
     proc: subprocess.Popen[str] | None = None
     pgid: int | None = None
-    try:
-        proc, pgid = _start_pooled_subprocess(cmd, repo_root, env)
+    # One pool slot per pooled pytest process, as the per-file path takes (run_tests_parallel).
+    with slots.worker_slot(os.getcwd()):
+        t0 = time.monotonic()
         try:
-            output, _ = proc.communicate(timeout=batch_timeout)
-            rc = proc.returncode
-        except subprocess.TimeoutExpired:
-            runner_mod._kill_tree(proc, pgid=pgid)
+            proc, pgid = _start_pooled_subprocess(cmd, repo_root, env)
             try:
-                output, _ = proc.communicate(timeout=10)
+                output, _ = proc.communicate(timeout=batch_timeout)
+                rc = proc.returncode
             except subprocess.TimeoutExpired:
-                output = "(pooled batch timeout exceeded; output unavailable)"
-            rc = 124
-            output = f"(pooled batch {batch_timeout:.0f}s exceeded; process tree SIGKILL'd)\n{output}"
-        except BaseException:
-            runner_mod._kill_tree(proc, pgid=pgid)
-            raise
-        else:
-            runner_mod._kill_tree(proc, pgid=pgid)
-    finally:
-        report = _load_batch_report(report_file)
-        runner_mod._kill_detached_leftovers(temproot)
-        runner_mod._rmtree_force(temproot)
+                runner_mod._kill_tree(proc, pgid=pgid)
+                try:
+                    output, _ = proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    output = "(pooled batch timeout exceeded; output unavailable)"
+                rc = 124
+                output = f"(pooled batch {batch_timeout:.0f}s exceeded; process tree SIGKILL'd)\n{output}"
+            except BaseException:
+                runner_mod._kill_tree(proc, pgid=pgid)
+                raise
+            else:
+                runner_mod._kill_tree(proc, pgid=pgid)
+        finally:
+            report = _load_batch_report(report_file)
+            runner_mod._kill_detached_leftovers(temproot)
+            runner_mod._rmtree_force(temproot)
 
     wall = time.monotonic() - t0
     if rc == 5:
@@ -498,11 +503,11 @@ def execute_pooled_work(
         work.append((est, "batch", b, b))
     work.sort(key=lambda item: -item[0])
 
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with slots.executor(args.jobs) as pool:
         futs: list[tuple[list[Path], Future[list[FileOutcome]]]] = []
         for _, kind, payload, targets in work:
             fut = pool.submit(_exec_isolated if kind == "iso" else _exec_batch, payload)
-            fut.add_done_callback(lambda f, t=targets: _on_done(t, f))
+            fut.add_done_callback(slots.unless_stopped(lambda f, t=targets: _on_done(t, f)))
             futs.append((targets, fut))
         for _, fut in futs:
             fut.result()

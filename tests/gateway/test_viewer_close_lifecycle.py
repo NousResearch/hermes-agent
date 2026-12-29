@@ -93,7 +93,7 @@ async def test_last_viewer_close_commits_memory_and_finalizes_on_the_owner(tmp_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('reason', ['new_session', 'tui_close'])  # classic CLI /new; Ink /new or resume switch
+@pytest.mark.parametrize('reason', ['new_session', 'tui_close'])  # classic CLI /new; Ink resume switch or close
 async def test_a_viewer_new_resets_the_session_on_the_owner_after_finalize(tmp_path, monkeypatch, reason):
     db, authority, calls = await _owner(tmp_path, monkeypatch)
     viewer, subscription = await _open(db, authority, tmp_path)
@@ -101,11 +101,45 @@ async def test_a_viewer_new_resets_the_session_on_the_owner_after_finalize(tmp_p
 
     await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription, end_reason=reason)
 
-    # Once, after finalize, with the gateway's own /new arguments (the next session is not open yet).
+    ended = [('commit', route),
+             ('finalize', {'session_id': 'chat', 'platform': 'cli', 'reason': reason, 'session_key': route})]
+    if reason == 'tui_close':
+        # Ink stamps a bare tui_close on a resume switch or the switcher's close: the row ends, but
+        # nothing was reset (Ink's /new names its replacement; see the explicit-replacement test).
+        assert calls == ended
+        return
+    # The classic CLI's /new: once, after finalize, with the gateway's own /new arguments (the next
+    # session is not open yet).
+    assert calls == [*ended, ('on_session_reset', {'session_id': None, 'reason': 'new_session', 'platform': 'cli',
+                                                   'old_session_id': 'chat', 'new_session_id': None})]
+
+
+@pytest.mark.asyncio
+async def test_ink_new_names_its_held_replacement_and_the_reset_carries_it(tmp_path, monkeypatch):
+    db, authority, calls = await _owner(tmp_path, monkeypatch)
+    viewer, subscription = await _open(db, authority, tmp_path)
+    route = authority.sessions['chat'].route
+    seed_session(db, 'next', 'cli', model='fake-model', cwd=str(tmp_path))
+    held = await _call(viewer, 'session.resume', session_id='next')
+
+    # Refused before anything detaches: a replacement this connection does not hold, the closing
+    # session itself, an empty id, or a replacement on a detach that is not a close.
+    for bad in ({'end_reason': 'tui_close', 'reset_to_session_id': 'someone-elses'},
+                {'end_reason': 'tui_close', 'reset_to_session_id': 'chat'},
+                {'end_reason': 'tui_close', 'reset_to_session_id': ''},
+                {'reset_to_session_id': 'next'}):
+        refused = await viewer.dispatch({'id': 2, 'method': 'session.detach', 'params': {
+            'session_id': 'chat', 'subscription_id': subscription, **bad}})
+        assert 'error' in refused, bad
+    assert calls == [] and subscription in authority.sessions['chat'].subscribers
+
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription,
+                end_reason='tui_close', reset_to_session_id='next')
     assert calls == [('commit', route),
-                     ('finalize', {'session_id': 'chat', 'platform': 'cli', 'reason': reason, 'session_key': route}),
-                     ('on_session_reset', {'session_id': None, 'reason': 'new_session', 'platform': 'cli',
-                                           'old_session_id': 'chat', 'new_session_id': None})]
+                     ('finalize', {'session_id': 'chat', 'platform': 'cli', 'reason': 'tui_close', 'session_key': route}),
+                     ('on_session_reset', {'session_id': 'next', 'reason': 'new_session', 'platform': 'cli',
+                                           'old_session_id': 'chat', 'new_session_id': 'next'})]
+    assert held['subscription_id'] in authority.sessions['next'].subscribers
 
 
 @pytest.mark.asyncio

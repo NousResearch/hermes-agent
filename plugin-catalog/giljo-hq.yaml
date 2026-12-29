@@ -1,16 +1,20 @@
 name: giljo-hq
 title: Giljo HQ
 repo: https://github.com/giljoai/giljo-hq-hermes-plugin
-sha: "c3f033b36e297f588002212e08108b07476a93f1"
-version: "1.0.0"
-description: "Project context for agents through Giljo HQ's hosted MCP server (Streamable HTTP at https://app.giljo.ai/mcp): products, projects, tasks, a roadmap, a message hub for agent threads and durable project memory, so an agent picks up where the last one stopped. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to app.giljo.ai. Needs a Giljo HQ account; `hermes mcp login giljo-hq` signs in with OAuth (client ID metadata document, PKCE), and Hermes stores the token. Many tools create or change the user's projects, tasks and messages, so the package marks the server untrusted and Hermes asks before each write-capable call. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+sha: "2d4d79a68fbfdf13358f6aed3f8dcdb6a7db30fe"
+version: "1.0.1"
+description: "Your workbench for building software with AI agents. Giljo HQ is a developer tool for project management: plan projects, track tasks, keep a roadmap, pass messages between agents, and keep project memory, so your next coding agent picks up where the last one stopped. Also works with Claude Code, Codex and OpenCode, so all your agents share one plan. Subscription service with a 7-day trial. Connects to Giljo HQ's hosted MCP server (Streamable HTTP at https://app.giljo.ai/mcp). Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to app.giljo.ai. Needs a Giljo HQ account and a one-time OAuth sign-in (client ID metadata document, PKCE); Hermes stores the token. Many tools create or change the user's projects, tasks and messages, so the package marks the server untrusted and Hermes asks before each write-capable call. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
 maintainer: giljoai
 tier: community
 category: tools
-docs_url: https://github.com/giljoai/giljo-hq-hermes-plugin/blob/c3f033b36e297f588002212e08108b07476a93f1/README.md
+docs_url: https://github.com/giljoai/giljo-hq-hermes-plugin/blob/2d4d79a68fbfdf13358f6aed3f8dcdb6a7db30fe/README.md
 requires_hermes: ">=1.0.1"
+image: https://raw.githubusercontent.com/giljoai/giljo-hq-hermes-plugin/2d4d79a68fbfdf13358f6aed3f8dcdb6a7db30fe/assets/catalog-banner.png
 readme: true
 platforms: []
+known_issues:
+  - "Needs a Giljo HQ account (create one at https://app.giljo.ai). Subscription service with a 7-day trial."
+  - "Hermes does not ask for the sign-in by itself. After installing, restart Hermes, go to Connections > Apps, click Manage on giljo-hq, then Connect or Reconnect in the ... menu. In a terminal: hermes mcp login giljo-hq"
 capabilities:
   provides_tools: []
   provides_hooks: []

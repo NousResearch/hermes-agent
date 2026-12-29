@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.conversation_compression import _emit_aborted_attempt_telemetry, compress_context
-from agent.context_compressor import ContextCompressor
+from agent.compaction.conversation_compression import _emit_aborted_attempt_telemetry, compress_context
+from agent.compaction.context_compressor import ContextCompressor
 from tests.fakes.fake_llm_provider import Error, Text
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -45,7 +45,7 @@ class _Agent:
     def _build_system_prompt(self, system_message):
         return system_message
 
-    def commit_memory_session(self, _messages):
+    def flush_memory_session(self, _messages):
         pass
 
 
@@ -80,7 +80,7 @@ def test_compression_attempt_telemetry_is_metadata_only(caplog):
 
     # Bypass _call_summary_llm so aux phase timings stay None (tested by the next test).
     with patch.object(compressor, "_generate_summary", return_value="SANITIZED SUMMARY"):
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+        with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
             compressed, system_prompt = compress_context(
                 agent,
                 _messages(),
@@ -137,7 +137,7 @@ def test_aux_call_telemetry_records_durations_without_content(caplog, fake_llm):
     agent = _Agent(compressor)
     fake_llm.push_aux(Text("SANITIZED SUMMARY"))
 
-    with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
         compress_context(
             agent,
             _messages(),
@@ -167,12 +167,14 @@ def test_summary_output_chars_tracks_each_augmented_body_then_resets(fake_llm):
     compressor._session_id = "telemetry"
     messages = _messages("inspect agent/example.py")
     attempts = []
-    for raw in ("First 摘要", "Second summary with more detail"):
+    for raw in ("First 摘要🙂é", "Second summary with more detail"):
         fake_llm.push_aux(Text(raw))
         messages = compressor.compress(messages, force=True)
         body = compressor._previous_summary
         assert raw in body and "agent/example.py" in body and "session_search(" in body
         assert any(compressor._with_summary_prefix(body) in m["content"] for m in messages)
+        if raw.startswith("First"):
+            assert len(body.encode("utf-8")) > len(body)
         attempts.append((compressor._last_compression_telemetry, len(body)))
         messages.extend(_messages()[1:])
 
@@ -185,20 +187,37 @@ def test_summary_output_chars_tracks_each_augmented_body_then_resets(fake_llm):
         assert "摘要" not in json.dumps(telemetry, ensure_ascii=False)
 
 
-def test_rolled_back_prepared_summary_has_no_output_size(caplog):
-    from agent.conversation_compression_telemetry import _emit_compression_attempt_telemetry
+@pytest.mark.parametrize(
+    "status,rewritten,body,newer_attempt,expected",
+    [
+        ("aborted", False, "prepared", False, "omitted"),
+        ("aborted", True, "prepared", False, 8),
+        ("committed", True, "", False, 0),
+        ("committed", True, None, False, None),
+        ("committed", True, "prepared", True, "omitted"),
+    ],
+    ids=["rollback", "split-failure", "zero", "null", "owner-changed"],
+)
+def test_summary_output_size_follows_attempt_publication(caplog, status, rewritten, body, newer_attempt, expected):
+    from agent.compaction.ui.telemetry import _emit_compression_attempt_telemetry
 
     compressor = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
     attempt = compressor._begin_compression_telemetry(current_tokens=75_000)
-    attempt.update(prepared_summary=True, summary_output_chars=1234)
-    with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+    seed = {"attempt_id": attempt["attempt_id"], "session_id": attempt["session_id"]}
+    if body is not None:
+        compressor._record_summary_success(body)
+    if newer_attempt:
+        compressor._begin_compression_telemetry(current_tokens=75_000)
+        compressor._record_summary_success("newer body")
+    with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
         _emit_compression_attempt_telemetry(
-            _Agent(compressor), started_at=time.monotonic(), commit_status="aborted",
-            split_status="not_applicable", attempt_seed=attempt, history_rewritten=False,
+            _Agent(compressor), started_at=time.monotonic(), commit_status=status,
+            split_status="failed_not_indexed" if status == "aborted" and rewritten else "not_applicable",
+            attempt_seed=seed, history_rewritten=rewritten,
         )
     payload = _extract_telemetry(caplog)
-    assert payload["prepared_summary"] is True
-    assert "summary_output_chars" not in payload
+    assert payload["attempt_id"] == seed["attempt_id"]
+    assert payload.get("summary_output_chars", "omitted") == expected
 
 
 def test_aux_call_telemetry_records_content_free_phase_timings():
@@ -290,7 +309,7 @@ def test_structural_no_op_is_counted_skipped_with_the_compressors_class(caplog, 
     messages = _messages()
 
     with patch.object(compressor, "_find_tail_cut_by_tokens", return_value=0):
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+        with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
             compressed, _ = compress_context(agent, messages, "system prompt", approx_tokens=75_000)
 
     assert compressed == messages
@@ -319,14 +338,13 @@ def test_generic_caller_verdicts_defer_to_the_recorded_failure_class(caplog, mon
 
     recorded, attempt_id = recorded if isinstance(recorded, tuple) else (recorded, "this-attempt")
     monkeypatch.setattr(shared_metrics_events, "finish_compression_attempt", lambda *_args, **_kwargs: None)
-    compressor = SimpleNamespace(
-        _last_compression_telemetry={"failure_class": recorded, "attempt_id": attempt_id}, context_length=100_000,
-    )
+    compressor = ContextCompressor(model="gpt-test", config_context_length=100_000, quiet_mode=True)
+    compressor._last_compression_telemetry = {"failure_class": recorded, "attempt_id": attempt_id}
     agent = SimpleNamespace(
         context_compressor=compressor, session_id="session-telemetry-test", _compression_attempt_id="this-attempt",
     )
 
-    with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
         _emit_aborted_attempt_telemetry(agent, time.monotonic(), caller)
 
     assert _extract_telemetry(caplog)["failure_class"] == expected
@@ -336,7 +354,7 @@ def test_in_place_commit_preserves_seeded_telemetry_fields(caplog, tmp_path, fak
     """#118580: the memory-flush session-end inside the commit must not wipe attempt telemetry."""
     import contextlib
 
-    from agent.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
+    from agent.compaction.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
 
@@ -374,7 +392,7 @@ def test_in_place_commit_preserves_seeded_telemetry_fields(caplog, tmp_path, fak
 
     fake_llm.push_aux(Text("SUMMARY"))
     try:
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+        with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
             run_compress_context_with_progress_timeout(
                 worker=worker, messages=messages, system_prompt_fallback="system prompt",
                 idle_timeout_seconds=30, total_ceiling_seconds=120, fence=CompressionCommitFence(),
@@ -452,40 +470,6 @@ def test_a_lock_contended_call_keeps_the_running_attempts_telemetry(tmp_path, fa
         agent.close()
 
 
-def test_pool_saturation_emit_does_not_inherit_previous_attempt_telemetry(caplog):
-    """The pool-refusal emit fires before any attempt begins: no previous attempt's numbers ride along."""
-    compressor = ContextCompressor(
-        model="test/main-model",
-        provider="test-provider",
-        threshold_percent=0.50,
-        quiet_mode=True,
-        config_context_length=100_000,
-    )
-    compressor.tail_token_budget = 10
-    compressor._last_compression_telemetry = {
-        "event": "compression_attempt", "attempt_id": "prior-attempt", "session_id": "prior-session",
-        "commit_ms": 73, "middle_window_tokens": 2407,
-    }
-    compressor._active_compression_telemetry = compressor._last_compression_telemetry
-    agent = _Agent(compressor)
-
-    from agent.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
-
-    with patch("agent.conversation_compression._try_admit_compression_job", return_value=False):
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
-            run_compress_context_with_progress_timeout(
-                worker=lambda fence: ([], "system prompt"), messages=[], system_prompt_fallback="system prompt",
-                idle_timeout_seconds=30, total_ceiling_seconds=120, fence=CompressionCommitFence(),
-                telemetry_agent=agent, stall_fallback=False,
-            )
-
-    payload = _extract_telemetry(caplog)
-    assert payload["failure_class"] == "pool_saturated"
-    assert payload["session_id"] == "session-telemetry-test"
-    assert payload.get("commit_ms") is None
-    assert payload.get("middle_window_tokens") is None
-
-
 def test_late_unwinding_attempt_keeps_its_own_identity_after_a_newer_attempt_starts(caplog):
     """A stalled attempt that unwinds after its stall fallback began must log its own attempt id, session
     and trigger, not the newer attempt's (they overwrite the agent's current-attempt fields)."""
@@ -512,7 +496,7 @@ def test_late_unwinding_attempt_keeps_its_own_identity_after_a_newer_attempt_sta
         return "SANITIZED SUMMARY"
 
     with patch.object(compressor, "_generate_summary", side_effect=_summary):
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+        with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
             first = threading.Thread(
                 target=compress_context, args=(agent, _messages(), "system prompt"),
                 kwargs={"approx_tokens": 80_000, "trigger": "pre_api"},

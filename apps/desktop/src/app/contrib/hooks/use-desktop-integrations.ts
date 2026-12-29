@@ -54,6 +54,7 @@ import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/st
 
 import { requestComposerFocus, requestComposerInsert } from '../../chat/composer/focus'
 import { appViewForPath, isOverlayView, routeSessionId, sessionRoute } from '../../routes'
+import { handleSettingsBack } from '../../settings/settings-back'
 
 import { type RememberedSession, useRememberedNavigation } from './use-remembered-navigation'
 
@@ -505,7 +506,8 @@ export function useDesktopIntegrations({
       if (action.type === 'composer-blueprint') {
         const slots = Object.entries(action.params || {})
           .map(([k, v]) => {
-            const sval = /\s/.test(v) ? `"${v.replace(/"/g, '\\"')}"` : v
+            // shlex.split treats backslashes and both quote styles specially outside quotes.
+            const sval = /[\s'"\\]/.test(v) ? `"${v.replace(/["\\]/g, '\\$&')}"` : v
 
             return `${k}=${sval}`
           })
@@ -593,8 +595,8 @@ export function useDesktopIntegrations({
 
   // Native browser gestures (⌘R, a mouse's back/forward buttons, a trackpad
   // swipe) that landed on the app's own chrome rather than inside a page — main
-  // answers those against the focused guest and never asks. Only ⌘R has an
-  // app-level meaning to fall back to; an unfocused swipe is a no-op.
+  // answers those against the focused guest and never asks. Claim Settings Back here too,
+  // before main walks the window's history for an otherwise unclaimed swipe.
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onPreviewNav?.(command => {
       if (commandFocusedTerminal(command)) {
@@ -609,11 +611,11 @@ export function useDesktopIntegrations({
         return true
       }
 
-      return focusedPreview
+      return focusedPreview || (command === 'back' && handleSettingsBack(navigate))
     })
 
     return () => unsubscribe?.()
-  }, [])
+  }, [navigate])
 
   // File > Open Folder… — same open-folder-as-project upsert as the ⌘O keybind.
   useEffect(() => {

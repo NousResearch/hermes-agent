@@ -608,11 +608,14 @@ def _serves_profile_prefix(platform_value: str, *, discover: bool) -> bool:
         if discover:
             from hermes_cli.plugins import discover_plugins
             discover_plugins()  # idempotent
+        from gateway.platform_adapter import AdapterFactory
         from gateway.platform_registry import platform_registry
         # A plugin installed only in a secondary registered in that profile's scope (its config read).
         entry = platform_registry.get(platform_value) or platform_registry.loaded_entry_any_scope(platform_value)
         if entry is not None:
             factory = entry.adapter_factory
+            if isinstance(factory, AdapterFactory):  # an SDK platform: one adapter class serves them all
+                return bool(factory.traits.get("serves_profile_prefix"))
             if _declares(factory):
                 return True
             # Lambda factories: the adapter class lives in the factory's module.
@@ -1303,7 +1306,7 @@ def _host_supports_migration() -> Optional[str]:
     return None
 
 
-_BACKEND_FLAGS = ("apply", "restore", "status", "address", "keep_webapp_address", "force_interrupt", "detach",
+_BACKEND_FLAGS = ("apply", "restore", "status", "force_interrupt", "detach",
                   "expect")
 
 

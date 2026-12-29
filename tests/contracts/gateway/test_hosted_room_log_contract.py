@@ -15,9 +15,12 @@ from persistence.gateway.hosted_rooms import (
     EventAttachmentConflictError,
     EventConflictError,
     EventCursorConflictError,
+    GroupChatRoom,
+    GroupChatRooms,
     HostedRoomError,
     RoomConflictError,
     RoomHistoryExpiredError,
+    RoomLinkRecord,
     RoomMembershipIdentityError,
     RoomMembershipPeerError,
     RoomNotFoundError,
@@ -427,6 +430,37 @@ def test_probe_hosted_room_sees_live_rooms_of_its_file_only(backend, scope_a, sc
     assert store_a.hosted_rooms.probe_hosted_room(placement="profile", room_id="room") is False
     _disband(store_a, placement="shared")
     assert store_b.hosted_rooms.probe_hosted_room(placement="shared", room_id="room") is False
+
+
+def test_group_chat_rooms_reads_each_rooms_counts_and_the_retired_ids(backend, scope_a):
+    store = backend.open(scope_a)
+    # CONTRACT: a store that keeps no rooms answers no rooms and no retired ids.
+    assert store.hosted_rooms.group_chat_rooms(placement="shared", since=0.0) == GroupChatRooms((), frozenset())
+    for room_id, now in (("old", 100.0), ("pruned", 100.0), ("gone", 100.0), ("linked", 100.0), ("new", 320.0)):
+        _create(store, room_id, placement="shared", now=now)
+    _create(store, "handed", placement="shared", gateway="install:gateway-store")
+    _append(store, "u-old", room_id="old", placement="shared", now=310.0)
+    _append(store, "u-linked", room_id="linked", placement="shared", now=150.0)
+    store.hosted_room_peers.upsert_room_link_record(placement="shared", record=RoomLinkRecord(
+        room_id="linked", member_id="m1", target_url="https://peer.example/rooms", target_profile="p1", grant="grant",
+        catalog_json="[]", cancellation_scope_id="scope-1", trace_id="trace-1", transport_security="tls",
+        status="ready", updated_at=100.0), max_links=8)
+    _disband(store, "pruned", placement="shared", now=200.0)
+    store.hosted_rooms.prune_disbanded_rooms(placement="shared", now=200.0 + RETENTION_S)
+    _disband(store, "gone", placement="shared", now=300.0)
+
+    read = store.hosted_rooms.group_chat_rooms(placement="shared", since=305.0)
+
+    # CONTRACT: disbanded rooms are listed until pruned, and every disbanded id is retired; hand-off rooms are left out.
+    assert sorted(read.rooms, key=lambda room: room.room_id) == [
+        GroupChatRoom("gone", disbanded=True, active_since=False, created_since=False, linked=False),
+        GroupChatRoom("linked", disbanded=False, active_since=False, created_since=False, linked=True),
+        GroupChatRoom("new", disbanded=False, active_since=False, created_since=True, linked=False),
+        GroupChatRoom("old", disbanded=False, active_since=True, created_since=False, linked=False),
+    ]
+    assert read.retired_ids == frozenset({"gone", "pruned"})
+    # CONTRACT: the other placement's store keeps none of them.
+    assert store.hosted_rooms.group_chat_rooms(placement="profile", since=305.0) == GroupChatRooms((), frozenset())
 
 
 # ── room settings and single-event reads ──────────────────────────────────────

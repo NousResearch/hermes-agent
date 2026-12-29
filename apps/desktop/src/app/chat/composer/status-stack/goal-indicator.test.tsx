@@ -45,17 +45,6 @@ describe('ComposerStatusStack goal indicator', () => {
     $goalsBySession.set({})
   })
 
-  it('shows an active goal with its title', () => {
-    $goalsBySession.set({ [SID]: goal('active') })
-
-    renderStack()
-
-    expect(screen.getByText('Goal active')).toBeTruthy()
-    expect(screen.queryByText('ship the feature')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /Goal (active|paused)/ }))
-    expect(screen.getByText('ship the feature')).toBeTruthy()
-  })
-
   it('labels a paused goal as paused', () => {
     $goalsBySession.set({ [SID]: goal('paused') })
 

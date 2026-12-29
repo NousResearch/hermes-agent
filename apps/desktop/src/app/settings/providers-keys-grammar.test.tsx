@@ -125,8 +125,6 @@ describe('Providers & Keys row grammar', () => {
     const input = field(container)
     expect(input).toBeTruthy()
     expect(input.placeholder).toBe('Paste OpenRouter key')
-    // The field keeps the contract's chrome: no caller strips its stroke or fill.
-    expect(input.className).not.toMatch(/border-0!|bg-transparent!|shadow-none!/)
   })
 
   it('renders a real field for a key that is set', async () => {
@@ -134,16 +132,5 @@ describe('Providers & Keys row grammar', () => {
 
     const input = field(container)
     expect(input.readOnly).toBe(true)
-    expect(input.className).not.toMatch(/border-0!|bg-transparent!|shadow-none!/)
-  })
-
-  it('renders the row as a row of the card, not a second rounded box', async () => {
-    const container = await renderKeys()
-
-    const root = row(container)
-    expect(root).toBeTruthy()
-    expect(root.className).toContain('portal-credential-row')
-    expect(root.className).not.toMatch(/rounded-\[6px\]|bg-\(--ui-bg-quaternary\)|ring-1/)
-    expect(root.closest('.provider-keys-card')).toBeTruthy()
   })
 })

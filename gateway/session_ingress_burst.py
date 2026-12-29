@@ -209,6 +209,15 @@ async def when_returned_inputs_durable(adapter, persist):
     _track(adapter, asyncio.create_task(later()))
 
 
+def fence_held_burst(adapter, session_key, epoch):
+    """A reset may still be awaiting confirmation when the timer starts admission.
+    Keep the old epoch on that input; Cancel leaves the epoch unchanged.
+    """
+    burst = adapter.__dict__.get('_shared_bursts', {}).get(session_key)
+    if burst is not None:
+        burst.head._burst_stop_epoch = epoch
+
+
 def discard_busy_burst(adapter, session_key):
     """``/stop`` / ``/new`` drop a held burst as main dropped its debounce buffer; nothing was ACKed."""
     burst = adapter.__dict__.get('_shared_bursts', {}).pop(session_key, None)

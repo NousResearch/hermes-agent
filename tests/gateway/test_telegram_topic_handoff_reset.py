@@ -130,3 +130,60 @@ async def test_reset_during_handoff_bind_is_not_overwritten_by_it(tmp_path, monk
         await asyncio.wait_for(handoff, 10)
     assert runner.session_store.peek_session_id(key) == _bound_session(db) == "fresh"
     runner._handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_message_arriving_while_reset_writes_its_binding_does_not_undo_it(tmp_path):
+    """The topic's binding still names the old session until /new writes it; a message handled in
+    that window must not switch the topic back."""
+    db, runner = _bound_topic(tmp_path, "fresh")
+    key, source = build_session_key(_make_source(thread_id=THREAD)), _make_source(thread_id=THREAD)
+    routes = {}
+
+    def switch(k, sid, **_kw):
+        routes[k] = sid
+        return _entry(k, sid)
+
+    async def message(*_args, **_kwargs):  # a normal message, after the route switch
+        await runner._hmwa_heal_telegram_topic_binding(source, _entry(key, routes[key]), key)
+        return 0
+
+    peek = runner.session_store.peek_session_id.side_effect
+    runner.session_store.peek_session_id.side_effect = lambda k: routes.get(k) or peek(k)
+    runner.async_session_store.switch_session = AsyncMock(side_effect=switch)
+    runner.async_session_store.reset_session = AsyncMock(side_effect=lambda k: switch(k, "fresh"))
+    runner.session_store._entries = {}
+    runner._hm_stop_owner_turn = runner._cleanup_old_agent_for_reset = AsyncMock()
+    runner._fire_session_reset_hooks = AsyncMock(side_effect=message)
+
+    await runner._handle_reset_command(_make_event("/new", thread_id=THREAD))
+
+    assert runner.session_store.peek_session_id(key) == _bound_session(db) == "fresh"
+
+
+@pytest.mark.asyncio
+async def test_slow_reset_does_not_rebind_a_topic_a_later_handoff_took(tmp_path):
+    """A handoff that completes while /new is still in its hooks owns the topic: route and binding agree."""
+    db, runner = _bound_topic(tmp_path, "fresh", "cli-session")
+    key, source = build_session_key(_make_source(thread_id=THREAD)), _make_source(thread_id=THREAD)
+    routes = {}
+
+    def switch(k, sid, **_kw):
+        routes[k] = sid
+        return _entry(k, sid)
+
+    async def later_switch(*_args, **_kwargs):
+        with runner._telegram_topic_publication(source):
+            await runner._follow_telegram_topic_switch(
+                source, switch(key, "cli-session"), reason="handoff", departed=_entry(key, "fresh"), move=True)
+
+    peek = runner.session_store.peek_session_id.side_effect
+    runner.session_store.peek_session_id.side_effect = lambda k: routes.get(k) or peek(k)
+    runner.async_session_store.reset_session = AsyncMock(side_effect=lambda k: switch(k, "fresh"))
+    runner.session_store._entries = {}
+    runner._hm_stop_owner_turn = runner._cleanup_old_agent_for_reset = AsyncMock()
+    runner._fire_session_reset_hooks = AsyncMock(side_effect=later_switch)
+
+    await runner._handle_reset_command(_make_event("/new", thread_id=THREAD))
+
+    assert runner.session_store.peek_session_id(key) == _bound_session(db) == "cli-session"

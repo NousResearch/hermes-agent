@@ -113,6 +113,38 @@ def redact_authorization_headers(text: str, mask, is_opaque) -> str:
     return redact_quoted_authorization(_AUTH_HEADER_RE.sub(sub, text), mask, is_reference_value, is_opaque)
 
 
+# ``authorization=Bearer <key>`` / ``API_TOKEN="Bearer <key>"``: the assignment passes in agent/redact.py read an
+# unquoted value up to the first space, so they mask the scheme word and leave the credential. The credential starts
+# with a token character: ``Bearer ${KEY}``, ``Bearer {token}`` and ``Bearer <token>`` name one.
+_SCHEME_ASSIGN_RE = re.compile(
+    r"(?<![\w.\-])(?P<key>[\w.\-]++)(?P<sep>\s*=\s*\\*[\"']?)"
+    r"(?P<scheme>(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)[ \t]+)"
+    r"(?P<cred>[\w.~+/=\-][^\s\"'`&\\]*)",
+    re.IGNORECASE)
+_SCHEME_ASSIGN_GATE_RE = re.compile(r"=\s*\\*[\"']?(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)[ \t]", re.IGNORECASE)
+# ``authorization=Bearer TOKEN``, ``auth = token or default``: a metavar or a word of code or prose.
+_SCHEME_WORD_RE = re.compile(r"(?:[A-Z][A-Z_]*|[a-z]{1,8})[\]).,:;]*")
+
+
+def redact_scheme_assignments(text: str, mask, key_is_secret) -> str:
+    """Mask the credential after an auth scheme word in a ``key=Scheme credential`` assignment. An
+    ``authorization`` key keeps the scheme word, as the header form does."""
+    if not _SCHEME_ASSIGN_GATE_RE.search(text):
+        return text
+
+    def sub(m: re.Match) -> str:
+        if _SCHEME_WORD_RE.fullmatch(m.group("cred")):
+            return m.group(0)
+        if m.group("key").lower().endswith("authorization"):
+            return m.group("key") + m.group("sep") + m.group("scheme") + mask(m.group("cred"))
+        if not key_is_secret(m.group("key")):
+            return m.group(0)
+        # Masked as one value: the scheme word left alone would be masked again by the next pass.
+        return m.group("key") + m.group("sep") + mask(m.group("scheme") + m.group("cred"))
+
+    return _SCHEME_ASSIGN_RE.sub(sub, text)
+
+
 # NOTE(perf): value loops here and in agent/redact.py are possessive where what follows cannot start inside a
 # value: ``re`` otherwise stores 100 to 300 bytes per character of a long one, for the same match.
 # API-key style headers (single opaque value, no scheme word): non-vendor-prefix

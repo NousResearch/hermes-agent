@@ -43,7 +43,7 @@ from agent.redact_credential_stores import (
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
     _SECRET_HEADER_JSON_UNTERMINATED_RE, is_reference_value, json_header_value_is_credential,
-    redact_authorization_headers, redact_cookie_assignments, redact_header_credentials,
+    redact_authorization_headers, redact_cookie_assignments, redact_header_credentials, redact_scheme_assignments,
 )
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
@@ -73,7 +73,7 @@ REDACT_WALK_DEPTH_MARKER = "[redacted: nesting limit]"
 _SENSITIVE_QUERY_PARAMS = frozenset({
     "access_token", "refresh_token", "id_token", "token", "api_key", "apikey",
     "client_secret", "password", "auth", "jwt", "session", "secret", "key",
-    "code", "signature", "x-amz-signature",
+    "code", "signature", "x-amz-signature", "authorization", "private_key",
     "x-goog-signature", "sig",  # GCS V4 signed URLs, Azure SAS tokens
     "usertoken",  # Penpot MCP: the key can only travel as ``?userToken=`` (#133713)
 })
@@ -1307,6 +1307,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
     if "=" in text and may_have_assignment_key(text):
         if folded.contains(text, COOKIE_LITERALS):
             text = redact_cookie_assignments(text, mask)
+        text = redact_scheme_assignments(text, mask, _key_has_secret_keyword)  # ``authorization=Bearer <key>``
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
             text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
         _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)

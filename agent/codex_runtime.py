@@ -9,6 +9,7 @@ import functools
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import suppress
@@ -341,6 +342,8 @@ _STABLE_ID_PREFIXES = {"commandExecution": "exec", "fileChange": "apply_patch"}
 _MCP_LIKE_ITEM_TYPES = {"mcpToolCall", "dynamicToolCall"}
 # Item types whose preview is the first 120 chars of one string field.
 _PREVIEW_FIELDS = {"commandExecution": "command", "webSearch": "query"}
+# A line break, tab or other control character as JSON writes it; group 1 is an escaped backslash, which stays.
+_JSON_BREAK_RE = re.compile(r"(\\\\)|\\(?:[nrtbf]|u00[01][0-9a-f])")
 
 
 def _delta_text(params: dict) -> str:
@@ -400,7 +403,10 @@ def _codex_item_to_preview(item: dict, args: dict | None = None) -> Any:
             with suppress(TypeError, ValueError):
                 # Masked first: the JSON form and the cut can both hide a secret from whoever shows the preview.
                 hide = functools.partial(redact_for_egress, keep_phone_numbers=True)  # each surface has its own rule
-                return _cut_preview(json.dumps(hide_tool_args(args, hide, limit=1_000), ensure_ascii=False))
+                shown = json.dumps(hide_tool_args(args, hide, limit=1_000), ensure_ascii=False)
+                # The preview is one line, and a space keeps what follows a line break readable for that rule: in
+                # ``\n+1415...`` the letter hides the number, in ``PASSWORD=***\nmake`` it ties the word to the mask.
+                return _cut_preview(_JSON_BREAK_RE.sub(lambda m: m[1] or " ", shown))
     return None
 
 

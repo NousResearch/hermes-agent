@@ -399,21 +399,55 @@ def _updated_regular_file_mode(previous_mode: int, source_mode: int) -> int:
     return (previous_mode & 0o666) | (source_mode & executable_classes)
 
 
-def _preserve_installed_modes(staging: Path, dest: Path) -> None:
-    """Preserve recipient access classes for files and directories that survive a directory replacement,
-    without following symlinked entries. The owner keeps full access to directories, which the swap and
-    the next update need."""
-    for current, dirnames, filenames in os.walk(staging):
-        installed = dest / Path(current).relative_to(staging)
-        if installed.is_symlink() or not installed.is_dir():
-            dirnames.clear()  # nothing below was installed
-            continue
-        for name in filenames:
-            old, new = installed / name, Path(current, name)
-            if old.is_file() and not old.is_symlink():
-                new.chmod(_updated_regular_file_mode(
-                    stat.S_IMODE(old.stat().st_mode), stat.S_IMODE(new.stat().st_mode)))
-        os.chmod(current, stat.S_IMODE(installed.stat().st_mode) | stat.S_IRWXU)
+def _installed_stat(path: Path) -> os.stat_result | None:
+    """``lstat`` of an installed entry; ``None`` when there is none or its directory may not be searched."""
+    try:
+        return path.lstat()
+    except OSError:
+        return None
+
+
+def _chown(path: Path, uid: int, gid: int) -> bool:
+    try:
+        os.chown(path, uid, gid, follow_symlinks=False)
+    except OSError:
+        return False
+    return True
+
+
+def _keep_installed_access(new: Path, old: Path) -> bool:
+    """Give the staged *new* the group, owner and access bits of the installed *old*; ``False`` when *old*
+    is missing, a link or another kind of entry. The owner keeps full access to directories, which the swap
+    and the next update need."""
+    was, now = _installed_stat(old), new.lstat()
+    if was is None or stat.S_IFMT(was.st_mode) != stat.S_IFMT(now.st_mode):
+        return False
+    mode = stat.S_IMODE(was.st_mode)
+    if now.st_gid != was.st_gid and not _chown(new, -1, was.st_gid):
+        mode &= ~(stat.S_ISGID | stat.S_IRWXG)  # these bits were for the old group, not for the updater's
+    # Between the chowns: the first can clear setgid, and after the second *new* may not be ours to change.
+    new.chmod(mode | stat.S_IRWXU if stat.S_ISDIR(now.st_mode)
+              else _updated_regular_file_mode(mode, stat.S_IMODE(now.st_mode)))
+    if now.st_uid != was.st_uid and not _chown(new, was.st_uid, -1) and not mode & 0o044:
+        raise DistributionError(
+            f"{old} belongs to another account and is closed to others; replacing it would lock that account "
+            "out. Run the update as that account."
+        )
+    return True
+
+
+def _settle_access(new: Path, old: Path | None, folder: os.stat_result) -> None:
+    """:func:`_keep_installed_access` for the staged *new* and everything in it. Entries that were not
+    installed keep their source mode; in a setgid *folder* they join its group, as if created there."""
+    if old is None or not _keep_installed_access(new, old):
+        old = None  # nothing below was installed; a link here must not be followed
+        if folder.st_mode & stat.S_ISGID:
+            _chown(new, -1, folder.st_gid)
+            if new.is_dir():
+                new.chmod(stat.S_IMODE(new.lstat().st_mode) | stat.S_ISGID)
+    if new.is_dir():
+        for child in new.iterdir():
+            _settle_access(child, old / child.name if old is not None else None, new.lstat())
 
 
 def _replace_entry(src: Path, dest: Path) -> None:
@@ -434,18 +468,9 @@ def _replace_entry(src: Path, dest: Path) -> None:
     try:
         if src.is_dir():
             shutil.copytree(src, staging)
-            if dest.is_dir() and not dest.is_symlink():
-                _preserve_installed_modes(staging, dest)
         else:
-            source_mode = stat.S_IMODE(src.stat().st_mode)
-            previous_mode = (
-                stat.S_IMODE(dest.stat().st_mode)
-                if dest.is_file() and not dest.is_symlink()
-                else None
-            )
             shutil.copy2(src, staging)
-            if previous_mode is not None:
-                staging.chmod(_updated_regular_file_mode(previous_mode, source_mode))
+        _settle_access(staging, dest, dest.parent.stat())
         if os.path.lexists(dest):
             dest.rename(backup)
         try:
@@ -656,6 +681,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
         if replace:
             shutil.copymode(shipped, prepared)
             drop_other_access(prepared)
+            _keep_installed_access(prepared, config)
         _preflight_distribution(target, entries, manifest, installing, Path(tmp))
         fresh = not target.exists()
         if installing and fresh:
@@ -712,7 +738,8 @@ def _copy_non_config_entries(entries, target: Path) -> None:
         _real_dir(target, _CRON_STORE_REL[:-1])
         _merge_cron_store(cron_store, target)
 
-    for src, rel_parts in entries:
+    # The shipped manifest goes last: it has no ``source``, which a retry after a failure here needs.
+    for src, rel_parts in sorted(entries, key=lambda entry: entry[1] == (MANIFEST_FILENAME,)):
         if rel_parts == _CRON_STORE_REL:
             continue
         if len(rel_parts) == 1:

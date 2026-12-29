@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import stat
 from pathlib import Path
 
 import pytest
 
+from hermes_cli import profile_distribution as pd
 from hermes_cli.profile_distribution import (
+    DistributionError,
     DistributionManifest,
     MANIFEST_FILENAME,
     install_distribution,
@@ -212,3 +216,166 @@ def test_update_new_regular_files_keep_source_modes(profile_env):
 
     assert stat.S_IMODE((plan.target_dir / new_private.name).stat().st_mode) == 0o600
     assert stat.S_IMODE((plan.target_dir / new_executable.name).stat().st_mode) == 0o755
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def _installed_package(root: Path) -> tuple[Path, Path]:
+    """``(source, installed)`` of the skill package ``pkg`` with a file and a subdirectory."""
+    staged = _make_staging_dir(root, "src")
+    source = staged / "skills/pkg"
+    (source / "sub").mkdir(parents=True)
+    for name in ("SKILL.md", "sub/a.md"):
+        (source / name).write_text("old\n", encoding="utf-8")
+        (source / name).chmod(0o644)
+    target = install_distribution(str(staged), name="target").target_dir
+    return source, target / "skills/pkg"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 0)() == 0, reason="root may search every directory")
+def test_update_passes_a_directory_it_may_not_search(profile_env):
+    source, package = _installed_package(profile_env)
+    (package / "sub").chmod(0o600)
+    (source / "sub/a.md").write_text("new\n", encoding="utf-8")
+
+    update_distribution("target")
+
+    for leftover in package.parent.glob(".hermes-dist/pkg.old-*/sub"):
+        leftover.chmod(0o700)  # the old copy could not be removed; let the test's temp dir go
+    assert _mode(package / "sub") == 0o700
+    assert (package / "sub/a.md").read_text(encoding="utf-8") == "new\n"
+    assert _mode(package / "sub/a.md") == 0o644
+
+
+@pytest.fixture
+def team_gid(tmp_path) -> int:
+    """A group this account belongs to that new files do not get by default."""
+    probe = tmp_path / "group-probe"
+    probe.touch()
+    for gid in getattr(os, "getgroups", list)():
+        if gid != probe.stat().st_gid:
+            with contextlib.suppress(OSError):  # a group this user namespace does not map
+                os.chown(probe, -1, gid)
+                return gid
+    pytest.skip("this account can give files to one group only")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("skills_mode", [0o770, 0o2770])
+def test_update_keeps_entries_shared_with_a_team_in_the_teams_group(profile_env, team_gid, skills_mode):
+    source, package = _installed_package(profile_env)
+    skills = package.parent
+    soul = skills.parent / "SOUL.md"
+    shared = {soul: 0o660, skills: skills_mode, package: 0o2770, package / "SKILL.md": 0o640, package / "sub": 0o770,
+              package / "sub/a.md": 0o660}
+    for path, mode in shared.items():
+        os.chown(path, -1, team_gid)
+        path.chmod(mode)
+    (source / "new/deep").mkdir(parents=True)
+    (source.parent / "added").mkdir()
+    for path in (source / "new", source / "new/deep", source.parent / "added"):
+        path.chmod(0o755)
+    (source.parent / "added/SKILL.md").write_text("new\n", encoding="utf-8")
+    (source / "new/deep/b.md").write_text("new\n", encoding="utf-8")
+
+    for _ in range(2):
+        update_distribution("target")
+
+        assert {path: (_mode(path), path.stat().st_gid) for path in shared} == {
+            path: (mode, team_gid) for path, mode in shared.items()}
+        # The package is setgid, so what the update adds to it is the team's too.
+        assert {path.stat().st_gid for path in (package / "new").rglob("*")} == {team_gid}
+        assert [_mode(package / name) for name in ("new", "new/deep")] == [0o2755] * 2
+        in_team = (skills / "added/SKILL.md").stat().st_gid == team_gid
+        assert (in_team, _mode(skills / "added")) == ((True, 0o2755) if skills_mode & stat.S_ISGID else (False, 0o755))
+
+
+@pytest.mark.platforms("posix")
+def test_update_never_gives_the_teams_access_to_another_group(profile_env, team_gid, monkeypatch):
+    source, package = _installed_package(profile_env)
+    soul = package.parent.parent / "SOUL.md"
+    for path, mode in ((soul, 0o664), (package, 0o2770), (package / "SKILL.md", 0o600)):
+        os.chown(path, -1, team_gid)
+        path.chmod(mode)
+    (source / "SKILL.md").chmod(0o755)
+    monkeypatch.setattr(pd, "_chown", lambda *a: False)  # no longer a member of the team
+
+    update_distribution("target")
+
+    assert [_mode(path) for path in (soul, package, package / "SKILL.md")] == [0o604, 0o700, 0o700]
+
+
+@pytest.fixture
+def owned_by_another(monkeypatch):
+    """Installed entries look like another account's and group's; returns the ownership changes asked for."""
+    real, asked = pd._installed_stat, []
+
+    def other_owner(path):
+        st = real(path)
+        return st and os.stat_result((*st[:4], st.st_uid + 1, st.st_gid + 1, *st[6:]))
+
+    monkeypatch.setattr(pd, "_installed_stat", other_owner)
+    monkeypatch.setattr(pd, "_chown", lambda path, uid, gid: asked.append((path, uid, gid)) or True)
+    return asked
+
+
+@pytest.mark.platforms("posix")
+def test_update_returns_replaced_entries_to_their_owner(profile_env, owned_by_another):
+    source, package = _installed_package(profile_env)
+    (package / "SKILL.md").chmod(0o600)
+    (source / "new.md").write_text("new\n", encoding="utf-8")
+    owned_by_another.clear()
+
+    update_distribution("target", force_config=True)
+
+    owner = os.geteuid() + 1
+    given = {path.name.split(".staging-")[0] for path, uid, gid in owned_by_another if (uid, gid) == (owner, -1)}
+    assert {"pkg", "SKILL.md", "sub", "a.md", "SOUL.md", "config.yaml"} <= given
+    assert "new.md" not in given
+    assert _mode(package / "SKILL.md") == 0o600
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(
+    ("mode", "group_kept", "replaced"),
+    [(0o600, True, False), (0o640, False, False), (0o640, True, True), (0o604, False, True)],
+)
+def test_update_does_not_lock_the_owner_out(
+    profile_env, owned_by_another, monkeypatch, mode, group_kept, replaced
+):
+    # The manifest is listed first: a refused update must not leave the shipped one, which has no source.
+    manifest = DistributionManifest(name="src", distribution_owned=[MANIFEST_FILENAME, "SOUL.md"])
+    staged = _make_staging_dir(profile_env, "src", manifest=manifest)
+    target = install_distribution(str(staged), name="target").target_dir
+    (target / "SOUL.md").chmod(mode)
+    (staged / "SOUL.md").write_text("new\n", encoding="utf-8")
+    monkeypatch.setattr(pd, "_chown", lambda path, uid, gid: uid == -1 and group_kept)
+
+    if replaced:
+        update_distribution("target")
+    else:
+        with pytest.raises(DistributionError, match="belongs to another account"):
+            update_distribution("target")
+
+    assert ((target / "SOUL.md").read_text(encoding="utf-8") == "new\n") is replaced
+    assert _mode(target / "SOUL.md") == mode
+    assert not list(target.glob(".hermes-dist*"))
+    assert read_manifest(target).source == str(staged)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("mode", [0o600, 0o660])
+def test_forced_config_keeps_its_mode(profile_env, mode):
+    staged = _make_staging_dir(profile_env, "src")
+    (staged / "config.yaml").chmod(0o644)
+    config = install_distribution(str(staged), name="target").target_dir / "config.yaml"
+    config.chmod(mode)
+    (staged / "config.yaml").write_text("model:\n  model: other\n", encoding="utf-8")
+
+    update_distribution("target", force_config=True)
+
+    assert "other" in config.read_text(encoding="utf-8")
+    assert _mode(config) == mode

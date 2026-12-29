@@ -191,7 +191,9 @@ before you first open Canary. Keep the archive private because it includes
 credentials.
 
 The default home is `~/.hermes/` on macOS and Linux and `%LOCALAPPDATA%\hermes\`
-on Windows. If you set `HERMES_HOME`, the backup uses that directory instead.
+on Windows, or the location set in `HERMES_HOME`. The backup covers
+that home and its named profiles, not just the active one. It skips folders
+that are symlinks or Windows junctions, so back up linked profiles separately.
 On an older Windows installation that still keeps its data in
 `%USERPROFILE%\.hermes\`, set it in PowerShell before running the backup:
 `$env:HERMES_HOME = "$env:USERPROFILE\.hermes"`.

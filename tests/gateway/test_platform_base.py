@@ -644,19 +644,22 @@ class TestMediaDeliveryDefaultMode:
     @pytest.mark.parametrize("strict", ["0", "1"])
     def test_a_credential_store_inside_an_allowed_folder_is_not_delivered(self, tmp_path, monkeypatch, strict):
         """An operator folder that contains the Hermes home trusts the files in it, not its credential
-        stores: neither a ``MEDIA:`` tag nor a bare path in the reply attaches one."""
+        stores and chat history: neither a ``MEDIA:`` tag nor a bare path in the reply attaches one."""
         self._patch_roots(monkeypatch)
         hermes_dir = tmp_path / "home" / ".hermes"
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setenv("HERMES_HOME", str(hermes_dir))
         monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_dir)
         monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_dir)
+        # The folder lies below a denied system prefix, as a home in /var/lib does: it stays allowed.
+        monkeypatch.setattr("gateway.platforms.base._MEDIA_DELIVERY_DENIED_PREFIXES", (str(tmp_path),))
         monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
         monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", strict)
 
-        stores = ["auth.json", "vault/vault.json", "platforms/whatsapp/session/creds.json",
-                  "profiles/beta/mcp-tokens/github.json"]
-        ordinary = ["report.pdf", "profiles/beta/notes.json"]
+        stores = ["auth.json", "auth.json.corrupt", "vault/vault.json", "platforms/whatsapp/session/creds.json",
+                  "profiles/beta/mcp-tokens/github.json", "config.yaml", "state.db", "sessions/a.json",
+                  "profiles/beta/state.db"]
+        ordinary = ["report.pdf", "profiles/beta/notes.json", "cache/images/a.png"]
         for rel in stores + ordinary:
             path = hermes_dir / rel
             path.parent.mkdir(parents=True, exist_ok=True)

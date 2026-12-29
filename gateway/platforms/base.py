@@ -28,11 +28,10 @@ from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
-from agent.file_safety import is_project_env_basename
+from agent.file_safety import get_read_block_error, is_project_env_basename
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy as _should_bypass_proxy
-from agent.file_safety import get_read_block_error
 
 logger = logging.getLogger(__name__)
 
@@ -861,17 +860,16 @@ def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> 
         return None
 
 
-def _path_under_denied_prefix(resolved: Path) -> bool:
+def _path_under_denied_prefix(resolved: Path, homes: Optional[list[Path]] = None) -> bool:
     """True if ``resolved`` lives under a deny-listed system path — except a denied prefix that
     IS the running user's own home: ``/root`` is listed so a non-root gateway can't deliver
     another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``.
-    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries)."""
+    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries). ``homes``: only entries in these count."""
     home = _resolve_path(Path(os.path.expanduser("~")))
     for denied in _media_delivery_denied_paths():
-        resolved_denied = _resolve_path(denied, expand=True)
-        if resolved_denied is None:
-            continue
-        if deny_path_under(resolved, resolved_denied) and resolved_denied != home:
+        counts = not homes or any(_path_is_within(denied, root) for root in homes)
+        resolved_denied = _resolve_path(denied, expand=True) if counts else None
+        if resolved_denied and deny_path_under(resolved, resolved_denied) and resolved_denied != home:
             return True
     return False
 
@@ -1045,7 +1043,9 @@ def _delivery_verdict(resolved: Path) -> Optional[bool]:
         return False
     for root in _media_delivery_allowed_roots():
         if (resolved_root := _resolve_path(root, expand=True)) and _path_is_within(resolved, resolved_root):
-            return True
+            # A folder that holds a whole Hermes home trusts its files, not its stores and chat history.
+            homes = [h for h in _credential_home_roots() if (at := _resolve_path(h)) and _path_is_within(at, resolved_root)]
+            return not (homes and _path_under_denied_prefix(resolved, homes))
     return False if _path_under_denied_prefix(resolved) else None
 
 

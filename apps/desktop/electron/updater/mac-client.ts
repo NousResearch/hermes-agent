@@ -24,7 +24,7 @@ import {
   unverifiedStateCompat
 } from '../state-compat-guard'
 
-import { sameBaseCanaryFloorVersion } from './canary-version'
+import { isNewerSameBaseCanary, sameBaseCanaryFloorVersion } from './canary-version'
 import type { ChannelTarget } from './channel'
 import { verifyChannelDownload } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
@@ -283,9 +283,11 @@ export function createMacStrategy(
     // The validated channel sequence may authorize a reinstall at equal SemVer,
     // so keep the neutral comparison base. Preserve the real package version as
     // an independent floor: admitted, correctly signed stale bytes are never an
-    // installable update.
+    // installable update. Canaries of one base compare equal, so their stamps decide.
     updater.isUpdateSupported = async updateInfo =>
-      compare(updateInfo.version, installedVersion) >= 0 && (await supportsUpdate(updateInfo))
+      compare(updateInfo.version, installedVersion) >= 0 &&
+      !isNewerSameBaseCanary(updateInfo.version, installedVersion) &&
+      (await supportsUpdate(updateInfo))
     Object.defineProperty(updater, 'currentVersion', {
       value: new SemVer('0.0.0'),
       configurable: true,

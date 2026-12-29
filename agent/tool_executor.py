@@ -63,12 +63,7 @@ from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforc
 from tools.context import bound_call_abandoned, bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
 from tools.context import set_interrupt as _set_interrupt
 from tools.tool_binding import tool_call_scope
-from tools.results import (
-    result_environment,
-    maybe_persist_tool_result,
-    enforce_turn_budget,
-    extract_persisted_path,
-)
+from tools.results import result_environment, maybe_persist_tool_result, enforce_turn_budget, extract_persisted_path
 from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
 
@@ -482,6 +477,11 @@ class _ConcurrentToolAuthorizationGate:
     of the human wait (``approval.gate.human_wait_seconds``), NOT as gate residency —
     residency-based exclusion let a wedged plugin keep the deadline from ever firing.
 
+    Serialization keeps concurrent approval prompts from interleaving on the user's screen. The acquire is
+    BOUNDED: a worker wedged inside the gate (a hanging ``pre_tool_call`` plugin, or an approval round-trip
+    to a client that went away) must not park every other worker forever. On expiry the worker runs its
+    prompt unserialized — worst case is interleaved prompts, strictly better than permanent starvation (same
+    tradeoff as the start-order gate, #79705).
     Gate residency is arbitrary code — using it as the exclusion signal let a wedged plugin grow the
     exclusion 1:1 with wall clock, keeping the batch deadline's ``remaining`` constant so it never fired and
     the turn hung forever (#79719). A wedged plugin now contributes nothing to the exclusion and the batch

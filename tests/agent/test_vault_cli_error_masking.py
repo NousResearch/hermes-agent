@@ -19,8 +19,12 @@ OP_TOKEN = "ops_tokTEST_0123456789"
 OP_SESSION = "sessTEST987654321"
 OP_CONNECT = "connectTEST987654321"
 PROJECT = "11111111-1111-1111-1111-111111111111"
-# How the CLI writes the token: as is, coloured, or with a colour change inside it.
-SPELLINGS = {"plain": "{t}", "coloured": "\x1b[31m{t}\x1b[0m", "split": "{a}\x1b[0m\x1b[1m{b}"}
+# How the CLI writes the token: as is, coloured, or with a complete control sequence inside it.
+SPELLINGS = {
+    "plain": "{t}", "coloured": "\x1b[31m{t}\x1b[0m", "split": "{a}\x1b[0m\x1b[1m{b}",
+    "charset": "{a}\x1b(B\x1b[m{b}", "csi-8bit": "{a}\x9b0m{b}", "osc-8bit": "{a}\x9d0;title\x9c{b}",
+    "dcs": "{a}\x1bP1$r0m\x1b\\{b}", "dcs-8bit": "{a}\x901$r0m\x9c{b}",
+}
 
 pytestmark = pytest.mark.platforms("linux", "macos")  # the stand-in CLI is a shebang script
 
@@ -31,6 +35,7 @@ def _cli(tmp_path, name, names, spelling, *, before="", after=""):
     script.write_text(
         f"#!{sys.executable}\nimport os, sys\n"
         f"shown = [({SPELLINGS[spelling]!r}).format(t=v, a=v[:9], b=v[9:]) for v in map(os.environ.get, {names!r}) if v]\n"
+        f"sys.stderr.reconfigure(encoding='utf-8')\n"
         f"sys.stderr.write({before!r} + ' '.join(shown) + {after!r} + '\\n')\nsys.exit(1)\n", encoding="utf-8")
     script.chmod(0o755)
     return script
@@ -84,6 +89,16 @@ def test_op_whoami_error_masks_every_credential(op_env, tmp_path, spelling):
     assert op_cli._probe_whoami(binary, "").detail == "[ERROR] *** *** ***"
     # A candidate token replaces the ambient one, and the probe leaves the Connect token out.
     assert op_cli._probe_whoami(binary, "", token_value="ops_candidate_0123").detail == "[ERROR] *** ***"
+
+
+@pytest.mark.parametrize("start", ["\x1b]", "\x9d"])
+def test_op_errors_drop_an_unterminated_title_sequence_inside_a_token(monkeypatch, tmp_path, start):
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", OP_TOKEN)
+    monkeypatch.setitem(SPELLINGS, "cut-osc", "{a}" + start + "0;{b}")
+    binary = _cli(tmp_path, "op", ["OP_SERVICE_ACCOUNT_TOKEN"], "cut-osc")
+    _, warnings = op.fetch_onepassword_secrets(references={"FOO_KEY": "op://v/i/f"}, binary=binary, use_cache=False)
+    for shown in (warnings[0], op_cli._probe_whoami(binary, "").detail):
+        assert OP_TOKEN[:9] in shown and OP_TOKEN[9:] not in shown
 
 
 def test_only_credentials_are_masked():

@@ -152,7 +152,7 @@ def _run_op_read(op: Path, reference: str, *, account: str = "", token_value: st
                    timeout_message=f"op read timed out after {_OP_RUN_TIMEOUT}s for {reference!r}", stdin=None)
 
     if proc.returncode != 0:
-        err = mask_cli_auth(_scrub(proc.stderr or ""), env)[:200]
+        err = _scrub(mask_cli_auth(proc.stderr or "", env))[:200]
         if err:
             raise RuntimeError(f"op read failed for {reference!r}: {err}")
         raise RuntimeError(f"op read exited {proc.returncode} for {reference!r}")

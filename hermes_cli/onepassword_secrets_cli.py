@@ -432,7 +432,7 @@ def _probe_whoami(binary: Path, account: str, *, token_value: str = "") -> _Whoa
     except OSError as exc:
         return _WhoamiProbe(ran=False, detail=str(exc))
     if res.returncode != 0:
-        err = mask_cli_auth(op_src._scrub(res.stderr or ""), env).replace("\n", " ")[:200]
+        err = op_src._scrub(mask_cli_auth(res.stderr or "", env)).replace("\n", " ")[:200]
         return _WhoamiProbe(detail=err or f"op whoami exited {res.returncode}")
     return _WhoamiProbe(identity=(res.stdout or "").strip().replace("\n", " ")[:120] or "authenticated")
 

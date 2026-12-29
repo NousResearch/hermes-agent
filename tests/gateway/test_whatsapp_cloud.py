@@ -431,18 +431,15 @@ class TestWebhookReplay:
         assert adapter.handle_message.await_count == 5
 
     @pytest.mark.asyncio
-    async def test_redelivery_after_a_reconnect_is_dropped(self):
-        """The runner's reconnect builds a new adapter and seeds it from the one it replaces."""
-        from gateway.platforms.helpers import carry_inbound_dedup
+    async def test_redelivery_days_later_is_dropped(self, monkeypatch):
+        """Meta retries for up to 7 days, far past the shared cache's default lifetime."""
+        from gateway.platforms import helpers
 
-        before, after = self._live_adapter(), self._live_adapter()
-        await self._deliver(before, id="wamid.once")
-        carry_inbound_dedup(before, after)
-        await self._deliver(after, id="wamid.once")
-        await self._deliver(after, id="wamid.next")
-
-        before.handle_message.assert_awaited_once()
-        assert [c.args[0].message_id for c in after.handle_message.await_args_list] == ["wamid.next"]
+        adapter, later = self._live_adapter(), time.time() + 6 * 86400
+        await self._deliver(adapter, id="wamid.once")
+        monkeypatch.setattr(helpers, "time", MagicMock(time=lambda: later))
+        await self._deliver(adapter, id="wamid.once")
+        adapter.handle_message.assert_awaited_once()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("age_days, admitted", [(0, True), (7, True), (9, False)])

@@ -39,6 +39,7 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from gateway.platforms.helpers import carry_inbound_dedup
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
@@ -910,9 +911,8 @@ class GatewayPlatformReconcileMixin:
         plan = PlatformPlan((), tuple(p for p, _, _ in items), ())
         if plan:
             self._primary_platform_plan = plan
-            for platform in plan.restart:
-                await self._retire_primary_platform(platform)
-            await self._hot_start_primary_platforms(items)
+            replaced = {platform: await self._retire_primary_platform(platform) for platform in plan.restart}
+            await self._hot_start_primary_platforms(items, replaced=replaced)
         return plan
 
     async def _apply_primary_platform_plan(self, reason: str) -> tuple:
@@ -938,21 +938,23 @@ class GatewayPlatformReconcileMixin:
         self._primary_platform_plan = plan  # what a ``pending`` verb answer reports while this runs
         logger.info("Platform reconcile (%s): start=%s restart=%s stop=%s", reason,
                     [p.value for p in plan.start], [p.value for p in plan.restart], [p.value for p in plan.stop])
-        for platform in (*plan.stop, *plan.restart):
-            await self._retire_primary_platform(platform)
+        replaced = {platform: await self._retire_primary_platform(platform) for platform in (*plan.stop, *plan.restart)}
         for platform in plan.stop:
             built.pop(platform, None)
             if platform in fresh.platforms:
                 self.config.platforms[platform] = fresh.platforms[platform]  # ty: ignore[missing-attribute]
             else:
                 self.config.platforms.pop(platform, None)  # ty: ignore[missing-attribute]
-        await self._hot_start_primary_platforms([(p, *wanted[p]) for p in (*plan.restart, *plan.start)])
+        await self._hot_start_primary_platforms([(p, *wanted[p]) for p in (*plan.restart, *plan.start)],
+                                                replaced=replaced)
 
-    async def _hot_start_primary_platforms(self, items: list, deps_verdicts: Optional[dict] = None) -> None:
+    async def _hot_start_primary_platforms(self, items: list, deps_verdicts: Optional[dict] = None,
+                                           replaced: Optional[dict] = None) -> None:
         """Boot's prepare -> connect -> publish-or-queue path for platforms started mid-run. Under multiplex
         the whole create/connect runs in the default profile's scope: its adapters read their secrets
         there, and ``os.environ`` still holds the boot-time values. *deps_verdicts* reach these adapter
-        builds only (see :meth:`_create_adapter_off_loop_deps`)."""
+        builds only (see :meth:`_create_adapter_off_loop_deps`). *replaced*: platform -> the adapter a
+        rebuild took down, whose dedup caches seed the new one as on a reconnect."""
         from contextlib import nullcontext
         from gateway.run import _async_profile_runtime_scope, _dispose_unused_adapter
         scope = (_async_profile_runtime_scope(self._primary_platform_home()) if self._multiplex_on()
@@ -968,6 +970,7 @@ class GatewayPlatformReconcileMixin:
                                                                   deps_verdicts=deps_verdicts)
                     if adapter is None:
                         continue
+                    carry_inbound_dedup((replaced or {}).get(platform), adapter)
                     if self._primary_claim_refused(platform, adapter):
                         await _dispose_unused_adapter(adapter)
                         continue
@@ -1078,20 +1081,21 @@ class GatewayPlatformReconcileMixin:
                 return True
         return False
 
-    async def _retire_primary_platform(self, platform) -> None:
+    async def _retire_primary_platform(self, platform) -> Any:
         """Take one primary platform down: drop its reconnect slot (an attempt already in flight finds
         its slot gone and discards what it built), let the turns this adapter answers finish, then tear
-        the adapter down. Nothing else is touched."""
+        the adapter down. Nothing else is touched. Returns the retired adapter, or None."""
         (getattr(self, "_failed_platforms", None) or {}).pop(platform, None)
         adapter = self.adapters.get(platform)
         if adapter is None:
-            return
+            return None
         await self._await_adapter_turns(platform, adapter)
         if self.adapters.get(platform) is adapter:
             self.adapters.pop(platform, None)
         await self._bounded_adapter_teardown(adapter, platform)
         self._update_platform_runtime_status(platform.value, platform_state="disabled",
                                              error_code=None, error_message=None)
+        return adapter
 
     def _note_secondary_build(self, profile_name: str, platform, build_print: BuildPrint) -> None:
         prints = getattr(self, "_profile_build_prints", None)
@@ -1132,8 +1136,9 @@ class GatewayPlatformReconcileMixin:
                     configs[profile_name].platforms[platform] = fresh.platforms[platform]
                 else:
                     configs[profile_name].platforms.pop(platform, None)
+        replaced: dict = {}
         if wanted is not None:
-            await self._retire_stale_profile_platforms(profile_name, profile_home, wanted, claimed, among=among)
+            replaced = await self._retire_stale_profile_platforms(profile_name, profile_home, wanted, claimed, among=among)
         multiplex = self._multiplex_on()  # ty: ignore[missing-attribute]
         profile_map = self._profile_adapters.setdefault(profile_name, {})  # ty: ignore[missing-attribute]
         checkpoint = batch.checkpoint()
@@ -1147,6 +1152,7 @@ class GatewayPlatformReconcileMixin:
                     profile_name, profile_home, platform, platform_config, multiplex, profile_map,
                     defer_install=batch.defer_installs)
                 if adapter is not None:
+                    carry_inbound_dedup(replaced.get(platform), adapter)
                     self._stage_or_defer_adapter(  # ty: ignore[missing-attribute]
                         _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch)
         except BaseException:
@@ -1154,11 +1160,11 @@ class GatewayPlatformReconcileMixin:
             raise
 
     async def _retire_stale_profile_platforms(self, profile_name: str, profile_home: Path, wanted: dict,
-                                              claimed: dict, *, among: Optional[set] = None) -> None:
+                                              claimed: dict, *, among: Optional[set] = None) -> dict:
         """Retire live adapters whose platform is no longer *wanted* (platform -> build print) or whose print
         changed; :meth:`_execute_secondary_plan` then builds whatever is missing (the restart's second
         half). A retired adapter's claims leave ``claimed``: its own rebuild is not a duplicate. *among*:
-        judge only these platforms."""
+        judge only these platforms. Returns platform -> retired adapter."""
         profile_map = self._profile_adapters.get(profile_name) or {}
         queued = (getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}
         built = (getattr(self, "_profile_build_prints", None) or {}).setdefault(profile_name, {})
@@ -1170,12 +1176,14 @@ class GatewayPlatformReconcileMixin:
         if plans is None:
             plans = self._profile_platform_plans = {}
         plans[profile_name] = plan
+        retired = {}
         for platform in (*plan.stop, *plan.restart):
-            await self._retire_secondary_platform(profile_name, profile_home, platform, queued, claimed)
+            retired[platform] = await self._retire_secondary_platform(profile_name, profile_home, platform, queued, claimed)
             built.pop(platform, None)
             logger.info("Platform reconcile: %s %s (profile: %s)", platform.value,
                         "restarting" if platform in plan.restart else "stopped", profile_name)
         self._disown_removed_secondary_bots(profile_name, wanted, among)
+        return retired
 
     def _disown_removed_secondary_bots(self, profile_name: str, wanted: dict, among: Optional[set] = None) -> None:
         """The profile's bot ownership outlives a disconnect (cron and delivery keep its routed homes off
@@ -1193,7 +1201,7 @@ class GatewayPlatformReconcileMixin:
             else:
                 self._disown_secondary_platform(profile_name, platform)  # ty: ignore[missing-attribute]
 
-    async def _retire_secondary_platform(self, profile_name, profile_home, platform, queued, claimed) -> None:
+    async def _retire_secondary_platform(self, profile_name, profile_home, platform, queued, claimed) -> Any:
         from gateway.run import _profile_runtime_scope
         task = queued.pop(platform, None)
         if isinstance(task, asyncio.Task) and not task.done():
@@ -1214,7 +1222,7 @@ class GatewayPlatformReconcileMixin:
         profile_map = self._profile_adapters.get(profile_name) or {}
         adapter = profile_map.get(platform)
         if adapter is None:
-            return
+            return None
         await self._await_adapter_turns(platform, adapter)
         if profile_map.get(platform) is adapter:
             profile_map.pop(platform, None)
@@ -1230,6 +1238,7 @@ class GatewayPlatformReconcileMixin:
             self._release_secondary_claims(profile_name, platform, adapter)
         self._update_platform_runtime_status(f"{profile_name}:{platform.value}", platform_state="disabled",
                                              error_code=None, error_message=None)
+        return adapter
 
     async def _await_adapter_turns(self, platform, adapter) -> None:
         """Wait until no in-flight turn is answered by ``adapter`` (the bot that received it, whatever

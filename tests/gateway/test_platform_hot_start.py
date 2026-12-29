@@ -542,7 +542,7 @@ class _FileDrivenPrimary:
         for _ in range(self.rng.randrange(8) if self.rng is not None else 0):
             await asyncio.sleep(0)  # let the racing reconciles and asks interleave differently per seed
 
-    async def _hot_start(self, items):
+    async def _hot_start(self, items, **_kwargs):
         await self._interleave()
         for platform, _config, build_print in items:
             self.runner._primary_build_prints[platform] = build_print
@@ -1123,7 +1123,7 @@ def test_a_value_edited_while_the_gateway_boots_restarts_the_adapter_built_befor
         retired.append(platform)
         runner.adapters.pop(platform, None)
 
-    async def _hot_start(items):
+    async def _hot_start(items, **_kwargs):
         started.extend(platform for platform, *_rest in items)
 
     runner._retire_primary_platform = _retire
@@ -1146,7 +1146,7 @@ def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_
     assert "latechat" not in {p.value for p in runner.config.platforms}
     started: list[str] = []
 
-    async def _hot_start(items):
+    async def _hot_start(items, **_kwargs):
         started.extend(platform.value for platform, *_rest in items)
 
     runner._hot_start_primary_platforms = _hot_start

@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import httpx
 import pytest
 
-from hermes_cli.mcp_config import cmd_mcp_add, cmd_mcp_get, cmd_mcp_list, cmd_mcp_test
+from hermes_cli.mcp_config import cmd_mcp_add, cmd_mcp_get, cmd_mcp_list, cmd_mcp_test, redact_mcp_probe_text
 from hermes_cli.mcp_picker import load_picker_servers
 from tests.tools.mcp.fixtures import reset_mcp_state
 from tools.mcp.errors import _make_http_rejection_recorder
@@ -99,11 +99,12 @@ def test_a_recorded_http_rejection_hides_the_path_value() -> None:
 
 
 @pytest.mark.parametrize("segment", [
-    "3f2b8c1e-7a4d-4e9b-a1c6-5d0f2e8b9a47",
+    "30418275-9264-4173-8605-71529380461e",
     "9f86d081884c7d659a2feaa0c55ad015",
     "k3Jx-Qz8_Lm2-Vb7n-Tr5w-Yp9c-Hd4s",
+    "kJxQ-zLmVb-nTrwY-pcHds-QwErT",
     "tok_4f9a2c7e1b8d3a6f5c0e",
-], ids=["uuid", "hex", "urlsafe-with-dashes", "prefixed"])
+], ids=["uuid", "hex", "urlsafe-with-dashes", "urlsafe-letters", "prefixed"])
 def test_a_generated_path_segment_is_masked(hermes_home, capsys, segment: str) -> None:
     hermes_home.write_config({"mcp_servers": {"s": {"url": f"https://mcp.example.test/api/{segment}/sse", "enabled": False}}})
     assert _listed_targets(capsys)["s"] == "https://mcp.example.test/api/***/sse"
@@ -115,9 +116,17 @@ def test_a_generated_path_segment_is_masked(hermes_home, capsys, segment: str) -
     "https://mcp.example.test:8443/api/v2/mcp/",
     "https://mcp.example.test/acme-team-workspace-production-2024/mcp",
     "https://mcp.example.test/projects/12345678901234567890/mcp",
+    "https://mcp.example.test/org_acme/project_alpha_2_production/report_2024_final_v2.json",
+    "https://mcp.example.test/workspaces/Acme-Corp-Production-2024-Workspace/mcp",
+    "https://mcp.example.test/api_v2_beta_v3_endpoint_name/streamableHttpEndpointName",
     "https://mcp.example.test/modelcontextprotocol/streamable_http_endpoint",
     "http://[::1]:9000/mcp",
 ])
 def test_a_readable_path_stays_as_written(hermes_home, capsys, url: str) -> None:
     hermes_home.write_config({"mcp_servers": {"s": {"url": url, "enabled": False}}})
     assert _listed_targets(capsys)["s"] == url
+
+
+def test_text_around_a_masked_url_stays() -> None:
+    shown = redact_mcp_probe_text(f"refused (see https://m.test/s/{_OPAQUE}). Retry 'https://m.test/{_OPAQUE}/sse', then ask.")
+    assert shown == "refused (see https://m.test/s/***). Retry 'https://m.test/***/sse', then ask."

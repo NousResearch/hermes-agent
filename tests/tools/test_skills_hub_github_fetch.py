@@ -105,3 +105,81 @@ def test_directory_path_is_not_read_as_a_skill_document(monkeypatch):
     monkeypatch.setattr(GitHubSource, "_github_get", lambda self, url, **_kw: listing)
     source = GitHubSource(auth=MagicMock(spec=GitHubAuth))
     assert source._fetch_file_content("owner/repo", "demo") is None
+
+
+def _serve_skill(monkeypatch, tree, bodies):
+    """A GitHubSource over a fake GitHub; returns it with the list of paths whose bytes were requested."""
+    requested = []
+
+    def fake_get(url, **_kw):
+        path = url.split("/contents/", 1)[-1] if "/contents/" in url else url.split("/", 6)[-1]
+        requested.append(path)
+        return httpx.Response(200, content=bodies[path]) if path in bodies else httpx.Response(404)
+
+    monkeypatch.setattr(hub, "_skills_hub_http_get", fake_get)
+    auth = MagicMock(spec=GitHubAuth)
+    auth.get_headers.return_value = {}
+    source = GitHubSource(auth)
+    monkeypatch.setattr(source, "_get_repo_tree", lambda _repo: tree and ("main", tree))
+    if tree:
+        source._tree_revisions["owner/repo"] = "c" * 40
+    return source, requested
+
+
+def _blobs(sizes, base="skills/demo/"):
+    return [{"path": base + rel, "type": "blob", "mode": "100644", "size": size} for rel, size in sizes.items()]
+
+
+_MIB = 1024 * 1024
+_MD = b"---\nname: demo\ndescription: demo\n---\n\nSee `references/a.bin` and `references/b.bin`.\n"
+
+
+@pytest.mark.parametrize("sizes, limit", [
+    ({"SKILL.md": 9, "big.bin": 32 * _MIB + 1}, "per file"),
+    ({"SKILL.md": 32 * _MIB + 1}, "per file"),
+    ({"SKILL.md": 1, **{f"f{i}.bin": 32 * _MIB for i in range(8)}}, "in total"),
+    ({"SKILL.md": 9, **{f"f{i}": 1 for i in range(10_000)}}, "files (limit"),
+])
+@pytest.mark.parametrize("identifier", ["skills/demo", "demo", "elsewhere/demo"])
+def test_oversized_skill_directory_is_refused_before_any_download(monkeypatch, caplog, sizes, limit, identifier):
+    """The repository decides how much a mirrored skill directory holds; the tree lists every size, so a
+    directory over a limit is refused without requesting one file, however the identifier names it."""
+    base = "deep/er/demo/" if identifier == "elsewhere/demo" else "skills/demo/"
+    source, requested = _serve_skill(monkeypatch, _blobs(sizes, base), {base + "SKILL.md": _MD})
+    assert source.fetch(f"owner/repo/{identifier}") is None
+    assert not [path for path in requested if path.startswith(base)]
+    assert limit in caplog.text
+
+
+def test_skill_directory_at_the_limits_installs(monkeypatch):
+    """At the limits, with files that are never downloaded (dotfiles, neighbours) not counted."""
+    bodies = {"skills/demo/SKILL.md": _MD, **{f"skills/demo/f{i}": b"x" for i in range(9_999)}}
+    sizes = {"SKILL.md": 32 * _MIB, **{f"f{i}": 32 * _MIB if i < 6 else 1 for i in range(9_999)}}
+    sizes["f6"] += 256 * _MIB - sum(sizes.values())
+    tree = _blobs({".cache": 900 * _MIB, **sizes})
+    tree += _blobs({"huge.bin": 900 * _MIB}, "skills/other/")
+    # An unrelated oversized directory at the first place looked at does not hide the skill.
+    tree += _blobs({"huge.bin": 900 * _MIB}, "demo/")
+    source, _ = _serve_skill(monkeypatch, tree, bodies)
+    assert len(source.fetch("owner/repo/demo").files) == 10_000
+
+
+def test_limits_hold_without_a_repo_tree(monkeypatch, caplog):
+    """No tree means no sizes: the files fetched so far are counted, SKILL.md included."""
+    import tools.skills_hub_github as github
+    monkeypatch.setattr(github, "_MAX_SKILL_FILE_BYTES", 1000)
+    monkeypatch.setattr(github, "_MAX_SKILL_BYTES", 1500)
+    base = "skills/demo/"
+
+    def fetch(a, b, md=_MD):
+        source, requested = _serve_skill(monkeypatch, None, {
+            base + "SKILL.md": md, base + "references/a.bin": b"x" * a, base + "references/b.bin": b"x" * b})
+        return source.fetch("owner/repo/skills/demo"), requested
+
+    assert len(fetch(700, 700)[0].files) == 3
+    assert fetch(1001, 1)[0] is None and "per file" in caplog.text
+    assert fetch(750, 750)[0] is None and "in total" in caplog.text
+    refused, requested = fetch(1, 1, _MD + b"x" * 1000)
+    assert refused is None and not [path for path in requested if "references" in path]
+    monkeypatch.setattr(github, "_MAX_SKILL_FILES", 2)
+    assert fetch(1, 1)[0] is None and "files (limit" in caplog.text

@@ -832,6 +832,8 @@ hermes skills install openai/skills/k8s
 hermes skills tap add myorg/skills-repo
 ```
 
+Hermes refuses to install or update a GitHub skill whose directory has more than 10,000 files, a file over 32 MiB, or more than 256 MiB in total. `hermes logs` shows which limit was hit.
+
 **Category groupings (`skills.sh.json`).** A GitHub tap may ship a
 `skills.sh.json` file at its repo root following the
 [skills.sh schema](https://skills.sh/schemas/skills.sh.schema.json). Its

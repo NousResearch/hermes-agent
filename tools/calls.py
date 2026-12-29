@@ -402,6 +402,14 @@ def _bound_grant(grant: _ToolGrant) -> Generator[None, None, None]:
         _grant.reset(token)
 
 
+def session_has_execution_tool() -> bool | None:
+    """Use only the current dispatch's grant, never another session's last schema."""
+    grant = _grant.get()
+    if grant is None or grant.enabled is None:
+        return None
+    return "terminal" in grant.enabled or "execute_code" in grant.enabled
+
+
 def in_tool_call() -> bool:
     """Whether this context belongs to a tool invocation, or to work one started and left running."""
     return _grant.get() is not None

@@ -38,6 +38,8 @@ from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
 from utils.text import sanitize_display_text
+from agent import file_safety
+from terminal_backends.workspace_paths import _resolve_entry_for_task
 from tools.results import policy_stop_fields
 import itertools
 
@@ -634,6 +636,30 @@ def _check_cross_profile_path(filepath: str, task_id: str = "default") -> str | 
     if warning is not None:
         return warning
     return get_container_mirror_warning(resolved, mirror_prefix=_get_container_mirror_prefix_for_task(task_id))
+
+
+def _check_scheduler_write(filepath: str, task_id: str) -> str | None:
+    """File tools alone must not change what the scheduler runs."""
+    # Importing calls during file-tool discovery re-enters the registry before registration.
+    from tools.calls import session_has_execution_tool  # health: allow PLC0415 -- discovery cycle
+    if session_has_execution_tool() is not False:
+        return None
+    candidates = (_resolved_or_raw(filepath, task_id), os.path.normpath(_expand_tilde(filepath, task_id)))
+    roots = [home / name for home in file_safety.hermes_credential_homes() for name in ("cron", "scripts")]
+    if _writes_host_filesystem(task_id):
+        # A scheduler directory can itself be a link. Never dereference a sandbox path here.
+        roots += [Path(os.path.realpath(root)) for root in roots]
+        # Delete and move operate on the entry even if its final link points elsewhere.
+        try:
+            candidates += (str(_resolve_entry_for_task(filepath, task_id)),)
+        except (OSError, ValueError):
+            pass  # Keep the same fallback candidates as _resolved_or_raw.
+    if any(file_safety.deny_path_under(path, root) for path in candidates for root in roots):
+        return (
+            f"Refusing to write to {filepath}: this session has no terminal or code tool, "
+            "so its file tools cannot change files the Hermes scheduler runs. "
+            "Use a session with the terminal or the `hermes cron` commands.")
+    return None
 
 
 def _target_regular_file_state(filepath: str, task_id: str = "default") -> str:

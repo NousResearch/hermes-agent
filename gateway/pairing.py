@@ -181,7 +181,7 @@ def _iter_live_gateway_adapters():
     from hermes_cli.profiles import get_active_profile_name
     active = get_active_profile_name()
     mapping = (getattr(runner, "_profile_adapters", None) or {}).get(active)
-    if mapping is None and active == getattr(runner, "_primary_profile_name", None):
+    if mapping is None and active in (getattr(runner, "_primary_profile_name", active), "custom"):
         mapping = getattr(runner, "adapters", None)
     for adapter in (mapping or {}).values():
         if adapter is not None:

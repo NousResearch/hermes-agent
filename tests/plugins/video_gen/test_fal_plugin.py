@@ -1188,3 +1188,25 @@ def test_catalog_correction_wire_values_match_vendor_enums():
     assert build("minimax-h3", resolution="480p")["resolution"] == "480P"
     assert build("minimax-h3-max", resolution="1080p")["resolution"] == "1080P"
     assert build("happy-wan-prime", resolution="4k")["resolution"] == "4k"
+
+
+def test_flux_3_max_payload_matches_declared_schema():
+    """FLUX 3 Max (fal post-train) declares `seed` and a plain int duration
+    enum on both endpoints and keeps aspect_ratio on i2v — unlike base FLUX 3,
+    whose schema has no seed. Keys must stay inside the live OpenAPI inputs."""
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload, _normalize_family_key
+
+    meta = FAL_FAMILIES["flux-3-max"]
+    declared = {"prompt", "image_url", "end_image_url", "duration", "seed", "aspect_ratio",
+                "generate_audio", "reasoning_level", "resolution"}
+    t2v = _build_payload(meta, prompt="x", image_url=None, duration=23, aspect_ratio="2:1",
+                         resolution="1080p", negative_prompt="ugly", audio=False, seed=7)
+    assert set(t2v) <= declared and "image_url" not in t2v
+    assert t2v["duration"] == 20 and isinstance(t2v["duration"], int)
+    assert (t2v["seed"], t2v["aspect_ratio"], t2v["generate_audio"]) == (7, "2:1", False)
+
+    i2v = _build_payload(meta, prompt="x", image_url="https://example.com/i.png", duration=6,
+                         aspect_ratio="9:16", resolution="720p", negative_prompt=None, audio=None, seed=None)
+    assert set(i2v) <= declared and i2v["aspect_ratio"] == "9:16"
+    assert _normalize_family_key("blackforestlabs/flux-3-max") == "flux-3-max"
+    assert _normalize_family_key("blackforestlabs/flux-3") == "flux-3"

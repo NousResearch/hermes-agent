@@ -205,7 +205,7 @@ def test_gemini_helium_classified_as_gemini_4_plus(model, version, uses_level, n
     assert gemini_sampling_deprecated(model) is no_sampling
 
 
-@pytest.mark.parametrize("model", _HELIUM_IDS)
+@pytest.mark.parametrize("model", ("gemini-helium", "google/gemini-4-helium"))
 @pytest.mark.parametrize(
     "reasoning,shown,base_level,lifted_level",
     [

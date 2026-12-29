@@ -19,7 +19,7 @@ NONFINITE_TEXT = [
 def run(script, *args):
     result = subprocess.run(
         [sys.executable, str(SCRIPTS / script), *map(str, args)],
-        capture_output=True, text=True, encoding="utf-8", timeout=30,
+        capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
         env=dict(os.environ, LC_ALL="C", LANG="C"),
     )
     assert result.returncode == 0, result.stderr

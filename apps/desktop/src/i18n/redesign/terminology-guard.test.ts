@@ -82,6 +82,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.tokenTitle',
     'settings.gateway.tokenDesc',
     'settings.gateway.pasteSessionToken',
+    'settings.gateway.useTokenInstead',
     'settings.gateway.incompleteToken',
     'settings.gateway.incompleteTokenTest',
     'settings.gateway.signedOutMessage',
@@ -119,6 +120,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.fieldDescriptions.browser.useRealProfile',
     'settings.fieldDescriptions.memory.userProfileEnabled',
     'settings.memoryLayers.builtinDesc',
+    'settings.memoryLayers.pendingMemory.targetUser',
     'settings.toolsets.browserRealProfile.label',
     'settings.toolsets.browserRealProfile.description',
     'settings.toolsets.browserRealProfile.enabledTitle',
@@ -128,6 +130,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.toolsets.browserRealProfile.failedSave',
     'settings.toolsets.browserRealProfile.signinsImported',
     'settings.toolsets.browserRealProfile.signinsRemote',
+    'settings.toolsets.browserRealProfile.picker.profileLabel',
+    'settings.toolsets.browserRealProfile.picker.profileDescription',
     'settings.toolsets.browserRealProfile.prompt.body',
     'settings.toolsets.browserRealProfile.prompt.bulletLiveProfile',
     'settings.toolsets.browserRealProfile.prompt.enable',
@@ -162,7 +166,6 @@ const REDESIGN_KEEPS: Record<string, string> = {
 const COPY_KEEPS: Record<string, string> = {
   ...keep(
     'browser or user profile',
-    'agentSettingsLayout.summaries.browser',
     'agentSettingsLayout.rows.memory.user_profile_enabled.0',
     'agentSettingsLayout.rows.memory.user_profile_enabled.1'
   ),

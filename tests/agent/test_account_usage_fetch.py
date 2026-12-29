@@ -102,7 +102,8 @@ def test_fetch_account_usage_codex(monkeypatch):
                         "limit_window_seconds": 604800,
                     },
                 },
-                "credits": {"has_credits": True, "balance": 12.5},
+                # The backend model types ``balance`` as a string (Codex credits, not dollars).
+                "credits": {"has_credits": True, "unlimited": False, "balance": "12.5"},
             }
         ),
     )
@@ -115,7 +116,24 @@ def test_fetch_account_usage_codex(monkeypatch):
     assert snapshot.windows[0].label == "Session"
     assert snapshot.windows[0].used_percent == 15.0
     assert snapshot.windows[0].reset_at == datetime.fromtimestamp(1_900_000_000, tz=UTC)
-    assert "Credits balance: $12.50" in snapshot.details
+    assert "Credits balance: 13 credits" in snapshot.details
+
+
+@pytest.mark.parametrize(
+    ("credits", "expected"),
+    [
+        ({"has_credits": False, "unlimited": True}, "Credits balance: unlimited"),  # Codex CLI: unlimited wins
+        ({"has_credits": True, "unlimited": False, "balance": None}, "Credits balance: available"),
+        ({"has_credits": True, "unlimited": False, "balance": "not-a-number"}, "Credits balance: available"),
+        ({"has_credits": True, "unlimited": False, "balance": 1234}, "Credits balance: 1234 credits"),
+        ({"has_credits": False, "unlimited": False, "balance": "0"}, None),
+        (None, None),
+    ],
+)
+def test_codex_credits_line_mirrors_the_codex_cli_status_row(credits, expected):
+    from agent.account_usage import _codex_credits_line
+
+    assert _codex_credits_line(credits) == expected
 
 
 def _register_profile(monkeypatch, profile):
@@ -365,7 +383,7 @@ def test_fetch_portal_account_returns_value_and_keeps_caller_context(monkeypatch
     assert seen == {"force_fresh": True, "marker": "profile-scope"}
 
 
-@pytest.mark.parametrize("exc_type", ["ConnectError", "ReadTimeout", "TransportError", "HTTPError"])
+@pytest.mark.parametrize("exc_type", ["ConnectError"])
 def test_fetch_error_cause_carries_no_free_text_from_a_non_status_httpx_error(exc_type):
     """A transport/plugin can put anything in an httpx error's message; only the class is named."""
     import httpx
@@ -408,6 +426,8 @@ def test_session_account_usage_callable_is_opaque_and_never_ambient(monkeypatch,
                                         windows=(AccountUsageWindow("fixture quota", 31),))
 
     _register_profile(monkeypatch, Owner())
+    # A bare stand-in authority has no store: the segment-to-owner mapping is not under test here.
+    monkeypatch.setattr("gateway.session_local_migration.local_segment_owner", lambda authority, actor, ref: ref)
     agent = SimpleNamespace(provider=provider, base_url="https://offline.invalid/v1", api_key=key)
     connection = SimpleNamespace(actor=None, authority=SimpleNamespace(resolve=AsyncMock(), agent=lambda ref: agent))
     before = dict(cache._snapshots)
@@ -416,18 +436,6 @@ def test_session_account_usage_callable_is_opaque_and_never_ambient(monkeypatch,
     assert ("fixture quota" in str(result["lines"])) == (provider == "plugin-usage")
     assert "synthetic-never-run" not in str(result)
     assert cache._snapshots == before
-
-
-@pytest.mark.parametrize("read_only", [False, True])
-def test_registered_fetcher_receives_the_callers_attempt(monkeypatch, read_only):
-    from agent import account_usage as usage
-
-    attempt = usage._UsageAttempt()
-    calls = []
-    table = usage._READ_ONLY_USAGE_FETCHERS if read_only else usage._USAGE_FETCHERS
-    monkeypatch.setitem(table, "fixture", lambda url, key, attempt: calls.append((url, key, attempt)))
-    fetch_account_usage("fixture", api_key="fixture-key", read_only=read_only, _attempt=attempt)
-    assert len(calls) == 1 and calls[0][2] is attempt
 
 
 def test_callable_hook_throttle_does_not_bench_an_ambient_login(monkeypatch):

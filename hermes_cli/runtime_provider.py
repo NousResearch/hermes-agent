@@ -84,7 +84,7 @@ def deferred_token_mint():
 # — a from-import would bind the MagicMock permanently and poison every later caller.
 def load_config():
     frozen = _FROZEN_RUNTIME_CONFIG.get()
-    return copy.deepcopy(frozen) if frozen is not None else _config_mod.load_config()
+    return _config_mod.copy_config(frozen) if frozen is not None else _config_mod.load_config()
 
 
 def get_compatible_custom_providers(config=None):
@@ -457,10 +457,10 @@ def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
 
 
 @functools.lru_cache(maxsize=64)
-def _warn_ignored_codex_base_url(hermes_home: str, host: str) -> None:
+def _warn_ignored_codex_base_url(hermes_home: str, host: str, setting: str = "model.base_url") -> None:
     """Once per profile and host: the leftover URL is re-read on every credential resolution."""
-    logger.warning("Ignoring model.base_url on %s for provider 'openai-codex': it is another provider's endpoint "
-                   "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.", host)
+    logger.warning("Ignoring %s on %s for provider 'openai-codex': it is another provider's endpoint "
+                   "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.", setting, host)
 
 
 def _codex_config_base_url(model_cfg: dict[str, Any]) -> str:
@@ -491,15 +491,22 @@ def _anthropic_cfg_base_url(model_cfg: dict[str, Any]) -> str:
 
 
 def _anthropic_token_or_raise(*, model: str | None = None) -> str:
-    from agent.anthropic_credentials import resolve_anthropic_token
-    token = resolve_anthropic_token(model=model)
+    from agent.anthropic_credentials import capture_claude_code_refusal, resolve_anthropic_token
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE
+    with capture_claude_code_refusal() as refused:
+        token = resolve_anthropic_token(model=model)
+        blocked = refused()
     if not token:
+        # A sign-in whose refresh just hit a token-endpoint outage is intact: say so, retryably.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if (outage := refresh_unavailable_error("anthropic")) is not None:
+            raise outage
         # A benched key is not a missing credential; telling the user to re-authenticate
         # would send them chasing a cooldown that lifts on its own.
         from agent.auxiliary_unavailable import pool_cooldown_message
         if cooldown := pool_cooldown_message("anthropic", rate_limited_only=True):
             raise AuthError(cooldown, provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
-        if model and (unscoped := resolve_anthropic_token()):
+        if model and not blocked and (unscoped := resolve_anthropic_token()):
             raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
                             code=MODEL_RATE_LIMITED_CODE)
         # Every stored login cooling for this model: the model-less lookup above is refused by the same
@@ -509,6 +516,9 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
             raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
                             "other Claude models remain available (see `hermes auth list`).",
                             provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
+        if blocked:
+            raise AuthError(CLAUDE_CODE_RENEWAL_MESSAGE, provider="anthropic", code=CLAUDE_CODE_REFRESH_BLOCKED,
+                            retryable=False)
         raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
     return token
 
@@ -642,8 +652,9 @@ def _auto_detect_local_model(base_url: str) -> str:
 def _get_model_config() -> dict[str, Any]:
     """``model`` config section with ``model`` accepted as an alias for ``default``, a dict
     ``default`` split into model/provider, and a local single-model server auto-detected."""
-    config = load_config()
-    model_cfg = config.get("model")
+    frozen = _FROZEN_RUNTIME_CONFIG.get()
+    # A frozen route reads this several times per resolve: copy its model section, not the whole config.
+    model_cfg = copy.deepcopy(frozen.get("model")) if frozen is not None else load_config().get("model")
     if isinstance(model_cfg, str) and model_cfg.strip():
         return {"default": model_cfg.strip()}
     if not isinstance(model_cfg, dict):
@@ -1030,6 +1041,11 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
                               target_model: Optional[str] = None) -> Optional[dict[str, Any]]:
     explicit_api_key = str(explicit_api_key or "").strip()
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
+    if provider == "openai-codex" and not explicit_api_key and _is_other_provider_inference_host(provider, explicit_base_url):
+        # A keyless route (a fallback row, a saved session) naming another provider's endpoint would send
+        # the stored Codex login there: resolve the ordinary Codex route, as for a leftover model.base_url.
+        _warn_ignored_codex_base_url(str(get_hermes_home()), (base_url_hostname(explicit_base_url) or "").lower(), "base_url")
+        return None
     if not explicit_api_key and not explicit_base_url:
         return None
     resolver = _EXPLICIT_RESOLVERS.get(provider)
@@ -1074,7 +1090,15 @@ def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model
     """Runtime from an ``_OAUTH_RUNTIME_PROVIDERS`` spec; raises AuthError when the credential is
     stale/revoked/benched (``_ladder_rungs`` decides whether an "auto" request falls through)."""
     spec = _OAUTH_RUNTIME_PROVIDERS[provider]
-    creds = spec.resolve()
+    try:
+        creds = spec.resolve()
+    except AuthError as exc:
+        # A login held only in the pool is benched while its token endpoint is down, so the resolver found
+        # no row and asked for a new sign-in. The sign-in is intact.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if exc.relogin_required and (outage := refresh_unavailable_error(provider)) is not None:
+            raise outage from exc
+        raise
     api_mode = spec.api_mode(_effective_model(model_cfg, target_model)) if callable(spec.api_mode) else spec.api_mode
     return _runtime(provider, api_mode, (creds.get("base_url") or "").rstrip("/") or spec.default_base_url,
                     creds.get("api_key", ""), source=creds.get("source", spec.default_source),
@@ -1235,6 +1259,8 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────
 
 _VERTEX_NAMES = ("vertex", "google-vertex", "vertex-ai", "gcp-vertex", "vertexai")
+# Names ``_resolve_requested_shortcuts`` answers itself, so a same-named ``providers:`` entry never gets them.
+_ENTRY_BYPASSING_NAMES = frozenset({"moa", "azure-foundry", *_VERTEX_NAMES})
 _LOCAL_BYPASS_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com")
 
 

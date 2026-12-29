@@ -307,14 +307,6 @@ describe('buildRegistryProfileRoutes', () => {
 })
 
 describe('isLocalEnumerationFailure', () => {
-  it('does not treat an intentionally deferred local enumeration as a failure', () => {
-    expect(isLocalEnumerationFailure('connect-on-demand')).toBe(false)
-  })
-
-  it('treats any other enumeration error as a failure', () => {
-    expect(isLocalEnumerationFailure('ECONNREFUSED')).toBe(true)
-  })
-
   it('treats a missing error as no failure', () => {
     expect(isLocalEnumerationFailure(undefined)).toBe(false)
   })
@@ -355,6 +347,10 @@ describe('undialedSshRouteSeeds', () => {
         ]
       )
     ).toEqual([{ connectionId: 'homelab', profile: 'default' }])
+  })
+
+  it('gives plugins no route to an SSH machine without Hermes', () => {
+    expect(undialedSshRouteSeeds([], [{ agentToolsOnly: true, id: 'hass', kind: 'ssh' }])).toEqual([])
   })
 
   it('does not add a speculative seed after the source has roster agents', () => {

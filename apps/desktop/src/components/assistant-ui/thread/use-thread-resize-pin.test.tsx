@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadScrollState } from '@/store/thread-scroll'
 
 import type { ReaderHold } from './use-reader-hold'
-import { useThreadResizePin } from './use-thread-resize-pin'
+import { hasInlineEditor, registerInlineEditor, useThreadResizePin } from './use-thread-resize-pin'
 
 class TestResizeObserver {
   static all: TestResizeObserver[] = []
@@ -129,6 +129,25 @@ afterEach(() => {
 })
 
 describe('useThreadResizePin layout reads', () => {
+  it('releases a reader who wheels back to the fractional end at 125% zoom', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    vi.stubGlobal('devicePixelRatio', 1.25)
+    const { el, hold, scrollToBottom } = mountResizePin(true)
+    const move = (deltaY: number, top: number) => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY }))
+      el.scrollTop = top
+      el.dispatchEvent(new Event('scroll'))
+    }
+
+    move(-400, 4000)
+    move(395, 4395)
+    expect(hold.active).toBe(true)
+    // Chromium clamps to a device pixel; the two integer heights imply 4400.
+    move(400, 4398.6)
+    expect(hold.active).toBe(false)
+    expect(scrollToBottom).toHaveBeenCalledWith('instant')
+  })
+
   it('compensates a sidebar width change above a held reply, but never fights a pending scroll', () => {
     TestResizeObserver.all = []
     vi.stubGlobal('ResizeObserver', TestResizeObserver)
@@ -262,6 +281,26 @@ describe('useThreadResizePin layout reads', () => {
     expect(viewport.reads.clientHeight).toBe(1)
     expect(viewport.reads.scrollHeight).toBe(1)
   })
+
+  it('skips scheduling a redundant reconcile rAF on steady-state streaming growth while pinned', () => {
+    TestResizeObserver.all = []
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+    const viewport = mountResizePin(true)
+    const observer = TestResizeObserver.all.find(entry => entry.targets.has(viewport.content))
+    expect(observer).toBeTruthy()
+
+    const raf = vi.spyOn(window, 'requestAnimationFrame')
+    raf.mockClear()
+
+    viewport.setScrollHeight(BOTTOM_SCROLL_HEIGHT + 240)
+    act(() => observer!.fire())
+
+    expect(viewport.getScrollTop()).toBe(BOTTOM_SCROLL_HEIGHT + 240 - CLIENT_HEIGHT)
+    expect(raf).not.toHaveBeenCalled()
+
+    raf.mockRestore()
+  })
 })
 
 describe('work fold reader ownership', () => {
@@ -282,5 +321,29 @@ describe('work fold reader ownership', () => {
     delete el.dataset.editing
     el.dispatchEvent(new WheelEvent('wheel', { deltaY: 30 }))
     expect(reader()).toBeNull()
+  })
+
+  it('tracks mounted inline editors without calling querySelector when none are open', () => {
+    const scroller = window.document.createElement('div')
+    const sibling = window.document.createElement('div')
+    const editor = window.document.createElement('div')
+    scroller.appendChild(editor)
+    window.document.body.append(scroller, sibling)
+
+    const querySpy = vi.spyOn(scroller, 'querySelector')
+    expect(hasInlineEditor(scroller)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    const unregister = registerInlineEditor(editor)
+    expect(hasInlineEditor(scroller)).toBe(true)
+    expect(hasInlineEditor(sibling)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    unregister()
+    expect(hasInlineEditor(scroller)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    scroller.remove()
+    sibling.remove()
   })
 })

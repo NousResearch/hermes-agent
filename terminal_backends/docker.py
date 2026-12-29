@@ -39,8 +39,8 @@ from terminal_backends.docker_ownership import (
     hand_back_sandbox_files, reclaim_sandbox_files, strip_sandbox_privileges)
 from terminal_backends.path_utils import sanitize_task_id_for_path
 from terminal_backends.remote_common import (
-    bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
-    record_exec_group, resolve_passthrough_env, run_capture)
+    COMMAND_ENV_VAR, bash_argv, bash_env_argv, client_env_with, exec_group_kill_script, launch_remote_kill,
+    load_hermes_env_vars, prepend_unset, record_exec_group, resolve_passthrough_env, run_capture)
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +241,16 @@ def remove_workspace_containers(workspace_key: str, *, docker_exe: str | None = 
         nonzero="workspace container docker ps returned %d: %s")
     removed = 0
     for cid in (ln.strip() for ln in (listing.stdout if listing else "").splitlines() if ln.strip()):
-        result = _docker_query([docker, "rm", "-f", "-v", cid], timeout=30,
+        # Stop writers while inspect still describes the binds. As in the orphan sweep,
+        # plain rm leaves a concurrently restarted container for its own teardown.
+        stopped = _docker_query(
+            [docker, "stop", "-t", "0", cid], timeout=30,
+            fail="workspace container docker stop %s failed: %s", fail_args=(cid[:12],),
+            nonzero="workspace container docker stop %s returned %d: %s")
+        if stopped is None:
+            continue
+        strip_sandbox_privileges(docker, cid)
+        result = _docker_query([docker, "rm", "-v", cid], timeout=30,
                                fail="workspace container docker rm %s failed: %s", fail_args=(cid[:12],))
         if result is not None and result.returncode == 0:
             removed += 1
@@ -603,7 +612,19 @@ def _readonly_skill_mount_args(*, include_caches: bool, cache_mounts: dict[str, 
     return args
 
 
-def _host_user_args(run_as_host_user: bool) -> list[str]:
+def _needs_podman_keep_id(executable: str, extra_args: list) -> bool:
+    """Rootless local Podman maps container uid N>0 into the caller's subuid range, so ``--user
+    uid:gid`` alone writes bind-mount files as e.g. host uid 100999 (or gets EACCES); ``--userns
+    keep-id`` maps the caller 1:1. Rootful Podman rejects keep-id and maps like Docker. Matches a
+    ``docker -> podman`` shim too; a user-supplied ``--userns`` wins."""
+    names = {os.path.basename(executable).lower(), os.path.basename(os.path.realpath(executable)).lower()}
+    if not names & {"podman", "podman.exe"} or any(str(a).startswith("--userns") for a in extra_args or []):
+        return False
+    geteuid = getattr(os, "geteuid", None)
+    return geteuid is not None and geteuid() != 0  # windows-footgun: ok — getattr-guarded
+
+
+def _host_user_args(run_as_host_user: bool, executable: str = "docker", extra_args: list | None = None) -> list[str]:
     """``--user uid:gid`` so bind-mount writes are owned by the host user, not root. Without
     POSIX ids fall back to the full cap set — the image's init may still need to drop privileges."""
     if not run_as_host_user:
@@ -611,6 +632,8 @@ def _host_user_args(run_as_host_user: bool) -> list[str]:
     user_spec = _resolve_host_user_spec()
     if user_spec is not None:
         logger.info("Docker: running container as host user %s", user_spec)
+        if _needs_podman_keep_id(executable, extra_args or []):
+            return ["--userns", "keep-id", "--user", user_spec]
         return ["--user", user_spec]
     logger.warning(
         "docker_run_as_host_user is enabled but this platform does "
@@ -627,14 +650,21 @@ _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
 _REUSE_CANDIDATE_LIMIT = 5
 
 
-def _split_volume_spec(spec: str) -> tuple[str, str] | None:
-    """``host:container[:mode]`` → ``(host, container)``. Drive-letter hosts keep their colon."""
+def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
+    """``host:container[:mode]`` → ``(host, container, mode)`` (mode ``""`` when absent).
+    Drive-letter hosts keep their colon."""
     if not isinstance(spec, str):
         return None
     match = _VOLUME_SPEC_RE.match(spec.strip())
     if not match:
         return None
-    return match.group("host"), match.group("container")
+    return match.group("host"), match.group("container"), match.group("mode") or ""
+
+
+def _split_volume_spec(spec: str) -> tuple[str, str] | None:
+    """``host:container[:mode]`` → ``(host, container)``. Drive-letter hosts keep their colon."""
+    parts = _volume_spec_parts(spec)
+    return parts[:2] if parts else None
 
 
 def _container_mount_taken(volume_args: list[str], mount: str) -> bool:
@@ -751,10 +781,9 @@ class DockerEnvironment(BaseEnvironment):
         egress_label, egress_volume_args, egress_host_args, env_args, validated_extra = (
             self._egress_and_env_args(extra_args))
         volume_args.extend(egress_volume_args)
-        user_args = _host_user_args(run_as_host_user)
-
         # Resolved once so it works when /usr/local/bin is not in PATH (macOS services).
         self._docker_exe = find_docker() or "docker"
+        user_args = _host_user_args(run_as_host_user, self._docker_exe, validated_extra)
 
         # s6-overlay images (e.g. hermes-agent:latest) already use /init as PID 1 and exec
         # /run/s6/basedir/bin/init during startup. For those images we must (a) skip Docker's --init (two
@@ -1174,8 +1203,10 @@ class DockerEnvironment(BaseEnvironment):
             runtime_args, unset_names, env_values = self._build_runtime_env_args_with_unsets()
             cmd.extend(runtime_args)
         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
-        cmd += [self._container_id,
-                *bash_argv(record_exec_group(prepend_unset(cmd_string, unset_names), pidfile), login)]
+        # Off the in-container shell's argv: a `pkill -f` in the command would kill that shell. The value is
+        # given on -e, not through the client's env, which a `docker` wrapper (sudo) may clear.
+        script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
+        cmd += ["-e", f"{COMMAND_ENV_VAR}={script}", self._container_id, *bash_env_argv(login)]
 
         client_env = self._docker_client_env(env_values)
         proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)

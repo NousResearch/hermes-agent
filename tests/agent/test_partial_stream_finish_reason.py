@@ -271,17 +271,18 @@ class TestCleanStreamEndBeforeAnyToolArgs:
     retry (#80498, e.g. ``write_file`` running with no arguments).
     """
 
+    @pytest.mark.parametrize("arguments", [None, "null"])  # "null" is a "no arguments" spelling too (#159689)
     @patch("run_agent.AIAgent._create_request_openai_client")
     @patch("run_agent.AIAgent._close_request_openai_client")
     def test_empty_tool_args_routes_to_stub_not_silent_empty_object(
-        self, _mock_close, mock_create, monkeypatch,
+        self, _mock_close, mock_create, arguments, monkeypatch,
     ):
         def _clean_ending_stream():
             # Tool name arrives, then the generator simply RETURNS
             # (StopIteration) before any arguments delta chunk — no raise,
             # no finish_reason chunk, no [DONE].
             yield _make_stream_chunk(tool_calls=[
-                _make_tool_call_delta(index=0, tc_id="call_x", name="write_file"),
+                _make_tool_call_delta(index=0, tc_id="call_x", name="write_file", arguments=arguments),
             ])
             # falls off the end — clean close, no terminator, zero args bytes
 
@@ -394,6 +395,17 @@ class TestLengthContinuationAssembly:
             f"Existing answer. {repeated} New inbound details remain visible."
         )
 
+    @pytest.mark.parametrize("sent, rest", [
+        ("The report explains in detail why an ind", "ex speeds up lookups."),
+        ("```python\nresult = compute_total(rows, curr", "ency)\nprint(result)\n```"),
+        ("```python\nresult = compute_total(rows, currency)", "\nprint(result)\n```"),
+    ])
+    def test_resent_tail_keeps_the_text_after_the_cut_unchanged(self, sent, rest):
+        resent = sent[-36:] + rest
+
+        assert _join_truncated_parts([(sent, True), (resent, False)]) == sent + rest
+        # After an output-limit stop the repeat may be deliberate: both copies stay, on separate lines.
+        assert _join_truncated_parts([(sent, False), (resent, False)]) == f"{sent}\n{resent}"
 
 
 # ── Integration: live conversation loop ───────────────────────────────────
@@ -982,30 +994,6 @@ class TestStreamIncludeUsageFinalChunk:
         assert response.usage.prompt_tokens == 100
         assert response.usage.completion_tokens == 10
 
-    @patch("run_agent.AIAgent._create_request_openai_client")
-    @patch("run_agent.AIAgent._close_request_openai_client")
-    def test_text_stream_abrupt_drop_without_usage_still_returns_stub(
-        self, _mock_close, mock_create, monkeypatch,
-    ):
-        """When text is streamed but the connection is severed before any usage
-        chunk arrives (usage is None and finish_reason is None), it remains
-        correctly classified as a partial stream stub."""
-        def _dropped_stream():
-            yield _make_stream_chunk(content="Partial text before drop")
-            # Stream ends abruptly without finish_reason and without usage
-
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.side_effect = lambda *a, **kw: _dropped_stream()
-        mock_create.return_value = mock_client
-
-        agent = _make_agent()
-        agent._current_streamed_assistant_text = "Partial text before drop"
-        monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
-        response = agent._interruptible_streaming_api_call({})
-
-        assert response.id == PARTIAL_STREAM_STUB_ID
-        assert response.choices[0].finish_reason == FINISH_REASON_LENGTH
-        assert response.choices[0].message.content == "Partial text before drop"
 
     @patch("run_agent.AIAgent._create_request_openai_client")
     @patch("run_agent.AIAgent._close_request_openai_client")

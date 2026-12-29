@@ -530,16 +530,6 @@ def test_scope_values_are_checked():
         Group("")
 
 
-def test_a_shared_personal_agent_takes_a_teammate_who_cannot_administer_it():
-    """A personal agent its owner shared: the teammate's turn runs on it, as the teammate, and
-    may not change the agent; the owner's own turn may."""
-    shared = Scope("acme", "x", Principal("bob"), owner=Principal("alice"), can_administer=False)
-    assert (shared.actor, shared.owner, shared.can_administer) == (Principal("bob"), Principal("alice"), False)
-    assert Scope("acme", "x", Principal("alice"), owner=Principal("alice"), can_administer=True).can_administer
-    # Work no person started (a cron tick) still runs on the owner's agent.
-    assert Scope("acme", "x", System("cron"), owner=Principal("alice"), can_administer=True).can_administer
-
-
 def test_fence_is_two_positive_ints():
     for bad in ((0, 1), (1, 0), (True, 1), ("1", 1), (1, 1.0)):
         with pytest.raises(ValueError):

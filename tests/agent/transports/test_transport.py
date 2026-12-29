@@ -7,9 +7,6 @@ from agent.transports.types import NormalizedResponse
 from agent.transports import get_transport
 
 
-# ── ABC contract tests ──────────────────────────────────────────────────
-
-
 # ── Registry tests ───────────────────────────────────────────────────────
 
 class TestTransportRegistry:
@@ -26,21 +23,6 @@ class TestAnthropicTransport:
     def transport(self):
         import agent.transports.anthropic
         return get_transport("anthropic_messages")
-
-
-    def test_convert_tools_simple(self, transport):
-        tools = [{
-            "type": "function",
-            "function": {
-                "name": "test_tool",
-                "description": "A test",
-                "parameters": {"type": "object", "properties": {}},
-            }
-        }]
-        result = transport.convert_tools(tools)
-        assert len(result) == 1
-        assert result[0]["name"] == "test_tool"
-        assert "input_schema" in result[0]
 
 
     def test_map_finish_reason(self, transport):

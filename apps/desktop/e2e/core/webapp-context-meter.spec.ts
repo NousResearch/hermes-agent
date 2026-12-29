@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test'
 import { seedUiPreferences } from '../ui-preferences-seed'
 
 import { composer, coreAppEnv, REPO_ROOT, webappLaunchLink, withWebapp } from './harness'
+import { gate } from './provider'
 
 function seedIdleChats(env: Record<string, string>) {
   const script = `
@@ -65,5 +66,47 @@ test('switching to an idle chat never flashes cumulative tokens in its context m
 
     expect(labels).toContainEqual(expect.stringMatching(/~\d{2}%/))
     expect(labels.join(' ')).not.toContain('2M')
+  })
+})
+
+test('a painted chat waits for its send target without flashing Retry', async () => {
+  await withWebapp('switch', async (sandbox, _provider, browser) => {
+    seedIdleChats(coreAppEnv(sandbox))
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    const resume = gate()
+    let held = false
+
+    // Let the real history paint, but keep the destination runtime unbound.
+    await page.routeWebSocket(/\/api\/ws/, client => {
+      const server = client.connectToServer()
+      client.onMessage(async raw => {
+        const frame = JSON.parse(String(raw))
+
+        if (frame.method === 'session.resume' && frame.params?.session_id === 'large') {
+          held = true
+          await resume.opened
+        }
+        server.send(raw)
+      })
+    })
+
+    await page.goto(webappLaunchLink(sandbox))
+    const rows = page.locator('.portal-session-row')
+    await rows.filter({ hasText: 'Short notes' }).click()
+    await expect(page.getByText('Short notes reviewed.', { exact: true })).toBeVisible()
+    await rows.filter({ hasText: 'Project notes' }).click()
+    const send = page.locator('.portal-composer-send')
+
+    try {
+      await expect.poll(() => held).toBe(true)
+      await expect(page.getByText('Project notes reviewed.', { exact: true })).toBeVisible()
+      await composer(page).fill('Keep this draft')
+      await expect(send).toBeDisabled()
+      expect(await page.locator('[data-slot="composer-connection-notice"]').count()).toBe(0)
+    } finally {
+      resume.open()
+    }
+    await expect(send).toBeEnabled()
+    await expect(composer(page)).toHaveText('Keep this draft')
   })
 })

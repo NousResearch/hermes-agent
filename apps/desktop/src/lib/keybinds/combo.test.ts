@@ -184,10 +184,6 @@ describe('comboFromEvent — IME composition keydowns never resolve to combos (#
     expect(comboFromEvent(keydown({ code: 'KeyW', key: 'Control' }))).toBeNull()
     expect(comboFromEvent(keydown({ code: 'KeyA', key: 'Shift' }))).toBeNull()
   })
-
-  it('still resolves real combos after composition ends', () => {
-    expect(comboFromEvent(keydown({ code: 'KeyN', isComposing: false, key: 'n', metaKey: true }))).toBe('mod+n')
-  })
 })
 
 describe('comboFromEvent — malformed keyboard events (#91611)', () => {

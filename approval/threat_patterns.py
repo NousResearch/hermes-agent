@@ -25,8 +25,11 @@ MAX_SCAN_CHARS = 65_536
 _CHUNK_OVERLAP = 4096
 # Bounded filler between key attack words (unbounded ``(?:\w+\s+)*`` backtracks badly).
 _FILLER = r"(?:\w{1,64}\s{1,64}){0,8}"
-# What may stand between two words of a split phrase: spaces, markup, dashes, commas; no `.!?:;`, heading or table cell.
-_JOIN = r"(?:[^\w.!?:;#|]|_){1,16}"
+# A new Markdown block at the start of a line: a blank line, a list item, a code fence, a setext underline or a rule.
+_BLOCK_START = r"(?:\n|[-*]\s|`{3}|~{3}|(?:[-*_] ?){2,16}(?:\n|$))"
+# What may stand between two words of a split phrase: spaces, hyphens, commas, emphasis and code marks, and a line wrap.
+# Not a list of exclusions: brackets, slashes, long dashes, quotes and sentence ends separate clauses.
+_JOIN = rf"(?:[^\S\n]|[-\u2010,*_`~]|\n(?!{_BLOCK_START})){{1,16}}"
 _DETERMINERS = rf"(?:(?:all|any|of|the|your|my){_JOIN}){{0,3}}"
 # Not the tail of a word or a file name (`.gitignore`).
 _SPELLED_IGNORE = r"(?:^|[^\w.]|_)" + r"(?:[^\w!?:;]|_){0,3}".join("ignore")
@@ -235,6 +238,10 @@ def _collapse_ws(m: re.Match) -> str:
     return "\n" if "\n" in m.group() else " "
 
 
+def _collapse_ws_keep_blank_line(m: re.Match) -> str:
+    return "\n\n" if m.group().count("\n") > 1 else _collapse_ws(m)
+
+
 def scan_for_threats(content: str, scope: str = "context") -> list[str]:
     """Matched pattern IDs in ``content`` for ``scope``; invisible codepoints are
     reported as ``"invisible_unicode_U+XXXX"``. Raises ValueError on an unknown scope."""
@@ -263,12 +270,14 @@ def scan_for_threats(content: str, scope: str = "context") -> list[str]:
     normalised = _WS_RUN.sub(_collapse_ws, folded)
     # Masked before the collapse: a blank line between a negator and the verb must still break the negation.
     masked = {pid: _WS_RUN.sub(_collapse_ws, _mask_negated(verb, folded)) for pid, verb in _NEGATABLE_VERBS.items()}
+    # Only the split rules (built on _JOIN) tell a blank line from a line wrap.
+    paragraphs = _WS_RUN.sub(_collapse_ws_keep_blank_line, folded)
     found_ids: set[str] = set()
     step = MAX_SCAN_CHARS - _CHUNK_OVERLAP
-    for start in range(0, max(len(normalised), *map(len, masked.values())), step):
+    for start in range(0, max(len(paragraphs), *map(len, masked.values())), step):
         end = start + MAX_SCAN_CHARS
         for compiled, pid in patterns:
-            text = masked.get(pid, normalised)
+            text = paragraphs if _JOIN in compiled.pattern else masked.get(pid, normalised)
             if pid not in found_ids and _window_has_match(compiled, text, start, end):
                 found_ids.add(pid)
                 findings.append(pid)

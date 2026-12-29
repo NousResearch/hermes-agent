@@ -1,4 +1,4 @@
-"""Behavior contracts for Windows site-package .hpkg zipimport pilot (lark_oapi)."""
+"""Behavior contracts for native site-package .hpkg zipimport packing."""
 from __future__ import annotations
 
 import importlib.util
@@ -30,12 +30,54 @@ def _make_baked_lark_site(tmp_path: Path) -> Path:
     (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: lark-oapi\nVersion: 1.7.5\n", encoding="utf-8")
     (dist / "WHEEL").write_text("Wheel-Version: 1.0\n", encoding="utf-8")
     (dist / "top_level.txt").write_text("lark_oapi\n", encoding="utf-8")
+    (dist / "RECORD").write_text("".join(f"{p.relative_to(site).as_posix()},,\n" for p in sorted(pkg.rglob("*.py"))),
+                                 encoding="utf-8")
     subprocess.run(
         [sys.executable, "-I", "-m", "compileall", "-q", "-f",
          "--invalidation-mode", "unchecked-hash", str(pkg)],
         check=True,
     )
     return site
+
+
+@pytest.mark.platforms("posix")
+def test_shared_install_can_read_archives_and_path_file_with_restrictive_umask(tmp_path):
+    from scripts.bundles import hpkg_packages
+
+    site = _make_baked_lark_site(tmp_path)
+    previous = os.umask(0o077)
+    try:
+        hpkg_packages.pack_pilot_site_packages(site, Path(sys.executable))
+    finally:
+        os.umask(previous)
+    for name in ("lark_oapi.hpkg", hpkg_packages.HPKG_PTH_NAME):
+        assert (site / name).stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize("conflict", ["shared", "extra-root", "missing-record", "unowned"])
+def test_packing_requires_exclusive_ownership_before_removing_a_tree(tmp_path, conflict):
+    from scripts.bundles import hpkg_packages
+
+    site = _make_baked_lark_site(tmp_path)
+    record = site / "lark_oapi-1.7.5.dist-info" / "RECORD"
+    if conflict == "shared":
+        other = site / "sibling-1.dist-info"
+        other.mkdir()
+        (other / "RECORD").write_text('"lark_oapi/other,client.py",,\n', encoding="utf-8")
+    elif conflict == "extra-root":
+        with record.open("a", encoding="utf-8") as f:
+            f.write("sibling/__init__.py,,\n")
+    elif conflict == "missing-record":
+        record.unlink()
+    else:
+        (site / "lark_oapi" / "unclaimed.md").write_text("outside the wheel", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="RECORD"):
+        hpkg_packages.pack_pilot_site_packages(site, Path(sys.executable))
+    assert (site / "lark_oapi" / "__init__.py").is_file()
+    assert (record.parent / "METADATA").is_file()
+    assert not (site / "lark_oapi.hpkg").exists()
+    assert not (site / hpkg_packages.HPKG_PTH_NAME).exists()
 
 
 def test_pack_lark_oapi_hpkg_is_deterministic_importable_and_audited_by_bytecode(tmp_path: Path):
@@ -247,6 +289,9 @@ def test_pack_pilot_site_packages_packs_passive_marker_sdks_and_rejects_data_fil
             f"Metadata-Version: 2.1\nName: {pkg_name.replace('_', '-')}\nVersion: {version}\n",
             encoding="utf-8",
         )
+        (dist / "RECORD").write_text("".join(
+            f"{p.relative_to(site).as_posix()},,\n" for p in pkg.rglob("*") if p.is_file()
+        ), encoding="utf-8")
         subprocess.run(
             [sys.executable, "-I", "-m", "compileall", "-q", "-f",
              "--invalidation-mode", "unchecked-hash", str(pkg)],
@@ -290,11 +335,21 @@ def test_pack_site_package_hpkg_verifies_pep420_namespace_packages(tmp_path: Pat
     (dist / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: mistralai\nVersion: 2.10.1\n", encoding="utf-8"
     )
+    (dist / "RECORD").write_text("mistralai/client/__init__.py,,\nmistralai/client/py.typed,,\n", encoding="utf-8")
     subprocess.run(
         [sys.executable, "-I", "-m", "compileall", "-q", "-f",
          "--invalidation-mode", "unchecked-hash", str(site / "mistralai")],
         check=True,
     )
+
+    other = site / "extension-1.dist-info"
+    other.mkdir()
+    (other / "RECORD").write_text("mistralai/client/py.typed,,\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="RECORD"):
+        hpkg_packages.pack_site_package_hpkg(site, "mistralai", Path(sys.executable))
+    assert (sub / "py.typed").is_file()
+    (other / "RECORD").unlink()
+    other.rmdir()
 
     result = hpkg_packages.pack_site_package_hpkg(site, "mistralai", Path(sys.executable))
     assert result is not None

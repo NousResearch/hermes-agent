@@ -42,7 +42,7 @@ from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan
 from agent.provider_error_resets import (
     body_reset, metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
 )
-from agent.retry_utils import reset_delay_from_message, reset_envelope, retry_error_source
+from agent.retry_utils import in_flight_credit_hold, reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
@@ -1623,8 +1623,8 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
             setattr(agent, name, value)
 
 
-def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
-    """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
+def resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
+    """``(api_mode, base_url, destination_capabilities)`` for the switch target; read-only (the preview reuses it)."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
     from agent.compaction.modes.native import resolve_native_compaction_capabilities
     from hermes_cli.models import opencode_provider_family
@@ -1901,7 +1901,7 @@ def switch_model(
     # swallowed: the switch itself must still complete.
     old_norm = (old_provider or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
-    api_mode, base_url, destination_capabilities = _resolve_switch_destination(
+    api_mode, base_url, destination_capabilities = resolve_switch_destination(
         agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
     )
     snapshot = _snapshot_switch_state(agent)
@@ -3022,8 +3022,8 @@ def _iter_pool_sockets(client: Any):
 
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
-    context: dict[str, Any] = {}
     error = retry_error_source(error)
+    context: dict[str, Any] = {"credit_hold": True} if (hold := in_flight_credit_hold(error)) else {}
     body = reset_envelope(error, getattr(error, "body", None))
     payload = (body.get("error") if isinstance(body.get("error"), dict) else body) if isinstance(body, dict) else None
     if isinstance(payload, dict):
@@ -3040,7 +3040,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
             context["reset_at"] = openrouter_reset
     headers = getattr(getattr(error, "response", None), "headers", None)
-    for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
+    for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict)), (hold or {}).get("headers")):  # header first
         set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
         if "reset_at" not in context and (ratelimit_reset := headers.get("x-ratelimit-reset")):

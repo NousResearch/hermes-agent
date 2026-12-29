@@ -276,6 +276,11 @@ class MessageEvent:
         else:
             self._gateway_record("_gateway_drop_reason", drop_reason)
 
+    def _gateway_retry_later(self) -> None:
+        """Record a transient refusal (nothing ran): the receipt stays RETRY on self and the
+        transport's event, even where a handled reply would otherwise accept it."""
+        self._gateway_record("_gateway_retry", True)
+
     @property
     def gateway_status(self) -> str:
         """Transport disposition after handle_message returns. ACK transfers ownership

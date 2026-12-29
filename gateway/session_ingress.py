@@ -56,7 +56,7 @@ def record_command_receipt(command, turn_event) -> bool:
     elif turn_event._gateway_drop_reason:
         command._gateway_drop(turn_event._gateway_drop_reason)
     else:
-        command._gateway_retry = True
+        command._gateway_retry_later()
     return True
 
 

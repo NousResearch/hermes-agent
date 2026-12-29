@@ -3756,7 +3756,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def handle_message(self, event: MessageEvent) -> None:
         """Process an incoming message; returns quickly by spawning a background task so new messages (and interrupts) can arrive while an agent runs."""
-        event._gateway_accepted, event._gateway_drop_reason = False, None
+        event._gateway_accepted, event._gateway_drop_reason, event._gateway_retry = False, None, False
         if not self._message_handler:
             # No handler = every inbound silently discarded on an adapter that still polls and sends;
             # say so once per adapter (#102260).

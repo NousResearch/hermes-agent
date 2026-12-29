@@ -795,3 +795,96 @@ async def test_command_payload_turn_acks_in_every_lane(lane, text, monkeypatch):
         finish.set()
         await adapter.cancel_background_tasks()
         close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_retry_flag_propagates_through_a_rewrite_to_the_transport_event(monkeypatch):
+    """Review follow-up: a transient refusal (``_gateway_retry``) must reach the transport's own
+    event through a plugin rewrite — otherwise the inline reply path accepts the root and a
+    refused ``/queue`` payload turn turns into a false ACK on an opted-in adapter."""
+    from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX
+
+    async def rewrite(name, **kwargs):
+        if name == 'pre_gateway_dispatch' and kwargs['event'].text == 'please queue it':
+            return [{'action': 'rewrite', 'text': '/queue payload'}]
+        return []
+    monkeypatch.setattr('hermes_cli.plugins.ainvoke_hook', rewrite)
+
+    _runner, adapter, authority, source, _key, _seen, finish = await _matrix_setup(
+        'adapter-busy', monkeypatch, 'rewrite-retry')
+    try:
+        for i in range(ADMISSION_QUEUE_MAX):  # the running turn keeps the drain busy: full queue
+            await authority.admit_native(MessageEvent(text=f'seed {i}', source=source, message_id=f's{i}'))
+        event = MessageEvent(text='please queue it', source=source, message_id='r1')
+        await adapter.handle_message(event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None)
+        finish.set()
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_reoffered_event_resets_the_transient_refusal_flag(monkeypatch):
+    """Review follow-up: ``handle_message`` resets the disposition fields per delivery — the
+    transient ``_gateway_retry`` too. A transport re-offering the same event object after a RETRY
+    must not stay poisoned (it would never accept the command again)."""
+    _runner, adapter, authority, source, _key, _seen, finish = await _matrix_setup(
+        'adapter-busy', monkeypatch, 'retry-reset')
+    try:
+        event = MessageEvent(text='/mute', source=source, message_id='z1')
+        event._gateway_retry = True  # left over from an earlier transient refusal of this object
+        await adapter.handle_message(event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('ACK', None)
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_opt_in_adapter_waits_for_the_queued_command_turn_to_commit(monkeypatch):
+    """Review follow-up: ``dispatch_shared_busy`` may return at the FIFO position reservation,
+    before the verdict. An opted-in adapter's command receipt follows the final verdict, so the
+    queued command turn is dispatched with ``durable=True``."""
+    import gateway.session_ingress as ingress
+
+    calls = []
+    real = ingress.dispatch_shared_busy
+
+    async def spy(adapter, event, session_key, **kw):
+        calls.append(kw)
+        return await real(adapter, event, session_key, **kw)
+    monkeypatch.setattr(ingress, 'dispatch_shared_busy', spy)
+
+    _runner, adapter, authority, source, _key, seen, finish = await _matrix_setup(
+        'core-busy', monkeypatch, 'durable-queue')
+    try:
+        event = MessageEvent(text='/queue queued text', source=source, message_id='t1')
+        await adapter.handle_message(event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('ACK', None)
+        assert calls and calls[0].get('durable') is True, calls
+        finish.set()
+        await async_wait_until(lambda: seen.count('t1') == 1, timeout=20, what='the payload turn runs once')
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+def test_transient_refusal_reaches_the_transport_through_a_plugin_rewrite():
+    """Review follow-up: the transient refusal flag is disposition state like its siblings, so it
+    propagates over ``_rewritten_from`` to the transport's own event — and an effect ACK on the
+    root never overrides it."""
+    from gateway.session_ingress import ack_idle_effect, record_command_receipt
+
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id='c1', chat_type='dm', user_id=SOURCE_USER)
+    root = MessageEvent(text='please queue', source=source, message_id='m1')
+    copy = dataclasses.replace(root, text='/queue payload')
+    copy._rewritten_from = root
+    turn = MessageEvent(text='payload', source=source, message_id='m1')  # refused: no accept, no drop
+    assert record_command_receipt(copy, turn) is True
+    assert root._gateway_retry is True
+    ack_idle_effect(root)
+    assert (root.gateway_status, root.gateway_drop_reason) == ('RETRY', None)

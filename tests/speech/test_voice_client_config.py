@@ -114,6 +114,13 @@ def test_client_direct_unrecognized_values_force_relay(voice_home, monkeypatch, 
     assert result["tts"]["mode"] == "relay"
 
 
+@pytest.mark.parametrize("voice", ["client_direct: false", ["client_direct"]])
+def test_voice_section_that_is_not_a_mapping_forces_relay(voice_home, monkeypatch, voice):
+    voice_home({"voice": voice, "tts": {"provider": "openai"}})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    assert _resolve()["tts"]["mode"] == "relay"
+
+
 @pytest.mark.parametrize("client_direct", [1, "on"])
 def test_client_direct_written_as_one_or_on_stays_direct(voice_home, monkeypatch, client_direct):
     voice_home({"voice": {"client_direct": client_direct}, "tts": {"provider": "openai"}})
@@ -137,6 +144,8 @@ def test_client_direct_config_read_failure_forces_relay(voice_home, monkeypatch)
     result = _resolve()
     assert result["stt"]["mode"] == "relay"
     assert result["tts"]["mode"] == "relay"
+    # The gate itself relayed: no provider resolution ran with a config that could not be read.
+    assert "client_direct" in result["stt"]["reason"] and "client_direct" in result["tts"]["reason"]
 
 
 def test_stt_disabled_relays(voice_home, monkeypatch):

@@ -16,6 +16,7 @@ import { getTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { approvalAnswers } from '../app/useApprovalAnswers.js'
 import { useSessionLifecycle } from '../app/useSessionLifecycle.js'
+import { approvalRows } from '../components/prompts.js'
 import { GatewayClient } from '../gatewayClient.js'
 
 // A session left mid-turn (/new, the switcher) keeps working in the background. Its questions must
@@ -137,6 +138,8 @@ it('answers the original dispatch card after parent idle without settling its su
   turnController.idle()
   patchUiState({ info: { ...info(sid), execution_generation: 4 } })
   ask('second', 'dispatch')
+  // Tell steers the session's current turn, never the child that asked.
+  expect(approvalRows($overlayState.get().approval!)).toEqual(['once', 'session', 'always', 'deny'])
   const { status } = getUiState()
   const { outcome } = getTurnState()
   const rpc = vi.fn().mockResolvedValue({ status: 'resolved', prompt_id: 'first' })

@@ -95,11 +95,12 @@ export function approvalOptions(req: ApprovalReq): readonly ApprovalChoice[] {
   return req.allowPermanent === false ? APPROVAL_OPTS_NO_ALWAYS : APPROVAL_OPTS
 }
 
-/** The rows the prompt shows: the gateway's choices, plus "No, and tell Hermes…" wherever Deny is one. */
+/** The rows the prompt shows: the gateway's choices, plus "No, and tell Hermes…" wherever Deny is one.
+ *  Not on a background delegate's card: the words would steer the session's own turn, not the delegate. */
 export function approvalRows(req: ApprovalReq): readonly ApprovalChoice[] {
   const opts = approvalOptions(req)
 
-  return opts.includes('deny') ? [...opts, 'tell'] : opts
+  return opts.includes('deny') && req.lifetime !== 'dispatch' ? [...opts, 'tell'] : opts
 }
 
 type ApprovalKey = {

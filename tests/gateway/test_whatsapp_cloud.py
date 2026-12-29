@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -77,8 +78,9 @@ def _make_adapter(**overrides):
     adapter._mention_patterns = []
 
     # Webhook dispatch state (Phase 3)
-    from collections import OrderedDict
-    adapter._seen_wamids = OrderedDict()
+    from gateway.platforms.helpers import MessageDeduplicator
+    from plugins.platforms.whatsapp_cloud.adapter import WAMID_DEDUP_CACHE_SIZE
+    adapter._seen_wamids = MessageDeduplicator(max_size=WAMID_DEDUP_CACHE_SIZE, ttl_seconds=float("inf"))
 
     # Phase 4 state — one-shot warnings.
     adapter._warned_no_ffmpeg = False
@@ -328,7 +330,7 @@ _SAMPLE_INBOUND_TEXT_PAYLOAD = {
                             {
                                 "from": "13557825698",
                                 "id": "wamid.HBgLMTM1NTc4MjU2OTgVAGHAYWYET688aASGNTI1QzZFQjhEMDk2QQA=",
-                                "timestamp": "1758254144",
+                                "timestamp": str(int(time.time())),
                                 "text": {"body": "Hi!"},
                                 "type": "text",
                             }
@@ -398,18 +400,56 @@ class TestWebhookReplay:
     """wamid dedup — Meta retries failed deliveries up to 7 days."""
 
 
-    def test_dedup_cache_evicts_oldest(self):
-        from plugins.platforms.whatsapp_cloud.adapter import WAMID_DEDUP_CACHE_SIZE
-        adapter = _make_adapter()
-        # Fill the cache plus 5 extra
-        for i in range(WAMID_DEDUP_CACHE_SIZE + 5):
-            assert adapter._dedup_wamid(f"wamid_{i}") is True
-        assert len(adapter._seen_wamids) == WAMID_DEDUP_CACHE_SIZE
-        # The first 5 should have been evicted
-        assert "wamid_0" not in adapter._seen_wamids
-        assert "wamid_4" not in adapter._seen_wamids
-        assert "wamid_5" in adapter._seen_wamids
-        assert f"wamid_{WAMID_DEDUP_CACHE_SIZE + 4}" in adapter._seen_wamids
+    @staticmethod
+    def _live_adapter():
+        from gateway.config import PlatformConfig
+        from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
+
+        adapter = WhatsAppCloudAdapter(PlatformConfig(enabled=True, extra={
+            "phone_number_id": "7794189252778687", "access_token": "tok-TEST", "app_secret": "key", "dm_policy": "open"}))
+        adapter.handle_message = AsyncMock()
+        return adapter
+
+    @staticmethod
+    async def _deliver(adapter, **message):
+        payload = copy.deepcopy(_SAMPLE_INBOUND_TEXT_PAYLOAD)
+        payload["entry"][0]["changes"][0]["value"]["messages"][0].update(message)
+        body = json.dumps(payload).encode("utf-8")
+        response = await adapter._handle_webhook(_post_request(body, {"X-Hub-Signature-256": _sign("key", body)}))
+        assert response.status == 200  # anything else makes Meta retry for days
+
+    @pytest.mark.asyncio
+    async def test_dedup_cache_evicts_oldest(self, monkeypatch):
+        from plugins.platforms.whatsapp_cloud import adapter as wac
+
+        monkeypatch.setattr(wac, "WAMID_DEDUP_CACHE_SIZE", 3)
+        adapter = self._live_adapter()
+        for i in (0, 1, 2, 3, 3, 1):  # 0 is evicted by 3; the repeats of 3 and 1 are not
+            await self._deliver(adapter, id=f"wamid.{i}")
+        assert adapter.handle_message.await_count == 4
+        await self._deliver(adapter, id="wamid.0")
+        assert adapter.handle_message.await_count == 5
+
+    @pytest.mark.asyncio
+    async def test_redelivery_after_a_reconnect_is_dropped(self):
+        """The runner's reconnect builds a new adapter and seeds it from the one it replaces."""
+        from gateway.platforms.helpers import carry_inbound_dedup
+
+        before, after = self._live_adapter(), self._live_adapter()
+        await self._deliver(before, id="wamid.once")
+        carry_inbound_dedup(before, after)
+        await self._deliver(after, id="wamid.once")
+        await self._deliver(after, id="wamid.next")
+
+        before.handle_message.assert_awaited_once()
+        assert [c.args[0].message_id for c in after.handle_message.await_args_list] == ["wamid.next"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("age_days, admitted", [(0, True), (7, True), (9, False)])
+    async def test_message_older_than_metas_retries_is_dropped(self, age_days, admitted):
+        adapter = self._live_adapter()
+        await self._deliver(adapter, timestamp=str(int(time.time()) - age_days * 86400))
+        assert adapter.handle_message.await_count == int(admitted)
 
 
 class TestWebhookDispatch:
@@ -485,7 +525,7 @@ class TestWebhookDispatch:
                                     {
                                         "from": "1555",
                                         "id": "wamid.button1",
-                                        "timestamp": "0",
+                                        "timestamp": str(int(time.time())),
                                         "type": "interactive",
                                         "interactive": {
                                             "type": "button_reply",
@@ -874,7 +914,7 @@ class TestInboundMediaDispatch:
                         "messages": [{
                             "from": "1555",
                             "id": "wamid.doc1",
-                            "timestamp": "0",
+                            "timestamp": str(int(time.time())),
                             "type": "document",
                             "document": {
                                 "id": "media_doc_abc",

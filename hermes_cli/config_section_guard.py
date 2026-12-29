@@ -9,21 +9,21 @@ from __future__ import annotations
 import sys
 from typing import Any, Dict
 
+from hermes_cli.config_backend import ConfigLockedError
+from hermes_cli.config_store import check_key_write_locks
+from hermes_constants import get_hermes_home
+
 
 def _exit_if_key_managed(key: str, action: str) -> None:
     """A key pinned by the managed layer cannot be set/unset (the next load would reinstate it):
     hard-reject and name the source. Distinct from ``is_managed()``; env-shaped keys route to the
     .env writers, which carry their own guard. Callers that rewrite the key before writing
     (``display.platforms`` redirect, bare ``model``) call it again with the key that is written."""
-    from hermes_cli.config import get_config_path
-    from hermes_cli.config_backend import ConfigLockedError
-    from hermes_cli.config_store import check_key_write_locks
-
     try:
         if action == "unset":
-            check_key_write_locks(get_config_path().parent, unsets=(key,))
+            check_key_write_locks(get_hermes_home(), unsets=(key,))
         else:
-            check_key_write_locks(get_config_path().parent, sets=(key,))
+            check_key_write_locks(get_hermes_home(), sets=(key,))
     except ConfigLockedError as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)

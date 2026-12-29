@@ -301,8 +301,8 @@ class SessionPersistenceMixin(SessionStoreHost):
         """The routing key that owns *session_id*, or None. The published index is authoritative;
         ``_session_owner_hints`` covers the window where ownership is proven but routing not yet
         published. Profiles restored from one another can route the same id: the bound turn's own
-        key then wins over index order. Deliberately lock-free: several callers already hold
-        ``_lock``."""
+        key then wins over index order, and outside a turn (``/undo``) the profile whose scope is
+        bound. Deliberately lock-free: several callers already hold ``_lock``."""
         if not session_id:
             return None
         try:
@@ -313,10 +313,19 @@ class SessionPersistenceMixin(SessionStoreHost):
                     bound = get_session_env("HERMES_SESSION_KEY", "")
                     if bound in keys:
                         return bound
+                    return next((key for key in keys if self._scope_serves_key(key)), keys[0])
                 return keys[0]
         except Exception:
             pass  # bare stores / foreign entry objects in suites
         return self._state.session_owner_hints.get(session_id)
+
+    def _scope_serves_key(self, session_key: str) -> bool:
+        """Whether the bound profile scope is the one *session_key* runs in; False with none bound."""
+        from hermes_constants import get_hermes_home_override
+        scope = get_hermes_home_override()
+        home = (self._profile_home_for_key(session_key) if self._named_profile_for_key(session_key)
+                else getattr(self, "_routing_home", None))
+        return bool(scope and home) and Path(scope) == home
 
     def _persistence_for_session_id(self, session_id: Optional[str]):
         """The storage interface handle on the store holding *session_id*'s row (owner from the index or a

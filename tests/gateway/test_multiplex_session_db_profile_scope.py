@@ -799,3 +799,55 @@ def test_a_conversation_its_chat_moved_past_keeps_its_profile_history(multiplex_
         assert persistence_assembly.store_location(by_id.scope) == persistence_assembly.store_location(by_route.scope)
     finally:
         reset_hermes_home_override(token)
+
+
+@pytest.fixture(params=[("agent:fitness:local:dm:shared", "agent:main:local:dm:shared"),
+                        ("agent:main:local:dm:shared", "agent:fitness:local:dm:shared")],
+                ids=["profile-first", "default-first"])
+def shared_id_store(request, multiplex_homes):
+    """Two profiles route one stored session id (#160525); each store holds its own transcript."""
+    store = _multiplex_store(multiplex_homes[0])
+    now = datetime.now(UTC)
+    for key in request.param:
+        store._entries[key] = SessionEntry(key, "shared", now, now, platform=Platform.LOCAL)
+        db = store._persistence_for_key(key)
+        seed_session(db, "shared", "local")
+        seed_messages(db, "shared", {"role": "user", "content": f"asked in {key}"},
+                      {"role": "assistant", "content": "done"})
+    return store
+
+
+@pytest.mark.parametrize("key", ["agent:fitness:local:dm:shared", "agent:main:local:dm:shared"])
+def test_a_turn_loads_its_own_profiles_history_for_a_shared_session_id(shared_id_store, key):
+    """The turn-setup read (``run_store_setup`` on the pool thread) follows the bound turn, not the
+    order of the routing index."""
+    from gateway.session import AsyncSessionStore
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from gateway.turn_setup_io import run_store_setup
+
+    async def turn():
+        tokens = set_session_vars(session_key=key, session_id="shared")
+        try:
+            return await run_store_setup(
+                MagicMock(), AsyncSessionStore(shared_id_store).load_transcript, "shared")
+        finally:
+            clear_session_vars(tokens)
+
+    assert [m["content"] for m in asyncio.run(turn())] == [f"asked in {key}", "done"]
+
+
+@pytest.mark.parametrize("profile, key", [("fitness", "agent:fitness:local:dm:shared"),
+                                          (None, "agent:main:local:dm:shared")])
+def test_undo_leaves_a_sibling_profiles_transcript_of_the_same_id_alone(
+        shared_id_store, multiplex_homes, profile, key):
+    """A slash command binds its profile's scope but no turn: ``/undo`` rewinds that profile's rows."""
+    token = set_hermes_home_override(str(multiplex_homes[1] if profile else multiplex_homes[0]))
+    try:
+        rewound = shared_id_store.rewind_session("shared")
+    finally:
+        reset_hermes_home_override(token)
+
+    assert rewound["target_text"] == f"asked in {key}"
+    for other in shared_id_store._entries:
+        rows = shared_id_store._persistence_for_key(other).messages.read_conversation("shared")
+        assert bool(rows) is (other != key)

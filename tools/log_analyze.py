@@ -13,21 +13,32 @@ from typing import Dict, List, Optional
 
 LOG_LEVELS = ["DEBUG", "INFO", "WARN", "WARNING", "ERROR", "CRITICAL", "FATAL", "ALL"]
 
+# Matchable level tokens, most specific first. "ALL" is only a filter sentinel and
+# is never matched inside line text (so "call failed" is not classified as ALL).
+_LEVEL_RE = re.compile(r"\b(CRITICAL|ERROR|WARNING|WARN|INFO|DEBUG|FATAL)\b", re.IGNORECASE)
+
 
 def _parse_log_line(line: str) -> Dict[str, str]:
-    """Parse a log line to extract level and message."""
+    """Parse a log line to extract level and message.
+
+    The level is a case-insensitive, word-boundary token match (so lowercase
+    "info hello" is INFO, "WARNING ..." prefers WARNING over WARN, and a line
+    like "2026-01-01 call failed" has no level instead of matching ALL). The
+    message is the remainder after the matched token, split case-insensitively.
+    """
     line = line.strip()
     if not line:
         return {"raw": "", "level": None, "message": ""}
 
-    for level in LOG_LEVELS:
-        if level in line.upper():
-            parts = line.split(level, 1)
-            return {
-                "raw": line,
-                "level": level,
-                "message": parts[1].strip() if len(parts) > 1 else "",
-            }
+    match = _LEVEL_RE.search(line)
+    if match:
+        remainder = line[match.end():]
+        message = re.sub(r"^[\s:\-\]\[|,;]+", "", remainder).strip()
+        return {
+            "raw": line,
+            "level": match.group(1).upper(),
+            "message": message,
+        }
 
     return {"raw": line, "level": None, "message": line}
 

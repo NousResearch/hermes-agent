@@ -7,31 +7,62 @@ Provides Git branch management: list, create, delete, and switch branches.
 
 import json
 import os
-import subprocess
+import re
+import shlex
+import shutil
 from typing import Dict, List, Optional
 
 
-def _run_git(args: List[str], cwd: Optional[str] = None) -> Dict[str, any]:
-    """Run a git command and return the result."""
-    try:
-        result = subprocess.run(
-            ["git"] + args,
-            cwd=cwd or os.getcwd(),
-            capture_output=True,
-            text=True,
-            timeout=30,
+# Branch/ref names are validated before they become part of the shell command sent
+# through the configured terminal backend (defense in depth on top of shlex quoting).
+_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@-]*$")
+
+
+def _validate_ref(value: Optional[str], label: str) -> Optional[str]:
+    """Return an error string for an unsafe ref/branch name, else None."""
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.startswith("-")
+        or ".." in value
+        or not _REF_RE.match(value)
+    ):
+        return (
+            f"Invalid {label}: {value!r}. Use a branch/ref name with letters, digits, "
+            "and . _ / @ - only (no leading '-', no spaces or shell metacharacters)."
         )
-        return {
-            "success": result.returncode == 0,
-            "stdout": result.stdout.strip(),
-            "stderr": result.stderr.strip(),
-            "returncode": result.returncode,
-        }
+    return None
+
+
+def _run_git(args: List[str], cwd: Optional[str] = None, task_id: Optional[str] = None) -> Dict[str, any]:
+    """Run a git command through the configured terminal backend.
+
+    Delegates to ``tools.terminal_tool.terminal_tool`` so backend selection (local,
+    Docker, SSH, Modal, ...), workdir mapping, timeouts and the terminal approval
+    guards all apply. Never spawns a host ``subprocess`` directly.
+    """
+    try:
+        from tools.terminal_tool import terminal_tool
     except Exception as e:
-        return {
-            "success": False,
-            "error": str(e),
-        }
+        return {"success": False, "error": f"Terminal backend unavailable: {e}", "returncode": None}
+    try:
+        command = shlex.join(["git", *args])
+        raw = terminal_tool(command, workdir=cwd or os.getcwd(), timeout=30, task_id=task_id)
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception as e:
+        return {"success": False, "error": str(e), "returncode": None}
+    exit_code = data.get("exit_code")
+    output = (data.get("output") or "").strip()
+    error = data.get("error")
+    success = exit_code == 0 and not error
+    return {
+        "success": success,
+        "stdout": output if success else "",
+        "stderr": "" if success else (str(error or output or "git command failed")),
+        "returncode": exit_code,
+    }
 
 
 def git_branch(
@@ -58,7 +89,7 @@ def git_branch(
     repo_root = cwd or os.getcwd()
 
     if operation == "list":
-        result = _run_git(["branch", "-a"], repo_root)
+        result = _run_git(["branch", "-a"], repo_root, task_id=task_id)
         if result["success"]:
             branches = [b.strip() for b in result["stdout"].split("\n") if b.strip()]
             current = None
@@ -74,7 +105,7 @@ def git_branch(
             })
         return json.dumps({
             "success": False,
-            "error": result.get("stderr", "Failed to list branches"),
+            "error": result.get("stderr") or result.get("error") or "Failed to list branches",
         })
 
     elif operation == "create":
@@ -83,10 +114,13 @@ def git_branch(
                 "success": False,
                 "error": "branch_name required for create operation",
             })
+        ref_error = _validate_ref(branch_name, "branch_name") or _validate_ref(start_point, "start_point")
+        if ref_error:
+            return json.dumps({"success": False, "error": ref_error})
         args = ["checkout", "-b", branch_name]
         if start_point:
             args.append(start_point)
-        result = _run_git(args, repo_root)
+        result = _run_git(args, repo_root, task_id=task_id)
         if result["success"]:
             return json.dumps({
                 "success": True,
@@ -96,7 +130,7 @@ def git_branch(
             })
         return json.dumps({
             "success": False,
-            "error": result.get("stderr", "Failed to create branch"),
+            "error": result.get("stderr") or result.get("error") or "Failed to create branch",
         })
 
     elif operation == "delete":
@@ -105,26 +139,16 @@ def git_branch(
                 "success": False,
                 "error": "branch_name required for delete operation",
             })
+        ref_error = _validate_ref(branch_name, "branch_name")
+        if ref_error:
+            return json.dumps({"success": False, "error": ref_error})
 
-        # Gate force-delete through the dangerous-command detector so the
-        # terminal approval path can intercept it.  `git branch -D` is
-        # classified as dangerous by tools/approval.py:detect_dangerous_command.
-        if force:
-            from approval.gate import detect_dangerous_command
-            cmd_str = f"git branch -D {branch_name}"
-            dangerous, _, desc = detect_dangerous_command(cmd_str)
-            if dangerous:
-                return json.dumps({
-                    "success": False,
-                    "error": (
-                        f"Blocked: {desc}. Use the terminal tool to run this "
-                        "command so the approval gate can review it."
-                    ),
-                    "dangerous": True,
-                })
-
+        # Forced deletion (`git branch -D`) is classified as dangerous by the
+        # terminal approval guards, so routing through terminal_tool makes the
+        # shared approval gate decide (approve/deny) instead of a host subprocess
+        # or a hard-coded block.
         flag = "-D" if force else "-d"
-        result = _run_git(["branch", flag, branch_name], repo_root)
+        result = _run_git(["branch", flag, branch_name], repo_root, task_id=task_id)
         if result["success"]:
             return json.dumps({
                 "success": True,
@@ -133,9 +157,12 @@ def git_branch(
                 "force": force,
                 "message": f"Deleted branch '{branch_name}' (forced: {force})",
             })
+        error_text = result.get("stderr") or result.get("error") or "Failed to delete branch"
         return json.dumps({
             "success": False,
-            "error": result.get("stderr", "Failed to delete branch"),
+            "error": error_text,
+            "force": force,
+            "approval_required": bool(force) and "approval" in error_text.lower(),
         })
 
     elif operation == "switch":
@@ -144,7 +171,10 @@ def git_branch(
                 "success": False,
                 "error": "branch_name required for switch operation",
             })
-        result = _run_git(["checkout", branch_name], repo_root)
+        ref_error = _validate_ref(branch_name, "branch_name")
+        if ref_error:
+            return json.dumps({"success": False, "error": ref_error})
+        result = _run_git(["checkout", branch_name], repo_root, task_id=task_id)
         if result["success"]:
             return json.dumps({
                 "success": True,
@@ -154,7 +184,7 @@ def git_branch(
             })
         return json.dumps({
             "success": False,
-            "error": result.get("stderr", "Failed to switch branch"),
+            "error": result.get("stderr") or result.get("error") or "Failed to switch branch",
         })
 
     else:
@@ -165,16 +195,8 @@ def git_branch(
 
 
 def check_git_branch_requirements() -> bool:
-    """Git branch tool requires git to be installed."""
-    try:
-        result = subprocess.run(
-            ["git", "--version"],
-            capture_output=True,
-            timeout=5,
-        )
-        return result.returncode == 0
-    except Exception:
-        return False
+    """Git branch tool requires git; commands run in the configured terminal backend."""
+    return shutil.which("git") is not None
 
 
 GIT_BRANCH_SCHEMA = {

@@ -30,6 +30,7 @@ import {
   useLinkTitle
 } from '@/lib/external-link'
 import { FileImage, FileText, FolderOpen, Link2 } from '@/lib/icons'
+import { imageSaveName } from '@/lib/media'
 import { normalize } from '@/lib/text'
 import { fmtDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -482,6 +483,7 @@ function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: 
             className="max-h-40 max-w-full cursor-zoom-in rounded-md object-contain"
             containerClassName="max-h-full"
             decoding="async"
+            downloadName={imageSaveName(artifact.value)}
             loading="lazy"
             onError={() => onImageError(artifact.id)}
             slot="artifact-media"

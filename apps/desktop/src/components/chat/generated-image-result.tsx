@@ -14,6 +14,7 @@ import { generatedImageDimensionsFromResult, generatedImageFromResult } from '@/
 import {
   downloadGatewayMediaFile,
   type GatewayFileOrigin,
+  imageSaveName,
   isFileMediaPath,
   isInlineMediaSrc,
   isRemoteGateway,
@@ -74,7 +75,8 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
   const { src, loaded, failed } = media
   const [canvasGone, setCanvasGone] = useState<string | null>(null)
   const [lightboxOpen, setLightboxOpen] = useState<string | null>(null)
-  const { download, saving } = useImageDownload(src)
+  const downloadName = imageSaveName(image)
+  const { download, saving } = useImageDownload(src, downloadName)
   const view = useSessionView()
   const storedSessionId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
@@ -149,6 +151,7 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
                 'absolute inset-0 size-full object-contain opacity-0 transition-opacity duration-500 ease-out',
                 loaded && 'opacity-100'
               )}
+              data-save-name={downloadName}
               draggable={false}
               onError={media.onError}
               onLoad={event => media.onLoad(event.currentTarget)}

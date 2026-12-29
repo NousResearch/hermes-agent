@@ -24,6 +24,8 @@ export interface ContextMenuDomTarget {
   linkUrl: string
   /** Source URL of the clicked image, when the click landed on one. */
   imageUrl: string
+  /** The name to save the clicked image under, when its URL does not carry it (a file shown as `data:`). */
+  imageSaveName: string
   /** True when the click landed on an `<img>` (imageUrl may still be empty
    *  for a broken image; Copy image works through coordinates either way). */
   onImage: boolean
@@ -108,6 +110,7 @@ export function resolveDomTarget(element: Element | null): ContextMenuDomTarget 
     // A placeholder anchor is not a link the menu can act on.
     linkUrl: linkUrl === '#' ? '' : linkUrl,
     imageUrl: image instanceof HTMLImageElement ? image.currentSrc || image.src : '',
+    imageSaveName: image?.dataset.saveName ?? '',
     onImage: Boolean(image),
     // An intact select-all of a windowed file preview copies its whole buffer,
     // not the rendered rows the DOM selection holds.

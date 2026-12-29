@@ -200,6 +200,19 @@ it('names a fetched cross-origin image after its URL, not the blob URL that carr
   expect(names).toEqual(['MKZV6h-RrKLV.webp', ''])
 })
 
+it('names an image shown from its bytes after the file they came from', async () => {
+  seedWebappSession('served-token')
+  const names: string[] = []
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    names.push(this.download)
+  })
+  expect(installBrowserDesktopBridge()).toBe(true)
+
+  const url = 'data:image/png;base64,AAAA'
+  await expect(win.hermesDesktop.saveImageFromUrl({ suggestedName: 'chart.png', url })).resolves.toBe(true)
+  expect(names).toEqual(['chart.png'])
+})
+
 it('surfaces CORS and HTTP download failures without clicking a navigation link', async () => {
   seedWebappSession('served-token')
 

@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { resolveDomTarget } from '@/app/context-menu/target'
+
 import { MarkdownImage, MarkdownTextContent } from './markdown-text'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
@@ -58,6 +60,30 @@ describe('MarkdownTextContent local images', () => {
     await waitFor(() => {
       expect(image.getAttribute('src')).toBe('data:image/png;base64,AAAA')
     })
+  })
+
+  // The image shows from a data: URL, which carries no name, so both ways to save it take the file's.
+  it('saves an image under the name of its file, from its button and from the context menu', async () => {
+    const saveImageFromUrl = vi.fn().mockResolvedValue(true)
+
+    desktopWindow.hermesDesktop = {
+      readFileDataUrl: vi.fn().mockResolvedValue('data:image/png;base64,AAAA'),
+      saveImageFromUrl
+    } as unknown as Window['hermesDesktop']
+
+    render(<MarkdownTextContent isRunning={false} text="![chart](<file:///home/user/My Images/chart.png>)" />)
+
+    const image = await screen.findByRole('img', { name: 'chart' })
+    expect(resolveDomTarget(image).imageSaveName).toBe('chart.png')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download image' }))
+
+    await waitFor(() =>
+      expect(saveImageFromUrl).toHaveBeenCalledExactlyOnceWith({
+        suggestedName: 'chart.png',
+        url: 'data:image/png;base64,AAAA'
+      })
+    )
   })
 
   // Remote SMB / UNC and remote-host file:// markdown images must never

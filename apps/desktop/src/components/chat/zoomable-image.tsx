@@ -16,6 +16,7 @@ import {
   NO_LIGHTBOX_NEIGHBORS,
   revealLightboxThumbnail
 } from '@/lib/lightbox-gallery'
+import { imageSaveName } from '@/lib/media'
 import { cn } from '@/lib/utils'
 import { $transcriptLightbox, closeTranscriptLightbox, openTranscriptLightbox } from '@/store/transcript-lightbox'
 
@@ -23,6 +24,8 @@ export interface ZoomableImageProps extends ComponentProps<'img'> {
   /** Classes for the click target around the image, e.g. a definite height inside a reserved frame. */
   buttonClassName?: string
   containerClassName?: string
+  /** The name to save the image under; defaults to `filePath`'s. */
+  downloadName?: string
   /** The image's file as the transcript names it: offers "Show in Explorer" when it is on this computer. */
   filePath?: string
   slot?: string
@@ -53,6 +56,7 @@ export function ZoomableImage({
   className,
   containerClassName,
   filePath,
+  downloadName = imageSaveName(filePath),
   src,
   zoomSrc,
   alt,
@@ -64,7 +68,7 @@ export function ZoomableImage({
   // The lightbox and Save action prefer the full-resolution source; the inline
   // thumbnail (`src`) stays the cheap paint.
   const fullSrc = zoomSrc || src || ''
-  const { download, saving } = useImageDownload(fullSrc)
+  const { download, saving } = useImageDownload(fullSrc, downloadName)
   // The open flag lives in a store keyed by source identity, not local state:
   // transcript rows (and the markdown leaves inside them) remount routinely
   // while a turn streams — the render-budget slice can drop the row, and the
@@ -112,7 +116,8 @@ export function ZoomableImage({
           ref={thumbnailRef}
           type="button"
         >
-          <img alt={alt ?? ''} className={className} src={src} {...props} />
+          {/* The app's context menu reads the name from the image it was opened on. */}
+          <img alt={alt ?? ''} className={className} data-save-name={downloadName} src={src} {...props} />
         </button>
         {src && (
           <ImageActionButton className="group-hover/image:opacity-100" copy={copy} onClick={download} saving={saving} />
@@ -123,6 +128,7 @@ export function ZoomableImage({
         <ImageLightbox
           alt={alt}
           copy={copy}
+          downloadName={downloadName}
           filePath={filePath}
           gallery={gallery}
           onClick={download}
@@ -144,6 +150,7 @@ export function ImageLightbox({
   alt,
   copy,
   filePath,
+  downloadName = imageSaveName(filePath),
   gallery,
   onClick,
   onOpenChange,
@@ -154,6 +161,8 @@ export function ImageLightbox({
 }: {
   alt?: string
   copy: ImageActionCopy
+  /** The name to save the image under; defaults to `filePath`'s. */
+  downloadName?: string
   /** The image's file, for "Show in Explorer". */
   filePath?: string
   /** Step to the previous/next image with ←/→, the toolbar arrows or a sideways swipe. */
@@ -262,6 +271,7 @@ export function ImageLightbox({
               'block max-h-[calc(100vh-9rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-14rem)] sm:max-w-[calc(100vw-12rem)]',
               panning && 'cursor-grabbing'
             )}
+            data-save-name={downloadName}
             src={src}
             style={style}
           />

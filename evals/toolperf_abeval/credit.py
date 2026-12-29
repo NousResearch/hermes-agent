@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
 from collections import Counter
@@ -188,17 +189,19 @@ def score_trace(atof: Path) -> dict | None:
     last_err_tool = None
     seen = False
     try:
-        text = atof.read_text(encoding="utf-8")
-    except OSError:
+        text = atof.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
         return None
     for line in text.splitlines():
         try:
             ev = json.loads(line)
         except ValueError:
-            continue
-        seen = True
+            return None
+        if not isinstance(ev, dict):
+            return None
         k, c, sc = ev.get("kind"), ev.get("category"), ev.get("scope_category")
         if k == "scope" and c == "llm" and sc == "end":
+            seen = True
             llm += 1
         elif k == "scope" and c == "tool" and sc == "start":
             tools += 1
@@ -208,7 +211,10 @@ def score_trace(atof: Path) -> dict | None:
             d = ev.get("data")
             ds = d if isinstance(d, str) else json.dumps(d or "")
             result_bytes += len(ds)
-            is_err = ev.get("metadata", {}).get("status") not in (None, "ok")
+            metadata = ev.get("metadata")
+            if not isinstance(metadata, dict):
+                return None
+            is_err = metadata.get("status") not in (None, "ok")
             if not is_err:
                 if re.search(r'"error":\s*"(?!null)', ds[:1500]) or \
                         re.search(r'"exit_code":\s*[1-9-]', ds[:200]):
@@ -229,13 +235,22 @@ def load_meta_rows(path: Path) -> dict[str, dict]:
     rows: dict[str, dict] = {}
     if not path.exists():
         return rows
-    for line in path.read_text(encoding="utf-8").splitlines():
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return {"invalid-meta": {}}
+    for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
+            rows["invalid-meta"] = {}
             continue
-        if isinstance(row, dict) and row.get("run_id"):
-            rows[row["run_id"]] = row
+        if not isinstance(row, dict) or not isinstance(row.get("run_id"), str) or not row["run_id"]:
+            rows["invalid-meta"] = {}
+            continue
+        if row["run_id"] in rows:
+            rows["invalid-meta"] = {}
+        rows[row["run_id"]] = row
     return rows
 
 
@@ -245,9 +260,8 @@ def battery_status(rows: Mapping[str, Mapping], current: str) -> str:
     A row written before the fingerprint existed cannot support a verdict: fail closed
     rather than credit against an exam nobody can name.
     """
-    seen = {r.get("battery") for r in rows.values() if isinstance(r, Mapping)}
-    seen = {s for s in seen if s}
-    if not seen:
+    seen = {str(r.get("battery") or "") for r in rows.values() if isinstance(r, Mapping)}
+    if not seen or None in seen or "" in seen:
         return "unverified"
     return "unchanged" if seen == {current} else "changed"
 
@@ -318,12 +332,9 @@ def classify_cell(
     6. otherwise -> ``recorded``
     """
     task, rep = split_run_id(run_id)
-    if meta_row is not None:
-        task = str(meta_row.get("task") or task)
-        try:
-            rep = int(meta_row.get("rep", rep))
-        except (TypeError, ValueError):
-            pass
+    if meta_row is not None and (meta_row.get("task") != task or meta_row.get("rep") != rep
+                                 or meta_row.get("arm") != arm):
+        return Cell(run_id=run_id, task=task, rep=rep, arm=arm, status=UNACCOUNTED, tree=tree)
 
     if meta_row is None:
         return Cell(run_id=run_id, task=task, rep=rep, arm=arm, status=UNACCOUNTED, tree=tree)
@@ -364,7 +375,7 @@ def classify_arm(
 ) -> dict[str, Cell]:
     """One :class:`Cell` per scheduled run_id for one arm — nothing is left unaccounted."""
     oracles = oracle_outcomes or {}
-    return {
+    cells = {
         run_id: classify_cell(
             arm=arm,
             run_id=run_id,
@@ -375,6 +386,10 @@ def classify_arm(
         )
         for run_id in scheduled_ids
     }
+    for run_id in set(meta_rows) - set(scheduled_ids):
+        task, rep = split_run_id(run_id)
+        cells[run_id] = Cell(run_id, task, rep, arm, UNACCOUNTED, tree=tree)
+    return cells
 
 
 def scheduled_run_ids(tasks: Sequence[str], reps: int) -> list[str]:
@@ -429,7 +444,7 @@ def improvement(baseline: Cell, fixes: Cell, metric: str) -> float | None:
     margin covers every metric regardless of its unit.
     """
     b, f = metric_value(baseline, metric), metric_value(fixes, metric)
-    if b is None or f is None:
+    if b is None or f is None or not math.isfinite(b) or not math.isfinite(f):
         return None
     delta = (f - b) if metric in HIGHER_IS_BETTER else (b - f)
     return delta / max(abs(b), 1.0)
@@ -461,11 +476,11 @@ def cluster_bootstrap_ci(
     tasks = sorted(per_task)
     values = [per_task[t] for t in tasks]
     n = len(values)
+    if resamples <= 0 or not 0 < alpha < 0.5:
+        raise ValueError("invalid bootstrap settings")
     if n == 0:
         return (0.0, 0.0, 0.0)
     observed = sum(values) / n
-    if resamples <= 0:
-        return (observed, observed, observed)
     rng = random.Random(seed)
     means = sorted(
         sum(values[rng.randrange(n)] for _ in range(n)) / n for _ in range(resamples)
@@ -533,7 +548,12 @@ def credit_verdict(
     evidence are measurement problems, not weak candidates, and a measurement problem
     must never be resolved in the candidate's favour.
     """
-    alpha_adjusted = alpha / max(1, comparisons)
+    if not (0 < alpha < 0.5 and comparisons >= 1 and resamples >= 1 and
+            min_pairs >= 1 and min_tasks >= 1 and math.isfinite(margin) and margin >= 0):
+        raise ValueError("invalid credit statistical settings")
+    if any(m not in HIGHER_IS_BETTER | LOWER_IS_BETTER for m in (metric, *guardrails)):
+        raise ValueError("unknown credit metric")
+    alpha_adjusted = alpha / comparisons
     per_task = {m: per_task_delta(pairs, m) for m in (metric, *guardrails)}
     primary_delta = per_task[metric]
     primary_ci = cluster_bootstrap_ci(primary_delta, alpha_adjusted, resamples, seed)
@@ -553,7 +573,8 @@ def credit_verdict(
 
     broken_arms = incomplete_arms(by_arm)
     reasons: list[str] = []
-    if broken_arms:
+    if broken_arms or any(improvement(b, f, m) is None for b, f in pairs
+                          for m in (metric, *guardrails)):
         reasons.append(R_INCOMPLETE)
     if battery == "changed":
         reasons.append(R_BATTERY_CHANGED)

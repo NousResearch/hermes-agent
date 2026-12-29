@@ -394,3 +394,63 @@ def test_battery_identity_is_fail_closed(tmp_path):
     assert (unverified["verdict"], unverified["reason"]) == (credit.WITHHELD,
                                                              credit.R_BATTERY_UNVERIFIED)
     assert legacy["t1-r0"].status == credit.RECORDED
+
+
+@pytest.mark.parametrize("fault", [
+    None, "mixed_tree", "missing_fingerprint", "wrong_battery", "extra_row",
+    "missing_rep", "metadata_only", "empty", "missing_wall", "duplicate",
+])
+def test_credit_cli_checks_all_evidence(tmp_path, fault):
+    import os
+    import sys
+    from evals.toolperf_abeval import ab_eval
+
+    for arm in credit.ARMS:
+        directory = tmp_path / "results" / "m" / arm
+        directory.mkdir(parents=True)
+        rows = []
+        for task in ab_eval.TASKS:
+            rid = f"{task}-r0"
+            row = _row(rid, task, 0, arm, battery=ab_eval.BATTERY_FINGERPRINT)
+            row["tree"] = ("a" if arm == "baseline" else "b") * 40
+            # Improvement comes from fewer completed LLM calls, not oracle outcome.
+            trace = _trace(n_llm=4 if arm == "baseline" else 2)
+            if arm == "fixes" and not rows:
+                if fault == "mixed_tree":
+                    row["tree"] = "c" * 40
+                elif fault == "missing_fingerprint":
+                    row.pop("battery")
+                elif fault == "wrong_battery":
+                    row["battery"] = "different"
+                elif fault == "metadata_only":
+                    trace = '{"kind":"metadata"}\n'
+                elif fault == "missing_wall":
+                    row.pop("wall_s")
+            (directory / f"{rid}.atof.jsonl").write_text(trace, encoding="utf-8-sig")
+            rows.append(row)
+        if arm == "fixes" and fault == "extra_row":
+            rows.append(dict(rows[0], run_id="unexpected-r0", task="unexpected"))
+        if arm == "fixes" and fault == "duplicate":
+            rows.append(rows[0])
+        if fault != "empty":
+            (directory / "meta.jsonl").write_text(
+                "\n".join(json.dumps(row) for row in rows), encoding="utf-8-sig")
+    script = Path(ab_eval.__file__)
+    proc = subprocess.run(
+        [sys.executable, str(script), "credit", "--models", "m", "--seed", "7",
+         "--reps", "2" if fault == "missing_rep" else "1", "--metric", "llm",
+         "--guardrails", "wall", "--bootstrap", "100"],
+        env={**os.environ, "ABEVAL_ROOT": str(tmp_path)}, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    verdict = json.loads((tmp_path / "results/m/verdicts.jsonl").read_text())
+    assert verdict["verdict"] == ("credits" if fault is None else "withheld")
+    if fault == "extra_row":
+        assert verdict["arms"]["fixes"]["off_schedule"] == ["unexpected-r0"]
+
+
+@pytest.mark.parametrize("kwargs", [{"resamples": 0}, {"alpha": 1}, {"comparisons": 0},
+                                    {"margin": float("nan")}, {"min_pairs": 0}])
+def test_invalid_statistics_rejected(kwargs):
+    with pytest.raises(ValueError):
+        credit.credit_verdict([], {}, **kwargs)

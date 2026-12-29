@@ -17,7 +17,7 @@ Usage:
   python ab_eval.py report --models MODEL1,MODEL2
   python ab_eval.py credit --models MODEL1,MODEL2 --seed 7 [--metric ok] \
       [--guardrails llm,tools,errs] [--margin 0.10] [--alpha 0.05] [--comparisons 1] \
-      [--bootstrap 10000] [--min-pairs 5] [--min-tasks 5] [--reps N]
+      [--bootstrap 10000] [--min-pairs 5] [--min-tasks 5] --reps N
 
 `report` prints the per-cell means (human reading, unchanged). `credit` is the paired,
 completeness-accounted, fail-closed verdict over the same tree: it accounts for every
@@ -256,7 +256,10 @@ def report(models):
                 continue
             for line in meta_path.read_text(encoding="utf-8-sig").splitlines():
                 m = json.loads(line)
-                s = credit_mod.score_trace(mdir / arm / f"{m['run_id']}.atof.jsonl") or {}
+                s = credit_mod.score_trace(mdir / arm / f"{m['run_id']}.atof.jsonl")
+                if s is None:
+                    print(f"unscoreable trace: {arm}/{m['run_id']}")
+                    continue
                 work = ROOT / "runs" / model.replace("/", "_") / arm / m["run_id"]
                 try:
                     ok = SUCCESS[m["task"]](m.get("tail", ""), work)
@@ -306,7 +309,10 @@ def _oracle_outcomes(arm: str, model: str, rows):
     """
     outcomes = {}
     for run_id, row in rows.items():
-        oracle = SUCCESS.get(row.get("task"))
+        task, rep = credit_mod.split_run_id(run_id)
+        if task not in SUCCESS or run_id != f"{task}-r{rep}" or row.get("task") != task:
+            continue
+        oracle = SUCCESS.get(task)
         if oracle is None:
             outcomes[run_id] = credit_mod.ORACLE_ABSENT
             continue
@@ -360,24 +366,19 @@ def credit(models, *, metric="ok", guardrails=credit_mod.DEFAULT_GUARDRAILS,
         mdir = ROOT / "results" / model.replace("/", "_")
         rows_by_arm = {arm: credit_mod.load_meta_rows(mdir / arm / "meta.jsonl")
                        for arm in credit_mod.ARMS}
-        if not any(rows_by_arm.values()):
-            print(f"\n================ MODEL: {model} ================")
-            print(f"no recorded results under {mdir}/<arm>/meta.jsonl")
-            continue
-        recorded = [m for rows in rows_by_arm.values() for m in rows.values()]
         n_reps = reps
-        if n_reps is None:
-            # Best effort when --reps is not declared: a battery whose last rep vanished
-            # cannot be reconstructed from the survivor rows, so prefer declaring --reps.
-            try:
-                n_reps = max(int(m.get("rep", 0)) for m in recorded) + 1
-            except (TypeError, ValueError):
-                n_reps = 1
+        if n_reps is None or n_reps < 1:
+            raise ValueError("credit requires a positive explicit --reps schedule")
         schedule = credit_mod.scheduled_run_ids(list(TASKS), n_reps)
         cells, trees, digests = {}, {}, {}
         for arm in credit_mod.ARMS:
             rows = rows_by_arm[arm]
-            tree = next((str(m["tree"]) for m in rows.values() if m.get("tree")), "unknown")
+            if any(m.get("model") != model for m in rows.values()):
+                rows["invalid-meta"] = {}
+            identities = {str(m.get("tree") or "unknown") for m in rows.values()}
+            tree = next(iter(identities)) if len(identities) == 1 else "unknown"
+            if not credit_mod._SHA_RE.fullmatch(tree):
+                tree = "unknown"
             trees[arm] = tree
             trace_dir = mdir / arm
             cells[arm] = credit_mod.classify_arm(
@@ -392,13 +393,17 @@ def credit(models, *, metric="ok", guardrails=credit_mod.DEFAULT_GUARDRAILS,
             cells["baseline"], cells["fixes"])
         by_arm = {arm: credit_mod.completeness(schedule, cells[arm])
                   for arm in credit_mod.ARMS}
+        statuses = {credit_mod.battery_status(rows, BATTERY_FINGERPRINT)
+                    for rows in rows_by_arm.values()}
+        battery = ("changed" if "changed" in statuses else "unchanged"
+                   if statuses == {"unchanged"} and "unknown" not in trees.values()
+                   else "unverified")
         row = credit_mod.credit_verdict(
             pairs, by_arm,
             metric=metric, guardrails=guardrails, margin=margin, alpha=alpha,
             comparisons=comparisons, resamples=resamples, seed=seed,
             min_pairs=min_pairs, min_tasks=min_tasks,
-            battery=credit_mod.battery_status(rows_by_arm["baseline"],
-                                              BATTERY_FINGERPRINT),
+            battery=battery,
             battery_fingerprint=BATTERY_FINGERPRINT,
             trees=trees, input_digests=digests,
             unpaired={"baseline": unpaired_baseline, "fixes": unpaired_fixes},
@@ -433,8 +438,8 @@ if __name__ == "__main__":
     elif cmd == "credit":
         seed = _flag("--seed")
         models = _flag("--models")
-        if seed is None or not models:
-            print("credit: --models MODEL1,MODEL2 and --seed INT are required")
+        if seed is None or not models or _flag("--reps") is None:
+            print("credit: --models MODEL1,MODEL2 --reps N and --seed INT are required")
             sys.exit(2)
         reps = _flag("--reps")
         credit(

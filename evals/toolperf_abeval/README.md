@@ -110,7 +110,7 @@ what was asked before what was found:
 | `--bootstrap` | `10000` | resamples |
 | `--seed` | required | determinism: same inputs + same seed = identical bounds |
 | `--guardrails` / `--margin` | `llm,tools,errs` / `0.10` | metrics that must be non-inferior within a relative margin |
-| `--reps` | derived | the scheduled rep count; declare it, a battery whose last rep vanished cannot be reconstructed from its survivors |
+| `--reps` | required | the positive scheduled rep count; a battery whose last rep vanished cannot be reconstructed from its survivors |
 
 Outcomes:
 

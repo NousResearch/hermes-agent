@@ -10,7 +10,8 @@ OUTPUT = (f"gui/501/com.example = {{\n\tstate = running\n\tenvironment = {{\n\t\
 
 
 @pytest.mark.parametrize("command", [
-    "launchctl print gui/501/com.example", "sudo launchctl print system/x | grep -i token"])
+    "launchctl print gui/501/com.example", "cd /; sudo -n /bin/launchctl print system/x | grep -i token",
+    "id\n(sudo -u root launchctl print system/x)"])
 def test_launchd_environment_credentials_are_masked(command):
     shown = redact.redact_terminal_output(OUTPUT, command, force=True)
     assert VALUE not in shown and "two words" not in shown
@@ -20,6 +21,8 @@ def test_launchd_environment_credentials_are_masked(command):
 
 
 def test_source_code_and_the_opt_out_are_left_alone(monkeypatch):
-    assert redact.redact_terminal_output(OUTPUT, "cat lib/config.pl", force=True) == OUTPUT
+    for command in ("cat lib/config.pl", "cat 'launchctl print.txt'", "sudo cat 'launchctl print a.pl'", "cat 'Notes (launchctl print x).pl'",
+                    "grep 'a\nlaunchctl print x' f.pl"):
+        assert redact.redact_terminal_output(OUTPUT, command, force=True) == OUTPUT
     monkeypatch.setattr(redact, "_REDACT_ENABLED", False)
     assert redact.redact_terminal_output(OUTPUT, "launchctl print x") == OUTPUT

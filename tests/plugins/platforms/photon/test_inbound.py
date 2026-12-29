@@ -461,7 +461,7 @@ async def test_nothing_is_dropped_when_the_backlog_of_file_checks_is_full(
     await reader
     await asyncio.gather(*adapter._background_tasks)
     arrived = [e.message_id for e in captured]  # order is kept within a chat; two chats do not wait for each other
-    assert arrived == ["m-one", "m-two"] if chat == "+155****1111" else sorted(arrived) == ["m-one", "m-two"]
+    assert arrived == ["m-one", "m-two"] if chat == "+15550001111" else sorted(arrived) == ["m-one", "m-two"]
     assert sorted(Path(u).read_bytes() for e in captured for u in e.media_urls) == [b"file one"] + [file] * bool(file)
     assert "backlog" not in caplog.text
 

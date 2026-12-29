@@ -69,7 +69,7 @@ def _tool_row_steer_text(message: Any) -> Optional[str]:
     Steer follow-ups are now their own ``role=user`` rows (caught by ``_is_real_user_message``); transcripts
     persisted before that hold them at the very end of a tool result, so only a marker block that closes the row
     counts. Anywhere else it is text the tool returned, e.g. another session's steer quoted by ``session_search``
-    (#161043). New results cannot hold the marker at all (``tool_dispatch_helpers.neutralize_steer_marker``)."""
+    (#161043). New results cannot hold the marker at all (``agent.steer_marker``)."""
     if not isinstance(message, dict) or message.get("role") != "tool":
         return None
     text = _message_text(message).rstrip()

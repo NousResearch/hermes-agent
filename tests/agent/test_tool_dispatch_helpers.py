@@ -11,12 +11,12 @@ from a known-untrusted source.
 import pytest
 
 from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN, steer_user_row
+from agent.steer_marker import neutralize_steer_marker
 from agent.tool_dispatch_helpers import (
     _extract_file_mutation_targets,
     _is_untrusted_tool,
     _maybe_wrap_untrusted,
     make_tool_result_message,
-    neutralize_steer_marker,
 )
 
 

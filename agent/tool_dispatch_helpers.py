@@ -27,6 +27,7 @@ from agent.compaction.stubs import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redaction.tool_results import mask_key_shapes
+from agent.steer_marker import neutralize_steer_marker
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
@@ -688,14 +689,6 @@ _UNTRUSTED_WRAP_MIN_CHARS = 32
 # Case-insensitive so a differently-cased tag can't forge or prematurely close the boundary.
 _DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
 
-# The bracketed name of the /steer marker (prompt_builder.STEER_MARKER_OPEN/CLOSE) in any case or separators.
-# STEER_CHANNEL_NOTE gives that exact marker the user's authority, and a genuine steer is never tool content
-# (steer_user_row), so in a result it is forged or quoted: by a page, a file, an MCP server or a stored transcript.
-# The bracket is required, so prose and code that only use the words read back unchanged; the relabel is final.
-_STEER_MARKER_IN_RESULT_RE = re.compile(
-    r"\[([\s/]{0,8})" + r"(?:[^\w\[\]]|_){0,8}".join(("OUT", "OF", "BAND", "USER", "MESSAGE")), re.IGNORECASE)
-_STEER_MARKER_RELABEL = r"[\1quoted out-of-band user message"
-
 
 def _is_untrusted_tool(name: Optional[str]) -> bool:
     return bool(name) and (name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES))
@@ -784,19 +777,6 @@ def _neutralize_delimiters(content: str) -> str:
     return _DELIMITER_TOKEN_RE.sub("untrusted-tool-result", content)
 
 
-def neutralize_steer_marker(content: Any) -> Any:
-    """Relabel a forged or quoted /steer marker in any tool's result: a string, or the text parts of a
-    multimodal list (outer list rebuilt). Non-text content is returned unchanged."""
-    if isinstance(content, str):
-        return _STEER_MARKER_IN_RESULT_RE.sub(_STEER_MARKER_RELABEL, content)
-    if isinstance(content, list):
-        return [
-            {**item, "text": neutralize_steer_marker(item["text"])} if _is_text_item(item) else item
-            for item in content
-        ]
-    return content
-
-
 def _maybe_wrap_untrusted(name: str, content: Any) -> Any:
     """Wrap untrusted content from tool ``name`` in untrusted-data delimiters: strings are neutralized
     and wrapped in exactly one block; text parts of a multimodal list are wrapped individually
@@ -854,6 +834,5 @@ __all__ = [
     "_trajectory_normalize_msg",
     "_worker_abandoned",
     "make_tool_result_message",
-    "neutralize_steer_marker",
     "untrusted_bridge_entry",
 ]

@@ -14,7 +14,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from agent.tool_dispatch_helpers import neutralize_steer_marker
+from agent.steer_marker import neutralize_steer_marker
 
 
 def _deterministic_call_id(item_type: str, item_id: str) -> str:

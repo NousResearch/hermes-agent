@@ -1377,13 +1377,20 @@ def _reasoning_403(c: _Ctx) -> Optional[Verdict]:
 # complete underscore/dash/dot-delimited tokens so policy codes such as
 # ``policy_authorization_required`` are not mistaken for credential failures.
 _403_AUTH_ERROR_CODE_TOKENS = (
-    "auth", "unauthorized", "unauthenticated", "invalid_api_key", "api_key",
+    "auth", "authentication", "unauthorized", "unauthenticated", "invalid_api_key", "api_key",
     "invalid_token", "token_expired", "token_revoked", "permission", "permitted",
     "access_denied", "forbidden", "insufficient_scope",
 )
 _403_AUTH_ERROR_CODE_RE = re.compile(
     rf"(?:^|[-_.])(?:{'|'.join(map(re.escape, _403_AUTH_ERROR_CODE_TOKENS))})(?:$|[-_.])"
 )
+# Types that name infrastructure, not a policy: a bare ``server_error`` 403 keeps today's auth
+# verdict (tests/agent/test_403_transient_retry.py), and a transient/limit type is handled by
+# its own rule above. None of these is a policy gateway speaking for itself.
+_403_NON_POLICY_TYPES = _403_TRANSIENT_CODES | frozenset({
+    "server_error", "internal_error", "service_unavailable", "overloaded", "timeout", "request_timeout",
+})
+
 
 def _structured_non_auth_403(c: _Ctx) -> bool:
     """True when a 403 body carries a machine-readable code/type that is provably
@@ -1398,15 +1405,20 @@ def _structured_non_auth_403(c: _Ctx) -> bool:
     verdict, so ``authentication_error`` or a ``permission_*`` type keeps the
     established auth/policy rules. Requires text to surface, so wording-only auth
     refusals keep today's classification."""
-    if not c.code or _403_AUTH_ERROR_CODE_RE.search(c.code):
+    err = _error_payload(c.body)
+    tokens = {
+        t.strip().lower()
+        for t in (err.get("code"), err.get("type"), c.code, c.bare_type)
+        if isinstance(t, str) and t.strip()
+    }
+    if not tokens:
         return False
-    if c.code in _BILLING_ERROR_CODES:
-        return False
-    sources = [_error_obj(c.body)]
-    if isinstance(c.body, dict):
-        sources.append(c.body)
+    if any(t in _BILLING_ERROR_CODES or t in _403_NON_POLICY_TYPES or _403_AUTH_ERROR_CODE_RE.search(t) for t in tokens):
+        return False  # bare billing/transient/auth codes on a 403 keep their existing verdict
+    nested = err.get("detail")
+    sources = [err, c.body, nested]
     return any(
-        isinstance(src.get(key), str) and src[key].strip()
+        isinstance(src, dict) and isinstance(src.get(key), str) and src[key].strip()
         for src in sources for key in ("message", "reason", "detail")
     )
 

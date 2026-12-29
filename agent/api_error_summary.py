@@ -215,6 +215,29 @@ class ApiErrorSummaryMixin:
         return f"{detail}{_XAI_ENTITLEMENT_HINT}"
 
     @staticmethod
+    def _explanation(body: dict) -> Any:
+        """The provider's own explanation of a refusal, most specific first.
+
+        ``error.message`` wins; a policy gateway states its cause in ``reason``/``detail``
+        with no ``message`` at all, so those follow, nested before top-level (#125058).
+        Returned raw: the caller redacts and truncates.
+        """
+        err = body.get("error")
+        err = err if isinstance(err, dict) else {}
+        nested = err.get("detail")
+        nested = nested if isinstance(nested, dict) else {}
+        for src, keys in ((err, ("message",)), (body, ("message",)),
+                          (err, ("reason", "detail")), (nested, ("message", "reason", "detail")),
+                          (body, ("reason", "detail"))):
+            if not isinstance(src, dict):
+                continue
+            for key in keys:
+                value = src.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value
+        return ""
+
+    @staticmethod
     def _coerce_api_error_detail(value: Any) -> str:
         """Return a display-safe string for structured provider error fields."""
         if isinstance(value, str):
@@ -281,11 +304,7 @@ class ApiErrorSummaryMixin:
         # JSON body errors from OpenAI/Anthropic SDKs
         body = unwrap_error_list(getattr(error, "body", None))
         if isinstance(body, dict):
-            msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
-            if not msg and isinstance(body.get("error"), dict):
-                msg = body["error"].get("reason") or body["error"].get("detail")
-            if not msg:
-                msg = body.get("reason") or body.get("detail")
+            msg = ApiErrorSummaryMixin._explanation(body)
             if msg:
                 msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, redact_sensitive_text)
                 return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg}")
@@ -307,11 +326,12 @@ class ApiErrorSummaryMixin:
                 except (json.JSONDecodeError, TypeError):
                     payload = None
                 if isinstance(payload, dict):
-                    err = payload.get("error")
-                    if isinstance(err, dict) and err.get("message"):
-                        return hidden_head(f"{prefix}{err['message']}", len(prefix) + 300, redact_sensitive_text)
-                    if payload.get("message"):
-                        return hidden_head(f"{prefix}{payload['message']}", len(prefix) + 300, redact_sensitive_text)
+                    # Same explanation selection as the parsed-body path, behind the same
+                    # redaction/truncation: a policy gateway's ``reason``/``detail`` is the cause.
+                    msg = ApiErrorSummaryMixin._explanation(payload)
+                    if msg:
+                        msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, redact_sensitive_text)
+                        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg}")
                 return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, redact_sensitive_text)
 
         # Fallback: truncate the raw string but give more room than 200 chars

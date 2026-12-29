@@ -112,6 +112,8 @@ All helpers live in the skill's `scripts/` directory. Run them with the
 
 ## Pitfalls
 
+- **Size limit.** Every script that opens a `.docx` refuses one with a part
+  that unpacks past 256 MiB or past the size the package declares for it.
 - **Tokens split across runs.** Word often fragments text into several
   runs. The replace helpers collapse matched runs (replacement inherits
   the first run's formatting); running `docx_edit.py normalize` first

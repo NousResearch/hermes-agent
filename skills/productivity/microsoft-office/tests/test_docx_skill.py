@@ -12,6 +12,7 @@ import os
 import struct
 import subprocess
 import sys
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -542,3 +543,84 @@ class TestFields:
         footers = "".join(z.read(n).decode("utf-8") for n in z.namelist()
                           if n.startswith("word/footer"))
         assert "NUMPAGES" in footers
+
+
+def repack(src: Path, dst: Path, part: str, data: bytes,
+           declared: int | None = None) -> Path:
+    """Copy a package with `part` replaced, optionally understating its size."""
+    with zipfile.ZipFile(src) as zin, \
+            zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for name in zin.namelist():
+            zout.writestr(name, data if name == part else zin.read(name))
+        if declared is not None:  # written to the directory on close
+            info = zout.getinfo(part)
+            info.file_size = declared
+            info.CRC = zlib.crc32(data[:declared])
+    return dst
+
+
+class TestPackageSizeLimit:
+    PART = "word/media/image1.png"
+
+    @pytest.mark.parametrize("script, args", [
+        ("docx_read.py", ["--text"]),
+        ("docx_read.py", ["--revisions"]),
+        ("docx_read.py", ["--images", "media"]),
+        ("docx_comments.py", ["list"]),
+        ("docx_edit.py", ["normalize"]),
+        ("docx_revisions.py", ["accept-all"]),
+        ("docx_template.py", ["values.json", "out.docx"]),
+        ("docx_validate.py", []),
+    ])
+    @pytest.mark.parametrize("declared, reason", [
+        (256 * 2**20 + 1, "limit is"), (60, "than the 60 bytes it declares")])
+    def test_every_reader_refuses(self, created, tmp_path, monkeypatch,
+                                  script, args, declared, reason):
+        monkeypatch.chdir(tmp_path)
+        Path("values.json").write_text("{}", encoding="utf-8")
+        with zipfile.ZipFile(created) as zf:
+            image = zf.read(self.PART)
+        doc = repack(created, tmp_path / "big.docx", self.PART,
+                     image + b"\0" * 2**21, declared)
+        before = doc.read_bytes()
+        subcommand = script in ("docx_comments.py", "docx_edit.py",
+                                "docx_revisions.py")
+        argv = [*args, doc] if subcommand else [doc, *args]
+        proc = run_raw(script, *map(str, argv))
+        assert proc.returncode != 0
+        out = (proc.stdout + proc.stderr).decode("utf-8", "replace")
+        assert self.PART in out and reason in out
+        if script == "docx_validate.py":
+            [issue] = json.loads(proc.stdout.decode("utf-8"))["issues"]
+            assert issue["code"] == "package-limit"
+        assert doc.read_bytes() == before
+        assert not Path("out.docx").exists() and not Path("media").exists()
+
+    def test_truncated_package_is_still_reported_by_validate(
+            self, created, tmp_path):
+        doc = tmp_path / "broken.docx"
+        data = bytearray(created.read_bytes())
+        with zipfile.ZipFile(created) as zf:
+            data[zf.start_dir] = 0  # directory damaged, end record intact
+        doc.write_bytes(data)
+        proc = run_raw("docx_validate.py", str(doc))
+        [issue] = json.loads(proc.stdout.decode("utf-8"))["issues"]
+        assert issue["code"] == "not-a-zip"
+
+    def test_unreadable_unused_part_does_not_block_reading(
+            self, created, tmp_path):
+        """python-docx never opens a part nothing links to, so damage there
+        did not matter before the size check and must not matter now."""
+        doc = tmp_path / "damaged.docx"
+        doc.write_bytes(created.read_bytes())
+        with zipfile.ZipFile(doc, "a", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("custom/unused.bin", os.urandom(4096))
+            info = zf.getinfo("custom/unused.bin")
+        data = bytearray(doc.read_bytes())
+        start = info.header_offset + 30 + len(info.filename)
+        data[start:start + 64] = b"\xff" * 64
+        doc.write_bytes(data)
+        with zipfile.ZipFile(doc) as zf, pytest.raises(
+                (zlib.error, zipfile.BadZipFile)):
+            zf.read("custom/unused.bin")
+        assert "Main Title" in run("docx_read.py", doc, "--text")["body"]

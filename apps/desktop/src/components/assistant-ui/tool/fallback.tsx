@@ -403,6 +403,29 @@ function ToolTargetHint({ target, title }: { target: null | string; title: strin
   )
 }
 
+function ToolDismissButton({ disclosureId, label, open }: { disclosureId: string; label: string; open: boolean }) {
+  return (
+    <Button
+      aria-label={label}
+      className={cn(
+        'size-5 rounded-md text-(--ui-text-tertiary) transition-opacity hover:text-(--ui-text-primary) hover:opacity-100',
+        open
+          ? 'opacity-80'
+          : 'opacity-0 group-hover/disclosure-row:opacity-80 group-focus-within/disclosure-row:opacity-80'
+      )}
+      onClick={event => {
+        event.stopPropagation()
+        dismissToolRow(disclosureId)
+      }}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+    >
+      <Codicon name="close" size="0.75rem" />
+    </Button>
+  )
+}
+
 function splitDetailSections(detail: string | undefined, status: ToolStatus): { body: string; summary: string } {
   if (!detail) {
     return { body: '', summary: '' }
@@ -805,24 +828,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   // the disclosure caret's hit-target — see the comment above `trailing`.
   const hidesUndrawnEdit = useHidesUndrawnEdit(isFileEdit && !isPending, view)
   const dismissAction = canDismiss ? (
-    <Button
-      aria-label={statusCopy.dismiss}
-      className={cn(
-        'size-5 rounded-md text-(--ui-text-tertiary) transition-opacity hover:text-(--ui-text-primary) hover:opacity-100',
-        open
-          ? 'opacity-80'
-          : 'opacity-0 group-hover/disclosure-row:opacity-80 group-focus-within/disclosure-row:opacity-80'
-      )}
-      onClick={event => {
-        event.stopPropagation()
-        dismissToolRow(disclosureId)
-      }}
-      size="icon-xs"
-      type="button"
-      variant="ghost"
-    >
-      <Codicon name="close" size="0.75rem" />
-    </Button>
+    <ToolDismissButton disclosureId={disclosureId} label={statusCopy.dismiss} open={open} />
   ) : undefined
 
   if (dismissed || hidesUndrawnEdit) {

@@ -180,6 +180,7 @@ async def test_photon_group_voice_note_wakes_on_the_spoken_wake_word(tmp_path, m
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     adapter.handle_message = AsyncMock()
     transcribe, calls = _stt(spoken)
     with patch("speech.transcription.transcriber.transcribe_audio", side_effect=transcribe):
@@ -205,6 +206,7 @@ async def test_photon_grouped_voice_payload_matches_spoken_wake_word(tmp_path, m
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     adapter.handle_message = AsyncMock()
     transcribe, calls = _stt(spoken)
     content = {"type": "group", "items": [
@@ -370,6 +372,7 @@ async def test_photon_voice_backlog_rejects_newest_and_recovers_on_cancel(tmp_pa
     await adapter._on_inbound_line(attachment)  # replay must not send a second notice
     await adapter._on_inbound_line(line("3", payload, "other"))
     await adapter._on_inbound_line(line("4", {"type": "text", "text": "Hermes, /stop"}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     if limit == "events":
         await adapter._on_inbound_line(line("6", {"type": "poll_option", "title": "yes"}))
         await adapter._on_inbound_line(line("7", {"type": "reaction", "targetDirection": "outbound"}))
@@ -403,6 +406,7 @@ async def test_photon_gate_stt_never_holds_the_inbound_reader(tmp_path, monkeypa
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     seen = []
     adapter.handle_message = AsyncMock(side_effect=lambda e: seen.append(e.message_id))
     release = threading.Event()
@@ -540,6 +544,7 @@ async def test_photon_document_first_envelope_still_sends_its_spoken_audio_to_st
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     adapter.handle_message = AsyncMock()
     transcribe, _calls = _stt("hermes, read this")
     content = {"type": "group", "items": [
@@ -569,6 +574,7 @@ async def test_a_group_control_command_never_waits_on_an_earlier_voice_check(tmp
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     seen = []
     adapter.handle_message = AsyncMock(side_effect=lambda e: seen.append(e.message_id))
     release = threading.Event()
@@ -611,6 +617,7 @@ async def test_a_busy_session_sends_only_the_admitted_envelopes_audio_to_stt(tmp
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     adapter.handle_message = AsyncMock()
     transcribe, _calls = _stt("hermes, look at this")
     content = {"type": "group", "items": [{"content": first}, {"content": {
@@ -641,6 +648,7 @@ async def test_a_session_command_keeps_its_place_behind_an_earlier_voice_note(tm
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     seen = []
     adapter.handle_message = AsyncMock(side_effect=lambda e: seen.append(e.message_id))
     release = threading.Event()
@@ -678,6 +686,7 @@ async def test_a_photon_caf_sent_as_octet_stream_is_transcribed_as_the_voice_it_
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     adapter.handle_message = AsyncMock()
     transcribe, calls = _stt("hermes, what is on today")
     with patch("speech.transcription.transcriber.transcribe_audio", side_effect=transcribe):
@@ -707,6 +716,7 @@ async def test_a_threaded_reply_stop_never_waits_on_an_earlier_voice_check(tmp_p
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
     adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
         "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda *a, **k: True)  # the runner wires one at startup
     seen = []
     adapter.handle_message = AsyncMock(side_effect=lambda e: seen.append(e.message_id))
     release = threading.Event()

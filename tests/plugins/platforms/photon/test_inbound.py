@@ -22,7 +22,9 @@ def _make_adapter(monkeypatch: pytest.MonkeyPatch) -> PhotonAdapter:
     monkeypatch.setenv("PHOTON_PROJECT_ID", "test-project-id")
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "test-project-secret")
     cfg = PlatformConfig(enabled=True, token="", extra={})
-    return PhotonAdapter(cfg)
+    adapter = PhotonAdapter(cfg)
+    adapter.set_authorization_check(lambda *args, **kwargs: True)  # the runner wires one at startup
+    return adapter
 
 
 def _capture(adapter: PhotonAdapter, monkeypatch: pytest.MonkeyPatch) -> list[MessageEvent]:
@@ -225,6 +227,41 @@ async def test_caf_attachment_named_promoted_to_voice(
         assert ev.text == "(voice)"
     finally:
         cached.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", [False, None])
+@pytest.mark.parametrize("grouped", [False, True])
+async def test_file_of_a_sender_who_is_not_admitted_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verdict: bool | None, grouped: bool,
+) -> None:
+    """The message still dispatches (the runner answers it with a denial or a pairing code), but its
+    file never reaches the media cache. ``None``: no check is registered."""
+    home = tmp_path / "hh"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    adapter = _make_adapter(monkeypatch)
+    asked: list[tuple] = []
+
+    def check(*args: Any, **_kwargs: Any) -> bool | None:
+        asked.append(args)
+        return verdict
+
+    adapter.set_authorization_check(None if verdict is None else check)
+    captured = _capture(adapter, monkeypatch)
+    data = base64.b64encode(b"stranger file").decode("ascii")
+    attachment = {"type": "attachment", "name": "notes.pdf", "mimeType": "application/pdf", "data": data}
+    event = _dm_event("", msg_id="spc-msg-stranger")
+    event["content"] = {"type": "group", "items": [
+        {"content": {"type": "text", "text": "hi there"}}, {"content": attachment}]} if grouped else attachment
+
+    await adapter._dispatch_inbound(event)
+
+    (ev,) = captured
+    assert ev.media_urls == []
+    assert "[Photon attachment received: notes.pdf (application/pdf)]" in ev.text
+    assert ("hi there" in ev.text) is grouped
+    assert [f for f in home.rglob("*") if f.is_file() and f.read_bytes() == b"stranger file"] == []
+    assert asked == ([] if verdict is None else [(event["sender"]["id"], "dm", event["space"]["id"])])
 
 
 @pytest.mark.asyncio

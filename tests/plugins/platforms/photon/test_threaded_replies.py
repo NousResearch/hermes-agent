@@ -32,7 +32,9 @@ def _isolated_sent_index(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 def _make_adapter(monkeypatch: pytest.MonkeyPatch, **extra: Any) -> PhotonAdapter:
     monkeypatch.setenv("PHOTON_PROJECT_ID", "test-project-id")
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "test-project-secret")
-    return PhotonAdapter(PlatformConfig(enabled=True, token="", extra=dict(extra)))
+    adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra=dict(extra)))
+    adapter.set_authorization_check(lambda *args, **kwargs: True)  # the runner wires one at startup
+    return adapter
 
 
 def _capture_handled(adapter: PhotonAdapter, monkeypatch: pytest.MonkeyPatch) -> list[MessageEvent]:

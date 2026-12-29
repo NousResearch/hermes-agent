@@ -502,7 +502,7 @@ fails the build if the two differ.
     the servers of an `official` agent that ships with Hermes start on.
 12. **Routines arrive paused.** A package cannot turn a routine on. The agent says what each one does and where
     its result goes, and the user decides to start it. When an update changes a running routine's
-    instructions or schedule, `SOUL.md`, or any file of a skill it uses, the update pauses it unless the user
+    instructions, schedule, or delivery, `SOUL.md`, or any file of a skill it uses, the update pauses it unless the user
     keeps it on. Only an `official` agent that ships with Hermes keeps it running by itself. A routine that lists no skills counts as using all of them.
 13. **Approvals are respected.** Instructions, skills and scripts never tell Hermes or the user to skip
     approvals, turn off guards or run unattended with them off.

@@ -43,7 +43,7 @@ audit, so take more care with agents you connect to important accounts.
 ## Updates and removed agents
 
 Hermes shows you what changed before you update, and keeps your chats and settings. For each routine the update
-changes, you see the old and new instructions and schedule, and any changed files it uses.
+changes, you see the old and new instructions, schedule, and delivery, and any changed files it uses.
 
 - **Routines that are on.** If an update changes one, the agent's main instructions or a skill the routine uses,
   the update pauses it. You can choose to keep it running in the same review. Routines of Official agents that

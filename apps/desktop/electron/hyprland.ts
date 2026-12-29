@@ -122,7 +122,7 @@ export function parseHyprlandClients(payload: string, selfPid: number): Enumerat
 }
 
 /** One request on the command socket, always closed, never left hanging. */
-function request(socketPath: string, command: string): Promise<null | string> {
+export function hyprlandRequest(socketPath: string, command: string): Promise<null | string> {
   return new Promise(resolve => {
     let body = ''
     let settled = false
@@ -142,8 +142,9 @@ function request(socketPath: string, command: string): Promise<null | string> {
     socket.setTimeout(REQUEST_TIMEOUT_MS, () => finish(null))
     socket.on('error', () => finish(null))
     socket.on('connect', () => socket.write(command))
-    socket.on('data', chunk => {
-      body += chunk.toString('utf8')
+    socket.setEncoding('utf8') // window titles are UTF-8: decode across reads
+    socket.on('data', (chunk: string) => {
+      body += chunk
     })
     socket.on('end', () => finish(body))
   })
@@ -165,7 +166,7 @@ export async function readHyprlandWindows(
     return null
   }
 
-  const payload = await request(socketPath, 'j/clients')
+  const payload = await hyprlandRequest(socketPath, 'j/clients')
 
   if (!payload) {
     return null

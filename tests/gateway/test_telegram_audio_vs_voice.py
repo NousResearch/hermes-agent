@@ -154,6 +154,33 @@ async def test_audio_file_opt_in_follows_the_receiving_profile(primary_opt_in, m
         assert event.media_urls[0] in result
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choices, caption, heard, answer", [
+    (None, "the short version", "ship it on friday", "the short version\n\nship it on friday"),
+    (None, "just a song", "", "just a song"),
+    (["staging", "prod"], "2", "ship it on friday", "prod"),
+])
+async def test_captioned_audio_file_answering_a_clarify_keeps_its_words(choices, caption, heard, answer, monkeypatch):
+    """The opted-in recording's words join the caption; a wordless file or a listed pick is the caption alone."""
+    from approval import clarify_gateway
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    runner = _make_runner()
+    runner.config = GatewayConfig.from_dict({"stt": {"transcribe_audio_files": True}})
+    runner._delivery_adapter_for = lambda _source: None
+    event = _audio_event()
+    event.text = caption
+    entry = clarify_gateway.register("cl-audio", "sess-audio", "When?", choices)
+    try:
+        with patch("speech.transcription.transcriber.transcribe_audio",
+                   return_value={"success": bool(heard), "transcript": heard, "provider": "whisper"}), \
+             patch("speech.transcription.transcriber.transcribe_audio_local_fallback",
+                   return_value={"success": False, "transcript": ""}):
+            assert await runner._hm_clarify_reply(event, event.source, "sess-audio") == ""
+        assert entry.response == answer
+    finally:
+        clarify_gateway.clear_session("sess-audio")
+
+
 # ---------------------------------------------------------------------------
 # 3. STT disabled still results in no transcription for audio file attachments
 # ---------------------------------------------------------------------------

@@ -31,7 +31,7 @@ from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_l
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
 from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin, consume_native_media
-from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
+from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin, audio_sent_as_file
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
 from gateway.run_inbound_unauthorized import (
     UnauthorizedOwnerNotifier, pairing_code_reply, pairing_profile_arg, pairing_rate_limited_reply,
@@ -401,8 +401,12 @@ class GatewayInboundMixin(
             return None
         if _pending_clarify is None or self._refused_clarify(event, _pending_clarify.clarify_id):
             return None  # another member's message is their own message, not this clarify's answer
-        _clarify_has_audio = bool(self._pending_event_audio_paths(event))
-        _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
+        _is_file = audio_sent_as_file(event)
+        _clarify_has_audio = not _is_file and bool(self._pending_event_audio_paths(event))
+        if _is_file and _pending_clarify.choices and not _pending_clarify.awaiting_text:
+            _raw_clarify_reply = (event.text or "").strip()  # only the caption can pick a listed choice
+        else:
+            _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
 
         def _retain(why: str) -> str:
             logger.info(
@@ -1840,9 +1844,7 @@ class GatewayInboundMixin(
             enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
-        if audio_file_paths and self._stt_transcribes_audio_files(source):
-            # Opted in, and the model does not hear them itself: voice-note STT, whose marker names the file.
-            audio_paths, audio_file_paths = audio_paths + audio_file_paths, []
+        audio_paths, audio_file_paths = self._opted_in_audio_files_to_stt(event, audio_paths, audio_file_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
         message_text = self._prepend_inbound_media_file_notes(
@@ -1861,16 +1863,6 @@ class GatewayInboundMixin(
             async with _async_profile_runtime_scope(self._resolve_profile_home_for_source(source)):
                 return await self._prepare_inbound_message_text(**kwargs)
         return await self._prepare_inbound_message_text(**kwargs)
-
-    async def _prepare_clarify_reply_text(self, event) -> str:
-        """Raw text or successful voice transcripts. A typed reply to a voice note answers with the typed
-        text the adapter recorded: the replied-to speech and its attachment note are context only."""
-        if typed := getattr(event, "_telegram_replied_voice_typed_text", None):  # adapter-private
-            return typed
-        if not self._pending_event_audio_paths(event):
-            return (event.text or "").strip()
-        _, successful_transcripts = await self._transcribe_pending_audio_event_once(event, "")
-        return "\n\n".join(t.strip() for t in successful_transcripts if t.strip())
 
     def _consume_pending_native_image_paths(self, session_key: str) -> list[str]:
         state = self._peek_session_state(session_key)

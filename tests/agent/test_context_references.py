@@ -1334,16 +1334,18 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "no content extracted" not in result.message
 
 
-
-def _command_stt_home(tmp_path: Path, monkeypatch, *, audio_files: bool) -> Path:
+def _command_stt_home(tmp_path: Path, monkeypatch, *, audio_files: bool, transcript: str = "see you at noon") -> Path:
     """A HERMES_HOME whose STT is a real shell-command provider (no network, no mocks)."""
+    import sys
     import wave
     import hermes_yaml as yaml
     home = tmp_path / ".hermes"
     home.mkdir()
+    script = tmp_path / "stt.py"
+    script.write_text(f"import sys\nopen(sys.argv[1], 'w').write({transcript!r})\n", encoding="utf-8")
     stt = {"provider": "echo_stt", "transcribe_audio_files": audio_files,
            "providers": {"echo_stt": {"type": "command",
-                                      "command": "printf 'see you at noon' > {output_path}"}}}
+                                      "command": f'"{sys.executable}" "{script}" {{output_path}}'}}}
     (home / "config.yaml").write_text(yaml.safe_dump({"stt": stt}), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     clip = tmp_path / "note.wav"
@@ -1367,3 +1369,15 @@ def test_audio_file_reference_inlines_transcript_only_when_opted_in(tmp_path: Pa
     assert result.expanded and str(clip) in result.message
     assert ("see you at noon" in result.message) is audio_files
     assert ("binary file, not inlined" in result.message) is not audio_files
+
+
+def test_oversized_audio_transcript_is_saved_not_inlined(tmp_path: Path, monkeypatch):
+    """A long recording must not refuse the turn: its transcript is saved and named, like oversized text."""
+    from agent.context_references import preprocess_context_references
+
+    clip = _command_stt_home(tmp_path, monkeypatch, audio_files=True, transcript="long meeting " * 1_000)
+    result = preprocess_context_references(f"summarize @file:{clip.name}", cwd=tmp_path, context_length=1_000)
+
+    assert not result.blocked and "too large to inline safely" in result.message
+    saved = Path(result.message.split("available on disk at `")[1].split("`")[0])
+    assert saved.read_text(encoding="utf-8").startswith("long meeting long meeting")

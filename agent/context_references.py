@@ -315,8 +315,10 @@ def render_reference_chips(message: str, refs: list[ContextReference]) -> str:
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
+    transcribe_audio: bool = True,
 ) -> ContextReferenceResult:
-    """``own_home``: the turn is confined to this profile home; another profile's files are refused."""
+    """``own_home``: the turn is confined to this profile home; another profile's files are refused.
+    ``transcribe_audio=False``: the bound config is not this turn's, so its ``stt`` opt-in is not read."""
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
@@ -334,7 +336,7 @@ async def preprocess_context_references_async(
     soft_limit = max(1, int(context_length * 0.25))
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
-                          max_inline_tokens=hard_limit, own_home=own_home)
+                          max_inline_tokens=hard_limit, own_home=own_home, transcribe_audio=transcribe_audio)
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
@@ -379,12 +381,12 @@ _GIT_REFERENCE_ARGS: dict[str, Callable[[ContextReference], list[str]]] = {
 
 async def _expand_reference(
     ref: ContextReference, cwd: Path, *, url_fetcher: UrlFetcher = None, allowed_root: Path | None = None,
-    max_inline_tokens: int | None = None, own_home: str | Path | None = None,
+    max_inline_tokens: int | None = None, own_home: str | Path | None = None, transcribe_audio: bool = True,
 ) -> Expansion:
     try:
         if ref.kind in ("file", "folder"):
             expand = partial(_expand_path_reference, ref, cwd, allowed_root=allowed_root,
-                             max_inline_tokens=max_inline_tokens, own_home=own_home)
+                             max_inline_tokens=max_inline_tokens, own_home=own_home, transcribe_audio=transcribe_audio)
             # Transcribing can take minutes: off the event loop. The copied context keeps the served
             # profile's home, so its own stt config and keys apply.
             return await asyncio.to_thread(expand) if is_audio_reference(ref) else expand()
@@ -412,7 +414,8 @@ async def _expand_reference(
 
 
 def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Path | None = None,
-                           max_inline_tokens: int | None = None, own_home: str | Path | None = None) -> Expansion:
+                           max_inline_tokens: int | None = None, own_home: str | Path | None = None,
+                           transcribe_audio: bool = True) -> Expansion:
     """``@file:`` / ``@folder:``: resolve, allow-check, then inline text / binary stub / listing."""
     is_folder = ref.kind == "folder"
     path = _resolve_path(cwd, ref.target, allowed_root=allowed_root)
@@ -426,7 +429,7 @@ def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Pa
     if is_folder:
         listing = _build_folder_listing(path, cwd, display_base=allowed_root)
         return None, f"📁 {ref.raw} ({estimate_tokens_rough(listing)} tokens)\n{listing}"
-    if is_audio_reference(ref) and (transcript := transcript_block(ref, path)):
+    if transcribe_audio and is_audio_reference(ref) and (transcript := transcript_block(ref, path, max_inline_tokens)):
         return None, transcript
     try:
         # Keep admission through every sniff, stat and text read (a connection can start

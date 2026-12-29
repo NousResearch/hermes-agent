@@ -10,6 +10,7 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from gateway.platforms.event import MessageType
 from gateway.run_common import _UNSET
 from gateway.run_inbound_media import audio_marker, rehome_inbound_media, unavailable_attachment
 from terminal_backends.credential_files import to_agent_visible_cache_path
@@ -150,6 +151,11 @@ def transcript_note(transcript: str, path: str) -> str:
     return audio_marker(transcript, GatewayInboundTranscriptionMixin._agent_audio_path(path))
 
 
+def audio_sent_as_file(event) -> bool:
+    """Audio on *event* is an uploaded file, not a voice note: STT only with ``stt.transcribe_audio_files``."""
+    return event.message_type in {MessageType.AUDIO, MessageType.DOCUMENT}
+
+
 class GatewayInboundTranscriptionMixin:
     """STT enrichment and the once-only echo of pending voice transcripts."""
 
@@ -159,11 +165,22 @@ class GatewayInboundTranscriptionMixin:
         from gateway.session_identity import identity_of
         identity = identity_of(source)
         profile = identity.runtime_profile if identity is not None else source.profile
-        config = self.config
-        if profile and profile != self._primary_profile_name:
+        config = launch = self.config  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if profile and profile != self._primary_profile_name:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             config = (getattr(self, "_profile_configs", None) or {}).get(profile)
-        return bool(getattr(self.config, "stt_enabled", True) and config is not None
+        return bool(getattr(launch, "stt_enabled", True) and config is not None
                     and getattr(config, "stt_enabled", True) and getattr(config, "stt_transcribe_audio_files", False))
+
+    def _opted_in_audio_files_to_stt(
+        self, event, audio_paths: list[str], audio_file_paths: list[str]
+    ) -> tuple[list[str], list[str]]:
+        """``(STT paths, path-note paths)``: with the opt-in, the audio files the model does not hear itself
+        go through voice-note STT, whose marker names the file. A clip the pending path already
+        transcribed is in the prepared text, so it needs neither."""
+        if not audio_file_paths or not self._stt_transcribes_audio_files(event.source):
+            return audio_paths, audio_file_paths
+        done = self._pending_event_audio_paths(event) if hasattr(event, "_gateway_pending_stt_text") else []
+        return audio_paths + [path for path in audio_file_paths if path not in done], []
 
     async def _enrich_message_with_transcription(
         self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None
@@ -256,12 +273,28 @@ class GatewayInboundTranscriptionMixin:
             return text
 
     def _pending_event_audio_paths(self, event) -> list[str]:
-        """Return STT-eligible paths from a pending voice message."""
-        from gateway.run import _event_media_is_stt_input
-        return [
-            path for i, path in enumerate(getattr(event, "media_urls", None) or [])
-            if _event_media_is_stt_input(event, i)
-        ]
+        """Return STT-eligible paths from a pending voice message, or opted-in audio files."""
+        from gateway.run import _event_media_is_audio, _event_media_is_stt_input
+        media = getattr(event, "media_urls", None) or []
+        is_input = _event_media_is_stt_input
+        if media and audio_sent_as_file(event) and self._stt_transcribes_audio_files(event.source):
+            is_input = _event_media_is_audio
+        return [path for i, path in enumerate(media) if is_input(event, i)]
+
+    async def _prepare_clarify_reply_text(self, event) -> str:
+        """Raw text or successful voice transcripts; for an opted-in audio file, its caption and its
+        words. A typed reply to a voice note answers with the typed text the adapter recorded: the
+        replied-to speech and its attachment note are context only."""
+        if typed := getattr(event, "_telegram_replied_voice_typed_text", None):  # adapter-private
+            return typed
+        caption = (event.text or "").strip()
+        if not self._pending_event_audio_paths(event):
+            return caption
+        if audio_sent_as_file(event):
+            _, transcripts = await self._transcribe_pending_audio_event_once(event)
+            return "\n\n".join(filter(None, [caption, *(t.strip() for t in transcripts)]))
+        _, transcripts = await self._transcribe_pending_audio_event_once(event, "")
+        return "\n\n".join(t.strip() for t in transcripts if t.strip())
 
     async def _transcribe_pending_audio_event_once(
         self, event, user_text: Optional[str] = None

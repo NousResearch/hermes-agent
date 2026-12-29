@@ -92,9 +92,15 @@ def may_settle(authority, actor, session_id, events) -> bool:
     return live is not None and actor in live.subscribers.values()
 
 
-def _is_decline(frame) -> bool:
-    error = frame.get("error")
-    return isinstance(error, dict) and error.get("code") in _DECLINE_CODES
+def _is_decline(pending, frame) -> bool:
+    if "error" in frame:
+        error = frame["error"]
+        return isinstance(error, dict) and error.get("code") in _DECLINE_CODES
+    # Desktop's answerValue uses an empty string for an unavailable surface. Don't let
+    # that outrun another viewer's page. A serialized refusal is still a real answer.
+    return (not pending.replay and not pending.addressed and len(pending.recipients) > 1
+            and pending.method in ("preview.read", "preview.act")
+            and "result" in frame and frame["result"] in (None, {"value": ""}))
 
 
 def _all_declined(pending) -> bool:
@@ -122,7 +128,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
     nothing about the settlement. A targeted request settles only from its own *transport*, which must
     be entitled the same way.
 
-    A decline (an error in ``_DECLINE_CODES`` from *transport*) settles nothing until every viewer the
+    A decline (including an unavailable preview from one of several viewers) settles nothing until every viewer the
     request was written to has declined or disconnected: a bystander window or a terminal must not beat
     the window that acts (#113348), and with none to act the agent hears so at once (#119333)."""
     with _lock:
@@ -136,7 +142,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
                 return False
         elif not session_ok(pending.session_id, pending.events):
             return False
-        if pending.target is None and _is_decline(frame):
+        if pending.target is None and _is_decline(pending, frame):
             if transport is None:
                 return True  # a decline no connection can be counted for: the wait goes on
             pending.declined.add(transport)

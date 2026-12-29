@@ -96,6 +96,62 @@ def test_gui_reads_are_server_requests_to_the_session_viewers(window):
     assert terminal["params"] == {"session_id": "canon", "start": 0, "count": 2}
 
 
+@pytest.mark.parametrize("method", ["preview.read", "preview.act"])
+@pytest.mark.parametrize("empty", [{"value": ""}, None])
+@pytest.mark.parametrize("empty_first", [True, False])
+def test_unavailable_viewer_does_not_mask_preview_answer(method, empty, empty_first):
+    other, owner = object(), object()
+    calls = []
+
+    def write(frame):
+        calls.append(frame["method"])
+        replies = [(other, empty), (owner, _ANSWERS[method])]
+        for client, result in replies if empty_first else reversed(replies):
+            session_server_requests.resolve({"id": frame["id"], "result": result}, transport=client)
+
+    stream = SimpleNamespace(fanout=SimpleNamespace(transports=lambda: [other, owner], write=write))
+    assert session_server_requests.ask_viewer(
+        stream, "canon", method, {}, timeout=1, replay=False) == _ANSWERS[method]["value"]
+    assert calls == [method]
+
+
+@pytest.mark.parametrize("method, first, expected", [
+    ("preview.read", {"value": ""}, ""),
+    ("preview.act", {"value": '{"success":false}'}, '{"success":false}'),
+    ("terminal.read", {"value": ""}, ""),
+])
+def test_preview_declines_preserve_unanimous_empty_and_real_answers(method, first, expected):
+    a, b = object(), object()
+    accepted = []
+
+    def write(frame):
+        for client, result in [(a, first), (b, {"value": ""})]:
+            accepted.append(session_server_requests.resolve({"id": frame["id"], "result": result}, transport=client))
+
+    stream = SimpleNamespace(fanout=SimpleNamespace(transports=lambda: [a, b], write=write))
+    assert session_server_requests.ask_viewer(stream, "canon", method, {}, timeout=1, replay=False) == expected
+    assert accepted == [True, method == "preview.read"]
+
+
+@pytest.mark.parametrize("disconnect", [True, False])
+def test_empty_preview_with_no_remaining_viewer_finishes_without_timeout(disconnect):
+    class Viewer:
+        closed = False
+
+    other, owner = Viewer(), Viewer()
+    withdrawals = []
+
+    def write(frame):
+        session_server_requests.resolve({"id": frame["id"], "result": {"value": ""}}, transport=other)
+        owner.closed = True
+
+    viewers = [other, owner] if disconnect else [other]
+    stream = SimpleNamespace(fanout=SimpleNamespace(transports=lambda: viewers, write=write),
+                             publish=lambda sid, payload, **kw: withdrawals.append(payload["reason"]))
+    assert session_server_requests.ask_viewer(stream, "canon", "preview.read", {}, timeout=5, replay=False) == ""
+    assert withdrawals == ["interrupted" if disconnect else "resolved"]
+
+
 def test_set_theme_applies_and_picks(window):
     local_viewer_events.wire(window.turn, window.agent)
     assert window.agent.theme_callback({"accent": "violet"}) == {"applied": {"accent": "violet"}}

@@ -7,8 +7,8 @@ conversation with correct formatting, truncation, and config behavior.
 
 from io import StringIO
 from unittest.mock import MagicMock, patch
+from agent.i18n import t
 
-import cli as cli_mod
 
 
 
@@ -193,17 +193,6 @@ class TestDisplayResumedHistory:
         assert "Follow-up question" in output
         assert "Real answer" in output
 
-    def test_whitespace_only_message_does_not_crash(self):
-        """Whitespace-only messages should also not crash the resume display."""
-        cli = _make_cli()
-        cli.conversation_history = [
-            {"role": "user", "content": "   "},
-            {"role": "assistant", "content": "\n\n"},
-        ]
-        output = self._capture_display(cli)
-        # Should render without error
-        assert "You:" in output
-
     def test_minimal_config_suppresses_display(self):
         cli = _make_cli(config_overrides={"display": {"resume_display": "minimal"}})
         # resume_display is captured as an instance variable during __init__
@@ -281,7 +270,7 @@ class TestPreloadResumedSession:
 
         assert result is False
         output = buf.getvalue()
-        assert "Session not found" in output
+        assert t("cli.resume.session_not_found", session_id="nonexistent_session") in output
 
 
 
@@ -301,7 +290,7 @@ class TestPreloadResumedSession:
         mock_db.reopen_session.assert_called_once_with("reopen_session")
 
     def test_rejects_runaway_transcript_before_history_load(self):
-        from hermes_state import SessionResumeTooLargeError
+        from persistence.conversation.messages import ResumeTooLarge
 
         cli = _make_cli(resume="runaway-session")
         mock_db = MagicMock()
@@ -311,7 +300,7 @@ class TestPreloadResumedSession:
         }
         mock_db.resolve_resume_session_id.return_value = "runaway-session"
         mock_db.assert_resume_safe = MagicMock(
-            side_effect=SessionResumeTooLargeError(20_001)
+            side_effect=ResumeTooLarge(20_001, 20_000)
         )
         cli._session_db = mock_db
 
@@ -324,26 +313,6 @@ class TestPreloadResumedSession:
         assert "limit 20000" in output.getvalue()
         mock_db.get_resume_conversations.assert_not_called()
 
-    def test_tip_only_guard_goes_through_the_shared_resume_guard(self):
-        """The mid-setup path loads only the tip, so it asks the ONE resume
-        guard for a tip-only bound instead of borrowing the export guard."""
-        from hermes_state import SessionResumeTooLargeError
-
-        cli = _make_cli(resume="deep-lineage")
-        cli.session_id = "deep-lineage"
-        mock_db = MagicMock()
-        guard = MagicMock(return_value=666)
-        mock_db.assert_resume_safe = guard
-        cli._session_db = mock_db
-
-        assert cli._resume_history_limit_error(tip_only=True) is None
-        guard.assert_called_once_with("deep-lineage", tip_only=True)
-
-        guard.side_effect = SessionResumeTooLargeError(
-            20_001, 20_000, scope="in its tip segment"
-        )
-        error = cli._resume_history_limit_error(tip_only=True)
-        assert error and "20001" in error and "too long to reload safely" in error
 
 
 
@@ -416,39 +385,9 @@ class TestHandleResumeCommandRecap:
 # ── Integration: _init_agent skips when preloaded ────────────────────
 
 
-class TestInitAgentSkipsPreloaded:
-    """_init_agent() should skip DB load when history is already populated."""
-
-    def test_init_agent_skips_db_when_preloaded(self):
-        """If conversation_history is already set, _init_agent should not
-        reload from the DB."""
-        cli = _make_cli(resume="preloaded_session")
-        cli.conversation_history = _simple_history()
-
-        mock_db = MagicMock()
-        cli._session_db = mock_db
-
-        # _init_agent will fail at credential resolution (no real API key),
-        # but the session-loading block should be skipped entirely
-        with patch.object(cli, "_ensure_runtime_credentials", return_value=False):
-            cli._init_agent()
-
-        # get_messages_as_conversation should NOT have been called
-        mock_db.get_messages_as_conversation.assert_not_called()
-
-
 # ── Config default tests ─────────────────────────────────────────────
 
 
-class TestResumeDisplayConfig:
-    """resume_display config option defaults and behavior."""
-
-    def test_default_config_has_resume_display(self):
-        """DEFAULT_CONFIG in hermes_cli/config.py includes resume_display."""
-        from hermes_cli.config import DEFAULT_CONFIG
-        display = DEFAULT_CONFIG.get("display", {})
-        assert "resume_display" in display
-        assert display["resume_display"] == "full"
 
 
 

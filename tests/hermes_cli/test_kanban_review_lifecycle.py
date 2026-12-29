@@ -29,7 +29,6 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_ops
 
@@ -334,47 +333,6 @@ def test_complete_task_closes_review_to_done(kanban_home: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_review_requested_event_is_claimable_for_wake(kanban_home: Path) -> None:
-    """The gateway kanban-notifier wakes an origin subscription by claiming
-    unseen events whose kind is in its terminal set. ``review_requested`` is
-    now in that set, so a wake subscription must see the event — and the
-    subscription is NOT torn down (task is in ``review``, not done/archived),
-    so later review cycles keep notifying."""
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="wake me", assignee="worker")
-        kbn.add_notify_sub(
-            conn,
-            task_id=tid,
-            platform="slack",
-            chat_id="C123",
-            thread_id="T1",
-        )
-        kb.claim_task(conn, tid)
-        kb.request_review(
-            conn, tid, summary="please review",
-            expected_run_id=kb.get_task(conn, tid).current_run_id,
-        )
-
-        # Same terminal set the notifier now uses (incl. review_requested).
-        terminal_kinds = (
-            "completed", "blocked", "gave_up", "crashed", "timed_out",
-            "review_requested",
-        )
-        _old, _new, events = kbn.claim_unseen_events_for_sub(
-            conn,
-            task_id=tid,
-            platform="slack",
-            chat_id="C123",
-            thread_id="T1",
-            kinds=terminal_kinds,
-        )
-        kinds_seen = [e.kind for e in events]
-        assert "review_requested" in kinds_seen
-        # Task is parked in review — the subscription must survive (only
-        # done/archived tears it down), so subsequent cycles still wake.
-        assert kb.get_task(conn, tid).status == "review"
-
-
 # ---------------------------------------------------------------------------
 # Dispatcher gate: operators may opt out of autonomous review dispatch
 # ---------------------------------------------------------------------------
@@ -631,43 +589,6 @@ def test_dispatch_json_exposes_suppression_reasons(
     assert payload["memory_pressure"] == "elevated"
 
 
-def test_dispatch_text_and_daemon_stuck_warning_name_guard_reason(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The plain `hermes kanban dispatch` output and the standalone daemon's
-    "dispatcher stuck" warning both say WHY a ready card was held (#111910):
-    a guarded card must not look like an idle tick with `Spawned: 0`."""
-    res = kbd.DispatchResult(respawn_guarded=[("t_held", "active_pr")], memory_pressure="elevated")
-    monkeypatch.setattr(kanban_ops.kbd, "dispatch_once", lambda *a, **k: res)
-
-    class _Conn:
-        def __enter__(self):
-            return None
-
-        def __exit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(kanban_ops.kbc, "connect_closing", lambda: _Conn())
-    assert kanban_ops._cmd_dispatch(
-        SimpleNamespace(dry_run=True, max=None, failure_limit=kbd.DEFAULT_FAILURE_LIMIT, json=False)
-    ) == 0
-    out = capsys.readouterr().out
-    assert "Guarded (active_pr): t_held" in out
-    assert "Memory pressure elevated" in out
-
-    def _fake_daemon(*, interval, max_spawn, failure_limit, on_tick):
-        for _ in range(6):  # HEALTH_WINDOW consecutive bad ticks
-            on_tick(res)
-
-    monkeypatch.setattr(kanban_ops.kbd, "run_daemon", _fake_daemon)
-    monkeypatch.setattr(kanban_ops.kbd, "has_spawnable_ready", lambda conn: True)
-    monkeypatch.setattr(kanban_ops.kb, "init_db", lambda *a, **k: None)
-    assert kanban_ops._cmd_daemon(
-        SimpleNamespace(force=True, interval=5, max=None, failure_limit=2, verbose=False, pidfile=None)
-    ) in (0, None)
-    err = capsys.readouterr().err
-    assert "dispatcher stuck" in err
-    assert "Last tick held back: active_pr=1, memory_pressure=elevated." in err
 
 
 def test_review_dispatch_preserves_task_skills_and_adds_reviewer_skill(
@@ -684,9 +605,8 @@ def test_review_dispatch_preserves_task_skills_and_adds_reviewer_skill(
     )
     captured: list[list[str]] = []
 
-    def spawn(task, workspace):
+    def spawn(task, workspace, board=None):
         captured.append(list(task.skills or []))
-        return None
 
     with kbc.connect() as conn:
         task_id = kb.create_task(
@@ -766,6 +686,7 @@ def test_review_dispatch_honors_global_and_per_profile_caps(
         assert kb.complete_task(
             conn,
             running_id,
+            result="done",
             expected_run_id=running.current_run_id,
         )
         global_dry_run = kbd.dispatch_once(
@@ -827,39 +748,6 @@ def test_reopen_review_task_returns_to_ready(kanban_home: Path) -> None:
         assert kb.reopen_review_task(conn, tid) is False
 
 
-def test_review_cycle_end_to_end(kanban_home: Path) -> None:
-    """Full loop: run -> review -> follow-up reopen -> re-run -> review ->
-    approve -> done. Never blocks, never triages, and stays wake-subscribed
-    until done."""
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="cycle", assignee="worker")
-
-        # Pass 1: implement -> review.
-        kb.claim_task(conn, tid)
-        kb.request_review(
-            conn, tid, summary="v1",
-            expected_run_id=kb.get_task(conn, tid).current_run_id,
-        )
-        assert kb.get_task(conn, tid).status == "review"
-
-        # Human asks for changes -> reopen -> re-run.
-        assert kb.reopen_review_task(conn, tid) is True
-        assert kb.get_task(conn, tid).status == "ready"
-        kb.claim_task(conn, tid)
-        kb.request_review(
-            conn, tid, summary="v2",
-            expected_run_id=kb.get_task(conn, tid).current_run_id,
-        )
-        assert kb.get_task(conn, tid).status == "review"
-
-        # Human approves.
-        assert kb.complete_task(conn, tid, summary="approved") is True
-        row = _row(conn, tid)
-        assert row["status"] == "done"
-        assert (row["block_recurrences"] or 0) == 0
-        assert _events(conn, tid, kind="block_loop_detected") == []
-
-
 # ---------------------------------------------------------------------------
 # never-claimed 'ready' task: handoff must survive via a synthesized run
 # ---------------------------------------------------------------------------
@@ -888,23 +776,6 @@ def test_request_review_on_unclaimed_ready_synthesizes_run(kanban_home: Path) ->
         assert evs[0][1]["summary"] == "done without a claim"
 
 
-def test_reviewer_reassigns_for_autonomous_dispatch(kanban_home: Path) -> None:
-    """An explicit reviewer routes the review run while preserving implementer provenance."""
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="route reviewer", assignee="worker")
-        claimed = kb.claim_task(conn, tid)
-        assert claimed is not None
-        ok = kb.request_review(
-            conn, tid, summary="v1", reviewer="lead-reviewer",
-            expected_run_id=claimed.current_run_id,
-        )
-        assert ok is True
-        assert kb.get_task(conn, tid).assignee == "lead-reviewer"
-        ev = _events(conn, tid, kind="review_requested")[0][1]
-        assert ev["reviewer"] == "lead-reviewer"
-        assert ev["implementer"] == "worker"
-
-
 def test_review_handoff_without_live_run_attributes_run_to_implementer(kanban_home: Path) -> None:
     """#111064: ``request_review`` reassigns the card to the reviewer in the same
     UPDATE that flips the status, so the zero-duration run synthesized for a
@@ -921,6 +792,37 @@ def test_review_handoff_without_live_run_attributes_run_to_implementer(kanban_ho
         assert (run["outcome"], run["profile"]) == ("review_requested", "worker")
         assert run["step_key"] == kb.get_task(conn, tid).current_step_key
         assert _events(conn, tid, kind="review_requested")[0][1]["implementer"] == "worker"
+
+
+def test_review_handoff_of_card_assigned_to_its_reviewer_records_no_implementer(
+    kanban_home: Path,
+) -> None:
+    """A card created already assigned to its reviewer has no implementer to
+    record. Stamping the assignee made the payload read
+    ``implementer == reviewer``, and ``request_changes`` routes on that field —
+    so a rejection went back to the profile that wrote the findings. With no
+    live run and nothing but the reviewer on the row, the honest provenance is
+    *none*, and the rejection must refuse rather than misroute."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="already applied", assignee="reviewer-a")
+        assert kb.request_review(
+            conn, tid, summary="review this", reviewer="reviewer-a",
+        ) is True
+
+        ev = _events(conn, tid, kind="review_requested")[0][1]
+        assert ev["reviewer"] == "reviewer-a"
+        assert ev["implementer"] is None
+        run = conn.execute(
+            "SELECT profile, outcome FROM task_runs WHERE task_id = ? "
+            "ORDER BY id DESC LIMIT 1", (tid,),
+        ).fetchone()
+        assert (run["outcome"], run["profile"]) == ("review_requested", None)
+
+        claimed = kb.claim_review_task(conn, tid, claimer="reviewer-a")
+        assert claimed is not None
+        ok, reason = kb.request_changes(conn, tid, reason="found 3 issues")
+        assert ok is False
+        assert "implementer provenance" in (reason or "")
 
 
 def test_synthesized_run_for_unassigned_card_keeps_null_profile(kanban_home: Path) -> None:

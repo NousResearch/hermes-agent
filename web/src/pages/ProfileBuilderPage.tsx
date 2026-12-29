@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { PROFILE_ID_ARG_RE } from "@hermes/shared/profile-id";
 import { H2 } from "@nous-research/ui/ui/components/typography/h2";
 import { Card, CardContent } from "@nous-research/ui/ui/components/card";
 import { Badge } from "@nous-research/ui/ui/components/badge";
@@ -25,8 +26,6 @@ import {
 import { cn } from "@/lib/utils";
 import { errorMessage } from "@/lib/api-error";
 
-// Profile name rule mirrors the backend (`^[a-z0-9][a-z0-9_-]{0,63}$`).
-const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 type StepId = "identity" | "model" | "skills" | "mcp" | "review";
 
@@ -94,7 +93,7 @@ export default function ProfileBuilderPage() {
   // ── Submit ────────────────────────────────────────────────────────
   const [creating, setCreating] = useState(false);
 
-  const nameValid = PROFILE_NAME_RE.test(name.trim());
+  const nameValid = PROFILE_ID_ARG_RE.test(name.trim());
 
   // Lazy-load model choices when the model step is first shown.
   const loadModels = useCallback(() => {
@@ -127,9 +126,10 @@ export default function ProfileBuilderPage() {
     api
       .getSkills()
       .then((res) => {
-        setSkills(res);
+        const usable = res.filter((s) => !s.revoked);
+        setSkills(usable);
         // Default keep = all currently-enabled skills (matches the seeded set).
-        setKeptSkills(new Set(res.filter((s) => s.enabled).map((s) => s.name)));
+        setKeptSkills(new Set(usable.filter((s) => s.enabled).map((s) => s.name)));
       })
       .catch(() => setSkills([]))
       .finally(() => {
@@ -243,7 +243,7 @@ export default function ProfileBuilderPage() {
 
   const handleCreate = async () => {
     const n = name.trim();
-    if (!PROFILE_NAME_RE.test(n)) {
+    if (!PROFILE_ID_ARG_RE.test(n)) {
       showToast("Invalid profile name (lowercase, digits, - and _)", "error");
       setStep("identity");
       return;

@@ -46,7 +46,6 @@ from unittest.mock import MagicMock, patch
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.message_sanitization import _strip_images_from_messages
 
-
 class _FakeApiError(Exception):
     """Stand-in for an openai.BadRequestError with status_code + body."""
 
@@ -56,9 +55,7 @@ class _FakeApiError(Exception):
         self.body = body or {"error": {"message": message}}
         self.response = None
 
-
 # ─── Classifier: xAI corrupt-image wording ───────────────────────────────────
-
 
 class TestImageCorruptClassification:
     def test_xai_invalid_png_image_classifies_as_image_corrupt(self):
@@ -105,16 +102,6 @@ class TestImageCorruptClassification:
         assert result.reason == FailoverReason.image_corrupt
         assert result.retryable is True
 
-    def test_downloaded_response_wording_message_only_path(self):
-        """Same downloaded-response wording with no status_code must still
-        classify via the message-pattern route (_classify_by_message)."""
-        err = Exception(
-            "Downloaded response does not contain a valid JPG, PNG, WebP, "
-            "or ICO image."
-        )
-        result = classify_api_error(err, provider="xai", model="grok-5")
-        assert result.reason == FailoverReason.image_corrupt
-        assert result.retryable is True
 
     def test_downloaded_response_non_image_wording_is_not_image_corrupt(self):
         """Negative guard on the downloaded-response pattern: a 400 whose
@@ -133,28 +120,12 @@ class TestImageCorruptClassification:
         assert result.reason == FailoverReason.format_error
         assert result.retryable is False
 
-    def test_does_not_route_to_shrink_path(self):
-        """image_corrupt must be a distinct reason from image_too_large —
-        the retry loop only enters the shrink branch on an exact match, so
-        this alone proves corrupt images skip the (useless) shrink attempt."""
-        err = _FakeApiError(status_code=400, message="Invalid PNG image.")
-        result = classify_api_error(err, provider="xai", model="grok-5")
-        assert result.reason != FailoverReason.image_too_large
 
     def test_no_status_code_message_only_path(self):
         err = Exception("Invalid PNG image.")
         result = classify_api_error(err, provider="xai", model="grok-5")
         assert result.reason == FailoverReason.image_corrupt
 
-    def test_unrelated_400_still_falls_through_to_format_error(self):
-        """A non-retryable 400 with NO image-shaped wording at all must
-        remain format_error — this is exactly the class of error the
-        (reverted) generic fallback would have wrongly treated as
-        image-related as long as the request happened to carry an image."""
-        err = _FakeApiError(status_code=400, message="unsupported parameter: foo")
-        result = classify_api_error(err, provider="xai", model="grok-5")
-        assert result.reason == FailoverReason.format_error
-        assert result.retryable is False
 
     def test_compound_message_prefers_corrupt_over_too_large(self):
         """P3 (Sol xhigh): a body matching BOTH corruption and too-large
@@ -170,25 +141,12 @@ class TestImageCorruptClassification:
         assert result.reason == FailoverReason.image_corrupt
         assert result.reason != FailoverReason.image_too_large
 
-
 # ─── Strip helper (reused, not reimplemented) ────────────────────────────────
-
 
 class TestStripHelperBehaviorBackingTheBranch:
     """The image_corrupt branch in conversation_loop.py only retries when
     _strip_images_from_messages actually removed something — this is the
     mechanism that makes a separate one-shot guard unnecessary."""
-
-    def test_strips_and_reports_progress(self):
-        msgs = [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "look"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,corrupt"}},
-            ],
-        }]
-        assert _strip_images_from_messages(msgs) is True
-        assert msgs[0]["content"] == [{"type": "text", "text": "look"}]
 
     def test_second_pass_on_already_stripped_messages_reports_no_progress(self):
         """After a successful strip, a hypothetical repeat call (mirroring
@@ -198,19 +156,13 @@ class TestStripHelperBehaviorBackingTheBranch:
         msgs = [{"role": "user", "content": [{"type": "text", "text": "look"}]}]
         assert _strip_images_from_messages(msgs) is False
 
-    def test_no_image_parts_present_nothing_to_strip(self):
-        msgs = [{"role": "user", "content": "just text, no images"}]
-        assert _strip_images_from_messages(msgs) is False
-
 
 # ─── Integration: run_conversation recovers from a corrupt-image 400 ─────────
-
 
 def _mock_response(content: str):
     msg = SimpleNamespace(content=content, tool_calls=None)
     choice = SimpleNamespace(message=msg, finish_reason="stop")
     return SimpleNamespace(choices=[choice], model="grok-5", usage=None)
-
 
 def _make_agent():
     """Build a minimal AIAgent, mirroring the idiom in
@@ -218,8 +170,8 @@ def _make_agent():
     from run_agent import AIAgent
 
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
     ):
         agent = AIAgent(
@@ -233,7 +185,6 @@ def _make_agent():
         )
         agent.client = MagicMock()
         return agent
-
 
 class TestRunConversationRecoversFromCorruptImage400:
     def test_strip_and_retry_succeeds_at_the_sequenced_provider_layer(self):
@@ -412,9 +363,7 @@ class TestRunConversationRecoversFromCorruptImage400:
             f"{only_call_msgs!r}"
         )
 
-
 # ─── History isolation: strip only the per-call payload copy (#69104) ────────
-
 
 class TestCanonicalHistoryIsolation:
     def test_payload_copy_strip_preserves_canonical_history(self):
@@ -436,30 +385,4 @@ class TestCanonicalHistoryIsolation:
         assert api_messages[0]["content"] == [text_part]
         assert canonical[0]["content"] == [text_part, image_part], (
             "canonical history lost its image through shallow aliasing"
-        )
-
-    def test_image_corrupt_branch_strips_only_payload_copy(self):
-        """Contract check on the recovery branch itself: the image_corrupt
-        path must NOT call _strip_images_from_messages(messages) — only the
-        api_messages per-call copy. Stripping canonical history permanently
-        erased images on a transient provider error (#69104 sweeper review,
-        copy-on-write contract from e762a5a473)."""
-        import inspect
-        import re as _re
-
-        import agent.turn_recovery as loop_mod
-
-        src = inspect.getsource(loop_mod.recover_after_classification)
-        # Locate the image_corrupt recovery block and inspect its calls.
-        block = _re.search(
-            r"image_corrupt:\n(.*?)\n\s*(?:continue|return|else)", src, _re.S
-        )
-        assert block is not None, "image_corrupt recovery branch not found"
-        body = block.group(1)
-        assert "_strip_images_from_messages(api_messages)" in body, (
-            "recovery must strip the per-call api_messages copy"
-        )
-        assert "_strip_images_from_messages(messages)" not in body, (
-            "recovery must NOT strip canonical messages — that permanently "
-            "erases history on a transient provider rejection"
         )

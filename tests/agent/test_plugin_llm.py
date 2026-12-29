@@ -483,8 +483,6 @@ plugins:
             (tmp_path / "config.yaml").write_text(
                 f'plugins:\n  entries:\n    my-plugin:\n      llm:\n        allow_{flag}_override: "{value}"\n',
                 encoding="utf-8")
-            from hermes_cli import config as _config_mod
-            _config_mod._config_cache = None  # type: ignore[attr-defined]
             assert getattr(_resolve_trust_policy("my-plugin"), f"allow_{flag}_override") is allowed, value
 
     def test_missing_plugin_entry_yields_default_deny(self, tmp_path, monkeypatch):

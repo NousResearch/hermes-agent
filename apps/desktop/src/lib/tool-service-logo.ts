@@ -77,13 +77,85 @@ export function externalServiceTitle(name: string): string | null {
   return mcp ? connectorTitle(mcp.server) : null
 }
 
+/** Common action verbs conjugated into natural present/past-tense states. */
+const ACTION_VERBS: Readonly<Record<string, readonly [pending: string, done: string]>> = {
+  add: ['Adding', 'Added'],
+  archive: ['Archiving', 'Archived'],
+  assign: ['Assigning', 'Assigned'],
+  cancel: ['Cancelling', 'Cancelled'],
+  check: ['Checking', 'Checked'],
+  close: ['Closing', 'Closed'],
+  comment: ['Commenting on', 'Commented on'],
+  create: ['Creating', 'Created'],
+  delete: ['Deleting', 'Deleted'],
+  deploy: ['Deploying', 'Deployed'],
+  download: ['Downloading', 'Downloaded'],
+  edit: ['Editing', 'Edited'],
+  export: ['Exporting', 'Exported'],
+  fetch: ['Fetching', 'Fetched'],
+  find: ['Finding', 'Found'],
+  get: ['Reading', 'Read'],
+  invite: ['Inviting', 'Invited'],
+  list: ['Listing', 'Listed'],
+  merge: ['Merging', 'Merged'],
+  move: ['Moving', 'Moved'],
+  open: ['Opening', 'Opened'],
+  patch: ['Updating', 'Updated'],
+  post: ['Posting', 'Posted'],
+  publish: ['Publishing', 'Published'],
+  query: ['Querying', 'Queried'],
+  react: ['Reacting to', 'Reacted to'],
+  read: ['Reading', 'Read'],
+  remove: ['Removing', 'Removed'],
+  reply: ['Replying to', 'Replied to'],
+  review: ['Reviewing', 'Reviewed'],
+  run: ['Running', 'Ran'],
+  schedule: ['Scheduling', 'Scheduled'],
+  search: ['Searching', 'Searched'],
+  send: ['Sending', 'Sent'],
+  set: ['Setting', 'Set'],
+  share: ['Sharing', 'Shared'],
+  start: ['Starting', 'Started'],
+  stop: ['Stopping', 'Stopped'],
+  sync: ['Syncing', 'Synced'],
+  trigger: ['Triggering', 'Triggered'],
+  update: ['Updating', 'Updated'],
+  upload: ['Uploading', 'Uploaded'],
+  write: ['Writing', 'Wrote']
+}
+
+function conjugateAction(phrase: string): ServiceToolLabels {
+  const words = phrase.split(/\s+/).filter(Boolean)
+
+  if (words.length === 0) {
+    return { done: '', pending: '' }
+  }
+
+  const head = words[0]!.toLowerCase()
+  const rest = words.slice(1).join(' ')
+  const pair = ACTION_VERBS[head]
+
+  if (pair) {
+    const [pendingVerb, doneVerb] = pair
+
+    return {
+      done: rest ? `${doneVerb} ${rest}` : doneVerb,
+      pending: rest ? `${pendingVerb} ${rest}` : pendingVerb
+    }
+  }
+
+  const fallback = phrase[0]!.toUpperCase() + phrase.slice(1)
+
+  return { done: fallback, pending: fallback }
+}
+
 /**
- * Format a clean, jargon-free action label for a connector or MCP tool call
- * (`connectors__slack__send_message` → `Slack · Send message`,
- * `mcp__linear__list_issues` → `Linear · List issues`).
- * Never exposes internal `connectors__` or `mcp__` prefixes.
+ * Format clean, jargon-free present/past-tense labels for a connector or MCP
+ * tool call (`connectors__slack__send_message` → `Slack · Sending message` /
+ * `Slack · Sent message`, `mcp__linear__list_issues` → `Linear · Listing issues`
+ * / `Linear · Listed issues`). Never exposes `connectors__` or `mcp__` prefixes.
  */
-export function formatServiceToolTitle(name: string): string | null {
+export function formatServiceToolLabels(name: string): ServiceToolLabels | null {
   const connector = connectorToolName(name)
   const parsed = connector
     ? { action: connector.action, service: connector.connector }
@@ -101,9 +173,16 @@ export function formatServiceToolTitle(name: string): string | null {
   const servicePrefix = `${parsed.service.replace(/[-_]+/g, ' ').toLowerCase()} `
   const rawAction = parsed.action.replace(/[-_]+/g, ' ').trim().toLowerCase()
   const trimmedAction = rawAction.startsWith(servicePrefix) ? rawAction.slice(servicePrefix.length).trim() : rawAction
-  const sentenceAction = trimmedAction ? trimmedAction[0]!.toUpperCase() + trimmedAction.slice(1) : ''
+  const conjugated = conjugateAction(trimmedAction)
 
-  return sentenceAction ? `${serviceTitle} · ${sentenceAction}` : serviceTitle
+  return {
+    done: conjugated.done ? `${serviceTitle} · ${conjugated.done}` : serviceTitle,
+    pending: conjugated.pending ? `${serviceTitle} · ${conjugated.pending}` : serviceTitle
+  }
+}
+
+export function formatServiceToolTitle(name: string): string | null {
+  return formatServiceToolLabels(name)?.done ?? null
 }
 
 /**

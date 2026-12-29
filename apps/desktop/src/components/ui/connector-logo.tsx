@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useState } from 'react'
 
-import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
+import { BrandMark } from '@/components/brand-mark'
 import { brandFor } from '@/lib/mcp-brands'
 import { cn } from '@/lib/utils'
 
@@ -126,26 +126,13 @@ export function ToolServiceLogo({
   if (subject.hermes) {
     return (
       <span
-        className={cn('inline-grid shrink-0 place-items-center', className)}
+        className={cn('inline-grid shrink-0 place-items-center overflow-hidden rounded-[0.1875rem]', className)}
         data-service-logo="hermes"
         data-slot="tool-service-logo"
         style={dimension}
         title={subject.title || 'Hermes'}
       >
-        <span
-          aria-hidden
-          className="size-full bg-(--ui-text-secondary)"
-          style={{
-            WebkitMaskImage: `url(${catalogWingRetro})`,
-            WebkitMaskPosition: 'center',
-            WebkitMaskRepeat: 'no-repeat',
-            WebkitMaskSize: 'contain',
-            maskImage: `url(${catalogWingRetro})`,
-            maskPosition: 'center',
-            maskRepeat: 'no-repeat',
-            maskSize: 'contain'
-          }}
-        />
+        <BrandMark className="size-full" />
       </span>
     )
   }

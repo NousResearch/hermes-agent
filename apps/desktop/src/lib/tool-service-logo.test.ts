@@ -4,6 +4,7 @@ import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { resolveBrandIconByName } from '@/lib/brand-icon'
 import { brandFor } from '@/lib/mcp-brands'
 import {
+  formatServiceToolLabels,
   formatServiceToolTitle,
   hermesNativeToolLabels,
   isHermesNativeTool,
@@ -85,11 +86,15 @@ describe('toolServiceSubject', () => {
 })
 
 describe('formatServiceToolTitle', () => {
-  it('formats connector and MCP tool names cleanly without internal prefixes or MCP jargon', () => {
-    expect(formatServiceToolTitle('connectors__slack__send_message')).toBe('Slack · Send message')
-    expect(formatServiceToolTitle('mcp__linear__list_issues')).toBe('Linear · List issues')
-    expect(formatServiceToolTitle('mcp__stripe_mcp__create_invoice')).toBe('Stripe · Create invoice')
-    expect(formatServiceToolTitle('connectors__slack__slack_post_message')).toBe('Slack · Post message')
+  it('formats connector and MCP tool names cleanly in present and past tense without MCP jargon', () => {
+    expect(formatServiceToolLabels('connectors__slack__send_message')).toEqual({
+      done: 'Slack · Sent message',
+      pending: 'Slack · Sending message'
+    })
+    expect(formatServiceToolTitle('mcp__linear__list_issues')).toBe('Linear · Listed issues')
+    expect(formatServiceToolTitle('mcp__stripe_mcp__create_invoice')).toBe('Stripe · Created invoice')
+    expect(formatServiceToolTitle('connectors__slack__slack_post_message')).toBe('Slack · Posted message')
+    expect(formatServiceToolTitle('mcp__acme__frobnicate_widget')).toBe('Acme · Frobnicate widget')
     expect(formatServiceToolTitle('terminal')).toBeNull()
   })
 

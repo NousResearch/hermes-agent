@@ -14,6 +14,7 @@ import queue
 import re
 import sys
 import threading
+import unicodedata
 from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
@@ -1338,19 +1339,38 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
 # Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
 # parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
 _ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
-_ZERO_WIDTH_RE = re.compile("[\u200b-\u200d\u2060\u2062-\u2064\ufeff]")
+# Characters that render as nothing: Unicode's Default_Ignorable set without the TAG block, plus the control and
+# annotation characters a quoted YAML string can hold.
+_HIDDEN = ("\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+           "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3"
+           "\U0001d173-\U0001d17a\U000e0080-\U000e0fff")
+_HIDDEN_RE = re.compile(f"[{_HIDDEN}]+")
+_HIDDEN_OR_TAG_RE = re.compile(f"[{_HIDDEN}\U000e0000-\U000e007f]+")
+_HIDDEN_IN_WORD_RE = re.compile(rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
+_HIDDEN_BY_WORD_RE = re.compile(
+    rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+|[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
+# NFKC turns these emoji into letters, which would put their variation selector inside a word.
+_LETTER_EMOJI_RE = re.compile("(?<=[\u2122\u2139\u24c2])\ufe0f")
 
 
 def _index_field(text: str) -> tuple[str, list[str]]:
     """``(text as one row shows it, findings)`` for text a SKILL.md puts into the index.
 
-    Hidden TAG and bidi characters are dropped. Zero-width characters stay (emoji and several scripts
-    need them) but the scan reads through them. Scope "all", not the context files' "context": that one
-    also matches plain topic words ("metasploit", "pretend to be"), which a skill description may use."""
-    shown = strip_tool_metadata_text(_ROW_BREAK_RE.sub(" ", text))
-    plain = _ZERO_WIDTH_RE.sub("", shown)
-    findings = _scan_for_threats(plain, scope="all")
-    if "</available_skills" in plain.lower():
+    Hidden TAG and bidi characters are dropped. Other hidden characters stay (emoji and several scripts
+    need them), so the scan reads the text with them removed and with them as spaces. Several beside
+    words can mix both uses, which neither reading shows, so then one inside an ASCII word is a finding.
+    Scope "all", not the context files' "context": that one also matches plain topic words
+    ("metasploit", "pretend to be"), which a skill description may use."""
+    row = _ROW_BREAK_RE.sub(" ", text)
+    shown = strip_tool_metadata_text(row)
+    raw = unicodedata.normalize("NFKC", _LETTER_EMOJI_RE.sub("", row))
+    joined = _HIDDEN_RE.sub("", unicodedata.normalize("NFKC", shown))
+    findings = _scan_for_threats(joined, scope="all")
+    if (spaced := _HIDDEN_OR_TAG_RE.sub(" ", raw)) != joined:
+        findings += [f for f in _scan_for_threats(spaced, scope="all") if f not in findings]
+    if _HIDDEN_IN_WORD_RE.search(raw) and len(_HIDDEN_BY_WORD_RE.findall(raw)) > 1:
+        findings.append("hidden_characters_in_words")
+    if any(tag in view.lower() for view in (joined, spaced) for tag in ("</available_skills", "</available skills")):
         findings.append("index_end_tag")
     return shown, findings
 

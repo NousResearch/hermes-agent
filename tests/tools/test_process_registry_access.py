@@ -10,10 +10,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import tools.approval_context as ac
-from tools import process_registry as pr
-from tools import process_registry_results as results
-from tools.process_registry import ProcessRegistry, ProcessSession
+import approval.context as ac
+from tools import process_manage_tool as pm
+from terminal_backends import process_registry as pr
+from terminal_backends import process_registry_results as results
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 
 def _session(owner_task_id="task-a", session_key="key-a", task_id="container-a", exited=True):
@@ -30,6 +31,7 @@ def reg(monkeypatch):
     monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda verb, pgids: None)
     registry = ProcessRegistry()
     monkeypatch.setattr(pr, "process_registry", registry)
+    monkeypatch.setattr(pm, "process_registry", registry)
     # Compression lineage lookups never touch a real state.db here.
     monkeypatch.setattr(results, "_owns_result", lambda owner, parent: bool(parent) and owner == parent)
     return registry
@@ -37,7 +39,7 @@ def reg(monkeypatch):
 
 def _call(monkeypatch, action, task_id, session_key, **args):
     monkeypatch.setattr(ac, "get_current_session_key", lambda default="": session_key)
-    return json.loads(pr._handle_process({"action": action, "session_id": "proc_owned1", **args}, task_id=task_id))
+    return json.loads(pm._handle_process({"action": action, "session_id": "proc_owned1", **args}, task_id=task_id))
 
 
 def _finished(reg, **kw):
@@ -84,12 +86,78 @@ def test_resumed_api_run_keeps_access_after_compression(monkeypatch):
     monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda verb, pgids: None)
     registry = ProcessRegistry()
     monkeypatch.setattr(pr, "process_registry", registry)
+    monkeypatch.setattr(pm, "process_registry", registry)
     with open_persistence(profile_scope()) as store:
         seed_session(store, "api-conv", "api_server", end_reason="compression")
         seed_session(store, "api-conv-tip", "api_server", parent_session_id="api-conv")
     registry._finished["proc_owned1"] = _session(owner_task_id="api-conv", session_key="run-1", task_id="api-conv")
     assert _call(monkeypatch, "poll", "api-conv-tip", "run-2")["status"] != "not_found"
     assert _call(monkeypatch, "poll", "other-conv", "run-3") == pr._not_found("proc_owned1")
+
+
+def _install(monkeypatch, registry):
+    monkeypatch.setattr(pr, "process_registry", registry)
+    monkeypatch.setattr(pm, "process_registry", registry)
+
+
+def _saved_before_compression(by_task):
+    """A receipt saved by conversation ``root``, which compression continued as ``tip``."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, "root", "cli", end_reason="compression")
+        seed_session(store, "tip", "cli", parent_session_id="root")
+        seed_session(store, "child", "subagent", parent_session_id="root")
+    saved = _session(owner_task_id="root" if by_task else "task-a", session_key="run-1" if by_task else "root")
+    saved.parent_session_id = "root"
+    results.save_completed_result(saved)
+    return saved, (("tip", "run-2") if by_task else ("task-b", "tip"))
+
+
+@pytest.mark.parametrize("by_task", [True, False])
+def test_continuation_lists_its_saved_process_after_restart(monkeypatch, by_task):
+    from gateway.session_context import scoped_current_session_id
+
+    saved, (task, key) = _saved_before_compression(by_task)
+    unrelated = _session()
+    unrelated.id = "proc_other"
+    unrelated.parent_session_id = "root"
+    results.save_completed_result(unrelated)
+    live = ProcessRegistry()
+    live._finished[saved.id] = saved
+    for registry in (live, ProcessRegistry()):
+        _install(monkeypatch, registry)
+        with scoped_current_session_id("tip"):
+            assert _call(monkeypatch, "poll", task, key)["status"] == "exited"
+            listed = _call(monkeypatch, "list", task, key)["processes"]
+            assert [p["session_id"] for p in listed] == [saved.id]
+            assert not _call(monkeypatch, "list", "container-a", "run-2")["processes"]
+        with scoped_current_session_id("child"):
+            assert not _call(monkeypatch, "list", "child", "child")["processes"]
+        assert registry.completion_queue.empty()
+
+
+@pytest.mark.parametrize("by_task", [True, False])
+@pytest.mark.parametrize(("exited", "start_shift", "parent"), [
+    (True, 1.0, "root"),
+    (False, 0.0, "root"),
+    (True, 0.0, "other-conv"),
+], ids=["restarted", "still-running", "other-parent"])
+def test_same_id_from_another_run_is_not_a_continuation(monkeypatch, by_task, exited, start_shift, parent):
+    """Process ids are process-global; only the run the receipt recorded lists by continuation."""
+    from gateway.session_context import scoped_current_session_id
+
+    saved, (task, key) = _saved_before_compression(by_task)
+    other = _session(owner_task_id=saved.owner_task_id, session_key=saved.session_key, exited=exited)
+    other.started_at = saved.started_at + start_shift
+    other.parent_session_id = parent
+    fresh = ProcessRegistry()
+    _install(monkeypatch, fresh)
+    with scoped_current_session_id("tip"):
+        assert [p["session_id"] for p in _call(monkeypatch, "list", task, key)["processes"]] == [saved.id]
+        (fresh._finished if exited else fresh._running)[other.id] = other
+        assert not _call(monkeypatch, "list", task, key)["processes"]
 
 
 def test_shared_container_key_is_not_process_owner(reg, monkeypatch):
@@ -137,9 +205,9 @@ def test_allowed_short_id_acts_on_the_session_that_was_checked(reg, monkeypatch)
     mine.id = "proc_abcd1111aaaa"
     reg._finished[mine.id] = mine
     seen = []
-    monkeypatch.setitem(pr._SESSION_ACTIONS, "poll", (lambda sid, args: seen.append(sid) or {"status": "exited"}, False))
+    monkeypatch.setitem(pm._SESSION_ACTIONS, "poll", (lambda sid, args: seen.append(sid) or {"status": "exited"}, False))
     monkeypatch.setattr(ac, "get_current_session_key", lambda default="": "key-a")
-    pr._handle_process({"action": "poll", "session_id": "abcd1111"}, task_id="task-a")
+    pm._handle_process({"action": "poll", "session_id": "abcd1111"}, task_id="task-a")
     assert seen == ["proc_abcd1111aaaa"]
 
 
@@ -151,8 +219,8 @@ def test_unresolved_prefix_is_never_dispatched(reg, monkeypatch):
         sess.id = sid
         reg._finished[sid] = sess
     seen = []
-    monkeypatch.setitem(pr._SESSION_ACTIONS, "kill", (lambda sid, args: seen.append(sid) or {"status": "killed"}, False))
+    monkeypatch.setitem(pm._SESSION_ACTIONS, "kill", (lambda sid, args: seen.append(sid) or {"status": "killed"}, False))
     monkeypatch.setattr(ac, "get_current_session_key", lambda default="": "")
-    out = json.loads(pr._handle_process({"action": "kill", "session_id": "abcd1111"}, task_id="task-a"))
+    out = json.loads(pm._handle_process({"action": "kill", "session_id": "abcd1111"}, task_id="task-a"))
     assert out == pr._not_found("abcd1111")
     assert seen == []

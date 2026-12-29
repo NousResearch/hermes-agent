@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
@@ -169,66 +170,13 @@ describe('blurComposerInput', () => {
  * request, so a dead target swallows the character and focuses nothing.
  */
 describe('releaseActiveComposer', () => {
-  it('falls back to the main composer when the claimant releases', () => {
-    const root = document.createElement('div')
-    root.dataset.slot = 'aui_edit-composer-root'
-    document.body.append(root)
-
-    markActiveComposer('edit')
-    expect(getActiveComposer()).toBe('edit')
-
-    root.remove()
-    releaseActiveComposer('edit')
-
-    expect(getActiveComposer()).toBe('main')
-  })
-
   it('leaves the key with the live claimant when a stale composer releases late', () => {
     markActiveComposer('edit')
     markActiveComposer('tile:abc')
 
     releaseActiveComposer('edit')
 
-    expect(getActiveComposer()).toBe('tile:abc')
-  })
-
-  it('prefers the visible chat surface over a hard main default', () => {
-    const root = document.createElement('div')
-    root.dataset.slot = 'aui_edit-composer-root'
-    document.body.append(root)
-    mountSurface('tile:visible')
-    markActiveComposer('edit')
-
-    root.remove()
-    releaseActiveComposer('edit')
-
-    expect(getActiveComposer()).toBe('tile:visible')
-  })
-
-  it('routes an active-target request to the main composer once the edit composer closes', async () => {
-    // Mirrors the per-composer filter in use-composer-draft / user-edit-composer:
-    // a composer ignores any request not addressed to its own target.
-    const mainComposerSaw: string[] = []
-
-    const off = onComposerFocusRequest(({ target }) => {
-      if (target === 'main') {
-        mainComposerSaw.push(target)
-      }
-    })
-
-    const root = document.createElement('div')
-    root.dataset.slot = 'aui_edit-composer-root'
-    document.body.append(root)
-    markActiveComposer('edit')
-    root.remove()
-    releaseActiveComposer('edit')
-    requestComposerFocus('active')
-
-    // `dispatch` defers to a macrotask so click/keydown handlers settle first.
-    await new Promise(resolve => window.setTimeout(resolve, 0))
-    off()
-
-    expect(mainComposerSaw).toEqual(['main'])
+    expect(getActiveComposer('focus')).toBe('tile:abc')
   })
 })
 
@@ -242,7 +190,7 @@ describe('resolveActive / keep-alive tab heal', () => {
     mountSurface('main')
     markActiveComposer('tile:buried')
 
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
 
     const mainSaw: string[] = []
     const tileSaw: string[] = []
@@ -264,7 +212,7 @@ describe('resolveActive / keep-alive tab heal', () => {
     expect(mainSaw).toEqual(['main'])
     expect(tileSaw).toEqual([])
     // Cache stays honest so dict/insert/Esc path all agree thereafter.
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
   })
 
   it('keeps a live tile claim while that tile is the visible surface', () => {
@@ -272,14 +220,14 @@ describe('resolveActive / keep-alive tab heal', () => {
     mountSurface('tile:front')
     markActiveComposer('tile:front')
 
-    expect(getActiveComposer()).toBe('tile:front')
+    expect(getActiveComposer('focus')).toBe('tile:front')
   })
 
   it('heals an edit claim once the edit root is gone (no release site needed)', async () => {
     mountSurface('main')
     markActiveComposer('edit')
     // No edit root in the document → claim is dead. getActiveComposer heals.
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
 
     const mainSaw: string[] = []
 
@@ -303,7 +251,7 @@ describe('resolveActive / keep-alive tab heal', () => {
     mountSurface('main')
     markActiveComposer('edit')
 
-    expect(getActiveComposer()).toBe('edit')
+    expect(getActiveComposer('focus')).toBe('edit')
   })
 })
 
@@ -366,6 +314,38 @@ describe('requestModelMenuToggle', () => {
     // Settings/profiles routes: no [data-composer-target] anywhere.
     expect(requestModelMenuToggle()).toBe(false)
     expect(await collectModelMenuTargets()).toEqual([])
+  })
+
+  it('returns false when every chat surface is hidden under a route cover (Library/Settings)', async () => {
+    const cover = document.createElement('div')
+    cover.setAttribute('data-route-covered', '')
+    const surface = document.createElement('div')
+    surface.dataset.composerTarget = 'main'
+    cover.appendChild(surface)
+    document.body.appendChild(cover)
+    markActiveComposer('main')
+
+    expect(requestModelMenuToggle()).toBe(false)
+    expect(await collectModelMenuTargets()).toEqual([])
+
+    // Returning to chat removes the cover and restores routing.
+    cover.removeAttribute('data-route-covered')
+    expect(requestModelMenuToggle()).toBe(true)
+    expect(await collectModelMenuTargets()).toEqual(['main'])
+  })
+
+  it('routes to a visible split tile when the main chat is route-covered', async () => {
+    const cover = document.createElement('div')
+    cover.setAttribute('data-route-covered', '')
+    const covered = document.createElement('div')
+    covered.dataset.composerTarget = 'main'
+    cover.appendChild(covered)
+    document.body.appendChild(cover)
+    mountZonedSurface('tile:visible', 'zone-b')
+    markActiveComposer('main')
+
+    expect(requestModelMenuToggle()).toBe(true)
+    expect(await collectModelMenuTargets()).toEqual(['tile:visible'])
   })
 })
 

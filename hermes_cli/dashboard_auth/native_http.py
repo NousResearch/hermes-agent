@@ -64,7 +64,8 @@ async def _check_profile_scope(request, profile_id):
     # including repeated query keys, rather than normalizing away a disagreement.
     path = request.url.path.rstrip('/')
     current = not path.startswith(('/api/profiles/', '/api/cron/jobs', '/api/sessions',
-                                   '/api/fs/download', '/api/fs/read-data-url'))
+                                   '/api/fs/download', '/api/fs/read-data-url', '/api/fs/stat',
+                                   '/api/fs/rename'))
     for value in request.query_params.getlist('profile'):
         _own_profile(value, profile_id, current=current)
     content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
@@ -129,6 +130,10 @@ def profile_collection_route(path, method):
     return suffix if method.upper() in PROFILE_COLLECTION_ROUTES.get(suffix, ()) else None
 
 
+# What ``native-profile-create`` covers: an import only ever creates (an existing name is refused).
+PROFILE_CREATE_PATHS = frozenset({'/api/profiles', '/api/profiles/import'})
+
+
 def _registry_target(request):
     """The profile a ``PATCH``/``DELETE /api/profiles/<name>`` names, or None for any other route."""
     if request.method not in {'PATCH', 'DELETE'}:
@@ -169,7 +174,7 @@ def _redeem_http_ticket(store, ticket, request):
         # Only these host-management operations accept a dedicated same-user grant.
         # Wrong-purpose redemption does not consume a ticket; ordinary profile grants
         # still reach _check_profile_scope and remain unable to create, move or delete profiles.
-        if request.method == 'POST' and request.url.path.rstrip('/') == '/api/profiles':
+        if request.method == 'POST' and request.url.path.rstrip('/') in PROFILE_CREATE_PATHS:
             grant = store.redeem(ticket, profile_id=None, purpose='native-profile-create')
         elif _registry_target(request) is not None:
             grant = store.redeem(ticket, profile_id=None, purpose='native-profile-registry')

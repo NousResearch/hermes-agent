@@ -68,7 +68,8 @@ def test_same_key_preserves_exhausted_status(tmp_path, monkeypatch):
     """If the key has NOT changed, _upsert_entry does not clear exhaustion state."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
 
-    from agent.credential_pool import PooledCredential, _upsert_entry
+    from agent.credential_pool import PooledCredential
+    from agent.credential_pool.seeding import _upsert_entry
 
     existing = PooledCredential.from_dict(
         "openrouter",

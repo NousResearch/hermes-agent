@@ -45,6 +45,33 @@ def _httpx_error(proxy):
     raise AssertionError("httpx accepted the malformed proxy")
 
 
+def _client_then_offline_request(**kw):
+    """Stand-in for PTB's ``HTTPXRequest``: build a client on the resolved proxy, then send one request.
+    A scheme-less value now resolves to ``http://...`` and builds, so its failure comes after
+    construction: the proxy at 127.0.0.1:1 refuses the connect (no network involved). The stand-in's
+    own httpcore DEBUG trace is not a Hermes call site (and its ``socket_options=`` matches the
+    ``socks5`` password's pieces), so it stays out of the captured logs."""
+    trace = logging.getLogger("httpcore")
+    level = trace.level
+    trace.setLevel(logging.INFO)
+    try:
+        with httpx.Client(proxy=kw.get("proxy"), trust_env=False) as client:
+            client.get("http://api.telegram.org/")
+    finally:
+        trace.setLevel(level)
+    raise AssertionError("the refused loopback proxy accepted a request")
+
+
+def _offline_proxy_error(proxy):
+    from utils.env import normalize_proxy_url
+
+    try:
+        _client_then_offline_request(proxy=normalize_proxy_url(proxy))
+    except Exception as exc:
+        return exc
+    raise AssertionError("unreachable")
+
+
 def _assert_safe(text, password, exc):
     assert type(exc).__name__ in text, text  # the user still learns what failed
     decoded = unquote(text)
@@ -90,11 +117,11 @@ def _telegram_adapter(monkeypatch, proxy):
 def test_telegram_connect_error(monkeypatch, caplog, proxy, password):
     tg, adapter = _telegram_adapter(monkeypatch, proxy)
     with caplog.at_level(logging.DEBUG), \
-            patch.object(tg, "HTTPXRequest", lambda **kw: httpx.AsyncClient(proxy=kw.get("proxy"))), \
+            patch.object(tg, "HTTPXRequest", _client_then_offline_request), \
             patch.object(adapter, "_acquire_platform_lock", return_value=True), \
             patch.object(adapter, "_write_runtime_status_safe"):
         assert asyncio.run(adapter.connect()) is False
-    exc = _httpx_error(proxy)
+    exc = _offline_proxy_error(proxy)
     _assert_safe(adapter._fatal_error_message or "", password, exc)
     _assert_safe(_logs(caplog), password, exc)
 
@@ -125,11 +152,10 @@ def test_standalone_telegram_sender_proxy_fallback(monkeypatch, caplog, proxy, p
 
     monkeypatch.setenv("TELEGRAM_PROXY", proxy)
     monkeypatch.setattr(sys.modules["telegram"], "Bot", lambda **kw: MagicMock())
-    monkeypatch.setattr(sys.modules["telegram.request"], "HTTPXRequest",
-                        lambda **kw: httpx.AsyncClient(proxy=kw["proxy"]))
+    monkeypatch.setattr(sys.modules["telegram.request"], "HTTPXRequest", _client_then_offline_request)
     with caplog.at_level(logging.DEBUG):
         send_message_senders._telegram_bot("123456:TOKEN")
-    _assert_safe(_logs(caplog), password, _httpx_error(proxy))
+    _assert_safe(_logs(caplog), password, _offline_proxy_error(proxy))
 
 
 @pytest.mark.parametrize("proxy, password", CASES)

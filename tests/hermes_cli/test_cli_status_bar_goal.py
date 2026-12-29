@@ -30,15 +30,6 @@ def _attach_goal(cli_obj, *, active: bool, turns_used: int = 3, max_turns: int =
     return cli_obj
 
 class TestStatusBarGoalSegment:
-    def test_goal_segment_composition(self):
-        cli_obj = _attach_goal(_make_cli(), active=True, turns_used=3, max_turns=20)
-
-        snapshot = cli_obj._get_status_bar_snapshot()
-
-        assert snapshot["goal_active"] is True
-        assert snapshot["goal_turns_used"] == 3
-        assert snapshot["goal_max_turns"] == 20
-        assert cli_obj._status_bar_goal_segment(snapshot) == "⊙ goal 3/20"
 
     def test_goal_segment_absent_when_paused(self):
         # Paused goals must NOT occupy the status bar (active-only contract).

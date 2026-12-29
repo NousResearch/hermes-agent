@@ -20,7 +20,7 @@ the "job timezone east of the profile timezone silently never fires" failure. Se
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -28,11 +28,15 @@ logger = logging.getLogger(__name__)
 
 TIMEZONE_KEY = "timezone"
 GRACE_KEY = "grace_minutes"
+JITTER_KEY = "jitter_seconds"
 
 # ``0`` is a real value ("skip a missed occurrence instead of running it late"); a whole day is
 # the most a late run can usefully be.
 MIN_GRACE_MINUTES = 0
 MAX_GRACE_MINUTES = 24 * 60
+
+# Longest late start a job may ask for (one hour); see occurrences.spread_offset_seconds.
+MAX_JITTER_SECONDS = 3600
 
 # A corrupt persisted value would otherwise log on every 60s scan. Warn once per distinct value.
 _warned: set[str] = set()
@@ -111,6 +115,33 @@ def normalize_grace_minutes(value: Any) -> Optional[int]:
     return minutes
 
 
+def normalize_jitter_seconds(value: Any) -> Optional[int]:
+    """Validate a job's ``jitter_seconds``: the longest random delay before a scheduled run starts.
+
+    ``None``/``""``/``0`` mean no jitter and are stored as an ABSENT key, so a job without jitter
+    is byte-identical to one created before the field existed.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("jitter_seconds must be a whole number of seconds, not a boolean.")
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        if not value.strip().isdigit():
+            raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.")
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.") from exc
+    if isinstance(value, float) and value != seconds:
+        raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.")
+    if not 0 <= seconds <= MAX_JITTER_SECONDS:
+        raise ValueError(
+            f"jitter_seconds must be between 0 and {MAX_JITTER_SECONDS} (0 = no jitter), got {seconds}.")
+    return seconds or None
+
+
 def zone_for_job(job_or_timezone: Any) -> Optional[ZoneInfo]:
     """The zone a job's schedule is expressed in, or None to inherit the profile's.
 
@@ -158,6 +189,8 @@ def prune_inherited_knobs(record: dict[str, Any]) -> None:
         record.pop(TIMEZONE_KEY, None)
     if GRACE_KEY in record and record.get(GRACE_KEY) is None:
         record.pop(GRACE_KEY, None)
+    if JITTER_KEY in record and not record.get(JITTER_KEY):
+        record.pop(JITTER_KEY, None)
 
 
 def oneshot_instant(value: Any, zone: Optional[ZoneInfo] = None) -> Optional[datetime]:
@@ -176,3 +209,45 @@ def oneshot_instant(value: Any, zone: Optional[ZoneInfo] = None) -> Optional[dat
     if dt.tzinfo is None and zone is not None:
         return dt.replace(tzinfo=zone)
     return _ensure_aware(dt, zone)
+
+
+def repeated_hour_folds(expr: str) -> tuple[int, ...]:
+    """The passes (``fold`` values) of a repeated DST fall-back wall clock that *expr* runs in.
+
+    Following cronie, a job with ``*`` leading its minute or hour field (MIN_STAR/HR_STAR), and
+    croniter's ``@hourly`` alias, keeps its real-time cadence and runs both times through. A
+    fixed-time job (``30 1 * * *``, ``@daily``) runs once per wall clock, in the first pass: a
+    base inside the second pass (a run that ended there, a recompute from "now") must not
+    schedule the same wall clock again that night.
+    """
+    return (0, 1) if _runs_both_passes(expr) else (0,)
+
+
+def _runs_both_passes(expr: str) -> bool:
+    """cronie's MIN_STAR/HR_STAR rule: ``*`` leads the minute or hour field, or ``@hourly``."""
+    fields = str(expr).lower().split()
+    return fields == ["@hourly"] or any(field.startswith("*") for field in fields[:2])
+
+
+def repeated_hour_second_pass(croniter: Any, expr: str, base_local: datetime, zone: Any) -> Optional[datetime]:
+    """Earliest second-pass (fold=1) occurrence of the repeated fall-back hour a FIRST-pass base
+    sits in, or None.
+
+    croniter walks naive wall clocks, so from 01:30 EDT the next wall clock for ``*/30`` is 02:00
+    and the strictly-later 01:00/01:30 EST instants were never candidates (a 90-minute silent gap).
+    Only a job that runs both passes (``_runs_both_passes``) gets one; a fixed-time job such as
+    ``30 1 * * *`` fires once. *croniter* is passed in because ``cron.jobs`` imports it lazily.
+    """
+    first, second = base_local.utcoffset(), base_local.replace(fold=1).utcoffset()
+    shift = first - second if first is not None and second is not None else timedelta(0)
+    if base_local.fold or shift <= timedelta(0) or not _runs_both_passes(expr):
+        return None  # the wall clock is not repeated, the base is already in the second pass, or a fixed time
+    base_wall = base_local.replace(tzinfo=None)
+    it = croniter(expr, base_wall - shift)  # every wall clock of the repeated span up to the base
+    wall = it.get_next(datetime)
+    while wall <= base_wall:
+        candidate = wall.replace(tzinfo=zone, fold=1)
+        if candidate.timestamp() > base_local.timestamp():
+            return candidate
+        wall = it.get_next(datetime)
+    return None

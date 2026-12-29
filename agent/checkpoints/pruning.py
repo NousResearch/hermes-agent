@@ -21,15 +21,16 @@ def store_lock_path(base: Path) -> Path:
 
 
 @contextmanager
-def store_lock(base: Path):
-    """Serialize whole operations, including GC and clear, across processes."""
+def store_lock(base: Path, *, timeout: float = 0):
+    """Serialize whole operations, including GC and clear, across processes. Waits up to ``timeout``
+    seconds for the current holder; by default it refuses at once."""
     from hermes_cli.runtime_state import _lock
 
     base.parent.mkdir(parents=True, exist_ok=True)
     # Outside base so clear_all and legacy migration cannot replace its inode.
     fd = os.open(store_lock_path(base), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        if not _lock(fd, wait=False):
+        if not _lock(fd, wait=True, timeout=timeout):
             raise PruneError(f"checkpoint store is busy: {base}")
         yield
     finally:
@@ -111,9 +112,11 @@ class Pruner:
 
     def drop_one_round(self, cap_bytes: int) -> bool:
         """Over the cap on the take path: drop the oldest snapshot of every project once and
-        defer the gc. One round per checkpoint converges over turns; the full loop measured
-        against an unchanging pack once flattened every project to a single snapshot."""
-        if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
+        defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
+        the size cannot have moved and another round is judged on a stale number: dropping
+        anyway flattened every project to one snapshot within a few takes (#138039). The
+        periodic prune reclaims first and then enforces the cap on the compacted store."""
+        if cap_bytes <= 0 or self.gc_pending() or self.dir_size(self.store) <= cap_bytes:
             return False
         changed = False
         for ref in self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines():

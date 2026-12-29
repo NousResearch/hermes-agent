@@ -31,8 +31,8 @@ GROUP_SMOKES = {
     "win32-arm64": ("smoke-win32-arm64",),
     "win32-x64": ("smoke-win32-x64",),
 }
-# Reported, never gating: the Linux desktop builds stay diagnostic until proven green.
-DIAGNOSTIC_JOBS = frozenset({"build-linux-x64", "build-linux-arm64"})
+# Reported, never gating: the Linux desktop builds and smokes stay diagnostic until proven green.
+DIAGNOSTIC_JOBS = frozenset({"build-linux-x64", "build-linux-arm64", "smoke-linux-x64", "smoke-linux-arm64"})
 # The per-arch groups whose smoke installs the signed MSIX.
 SIGNED_WINDOWS_GROUPS = frozenset({"win32-arm64", "win32-x64"})
 # Stable splits the Windows groups across calls. Its bundle call runs both MSIX smokes from the

@@ -12,8 +12,8 @@ import shutil
 
 import pytest
 
-from tools.file_operations import ShellFileOperations
-import tools.file_tools  # registers search_files
+from tools.builtin.files.operations import Shell
+import tools.builtin.files.tool  # registers search_files
 from tools.registry import registry
 
 
@@ -42,7 +42,7 @@ def test_multi_root_search_reports_every_skipped_path(two_roots, monkeypatch, ta
     if engine == "rg" and shutil.which("rg") is None:
         pytest.skip("ripgrep not installed")
     if engine == "grep":
-        monkeypatch.setattr(ShellFileOperations, "_has_command", lambda self, command: command != "rg")
+        monkeypatch.setattr(Shell, "has_command", lambda self, command, cwd=None: command != "rg")
     roots, locked = two_roots
     pattern = "needle" if target == "content" else "*.py"
     handler = registry.get_entry("search_files").handler
@@ -67,7 +67,7 @@ def test_multi_root_skipped_dir_name_with_comma_survives_merge(tmp_path, monkeyp
     if engine == "rg" and shutil.which("rg") is None:
         pytest.skip("ripgrep not installed")
     if engine == "grep":
-        monkeypatch.setattr(ShellFileOperations, "_has_command", lambda self, command: command != "rg")
+        monkeypatch.setattr(Shell, "has_command", lambda self, command, cwd=None: command != "rg")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     roots, locked = [tmp_path / "alpha", tmp_path / "beta"], []
     for root, dirname in zip(roots, ("plain", "one, two")):

@@ -24,7 +24,7 @@ CASES = {
     # -- false positives: a plugin's own names and containers -------------------------------------
     "function_local_taint_stays_local": ((
         "def _host_key():\n"
-        "    from agent.context_compressor import MODEL_ONLY_KEY\n"
+        "    from agent.compaction.context_compressor import MODEL_ONLY_KEY\n"
         "    return MODEL_ONLY_KEY\n"
         "def stamp(rows):\n"
         "    key = _host_key()\n"

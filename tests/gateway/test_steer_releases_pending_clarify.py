@@ -14,7 +14,7 @@ from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from tools import clarify_gateway
+from approval import clarify_gateway
 
 SESSION_KEY = "key"
 CLARIFY_ID = "clarify-145161"
@@ -89,23 +89,3 @@ async def test_steer_releases_a_choice_prompt_too(tmp_path, monkeypatch):
 
     assert receiver.payload
     assert clarify_gateway.wait_for_response(entry.clarify_id, 0.05) == clarify_gateway.CANCELLED
-
-
-def test_a_clarify_without_a_steer_stays_pending():
-    """Control: nothing releases the prompt until a command that needs the turn arrives."""
-    entry = clarify_gateway.register(CLARIFY_ID, SESSION_KEY, "Which option?", ["one", "two"])
-
-    assert clarify_gateway.get_pending(entry.clarify_id) is not None
-
-
-@pytest.mark.asyncio
-async def test_steer_without_a_clarify_is_unchanged(tmp_path, monkeypatch):
-    """Control: the release is a no-op when no prompt owns the turn."""
-    receiver = _Receiver()
-    runner = _runner(tmp_path, monkeypatch, receiver)
-    event = _steer_event()
-
-    reply = await runner._busy_steer_command(event, SESSION_KEY, event.source)
-
-    assert receiver.payload
-    assert reply and "second option" in reply

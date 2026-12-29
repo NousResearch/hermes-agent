@@ -466,7 +466,7 @@ Creating a shell hook (note the consent checkbox and the run-arbitrary-commands 
 ![New shell hook modal](/img/dashboard/admin-hook-create.png)
 
 :::warning[Security]
-The web dashboard reads and writes your `.env` file, which contains API keys and secrets, and whoever can open it can run the agent, its tools and terminal commands as the OS user Hermes runs as. It binds to `127.0.0.1` by default — only accessible from your local machine, with no login required. Binding to any non-loopback address (including `0.0.0.0`) engages the [sign-in gate](./webapp-auth.md): the server refuses to start until an auth provider (Nous Portal OAuth, username/password, or OIDC) is configured. Signing in does not limit what a person can do afterwards, so never run a dashboard that other machines can reach as `root`.
+The web dashboard reads and writes your `.env` file, which contains API keys and secrets, and a signed-in browser can run commands as the OS user Hermes runs as. That holds even when `terminal.backend` sends the agent's own commands to a container or another host, because the dashboard can change that setting and create shell hooks, which run on the Hermes host. It binds to `127.0.0.1` by default — only accessible from your local machine, with no login required. Binding to any non-loopback address (including `0.0.0.0`) engages the [sign-in gate](./webapp-auth.md): the server refuses to start until an auth provider (Nous Portal OAuth, username/password, or OIDC) is configured. Signing in does not limit what a person can do afterwards, so never run a dashboard that other machines can reach as `root`.
 :::
 
 ## Reporting dashboard background services

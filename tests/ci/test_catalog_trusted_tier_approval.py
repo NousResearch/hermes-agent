@@ -387,7 +387,7 @@ TWO_ROWS = "removed:\n- name: bad\n  repo: https://github.com/o/bad\n  reason: r
     ("removed: [\n", ["name bad", "name worse", "repo github.com/o/bad"]),  # Hermes reads a broken list as empty
     (TWO_ROWS + "- name: third\n", []),
     (TWO_ROWS.replace("reason: r", "reason: reworded"), []),
-    # A name is matched as it is written, so a URL there no longer refuses its other spellings.
+    # A name is matched as a name, so a URL there no longer refuses its other spellings.
     ("removed:\n- name: bad\n- name: https://github.com/o/bad\n- name: worse\n", ["repo github.com/o/bad"]),
     (TWO_ROWS.replace("name: bad", "name: Bad"), []),  # Hermes matches names in any case
     (TWO_ROWS.replace("https://github.com/o/bad", "git@github.com:O/Bad.git"), []),  # the same repo

@@ -6,8 +6,10 @@ spelling are not flagged: a rule that prompts for every one of them only teaches
 
 import re
 import unicodedata
+from collections.abc import Iterator
 
-from approval.detection.parser_budget import _scan_shell
+from approval.detection.fetch_exec import runs_file_written_by_cat
+from approval.detection.parser_budget import _scan_backtick_end, _scan_shell
 from approval.detection.quoted_newlines import _heredoc_bodies
 
 LOOKALIKE_HOST_DESCRIPTION = "URL host name with lookalike letters from another alphabet (possible impersonation)"
@@ -27,6 +29,8 @@ _IDNA_IGNORED_RE = re.compile(
     "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0100-\U000e01ef]")
 # A heredoc fed to a shell or written to a script: its body is shell code, any other body is text.
 _SCRIPT_HEREDOC_RE = re.compile(r"\b(?:ba|da|z|k|a|c|tc|fi|s)?sh\b")
+_CAT_RE = re.compile(r"\bcat\b")
+_LIVE_SUBSTITUTION_RE = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _MAX_DNS_LABEL = 63
 _CYRILLIC_RE = re.compile(r"[\u0400-\u052f\u1c80-\u1c8f\u2de0-\u2dff\ua640-\ua69f]")
 _GREEK_RE = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff]")
@@ -104,16 +108,87 @@ def _joined_words(command: str, start: int, end: int) -> list[str]:
     return [*words, "".join(word), *nested]
 
 
-def joined_url_host_variant(command: str) -> str:
+def _live_substitutions(body: str) -> Iterator[str]:
+    """The commands an unquoted heredoc *body* runs: its ``$(...)`` and backticks. Quotes there are text."""
+    blanked = body  # the text of a heredoc inside a substitution does not end it
+    for start, end, _opener in _heredoc_bodies(body):
+        blanked = blanked[:start] + " " * (end - start) + blanked[end:]
+    at = 0
+    while (match := _LIVE_SUBSTITUTION_RE.search(body, at)) is not None:
+        opened, at = match.start(), match.end()
+        if match.group().startswith("\\"):
+            continue
+        shell = blanked if blanked[opened] == body[opened] else body
+        close = _scan_backtick_end(shell, opened) if match.group() == "`" else _closing_paren(shell, opened + 1)
+        if close is not None:
+            yield body[at:close - 1]
+            at = close
+
+
+def _closing_paren(script: str, start: int) -> int | None:
+    """The offset after the ``)`` that closes the ``(`` at *start*."""
+    depth = 0
+    for kind, i, j, quote in _scan_shell(script, start, comments=True):
+        if kind == "char" and quote is None:
+            depth += (script[i] == "(") - (script[i] == ")")
+            if depth == 0:
+                return j
+    return None
+
+
+def _opener_line(script: str, opener: re.Match[str]) -> str:
+    """The line that opens a heredoc, from the command it feeds on (``bash lint.sh && cat <<EOF`` feeds ``cat``)."""
+    before = script[script.rfind("\n", 0, opener.start()) + 1:opener.start()]
+    return re.split(r"&&|\|\||;", before)[-1] + script[opener.start():script.find("\n", opener.end()) + 1]
+
+
+def _expands(opener: re.Match[str]) -> bool:
+    """Whether the heredoc's delimiter is unquoted, so that the shell runs the substitutions in its body."""
+    return bool(opener[2]) and "\\" not in opener[0]
+
+
+def _commands_only(script: str) -> str:
+    """*script* without the heredoc text that nothing runs: a commit message may name the file just written."""
+    kept, cursor = [], 0
+    for start, end, opener in _heredoc_bodies(script):
+        if not _SCRIPT_HEREDOC_RE.search(_opener_line(script, opener)):
+            kept.append(script[cursor:start])
+            if _expands(opener):
+                kept += [f"\n{live}\n" for live in _live_substitutions(script[start:end])]
+            cursor = end
+    return "".join(kept) + script[cursor:]
+
+
+def _is_script_body(script: str, end: int, opener: re.Match[str], shell_names_re: str) -> bool:
+    """Whether the heredoc body that ends at *end* is fed to a shell, or written by ``cat`` to a file that runs later."""
+    header = _opener_line(script, opener)
+    return bool(_SCRIPT_HEREDOC_RE.search(header)) or bool(_CAT_RE.search(header)) and runs_file_written_by_cat(
+        header + _commands_only(script[end:]), shell_names_re, len(header))
+
+
+def _script_words(script: str, shell_names_re: str) -> list[str]:
+    """``_joined_words`` of *script* without its text heredoc bodies: a quote in one is not shell syntax."""
+    words: list[str] = []
+    kept, cursor = [], 0
+    for start, end, opener in _heredoc_bodies(script):
+        if _is_script_body(script, end, opener, shell_names_re):
+            continue
+        if _expands(opener):
+            for live in _live_substitutions(script[start:end]):
+                words += _script_words(live, shell_names_re)
+        kept.append(script[cursor:start])
+        cursor = end
+    outside = "".join(kept) + script[cursor:]
+    return [*words, *_joined_words(outside, 0, len(outside))]
+
+
+def joined_url_host_variant(command: str, shell_names_re: str) -> str:
     """The lookalike URL hosts that only show once the shell has joined the pieces of a word
     (``https://p'а'y.test``) or that follow a quoted password with a separator in it, one URL per line;
     ``""`` when there is none, so no other command gains a detection variant."""
     if not any(ch in command for ch in "'\"`$"):
         return ""
-    for start, end in reversed(_heredoc_bodies(command)):  # a quote in a text body is not shell syntax
-        if not _SCRIPT_HEREDOC_RE.search(command, command.rfind("\n", 0, start - 1) + 1, start):
-            command = command[:start] + command[end:]
-    hosts = [match.group(1) for word in _joined_words(command, 0, len(command))
+    hosts = [match.group(1) for word in _script_words(command, shell_names_re)
              for match in _WORD_HOST_RE.finditer(unicodedata.normalize("NFKC", word))]
     return "\n".join(f"https://{host}" for host in hosts if _is_lookalike(host))
 

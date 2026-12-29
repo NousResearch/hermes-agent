@@ -1705,7 +1705,7 @@ def _single_command_detection_variants(
     if joined != command and fresh(variant := _normalize_command_for_detection(_mask_quoted_newlines(joined))):
         yield variant
     yield from filter(fresh, [unquoted_word_variant(command, _iter_shell_command_word_spans, _normalize_command_for_detection, _mark_command_starts),  # rm '-rf' X (#131539)
-                                 joined_url_host_variant(command)])  # curl https://p'a'y.test
+                                 joined_url_host_variant(command, _SHELL_NAMES_RE)])  # curl https://p'a'y.test
     # Quoting/escaping can spell an executable in pieces (r\m, r''m). Keep that deobfuscation scoped
     # to command words so arguments don't false-positive.
     # One variant with EVERY command word deobfuscated, not one full-length variant per word: a heredoc

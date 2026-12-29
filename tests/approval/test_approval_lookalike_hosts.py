@@ -56,6 +56,19 @@ def test_lookalike_host_is_flagged(command):
     "tee a.txt <<'EOF'\nit's\nEOF\ncurl \"https://\"p\u0430y.test",
     "curl 'https://user:a;b@p\u0430y.test/'",  # a separator inside a quoted password
     "curl \"https://user:a&(b)@p\u0430y.test/\"",
+    "cat > job <<'EOF'\ncurl https://p$()\u0430y.test\nEOF\nbash job",  # a file that runs later is a script
+    "cat > job <<EOF\ncurl https://p$()\u0430y.test\nEOF\nbash job",
+    "cat <<EOF\nit's $(curl https://p$()\u0430y.test)\nEOF",  # an unquoted body runs its substitutions
+    "cat <<EOF\n`curl https://p$()\u0430y.test`\nEOF",
+    "cat <<EOF\n$(curl 'https://user:p;w@p\u0430y.test/')\nEOF",
+    "cat <<A <<'B'\n$(curl https://p$()\u0430y.test)\nA\nx\nB",
+    "echo \"<<'\" | cat <<EOF\n$(curl https://p$()\u0430y.test)\nEOF",
+    "cat <<EOF\n$(cat <<IN\n$(curl https://p$()\u0430y.test)\nIN\n)\nEOF",
+    "cat <<EOF\n$(echo $((1+2)); (true); curl https://p$()\u0430y.test)\nEOF",  # the first `)` does not end the substitution
+    "cat <<EOF\n$(# it's\ncurl https://p$()\u0430y.test\n)\nEOF",
+    "cat > job <<'EOF'\ncurl https://p$()\u0430y.test\nEOF\ncat <<X\n$(bash job)\nX",  # it runs from another heredoc
+    "cat > job <<'EOF'\ncurl https://p$()\u0430y.test\nEOF\nssh box <<'X'\nbash job\nX",
+    "tee a.md <<'A'; ssh box <<'B'\nx\nA\ncurl https://p$()\u0430y.test\nB",  # the second body on the line is the script
 ])
 def test_host_is_read_as_the_shell_joins_the_word(command):
     assert detect_dangerous_command(command)[:2] == (True, LOOKALIKE)
@@ -90,6 +103,20 @@ def test_host_is_read_as_the_shell_joins_the_word(command):
     "git commit -F - <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0438.\u0434\u0430\u043b\u0435\u0435\nEOF",  # a heredoc body is text
     "git commit -m \"$(cat <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\n)\"",
     "tee a.md <<EOF\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.md\nEOF",
+    "tee a.md <<'EOF'\n$(curl https://p$()\u0430y.test)\nEOF",  # a quoted delimiter: nothing in the body runs
+    "tee a.md <<\\EOF\n$(curl https://p$()\u0430y.test)\nEOF",
+    "cat <<EOF\n\\$(curl https://p$()\u0430y.test)\nEOF",
+    "cat <<A <<'B'\nx\nA\n$(curl https://p$()\u0430y.test)\nB",
+    "cat <<EOF\n$(cat <<'IN'\ncurl https://p$()\u0430y.test\nIN\n)\nEOF",
+    "cat <<EOF\n$(cat <<'IN'\nit's $(curl https://p$()\u0430y.test)\nIN\n)\nEOF",
+    "cat <<EOF\n$(cat <<'IN'\n(see docs) 1) $(curl https://p$()\u0430y.test)\nIN\n)\nEOF",
+    "cat > a.md <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\ncat > job <<'EOF'\nls\nEOF\nbash job",  # another file is run
+    "cat > a.md <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\ngit commit -m \"$(cat <<'EOF'\nAdd the guide (a.md)\nEOF\n)\"",  # only named in a message
+    "cat > a.md <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\ngit add a.md run.sh && git commit -m \"$(cat <<'EOF'\nAdd the guide (a.md)\nEOF\n)\"",
+    "bash lint.sh && git commit -m \"$(cat <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\n)\"",
+    "cat > job <<'A'; cat > a.md <<'B'\nls\nA\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nB\nbash job",
+    "cat > gen.py <<'EOF'\nprint(1)\nEOF\npython3 gen.py\ngit commit -m \"$(cat <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\n)\"",
+    "cat > job <<'EOF'\nls\nEOF\nbash job\ngit commit -F - <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF",
     "git commit -m 'co\u00adop https://example.test/ \u043e\u043f\u0438\u00ad\u0441\u0430\u043d\u0438\u0435'",  # a soft hyphen in prose
     "git commit -m 'https://example.test]\u043e\u043e'",  # the trailing text is only lookalikes
     "git commit -m \"docs: see 'https://example.test'\u0440\u0430\u0443\"",  # the inner quotes are literal text

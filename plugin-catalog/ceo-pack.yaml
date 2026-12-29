@@ -8,7 +8,7 @@ tier: community
 category: tools
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/tradersurfer/ceo-pack/blob/f9a76b01b4bf15416c99910d635ee62514d57069/README.md
-image: https://raw.githubusercontent.com/tradersurfer/ceo-pack/f9a76b01b4bf15416c99910d635ee62514d57069/assets/ceo-pack-cover-v060.png
+image: https://raw.githubusercontent.com/tradersurfer/ceo-pack/7b3a0c62ec8144a63504dddb2cacd4d1e453097b/assets/ceo-pack-cover-v072.png
 screenshots:
   - https://raw.githubusercontent.com/tradersurfer/ceo-pack/f9a76b01b4bf15416c99910d635ee62514d57069/assets/readme/ceo-pack-dashboard-org.png
   - https://raw.githubusercontent.com/tradersurfer/ceo-pack/f9a76b01b4bf15416c99910d635ee62514d57069/assets/readme/ceo-pack-dashboard-board.png

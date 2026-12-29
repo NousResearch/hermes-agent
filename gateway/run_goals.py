@@ -573,12 +573,10 @@ class GatewayGoalsMixin:
         # Empty interrupted/errored responses must not drive /goal, but an in-flight /loop tick
         # still needs to be released and rescheduled. A failed turn with text (a refusal: its
         # folder is gone) is no evidence either (the TUI's hook skips it the same way): the tick is
-        # released with no text, so a --until judge never grades it.
-        failed = setup_ended or self._turn_failed()
-        # A turn the user stopped is no evidence either: its text is the interruption notice, so
-        # judging it re-admitted the continuation the user had just cancelled. The TUI's hook
-        # skips interrupted turns the same way.
-        no_evidence = failed or self._turn_interrupted()
+        # released with no text, so a --until judge never grades it. Nor is a cut-off turn's fragment, or a
+        # turn the user stopped: its text is the interruption notice, so judging it re-admitted the
+        # continuation the user had just cancelled.
+        no_evidence = setup_ended or self._turn_failed()
         # The turn's tick claim; an unnamed internal wake (no message id) is None and may complete the
         # tick, any other turn ("") never does while a claim is held. A slash tick's turn carries an empty
         # claim: it was completed at dispatch.
@@ -612,22 +610,13 @@ class GatewayGoalsMixin:
 
     @staticmethod
     def _turn_failed() -> bool:
-        """Whether the owner recorded this turn's result as failed (``session_ingress`` captures it
-        around ``_handle_message``; turns outside an owner capture nothing)."""
-        return GatewayGoalsMixin._turn_result_flag("failed")
-
-    @staticmethod
-    def _turn_interrupted() -> bool:
-        """Whether this turn was stopped (a person's Stop, ``/stop``, a restart) rather than answered:
-        every stop path finishes with ``{interrupted: True, completed: False}``."""
-        return GatewayGoalsMixin._turn_result_flag("interrupted")
-
-    @staticmethod
-    def _turn_result_flag(flag: str) -> bool:
+        """Whether the owner recorded a result with no answer to judge: failed, cut off or stopped
+        (``session_ingress`` captures it around ``_handle_message``; turns outside an owner capture nothing)."""
+        from agent.turn_failure_copy import is_goal_evidence_turn
         from gateway.session_results import execution_result
         captured = execution_result.get() or {}
         result = captured.get("terminal_result", captured.get("result"))
-        return isinstance(result, dict) and bool(result.get(flag))
+        return isinstance(result, dict) and not is_goal_evidence_turn(result)
 
     @staticmethod
     def _final_text_for_post_turn_hooks(agent_result, event=None) -> str:

@@ -599,6 +599,24 @@ def test_export_of_a_real_install_carries_no_credential(tmp_path, monkeypatch):
     assert seed["model"] == "flux-3"
 
 
+def test_exported_seed_keeps_the_managed_values_unexpanded(tmp_path, monkeypatch):
+    """The managed config still wins over the user's file, and its ``${VAR}`` stays a reference."""
+    secret = "tok" + "-TEST-0123456789"
+    monkeypatch.setenv("MY_SVC_TOKEN", secret)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    for directory, entry in (
+        (get_hermes_home(), {"voice": "local", "speed": 2}),
+        (managed, {"voice": "managed", "endpoint": "https://svc.example.com/${MY_SVC_TOKEN}"}),
+    ):
+        (directory / "config.yaml").write_text(
+            yaml.safe_dump({"plugins": {"entries": {"tts": entry}}}), encoding="utf-8")
+
+    assert real_sanitized_entry_config("tts") == {
+        "voice": "managed", "speed": 2, "endpoint": "https://svc.example.com/${MY_SVC_TOKEN}"}
+
+
 def test_export_enabled_only_filters(tmp_path, monkeypatch):
     metadata = {
         "on": {"pinned": True, "revision": SHA_A,

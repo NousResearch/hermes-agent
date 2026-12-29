@@ -466,8 +466,9 @@ def _sanitized_entry_config(plugin_id: str) -> dict[str, Any]:
     reserved/secret-shaped keys and force-redact remaining string values at every depth."""
     try:
         from hermes_cli.config import read_raw_config_readonly
+        from hermes_cli.managed_scope import apply_managed_overlay
 
-        config = read_raw_config_readonly() or {}
+        config = apply_managed_overlay(read_raw_config_readonly() or {}, expand=False)
     except Exception:
         return {}
     entry = ((config.get("plugins") or {}).get("entries") or {}).get(plugin_id)

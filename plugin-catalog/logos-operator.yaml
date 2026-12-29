@@ -1,14 +1,14 @@
 name: logos-operator
 title: Logos Operator
 repo: https://github.com/rigario/logos-operator
-sha: 03a29f4d7a0a43c4402332c69a0b80bb8de4ca4b
+sha: 4a339a8fd935feed1f3b37bdb641187d673d4f1f
 description: A dark Hermes Desktop theme with interactive digital rain and an optional rabbit companion.
 maintainer: rigario
 tier: community
 category: desktop
-version: "0.2.2"
+version: "0.2.3"
 screenshots:
-  - https://raw.githubusercontent.com/rigario/logos-operator/03a29f4d7a0a43c4402332c69a0b80bb8de4ca4b/docs/preview.png
+  - https://raw.githubusercontent.com/rigario/logos-operator/4a339a8fd935feed1f3b37bdb641187d673d4f1f/docs/preview.png
 capabilities:
   provides_tools: []
   provides_hooks: []

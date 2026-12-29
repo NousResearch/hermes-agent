@@ -777,7 +777,8 @@ downloaded (`tools/`, `installs/`, `environments/` and the `uv`, `pnpm` and
 few GB. It removes only entries Hermes created, does not
 follow links, and prints what it keeps and why. The shared folders stay when
 another Hermes install or a bundled Desktop app may still use them, or when a
-Hermes process is still running.
+Hermes process is still running. A tool folder you moved with
+`HERMES_RUNTIME_DIR` is named but not deleted.
 
 Every mode checks `HERMES_HOME` before it removes anything, and exits non-zero
 with the reason (nothing removed) when the directory is a filesystem root, your

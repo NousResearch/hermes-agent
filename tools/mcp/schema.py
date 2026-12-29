@@ -669,27 +669,16 @@ def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: 
     return err if path is None else f"MEDIA:{path}"
 
 
-def _over_image_cache_limit(block) -> bool:
-    """True (logged) when an ``ImageContent`` block's encoded length alone puts it over the image cache's
-    own limit (``gateway.max_inbound_media_bytes``, 0 or below: off), so it is not decoded to be refused."""
-    data = getattr(block, "data", None)
-    if not isinstance(data, str) or not _base_mime(mcp_field(block, "mime_type", "mimeType")).startswith("image/"):
-        return False
-    try:
-        from gateway.platforms.base import get_inbound_media_max_bytes  # health: allow PLC0415 -- lazy, as in _write_block_cache
-    except ImportError:
-        return False
-    max_bytes = get_inbound_media_max_bytes()
-    if max_bytes <= 0 or len(data) <= max_bytes * 4 // 3 + 4:
-        return False
-    logger.warning("MCP image block not cached: ~%d bytes is over the %d byte limit", len(data) * 3 // 4, max_bytes)
-    return True
-
-
 def _cache_mcp_image_block(block) -> str:
     """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
-    if _over_image_cache_limit(block):
-        return ""
+    data = getattr(block, "data", None)
+    if isinstance(data, str) and _base_mime(mcp_field(block, "mime_type", "mimeType")).startswith("image/"):
+        # The cache's own size check, first on the fewest bytes this length can hold (two may be padding):
+        # an image it is sure to refuse is not decoded.
+        _, refused = _write_block_cache("validate_inbound_media_size", "image block", "image",
+                                        len(data) * 3 // 4 - 2, media_type="image", failed="refused")
+        if refused:
+            return ""
     return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
 
 

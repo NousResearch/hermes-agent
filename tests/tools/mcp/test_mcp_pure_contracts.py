@@ -141,6 +141,15 @@ def test_image_over_the_inbound_media_limit_is_refused_before_decoding(monkeypat
     assert (bool(calls), "MEDIA:" in text, text.startswith("shot")) == (decoded, cached, True)
 
 
+def test_unusable_inbound_media_limit_costs_the_image_not_the_reply(hermes_home) -> None:
+    hermes_home.write_config({"gateway": {"max_inbound_media_bytes": float("inf")}})
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+    res = SimpleNamespace(content=[SimpleNamespace(type="text", text="shot"),
+                                   SimpleNamespace(type="image", data=png, mimeType="image/png")],
+                          structuredContent=None, isError=False)
+    assert json.loads(_render_call_tool_result(res, server_name="srv"))["result"] == "shot"
+
+
 def test_tool_name_sanitization_and_64_char_openai_limit() -> None:
     assert sanitize_mcp_name_component("my-server.v2") == "my_server_v2"
     long_name = mcp_prefixed_tool_name(

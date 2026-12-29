@@ -308,7 +308,7 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
           {payload && (
             <AgentDetails
               busy={busy}
-              key={JSON.stringify([market.connectionId, payload.id, payload.version, payload.sha])}
+              key={JSON.stringify([market.connectionId, payload.id])}
               market={market}
               onClose={dismiss}
               recipe={payload}

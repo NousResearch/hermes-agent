@@ -227,6 +227,42 @@ it.each([
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
+it('keeps a name typed before the machine’s release loads, but only for that agent and sheet', async () => {
+  const own = { ...entry, version: '1.0', bundled: true, repo: '', sha: '' }
+  queryClient.setQueryData(['public-catalog', 'agents'], parseAgentCatalog([{ ...own, version: '2.0' }, tutor]))
+  const listed = Promise.withResolvers<void>()
+  const read = (name: string | null) => ({ ...setup(name), version: '1.0' })
+  mount([], read, queryClient, connectionId, undefined, own, { url: '/', listed: listed.promise })
+  const box = () => screen.queryByRole<HTMLInputElement>('textbox', { name: 'Agent name' })
+  const open = (title: string) => fireEvent.click(screen.getAllByRole('button', { name: title })[0])
+  const rename = async (value: string) => {
+    await click('Rename')
+    fireEvent.change(box()!, { target: { value } })
+  }
+  const close = async () => {
+    await click('Close')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  }
+  open(paper.title)
+  await rename('Evening Digest')
+  await close()
+  open(tutor.title)
+  await button('Rename')
+  expect(box()).toBeNull()
+  await close()
+  open(paper.title)
+  await button('Rename')
+  expect(box()).toBeNull()
+  await rename('Breakfast Digest')
+  expect(within(screen.getByRole('dialog')).getByText('2.0')).toBeTruthy()
+  listed.resolve()
+  await within(screen.getByRole('dialog')).findByText('1.0')
+  expect(box()?.value).toBe('Breakfast Digest')
+  await click('Add agent')
+  await waitFor(() => expect(posts()).toHaveLength(1))
+  expect(posts()[0].body).toMatchObject({ id, display_name: 'Breakfast Digest', expected_version: '1.0' })
+})
+
 it('drops a selected starter when the open copy is recalled, and keeps it dropped', async () => {
   const profile = 'copy-a'
   mount([profile])

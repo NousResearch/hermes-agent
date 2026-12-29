@@ -338,7 +338,8 @@ class MCPServerTask:
                 old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
             )
             self._tools = new_mcp_tools
-            registered_names = _registration._register_server_tools(self.name, self, self._config, refresh=True)
+            self._list_refresh = True  # taken by _register_server_tools: unchanged tools keep their handlers
+            registered_names = _registration._register_server_tools(self.name, self, self._config)
             self._deregister_owned(old_tool_names - set(registered_names))
             self._registered_tool_names = registered_names
             new_tool_names = set(registered_names)

@@ -1507,10 +1507,12 @@ class _LiveHandlers:
     handlers: dict[str, Callable]
 
 
-def _live_handlers(name, server, candidates, *, refresh):
+def _live_handlers(name, server, candidates):
     """Reuse generated closures only on a list refresh within one live connection.
-    A reconnect, policy update or replacement server starts a fresh set."""
-    previous = getattr(server, "_live_handlers", None) if refresh else None
+    A reconnect, policy update or replacement server starts a fresh set. The refresh says so on the
+    server (``_list_refresh``), not by argument: a process that loaded this module before an update
+    and the connection module after it would be called with an argument it does not know."""
+    previous = getattr(server, "_live_handlers", None) if server.__dict__.pop("_list_refresh", False) else None
     generation = getattr(server, "_generation", 0)
     if previous is None or previous.generation != generation or previous.timeout != server.tool_timeout:
         previous = _LiveHandlers(generation, server.tool_timeout, _make_check_fn(name), {})
@@ -1522,7 +1524,7 @@ def _live_handlers(name, server, candidates, *, refresh):
     return _LiveHandlers(generation, server.tool_timeout, previous.check, handlers)
 
 
-def _register_server_tools(name: str, server: "MCPServerTask", config: dict, *, refresh: bool = False) -> list[str]:
+def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> list[str]:
     """Register a connected server's tools plus utilities (initial discovery and list_changed
     refresh); returns the names. Toolset aliases derive from the live registry, not
     ``tools.toolsets.TOOLSETS``; lossy normalization collisions (``read-file``/``read_file``) fail closed."""
@@ -1543,7 +1545,7 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict, *, 
             raise AuthorityRefusal('acp_mcp_schema_changed')
         server._editor_frozen_manifest = frozen
     candidates = _resolve_name_collisions(name, candidates)
-    live = _live_handlers(name, server, candidates, refresh=refresh)
+    live = _live_handlers(name, server, candidates)
     registered = _register_candidates(
         name, candidates, check_fn=live.check, scope=lambda: _models._server_registry_scope(key), lazy=False, key=key,
         execution_timeout=config.get("timeout"))

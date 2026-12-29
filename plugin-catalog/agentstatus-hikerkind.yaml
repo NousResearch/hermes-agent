@@ -1,0 +1,19 @@
+name: agentstatus-hikerkind
+title: "Hikerkind | Women's Outdoor Brand & Community"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: 26ca1d2e742fe7c5158691c9165928572af9067f
+subdir: plugins/hikerkind
+version: "1.0.0"
+description: "Public MCP for Hikerkind | Women's Outdoor Brand & Community, hosted by AgentStatus at https://hikerkind.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://hikerkind.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

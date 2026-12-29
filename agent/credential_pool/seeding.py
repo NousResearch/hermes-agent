@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 import hermes_cli.auth as auth_mod
+from hermes_cli.auth_zai_kimi import cached_zai_base_url
 from agent.credential_persistence import (
     fingerprint_secret_value,
     is_borrowed_credential_source,
@@ -505,17 +506,6 @@ def _env_key_var_candidates(env_vars: list[str], entries: list[PooledCredential]
     return names
 
 
-def _offline_zai_base_url(entries: list[PooledCredential], source: str, token: str, default: str) -> str:
-    """Z.AI's endpoint for *token* without the probe: the answer cached for it, else the one its row was last given."""
-    from hermes_cli.auth_zai_kimi import cached_zai_base_url
-    from hermes_cli.route_identity import provider_owns_route
-
-    if cached := cached_zai_base_url(token, default):
-        return cached
-    saved = next((entry.base_url for entry in entries if entry.source == source), "")
-    return saved if isinstance(saved, str) and provider_owns_route("zai", saved, {}) is True else default
-
-
 def _seed_from_env(provider: str, entries: list[PooledCredential], *, offline: bool = False) -> tuple[bool, set[str]]:
     seed = _Seeder(provider, entries)
     # A profile that seeds its own rows may exchange the raw env token for a runtime one; the
@@ -552,7 +542,7 @@ def _seed_from_env(provider: str, entries: list[PooledCredential], *, offline: b
             continue
         base_url = env_url or pconfig.inference_base_url
         if offline and provider == "zai" and not env_url:  # its derivation probes the network
-            base_url = _offline_zai_base_url(entries, f"env:{env_var}", token, pconfig.inference_base_url)
+            base_url = cached_zai_base_url(token, pconfig.inference_base_url)
         elif provider in _ENV_SEED_PROFILE_BASE_URL:
             base_url = resolve_provider_base_url(provider, token, pconfig.inference_base_url, env_url, bundled_only=True)
         seed.upsert(f"env:{env_var}", _env_payload(env_var=env_var, token=token, base_url=base_url))

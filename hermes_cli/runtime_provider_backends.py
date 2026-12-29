@@ -523,8 +523,10 @@ def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[st
     None among them for a login with a placeholder key, which startup picks and then leaves for the configured URL.
     Under ``fill_first`` that is one login. The other strategies move on with every start, the one that made a running
     child included, so any eligible login counts. The rows are the ones startup hydrates (``hydrate_pool_rows``), made in
-    memory only: none is saved, probed, refreshed or counted. A login whose saved URL cannot be read is skipped."""
+    memory only: none is saved, probed, refreshed or counted. A login whose saved URL cannot be read is skipped, and so
+    is a due one the pick passes over because it cannot be refreshed."""
     from agent.credential_pool import STRATEGY_FILL_FIRST, PooledCredential, get_pool_strategy
+    from agent.credential_pool.pool import pick_skips_unrefreshable
     from agent.credential_pool.seeding import _profile_seeds_pool, hydrate_pool_rows
     from agent.credential_pool_selection import eligible_pool_entries
     from hermes_cli.config_store import without_config_backups
@@ -536,7 +538,8 @@ def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[st
         entries = [PooledCredential.from_dict(route, row) for row in rows]
         with without_config_backups():
             hydrate_pool_rows(route, entries, {entry.id for entry in entries}, offline=True)
-        eligible = eligible_pool_entries(sorted(entries, key=lambda entry: entry.priority), model=model or None)
+        eligible = [entry for entry in eligible_pool_entries(sorted(entries, key=lambda entry: entry.priority), model=model or None)
+                    if not pick_skips_unrefreshable(route, entry)]
     except Exception as exc:  # health: allow BLE001 -- startup goes on without a pool it cannot load (_optional_runtime_pool)
         logger.debug("Stored %s logins unreadable: %s", route, type(exc).__name__)
         return set()

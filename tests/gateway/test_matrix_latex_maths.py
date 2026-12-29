@@ -1,4 +1,4 @@
-"""Outbound ``$...$`` / ``$$...$$`` become Element ``data-mx-maths`` markup (#106458), but never in code."""
+"""Outbound ``$$...$$`` becomes Element ``data-mx-maths`` markup (#106458), and no other dollars do."""
 
 import re
 from html.parser import HTMLParser
@@ -16,11 +16,11 @@ def _adapter() -> MatrixAdapter:
 
 
 class _Shown(HTMLParser):
-    """What a client shows of each code element in ``formatted_body``."""
+    """What a client shows of ``formatted_body``: all of its text, and each code element's."""
 
     def __init__(self, html: str) -> None:
         super().__init__()
-        self.code, self._in_code = [], False
+        self.text, self.code, self._in_code = "", [], False
         self.feed(html)
         self.close()
 
@@ -33,23 +33,30 @@ class _Shown(HTMLParser):
         self._in_code = self._in_code and tag != "code"
 
     def handle_data(self, data):
+        self.text += data
         if self._in_code:
             self.code[-1] += data
 
 
-def test_inline_and_display_math_survive_sanitizer_with_escaped_tex():
-    content = _adapter()._build_text_message_content("Wave: $a<b$ and $$ \\hat{H}\\Psi = E\\Psi $$")
+def test_display_math_survives_sanitizer_with_escaped_tex():
+    content = _adapter()._build_text_message_content("Wave: $$a<b$$ and $$ \\hat{H}\\Psi = E\\Psi $$")
     html = content["formatted_body"]
-    assert '<span data-mx-maths="a&lt;b">a&lt;b</span>' in html
+    assert '<div data-mx-maths="a&lt;b">a&lt;b</div>' in html
     assert '<div data-mx-maths="\\hat{H}\\Psi = E\\Psi">\\hat{H}\\Psi = E\\Psi</div>' in html
     assert "$" not in html
     # Plain-text fallback keeps the raw TeX for clients without the Labs feature.
-    assert content["body"] == "Wave: $a<b$ and $$ \\hat{H}\\Psi = E\\Psi $$"
+    assert content["body"] == "Wave: $$a<b$$ and $$ \\hat{H}\\Psi = E\\Psi $$"
 
 
-def test_unpaired_dollars_and_sentinel_collisions_pass_through_unchanged():
-    text = "Costs $5 or $10 today; HERMESTEXINLINE,7,HERMESTEXEND is not ours"
-    assert _adapter()._markdown_to_html(text) == text
+@pytest.mark.parametrize("text", [
+    "Costs $5 or $10 today; HERMESTEX,7,HERMESTEXEND is not ours",
+    "either $5, $10 or 20$, whichever",
+    "it's in $HOME/$(id -u), or $(pwd) if unset",
+])
+def test_single_dollars_and_sentinel_collisions_pass_through_unchanged(text):
+    html = _adapter()._markdown_to_html(text)
+    assert _Shown(html).text == text
+    assert "data-mx-maths" not in html
 
 
 @pytest.mark.parametrize("text, code", [
@@ -59,14 +66,11 @@ def test_unpaired_dollars_and_sentinel_collisions_pass_through_unchanged():
     ("`$$ a $$` is code, $$a^2$$ is math", ["$$ a $$"]),
     ("<code>echo $$</code> then <code>kill $$</code>", ["echo $$", "kill $$"]),
     ("```$$ a $$\nb\n```", ["$$ a $$\nb"]),
-    ("`$ a $` is code, $a^2$ is math", ["$ a $"]),
-    ("`$A` or `${B}`, <code>$A</code> or <code>${B}</code>", ["$A", "${B}", "$A", "${B}"]),
-    ("`$(a) $$ 1 $$ $(b)`", ["$(a) $$ 1 $$ $(b)"]),
 ])
 def test_code_is_never_math(text, code):
     html = _adapter()._markdown_to_html(text)
     assert _Shown(html).code == code
-    assert html.count(" data-mx-maths=") == text.count("$a^2$")
+    assert html.count("<div data-mx-maths=") == text.count("$$a^2$$")
 
 
 @pytest.mark.asyncio

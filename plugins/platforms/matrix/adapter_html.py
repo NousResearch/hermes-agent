@@ -1,4 +1,4 @@
-"""Matrix outbound HTML: allowlist sanitizer and TeX (``$...$``) -> ``data-mx-maths`` expansion.
+"""Matrix outbound HTML: allowlist sanitizer and TeX (``$$...$$``) -> ``data-mx-maths`` expansion.
 
 Shared by the live adapter and the standalone sender so both emit the same ``formatted_body``.
 """
@@ -10,47 +10,38 @@ from html import escape as _html_escape
 from html.parser import HTMLParser
 
 
-# --- LaTeX math ($...$, $$...$$) -> Element data-mx-maths markup ---
-# Element (feature_latex_maths) typesets <div|span data-mx-maths="TEX"> at display time.
+# --- LaTeX math ($$...$$) -> Element data-mx-maths markup ---
+# Element (feature_latex_maths) typesets <div data-mx-maths="TEX"> at display time.
+# Single dollars stay text: ``$HOME/$(id -u)`` and prices look the same as inline math.
 # Our sanitizer allowlists tags/attrs, so data-mx-maths cannot pass through HTML
 # sanitization directly. Instead, math is swapped for opaque sentinel tokens before
 # Markdown conversion (protecting TeX from escaping) and expanded back to math
 # markup by the sanitizer, in text nodes only: a token in an attribute value
-# (a link URL) reverts to its $source$, since markup there would break out of
+# (a link URL) reverts to its $$source$$, since markup there would break out of
 # the quoted value, and so does one in code, where dollars are never math.
 # Tokens are plain printable text with no special HTML/Markdown meaning, so the
 # Markdown converter passes them through verbatim. The commas keep one right
 # after a code fence from being taken for its language.
-_TEX_TOKEN_RE = re.compile(r"HERMESTEX(?:DISPLAY|INLINE),(\d+),HERMESTEXEND")
-_TEX_DISPLAY_TOKEN = "HERMESTEXDISPLAY,%d,HERMESTEXEND"
-_TEX_INLINE_TOKEN = "HERMESTEXINLINE,%d,HERMESTEXEND"
+_TEX_TOKEN_RE = re.compile(r"HERMESTEX,(\d+),HERMESTEXEND")
+_TEX_TOKEN = "HERMESTEX,%d,HERMESTEXEND"
 # Never across a backtick or a code tag, or the token would swallow the start or end of code.
-_TEX_SOURCE = r"((?:(?!</?(?:code|pre)\b)[^\n$`])+)"
-# One pattern, so that inline math cannot wrap the token of display math.
-_TEX_RE = re.compile(rf"\$\${_TEX_SOURCE}\$\$|(?<![\\$\w])\${_TEX_SOURCE}\$(?![\w$])", re.IGNORECASE)
+_TEX_RE = re.compile(r"\$\$((?:(?!</?(?:code|pre)\b)[^\n$`])+)\$\$", re.IGNORECASE)
 
 
-def _latex_to_tokens(text: str) -> tuple[str, list[tuple[str, str]]]:
-    """Replace ``$$...$$``/``$...$`` with sentinel tokens.
-
-    Returns the tokenized text plus an ordered ``(tag, tex)`` store, where tag
-    is ``div`` for display math and ``span`` for inline math, and tex is exactly
-    what was between the dollars. Dollars that do not form a pair (prices,
-    literals) are left untouched.
-    """
-    if not text or "$" not in text:
+def _latex_to_tokens(text: str) -> tuple[str, list[str]]:
+    """Replace ``$$...$$`` with sentinel tokens; returns the text and what was between the dollars."""
+    if not text or "$$" not in text:
         return text, []
-    store: list[tuple[str, str]] = []
+    store: list[str] = []
 
     def _sub(match: re.Match[str]) -> str:
-        display, inline = match.groups()
-        store.append(("span", inline) if display is None else ("div", display))
-        return (_TEX_INLINE_TOKEN if display is None else _TEX_DISPLAY_TOKEN) % (len(store) - 1)
+        store.append(match.group(1))
+        return _TEX_TOKEN % (len(store) - 1)
 
     return _TEX_RE.sub(_sub, text), store
 
 
-def _tokens_to_mx_maths(html: str, store: list[tuple[str, str]]) -> str:
+def _tokens_to_mx_maths(html: str, store: list[str]) -> str:
     """Expand sentinel tokens into ``data-mx-maths`` markup (TeX HTML-escaped)."""
 
     def _expand(match: re.Match[str]) -> str:
@@ -59,27 +50,25 @@ def _tokens_to_mx_maths(html: str, store: list[tuple[str, str]]) -> str:
             # Not one of our tokens (user-typed text that collides with the
             # sentinel format) — leave it verbatim.
             return match.group(0)
-        tag, tex = store[idx]
-        escaped = _html_escape(tex.strip(), quote=True)
-        return f'<{tag} data-mx-maths="{escaped}">{escaped}</{tag}>'
+        escaped = _html_escape(store[idx].strip(), quote=True)
+        return f'<div data-mx-maths="{escaped}">{escaped}</div>'
 
     return _TEX_TOKEN_RE.sub(_expand, html)
 
 
-def _tokens_to_tex_source(text: str, store: list[tuple[str, str]]) -> str:
-    """Turn sentinel tokens back into exactly the ``$tex$``/``$$tex$$`` they replaced."""
+def _tokens_to_tex_source(text: str, store: list[str]) -> str:
+    """Turn sentinel tokens back into exactly the ``$$tex$$`` they replaced."""
 
     def _restore(match: re.Match[str]) -> str:
         idx = int(match.group(1))
         if idx >= len(store):
             return match.group(0)
-        tag, tex = store[idx]
-        return f"$${tex}$$" if tag == "div" else f"${tex}$"
+        return f"$${store[idx]}$$"
 
     return _TEX_TOKEN_RE.sub(_restore, text)
 
 
-def _sanitize_matrix_html(html: str, tex_store: list[tuple[str, str]] | None = None) -> str:
+def _sanitize_matrix_html(html: str, tex_store: list[str] | None = None) -> str:
     """Allowlist-sanitize ``html``; TeX tokens expand to ``data-mx-maths`` only in text nodes outside code."""
     sanitizer = _MatrixHtmlSanitizer(tex_store)
     try:
@@ -98,7 +87,7 @@ class _MatrixHtmlSanitizer(HTMLParser):
         "p", "pre", "s", "strike", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"}
     _VOID_TAGS = {"br", "hr"}
 
-    def __init__(self, tex_store: list[tuple[str, str]] | None = None) -> None:
+    def __init__(self, tex_store: list[str] | None = None) -> None:
         super().__init__(convert_charrefs=False)
         self._parts: list[str] = []
         self._skip_depth = 0

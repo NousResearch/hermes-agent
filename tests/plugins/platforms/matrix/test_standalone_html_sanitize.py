@@ -35,7 +35,7 @@ def test_standalone_payload_formatted_body_is_sanitized(message):
 def test_standalone_payload_keeps_safe_formatting():
     from plugins.platforms.matrix.adapter import _standalone_payloads
 
-    (payload,) = _standalone_payloads("# Title\n\n**bold** [site](https://example.com) $x^2$")
+    (payload,) = _standalone_payloads("# Title\n\n**bold** [site](https://example.com) $$x^2$$")
     html = payload["formatted_body"]
     assert "<strong>Title</strong>" in html
     assert "<strong>bold</strong>" in html
@@ -61,9 +61,9 @@ def _standalone_html(message):
 
 @pytest.mark.parametrize("render", [_adapter_html, _standalone_html], ids=["adapter", "standalone"])
 @pytest.mark.parametrize("message", [
-    "[x](https://e.com/$onmouseover=alert(1)//$)",
-    "[x](https://e.com/$ onfocus=alert(1) autofocus tabindex=1 //$)",
-    '<a href="https://e.com/$x onclick=alert(1)$">x</a>',
+    "[x](https://e.com/$$onmouseover=alert(1)//$$)",
+    "[x](https://e.com/$$ onfocus=alert(1) autofocus tabindex=1 //$$)",
+    '<a href="https://e.com/$$x onclick=alert(1)$$">x</a>',
 ])
 def test_tex_in_link_url_cannot_break_out_of_href(render, message):
     from html.parser import HTMLParser
@@ -85,7 +85,7 @@ def test_tex_in_link_url_cannot_break_out_of_href(render, message):
 
 @pytest.mark.parametrize("render", [_adapter_html, _standalone_html], ids=["adapter", "standalone"])
 def test_tex_in_link_text_still_renders(render):
-    html = render("see [the $x^2$ term](https://example.com) and $$y$$")
-    assert '<span data-mx-maths="x^2">x^2</span>' in html
+    html = render("see [the $$x^2$$ term](https://example.com) and $$y$$")
+    assert '<div data-mx-maths="x^2">x^2</div>' in html
     assert '<div data-mx-maths="y">y</div>' in html
     assert 'href="https://example.com"' in html

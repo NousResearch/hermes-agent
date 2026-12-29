@@ -93,7 +93,7 @@ def _recalled(home: Path, *, live: bool = True) -> dict[str, str | bool]:
             with bind_profile_scope(home, hydrate_secrets=False):
                 recall.pause_routines(home, *known)
         paused = recall.holds_a_routine(home)
-    except (OSError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         _log.warning(
             "Could not pause a removed agent's routines (%s)", type(exc).__name__
         )

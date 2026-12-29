@@ -1548,3 +1548,26 @@ def test_installed_agents_reads_starters_safely_and_omits_when_recalled(
     recalled = {row["name"]: row for row in install.installed_agents()}["coach"]
     assert recalled["recalled"] == "Withdrawn"
     assert "starters" not in recalled
+
+
+def test_a_damaged_routine_store_on_a_recalled_copy_hides_no_agent(
+    shipped, tmp_path, monkeypatch
+):
+    from hermes_cli import agent_catalog
+    from hermes_cli.marketplace import install
+
+    cat = tmp_path / "catalog"
+    shutil.copytree(agent_catalog.get_catalog_dir(), cat)
+    monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: cat)
+    pulse = install.install_agent("x-pulse", "pulse").path
+    install.install_agent("decision-coach", "coach")
+    (cat / "removed.yaml").write_text(
+        json.dumps({"removed": [{"name": "x-pulse", "reason": "Withdrawn"}]}),
+        encoding="utf-8",
+    )
+    (pulse / "cron/jobs.json").write_text("{", encoding="utf-8")
+    rows = {row["name"]: row for row in install.installed_agents()}
+    assert rows.keys() == {"pulse", "coach"}
+    assert rows["pulse"]["recalled"] == "Withdrawn"
+    assert rows["pulse"]["recalled_paused"] is False
+    assert "recalled" not in rows["coach"]

@@ -1,10 +1,10 @@
 // HADESK-1365: LTR/RTL bidirectional text in Hermes Desktop chat and the
-// composer. jsdom neither resolves `dir="auto"` nor applies styles.css, so
-// these pin the attribute contract: each top-level prose block and user line
-// resolves its own direction, nested blocks inside an auto list/quote box stay
-// attribute-free so that box can resolve from their text, and code opts out to
-// `dir="ltr"` on the element that renders it. The stylesheet half (per-line
-// plaintext, isolation, logical list padding) is covered in real Chromium.
+// composer. jsdom neither resolves `dir` nor applies styles.css, so these pin
+// the attribute contract: under Auto each prose block, list/quote box and text
+// table cell resolves its own direction from its subtree's first strong letter
+// (nested boxes included), neutral blocks carry no dir, and code stays LTR.
+// The stylesheet half (per-line plaintext, isolated chips, empty editor) lives
+// in styles.css and is exercised by the component tests below.
 import { AssistantRuntimeProvider, ExportedMessageRepository, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { ThreadMessage, ThreadMessageLike } from '@assistant-ui/react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -130,29 +130,28 @@ describe('composer direction', () => {
 })
 
 describe('assistant markdown direction', () => {
-  it('puts dir="auto" on top-level blocks and leaves nested blocks unstamped', () => {
-    const { container } = render(<MarkdownTextContent isRunning={false} text={MARKDOWN} />)
+  function renderMarkdown(text: string, textDirection?: 'ltr' | 'rtl') {
+    return render(<MarkdownTextContent isRunning={false} text={text} textDirection={textDirection} />).container
+  }
+
+  it('resolves each block from its own first strong letter', () => {
+    const container = renderMarkdown(MARKDOWN)
     const markdown = container.querySelector('.aui-md')
 
     expect(markdown?.hasAttribute('dir')).toBe(false)
 
-    // Top-level prose blocks carry the vote themselves. `p` is the standalone
-    // paragraph before the lists, the only top-level one in this fixture.
+    // Every prose block in this fixture is Hebrew, so each resolves RTL
+    // itself — including the nested paragraph inside the bullet item.
     for (const selector of ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'blockquote', 'th', 'td']) {
-      expect(container.querySelector(`.aui-md ${selector}`)?.getAttribute('dir')).toBe('auto')
+      expect(container.querySelector(`.aui-md ${selector}`)?.getAttribute('dir'), selector).toBe('rtl')
     }
 
-    // Nested blocks must stay attribute-free: HTML's dir=auto algorithm skips
-    // descendants carrying their own dir (including `auto`), so a nested
-    // <li>/<p> would hide the text from its <ul>/<ol>/<blockquote> and leave
-    // that box resolving LTR — wrong padding/border side, clipped bullets.
-    const orderedItem = container.querySelector('.aui-md ol > li')
-    const bulletItem = container.querySelector('.aui-md ul > li')
-
-    expect(orderedItem?.hasAttribute('dir')).toBe(false)
-    expect(bulletItem?.hasAttribute('dir')).toBe(false)
-    expect(bulletItem?.querySelector('p')?.hasAttribute('dir')).toBe(false)
-    expect(container.querySelector('.aui-md blockquote > p')?.hasAttribute('dir')).toBe(false)
+    // A list item inherits the direction its list box resolved; it carries no
+    // vote of its own, so it can never flip the list's markers.
+    expect(container.querySelector('.aui-md ol > li')?.hasAttribute('dir')).toBe(false)
+    expect(container.querySelector('.aui-md ul > li')?.hasAttribute('dir')).toBe(false)
+    expect(container.querySelector('.aui-md ul > li > p')?.getAttribute('dir')).toBe('rtl')
+    expect(container.querySelector('.aui-md blockquote > p')?.getAttribute('dir')).toBe('rtl')
 
     const inline = [...container.querySelectorAll('.aui-md code')].find(code => code.textContent === 'npm start')
 
@@ -161,19 +160,68 @@ describe('assistant markdown direction', () => {
     expect(container.querySelector('[data-slot="code-card"] pre')?.getAttribute('dir')).toBe('ltr')
   })
 
-  it('stamps an explicit forced choice on nested blocks too', () => {
-    const { container } = render(<MarkdownTextContent isRunning={false} text={MARKDOWN} textDirection="rtl" />)
+  it('keeps an English outer list when a nested list is Hebrew', () => {
+    const container = renderMarkdown('- item\n  1. ראשון\n  2. שני')
+    const list = container.querySelector('.aui-md ul')
+    const nested = list?.querySelector('ol')
 
-    for (const selector of ['blockquote', 'li', 'ol', 'p', 'ul']) {
-      expect(container.querySelector(`.aui-md ${selector}`)?.getAttribute('dir')).toBe('rtl')
+    expect(list?.getAttribute('dir')).toBe('ltr')
+    expect(nested?.getAttribute('dir')).toBe('rtl')
+  })
+
+  it('keeps a Hebrew outer list when a nested list is English', () => {
+    const container = renderMarkdown('- פריט\n  1. first\n  2. second')
+    const list = container.querySelector('.aui-md ul')
+    const nested = list?.querySelector('ol')
+
+    expect(list?.getAttribute('dir')).toBe('rtl')
+    expect(nested?.getAttribute('dir')).toBe('ltr')
+  })
+
+  it('resolves a quote holding only an RTL list', () => {
+    const container = renderMarkdown('> - ראשון\n> - שני')
+    const quote = container.querySelector('.aui-md blockquote')
+
+    expect(quote?.getAttribute('dir')).toBe('rtl')
+    expect(quote?.querySelector('ul')?.getAttribute('dir')).toBe('rtl')
+  })
+
+  it('resolves a quote holding only an RTL table', () => {
+    const container = renderMarkdown('> | עמודה | שנייה |\n> | --- | --- |\n> | נתון | עוד |')
+    const quote = container.querySelector('.aui-md blockquote')
+
+    expect(quote?.getAttribute('dir')).toBe('rtl')
+    expect(quote?.querySelector('th')?.getAttribute('dir')).toBe('rtl')
+  })
+
+  it('leaves numeric and neutral table cells dir-free so they inherit the table', () => {
+    const container = renderMarkdown(
+      ['| עברית | English | מספר |', '| --- | --- | --- |', '| נתון | text | 123 |', '| עוד | more | $42.00 |', '| — | — | — |'].join('\n')
+    )
+    const cells = [...container.querySelectorAll('.aui-md td')]
+    const byText = (text: string) => cells.find(cell => cell.textContent === text)
+
+    expect(byText('נתון')?.getAttribute('dir')).toBe('rtl')
+    expect(byText('text')?.getAttribute('dir')).toBe('ltr')
+    for (const neutral of ['123', '$42.00', '—']) {
+      expect(byText(neutral)?.hasAttribute('dir'), neutral).toBe(false)
+    }
+    expect(container.querySelector('.aui-md th')?.getAttribute('dir')).toBe('rtl')
+  })
+
+  it('stamps an explicit forced choice on nested blocks too', () => {
+    const container = renderMarkdown(MARKDOWN, 'rtl')
+
+    for (const selector of ['blockquote', 'li', 'ol', 'p', 'td', 'th', 'ul']) {
+      expect(container.querySelector(`.aui-md ${selector}`)?.getAttribute('dir'), selector).toBe('rtl')
     }
 
     expect(container.querySelector('.aui-md blockquote > p')?.getAttribute('dir')).toBe('rtl')
   })
 
   it('anchors the column resize handle to the table direction, not the th text', () => {
-    const { container } = render(<MarkdownTextContent isRunning={false} text={MARKDOWN} />)
-    const handle = container.querySelector('.aui-md th[dir="auto"] [data-md-col-handle]')
+    const container = renderMarkdown(MARKDOWN)
+    const handle = container.querySelector('.aui-md th[dir="rtl"] [data-md-col-handle]')
     const classes = handle?.getAttribute('class')?.split(' ') ?? []
 
     expect(classes).toContain('-right-1')
@@ -197,5 +245,21 @@ describe('user message direction', () => {
     expect(inline?.getAttribute('dir')).toBe('ltr')
     expect(fence?.getAttribute('dir')).toBe('ltr')
     expect(fence?.querySelector('code')?.getAttribute('dir')).toBe('ltr')
+  })
+
+  it('isolates a leading Latin chip so it cannot flip the Hebrew line', () => {
+    const { container } = render(<UserMessageText text={'@file:`src/main.ts` שלום עולם'} />)
+    const line = container.querySelector('[data-slot="aui_user-inline-text"]')
+    const chip = container.querySelector('[data-slot="aui_directive-chip"]')
+
+    expect(line?.getAttribute('dir')).toBe('auto')
+    expect(chip?.getAttribute('dir')).toBe('auto')
+  })
+
+  it('isolates a URL chip too', () => {
+    const { container } = render(<UserMessageText text={'@url:https://example.com/a עברית'} />)
+
+    expect(container.querySelector('[data-slot="aui_user-inline-text"]')?.getAttribute('dir')).toBe('auto')
+    expect(container.querySelector('[data-slot="aui_directive-chip"]')?.getAttribute('dir')).toBe('auto')
   })
 })

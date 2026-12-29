@@ -1,12 +1,11 @@
 // Appearance → Text direction. Auto is the shipped per-block first-strong
-// behavior: every top-level prose block and user line carries `dir="auto"` so
-// the browser resolves each box from its text (nested blocks inside an auto
-// list/quote box stay attribute-free), while the markdown root is
-// attribute-free so chat chrome keeps its LTR layout. RTL/LTR stamp one
-// explicit `dir` on the root, each block and both composers; inline code keeps
-// its own `dir="ltr"`. jsdom neither resolves `dir` nor applies styles.css, so
-// these test the attribute contract; the stylesheet half is checked in real
-// Chromium.
+// behavior: each prose block, list/quote box and table cell resolves a
+// concrete ltr/rtl from its own text (the markdown root stays attribute-free
+// so chat chrome keeps its LTR layout), user lines use `dir="auto"`, and
+// neutral blocks carry no dir. RTL/LTR stamp one explicit `dir` on the root,
+// each block and both composers; inline code keeps its own `dir="ltr"`. jsdom
+// neither resolves `dir` nor applies styles.css, so these test the attribute
+// contract; the stylesheet half is checked in real Chromium.
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { ThreadMessageLike } from '@assistant-ui/react'
 import { act, cleanup, render, screen } from '@testing-library/react'
@@ -143,21 +142,22 @@ function composerEditor(container: HTMLElement) {
 }
 
 describe('Text direction: Auto', () => {
-  it('stamps dir="auto" on prose blocks and user lines; code opts out LTR', async () => {
+  it('resolves prose blocks and user lines per block; code opts out LTR', async () => {
     const { blockquote, code, list, quote, root, userText, view } = await renderThread()
 
     expect($textDirection.get()).toBe('auto')
     // The markdown root stays attribute-free: Auto resolves per block, so chat
     // chrome and the surrounding layout keep their LTR direction.
     expect(root.getAttribute('dir')).toBeNull()
-    expect(quote.getAttribute('dir')).toBe('auto')
+    // The Latin-majority quote resolves LTR; the Arabic-led list resolves RTL.
+    expect(quote.getAttribute('dir')).toBe('ltr')
     expect(userText.getAttribute('dir')).toBe('auto')
-    expect(list.getAttribute('dir')).toBe('auto')
-    expect(blockquote.getAttribute('dir')).toBe('auto')
+    expect(list.getAttribute('dir')).toBe('rtl')
+    expect(blockquote.getAttribute('dir')).toBe('ltr')
     expect(code.getAttribute('dir')).toBe('ltr')
-    // Nothing resolved to a chosen side and no block was left without a vote.
+    // Every stamped direction is a real resolution, never an empty attribute.
     for (const node of view.container.querySelectorAll('[dir]')) {
-      expect(['auto', 'ltr']).toContain(node.getAttribute('dir'))
+      expect(['auto', 'ltr', 'rtl']).toContain(node.getAttribute('dir'))
     }
   })
 

@@ -6,8 +6,9 @@ import { type Codec, persistentAtom } from '@/lib/persisted'
  * How chat prose and the composers pick their base direction.
  *
  * - `auto`: each block resolves its own direction from its first strong
- *   character (the `dir="auto"` blocks plus the `unicode-bidi: plaintext`
- *   rules in styles.css). This is the shipped behavior.
+ *   character (concrete `dir` computed from the block's React subtree plus the
+ *   `unicode-bidi: plaintext` rules in styles.css). This is the shipped
+ *   behavior.
  * - `rtl` / `ltr`: the reader's explicit choice, for text whose first strong
  *   character does not reflect its language — an Arabic paragraph that opens
  *   with a Latin name, or an English one that opens with an Arabic quote. Code

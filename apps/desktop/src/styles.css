@@ -1125,6 +1125,16 @@
   display: none;
 }
 
+/* An empty Auto composer has no strong character to resolve a direction from,
+   so `dir="auto"` would leave it LTR (caret and placeholder on the wrong edge
+   in an RTL reading context). Inherit the surrounding direction while the
+   editor is empty; a forced LTR/RTL choice, which also stamps a concrete dir,
+   never matches this rule and keeps winning. Covers the main composer and the
+   inline message editor (both share this slot). */
+[data-slot='composer-rich-input'][dir='auto']:is(:empty, [data-empty]) {
+  direction: inherit;
+}
+
 /* Primitive-level pointer cursor for every interactive control (buttons,
    selects, menu items, switches, tabs, summaries). Keeps individual
    components from having to hardcode `cursor-pointer`; explicit cursor
@@ -1942,15 +1952,17 @@ body.guest-pointer-lock :is(webview, iframe) {
    content's --message-text-indent). No extra prose indent — a single gutter
    reads cleaner than a ragged tool-vs-reply column. */
 
-/* RTL/bidi chat text (#44150, HADESK-1365): every prose block carries its own
-   `dir="auto"`, so the browser resolves that block's box direction (and with it
-   alignment, list markers and list indent) from its first strong char.
-   `unicode-bidi: plaintext` keeps per-line reordering for mixed-language blocks
-   — a line that opens with a Latin name still aligns to the edge its own text
-   asks for. `direction` itself is never set by Auto, so chrome/layout stay LTR
-   (the issue asks not to flip the whole UI). Covers assistant prose, user
-   lines, and both composers (main + edit share composer-rich-input); `pre` and
-   `code` opt out with their own `dir="ltr"` below. */
+/* RTL/bidi chat text (#44150, HADESK-1365): under Auto every prose block,
+   list/quote box and table cell carries the concrete `dir="ltr"`/`"rtl"` its
+   own first strong character resolves to, so alignment, list markers and list
+   indent follow the text. `unicode-bidi: plaintext` keeps per-line reordering
+   for mixed-language blocks — a line that opens with a Latin name still aligns
+   to the edge its own text asks for. Blocks with no strong character carry no
+   dir and inherit their container. `direction` itself is never set by Auto, so
+   chrome/layout stay LTR (the issue asks not to flip the whole UI). Covers
+   assistant prose, user lines, and both composers (main + edit share
+   composer-rich-input); `pre` and `code` opt out with their own `dir="ltr"`
+   below. */
 [data-slot='aui_assistant-message-content']
   .aui-md
   :where(p, [data-tool-media-paragraph], h1, h2, h3, h4, h5, h6, li, blockquote),
@@ -1963,8 +1975,8 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Tailwind Typography indents lists with a physical `padding-left`, which
    leaves an RTL list's markers hanging off the wrong edge while its text starts
    on the right. The logical start padding follows the box's resolved direction
-   (both `dir="auto"` and a forced choice); the physical reset clears the
-   Typography value that would otherwise survive on LTR boxes only. */
+   (Auto's computed `dir` and a forced choice alike); the physical reset clears
+   the Typography value that would otherwise remain on LTR boxes only. */
 [data-slot='aui_assistant-message-content'] .aui-md :where(ul, ol) {
   padding-left: 0;
   padding-inline-start: 1.625em;
@@ -1986,15 +1998,15 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 /* Appearance → Text direction. An explicit RTL/LTR choice stamps dir on the
-   markdown root, each user line block and both composers; the first-strong
-   plaintext vote is exactly what the reader overrode, so it steps aside and
-   every block takes the chosen direction (every line of a multi-line draft
-   included). Auto stamps `dir="auto"`, which is not an explicit choice, so the
-   `:where([dir='ltr'], [dir='rtl'])` selectors deliberately leave Auto's
-   plaintext rules owning the block. Code and KaTeX keep their isolated-LTR
-   rules below. */
+   markdown root (Auto leaves the root attribute-free), each block, each user
+   line block and both composers; the first-strong plaintext vote is exactly
+   what the reader overrode, so it steps aside and every block takes the chosen
+   direction (every line of a multi-line draft included). Keying the markdown
+   half on the ROOT's dir — not each block's — is what separates a forced choice
+   from Auto's computed concrete per-block dir. Code and KaTeX keep their
+   isolated-LTR rules below. */
 [data-slot='aui_assistant-message-content']
-  .aui-md:where([dir='ltr'], [dir='rtl'])
+  .aui-md[dir]
   :where(p, [data-tool-media-paragraph], h1, h2, h3, h4, h5, h6, li, blockquote),
 [data-slot='aui_user-inline-text']:where([dir='ltr'], [dir='rtl']),
 [data-slot='composer-rich-input']:where([dir='ltr'], [dir='rtl']) {
@@ -2002,8 +2014,9 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 /* Header and body cells align to the start of their own resolved direction;
-   each cell carries `dir="auto"`, so an RTL table aligns right without anyone
-   choosing a side. */
+   each text cell carries the concrete dir its text resolved to, so an RTL
+   table aligns right without anyone choosing a side. Numeric/neutral cells
+   carry no dir and inherit the table's direction. */
 [data-slot='aui_assistant-message-content'] .aui-md :where(th, td) {
   text-align: start;
 }

@@ -11,6 +11,7 @@ from acp.schema import ToolCallLocation, ToolCallProgress, ToolCallStart, ToolKi
 
 from agent.display import build_tool_preview, diff_file_header_rows
 from tools.builtin.files.v4a import PatchShape, patch_shape
+from utils.text import strip_ansi
 
 logger = logging.getLogger(__name__)
 
@@ -809,11 +810,12 @@ def _build_tool_start(tool_call_id: str, tool_name: str, arguments: Args) -> Too
 
 def build_tool_complete(
     tool_call_id: str, tool_name: str, result: Optional[str] = None, function_args: Optional[Args] = None,
-    is_error: bool = False,
+    is_error: bool = False, inline_diff: Optional[str] = None,
 ) -> ToolCallProgress:
     """Create a ToolCallUpdate (progress) event for a completed tool call.
 
-    ``is_error`` is the executor's own verdict; the result-text heuristic stays as fallback."""
+    ``is_error`` is the executor's own verdict; the result-text heuristic stays as fallback.
+    ``inline_diff`` is ``tool.complete``'s rendered edit diff; it only locates the edit."""
     if tool_name == "web_extract":  # errors only; success stays compact via the title
         error_text = _format_web_extract_result(tool_name, result, function_args)
         content = [_text(error_text)] if error_text else None
@@ -824,7 +826,7 @@ def build_tool_complete(
     return acp.update_tool_call(
         tool_call_id, kind=get_tool_kind(tool_name),
         status="failed" if failed else "completed", content=content,
-        locations=None if failed else _edit_locations(tool_name, result),
+        locations=None if failed else _edit_locations(tool_name, result, inline_diff),
         raw_output=None if tool_name in _POLISHED_TOOLS or structured else result,
     )
 
@@ -855,18 +857,22 @@ def extract_locations(arguments: Args, tool_name: str = "") -> list[ToolCallLoca
 def _first_changed_lines(diff_text: str) -> list[tuple[str, int]]:
     """``(path, 1-based new-file line)`` of each file's first changed line in a unified diff."""
     found: list[tuple[str, int]] = []
-    path, line, recorded = None, 0, False
-    for raw in diff_text.splitlines():
-        if raw.startswith("+++ "):
-            path = raw[4:].strip()
-            path = path[2:] if path.startswith(("a/", "b/")) else path
-            recorded = path == "/dev/null"
+    path, line, recorded = None, 1, False
+    lines = diff_text.splitlines()
+    headers = diff_file_header_rows(lines)  # an added line can itself read ``+++ x``
+    for i, raw in enumerate(lines):
+        if i in headers:
+            if raw.startswith("+++ "):
+                path = raw[4:].strip()
+                path = path[2:] if path.startswith(("a/", "b/")) else path
+                # Line 1 until a hunk says otherwise: an added file's V4A diff has no ``@@`` row.
+                line, recorded = 1, path == "/dev/null"
         elif raw.startswith("@@"):
             try:
                 line = int(raw.split("+", 1)[1].split(",", 1)[0].split(" ", 1)[0])
             except (IndexError, ValueError):
                 recorded = True  # unparseable header: skip this file rather than guess
-        elif path is None or recorded or raw.startswith("--- "):
+        elif path is None or recorded:
             continue
         elif raw.startswith(("+", "-")):
             found.append((path, max(line, 1)))
@@ -876,14 +882,18 @@ def _first_changed_lines(diff_text: str) -> list[tuple[str, int]]:
     return found
 
 
-def _edit_locations(tool_name: str, result: Optional[str]) -> Optional[list[ToolCallLocation]]:
+def _edit_locations(tool_name: str, result: Optional[str], inline_diff: Any = None) -> Optional[list[ToolCallLocation]]:
     """Where a finished ``patch``/``write_file`` landed: absolute path + first changed line,
-    so an ACP client following the agent opens the edit itself, not the top of the file."""
+    so an ACP client following the agent opens the edit itself, not the top of the file.
+    ``write_file`` returns no diff, so its line comes from the gateway's rendered ``inline_diff``."""
     if tool_name not in ("patch", "write_file") or not isinstance(data := _json_loads_maybe(result), dict):
         return None
     if data.get("error") or data.get("success") is False:
         return None
-    changed = _first_changed_lines(data["diff"]) if isinstance(data.get("diff"), str) else []
+    diff = data.get("diff")
+    if not diff and isinstance(inline_diff, str):
+        diff = "+++ file\n" + strip_ansi(inline_diff)  # the render folds the header pair into one ``a → b`` row
+    changed = _first_changed_lines(diff) if isinstance(diff, str) else []
     resolved = data.get("resolved_path")
     if isinstance(resolved, str) and resolved and len(changed) <= 1:
         return [ToolCallLocation(path=resolved, line=changed[0][1] if changed else None)]

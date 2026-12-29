@@ -14,7 +14,13 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, anchor_index_entries, build_anchor_index, gate_anchor_trailer
+from agent.compaction.anchors import (
+    _LEAN_ANCHOR_HEADING,
+    AnchorEntry,
+    anchor_index_entries,
+    build_anchor_index,
+    gate_anchor_trailer,
+)
 from agent.compaction.attempt import _redact_compaction_text, _tc_get, is_demoted_stub
 from agent.compaction.assembly import (
     _ACTIVE_TASK_MAX_CHARS,
@@ -69,10 +75,12 @@ def format_user_quotes(heading: str, collected: Sequence[str], opening_only: boo
     if opening_only:
         note = "Only the opening user messages, shortened. Each still applies unless a later change is recorded above."
     else:
-        note = ("Every real user message from the compacted region, quoted verbatim. These are the user's actual words "
-                "and override any paraphrase of them above")
+        # Selective: the budget keeps the newest messages and the opening brief, so a correction between them can
+        # be missing here while the narrative records it.
+        note = ("Selected user messages, newest first. Prefer the user's words to paraphrases of the same request, "
+                "but later changes recorded above take precedence even when not quoted here")
         if any(block.startswith(OLD_QUOTE_LABEL) for block in collected):
-            note += f", except that a quote under {OLD_QUOTE_LABEL} loses to any later change recorded above"
+            note += f". A quote under {OLD_QUOTE_LABEL} loses to any later change recorded above"
         note += "."
     return "\n\n" + heading + "\n" + "\n\n".join(collected) + f"\n({note})"
 
@@ -176,6 +184,8 @@ def _region_quotable(msg: Message) -> _Quotable | None:
     content = _typed_user_text(verdict.human_text)
     if not verdict.explicit_user and _synthetic_user_row(content):
         return None
+    if not _voice_transcripts.user_row_content(row, content).strip():
+        return None  # nothing to quote (an image-only row): it must not take the opening brief's reserved room
     return _Quotable(content, is_before_summary(msg), row)
 
 
@@ -185,8 +195,10 @@ def _build_verbatim_user_section(
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none.
 
     ``carried`` (newest first) are the previous summary's quotes: older than the region's rows, newer than the rows
-    marked older than that summary. The oldest message quoted, the session's opening brief once carried, has its
-    room reserved first and a larger per-message cap, so the budget never drops the task's own constraints (#169875).
+    marked older than that summary. They predate the previous summary, so they render under ``OLD_QUOTE_LABEL`` and
+    lose to any later change its narrative records. The oldest message quoted, the session's opening brief once
+    carried, has its room reserved first and a larger per-message cap, so the budget never drops the task's own
+    constraints (#169875).
     ``opening_only``: just a short quote of the ones older than the previous summary."""
     if opening_only:
         budget, cap = _ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2
@@ -194,7 +206,7 @@ def _build_verbatim_user_section(
     else:
         budget, cap = _LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGE_MAX_CHARS
         region = [q for q in map(_region_quotable, reversed(turns)) if q is not None]
-        quotable = [q for q in region if not q.old] + [_Quotable(c.text, c.old) for c in carried] + [q for q in region if q.old]
+        quotable = [q for q in region if not q.old] + [_Quotable(c.text, True) for c in carried] + [q for q in region if q.old]
     opening = quotable.pop() if quotable and not opening_only else None
     reserved = min(_LEAN_OPENING_MESSAGE_MAX_CHARS, len(opening.content)) if opening else 0
     collected: list[str] = []
@@ -234,20 +246,21 @@ class CarriedSections:
     """What a summary's code-built sections carry into the next rebuild."""
 
     quotes: tuple[CarriedQuote, ...] = ()  # newest first, as rendered
-    anchors: str = ""  # one identifier per line, for the anchor harvest
+    anchors: tuple[AnchorEntry, ...] = ()  # rank order, counts included
 
 
 def _code_built_section_spans(text: str) -> list[tuple[int, int, str]]:
     """``(start, end, heading)`` of every code-built section in *text*: a line that is exactly one of
-    :data:`CODE_BUILT_HEADINGS` (a quoted ``> ## ...`` line is quote content) up to the next ``## `` line."""
+    :data:`CODE_BUILT_HEADINGS` (a quoted ``> ## ...`` line is quote content) up to the next ``## `` line. Lines
+    split on ``\\n`` only, where the quote renderer adds its ``> ``: a lone CR or U+2028 inside a quote stays in it."""
     spans: list[tuple[int, int, str]] = []
     offset, open_span = 0, None
-    for line in text.splitlines(keepends=True):
+    for line in text.split("\n"):
         if line.startswith("## "):
             if open_span is not None:
                 spans.append((open_span[0], offset, open_span[1]))
             open_span = (offset, line.rstrip()) if line.rstrip() in CODE_BUILT_HEADINGS else None
-        offset += len(line)
+        offset += len(line) + 1
     if open_span is not None:
         spans.append((open_span[0], len(text), open_span[1]))
     return spans
@@ -270,8 +283,8 @@ def _parse_quotes(section: str) -> list[CarriedQuote]:
     quotes: list[CarriedQuote] = []
     lines: list[str] = []
     old = pending_old = False
-    for line in [*section.splitlines()[1:], ""]:
-        if line.startswith("> ") or line == ">":
+    for line in [*section.split("\n")[1:], ""]:  # the renderer prefixes after each \\n, and only there
+        if line.startswith("> ") or line.rstrip("\r") == ">":
             if not lines:
                 old, pending_old = pending_old, False
             lines.append(line[2:])
@@ -284,17 +297,18 @@ def _parse_quotes(section: str) -> list[CarriedQuote]:
 
 
 def carried_sections(summary: str) -> CarriedSections:
-    """The quotes and anchor identifiers *summary*'s code-built sections hold (every copy, each once)."""
+    """The quotes and anchor entries *summary*'s code-built sections hold (every copy, each once)."""
     quotes: dict[str, CarriedQuote] = {}
-    anchors: list[str] = []
+    anchors: dict[tuple[str, str], AnchorEntry] = {}
     for start, end, heading in _code_built_section_spans(summary or ""):
         section = summary[start:end]
         if heading == _LEAN_USER_MESSAGES_HEADING:
             for carried in _parse_quotes(section):
                 quotes.setdefault(carried.text, carried)
         elif heading == _LEAN_ANCHOR_HEADING:
-            anchors += anchor_index_entries(section)
-    return CarriedSections(tuple(quotes.values()), "\n".join(dict.fromkeys(anchors)))
+            for entry in anchor_index_entries(section):
+                anchors.setdefault((entry.label, entry.value), entry)
+    return CarriedSections(tuple(quotes.values()), tuple(anchors.values()))
 
 
 def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:
@@ -367,13 +381,13 @@ HARD RULES for this section:
 Spend up to ~{{log_budget}} tokens of the total here — this section is the detailed record; the sections above stay concise.]"""
 
 
-def _build_anchor_index(turns: list[Message], *, searchable: bool = True, carried: str = "") -> str:
+def _build_anchor_index(turns: list[Message], *, searchable: bool = True, carried: Sequence[AnchorEntry] = ()) -> str:
     """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first.
-    ``carried`` holds the previous summary's identifiers, harvested before the region so the region wins ties.
+    ``carried`` are the previous summary's entries: their counts seed the ranking, never re-scanned as text.
     ``searchable`` says whether the index may name ``session_search`` (the session can call it)."""
     contents = (_typed_user_text(m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
-    text = "\n".join(c for c in (carried, *contents) if isinstance(c, str) and c)
-    return build_anchor_index(text, searchable=searchable)
+    text = "\n".join(c for c in contents if isinstance(c, str) and c)
+    return build_anchor_index(text, searchable=searchable, carried=carried)
 
 
 # Message-count window (distinct from the token-based tail boundary) in which a

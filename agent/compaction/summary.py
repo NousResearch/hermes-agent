@@ -1013,7 +1013,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # routinely cuts [SKILL_PRUNED: ...] markers out of the compacted turns. Re-derive the ghosted
         # skills from the raw turn contents and re-inject deterministically, exactly like the LLM-summary
         # path.
-        _pruned_names = _collect_ghosted_skill_names(turns_to_summarize)
+        # The previous summary's markers too: its snapshot above may be cut, and lean drops its code-built sections.
+        _pruned_names = list(dict.fromkeys(
+            _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")))
         del _pruned_names[_MAX_PRUNED_SKILL_MARKERS:]
         summary = self._with_summary_prefix(_redact_compaction_text(body.strip()))
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
@@ -1113,12 +1115,12 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
-        # Lean: the code-built sections are rebuilt every time. A copy in *summary* (a summarizer echo, a fallback
-        # snapshot) is dropped. From the previous summary, code carries the anchors and only the oldest quote (the
-        # opening brief): the narrative carries the earlier regions' other asks, so the quotes stay as large as the
-        # region's own and a small region's summary does not fill the whole quote budget with old asks every time.
+        # Lean: the code-built sections are rebuilt every time. *summary* holds none: the summarizer's copies are
+        # dropped as soon as it answers, and the fallback's snapshot comes from _carried_previous_summary. From the
+        # previous summary, code carries the anchors and only the oldest quote (the opening brief): the narrative
+        # carries the earlier regions' other asks, so the quotes stay as large as the region's own.
         carried = carried_sections(self._previous_summary or "")
-        return without_code_built_sections(summary).rstrip() + "".join((
+        return summary.rstrip() + "".join((
             _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
             _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes[-1:])),
             _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
@@ -1330,6 +1332,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content = strip_think_blocks(None, content).strip() or content
             # The summarizer may echo secrets verbatim; redact the output too.
             summary = _redact_compaction_text(content.strip())
+            # Lean: code owns the code-built sections, so any copy the summarizer wrote anyway (echoed or invented)
+            # goes before anything reads the body: the output cap, the snapshot grounding, and the [SKILL_PRUNED]
+            # restore (a marker only inside a dropped copy then counts as missing and is restored, not lost).
+            if self.tail_mode == "lean":
+                summary = without_code_built_sections(summary)
             # Hard output cap before the deterministic sections are added (they carry their own bounds).
             summary = elide(summary, summary_output_cap(summary_budget))
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).

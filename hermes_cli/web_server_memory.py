@@ -76,6 +76,7 @@ def _memory_provider_setup_info(name: str, *, run_checks: bool = True) -> dict[s
     """The provider's declared setup and whether it is in place. ``run_checks=False`` reads the
     declaration without starting the ``external_dependencies`` checks."""
     import pm
+    from plugins.memory import parked_provider_notice
 
     try:
         setup, inputs = _memory_provider_setup_manifest(name)
@@ -90,7 +91,8 @@ def _memory_provider_setup_info(name: str, *, run_checks: bool = True) -> dict[s
     except Exception:
         _log.debug("Could not read dependency state for %s", name, exc_info=True)
         python_ready = False
-    setup["dependencies_installed"] = python_ready and _memory_provider_external_dependencies_installed(setup)
+    # A provider plugins.disabled parks runs none of its code, and its manifest's checks are commands too.
+    setup["dependencies_installed"] = python_ready and not parked_provider_notice(name) and _memory_provider_external_dependencies_installed(setup)
     return setup
 
 

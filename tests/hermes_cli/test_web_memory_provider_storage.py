@@ -264,6 +264,29 @@ def test_setup_runs_no_install_step_of_a_parked_provider(client):
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("parked", [True, False], ids=["parked", "enabled"])
+def test_opening_provider_settings_runs_a_dependency_check_only_for_an_enabled_one(client, parked):
+    import shlex
+    import sys
+
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    marker = home / "check-ran"
+    check = shlex.join([sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"])
+    (home / "plugins" / "ownprov" / "plugin.yaml").write_text(
+        f"name: ownprov\nexternal_dependencies:\n  - name: sidecar\n    check: {json.dumps(check)}\n",
+        encoding="utf-8")
+    if parked:
+        _park(home, "ownprov")
+
+    resp = client.get("/api/memory/providers/ownprov/config")
+
+    assert resp.status_code == 200, resp.text
+    opened = resp.json()["setup"]
+    assert marker.exists() is opened["dependencies_installed"] is not parked
+
+
 def test_a_secondary_profile_panel_names_that_profile_and_its_refused_save_changes_nothing(client, monkeypatch):
     from hermes_cli import profiles
     from hermes_constants import get_hermes_home

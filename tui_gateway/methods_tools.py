@@ -1414,27 +1414,23 @@ def _skills_install(rid, params, query):
     """Install via `do_install(skip_confirm=True)`; the profile-scoped console is a sink, so the
     RPC must carry the outcome itself. The install path prints a full scan report before the
     gate (skills_hub._scan_quarantined); a blocked or failed install returned `installed: True`
-    before, which read as success to every caller (#63307 Part B)."""
-    class _Capture:
-        """Console stand-in: collect lines so the verdict travels with the response."""
-
-        def __init__(self):
-            self.lines = []
-
-        def print(self, *args, **kwargs):
-            self.lines.append(" ".join(str(a) for a in args))
-
-    captured = _Capture()
+    before, which read as success to every caller (#63307 Part B). A successful one carries the
+    same text as ``log``: with no prompt, it is where the user sees what was installed (#38687)."""
+    import io
+    from rich.console import Console
+    # Plain text for a client that has no Rich; soft_wrap keeps each printed line one line.
+    captured = Console(file=io.StringIO(), width=100, soft_wrap=True, color_system=None, emoji=False)
     verdict = _tools_mod("hermes_cli.skills_hub").do_install(query, skip_confirm=True, console=captured)
     bundled = _tools_mod("tools.skills_sync_bundled_ops").bundled_skill_for_install
     installed = verdict is True or (verdict is None and bool(bundled(query)))  # an active built-in is no failure
+    report = captured.file.getvalue().strip()
     if not installed:
         # The tail carries the reason the CLI user would have seen: the scan-block message,
         # the "Multiple skills named" candidate table, or the fetch failure.
-        log = "\n".join(captured.lines[-12:]).strip()
+        log = "\n".join(report.splitlines()[-12:])
         return _err(rid, 5031, log.splitlines()[-1] if log else "skill install failed",
                     data={"installed": False, "name": query, "log": log or None})
-    return _ok(rid, {"installed": True, "name": query})
+    return _ok(rid, {"installed": True, "name": query, "log": report or None})
 
 
 def _skills_browse(rid, params, query):

@@ -498,6 +498,17 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('shows what /skills install installed: the scan report the gateway returned', async () => {
+    const log = 'Fetching: owner/repo/foo\nScan: foo (owner/repo/community)  Verdict: SAFE'
+    const rpc = vi.fn(() => Promise.resolve({ installed: true, log, name: 'foo' }))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/skills install foo')).toBe(true)
+    await vi.waitFor(() =>
+      expect(ctx.transcript.panel).toHaveBeenCalledWith(t('slashCmd.ops.skills.installed', 'foo'), [{ text: log }])
+    )
+  })
+
   it('opens the pet picker for /pet list only', () => {
     const ctx = buildCtx()
 

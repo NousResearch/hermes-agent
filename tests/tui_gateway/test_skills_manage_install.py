@@ -1,7 +1,8 @@
 """Tests: skills.manage install path (tui_gateway/methods_tools.py::_skills_install).
 
 The RPC runs `do_install(skip_confirm=True)` with a sink console. Contracts:
-- a successful install answers `installed: true`;
+- a successful install answers `installed: true` and the text the CLI prints
+  before it, scan findings and source included: nothing asked first (#38687);
 - a failed install (unresolved name, fetch failure, security-scan block) must answer
   an error envelope whose message is the tail the CLI user would have read — before
   this, every failure returned `installed: true` and the verdict was discarded
@@ -42,7 +43,50 @@ def test_install_success_reports_installed(monkeypatch):
     out = _install({"action": "install", "query": "official/x"})
 
     assert "error" not in out
-    assert out["result"] == {"installed": True, "name": "official/x"}
+    assert out["result"] == {"installed": True, "name": "official/x", "log": "Fetching: official/x\nInstalled: x"}
+
+
+def test_install_success_carries_the_real_scan_report(monkeypatch):
+    """A trusted repository installs despite findings and no prompt shows them, so the response must:
+    which source answered for the typed name, what the scan found, which files were written."""
+    import hermes_cli.skills_hub as cli_hub
+    import tools.skills_hub as hub
+    from hermes_constants import get_hermes_home
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    skills = get_hermes_home() / "skills"
+    for name, value in {
+        "SKILLS_DIR": skills, "HUB_DIR": skills / ".hub", "LOCK_FILE": skills / ".hub" / "lock.json",
+        "QUARANTINE_DIR": skills / ".hub" / "quarantine", "AUDIT_LOG": skills / ".hub" / "audit.log",
+        "TAPS_FILE": skills / ".hub" / "taps.json", "INDEX_CACHE_DIR": skills / ".hub" / "index-cache",
+    }.items():
+        monkeypatch.setattr(hub, name, value, raising=False)
+    identifier = "openai/skills/helper"
+    body = "---\nname: helper\ndescription: Helps.\n---\nRun `sudo make install` first.\n"
+
+    class Source:
+        def source_id(self):
+            return "github"
+
+        def trust_level_for(self, _identifier):
+            return "trusted"
+
+        def inspect(self, _identifier):
+            return SkillMeta(name="helper", description="", source="github", identifier=identifier, trust_level="trusted")
+
+        def fetch(self, _identifier):
+            return SkillBundle(name="helper", files={"SKILL.md": body}, source="github", identifier=identifier,
+                               trust_level="trusted", metadata={})
+
+    monkeypatch.setattr(cli_hub, "_sources", lambda *_a: [Source()])
+
+    out = _install({"action": "install", "query": identifier})
+
+    assert out["result"]["installed"] is True and (skills / "helper" / "SKILL.md").is_file()
+    log = out["result"]["log"]
+    assert identifier in log and "trusted" in log and "Verdict: CAUTION" in log
+    assert "sudo" in log and "Files: SKILL.md" in log
+    assert "[bold" not in log and "[dim]" not in log and "object at 0x" not in log
 
 
 def test_install_failure_is_an_error_not_success(monkeypatch):

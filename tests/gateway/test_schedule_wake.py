@@ -72,3 +72,100 @@ async def test_a_due_wake_runs_once_in_its_own_chat_and_is_dropped_after_new(mon
     await say("after")
     assert wake.load_wake(old).status == "done"
     assert [t for t in turns if t.startswith("[Wake")] == turns[1:2]  # neither replayed nor run in the new chat
+
+
+@pytest.mark.asyncio
+async def test_a_wake_armed_in_the_conversation_a_chat_moved_past_runs_there(monkeypatch):
+    """The app still has the old conversation open: its wake is its own turn, never the chat's, restart included."""
+    from gateway.session_mutations import retire_live_sessions
+    from hermes_cli import wake
+    from tests.gateway.test_authority_lane_moves_on import _app_turn
+    from tests.gateway.test_detached_conversation_lifecycle import _moved_on
+
+    runner, _adapter, authority, _source, sent, ran, _gates, _lane, old = await _moved_on(monkeypatch)
+    sid, replies = old.session_id, len(sent)
+    assert await _app_turn(authority, old, "from the app") == ("terminal", "completed")
+    for restarted in (False, True):
+        before = len(ran)
+        armed = wake.schedule_wake(sid, "check", time.time() - 1, session_key=authority.sessions[sid].route)
+        if restarted:
+            retire_live_sessions(authority, [sid])  # what a restart leaves: not mounted
+        await runner._wake_fire_one(sid, armed)
+        assert wake.load_wake(sid).fire_count == 1 + restarted
+        await async_wait_until(lambda: len(ran) > before, timeout=15, what="the wake's turn")
+        assert ran[-1][1] == sid
+    assert len(sent) == replies
+
+
+@pytest.mark.asyncio
+async def test_a_wake_never_runs_as_a_sender_removed_from_the_allowlist(monkeypatch):
+    """A shared chat's wake runs as its last speaker, not as whoever opened the chat."""
+    from hermes_cli import wake
+    from tests.gateway.test_authority_lane_moves_on import _chat, _gateway
+
+    runner, adapter, _authority, _source, sent, ran, _gates = await _gateway(monkeypatch)
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42,99")
+    runner.config.group_sessions_per_user = False
+    opener, speaker = (adapter.build_source(chat_id="7", chat_type="group", user_id=user) for user in ("42", "99"))
+    await _chat(adapter, opener, sent, "hello")
+    await _chat(adapter, speaker, sent, "wake yourself later")
+    key = runner.session_store._generate_session_key(speaker)
+    sid, before = runner.session_store.peek_session_id(key), len(ran)
+    armed = wake.schedule_wake(sid, "check", time.time() - 1, session_key=key)
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42")
+    await runner._wake_fire_one(sid, armed)
+    state = wake.load_wake(sid)
+    assert (state.status, state.fire_count, len(ran)) == ("done", 0, before)  # settled: it must not hold idle exit
+
+
+@pytest.mark.asyncio
+async def test_a_due_wake_waits_for_an_active_goal(monkeypatch):
+    from hermes_cli import wake
+    from hermes_cli.goals import GoalManager
+    from tests.gateway.test_authority_lane_moves_on import _chat, _gateway
+
+    runner, adapter, _authority, source, sent, ran, _gates = await _gateway(monkeypatch)
+    await _chat(adapter, source, sent, "hello")
+    key = runner.session_store._generate_session_key(source)
+    sid = runner.session_store.peek_session_id(key)
+    goal = GoalManager(session_id=sid)
+    goal.set("ship it")
+    armed = wake.schedule_wake(sid, "check", time.time() - 1, session_key=key)
+    await runner._wake_fire_one(sid, armed)
+    assert wake.load_wake(sid).status == "active" and len(ran) == 1
+    goal.pause()
+    await runner._wake_fire_one(sid, armed)
+    await async_wait_until(lambda: len(ran) == 2, timeout=15, what="the wake's turn")
+
+
+@pytest.mark.asyncio
+async def test_a_wake_in_a_chat_with_no_committed_message_still_runs(monkeypatch):
+    """A chat that has only used commands has no sender to borrow, so the queue declines its wake."""
+    from hermes_cli import wake
+    from tests.gateway.test_authority_lane_moves_on import _gateway
+
+    runner, _adapter, _authority, source, sent, ran, _gates = await _gateway(monkeypatch)
+    entry = runner.session_store.get_or_create_session(source)
+    armed = wake.schedule_wake(entry.session_id, "check", time.time() - 1, session_key=entry.session_key)
+    await runner._wake_fire_one(entry.session_id, armed)
+    await async_wait_until(lambda: sent, timeout=15, what="the wake's answer in the chat")
+    assert len(ran) == 1 and wake.load_wake(entry.session_id).fire_count == 1
+
+
+@pytest.mark.asyncio
+async def test_one_failing_wake_does_not_stop_the_others(monkeypatch):
+    from hermes_cli import wake
+    from tests.gateway.test_authority_lane_moves_on import _gateway
+
+    runner, *_ = await _gateway(monkeypatch)
+    for sid in ("a", "b", "c"):
+        wake.schedule_wake(sid, "check", time.time() - 1)
+    tried = []
+
+    async def fire(sid, _state, _profile):
+        tried.append(sid)
+        if sid == "a":
+            raise RuntimeError("broken")
+    monkeypatch.setattr(runner, "_wake_fire_one", fire)
+    await runner._fire_due_wakes(time.time(), None)
+    assert sorted(tried) == ["a", "b", "c"]

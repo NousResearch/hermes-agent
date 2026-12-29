@@ -16,15 +16,14 @@ from typing import Any
 from packaging.version import InvalidVersion, Version
 
 from agent.runtime_scope import bind_profile_scope
-from hermes_cli import config_backend, marketplace, profiles
-from hermes_cli import market_lifecycle as lifecycle
-from hermes_cli import market_ownership as ownership
+from hermes_cli import config_backend, profiles
 from hermes_cli import profile_distribution as dist
 from hermes_cli.agent_catalog import AgentCatalogEntry
 from hermes_cli.config_effective import load_user_config_effective
 from hermes_cli.isolated_scope import scope_to_launch_profile
-from hermes_cli.market_dependencies import Dependency, inspect_dependencies
-from hermes_cli.market_lifecycle import LifecycleError, StalePreview
+from hermes_cli.marketplace import install, lifecycle, ownership
+from hermes_cli.marketplace.dependencies import Dependency, inspect_dependencies
+from hermes_cli.marketplace.lifecycle import LifecycleError, StalePreview
 from hermes_cli.plugins_cmd import PluginOperationError
 from hermes_cli.profiles_run_elsewhere import profile_exists_here
 from hermes_constants import PROFILE_ID_RE, get_managed_system
@@ -69,7 +68,7 @@ def _stage(entry: AgentCatalogEntry, name: str, stage: Path) -> dist.InstallPlan
     if entry.routines:
         load_user_config_effective(allow_backup=False)
     try:
-        plan = marketplace.stage_market_entry(entry, name=name, target_dir=stage)
+        plan = install.stage_market_entry(entry, name=name, target_dir=stage)
     except (ValueError, PluginOperationError):
         raise LifecycleError("Cannot stage the reviewed agent release.") from None
     # Check what lifecycle will actually consume, not just the returned plan.
@@ -119,7 +118,7 @@ def _candidate(key: str, name: str) -> Generator[_Candidate | None, None, None]:
     with _profile_scope(key, name) as home:
         baseline = ownership.read_baseline(home)
         installed = baseline.version if baseline else ownership.identity(home)[1]
-        entry = marketplace.resolve_market_entry(key)
+        entry = install.resolve_market_entry(key)
         if entry.name != key:
             raise StalePreview("The catalog agent changed. Review it again.")
         if (

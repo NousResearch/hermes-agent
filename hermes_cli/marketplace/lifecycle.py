@@ -28,7 +28,7 @@ import hermes_yaml
 from agent.runtime_scope import bind_profile_scope
 from cron import jobs
 from cron.job_definition import merge_job_definition
-from hermes_cli.market_ownership import (
+from hermes_cli.marketplace.ownership import (
     GROUPS,
     RECEIPT,
     STORE,

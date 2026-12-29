@@ -1384,7 +1384,7 @@ router.include_router(market_setup.router)
 @router.get("/api/profiles/catalog")
 def list_catalog_profiles(request: Request, include_entries: bool = True):
     from hermes_cli.agent_catalog import catalog_entries_payload
-    from hermes_cli.marketplace import installed_agents
+    from hermes_cli.marketplace.install import installed_agents
 
     market_setup.validate_query(request, "include_entries")
     installed = installed_agents(live=include_entries)
@@ -1395,7 +1395,7 @@ def list_catalog_profiles(request: Request, include_entries: bool = True):
 
 @router.post("/api/profiles/catalog")
 def install_catalog_profile(body: ProfileCatalogInstall, request: Request):
-    from hermes_cli.marketplace import install_agent
+    from hermes_cli.marketplace.install import install_agent
     from hermes_cli.profiles import normalize_profile_name
 
     market_setup.validate_query(request)

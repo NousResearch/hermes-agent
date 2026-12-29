@@ -7,7 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from hermes_cli import market_lifecycle, web_server
+from hermes_cli import web_server
+from hermes_cli.marketplace import lifecycle
 from hermes_constants import get_hermes_home
 from tests.hermes_cli import (
     test_agent_marketplace as install,
@@ -28,12 +29,12 @@ REVIEW = {**COPY, "plugin": ART["name"], "ref": ART["ref"], "phase": "prepare"}
 @pytest.fixture
 def updates(monkeypatch):
     # Only the server's release selection and update boundary is doubled here.
-    module = ModuleType("hermes_cli.market_updates")
+    module = ModuleType("hermes_cli.marketplace.updates")
     vars(module).update(
         preview_market_update=Mock(return_value=None), apply_market_update=Mock()
     )
     monkeypatch.setitem(sys.modules, module.__name__, module)
-    monkeypatch.setattr("hermes_cli.market_updates", module, raising=False)
+    monkeypatch.setattr("hermes_cli.marketplace.updates", module, raising=False)
     return module
 
 
@@ -60,7 +61,7 @@ def _install(home):
             }
         )
     )
-    market_lifecycle.record_install(home, home)
+    lifecycle.record_install(home, home)
     cache = home / "cache"
     cache.mkdir(exist_ok=True)
     (cache / "agent-catalog.json").write_text('{"entries": [], "removed": []}')
@@ -373,7 +374,7 @@ def test_new_candidate_only_with_its_exact_review_then_reread_after_apply(
     agent, updates, tmp_path
 ):
     from dataclasses import asdict
-    from hermes_cli.market_dependencies import inspect_dependencies
+    from hermes_cli.marketplace.dependencies import inspect_dependencies
 
     # Exercise real lifecycle tokens, plans, receipt updates and dependency inspection.
     # The service double supplies an offline candidate instead of resolving a release.
@@ -393,7 +394,7 @@ def test_new_candidate_only_with_its_exact_review_then_reread_after_apply(
 
     def preview(key, name):
         assert get_hermes_home() == agent.beta
-        plan = market_lifecycle.preview_update(agent.beta, stage)
+        plan = lifecycle.preview_update(agent.beta, stage)
         rows = inspect_dependencies([plugin], profile=name)
         return {
             **asdict(plan),
@@ -403,7 +404,7 @@ def test_new_candidate_only_with_its_exact_review_then_reread_after_apply(
 
     def apply(key, name, *, expected_token, keep_running, accept_source):
         assert get_hermes_home() == agent.beta
-        applied = market_lifecycle.apply_update(
+        applied = lifecycle.apply_update(
             agent.beta,
             stage,
             expected_token=expected_token,
@@ -805,10 +806,11 @@ def test_approve_plugin_refuses_invalid_scope_mismatch_managed_or_admission_fail
 def test_catalog_include_entries_false_is_offline_and_validates_query(
     shipped, daemon, monkeypatch
 ):
-    from hermes_cli import agent_catalog, marketplace
+    from hermes_cli import agent_catalog
+    from hermes_cli.marketplace.install import install_agent
 
     client, home = shipped
-    marketplace.install_agent("decision-coach", "coach")
+    install_agent("decision-coach", "coach")
     # Default response keeps both installed (with starters) and entries.
     full = client.get(CATALOG)
     assert full.status_code == 200, full.text

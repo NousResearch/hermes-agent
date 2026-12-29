@@ -8,7 +8,7 @@ import pytest
 from agent.runtime_scope import bind_profile_scope
 from hermes_cli import plugin_catalog as catalog
 from hermes_cli import plugins_activation, plugins_cmd, plugins_cmd_inspect
-from hermes_cli.market_dependencies import (
+from hermes_cli.marketplace.dependencies import (
     ReviewChanged,
     inspect_dependencies,
     prepare_dependency,
@@ -90,7 +90,7 @@ def test_before_add_catalog_preview_does_not_report_the_owners_install_or_env(
     profiles, _ = market
     place(profiles / "alpha")
     monkeypatch.setattr(
-        "hermes_cli.market_dependencies.get_secret", lambda name: pytest.fail(name)
+        "hermes_cli.marketplace.dependencies.get_secret", lambda name: pytest.fail(name)
     )
     (preview,) = inspect_dependencies([PLUGIN], profile="alpha", catalog_only=True)
     assert preview.status == "preview" and not preview.installed and not preview.action

@@ -9,8 +9,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from hermes_cli import market_lifecycle, market_ownership, profile_distribution as dist
-from hermes_cli.market_dependencies import Dependency
+from hermes_cli import profile_distribution as dist
+from hermes_cli.marketplace import lifecycle, ownership
+from hermes_cli.marketplace.dependencies import Dependency
 from hermes_cli.profile_cmd import cmd_profile
 from hermes_cli.profiles_run_elsewhere import run_elsewhere_dir
 from hermes_cli.subcommands.profile import build_profile_parser
@@ -90,17 +91,17 @@ def market(root, monkeypatch):
     (live / "profile.yaml").write_text(
         "catalog_id: studio\ncatalog_version: '1.0'\n", encoding="utf-8"
     )
-    market_lifecycle.record_install(live, live)
+    lifecycle.record_install(live, live)
     (root / "profiles").mkdir(exist_ok=True)
     home = live.rename(root / "profiles" / "artist")
     plugin = Dependency("artist", "ink", "a" * 40, False, status="missing")
     candidate = stage("2.0", plugin=plugin)
-    review = asdict(market_lifecycle.preview_update(home, candidate))
+    review = asdict(lifecycle.preview_update(home, candidate))
     review.update(can_apply=True, plugins=[plugin.to_dict()])
 
     # Stand in only at the catalog service boundary; exercise the real token and merge.
     def apply(key, name, *, expected_token):
-        applied = market_lifecycle.apply_update(
+        applied = lifecycle.apply_update(
             home, candidate, expected_token=expected_token
         )
         return {
@@ -113,7 +114,7 @@ def market(root, monkeypatch):
         preview_market_update=Mock(return_value=review),
         apply_market_update=Mock(side_effect=apply),
     )
-    monkeypatch.setitem(sys.modules, "hermes_cli.market_updates", service)
+    monkeypatch.setitem(sys.modules, "hermes_cli.marketplace.updates", service)
     monkeypatch.setattr(
         dist, "update_distribution", lambda *a, **kw: pytest.fail("generic fallback")
     )
@@ -153,7 +154,7 @@ def test_confirm_exact_review_once(market, monkeypatch, capsys):
         "studio", "artist", expected_token=review["token"]
     )
     assert (home / "SOUL.md").read_text() == "2.0"
-    baseline = market_ownership.read_baseline(home)
+    baseline = ownership.read_baseline(home)
     assert baseline and baseline.version == "2.0" and baseline.plugins == ("ink",)
     assert not (home / "plugins").exists()
     output = capsys.readouterr().out
@@ -170,7 +171,7 @@ def test_receipt_routes_before_reading_descriptor(market, descriptor, capsys):
     manifest = home / dist.MANIFEST_FILENAME
     if descriptor is None:
         manifest.unlink()
-        (home / market_ownership.RECEIPT).unlink()  # legacy profile.yaml alone
+        (home / ownership.RECEIPT).unlink()  # legacy profile.yaml alone
     else:
         manifest.write_text(descriptor, encoding="utf-8")
     service.preview_market_update.return_value = None
@@ -191,7 +192,7 @@ def test_nonlocal_or_unverifiable_target_never_updates(market, problem):
         markers.mkdir()
         (markers / "artist.json").write_text('{"plugin":"remote"}', encoding="utf-8")
     elif problem == "descriptor-only":
-        (home / market_ownership.RECEIPT).unlink()
+        (home / ownership.RECEIPT).unlink()
         (home / "profile.yaml").unlink()
     else:
         (home / "profile.yaml").write_text(
@@ -388,7 +389,7 @@ def test_changed_after_review_requires_new_review(market, monkeypatch, capsys):
 @pytest.mark.parametrize(
     "error,notice",
     [
-        (market_lifecycle.RecoveryRequired("untrusted detail"), "incomplete"),
+        (lifecycle.RecoveryRequired("untrusted detail"), "incomplete"),
         (ValueError("untrusted detail"), "cannot verify"),
     ],
 )

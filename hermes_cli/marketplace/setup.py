@@ -14,8 +14,9 @@ from hermes_cli import (
     plugins_cmd_install,
 )
 from hermes_cli import profile_distribution as distribution
-from hermes_cli import market_ownership, profiles
-from hermes_cli.market_dependencies import (
+from hermes_cli import profiles
+from hermes_cli.marketplace import ownership
+from hermes_cli.marketplace.dependencies import (
     Attempt,
     Dependency,
     ReviewChanged,
@@ -62,14 +63,14 @@ def _check_home(profile: str, home: Path) -> None:
 def _reviewed_manifest(profile: str, home: Path) -> distribution.DistributionManifest:
     # read_baseline checks profile.yaml's catalog_id. Its release, not legacy
     # display metadata, is authoritative after an update with preserved edits.
-    baseline = market_ownership.read_baseline(home)
+    baseline = ownership.read_baseline(home)
     descriptor = distribution.MANIFEST_FILENAME
-    raw = market_ownership.read_bytes(home, descriptor)
+    raw = ownership.read_bytes(home, descriptor)
     if (
         not baseline
         or not raw
         or baseline.files.get(descriptor)
-        != market_ownership.file_print(descriptor, raw)
+        != ownership.file_print(descriptor, raw)
     ):
         raise SetupError(_MISMATCH)
     mf = distribution.read_manifest(home, catalog=True)

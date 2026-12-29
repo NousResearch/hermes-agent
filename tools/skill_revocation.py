@@ -335,20 +335,20 @@ def _recall_watch_paths(owner: Path, home: Path) -> tuple[Path, ...]:
 
 def _recall_revocation(owner: Path, home: Path) -> Optional[Revocation]:
     """Offline recall entry for *owner*'s Marketplace agent, else None."""
-    from hermes_cli import market_recall  # health: allow PLC0415 -- only Marketplace profiles check recalls
+    from hermes_cli.marketplace import recall  # health: allow PLC0415 -- only Marketplace profiles check recalls
 
     for candidate in _recall_homes(owner, home):
         # health: allow HX016 -- a read-only cache lookup binds only the home, not secrets or terminal policy
         token = set_hermes_home_override(str(candidate)) if candidate != get_hermes_home() else None
         try:
-            removed = market_recall.find_recall(owner, live=False)
+            removed = recall.find_recall(owner, live=False)
         finally:
             if token is not None:
                 reset_hermes_home_override(token)
         if removed is not None:
             return Revocation(
                 reason=f"agent '{removed.name}' was removed from Agents Marketplace: "
-                       f"{market_recall.recall_reason(removed)}",
+                       f"{recall.recall_reason(removed)}",
                 date=removed.date,
             )
     return None
@@ -422,11 +422,11 @@ def _profile_meta(home: Path) -> dict[str, Any]:
 
 def _baseline_skill_dirs(owner: Path) -> list[Path]:
     """Skill directories shipped by *owner*'s Marketplace agent baseline, never user-created skills."""
-    from hermes_cli import market_ownership  # health: allow PLC0415 -- only Marketplace profiles have a baseline
+    from hermes_cli.marketplace import ownership  # health: allow PLC0415 -- only Marketplace profiles have a baseline
 
     try:
-        baseline = market_ownership.read_baseline(owner)
-    except (OSError, market_ownership.LifecycleError):
+        baseline = ownership.read_baseline(owner)
+    except (OSError, ownership.LifecycleError):
         return []
     if not baseline:
         return []

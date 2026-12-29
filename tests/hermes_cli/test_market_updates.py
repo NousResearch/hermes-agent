@@ -15,14 +15,11 @@ from cron import jobs
 from hermes_cli import (
     agent_catalog,
     isolated_scope,
-    marketplace,
     plugin_catalog,
     profiles,
 )
-from hermes_cli import market_lifecycle as lifecycle
-from hermes_cli import market_ownership as ownership
-from hermes_cli import market_updates as updates
 from hermes_cli import profile_distribution as dist
+from hermes_cli.marketplace import install, lifecycle, ownership, updates
 from hermes_constants import get_hermes_home
 from utils import atomic_yaml_write
 
@@ -47,7 +44,7 @@ class LocalCatalog:
         return self.root / "bundled" / key
 
     def install(self, key=PULSE, name=COPY):
-        return marketplace.install_agent(key, name, expected_version="1.0.0").path
+        return install.install_agent(key, name, expected_version="1.0.0").path
 
     def release(self, key=PULSE, version="2.0.0", **changes):
         for path in (
@@ -77,13 +74,13 @@ def catalog(tmp_path, monkeypatch):
         shutil.copytree(source / "bundled" / key, local.package(key))
         shutil.copyfile(source / f"{key}.yaml", local.root / f"{key}.yaml")
     monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: local.root)
-    stage = marketplace.stage_market_entry
+    stage = install.stage_market_entry
 
     def observe(entry, *, name, target_dir):
         local.stages.append(target_dir)
         return stage(entry, name=name, target_dir=target_dir)
 
-    monkeypatch.setattr(marketplace, "stage_market_entry", observe)
+    monkeypatch.setattr(install, "stage_market_entry", observe)
     return local
 
 
@@ -142,7 +139,7 @@ def test_update_only_the_reviewed_copy_preserving_local_work(catalog):
     with jobs.use_cron_store(home):
         assert jobs.load_jobs() == [{**original, "name": "New title"}]
     assert snapshot(sibling) == other and get_hermes_home() == owner
-    assert {r["name"]: r["version"] for r in marketplace.installed_agents()} == {
+    assert {r["name"]: r["version"] for r in install.installed_agents()} == {
         COPY: "2.0.0",
         sibling.name: "1.0.0",
     }
@@ -232,7 +229,7 @@ def test_legacy_adoption_requires_review_and_preserves_missing_skills(catalog):
     package = catalog.package(PULSE)
     listing = catalog.root / f"{PULSE}.yaml"
     original = listing.read_bytes()
-    entry = marketplace.resolve_market_entry(PULSE)
+    entry = install.resolve_market_entry(PULSE)
     pkg = agent_catalog.read_market_package(package, entry)
     manifest = package / dist.MANIFEST_FILENAME
     manifest.rename(catalog.root.parent / "canonical")
@@ -262,7 +259,7 @@ def test_cli_callback_uses_server_pin_and_rejects_force(catalog, monkeypatch):
 
     # Only the transport is local. The real resolver, package validation,
     # staging, pin verification and Add run for a community subdirectory.
-    entry = marketplace.resolve_market_entry(PULSE)
+    entry = install.resolve_market_entry(PULSE)
     package = catalog.root.parent / "pulse"
     catalog.package(PULSE).rename(package)
     listing = catalog.root / f"{PULSE}.yaml"
@@ -456,7 +453,7 @@ def test_refuse_inconsistent_materialization_even_on_first_preview(
     catalog.release()
     before = snapshot(home)
 
-    stage = marketplace.stage_market_entry
+    stage = install.stage_market_entry
 
     def mismatched(entry, *, name, target_dir):
         plan = stage(entry, name=name, target_dir=target_dir)
@@ -476,7 +473,7 @@ def test_refuse_inconsistent_materialization_even_on_first_preview(
         dist.write_manifest(target_dir, plan.manifest)
         return plan
 
-    monkeypatch.setattr(marketplace, "stage_market_entry", mismatched)
+    monkeypatch.setattr(install, "stage_market_entry", mismatched)
     with pytest.raises(lifecycle.StalePreview):
         updates.preview_market_update(PULSE, COPY)
     assert snapshot(home) == before and not catalog.stages[-1].exists()
@@ -555,10 +552,10 @@ def test_a_removed_agent_shows_why_and_its_routines_are_paused_once(catalog):
     home = catalog.install()
     sibling = catalog.install(STUDIO, "studio")
     _routines(home, {**MINE, "enabled": True})
-    (before,) = [r for r in marketplace.installed_agents() if r["name"] == COPY]
+    (before,) = [r for r in install.installed_agents() if r["name"] == COPY]
     assert "recalled" not in before and _running(home) == {ROUTINE, "mine"}
     _recall(catalog, "2026-12-01")
-    rows = {row["name"]: row for row in marketplace.installed_agents()}
+    rows = {row["name"]: row for row in install.installed_agents()}
     assert rows[COPY]["recalled"] == "Security problem"
     assert rows[COPY]["recalled_paused"] is True
     assert rows[COPY]["tier"] == "official" and rows[COPY]["description"]
@@ -569,17 +566,17 @@ def test_a_removed_agent_shows_why_and_its_routines_are_paused_once(catalog):
     assert "Security problem" in paused["paused_reason"]
     # Turning it back on is the user's decision, and it holds.
     _routines(home)
-    (row,) = [r for r in marketplace.installed_agents() if r["name"] == COPY]
+    (row,) = [r for r in install.installed_agents() if r["name"] == COPY]
     assert ROUTINE in _running(home) and row["recalled_paused"] is False
     _recall(catalog, "2026-12-20")
-    marketplace.installed_agents()
+    install.installed_agents()
     assert ROUTINE not in _running(home)
 
 
 def test_a_removed_agent_with_no_running_routine_does_not_say_any_was_paused(catalog):
     home = catalog.install()  # its routine was added paused and never turned on
     _recall(catalog, "2026-12-01")
-    (row,) = marketplace.installed_agents()
+    (row,) = install.installed_agents()
     assert row["recalled"] and row["recalled_paused"] is False and not _running(home)
 
 
@@ -590,16 +587,16 @@ def test_same_day_recall_with_new_reason_repauses_routines(catalog):
         catalog.root / "removed.yaml",
         {"removed": [{"name": PULSE, "reason": "First issue", "date": "2026-12-01"}]},
     )
-    marketplace.installed_agents()
+    install.installed_agents()
     assert ROUTINE not in _running(home)
     _routines(home)
-    marketplace.installed_agents()
+    install.installed_agents()
     assert ROUTINE in _running(home)
     atomic_yaml_write(
         catalog.root / "removed.yaml",
         {"removed": [{"name": PULSE, "reason": "Second issue", "date": "2026-12-01"}]},
     )
-    marketplace.installed_agents()
+    install.installed_agents()
     assert ROUTINE not in _running(home)
 
 
@@ -725,7 +722,7 @@ def test_a_recall_leaves_every_mcp_server_as_the_user_set_it(outside):
     _routines(home)
     before = (home / "config.yaml").read_bytes()
     _recall(outside, "2026-12-01")
-    (row,) = marketplace.installed_agents()
+    (row,) = install.installed_agents()
     assert row["recalled"] and row["tier"] == "community" and not _running(home)
     assert (home / "config.yaml").read_bytes() == before
     assert _servers(home) == {"read": True, "wire": False}

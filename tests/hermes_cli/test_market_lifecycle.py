@@ -9,9 +9,9 @@ import pytest
 import hermes_time
 import hermes_yaml as yaml
 from cron import jobs
-from hermes_cli import market_lifecycle as market
+from hermes_cli.marketplace import lifecycle as market
 from hermes_cli import profile_distribution as dist
-from hermes_cli.market_ownership import RECEIPT, read_baseline
+from hermes_cli.marketplace.ownership import RECEIPT, read_baseline
 from tui_gateway.launch_profile_policy import profile_config_scope
 
 PULSE = "5a03f8a7b2a4"

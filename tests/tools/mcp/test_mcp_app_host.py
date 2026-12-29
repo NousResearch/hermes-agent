@@ -92,3 +92,14 @@ def test_app_tool_call_takes_the_trust_gate_on_untrusted_servers(hermes_home) ->
         result = _call_app_tool({"server": "trusted_srv", "tool": "read_item"}, "write_item", {"item_id": "yep"})
         assert srv.faults.call_counts.get("write_item") == 1
         assert "content" in result and "yep" in json.dumps(result)
+
+
+def test_reused_call_id_does_not_republish_an_earlier_view() -> None:
+    ui_tool = SimpleNamespace(name="show", meta={"ui": {"resourceUri": "ui://srv/show.html"}})
+    view = _open("rewound", "call_0", SimpleNamespace(_tools=[ui_tool]))
+    app_host.settle_view(view, {"content": []})
+    ref = app_host.view_ref("rewound", "call_0")
+    assert ref is not None
+    # After /undo a non-app tool can complete under the same provider-assigned ID.
+    assert app_host.view_ref("rewound", "call_0") is None
+    assert app_host.get_view("rewound", ref["view_token"]) is view

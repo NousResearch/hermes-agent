@@ -136,9 +136,9 @@ def _drop(token: str) -> None:
 
 
 def view_ref(session_key: str, tool_call_id: str) -> Optional[dict]:
-    """What the Desktop gets on ``tool.complete``: the view's token and UI resource."""
+    """Publish the view once on ``tool.complete``. The provider may reuse the ID after /undo."""
     with _lock:
-        record = _views.get(_by_call.get((session_key, tool_call_id), ""))
+        record = _views.get(_by_call.pop((session_key, tool_call_id), ""))
     return {"view_token": record["token"], "resource_uri": record["resource_uri"]} if record else None
 
 

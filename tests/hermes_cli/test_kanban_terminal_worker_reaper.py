@@ -9,9 +9,9 @@ and its spawn fingerprint, and ``reap_terminal_workers`` ends such a worker on
 the next tick — never a recycled PID, never a legacy row without a fingerprint.
 
 The run's bound interpreter (``worker_bound``, a separate process session from
-the launcher) is signalled too, and the row's pid evidence is cleared only once
-both are gone: clearing beside a live bound worker would disarm
-``_watch_submitter`` and strand the attempt.
+the launcher) is ended too: by its own ``_watch_submitter``, else by a signal.
+The row's pid evidence is cleared only once it is gone or has recorded its
+result, because clearing it earlier would disarm that watcher.
 """
 
 from __future__ import annotations
@@ -241,6 +241,7 @@ def test_dead_launcher_and_dead_bound_interpreter_are_just_cleared(conn):
                 p.wait()
 
 
+@pytest.mark.platforms("posix")
 def test_bound_pid_dying_before_the_signal_is_idempotent(conn):
     """The interpreter dies between the reaper's liveness snapshot and its signal: the
     ESRCH from the reaper's own kill delivery is absorbed and the row is still cleared."""
@@ -294,7 +295,8 @@ def test_unverified_bound_interpreter_is_held_not_signalled(conn):
                 p.wait()
 
 
-def test_bound_interpreter_without_fingerprint_is_never_signalled(conn):
+@pytest.mark.parametrize("fingerprint", [{"started_at": ""}, {}])
+def test_bound_interpreter_without_fingerprint_is_never_signalled(conn, fingerprint):
     """A worker_bound event missing started_at must never signal a bare pid."""
     launcher, bound = _sleeper(), _sleeper()
     signals = []
@@ -307,7 +309,7 @@ def test_bound_interpreter_without_fingerprint_is_never_signalled(conn):
         launcher.kill()
         launcher.wait()
         kb._append_event(conn, tid, "worker_bound",
-                         {"pid": bound.pid, "started_at": ""}, run_id=run_id)
+                         {"pid": bound.pid, **fingerprint}, run_id=run_id)
 
         assert kbd.reap_terminal_workers(conn, signal_fn=signal_fn) == []
         assert signals == [] and bound.poll() is None
@@ -316,3 +318,99 @@ def test_bound_interpreter_without_fingerprint_is_never_signalled(conn):
             if p.poll() is None:
                 p.kill()
                 p.wait()
+
+
+def test_interpreter_that_ended_its_turns_is_left_to_shut_down(conn):
+    """After ``worker_result`` no turn runs any more; the interpreter may still be saving the session."""
+    launcher, bound = _sleeper(), _sleeper()
+    signals = []
+    try:
+        tid, run_id = _completed_card_with_worker(conn, launcher)
+        launcher.kill()
+        launcher.wait()
+        _record_worker_bound(conn, tid, run_id, bound)
+        kb._append_event(conn, tid, "worker_result", {"pid": bound.pid, "exit_code": 0}, run_id=run_id)
+
+        assert kbd.reap_terminal_workers(conn, signal_fn=lambda pid, sig: signals.append(pid)) == []
+
+        assert signals == [] and bound.poll() is None
+        assert conn.execute("SELECT worker_pid FROM task_runs WHERE id=?", (run_id,)).fetchone()["worker_pid"] is None
+    finally:
+        for p in (launcher, bound):
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+
+def test_interpreter_that_ends_its_turns_during_the_wait_is_left_to_shut_down(conn, monkeypatch):
+    launcher, bound = _sleeper(), _sleeper()
+    signals = []
+    try:
+        tid, run_id = _completed_card_with_worker(conn, launcher)
+        launcher.kill()
+        launcher.wait()
+        _record_worker_bound(conn, tid, run_id, bound)
+
+        def finish_while_waiting(_seconds):
+            if kb._latest_event(conn, tid, "worker_result", run_id) is None:
+                kb._append_event(conn, tid, "worker_result", {"pid": bound.pid, "exit_code": 0}, run_id=run_id)
+
+        monkeypatch.setattr(kbd.time, "sleep", finish_while_waiting)
+        assert kbd.reap_terminal_workers(conn, signal_fn=lambda pid, sig: signals.append(pid)) == []
+
+        assert signals == []
+        monkeypatch.undo()
+        assert bound.poll() is None
+        assert kb._latest_event(conn, tid, "worker_result", run_id) is not None  # it did finish during the wait
+        assert conn.execute("SELECT worker_pid FROM task_runs WHERE id=?", (run_id,)).fetchone()["worker_pid"] is None
+    finally:
+        for p in (launcher, bound):
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+
+_WATCHING_INTERPRETER = """
+import sys, time
+from pathlib import Path
+from gateway.session_kanban import _watch_submitter
+_watch_submitter(Path(sys.argv[1]), int(sys.argv[2]))
+print("watching", flush=True)
+time.sleep(120)
+"""
+
+
+@pytest.mark.parametrize("launcher_already_dead", [False, True])
+def test_a_watching_interpreter_exits_by_itself_when_its_launcher_is_gone(conn, launcher_already_dead):
+    """The interpreter's own watcher ends it once the launcher dies, as long as the run row still
+    names the launcher: the reaper keeps the row until then and has no need to signal."""
+    launcher, signals = _sleeper(), []
+
+    def signal_fn(pid, sig):
+        signals.append(pid)
+        os.kill(pid, sig)
+
+    tid, run_id = _completed_card_with_worker(conn, launcher)
+    bound = subprocess.Popen(
+        [sys.executable, "-c", _WATCHING_INTERPRETER, str(kb.kanban_db_path(board="default")), str(run_id)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, start_new_session=True,
+        cwd=Path(__file__).resolve().parents[2],
+    )
+    try:
+        assert bound.stdout.readline().strip() == "watching"
+        _record_worker_bound(conn, tid, run_id, bound)
+        if launcher_already_dead:
+            launcher.kill()
+            launcher.wait()
+
+        assert kbd.reap_terminal_workers(conn, signal_fn=signal_fn) == [tid]
+
+        assert signals == ([] if launcher_already_dead else [launcher.pid])
+        assert bound.wait(timeout=10) == 1  # the watcher's exit, not a signal
+        assert conn.execute("SELECT worker_pid FROM task_runs WHERE id=?", (run_id,)).fetchone()["worker_pid"] is None
+    finally:
+        for p in (launcher, bound):
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        bound.stdout.close()

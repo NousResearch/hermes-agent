@@ -21,8 +21,11 @@ _JOIN = r"(?:['\"]|\\\n)"
 _BARE_JOIN = r"(?:['\"]|\\\n|\\(?=[0-9A-Fa-f]))"
 _CODE = r"(?:x(?:{0}*+[0-9A-Fa-f]){{1,2}}|u(?:{0}*+[0-9A-Fa-f]){{1,4}}|U(?:{0}*+[0-9A-Fa-f]){{1,8}}" \
         r"|0(?:{0}*+[0-7]){{3}}|[0-7](?:{0}*+[0-7]){{1,2}})"
+# `'%s'` with its quotes spelled as escapes (awk's `printf "mv \047%s\047 …"`) is how generated commands quote a name.
+# Only a bare name: the path rules would not recognise `\047/etc/%s\047`.
+_QUOTED_NAME = r"(?<!\w)(?P<quote>\\{1,2}(?:0?47|x27|0?42|x22))[\w-]*+%s[\w.-]*+(?P=quote)(?!\w)"
 _ESCAPE_RE = re.compile(
-    rf"(?<!\\)\\\\{_JOIN}*+{_CODE.format(_BARE_JOIN)}|\\{_CODE.format(_JOIN)}")
+    rf"{_QUOTED_NAME}|(?<!\\)\\\\{_JOIN}*+{_CODE.format(_BARE_JOIN)}|\\{_CODE.format(_JOIN)}")
 _PRINT_RE = re.compile(r"(?<![\w-])(?:printf|echo)\b")  # not `find -printf`
 # One piece of a pipeline stage: a quoted string, a word, a redirect's `&` or `|`, or one other character. A printing
 # word always starts a piece. No match: the pipeline ends here, or `_PIPE_RE` matches.
@@ -89,6 +92,8 @@ def _pipes_marked_text(text: str, shell_re: re.Pattern[str]) -> bool:
 def _mark(match: re.Match[str]) -> str:
     """The marker for an escape that spells a space or a visible character; `\\012`, `\\x1b` and other controls stay.
     Quotes inside the escape are kept, so the text around it still pairs."""
+    if match["quote"]:
+        return match[0]
     code = re.sub(r"[^0-9A-Za-z]", "", match[0])
     if (int(code[1:], 16) if code[0] in "xuU" else int(code, 8)) < 32:
         return match[0]

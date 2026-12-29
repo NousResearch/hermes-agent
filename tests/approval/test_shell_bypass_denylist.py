@@ -161,6 +161,10 @@ class TestEscapedTextPipedToShell:
         "printf \"\\x7\\\n4ouch marker\" | sh",
         r"""printf '\x74ouch marker' | sh '/dev/'"stdin" """,
         r"printf '\x74ouch marker' | sh /dev/'s'tdin",
+        r"printf '\x27touch\x27 marker' | sh",  # quotes around a plain word, or glued to one
+        r"printf 'to\x27%s\x27 marker' uch | sh",
+        r"printf '\x27%s\x27uch marker' to | sh",
+        r"printf 'cat a > \x27/etc/%s\x27' marker | sh",  # a path, which the path rules would miss
         r"printf '\x74ouch marker' | sh -n +n",  # the second option undoes the first
     ])
     def test_is_flagged(self, cmd):
@@ -192,6 +196,11 @@ class TestEscapedTextPipedToShell:
         r"echo 'grep '\''127.0.0.1'\'' f' | sh",  # these backslashes escape a quote, not a character code
         r"echo grep \'127.0.0.1\' f | sh",
         r"""echo "echo \\\"123\\\"" | sh""",
+        # Generated commands that quote a file name.
+        r"""awk '{printf "mv \047%s\047 \047%s.bak\047\n", $1, $1}' list | sh""",
+        r"""ls *.txt | awk '{ printf("mv \x27%s\x27 old/\n", $0) }' | bash""",
+        r"""printf 'rm -- \x22%s\x22\n' "$f" | sh""",
+        r"""awk "{printf \"mv \\047%s\\047 old\"}" list | sh""",
         # Another pipeline of the same line feeds the shell.
         r"printf '\x41'; cat setup.sh | bash",
         r"printf '\x41'; printf 'ls' | sh",

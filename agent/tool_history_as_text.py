@@ -40,7 +40,7 @@ def tool_history_for_request(messages: list[dict[str, Any]], tools: Any, tool_ch
             out.append({"role": "assistant", "content": f"[Tool result {msg.get('tool_call_id') or ''}]: {_text_of(msg.get('content'))}"})
         elif role == "assistant" and msg.get("tool_calls"):
             calls = "\n".join(
-                f"  {(tc.get('function') or {}).get('name') or 'tool'}({(tc.get('function') or {}).get('arguments') or ''})"
+                f"  {(tc.get('function') or {}).get('name') or 'tool'} args={(tc.get('function') or {}).get('arguments') or ''}"
                 for tc in msg["tool_calls"] if isinstance(tc, dict)
             )
             text = _text_of(msg.get("content"))

@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from gateway.config import Platform, load_gateway_config
+from hermes_cli.plugins import discover_plugins
 from plugins.platforms.discord import adapter as discord_adapter
 from tests.fakes.platforms.discord_standin import TOKEN, DiscordStandin
 
 _SAFE_DEFAULT = {"parse": ["users"], "replied_user": True}
+_EVERY_MENTION = {"parse": ["everyone", "users", "roles"], "replied_user": True}
 
 _ENV_VARS = (
     "DISCORD_ALLOW_MENTION_EVERYONE",
@@ -131,3 +135,73 @@ def test_forum_starter_with_a_file_carries_the_policy(standin, tmp_path):
 
     assert result.get("success") is True, result
     assert _params_of(standin, "start_thread")["message"]["allowed_mentions"] == _SAFE_DEFAULT
+
+
+# --- discord.allow_all_mentions_in_direct_sends: the opt-out for direct sends only ---------------
+
+
+def _loaded_discord_config(home, monkeypatch, yaml_text):
+    """The Discord platform config as ``hermes send`` / ``send_message`` get it: the real loader."""
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(yaml_text, encoding="utf-8")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", TOKEN)
+    discover_plugins()
+    return load_gateway_config().platforms[Platform.DISCORD]
+
+
+def _live_reply_flags(extra):
+    """The flags the running bot's client is built with (``discord`` is stubbed in this suite)."""
+    live = SimpleNamespace(AllowedMentions=lambda **flags: flags)
+    with patch.object(discord_adapter, "DISCORD_AVAILABLE", True), \
+            patch.object(discord_adapter, "discord", live, create=True):
+        return discord_adapter._build_allowed_mentions(extra)
+
+
+def _send_with(pconfig, chat_id, message):
+    return asyncio.run(discord_adapter._standalone_send(pconfig, chat_id, message, media_files=[]))
+
+
+def test_direct_sends_follow_the_policy_when_the_opt_out_is_not_configured(standin, monkeypatch, tmp_path):
+    channel = standin.add_text_channel("700000000000000108", "general")
+    pconfig = _loaded_discord_config(tmp_path / "home", monkeypatch, "discord:\n  reactions: true\n")
+
+    result = _send_with(pconfig, channel["id"], "@everyone <@&42> nightly report is up")
+
+    assert result.get("success") is True, result
+    assert _params_of(standin, "create_message")["allowed_mentions"] == _SAFE_DEFAULT
+
+
+def test_opt_out_lets_direct_sends_ping_and_leaves_replies_alone(standin, monkeypatch, tmp_path):
+    channel = standin.add_text_channel("700000000000000109", "general")
+    pconfig = _loaded_discord_config(
+        tmp_path / "home", monkeypatch, "discord:\n  allow_all_mentions_in_direct_sends: true\n")
+
+    result = _send_with(pconfig, channel["id"], "@everyone <@&42> the build is red")
+
+    assert result.get("success") is True, result
+    assert _params_of(standin, "create_message")["allowed_mentions"] == _EVERY_MENTION
+    # Same config, the running bot's replies: still the safe default.
+    assert _live_reply_flags(pconfig.extra) == {
+        "everyone": False, "roles": False, "users": True, "replied_user": True}
+
+
+def test_opt_out_overrides_a_narrower_policy_for_direct_sends_only(standin, monkeypatch):
+    channel = standin.add_text_channel("700000000000000110", "general")
+    monkeypatch.setenv("DISCORD_ALLOW_MENTION_ROLES", "false")
+    extra = {"allow_all_mentions_in_direct_sends": " Yes ", "allow_mentions": {"users": False}}
+
+    result = _send(channel["id"], "<@7> <@&42> paging", extra=extra)
+
+    assert result.get("success") is True, result
+    assert _params_of(standin, "create_message")["allowed_mentions"] == _EVERY_MENTION
+    assert _live_reply_flags(extra)["users"] is False
+
+
+@pytest.mark.parametrize("value", [False, "false", "", None, 0, 1, "sometimes", ["true"]])
+def test_only_a_clear_yes_opts_direct_sends_out(standin, value):
+    channel = standin.add_text_channel("700000000000000111", "general")
+
+    result = _send(channel["id"], "@everyone hello", extra={"allow_all_mentions_in_direct_sends": value})
+
+    assert result.get("success") is True, result
+    assert _params_of(standin, "create_message")["allowed_mentions"] == _SAFE_DEFAULT

@@ -315,7 +315,7 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     def empty_applies(provider_id: str) -> bool:
         if provider_id.removeprefix("custom:") in cat.bare_entries:
             return provider_id in cat.empty_authoritative
-        return _empty_catalog_applies(provider_id, cat.empty_authoritative, normalize_provider)
+        return _empty_catalog_applies(provider_id, cat.empty_authoritative - cat.bare_entries, normalize_provider)
 
     if cat.empty_authoritative:
         available_models = [m for m in available_models if not empty_applies(_choice_provider(m.model_id))]

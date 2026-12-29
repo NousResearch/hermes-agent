@@ -785,3 +785,15 @@ def test_the_model_blocks_key_never_joins_the_pool_owners_rotation(url):
     assert {row.source for row in pool.entries()} == {"config:Shared", "model_config"}
     entry = next(e for e in get_compatible_custom_providers(load_config()) if e["provider_key"] == "one")
     assert [row.access_token for row in entry_scoped_pool(pool, "custom:shared", entry).entries()] == [KEYS[A_URL]]
+
+
+@pytest.mark.parametrize("name,builtin", [("chatgpt", "openai-codex"), ("grok", "xai")])
+def test_an_empty_entry_named_like_a_builtins_alias_leaves_the_builtins_choices(name, builtin, monkeypatch):
+    from acp_adapter import model_catalog
+
+    _write(_rows(name))
+    monkeypatch.setattr(model_catalog, "_named_custom_provider_catalogs", lambda: [(name, "Empty", [])])
+    monkeypatch.setattr("hermes_cli.inventory.build_models_payload", lambda *a, **k: {
+        "providers": [{"slug": builtin, "name": builtin, "models": ["builtin-m"]}]})
+    state = model_catalog.build_model_state("builtin-m", builtin, "")
+    assert state.current_model_id == f"{builtin}:builtin-m" and [row.model_id for row in state.available_models] == [state.current_model_id]

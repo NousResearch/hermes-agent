@@ -1340,8 +1340,14 @@ def _run_summary_phase(
         lifecycle.engine_attempt = start_engine_attempt(
             agent, messages, attempt_id=attempt.seed["attempt_id"], trigger=attempt.seed["trigger_source"],
             approx_tokens=approx_tokens, focus_topic=focus_topic)
+        if not bypass_cooldown and attempt.seed["trigger_source"] != "gateway_hygiene":
+            # Overflow recovery and the gateway's message limit need fewer rows; a server checkpoint keeps them
+            # all. After a rejected request its own request would also carry the history that was just refused.
+            compress_fn = wrap_compress_with_native_manual(
+                agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic,
+                check_stale=_raise_if_stale_attempt)
         compressed = _run_summary_dispatch(
-            agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
+            agent, messages, compress_fn,
             compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event, snapshot=messages_before_compression, attempt=attempt)
     except AuxiliaryExplicitCancellation:
         try:

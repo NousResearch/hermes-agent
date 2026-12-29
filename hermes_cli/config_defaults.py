@@ -636,8 +636,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # auto: official Codex subscription only. True also opts in on other eligible
         # Responses routes. False keeps Hermes summaries; see agent.compaction.modes.native.
         "codex_responses_native": "auto",
-        # Absolute server compaction trigger (input tokens). None follows the local trigger with a
-        # safety margin; explicit values only clamp downward so the server goes first.
+        # Absolute server compaction trigger (input tokens). None: a net above Hermes' own trigger on the Codex
+        # subscription, just below it elsewhere. Explicit values only clamp downward so the server goes first.
         "codex_responses_compact_threshold": None,
         # Compaction stays in place. Earlier turns remain searchable; legacy in_place: false only warns.
         # Per-model threshold overrides: keys substring-match the model name (longest wins), values

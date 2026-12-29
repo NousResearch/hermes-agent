@@ -31,6 +31,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.infisical import mask_infisical_tokens
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher, key_spans_after_escapes
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -1539,6 +1540,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
             text = _ZHIPU_API_KEY_RE.sub(lambda m: _mask(m.group(1)), text)
         if DISCORD_GATE_RE.search(text):
             text = _redact_discord_tokens(text, _mask)
+        text = mask_infisical_tokens(text, _mask)
 
     # Store lines first: the assignment passes would mask only the first word of ``password=a b``.
     aws_command_lines = []

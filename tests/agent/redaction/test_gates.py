@@ -8,7 +8,7 @@ from re import _parser as sre_parse
 import pytest
 
 from agent import redact, redact_connstr, redact_control_split, redact_db_url, redact_discord, redact_headers, redact_zhipu
-from agent.redaction import field_dumps, gates
+from agent.redaction import field_dumps, gates, infisical
 
 _ANY = "\0"  # one character of a class: matches no gate literal
 FOLDS = {"s": "\u017f", "i": "\u0130", "k": "\u212a"}
@@ -81,6 +81,7 @@ REGEX_GATES = [
     (redact_zhipu._ZHIPU_API_KEY_RE, _G.ZHIPU_GATE_RE), (redact_discord._DISCORD_TOKEN_RE, _G.DISCORD_GATE_RE),
     (_R._TELEGRAM_RE, _G.TELEGRAM_GATE_RE), (_R._URL_BARE_TOKEN_RE, _G.URL_BARE_TOKEN_GATE_RE),
     (_R._NETWORK_PATH_USERINFO_RE, _G.NETWORK_PATH_GATE_RE), (_R._SIGNAL_PHONE_RE, _G.PHONE_GATE_RE),
+    (infisical._INFISICAL_SERVICE_TOKEN_RE, _G.INFISICAL_GATE_RE),
 ]
 
 

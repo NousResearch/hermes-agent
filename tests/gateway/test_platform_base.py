@@ -684,8 +684,9 @@ class TestMediaDeliveryDefaultMode:
         monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
         assert (delivered("state.db"), delivered("report.pdf")) == (False, True)
 
-    def test_an_allowed_folder_recognises_a_home_reached_through_a_link(self, tmp_path, monkeypatch):
-        """``HERMES_HOME`` is a link and the kanban home spells the same folder by its real path."""
+    @pytest.mark.parametrize("home_is_link", [True, False])
+    def test_an_allowed_folder_recognises_a_home_reached_through_a_link(self, tmp_path, monkeypatch, home_is_link):
+        """``HERMES_HOME`` and the kanban home spell one folder differently: by a link and by its real path."""
         self._patch_roots(monkeypatch)
         real, link = tmp_path / "home" / "real", tmp_path / "link"
         board = real / "kanban" / "boards" / "team-a" / "kanban.db"
@@ -696,14 +697,28 @@ class TestMediaDeliveryDefaultMode:
             pytest.skip("symlinks not available here")
         for path in (board, real / "state.db", real / "report.pdf"):
             path.write_text("tok-TEST", encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(link))
-        monkeypatch.setenv("HERMES_KANBAN_HOME", str(real))
-        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", link)
-        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", link)
+        hermes_home, kanban_home = (link, real) if home_is_link else (real, link)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(kanban_home))
+        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_home)
+        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_home)
         monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
         validate = BasePlatformAdapter.validate_media_delivery_path
         assert [validate(str(p)) for p in (board, real / "state.db")] == [None, None]
         assert validate(str(real / "report.pdf"))
+
+    @pytest.mark.platforms("macos")
+    def test_an_allowed_folder_in_another_letter_case_recognises_the_home(self, tmp_path, monkeypatch):
+        """macOS opens ``HOME`` as ``home``, while ``resolve`` keeps the typed case."""
+        self._patch_roots(monkeypatch)
+        hermes_dir, typed = tmp_path / "home" / ".hermes", tmp_path / "HOME"
+        hermes_dir.mkdir(parents=True)
+        (hermes_dir / "config.yaml").write_text("tok-TEST", encoding="utf-8")
+        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_dir)
+        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_dir)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_dir))
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(typed))
+        assert BasePlatformAdapter.validate_media_delivery_path(str(typed / ".hermes" / "config.yaml")) is None
 
     def test_denylist_blocks_google_token_default_mode(self, tmp_path, monkeypatch):
         """Integration credentials at the HERMES_HOME root (google_token.json)

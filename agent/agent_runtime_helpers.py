@@ -1624,8 +1624,8 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
             setattr(agent, name, value)
 
 
-def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
-    """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
+def resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
+    """``(api_mode, base_url, destination_capabilities)`` for the switch target; read-only (the preview reuses it)."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
     from agent.compaction.modes.native import resolve_native_compaction_capabilities
     from hermes_cli.models import opencode_provider_family
@@ -1902,7 +1902,7 @@ def switch_model(
     # swallowed: the switch itself must still complete.
     old_norm = (old_provider or "").strip().lower()
     new_norm = (new_provider or "").strip().lower()
-    api_mode, base_url, destination_capabilities = _resolve_switch_destination(
+    api_mode, base_url, destination_capabilities = resolve_switch_destination(
         agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
     )
     snapshot = _snapshot_switch_state(agent)

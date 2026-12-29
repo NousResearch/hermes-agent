@@ -231,7 +231,13 @@ async def prepared_profile_runtime_scope(profile_home: Path):
     """``gateway.run._async_profile_runtime_scope``: bind *profile_home*'s scope with its secrets and
     terminal policy read off the loop, and record them for the body."""
     from gateway.run import _profile_runtime_scope
-    secrets, terminal, generation = await prepare_profile_scope(profile_home)
+    try:
+        secrets, terminal, generation = await prepare_profile_scope(profile_home)
+    except _ScopeInvalidatedError:
+        logger.debug("Profile scope preparation for %s was invalidated; binding inline", profile_home, exc_info=True)
+        with _profile_runtime_scope(Path(profile_home)):
+            yield
+        return
     with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal), \
             remember_prepared(profile_home, (secrets, terminal), generation):
         yield

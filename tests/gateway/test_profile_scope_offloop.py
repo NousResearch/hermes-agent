@@ -121,6 +121,39 @@ def test_prepared_policy_is_not_rebuilt(gateway_run, profile_home, monkeypatch):
     assert calls == []
 
 
+def test_async_routed_scope_survives_concurrent_config_write(profile_home, tmp_path, monkeypatch):
+    from gateway import run, run_profile_scope
+    from gateway.profile_scope_prefetch import prepared_for
+    from hermes_cli.config_backend import write_config_key
+
+    other = tmp_path / "profiles" / "other"
+    other.mkdir(parents=True)
+    (other / "config.yaml").write_text("terminal:\n  backend: local\n", encoding="utf-8")
+    real_prepare = run_profile_scope.prepare_profile_runtime_scope
+    writes = 0
+
+    def prepare_with_concurrent_write(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        write_config_key(other / "config.yaml", "display.skin", f"skin-{writes}")
+        return real_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", prepare_with_concurrent_write)
+
+    with run._profile_runtime_scope(profile_home):
+        sync_scope = dict(get_terminal_scope() or {})
+
+    async def body():
+        async with run._async_profile_runtime_scope(profile_home):
+            return prepared_for(profile_home), dict(get_terminal_scope() or {})
+
+    prepared, terminal = asyncio.run(body())
+
+    assert writes >= 2
+    assert prepared is None
+    assert terminal == sync_scope
+
+
 def test_websocket_close_prepares_profile_policy_off_loop(profile_home, monkeypatch):
     """Regression for #144883: WebSocket teardown must not stall gateway liveness."""
     from types import SimpleNamespace

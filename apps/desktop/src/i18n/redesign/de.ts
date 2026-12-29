@@ -301,7 +301,7 @@ export const deRedesign: RedesignOverlay = {
         `Dieser Rechner verwendet OAuth. Melden Sie sich mit ${provider} an, um diese Desktop-App zu autorisieren.`,
       plainTextConfirmTitle: 'Verbindungstoken im Klartext speichern?',
       keychainEncryptionDesc:
-        'Standardmäßig aus. Wenn aktiv, werden Verbindungstokens und Anmeldedaten mit dem Schlüsselbund Ihres Systems verschlüsselt (Schlüsselbundverwaltung, GNOME Keyring oder Windows DPAPI) – Ihr System fragt möglicherweise nach einer Erlaubnis oder einem Passwort. Wenn aus, werden sie als Klartextdateien gespeichert, die nur Ihr Benutzerkonto lesen kann.',
+        'Standardmäßig aus. Wenn aktiv, wird das Verbindungstoken in den eigenen Verbindungseinstellungen dieser App mit dem Schlüsselbund Ihres Systems verschlüsselt (Schlüsselbundverwaltung, GNOME Keyring oder Windows DPAPI) – Ihr System fragt möglicherweise nach einer Erlaubnis oder einem Passwort. Die Liste der gespeicherten Maschinen und Anmeldedaten sind davon ausgenommen: Auch die Webapp liest sie, daher bleiben sie immer Klartextdateien, die nur Ihr Benutzerkonto lesen kann.',
       diagnosticsDesc: 'Zeigt desktop.log in Ihrem Dateimanager an – nützlich, wenn Hermes nicht startet.',
       incompleteTitle: 'Remote-Rechner unvollständig eingerichtet',
       restartingTitle: 'Rechnerverbindung wird wiederhergestellt',

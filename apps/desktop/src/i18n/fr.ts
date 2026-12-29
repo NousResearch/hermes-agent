@@ -1995,7 +1995,7 @@ export const frOverrides = {
         'Le stockage sécurisé est indisponible : le jeton enregistré est donc stocké sans chiffrement dans le fichier des paramètres de connexion de l’application sur cette machine. Installez ou activez le trousseau de votre système (GNOME Keyring ou KWallet sous Linux) pour le chiffrer.',
       keychainEncryptionTitle: 'Chiffrer les secrets enregistrés avec le trousseau du système',
       keychainEncryptionDesc:
-        "Désactivé par défaut. Une fois activé, les jetons du gateway et les identifiants de connexion sont chiffrés avec le trousseau du système (Trousseaux d'accès, GNOME Keyring ou Windows DPAPI) ; le système peut demander une autorisation ou un mot de passe. Sinon, ils sont stockés dans des fichiers ordinaires lisibles uniquement par votre compte utilisateur.",
+        "Désactivé par défaut. Une fois activé, le jeton du gateway des réglages de connexion propres à cette app est chiffré avec le trousseau du système (Trousseaux d'accès, GNOME Keyring ou Windows DPAPI) ; le système peut demander une autorisation ou un mot de passe. Cela ne couvre ni la liste des gateways enregistrés ni les identifiants de connexion : la Webapp les lit aussi, ils restent donc toujours des fichiers en clair lisibles uniquement par votre compte utilisateur.",
       keychainEncryptionFailed: 'Impossible de modifier le chiffrement des secrets',
       testRemote: 'Tester le distant',
       saveForRestart: 'Enregistrer pour le prochain redémarrage',

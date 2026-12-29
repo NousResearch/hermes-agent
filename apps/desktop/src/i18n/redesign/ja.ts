@@ -184,7 +184,7 @@ export const jaRedesign: RedesignOverlay = {
         `このマシンは OAuth を使用します。このデスクトップアプリを承認するには ${provider} でサインインしてください。`,
       plainTextConfirmTitle: 'マシントークンを平文で保存しますか？',
       keychainEncryptionDesc:
-        'デフォルトはオフです。オンにすると、マシンのトークンとサインイン資格情報がシステムのキーチェーン（Keychain Access、GNOME Keyring、Windows DPAPI）で暗号化されます。システムから許可やパスワードを求められる場合があります。オフの場合は、現在のユーザーのみが読める通常ファイルとして保存されます。',
+        'デフォルトはオフです。オンにすると、このアプリ自身の接続設定にあるマシンのトークンがシステムのキーチェーン（Keychain Access、GNOME Keyring、Windows DPAPI）で暗号化されます。システムから許可やパスワードを求められる場合があります。保存済みマシンの一覧とサインイン資格情報は対象外です。Webapp も読み取るため、常に現在のユーザーのみが読める平文ファイルとして保存されます。',
       diagnosticsDesc: 'ファイルマネージャーで desktop.log を表示します。Hermes の起動に失敗した際に役立ちます。',
       incompleteTitle: 'リモートマシンの設定が不完全です',
       restartingTitle: 'マシンに再接続中',

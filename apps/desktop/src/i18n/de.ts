@@ -1989,7 +1989,7 @@ export const deOverrides = {
         'Sichere Speicherung ist nicht verfügbar, daher wird das gespeicherte Token unverschlüsselt in der Verbindungseinstellungsdatei der App auf diesem Gerät gespeichert. Installieren oder aktivieren Sie GNOME Keyring oder KWallet, um es zu verschlüsseln.',
       keychainEncryptionTitle: 'Gespeicherte Geheimnisse mit dem OS-Keychain verschlüsseln',
       keychainEncryptionDesc:
-        'Standardmäßig aus. Wenn aktiv, werden Gateway-Tokens und Anmeldedaten mit dem Schlüsselbund Ihres Systems verschlüsselt (Schlüsselbundverwaltung, GNOME Keyring oder Windows DPAPI) – Ihr System fragt möglicherweise nach einer Erlaubnis oder einem Passwort. Wenn aus, werden sie als Klartextdateien gespeichert, die nur Ihr Benutzerkonto lesen kann.',
+        'Standardmäßig aus. Wenn aktiv, wird das Gateway-Token in den eigenen Verbindungseinstellungen dieser App mit dem Schlüsselbund Ihres Systems verschlüsselt (Schlüsselbundverwaltung, GNOME Keyring oder Windows DPAPI) – Ihr System fragt möglicherweise nach einer Erlaubnis oder einem Passwort. Die Liste der gespeicherten Gateways und Anmeldedaten sind davon ausgenommen: Auch die Webapp liest sie, daher bleiben sie immer Klartextdateien, die nur Ihr Benutzerkonto lesen kann.',
       keychainEncryptionFailed: 'Geheimnis-Verschlüsselung konnte nicht geändert werden',
       testRemote: 'Remote testen',
       saveForRestart: 'Für den nächsten Neustart speichern',

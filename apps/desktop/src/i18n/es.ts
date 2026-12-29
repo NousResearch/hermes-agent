@@ -1985,7 +1985,7 @@ export const esOverrides = {
         'El almacenamiento seguro no está disponible, así que el token guardado está sin cifrar en el archivo de ajustes de conexión de la app en este equipo. Instala o activa el llavero del sistema (GNOME Keyring o KWallet en Linux) para cifrarlo.',
       keychainEncryptionTitle: 'Cifrar los secretos guardados con el llavero del sistema',
       keychainEncryptionDesc:
-        'Desactivado por defecto. Si está activado, los tokens del gateway y las credenciales de inicio de sesión se cifran con el llavero del sistema (Acceso a Llaveros, GNOME Keyring o DPAPI de Windows); es posible que el sistema te pida permiso o una contraseña. Si está desactivado, se guardan como archivos normales que solo tu cuenta de usuario puede leer.',
+        'Desactivado por defecto. Si está activado, el token del gateway de los ajustes de conexión propios de esta app se cifra con el llavero del sistema (Acceso a Llaveros, GNOME Keyring o DPAPI de Windows); es posible que el sistema te pida permiso o una contraseña. No incluye la lista de gateways guardados ni las credenciales de inicio de sesión: la Webapp también las lee, así que siempre se guardan como archivos sin cifrar que solo tu cuenta de usuario puede leer.',
       keychainEncryptionFailed: 'No se pudo cambiar el cifrado de secretos',
       testRemote: 'Probar remoto',
       saveForRestart: 'Guardar para el próximo reinicio',

@@ -12,10 +12,9 @@ ways:
 
 1. **Native sign-in (RFC 8252)** — the app opens your **real system browser**,
    you approve in the browser you already trust, and the app receives tokens it
-   stores as owner-only files in its user-data directory (optionally encrypted
-   with your OS keychain — Settings → Machines). **No embedded webview, no
-   browser session cookies.** This is the default whenever the machine
-   supports it.
+   stores in an owner-only file in your Hermes home, shared with the Webapp.
+   **No embedded webview, no browser session cookies.** This is the default
+   whenever the machine supports it.
 2. **Embedded sign-in (legacy fallback)** — the app opens a small in-app
    browser window and captures the machine's session cookie. Used automatically
    when the machine is an older build that doesn't advertise native sign-in.
@@ -39,10 +38,11 @@ For Hermes specifically, native sign-in means:
   Firefox / Edge — whatever you use — with your logins, extensions, and
   passkeys intact.
 - **No session cookies.** The app holds an OAuth **access token** (short-lived)
-  and **refresh token**, stored as owner-only files — encrypted at rest via
-  your OS keychain (Electron `safeStorage`) when the opt-in keychain toggle in
-  Settings → Machines is on. REST calls and WebSocket tickets are authenticated
-  with an `Authorization: Bearer` header, not a cookie jar.
+  and **refresh token**, stored as plain text in an owner-only file. The OS
+  keychain option in Settings → Machines does not cover them; see
+  [Security notes](../user-guide/multi-connection-desktop.md#security-notes).
+  REST calls and WebSocket tickets are authenticated with an
+  `Authorization: Bearer` header, not a cookie jar.
 
 ## How it works
 

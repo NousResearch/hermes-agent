@@ -37,21 +37,19 @@ def _key_ranges(file_ops, path: str) -> list[tuple[int, float]] | None:
     ranges: list[tuple[int, float]] = []
     start: int | None = None
     for row in sorted(found.matches, key=lambda m: m.line_number):
-        armor = _ARMOR_RE.search(row.content)
-        if armor is None:
-            continue
-        if armor.group(3):
-            ranges.append((row.line_number + 1, row.line_number + int(armor.group(3))))
-        elif armor.group(1) == "BEGIN":
-            # An armor line ends at its dashes. With text after them the key is written on that one line (escaped
-            # line breaks in JSON) or only named (source code), and the lines below are not part of it.
-            if start is None and not row.content[armor.end():].strip():
-                start = row.line_number
-        elif start is not None:
-            ranges.append((start, row.line_number))
-            start = None
-        elif not row.content[:armor.start()].strip():
-            ranges.append((1, row.line_number))  # a block whose start is missing is still a key
+        for armor in _ARMOR_RE.finditer(row.content):  # keys joined without a line break: END and BEGIN on one line
+            if armor.group(3):
+                ranges.append((row.line_number + 1, row.line_number + int(armor.group(3))))
+            elif armor.group(1) == "BEGIN":
+                # An armor line ends at its dashes. With text after them the key is written on that one line
+                # (escaped line breaks in JSON) or only named (source code), and the lines below are not part of it.
+                if start is None and not row.content[armor.end():].strip():
+                    start = row.line_number
+            elif start is not None:
+                ranges.append((start, row.line_number))
+                start = None
+            elif not row.content[:armor.start()].strip():
+                ranges.append((1, row.line_number))  # a block whose start is missing is still a key
     if start is not None:
         ranges.append((start, math.inf))
     return ranges

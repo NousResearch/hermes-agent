@@ -126,6 +126,18 @@ def test_a_block_cut_at_either_end_is_still_a_key(project):
     assert _BODY[2] not in raw
 
 
+def test_keys_joined_without_a_line_break_are_two_blocks(project):
+    public = [base64.b64encode(bytes((11 * row + i + 100) % 251 for i in range(48))).decode() for row in range(2)]
+    (project / "bundle.pem").write_text(
+        "\n".join(["-----BEGIN CERTIFICATE-----", *public, "-----END CERTIFICATE-----",
+                   _BEGIN, *_BODY[:2], _END + _BEGIN, *_BODY[2:], ""]), encoding="utf-8")
+
+    raw, rows = _rows("[A-Za-z0-9+/]{60}", project, "key-joined")
+    assert rows[("bundle.pem", 2)] == public[0] and rows[("bundle.pem", 3)] == public[1]
+    assert all(rows[("bundle.pem", line)] == MASK for line in (6, 7, 9, 10))
+    assert not any(line in raw for line in _BODY)
+
+
 def test_putty_key_lines_are_masked_by_their_count(project):
     (project / "login.ppk").write_text(
         "\n".join(["PuTTY-User-Key-File-3: ssh-ed25519", "Public-Lines: 1", _BODY[0],

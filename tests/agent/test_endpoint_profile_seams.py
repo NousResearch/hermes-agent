@@ -137,6 +137,7 @@ def test_signature_recovery_drops_the_carriers_of_live_and_resumed_turns(request
     also when no installed profile declares the keys any more."""
     if declared:
         request.getfixturevalue("relay")
+    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
     from agent.error_classifier import FailoverReason
     from agent.reasoning_carriers import CARRIER_TYPE, shape_wire_carriers
     from agent.turn_recovery import _recover_format_errors
@@ -147,8 +148,9 @@ def test_signature_recovery_drops_the_carriers_of_live_and_resumed_turns(request
     live = {"role": "assistant", "content": "b", "blob": "B2", "blob_text": "T2",
             "reasoning_details": [{"type": CARRIER_TYPE, "blob": "B2", "blob_text": "T2"}]}
     messages = [{"role": "user", "content": "u"}, resumed, {"role": "user", "content": "v"}, live]
-    agent = SimpleNamespace(api_mode="chat_completions", base_url=RELAY, model="m", log_prefix="",
-                            _vprint=lambda *a, **k: None)
+    history = [dict(m) for m in messages]
+    agent = SimpleNamespace(api_mode="chat_completions", base_url=RELAY, model="m", log_prefix="", session_id="s1",
+                            _persist_disabled=True, _vprint=lambda *a, **k: None)
 
     assert _recover_format_errors(
         agent, RuntimeError("Invalid signature in thinking block"),
@@ -156,3 +158,9 @@ def test_signature_recovery_drops_the_carriers_of_live_and_resumed_turns(request
     )
     wire = shape_wire_carriers(messages, model="m", base_url=RELAY)
     assert [m["content"] for m in wire if {"blob", "blob_text", "reasoning_details"} & m.keys()] == []
+
+    # The next request is rebuilt from the untouched history: the rejected rows stay stripped, a later one replays.
+    later = {"role": "assistant", "content": "c", "reasoning_details": [{"type": CARRIER_TYPE, "blob": "B3"}]}
+    rebuilt = [*history, {"role": "user", "content": "w"}, later]
+    assert apply_rejected_thinking_suppression(agent, rebuilt) == 2
+    assert [m["content"] for m in rebuilt if {"blob", "reasoning_details"} & m.keys()] == ["c"]

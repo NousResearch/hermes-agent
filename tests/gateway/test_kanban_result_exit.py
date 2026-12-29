@@ -39,6 +39,7 @@ def _bound_claim(tmp_path, monkeypatch):
         (None, 1),
         ({"failed": True, "failure_reason": "rate_limit"}, kb.KANBAN_RATE_LIMIT_EXIT_CODE),
         ({"failed": True, "failure_reason": "auth"}, kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE),
+        ({"partial": True, "failed": False, "compression_deferred": True}, kb.KANBAN_COMPRESSION_DEFERRED_EXIT_CODE),
     ],
 )
 def test_managed_result_persists_exact_worker_exit(tmp_path, monkeypatch, result, expected):

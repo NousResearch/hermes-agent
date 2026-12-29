@@ -193,6 +193,51 @@ class TestSymlinkChains:
 
         assert not (dest / "a" / secret.name).exists()
 
+    def test_a_failed_extraction_leaves_no_chain_behind(self, tmp_path):
+        """The caller sees the original error, and no link in dest points outside."""
+        dest, secret = self._outside(tmp_path)
+        tar_archive = tmp_path / "fails.tar.gz"
+        with tarfile.open(tar_archive, "w:gz") as tf:
+            _tar_symlink(tf, "a", "q/..")
+            _tar_symlink(tf, "q", ".")
+            tf.addfile(tarfile.TarInfo("a/x"))
+
+        with pytest.raises(tarfile.OutsideDestinationError):
+            extract(tar_archive, dest)
+        assert not (dest / "a" / secret.name).exists()
+
+        zip_archive = tmp_path / "fails.zip"
+        with zipfile.ZipFile(zip_archive, "w") as zf:
+            _add_file(zf, "taken/file")
+            _add_symlink(zf, "a", "q/..")
+            _add_symlink(zf, "q", ".")
+            _add_symlink(zf, "taken", "file")
+
+        with pytest.raises(IsADirectoryError):
+            extract(zip_archive, dest)
+        assert (dest / "q").is_symlink()
+        assert not (dest / "a" / secret.name).exists()
+
+    def test_the_recheck_never_removes_a_file_outside(self, tmp_path):
+        """A member placed through a link that is redirected later: its archive name now
+        leads to a file outside dest, which is not the extracted link."""
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "redirected.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            folder = tarfile.TarInfo("sub")
+            folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+            tf.addfile(folder)
+            _tar_symlink(tf, "q", "sub")
+            _tar_symlink(tf, "a", "q/..")
+            _tar_symlink(tf, f"a/{secret.name}", "sub")
+            _tar_symlink(tf, "q", ".")
+
+        with pytest.raises(tarfile.LinkOutsideDestinationError):
+            extract(archive, dest)
+
+        assert secret.read_text() == "outside dest"
+        assert (dest / secret.name).is_symlink() and not (dest / "a").is_symlink()
+
     def test_honest_relative_links_survive(self, tmp_path):
         """Shared-library style links, including one resolved through another
         link, stay in place."""

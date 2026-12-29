@@ -66,11 +66,18 @@ _RUNS_THE_VERB = [
     "find . -name -exec \\( -exec reboot \\; \\)",
     "find . -exec reboot \\;>/dev/null",
     "find . -exec reboot {}>/dev/null +",
+    "find . -exec reboot {} 2>&1 +",
+    "find . -exec reboot &>/dev/null \\;",
+    "find . -exec reboot \\;&>/dev/null",
+    "find . -exec reboot {}&>/dev/null +",
+    "A=`find . -exec reboot \\;`; B=`date`",
     "find . -exec reboot {} +>/dev/null 2>&1",
     "find . -fprintf -exec %p -exec reboot \\;",
     # The words -fprintf and --help as another primary's operand.
     "find . -name -fprintf -exec reboot \\;",
     "find . -newermt -fprintf -exec reboot \\;",
+    "find . -fprintf out -name -exec reboot \\;",
+    "find . -mnewer -name -exec reboot \\;",
     "find . -name --help -o -exec reboot \\;",
     "find . -fprintf $OUT -exec reboot \\;",  # $OUT may expand to the file and the format
 ]

@@ -134,12 +134,13 @@ _MAX_CARRIER_DEPTH = 5
 # find's primaries that run a program on each match (findutils' insert_exec_ok). The program's argv
 # ends at a `;` word, or for -exec / -execdir at a `+` right after a `{}` word.
 _FIND_ACTIONS = {"-exec": True, "-execdir": True, "-ok": False, "-okdir": False}
-# findutils' primaries that own the next word, whatever it looks like (`-name -fprintf`). -fprintf owns two, but
-# only its file can be an action word: find rejects `-fprintf f -exec` when a program follows. -newerXY: by prefix.
+# findutils' and BSD find's primaries that own the next word, whatever it looks like (`-name -fprintf`). -newerXY
+# is matched by prefix; -fprintf also owns a format (_find_action_payloads).
 _FIND_OPERAND_PRIMARIES = frozenset(
-    "-amin -anewer -atime -cmin -cnewer -context -ctime -files0-from -fls -fprint -fprint0 -fprintf -fstype -gid"
-    " -group -ilname -iname -inum -ipath -iregex -iwholename -links -lname -maxdepth -mindepth -mmin -mtime -name"
-    " -path -perm -printf -regex -regextype -samefile -size -type -uid -used -user -wholename -xtype".split())
+    "-Bmin -Bnewer -Btime -amin -anewer -atime -cmin -cnewer -context -ctime -files0-from -flags -fls -fprint"
+    " -fprint0 -fprintf -fstype -gid -group -ilname -iname -inum -ipath -iregex -iwholename -links -lname -maxdepth"
+    " -mindepth -mmin -mnewer -mtime -name -path -perm -printf -regex -regextype -samefile -size -type -uid -used"
+    " -user -wholename -xattrname -xtype".split())
 # As its first argument these make find print and exit. Further on, one may be another primary's operand.
 _FIND_INFO_OPTIONS = frozenset({"--help", "-help", "--version", "-version"})
 # Words that open, join or negate find expressions: never the program of an action.
@@ -389,7 +390,7 @@ def _command_words(command: str) -> list[tuple[str, int, int]]:
                 value, begin = [], None
             continue
         # `\;>/dev/null`: an operator ends the word before it, except its own fd number.
-        if (kind == "char" and quote is None and command[i] in "<>" and begin is not None
+        if (kind == "char" and quote is None and (command[i] in "<>" or command.startswith("&>", i)) and begin is not None
                 and not re.fullmatch(r"(?:\d+|&)?[<>]*", command[begin:i])):
             words.append(("".join(value), begin, i))
             value, begin = [], None
@@ -413,6 +414,10 @@ def _command_words(command: str) -> list[tuple[str, int, int]]:
     return argv
 
 
+def _owns_next_word(word: str) -> bool:
+    return word in _FIND_OPERAND_PRIMARIES or word.startswith("-newer")
+
+
 def _argv_source(command: str, words: list[tuple[str, int, int]]) -> str:
     """The source text of *words*, without the redirections between them (`git >/tmp/out push`)."""
     return " ".join(command[start:end] for _, start, end in words)
@@ -431,8 +436,12 @@ def _find_action_payloads(command: str):
     action = 1
     while action + 1 < len(words):
         name = words[action][0]
-        if name in _FIND_OPERAND_PRIMARIES or name.startswith("-newer"):
+        if _owns_next_word(name):
             action += 2
+            # The format is skipped only where it would be read as a primary: in `-fprintf $OUT -exec cmd`
+            # the expansion may hold both words.
+            if name == "-fprintf" and action < len(words) and _owns_next_word(words[action][0]):
+                action += 1
             continue
         program, plus = action + 1, _FIND_ACTIONS.get(name)
         if (plus is None or words[program][0].startswith("-")
@@ -452,18 +461,28 @@ def _find_action_payloads(command: str):
 def _watch_payloads(command: str):
     """What one bounded watch *command* runs: its words joined with blanks, read by `sh -c`; with -x the argv
     itself, returned as written. Help and version options run nothing."""
-    words, index, argv = _command_words(command), 1, False
+    words, index, argv, valueless_d = _command_words(command), 1, False, False
+
+    def read(first: int) -> str:
+        return _argv_source(command, words[first:]) if argv else " ".join(word[0] for word in words[first:])
+
     while index < len(words) and (word := words[index][0]).startswith("-"):
         index += 1
-        # -d owns the rest of its bundle and accepts any text there: `watch -dh cmd` runs cmd.
-        flags = "" if word.startswith("--") else _short_bundle("watch", word)[0].partition("d")[0]
+        # -d owns the rest of its bundle and accepts any text there: `watch -dh cmd` and `-dn cmd` run cmd.
+        flags, attached, _ = ("" if word.startswith("--") else _short_bundle("watch", word)[0]).partition("d")
         if word in ("--help", "--version") or "h" in flags or "v" in flags:
             return
         argv = argv or word == "--exec" or "x" in flags
         if "=" not in word and _option_kind("watch", word):
+            if attached and not valueless_d and index < len(words):
+                if words[index][0].startswith("-"):
+                    continue
+                # `-dn 1 cmd` on a watch whose -d takes no value (busybox): the 1 is -n's. Read on that way too.
+                yield read(index)
+                valueless_d = True
             index += 1
     if index < len(words):
-        yield _argv_source(command, words[index:]) if argv else " ".join(word[0] for word in words[index:])
+        yield read(index)
 
 
 def _env_payloads(command: str):
@@ -500,7 +519,7 @@ def _carried_payloads(command: str):
     for _, payload in _execution_flag_findings(command):
         if payload:
             yield payload
-    for segment in _iter_top_level_shell_segments(command):
+    for segment in _iter_top_level_shell_segments(command, whole_redirects=True):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
             if reader := _CARRIER_READERS.get(name):

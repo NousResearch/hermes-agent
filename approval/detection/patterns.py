@@ -1177,10 +1177,23 @@ def _interpreter_family(executable: str) -> str | None:
     return next((family for family, name_re in _INTERPRETER_NAME_RES if name_re.fullmatch(name)), None)
 
 
-def _iter_top_level_shell_segments(command: str):
-    """Yield top-level command segments in one left-to-right pass."""
-    start = 0
+def _is_redirect_operator_char(command: str, i: int, redirect_end: int) -> bool:
+    """Whether the unquoted ``&`` or ``|`` at *i* belongs to a ``2>&1``, ``<&3``, ``>|`` or ``&>`` redirection, not
+    to a separator. *redirect_end* is the end of the last unquoted, unescaped ``<`` / ``>``."""
+    if command[i] == "&":
+        return redirect_end == i or command.startswith(">", i + 1)
+    return command[i] == "|" and redirect_end == i and command[i - 1] == ">"
+
+
+def _iter_top_level_shell_segments(command: str, *, whole_redirects: bool = False):
+    """Yield top-level command segments in one left-to-right pass. *whole_redirects* keeps the words after a
+    ``2>&1`` in the segment of their command."""
+    start, redirect_end = 0, -1
     for kind, i, j, quote in _scan_shell(command, comments=True):
+        if whole_redirects and kind == "char" and quote is None:
+            if _is_redirect_operator_char(command, i, redirect_end):
+                continue
+            redirect_end = j if command[i] in "<>" else -1
         if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n"):
             if start < i:
                 yield command[start:i]
@@ -1572,12 +1585,11 @@ def _iter_shell_command_word_spans(command: str):
 
 
 def _shell_command_segment(command: str, start: int) -> str:
-    """Bound a candidate to its command, preserving quoted argument bytes. The ``&``/``|`` of a ``2>&1``,
-    ``<&3``, ``>|`` or ``&>`` redirection is part of the command, not a separator."""
+    """Bound a candidate to its command, preserving quoted argument bytes."""
     end = len(command)
     redirect_end = -1  # end of an unquoted, unescaped `<`/`>` (a quoted or escaped one is a literal)
     for kind, i, j, quote in _scan_shell(command, start, subst="uq", brace=True, comments=True):
-        if kind == "char" and quote is None and ((command[i] == "&" and (redirect_end == i or command.startswith(">", j))) or (command[i] == "|" and redirect_end == i and command[i - 1] == ">")):
+        if kind == "char" and quote is None and _is_redirect_operator_char(command, i, redirect_end):
             continue
         redirect_end = j if kind == "char" and quote is None and command[i] in "<>" else -1
         if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n)`"):

@@ -31,6 +31,13 @@ def _nest(command: str, levels: int) -> str:
     "watch --exec -- reboot",
     # -d takes the rest of its bundle as its value: no help, no argv mode.
     "watch -dh reboot",
+    "watch -dn reboot",
+    "watch -dn 1 reboot",
+    "watch -dn $N reboot",
+    "watch -dn -x sh -c 'nice reboot'",
+    "watch -dn 1 -dn 1 reboot",
+    "watch 2>&1 reboot",
+    "su root 2>&1 -c reboot",
     "watch -dx 'date; nice reboot'",
     "su root -h -c reboot",  # a su that stops at the user name hands -h to the shell
     "su -s --help -c reboot",

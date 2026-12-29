@@ -626,7 +626,8 @@ class SQLiteMessageRepository:
     def _read_bounded_page(self, session_id: SessionId, request: TranscriptRead, deadline: Optional[float]) -> TranscriptPage:
         """The page ``_read_page`` returns, its byte count and its rows read in one generation. A display index
         missing a slot is backfilled as an unbounded read does, but outside that generation, which would not see it,
-        and after the count, since it loads the bodies; then both are read again."""
+        and after the count, since it loads the bodies; then both are read again. The backfill counts the rows it
+        walks against the same limit in its own write."""
         holder = self._store.holder()
         backfill = request.view is TranscriptView.DISPLAY and not holder.reads_only()
         for _ in range(_BOUNDED_READ_ATTEMPTS):
@@ -643,7 +644,7 @@ class SQLiteMessageRepository:
                 if not backfill or stored_reads.transcript_display_index_complete(holder, session_id):
                     return self._read_page(session_id, request)
             with _refusals(holder, session_id):
-                backfill = _ensure_display_order(holder, session_id, deadline=deadline)
+                backfill = _ensure_display_order(holder, session_id, deadline=deadline, max_bytes=request.max_bytes)
         raise TransientStoreError(f"the display index of session {str(session_id)!r} kept losing slots during the read")
 
     def _read_page(self, session_id: SessionId, request: TranscriptRead) -> TranscriptPage:

@@ -31,6 +31,7 @@ from persistence.sqlite._state.read_pins import read_deadline
 from persistence.sqlite.conversation import messages as sqlite_messages
 from persistence.sqlite.conversation._store import messages as store_messages
 from persistence_assembly import open_persistence_reader
+from session_rules.turns import STEER_DISPLAY_KIND
 
 SESSION = SessionId("deadline-session")
 # Runs for minutes unless interrupted.
@@ -155,6 +156,61 @@ def test_rows_committed_after_the_byte_count_are_not_in_the_read(store, reading,
     monkeypatch.setattr(sqlite_messages, "transcript_body_bytes", count)
     with pytest.raises(TranscriptTooLarge):
         reading.read_transcript(SESSION, TranscriptRead(max_bytes=128))
+
+
+@pytest.fixture
+def folded(monkeypatch):
+    """The content lengths of the rows the display index backfill loads."""
+    lengths = []
+    real = store_messages._display_dedupe_key
+
+    def key(holder, row):
+        lengths.append(len(row["content"]))
+        return real(holder, row)
+
+    monkeypatch.setattr(store_messages, "_display_dedupe_key", key)
+    return lengths
+
+
+_DISPLAY_128 = TranscriptRead(view=TranscriptView.DISPLAY, max_bytes=128)
+
+
+def test_a_row_committed_before_the_display_backfill_is_refused_before_its_body_loads(store, folded, monkeypatch):
+    _unindexed(store)
+    folded.clear()
+    count = sqlite_messages.transcript_body_bytes
+    other = sqlite3.connect(store.holder().db_path, timeout=5)
+
+    def count_then_commit(*args, **kwargs):
+        counted = count(*args, **kwargs)
+        with other:
+            other.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'assistant', ?, 3.0)",
+                          (SESSION, "y" * 4096))
+        return counted
+
+    monkeypatch.setattr(sqlite_messages, "transcript_body_bytes", count_then_commit)
+    try:
+        with pytest.raises(TranscriptTooLarge) as refused:
+            store.messages.read_transcript(SESSION, _DISPLAY_128)
+    finally:
+        other.close()
+    assert (refused.value.byte_count, refused.value.limit, folded) == (4107, 128, [])
+
+
+def test_a_display_backfill_counts_the_removed_steers_it_walks(store, folded):
+    _unindexed(store)
+    store.holder()._execute_write(lambda conn: conn.execute(
+        "INSERT INTO messages (session_id, role, content, timestamp, active, compacted, display_kind) "
+        "VALUES (?, 'user', ?, 3.0, 0, 0, ?)", (SESSION, "y" * 4096, STEER_DISPLAY_KIND)))
+    folded.clear()
+    with pytest.raises(TranscriptTooLarge) as refused:
+        store.messages.read_transcript(SESSION, _DISPLAY_128)
+    assert (refused.value.byte_count, folded) == (4107, [])
+
+    unbounded = store.messages.read_transcript(SESSION, TranscriptRead(view=TranscriptView.DISPLAY))
+    assert [row.content for row in unbounded] == ["hello", "second"]
+    # The index is there now, so the read no longer walks the steer and only the view counts.
+    assert store.messages.read_transcript(SESSION, _DISPLAY_128) == unbounded
 
 
 @contextmanager

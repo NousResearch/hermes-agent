@@ -786,7 +786,7 @@ class ResumeTooLarge(PersistenceError, ValueError):
 
 
 class TranscriptTooLarge(PersistenceError, ValueError):
-    """A ``TranscriptRead`` with ``max_bytes`` found more stored body bytes in the requested view than the limit, before loading any row; ``byte_count`` is what the store counted."""
+    """A ``TranscriptRead`` with ``max_bytes`` found more stored body bytes than the limit, in the requested view or in the rows a legacy session's display index is first built from, before loading any row; ``byte_count`` is what the store counted."""
 
     def __init__(self, session_id: SessionId, byte_count: int, limit: int) -> None:
         self.session_id, self.byte_count, self.limit = session_id, byte_count, limit
@@ -1017,7 +1017,8 @@ class TranscriptRead:
     ``max_bytes`` refuses the read with ``TranscriptTooLarge`` when the view's stored body bytes (content, tool
     calls and the text sidecars, summed across the lineage when ``include_lineage``) exceed it; it is counted
     before any row loads, so it bounds whole-view reads only (no ``limit``, ``offset``, ``after_id`` or
-    ``before_cursor``). ``deadline_s`` bounds the whole read and raises ``TranscriptReadTimedOut`` past it.
+    ``before_cursor``). A ``DISPLAY`` read that first has to index a legacy session also walks its removed steer
+    rows, and refuses when those rows and the view together exceed it. ``deadline_s`` bounds the whole read and raises ``TranscriptReadTimedOut`` past it.
     A read with either sees one generation of the store.
     """
 

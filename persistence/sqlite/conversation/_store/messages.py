@@ -15,6 +15,8 @@ from session_rules.turns import (
     COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
     restates_inflight_request, sidecar_steer_text, stamp_message_uid, STEER_DISPLAY_KIND,
 )
+from persistence.conversation.messages import TranscriptTooLarge
+from persistence.core.identity import SessionId
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._state.read_pins import interrupted_at
@@ -30,7 +32,9 @@ from persistence.sqlite.conversation._store.compaction_display import (
     _clone_message_rows, carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
     prepare_repaired_replies,
 )
-from persistence.sqlite.conversation._store.display_reconcile import DisplayCheck, check_display_keys, reconcile_display_orders
+from persistence.sqlite.conversation._store.display_reconcile import (
+    DisplayCheck, check_display_keys, reconcile_display_orders, walked_body_bytes,
+)
 from persistence.sqlite.conversation._store.local_lineage import is_overflow_reset
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
@@ -1214,11 +1218,13 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     return [shown[key] for key in keys]
 
 
-def _ensure_display_order(holder: StoreHolder, session_id: str, *, deadline: Optional[float] = None) -> bool:
+def _ensure_display_order(holder: StoreHolder, session_id: str, *, deadline: Optional[float] = None,
+                          max_bytes: Optional[int] = None) -> bool:
     """Backfill one legacy session once, preserving the pre-index display identity exactly. False when the
     index cannot be read: a store without its columns, or missing slots a read may not fill (a read-only store,
     or ``reads_only``: a pinned snapshot would not see them and its page would come back empty). *deadline* (``time.monotonic()``) ends the
-    backfill, which then stores nothing."""
+    backfill, which then stores nothing. *max_bytes* refuses it with ``TranscriptTooLarge``, before it loads a body,
+    when the rows it walks (the displayed ones and removed steers) hold more."""
     with holder._read_ctx() as conn:
         columns = set(_message_column_names(holder, conn))
     if not {"display_order", "display_identity", "message_uid"} <= columns:
@@ -1233,6 +1239,8 @@ def _ensure_display_order(holder: StoreHolder, session_id: str, *, deadline: Opt
         if missing is None:
             return True
         with nullcontext() if deadline is None else interrupted_at(conn, deadline):
+            if max_bytes is not None and (walked := walked_body_bytes(conn, session_id)) > max_bytes:
+                raise TranscriptTooLarge(SessionId(session_id), walked, max_bytes)
             reconcile_display_orders(holder, conn, session_id)
         return True
 

@@ -24,7 +24,7 @@ from persistence.sqlite.conversation._store.messages import (
     _resume_lineage_ids,
     _row_to_message_dict,
 )
-from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
+from persistence.sqlite.conversation._store.messages_sql import ROW_BODY_BYTES_SQL, _lineage_rows_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read
 from persistence.sqlite.conversation._store.stored_reads import (
     _transcript_cursor_slot,
@@ -38,16 +38,6 @@ from persistence.sqlite.conversation._store.tool_preview import (
 )
 
 
-# The stored body bytes a ``max_bytes`` read counts per row: what loading it decodes and returns.
-_ROW_BODY_BYTES_SQL = (
-    "COALESCE(length(CAST(content AS BLOB)), 0) + COALESCE(length(CAST(tool_calls AS BLOB)), 0)"
-    " + COALESCE(length(CAST(api_content AS BLOB)), 0) + COALESCE(length(CAST(reasoning AS BLOB)), 0)"
-    " + COALESCE(length(CAST(reasoning_content AS BLOB)), 0) + COALESCE(length(CAST(reasoning_details AS BLOB)), 0)"
-    " + COALESCE(length(CAST(codex_reasoning_items AS BLOB)), 0)"
-    " + COALESCE(length(CAST(codex_message_items AS BLOB)), 0) + COALESCE(length(CAST(display_metadata AS BLOB)), 0)"
-)
-
-
 def transcript_body_bytes(holder: StoreHolder, session_id: str, *, view: TranscriptView,
                           include_ancestors: bool) -> int:
     """The stored body bytes of every row *view* selects in the session (and its resume lineage with
@@ -56,7 +46,7 @@ def transcript_body_bytes(holder: StoreHolder, session_id: str, *, view: Transcr
     session_ids = (_resume_lineage_ids(holder, session_id, display=view is TranscriptView.DISPLAY)
                    if include_ancestors else [session_id])
     active_clause = _active_clause(view is TranscriptView.ALL, view is TranscriptView.DISPLAY)
-    sql = (f"SELECT COALESCE(SUM({_ROW_BODY_BYTES_SQL}), 0) FROM messages "
+    sql = (f"SELECT COALESCE(SUM({ROW_BODY_BYTES_SQL}), 0) FROM messages "
            f"WHERE session_id IN ({', '.join('?' for _ in session_ids)}){active_clause}")
     row = holder._read_one(sql, tuple(session_ids))
     return int(row[0]) if row is not None else 0

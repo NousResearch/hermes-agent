@@ -66,6 +66,15 @@ def _lineage_rows_sql(columns: str, session_ids, row_filter: str = "") -> str:
             f"WHERE session_id IN ({_placeholders(session_ids)}){row_filter}) ORDER BY id")
 
 
+# The stored body bytes a ``max_bytes`` read counts per row: what loading it decodes and returns.
+ROW_BODY_BYTES_SQL = (
+    "COALESCE(length(CAST(content AS BLOB)), 0) + COALESCE(length(CAST(tool_calls AS BLOB)), 0)"
+    " + COALESCE(length(CAST(api_content AS BLOB)), 0) + COALESCE(length(CAST(reasoning AS BLOB)), 0)"
+    " + COALESCE(length(CAST(reasoning_content AS BLOB)), 0) + COALESCE(length(CAST(reasoning_details AS BLOB)), 0)"
+    " + COALESCE(length(CAST(codex_reasoning_items AS BLOB)), 0)"
+    " + COALESCE(length(CAST(codex_message_items AS BLOB)), 0) + COALESCE(length(CAST(display_metadata AS BLOB)), 0)"
+)
+
 DISPLAY_VISIBLE_SQL = (
     f" AND COALESCE({_sql_json_extract('display_metadata', '$.' + MODEL_ONLY_DISPLAY_METADATA_KEY)}, 0) = 0")
 

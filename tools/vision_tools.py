@@ -592,6 +592,15 @@ def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str
     route accepts images inside tool results. One predicate, so the lane never depends on which
     tool produced the image."""
     from agent.image_routing import decide_image_input_mode
+    from agent.subagent_lifecycle import get_active_subagent_parent
+
+    # The turn's agent may already have learned that this route rejects image
+    # parts in tool messages. Message prep would strip the pixels and leave
+    # vision_analyze's "image loaded" text, so use the text path up front.
+    agent = get_active_subagent_parent()
+    rejected = getattr(agent, "_no_list_tool_content_models", None)
+    if rejected and ((provider or "").strip().lower(), (model or "").strip()) in rejected:
+        return False
     return decide_image_input_mode(provider, model, cfg) == "native" and _accepts_tool_result_images(provider, model, cfg)
 
 

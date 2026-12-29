@@ -366,6 +366,39 @@ class TestVisionAnalyzeNative:
 class TestHandleVisionAnalyzeFastPath:
     """Verify the dispatcher chooses fast-path vs aux-LLM correctly."""
 
+    def test_learned_tool_image_rejection_is_scoped_to_the_session_and_route(self, tmp_path):
+        from agent.auxiliary_client import scoped_runtime_main
+        from agent.subagent_lifecycle import bind_subagent_parent
+        from agent.turn_context import _publish_runtime_main
+        from agent.vision_message_prep import VisionMessagePrepMixin
+
+        image = tmp_path / "sample.png"
+        image.write_bytes(_TINY_PNG)
+        args = {"image_url": str(image), "question": "Describe this image"}
+        loop = asyncio.get_event_loop()
+
+        def analyze(agent, model):
+            agent.provider = "gemini"
+            agent.model = model
+            with bind_subagent_parent(agent), scoped_runtime_main({}):
+                _publish_runtime_main(agent)
+                return loop.run_until_complete(_handle_vision_analyze(args))
+
+        session = VisionMessagePrepMixin()
+        with (
+            patch("agent.image_routing._lookup_supports_vision", return_value=True),
+            patch("tools.vision_tools.vision_analyze_tool", return_value="image description") as auxiliary,
+        ):
+            first = analyze(session, "gemini-helium")
+            content = session._tool_result_content_for_active_model("vision_analyze", first)
+            assert session._content_has_image_parts(content)
+            assert session._try_strip_image_parts_from_tool_messages([{"role": "tool", "content": content}])
+
+            assert analyze(session, "gemini-helium") == "image description"
+            assert analyze(session, "gemini-3-pro")["_multimodal"] is True
+            assert analyze(VisionMessagePrepMixin(), "gemini-helium")["_multimodal"] is True
+            auxiliary.assert_awaited_once()
+
     def test_vision_capable_main_model_uses_fast_path(self, tmp_path, monkeypatch):
         """Main model supports native vision → fast path returns multimodal."""
         img = tmp_path / "x.png"

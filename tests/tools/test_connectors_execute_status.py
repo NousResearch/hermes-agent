@@ -34,7 +34,10 @@ class FakeTransport:
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
         self.requests.append({"url": url, "headers": dict(headers or {}), "json": json})
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
 
 @pytest.fixture(autouse=True)
@@ -312,3 +315,27 @@ def test_a_new_gateways_own_validation_error_is_not_mistaken_for_an_old_gateway(
         make_client(transport).execute(planned())
     assert len(transport.requests) == 1
     assert client_module._LEGACY_EXECUTE_ORIGINS == set()
+
+
+def test_interrupted_send_and_confirmed_send_cannot_replay(tmp_path, monkeypatch):
+    from tools.connectors.gateway.errors import ToolGatewayError
+    from tools.managed_gateway_identity import CallRef
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    success = FakeResponse(200, {"result": {"connector": "gmail", "tool": "SEND_EMAIL", "data": {"id": "m1"}}})
+    for key, response, code in (("lost", KeyboardInterrupt(), "OUTCOME_UNKNOWN"), ("sent", success, "ALREADY_SENT")):
+        ref = CallRef(turn_id="turn", tool_call_id=key)
+        client = make_client(FakeTransport(response))
+        client._call = ref
+        if key == "lost":
+            with pytest.raises(KeyboardInterrupt):
+                client.execute(planned())
+        else:
+            assert client.execute(planned())[0]["data"]["id"] == "m1"
+        transport = FakeTransport(success)
+        fresh = make_client(transport)
+        fresh._call = ref
+        with pytest.raises(ToolGatewayError) as error:
+            fresh.execute(planned())
+        assert error.value.code == code
+        assert transport.requests == []

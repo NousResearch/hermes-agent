@@ -271,6 +271,7 @@ describe('OSC 7577 program resume encoder', () => {
   })
 
   it('reports again after SIGCONT (back in the foreground)', () => {
+    const listeners = process.listenerCount('SIGCONT')
     const probe = mountProbe()
     $programResumeEnabled.set(true)
     patchUiState({ storedSid: 'cont-1' })
@@ -279,11 +280,15 @@ describe('OSC 7577 program resume encoder', () => {
 
     process.emit('SIGCONT', 'SIGCONT')
     probe.settle()
-    expect(probe.writes).toHaveLength(2)
-    expect(decodeArgv(probe.writes[1]!)).toEqual(decodeArgv(probe.writes[0]!))
+    if (process.platform === 'win32') {
+      expect(probe.writes).toHaveLength(1)
+    } else {
+      expect(probe.writes).toHaveLength(2)
+      expect(decodeArgv(probe.writes[1]!)).toEqual(decodeArgv(probe.writes[0]!))
+    }
 
     probe.unmount()
-    expect(process.listenerCount('SIGCONT')).toBe(0)
+    expect(process.listenerCount('SIGCONT')).toBe(listeners)
   })
 
   it('turning display.program_resume off clears the reported record, even right after SIGCONT', () => {

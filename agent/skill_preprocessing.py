@@ -49,11 +49,11 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
     stdout is empty). Failures return an ``[inline-shell ...]`` marker instead
     of raising, so one bad snippet can't wreck the whole skill message."""
     _popen_kwargs = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {}
-    from terminal_backends.local import build_subprocess_env
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("skill_inline_shell", "Inline skill shell"):
         return f"[inline-shell refused: {refusal}]"
     try:
+        from terminal_backends.local import build_subprocess_env
         bash = "bash"
         if IS_WINDOWS:
             # CreateProcess searches System32 before PATH and may pick WSL's
@@ -68,7 +68,7 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
             timeout=max(1, int(timeout)),
             check=False,
             stdin=subprocess.DEVNULL,
-            env=build_subprocess_env(strip_launch_profile=True),  # what a terminal command sees (SECURITY.md §2.3)
+            env=build_subprocess_env(strip_launch_profile=True),  # scrubbed like a terminal command's (SECURITY.md §2.3)
             **_popen_kwargs,
         )
     except subprocess.TimeoutExpired:

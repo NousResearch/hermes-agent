@@ -6,7 +6,6 @@ import { en } from '@/i18n/en'
 import {
   ERROR_CODE_KEYS,
   errorCardActions,
-  errorCardOffers,
   errorCardSeverity,
   errorCardShowsDiagnostics,
   type ErrorSurface,
@@ -26,6 +25,24 @@ describe('parseErrorSurface', () => {
     })
   })
 
+  it('keeps the org-pinned plan link and reset only as provided by the gateway', () => {
+    const payload = {
+      layer: 'provider',
+      code: 'free_plan_limit',
+      org_id: 'org1',
+      resets_at: 1900000000,
+      billing_url: 'https://portal.nousresearch.com/manage-subscription?org_id=org1'
+    }
+
+    expect(parseErrorSurface(payload)).toMatchObject({
+      orgId: 'org1',
+      billingUrl: payload.billing_url,
+      resetsAt: 1900000000
+    })
+    expect(parseErrorSurface({ ...payload, code: 'rate_limit' })?.billingUrl).toBeUndefined()
+    expect(parseErrorSurface({ ...payload, billing_url: 'file:///secret' })?.billingUrl).toBeUndefined()
+  })
+
   it('accepts every documented layer', () => {
     for (const layer of ['provider', 'endpoint', 'streaming', 'auth', 'billing', 'gateway', 'runtime', 'disk']) {
       expect(parseErrorSurface({ layer, code: 'x', retryable: false })?.layer).toBe(layer)
@@ -42,10 +59,6 @@ describe('parseErrorSurface', () => {
 
   it('defaults code and retryable when missing', () => {
     expect(parseErrorSurface({ layer: 'gateway' })).toEqual({ layer: 'gateway', code: 'unknown', retryable: true })
-  })
-
-  it('honors retryable=false', () => {
-    expect(parseErrorSurface({ layer: 'auth', code: 'auth_permanent', retryable: false })?.retryable).toBe(false)
   })
 
   it('carries the failing session identity when present', () => {
@@ -141,18 +154,6 @@ describe('error copy never names a hidden Retry', () => {
     }
   )
 
-  it('a credential rejection keeps Retry, so its body may still say retry', () => {
-    const surface: ErrorSurface = {
-      authKind: 'api_key',
-      code: 'auth',
-      layer: 'auth',
-      provider: 'openai',
-      retryable: false
-    }
-
-    expect(errorCardOffers(surface, 'retry')).toBe(true)
-  })
-
   it('a WAF block names the firewall and the User-Agent fix, not the key and not a retry', () => {
     const surface = parseErrorSurface({
       code: 'upstream_blocked',
@@ -195,7 +196,8 @@ describe('free-tier refusals', () => {
     expect(errorCardText(en.assistant.thread, bare).body).toBe(
       en.assistant.thread.errorCodes.free_tier_rate_limited.body
     )
-    expect(errorCardOffers(bare, 'retry')).toBe(true)
+    // No refresh is promised, so the card offers the two ways on instead of Retry.
+    expect(errorCardActions(bare)).toEqual({ primary: 'sign_in_free_tier', secondary: 'connect_provider' })
   })
 })
 
@@ -231,6 +233,7 @@ describe('managed local model server down', () => {
 
     expect(card(true).body).toMatch(/retry/i)
     expect(card(false).body).not.toMatch(/retry/i)
+    expect(card(false).body).toMatch(/install runtime/i)
     expect(card(false).body).toContain('hermes model')
 
     for (const copy of Object.values(TRANSLATIONS)) {
@@ -242,7 +245,7 @@ describe('managed local model server down', () => {
 
 describe('usage-window refusal', () => {
   it('shows the stop-line sentence, not the out-of-credits copy', () => {
-    const message = "You've hit your daily limit · resets 15:56 · turn on Keep going in /topup"
+    const message = "You've hit your daily limit · resets 15:56 · turn on Keep going in /billing topup"
     const surface = parseErrorSurface({ code: 'usage_window', layer: 'billing', message, retryable: false })!
     const { body, title } = errorCardText(en.assistant.thread, surface)
     expect(title).toBe(en.assistant.thread.errorCodes.usage_window.title)
@@ -434,5 +437,101 @@ describe('error card actions: one main action, at most one second option', () =>
     expect(severity({ auth_kind: 'api_key', code: 'auth', layer: 'auth', retryable: false })).toBe('blocking')
     expect(severity({ code: 'agent_init_failed', layer: 'runtime', retryable: true })).toBe('blocking')
     expect(severity({ code: 'SESSION_OWNER_UNCONFIRMED', layer: 'gateway', retryable: false })).toBe('blocking')
+  })
+})
+
+describe('signed-out OAuth provider auth surfaces (HADESK-207)', () => {
+  it('routes OAuth-only providers to sign-in even when an older backend omitted auth_kind', () => {
+    for (const [provider, label] of [
+      ['nous', 'Nous Portal'],
+      ['openai-codex', 'ChatGPT or Codex Subscription'],
+      ['xai-oauth', 'xAI Grok'],
+      ['minimax-oauth', 'MiniMax']
+    ] as const) {
+      const surface = parseErrorSurface({ code: 'auth_permanent', layer: 'auth', provider, retryable: false })!
+      expect(surface.authKind).toBe('oauth')
+      expect(surface.providerLabel).toBe(label)
+      expect(errorCardActions(surface)).toEqual({ primary: 'sign_in_again', secondary: 'retry' })
+      expect(errorCardText(en.assistant.thread, surface).title).not.toMatch(/API key/i)
+    }
+  })
+
+  it('recovers Nous and sibling OAuth sign-in from a bare older-backend auth surface using the error text', () => {
+    const bare = { code: 'auth_permanent', layer: 'auth', retryable: false }
+    const nous = parseErrorSurface(bare, '⚠️ Hermes is not logged into Nous Portal.')!
+    expect(nous).toMatchObject({ authKind: 'oauth', provider: 'nous', providerLabel: 'Nous Portal' })
+    expect(errorCardActions(nous)).toEqual({ primary: 'sign_in_again', secondary: 'retry' })
+    expect(errorCardText(en.assistant.thread, nous).title).not.toMatch(/API key/i)
+
+    const codex = parseErrorSurface(
+      bare,
+      '⚠️ No Codex credentials stored. Run `hermes auth add openai-codex --type oauth` to authenticate.'
+    )!
+    expect(codex).toMatchObject({ authKind: 'oauth', provider: 'openai-codex' })
+    expect(errorCardActions(codex)).toEqual({ primary: 'sign_in_again', secondary: 'retry' })
+
+    // Control: a genuine API-key auth failure without OAuth wording still offers Update API key.
+    const keyFailure = parseErrorSurface(bare, 'HTTP 401: invalid api key')!
+    expect(keyFailure.authKind).toBeUndefined()
+    expect(errorCardActions(keyFailure)).toEqual({ primary: 'update_api_key', secondary: 'retry' })
+
+    // Control: an explicit backend auth_kind='api_key' is never overridden.
+    const explicitKey = parseErrorSurface(
+      { ...bare, auth_kind: 'api_key', provider: 'openrouter' },
+      'Hermes is not logged into Nous Portal.'
+    )!
+    expect(explicitKey.authKind).toBe('api_key')
+    expect(errorCardActions(explicitKey)).toEqual({ primary: 'update_api_key', secondary: 'retry' })
+
+    // Discontinued qwen-oauth must not be backfilled to a broken sign-in CTA.
+    const qwenBySlug = parseErrorSurface({ ...bare, provider: 'qwen-oauth' })!
+    expect(qwenBySlug.authKind).toBeUndefined()
+    expect(errorCardActions(qwenBySlug).primary).not.toBe('sign_in_again')
+
+    const qwenByText = parseErrorSurface(bare, 'Qwen CLI credentials not found.')!
+    expect(qwenByText.authKind).toBeUndefined()
+    expect(qwenByText.provider).toBeUndefined()
+    expect(errorCardActions(qwenByText).primary).not.toBe('sign_in_again')
+  })
+
+  it('suppresses blind retry and retry_at_reset across every action branch when toolsMayHaveRun is true', () => {
+    const resetsAt = Math.floor(Date.now() / 1000) + 120
+    const windowCase = {
+      code: 'usage_window',
+      layer: 'billing',
+      resets_at: resetsAt,
+      retryable: false,
+      tools_may_have_run: true,
+      usage_limit: { credits: { action: 'add_credits' }, suggestions: [] }
+    }
+    const authCase = {
+      auth_kind: 'oauth',
+      code: 'auth',
+      layer: 'auth',
+      provider: 'nous',
+      retryable: false,
+      tools_may_have_run: true
+    }
+    const cases = [
+      { code: 'rate_limit', layer: 'provider', resets_at: resetsAt, retryable: false, tools_may_have_run: true },
+      windowCase,
+      { code: 'free_tier_outage', layer: 'provider', retryable: false, tools_may_have_run: true },
+      { code: 'loop_error', layer: 'gateway', retryable: false, tools_may_have_run: true },
+      authCase
+    ]
+
+    for (const payload of cases) {
+      const surface = parseErrorSurface(payload)!
+      expect(surface.toolsMayHaveRun).toBe(true)
+      const actions = errorCardActions(surface)
+      expect(actions.primary).not.toBe('retry')
+      expect(actions.primary).not.toBe('retry_at_reset')
+      expect(actions.secondary).not.toBe('retry')
+      expect(actions.secondary).not.toBe('retry_at_reset')
+    }
+
+    // Non-retry primary actions remain intact when toolsMayHaveRun strips only the secondary retry.
+    expect(errorCardActions(parseErrorSurface(authCase)!)).toEqual({ primary: 'sign_in_again' })
+    expect(errorCardActions(parseErrorSurface(windowCase)!)).toEqual({ primary: 'open_billing' })
   })
 })

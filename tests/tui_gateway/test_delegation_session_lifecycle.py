@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import tools.async_delegation as ad
+import agent.subagents.background as ad
 from persistence.conversation.sessions import SessionRecord
 from tui_gateway.server import (
     _finalize_session,
@@ -144,7 +144,7 @@ class TestFinalizeInterruptsOwnDelegations:
         persistence = MagicMock()
         persistence.sessions.get.return_value = _record(source="tui")
 
-        with patch("tools.async_delegation.interrupt_for_session") as mock_int, \
+        with patch("agent.subagents.background.interrupt_for_session") as mock_int, \
                 patch("tui_gateway.server._persistence_for", _persistence_for_yielding(persistence)):
             _finalize_session(self._make_session(), end_reason="tui_close")
 
@@ -162,7 +162,7 @@ class TestFinalizeInterruptsOwnDelegations:
         persistence = MagicMock()
         persistence.sessions.get.return_value = _record(source="telegram")
 
-        with patch("tools.async_delegation.interrupt_for_session") as mock_int, \
+        with patch("agent.subagents.background.interrupt_for_session") as mock_int, \
                 patch("tui_gateway.server._persistence_for", _persistence_for_yielding(persistence)):
             _finalize_session(
                 self._make_session(session_key="agent:main:telegram:dm:123", sid="tab9"),

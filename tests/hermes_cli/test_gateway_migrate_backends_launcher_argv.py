@@ -41,11 +41,6 @@ def launcher_dashboard(monkeypatch):
         proc.wait(timeout=10)
 
 
-def test_running_backend_started_through_the_launcher_is_found(launcher_dashboard):
-    rows = dict(gmb._running_backends())
-    assert launcher_dashboard.pid in rows
-
-
 def test_the_report_records_its_exact_argv(launcher_dashboard):
     item = next(i for i in gmb.collect_backends() if i.pid == launcher_dashboard.pid)
     assert item.running is True

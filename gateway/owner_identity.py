@@ -47,8 +47,8 @@ _BUNDLED_LOGINS = frozenset({'basic', 'nous', 'self-hosted', 'session-token', 's
 def _login_provider(provider: str) -> bool:
     if provider in _BUNDLED_LOGINS:
         return True
-    from hermes_cli.dashboard_auth.registry import list_session_providers
-    return any(p.name == provider for p in list_session_providers())
+    from hermes_cli.dashboard_auth.registry import list_session_entries
+    return any(entry.name == provider for entry in list_session_entries())
 
 
 def same_owner(stored, subject) -> bool:

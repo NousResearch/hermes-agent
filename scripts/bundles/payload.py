@@ -17,17 +17,17 @@ if str(ROOT) not in sys.path:
 
 
 # Snapshot dirs the sealed agent payload never reads, except
-# SNAPSHOT_RUNTIME_TREES. Tests, docs and CI definitions never ship; the
-# frontend/desktop sources and build scripts are prebuilt by CI into staged
-# products (AgentInputs.frontends) — a sealed payload never re-enters the
-# source-build graph (is_bundled_payload routes updates to the channel
-# updater), and linux_desktop_entry degrades to the themed icon when
-# apps/desktop/assets is absent. Excluded here means: not packaged, not
-# compiled, not baked. Frontend product staging (scripts/bundles/stage.py)
-# needs its full tree and passes no exclusions.
+# SNAPSHOT_RUNTIME_TREES. Tests, docs, CI definitions and contributor
+# attribution metadata never ship; the frontend/desktop sources and build
+# scripts are prebuilt by CI into staged products (AgentInputs.frontends) — a
+# sealed payload never re-enters the source-build graph (is_bundled_payload
+# routes updates to the channel updater), and linux_desktop_entry degrades to
+# the themed icon when apps/desktop/assets is absent. Excluded here means: not
+# packaged, not compiled, not baked. Frontend product staging
+# (scripts/bundles/stage.py) needs its full tree and passes no exclusions.
 INERT_SNAPSHOT_DIRS = (
     "tests", "tests-js", "website", "evals", ".github", "nix", "docker",
-    "apps", "ui-tui", "web", "scripts",
+    "apps", "ui-tui", "web", "scripts", "contributors",
 )
 # The WhatsApp adapter reads scripts/whatsapp-bridge/bridge.js at runtime.
 # The rest of scripts/ stays out; this tree is archived back in after the exclude.
@@ -52,8 +52,13 @@ def _revision_has_path(repo: Path, ref: str, path: str) -> bool:
 
 
 def _write_git_archive(repo: Path, ref: str, archive: Path, paths: list[str]) -> None:
+    # git archive applies checkout eol conversion. Git for Windows sets
+    # core.autocrlf=true system-wide, which would rewrite every text file
+    # lacking an eol attribute to CRLF: the payload must carry the
+    # revision's bytes (plus .gitattributes rules), not builder config.
     subprocess.run(
-        ["git", "archive", "--format=tar", "--output", str(archive), ref, "--", *paths],
+        ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+         "archive", "--format=tar", "--output", str(archive), ref, "--", *paths],
         cwd=repo, check=True, timeout=600)
 
 
@@ -103,6 +108,7 @@ def _discard_build_locks(root: Path) -> None:
 
 
 def record_tools(root: Path, lock_path: Path, target: str, entries: dict[str, str]) -> None:
+    from pm.artifact_mirror import resolve_artifacts
     from pm.lock import Facts, Lockfile
     from pm.registry import get_package
     from pm.store import tree_digest
@@ -111,7 +117,7 @@ def record_tools(root: Path, lock_path: Path, target: str, entries: dict[str, st
     facts, lock = Facts(_payload_file(root, "tools/facts.json")), Lockfile(lock_path)
     for name, entry_name in entries.items():
         entry = store / entry_name
-        version, artifacts = lock.version(name), lock.artifacts(name, target)
+        version, artifacts = lock.version(name), resolve_artifacts(lock.artifacts(name, target), target)
         if not entry.is_dir() or not version or not artifacts:
             raise ValueError(f"incomplete payload tool: {name}")
         facts.record(name, version, entry_name, get_package(name).env(entry, target), store,

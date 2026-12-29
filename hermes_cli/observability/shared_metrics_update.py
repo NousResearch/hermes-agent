@@ -290,11 +290,11 @@ def update_receipt_fields(receipt: dict[str, Any]) -> tuple[dict[str, str], list
     }
     if run["outcome"] == "refused" and not stages:
         run["failed_stage"] = "none"
-    stage_rows = [
+    stage_rows: list[dict[str, str]] = [
         {
             "duration_bucket": update_duration_bucket(stage["duration_ms"]),
-            "outcome": stage.get("outcome") if stage.get("outcome") in {"success", "failed", "skipped"} else "failed",
-            "stage": stage["name"],
+            "outcome": str(stage.get("outcome")) if stage.get("outcome") in {"success", "failed", "skipped"} else "failed",
+            "stage": str(stage["name"]),
         }
         for stage in stages
     ]
@@ -424,15 +424,18 @@ def report_pending_updates() -> None:
 
 def desktop_update_fields(
     *, outcome: Any, failed_stage: Any, duration_ms: Any, mechanism: Any, from_commit_date: Any = None,
+    failure_class: Any = None,
 ) -> dict[str, str]:
     """hermes.update.run dims for a Desktop packaged self-update (RPC-reported)."""
     from .shared_metrics_contract import (
-        DESKTOP_UPDATE_STAGES, UPDATE_OUTCOMES, update_duration_bucket, version_age_bucket,
+        DESKTOP_UPDATE_STAGES, UPDATE_FAILURE_CLASSES, UPDATE_OUTCOMES, update_duration_bucket, version_age_bucket,
     )
 
     outcome_value = str(outcome or "").strip().lower()
     outcome_value = outcome_value if outcome_value in UPDATE_OUTCOMES else "failed"
     stage = str(failed_stage or "").strip().lower()
+    reason = str(failure_class or "").strip().lower()
+    reason = reason if reason in UPDATE_FAILURE_CLASSES - {"none"} else "unknown"  # older Desktops send none
     commit = _epoch(from_commit_date)
     # Desktop sends seconds since epoch (install stamp commitDate); age is measured now.
     age_ms = None if commit is None else (time.time() - commit) * 1000
@@ -444,8 +447,7 @@ def desktop_update_fields(
         "kind": "desktop",
         "outcome": outcome_value,
         # ---- iuf c1 ----
-        # The Desktop RPC carries a stage, never a reason.
-        "failure_class": "unknown" if outcome_value in {"failed", "refused"} else "none",
+        "failure_class": reason if outcome_value in {"failed", "refused"} else "none",
         # ---- end iuf c1 ----
     }
 

@@ -6,7 +6,7 @@ import os from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { test, vi } from 'vitest'
 
-import { azureConfigFromEnv, azureSignFile, shouldSignFile } from './sign-msix.mjs'
+import { azureSignFile, shouldSignFile } from './sign-msix.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -48,32 +48,6 @@ test('shouldSignFile rejects every non-package file the hook is asked to sign', 
   assert.equal(shouldSignFile('release/Hermes-0.17.0-win32-arm64.msixupload'), false)
   assert.equal(shouldSignFile('release/Hermes-0.17.0-win32-arm64.dll'), false)
   assert.equal(shouldSignFile(''), false)
-})
-
-test('azureConfigFromEnv composes the Azure signing config from the environment', () => {
-  assert.deepEqual(
-    azureConfigFromEnv({
-      AZURE_SIGN_ENDPOINT: 'https://cus.codesigning.azure.net',
-      AZURE_SIGN_ACCOUNT: 'codesign2',
-      AZURE_SIGN_PROFILE: 'hermesagent',
-      AZURE_SIGN_PUBLISHER: 'CN=Nous Research Inc.'
-    }),
-    {
-      type: 'azure',
-      endpoint: 'https://cus.codesigning.azure.net',
-      codeSigningAccountName: 'codesign2',
-      certificateProfileName: 'hermesagent',
-      publisherName: 'CN=Nous Research Inc.'
-    }
-  )
-  // Missing vars stay undefined — the manager's ctor handles that.
-  assert.deepEqual(azureConfigFromEnv({}), {
-    type: 'azure',
-    endpoint: undefined,
-    codeSigningAccountName: undefined,
-    certificateProfileName: undefined,
-    publisherName: undefined
-  })
 })
 
 test('azureSignFile calls the real supplier through a prepared local toolset', async () => {

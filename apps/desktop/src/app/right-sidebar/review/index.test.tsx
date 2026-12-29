@@ -1,18 +1,31 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $panesFlipped } from '@/store/layout'
 import {
+  $reviewDetectedRepos,
   $reviewDiff,
+  $reviewDiffFromTurn,
   $reviewDiffLoading,
+  $reviewFallbackMode,
   $reviewFiles,
   $reviewIsRepo,
   $reviewLoading,
+  $reviewNewFolders,
+  $reviewOpen,
   $reviewScope,
-  $reviewSelectedPath
+  $reviewScopeCwd,
+  $reviewScopeSource,
+  $reviewScopeTarget,
+  $reviewSelectedPath,
+  $reviewTotal,
+  requestRevert
 } from '@/store/review'
+import { $cronSessions, $currentCwd, $selectedStoredSessionId, $sessions } from '@/store/session'
 
 import { ReviewPane } from './index'
 
@@ -36,19 +49,35 @@ function renderPane() {
 describe('ReviewPane header gating', () => {
   beforeEach(() => {
     $panesFlipped.set(false)
+    $reviewOpen.set(false)
+    $currentCwd.set('/repo-a')
+    $reviewScopeCwd.set(null)
+    $reviewScopeSource.set('session')
+    $reviewDetectedRepos.set([])
     $reviewFiles.set([file('a.ts')])
     $reviewIsRepo.set(true)
     $reviewLoading.set(false)
     $reviewDiff.set(null)
+    $reviewDiffFromTurn.set(false)
     $reviewDiffLoading.set(false)
+    $reviewFallbackMode.set(false)
     $reviewSelectedPath.set(null)
     $reviewScope.set('uncommitted')
   })
 
   afterEach(() => {
     cleanup()
+    $reviewOpen.set(false)
     $reviewFiles.set([])
     $reviewScope.set('uncommitted')
+    $reviewScopeCwd.set(null)
+    $reviewScopeSource.set('session')
+    $reviewDetectedRepos.set([])
+    $reviewFallbackMode.set(false)
+    $reviewDiffFromTurn.set(false)
+    $reviewSelectedPath.set(null)
+    $reviewDiff.set(null)
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
   it('enables stage-all / revert-all under the uncommitted scope', () => {
@@ -65,6 +94,28 @@ describe('ReviewPane header gating', () => {
 
     expect((screen.getByLabelText('Stage all') as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByLabelText('Revert all') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('says how much Revert all discards, and when the list is not every change', () => {
+    $reviewFiles.set([file('a.ts'), { ...file('env/'), status: '?' }])
+    $reviewTotal.set(2011)
+    $reviewNewFolders.set(3)
+    renderPane()
+
+    expect(screen.getByText(/Showing 2 of 2011 changes/)).toBeTruthy()
+
+    fireEvent.click(screen.getByLabelText('Revert all'))
+
+    expect(screen.getByText('Discards 2011 changes, including 3 new folders and everything inside.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    act(() => requestRevert('env/'))
+
+    expect(screen.getByText(/This whole folder is new\. Delete it and everything inside\?/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    $reviewTotal.set(0)
+    $reviewNewFolders.set(0)
   })
 
   it('renders the three scope tabs and switches scope on selection', () => {
@@ -87,5 +138,145 @@ describe('ReviewPane header gating', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Uncommitted' }))
 
     expect($reviewScope.get()).toBe('uncommitted')
+  })
+
+  it('hides git repo chrome and empty scope tabs when cwd is not a git repo', () => {
+    $reviewIsRepo.set(false)
+    $reviewFallbackMode.set(false)
+    $reviewFiles.set([])
+
+    renderPane()
+
+    expect(screen.getByText('Not a git repository')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Uncommitted' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Branch' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Last turn' })).toBeNull()
+    expect(screen.queryByLabelText('Stage all')).toBeNull()
+  })
+
+  it('renders captured turn diff read-only in FileDiffPanel without git scope tabs on non-repo fallback', () => {
+    $reviewIsRepo.set(false)
+    $reviewFallbackMode.set(true)
+    $reviewDiffFromTurn.set(true)
+    $reviewFiles.set([file('/home/user/.hermes/config.yaml')])
+    $reviewSelectedPath.set('/home/user/.hermes/config.yaml')
+    $reviewDiff.set('@@ -1 +1 @@\n-old_value\n+new_value')
+
+    const { container } = renderPane()
+
+    // No empty git tabs or working-tree commit controls for a non-repo turn diff.
+    expect(screen.queryByRole('button', { name: 'Uncommitted' })).toBeNull()
+    expect(screen.queryByLabelText('Stage all')).toBeNull()
+    expect(screen.queryByText('Commit')).toBeNull()
+
+    // Clearly labeled as a read-only turn diff and renders the diff panel.
+    expect(container.querySelector('[data-slot="review-turn-diff-badge"]')?.textContent).toBe('Turn diff · Read-only')
+    expect(container.querySelector('[data-slot="file-diff-panel"]')).not.toBeNull()
+    expect(screen.getByText(/Read-only turn diff/)).toBeTruthy()
+  })
+
+  it('shows active repo/worktree name and lets the user return to session cwd or switch repos', () => {
+    const list = vi.fn(async () => ({ base: null, files: [] }))
+
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      git: {
+        review: {
+          diff: vi.fn(async () => ''),
+          list,
+          revParse: vi.fn(async () => null),
+          shipInfo: vi.fn(async () => ({ ghReady: false, pr: null }))
+        }
+      },
+      gitRoot: vi.fn(async (p: string) => p)
+    }
+
+    $currentCwd.set('/home/user/repo-a')
+    $reviewScopeCwd.set('/home/user/worktrees/feat-b')
+    $reviewScopeSource.set('turn')
+    $reviewDetectedRepos.set(['/home/user/worktrees/feat-b', '/home/user/repo-c'])
+
+    renderPane()
+
+    // Repo bar shows the active worktree name and offers a repo switcher + return button.
+    const switcher = screen.getByRole('button', { name: /Switch repository: feat-b/ })
+    expect(switcher).toBeTruthy()
+
+    // Switch to another detected repo via the dropdown.
+    fireEvent.keyDown(switcher, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('menuitem', { name: /repo-c/ }))
+    expect($reviewScopeCwd.get()).toBe('/home/user/repo-c')
+
+    // Return to the chat folder via the one-click return button.
+    fireEvent.click(screen.getByLabelText('Return to chat folder'))
+    expect($reviewScopeCwd.get()).toBeNull()
+    expect($reviewScopeSource.get()).toBe('session')
+  })
+})
+
+describe('ReviewPane pinned chat', () => {
+  beforeEach(() => {
+    $reviewFiles.set([file('a.ts')])
+    $reviewIsRepo.set(true)
+    $reviewLoading.set(false)
+    $selectedStoredSessionId.set('chat-a')
+    $sessions.set([
+      { id: 'chat-a', title: 'Chat A repo-a' } as never,
+      { id: 'chat-b', title: 'Chat B repo-b' } as never
+    ])
+    $reviewOpen.set(true)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $reviewOpen.set(false)
+    $reviewScopeTarget.set('main')
+    $layoutTree.set(null)
+    $sessions.set([])
+    $cronSessions.set([])
+    $selectedStoredSessionId.set(null)
+  })
+
+  const focus = (pane: string) => {
+    $layoutTree.set(group(['workspace', 'session-tile:chat-b'], { active: pane, id: 'pinned-main' }))
+    noteActiveTreeGroup('pinned-main')
+  }
+
+  // A Review opened for a split chat stays on that chat when focus moves back to the main chat
+  // (the pin is deliberate); the header says whose diff is on screen.
+  it('names the chat it belongs to while another chat is focused, and nothing while it is focused', () => {
+    $reviewScopeTarget.set('tile:chat-b')
+    focus('workspace')
+    const { container } = renderPane()
+
+    expect(container.querySelector('[data-slot="review-pinned-chat"]')?.textContent).toBe('Pinned to Chat B repo-b')
+
+    cleanup()
+    focus('session-tile:chat-b')
+    const again = renderPane()
+
+    expect(again.container.querySelector('[data-slot="review-pinned-chat"]')).toBeNull()
+  })
+
+  // A fresh main-chat draft has no stored id yet; it is still not the chat the pane belongs to.
+  it('names the pane chat while a main-chat draft is focused', () => {
+    $selectedStoredSessionId.set(null)
+    $reviewScopeTarget.set('tile:chat-b')
+    focus('workspace')
+    const { container } = renderPane()
+
+    expect(container.querySelector('[data-slot="review-pinned-chat"]')?.textContent).toBe('Pinned to Chat B repo-b')
+  })
+
+  // The title comes from every loaded slice, not only recents (a cron or messaging chat can own it).
+  it('finds the title of a chat outside the recents list', () => {
+    $sessions.set([{ id: 'chat-a', title: 'Chat A repo-a' } as never])
+    $cronSessions.set([{ id: 'chat-b', title: 'Nightly cron repo-b' } as never])
+    $reviewScopeTarget.set('tile:chat-b')
+    focus('workspace')
+    const { container } = renderPane()
+
+    expect(container.querySelector('[data-slot="review-pinned-chat"]')?.textContent).toBe(
+      'Pinned to Nightly cron repo-b'
+    )
   })
 })

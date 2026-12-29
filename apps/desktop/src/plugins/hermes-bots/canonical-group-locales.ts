@@ -4,6 +4,8 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   members: string
   roomStopped: string
   roomDisbanded: string
+  memberAdded: string
+  memberRemoved: string
   authorityLost: string
   workLimitReached: string
   turnFailed: string
@@ -60,6 +62,9 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   composerPlaceholder: string
   groupDetails: string
   stopGroup: string
+  /** The room Stop's visible word. It must appear inside `stopGroup`, the button's accessible
+   *  name, so speech control can select it by what it shows (the core `stop` word does not, in ru). */
+  stopShort: string
   pendingApproval: string
   pendingRetry: string
   pendingDiscard: string
@@ -153,10 +158,24 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   peerNotJoined: string
   peerRejoin: string
   peerAway: string
+  peerUpdateFirst: string
+  peerAttention: string
+  peerSignIn: string
+  peerMachineRemoved: string
+  peerJoinPaused: string
+  peerAttentionBadge: string
+  peerConnecting: string
+  peerOffline: string
+  peerOfflineUnnamed: string
+  peerBack: string
+  peerWaiting: string
   peerRetryFailed: string
   peerJoinConnect: string
   peerStartWithout: string
   peerStartWithoutConfirm: string
+  deleteGroupChat: string
+  moreActions: string
+  noPurpose: string
 }
 
 export const CANONICAL_GROUP_LOCALES = {
@@ -164,6 +183,8 @@ export const CANONICAL_GROUP_LOCALES = {
     ...GROUP_REASON_LOCALES["en"],
     roomStopped: 'Stop requested',
     roomDisbanded: 'Group disbanded',
+    memberAdded: '{name} was added to the group chat',
+    memberRemoved: '{name} was removed from the group chat',
     authorityLost: 'Group ownership changed',
     workLimitReached: 'Group work limit reached',
     turnFailed: 'Turn failed',
@@ -221,6 +242,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Message the group — @mention to assign',
     groupDetails: 'Group details',
     stopGroup: 'Stop the group',
+    stopShort: 'Stop',
     pendingApproval: '{name} is asking for approval. You decide.',
     pendingRetry: '{name}’s turn has not finished. Retry it?',
     pendingDiscard: 'Discard {name}’s turn? Work already done will not be undone.',
@@ -313,15 +335,31 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: '{name} hasn’t joined this group chat yet.',
     peerRejoin: '{name}’s access to this group chat ended. To invite it again, use Retry from a Desktop connected to its computer.',
     peerAway: '{name}’s computer could not be reached. The next message to it will try again.',
+    peerUpdateFirst: 'Hermes on {connection} is too old to join without setup. Update Hermes there, then check again. Without the update: {reason}',
+    peerAttention: '{name} can’t answer until someone checks Hermes on its computer. Make sure it is signed in and up to date there, then choose Retry.',
+    peerSignIn: 'The computer running this group chat is no longer signed in to {name}’s computer. Sign in to it again there, under Machines in Settings, then choose Retry.',
+    peerMachineRemoved: '{name}’s computer is no longer saved on the computer running this group chat. Add it there again, under Machines in Settings, then choose Retry.',
+    peerJoinPaused: '{name} can’t answer yet. {reason}',
+    peerAttentionBadge: 'needs attention',
+    peerConnecting: 'Connecting to {name}…',
+    peerOffline: '{name} on {machine} is offline. It will answer when {machine} is back.',
+    peerOfflineUnnamed: '{name} is offline. It will answer when its computer is back.',
+    peerBack: '{name} is back online. Waiting messages will be answered.',
+    peerWaiting: 'Messages waiting: {count}.',
     peerRetryFailed: 'We couldn’t reconnect {name}. Check that Hermes is running on its computer, then try again.',
     peerJoinConnect: '{name} hasn’t joined: connect to the computer it runs on, then choose Retry.',
     peerStartWithout: 'Start new group chat without {name}',
-    peerStartWithoutConfirm: 'A new group chat starts with the other bots. The original ends only after they all join and every original member confirms Stop and access revocation. If either step fails, both group chats stay. Earlier messages aren’t copied. Using this action again after creation makes another group chat.'
+    peerStartWithoutConfirm: 'A new group chat starts with the other bots. The original ends only after they all join and every original member confirms Stop and access revocation. If either step fails, both group chats stay. Earlier messages aren’t copied. Using this action again after creation makes another group chat.',
+    deleteGroupChat: 'Delete group chat…',
+    moreActions: 'More actions',
+    noPurpose: 'Add a purpose or shared notes'
   },
   ja: {
     ...GROUP_REASON_LOCALES["ja"],
     roomStopped: '停止を要求しました',
     roomDisbanded: 'グループが解散しました',
+    memberAdded: '{name} がグループチャットに追加されました',
+    memberRemoved: '{name} がグループチャットから外されました',
     authorityLost: 'グループの管理元が変更されました',
     workLimitReached: 'グループの作業上限に達しました',
     turnFailed: 'ターンに失敗しました',
@@ -379,6 +417,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'グループにメッセージ — @メンションで担当を指名',
     groupDetails: 'グループの詳細',
     stopGroup: 'グループを停止',
+    stopShort: '停止',
     pendingApproval: '{name} が承認を求めています。判断してください。',
     pendingRetry: '{name} のターンはまだ完了していません。再試行しますか？',
     pendingDiscard: '{name} のターンを破棄しますか？すでに行われた作業は元に戻りません。',
@@ -471,15 +510,31 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: '{name} はまだこのグループチャットに参加していません。',
     peerRejoin: '{name} のこのグループチャットへのアクセス期限が切れました。再招待するには、そのコンピューターに接続された Desktop から「再試行」を選んでください。',
     peerAway: '{name} のコンピューターに接続できませんでした。次にそのメンバーにメッセージを送ると、もう一度接続を試みます。',
+    peerUpdateFirst: '{connection} の Hermes は古いため、設定なしでは参加できません。そこで Hermes を更新してから、もう一度確認してください。更新しない場合: {reason}',
+    peerAttention: '{name} のコンピューターで Hermes を確認するまで、{name} は応答できません。そこでサインイン済みで最新の状態であることを確認してから、「再試行」を選んでください。',
+    peerSignIn: 'このグループチャットを実行しているコンピューターは、{name} のコンピューターからサインアウトされています。実行元の設定の「マシン」でもう一度サインインしてから、「再試行」を選んでください。',
+    peerMachineRemoved: '{name} のコンピューターは、このグループチャットを実行しているコンピューターの保存先からなくなっています。実行元の設定の「マシン」でもう一度追加してから、「再試行」を選んでください。',
+    peerJoinPaused: '{name} はまだ応答できません。{reason}',
+    peerAttentionBadge: '対応が必要',
+    peerConnecting: '{name} に接続しています…',
+    peerOffline: '{machine} の {name} はオフラインです。{machine} が復帰すると応答します。',
+    peerOfflineUnnamed: '{name} はオフラインです。コンピューターが復帰すると応答します。',
+    peerBack: '{name} がオンラインに戻りました。待機中のメッセージに応答します。',
+    peerWaiting: '待機中のメッセージ: {count}。',
     peerRetryFailed: '{name} に再接続できませんでした。そのコンピューターで Hermes が起動していることを確認してから、もう一度お試しください。',
     peerJoinConnect: '{name} はまだ参加していません。それが動いているコンピューターに接続してから、「再試行」を選んでください。',
     peerStartWithout: '{name} を除いて新しいグループチャットを始める',
-    peerStartWithoutConfirm: 'ほかのボットで新しいグループチャットを作成します。全員が参加し、元の全メンバーの停止とアクセス取り消しが確認されてから、元のチャットを終了します。どちらかが失敗した場合は両方を保持します。以前のメッセージはコピーされません。 作成後にこの操作をもう一度行うと、別のグループチャットが作成されます。'
+    peerStartWithoutConfirm: 'ほかのボットで新しいグループチャットを作成します。全員が参加し、元の全メンバーの停止とアクセス取り消しが確認されてから、元のチャットを終了します。どちらかが失敗した場合は両方を保持します。以前のメッセージはコピーされません。 作成後にこの操作をもう一度行うと、別のグループチャットが作成されます。',
+    deleteGroupChat: 'グループチャットを削除…',
+    moreActions: 'その他の操作',
+    noPurpose: '目的や共有メモを追加'
   },
   zh: {
     ...GROUP_REASON_LOCALES["zh"],
     roomStopped: '已请求停止',
     roomDisbanded: '群组已解散',
+    memberAdded: '{name} 已被添加到群聊',
+    memberRemoved: '{name} 已从群聊中移除',
     authorityLost: '群组管理端已更改',
     workLimitReached: '已达到群组工作上限',
     turnFailed: '回合失败',
@@ -537,6 +592,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: '发消息给群组 — @提及以指派',
     groupDetails: '群组详情',
     stopGroup: '停止群组',
+    stopShort: '停止',
     pendingApproval: '{name} 正在请求批准，由你决定。',
     pendingRetry: '{name} 的回合尚未完成。要重试吗？',
     pendingDiscard: '丢弃 {name} 的回合？已经完成的工作不会被撤销。',
@@ -629,15 +685,31 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: '{name} 尚未加入此群聊。',
     peerRejoin: '{name} 对此群聊的访问权限已过期。要再次邀请它，请在连接到其电脑的 Desktop 中选择重试。',
     peerAway: '未能连接到 {name} 所在的电脑。下次向它发送消息时会重试。',
+    peerUpdateFirst: '{connection} 上的 Hermes 版本太旧，无法免设置加入。请在那里更新 Hermes，然后再次检查。如果不更新：{reason}',
+    peerAttention: '需要有人检查 {name} 所在电脑上的 Hermes，它才能回复。请确认那里已登录且为最新版本，然后选择“重试”。',
+    peerSignIn: '运行此群聊的电脑已不再登录 {name} 所在的电脑。请在那台电脑的设置“机器”中重新登录，然后选择“重试”。',
+    peerMachineRemoved: '运行此群聊的电脑上已不再保存 {name} 所在的电脑。请在那台电脑的设置“机器”中重新添加，然后选择“重试”。',
+    peerJoinPaused: '{name} 暂时无法回复。{reason}',
+    peerAttentionBadge: '需要处理',
+    peerConnecting: '正在连接 {name}…',
+    peerOffline: '{machine} 上的 {name} 已离线。{machine} 恢复后它会回复。',
+    peerOfflineUnnamed: '{name} 已离线。它的电脑恢复后它会回复。',
+    peerBack: '{name} 已重新上线，将回复等待中的消息。',
+    peerWaiting: '等待中的消息：{count}。',
     peerRetryFailed: '未能重新连接 {name}。请确认 Hermes 正在其电脑上运行，然后重试。',
     peerJoinConnect: '{name} 尚未加入：请连接到它所在的电脑，然后选择“重试”。',
     peerStartWithout: '不含 {name} 开始新群聊',
-    peerStartWithoutConfirm: '将用其他机器人创建新群聊。只有它们全部加入，且原群聊所有成员确认停止并撤销访问权限后，原群聊才会结束。任一步骤失败都会保留两个群聊。之前的消息不会复制。 创建后再次使用此操作会创建另一个群聊。'
+    peerStartWithoutConfirm: '将用其他机器人创建新群聊。只有它们全部加入，且原群聊所有成员确认停止并撤销访问权限后，原群聊才会结束。任一步骤失败都会保留两个群聊。之前的消息不会复制。 创建后再次使用此操作会创建另一个群聊。',
+    deleteGroupChat: '删除群聊…',
+    moreActions: '更多操作',
+    noPurpose: '添加目的或共享备注'
   },
   'zh-hant': {
     ...GROUP_REASON_LOCALES["zh-hant"],
     roomStopped: '已要求停止',
     roomDisbanded: '群組已解散',
+    memberAdded: '{name} 已加入群組聊天',
+    memberRemoved: '{name} 已從群組聊天移除',
     authorityLost: '群組管理端已變更',
     workLimitReached: '已達到群組工作上限',
     turnFailed: '回合失敗',
@@ -695,6 +767,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: '傳訊息給群組 — @提及以指派',
     groupDetails: '群組詳細資料',
     stopGroup: '停止群組',
+    stopShort: '停止',
     pendingApproval: '{name} 正在請求核准，由你決定。',
     pendingRetry: '{name} 的回合尚未完成。要重試嗎？',
     pendingDiscard: '捨棄 {name} 的回合？已完成的工作不會被復原。',
@@ -787,15 +860,31 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: '{name} 尚未加入此群組聊天。',
     peerRejoin: '{name} 對此群組聊天的存取權已過期。若要再次邀請它，請在連線至其電腦的 Desktop 中選擇重試。',
     peerAway: '未能連線至 {name} 所在的電腦。下次向它傳送訊息時會再試一次。',
+    peerUpdateFirst: '{connection} 上的 Hermes 版本太舊，無法免設定加入。請在那裡更新 Hermes，然後再次檢查。如果不更新：{reason}',
+    peerAttention: '需要有人檢查 {name} 所在電腦上的 Hermes，它才能回覆。請確認那裡已登入且為最新版本，然後選擇「重試」。',
+    peerSignIn: '執行此群組聊天的電腦已不再登入 {name} 所在的電腦。請在那台電腦的設定「機器」中重新登入，然後選擇「重試」。',
+    peerMachineRemoved: '執行此群組聊天的電腦上已不再儲存 {name} 所在的電腦。請在那台電腦的設定「機器」中重新加入，然後選擇「重試」。',
+    peerJoinPaused: '{name} 暫時無法回覆。{reason}',
+    peerAttentionBadge: '需要處理',
+    peerConnecting: '正在連線至 {name}…',
+    peerOffline: '{machine} 上的 {name} 已離線。{machine} 恢復後它會回覆。',
+    peerOfflineUnnamed: '{name} 已離線。它的電腦恢復後它會回覆。',
+    peerBack: '{name} 已重新上線，將回覆等待中的訊息。',
+    peerWaiting: '等待中的訊息：{count}。',
     peerRetryFailed: '未能重新連線至 {name}。請確認 Hermes 正在其電腦上執行，然後再試一次。',
     peerJoinConnect: '{name} 尚未加入：請連線到它所在的電腦，然後選擇「重試」。',
     peerStartWithout: '不含 {name} 開始新群組聊天',
-    peerStartWithoutConfirm: '將用其他機器人建立新的群組聊天。只有它們全部加入，且原有群組聊天的所有成員確認停止並撤銷存取權後，原有聊天才會結束。任一步驟失敗都會保留兩個群組聊天。先前的訊息不會複製。 建立後再次使用此操作會建立另一個群組聊天。'
+    peerStartWithoutConfirm: '將用其他機器人建立新的群組聊天。只有它們全部加入，且原有群組聊天的所有成員確認停止並撤銷存取權後，原有聊天才會結束。任一步驟失敗都會保留兩個群組聊天。先前的訊息不會複製。 建立後再次使用此操作會建立另一個群組聊天。',
+    deleteGroupChat: '刪除群組聊天…',
+    moreActions: '更多操作',
+    noPurpose: '新增目的或共用備註'
   },
   ar: {
     ...GROUP_REASON_LOCALES["ar"],
     roomStopped: 'طُلب الإيقاف',
     roomDisbanded: 'حُلّت المجموعة',
+    memberAdded: 'تمت إضافة {name} إلى محادثة المجموعة',
+    memberRemoved: 'تمت إزالة {name} من محادثة المجموعة',
     authorityLost: 'تغيّر مالك المجموعة',
     workLimitReached: 'بلغت المجموعة حد العمل',
     turnFailed: 'فشلت الجولة',
@@ -853,6 +942,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'راسل المجموعة — اذكر @بوتًا لتكليفه',
     groupDetails: 'تفاصيل المجموعة',
     stopGroup: 'إيقاف المجموعة',
+    stopShort: 'إيقاف',
     pendingApproval: '{name} يطلب موافقة. القرار لك.',
     pendingRetry: 'لم ينتهِ دور {name} بعد. هل تعيد المحاولة؟',
     pendingDiscard: 'هل تريد تجاهل دور {name}؟ لن يتم التراجع عن العمل الذي أُنجز بالفعل.',
@@ -945,15 +1035,31 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: 'لم ينضم {name} إلى محادثة المجموعة هذه بعد.',
     peerRejoin: 'انتهت صلاحية وصول {name} إلى محادثة المجموعة هذه. لدعوته مجددًا، اختر إعادة المحاولة من Desktop متصل بجهازه.',
     peerAway: 'تعذّر الوصول إلى جهاز {name}. ستحاول الرسالة التالية الموجّهة إليه الاتصال مجددًا.',
+    peerUpdateFirst: 'إصدار Hermes على {connection} أقدم من أن ينضم دون إعداد. حدّث Hermes هناك، ثم تحقق مجددًا. من دون التحديث: {reason}',
+    peerAttention: 'لن يتمكن {name} من الرد حتى يتحقق أحد من Hermes على جهازه. تأكد من تسجيل الدخول هناك ومن أن الإصدار محدّث، ثم اختر «إعادة المحاولة».',
+    peerSignIn: 'لم يعد الجهاز الذي يشغّل محادثة المجموعة هذه مسجّل الدخول إلى جهاز {name}. سجّل الدخول إليه مجددًا من «الأجهزة» في إعدادات ذلك الجهاز، ثم اختر «إعادة المحاولة».',
+    peerMachineRemoved: 'لم يعد جهاز {name} محفوظًا على الجهاز الذي يشغّل محادثة المجموعة هذه. أضفه هناك مجددًا من «الأجهزة» في الإعدادات، ثم اختر «إعادة المحاولة».',
+    peerJoinPaused: 'لا يستطيع {name} الرد بعد. {reason}',
+    peerAttentionBadge: 'يحتاج إلى انتباه',
+    peerConnecting: 'جارٍ الاتصال بـ {name}…',
+    peerOffline: '{name} على {machine} غير متصل. سيرد عند عودة {machine}.',
+    peerOfflineUnnamed: '{name} غير متصل. سيرد عند عودة جهازه.',
+    peerBack: 'عاد {name} إلى الاتصال. سيرد على الرسائل المنتظرة.',
+    peerWaiting: 'الرسائل المنتظرة: {count}.',
     peerRetryFailed: 'تعذّر إعادة الاتصال بـ {name}. تأكد من تشغيل Hermes على جهازه، ثم حاول مجددًا.',
     peerJoinConnect: 'لم ينضم {name} بعد: اتصل بالجهاز الذي يعمل عليه، ثم اختر إعادة المحاولة.',
     peerStartWithout: 'بدء محادثة مجموعة جديدة بدون {name}',
-    peerStartWithoutConfirm: 'تبدأ دردشة جماعية جديدة بالبوتات الأخرى. لا تنتهي الأصلية إلا بعد انضمامها جميعًا وتأكيد إيقاف كل عضو أصلي وإلغاء وصوله. إذا فشلت أي خطوة، تبقى الدردشتان. لن تُنسخ الرسائل السابقة. استخدام هذا الإجراء مجددًا بعد الإنشاء ينشئ دردشة جماعية أخرى.'
+    peerStartWithoutConfirm: 'تبدأ دردشة جماعية جديدة بالبوتات الأخرى. لا تنتهي الأصلية إلا بعد انضمامها جميعًا وتأكيد إيقاف كل عضو أصلي وإلغاء وصوله. إذا فشلت أي خطوة، تبقى الدردشتان. لن تُنسخ الرسائل السابقة. استخدام هذا الإجراء مجددًا بعد الإنشاء ينشئ دردشة جماعية أخرى.',
+    deleteGroupChat: 'حذف محادثة المجموعة…',
+    moreActions: 'المزيد من الإجراءات',
+    noPurpose: 'أضف هدفًا أو ملاحظات مشتركة'
   },
   ru: {
     ...GROUP_REASON_LOCALES["ru"],
     roomStopped: 'Остановка запрошена',
     roomDisbanded: 'Группа распущена',
+    memberAdded: 'В групповой чат добавлен участник {name}',
+    memberRemoved: 'Участник {name} удалён из группового чата',
     authorityLost: 'Владелец группы изменился',
     workLimitReached: 'Достигнут лимит работы группы',
     turnFailed: 'Ход завершился ошибкой',
@@ -1014,6 +1120,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Сообщение группе — @упомяните, чтобы поручить',
     groupDetails: 'Сведения о группе',
     stopGroup: 'Остановить группу',
+    stopShort: 'Остановить',
     pendingApproval: '{name} просит одобрения. Решать вам.',
     pendingRetry: 'Ход {name} ещё не завершён. Повторить?',
     pendingDiscard: 'Отбросить ход {name}? Уже выполненная работа не будет отменена.',
@@ -1106,15 +1213,31 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: '{name} ещё не присоединился к этому групповому чату.',
     peerRejoin: 'Доступ {name} к этому групповому чату истёк. Чтобы пригласить его снова, нажмите «Повторить» в Desktop, подключённом к его компьютеру.',
     peerAway: 'Не удалось связаться с компьютером {name}. Следующее сообщение ему повторит попытку подключения.',
+    peerUpdateFirst: 'Hermes на {connection} слишком старый, чтобы присоединиться без настройки. Обновите там Hermes и проверьте снова. Без обновления: {reason}',
+    peerAttention: '{name} не сможет ответить, пока кто-нибудь не проверит Hermes на его компьютере. Убедитесь, что там выполнен вход и установлена свежая версия, затем нажмите «Повторить».',
+    peerSignIn: 'На компьютере, где работает этот групповой чат, больше не выполнен вход на компьютер {name}. Войдите там снова в разделе «Компьютеры» в настройках и нажмите «Повторить».',
+    peerMachineRemoved: 'Компьютер {name} больше не сохранён на компьютере, где работает этот групповой чат. Добавьте его там снова в разделе «Компьютеры» в настройках и нажмите «Повторить».',
+    peerJoinPaused: '{name} пока не может ответить. {reason}',
+    peerAttentionBadge: 'требует внимания',
+    peerConnecting: 'Подключаемся к {name}…',
+    peerOffline: '{name} на {machine} не в сети. Ответ придёт, когда {machine} снова будет в сети.',
+    peerOfflineUnnamed: '{name} не в сети. Ответ придёт, когда его компьютер снова будет в сети.',
+    peerBack: '{name} снова в сети и ответит на ожидающие сообщения.',
+    peerWaiting: 'Сообщений в ожидании: {count}.',
     peerRetryFailed: 'Не удалось восстановить подключение к {name}. Убедитесь, что на его компьютере работает Hermes, и попробуйте снова.',
     peerJoinConnect: '{name} ещё не присоединился: подключитесь к компьютеру, на котором он работает, и выберите «Повторить».',
     peerStartWithout: 'Начать новый групповой чат без {name}',
-    peerStartWithoutConfirm: 'Создаётся новый групповой чат с остальными ботами. Исходный завершится только после их присоединения и подтверждения остановки и отзыва доступа каждого исходного участника. При сбое любого шага оба чата сохраняются. Прежние сообщения не копируются. Повторное действие после создания создаст ещё один групповой чат.'
+    peerStartWithoutConfirm: 'Создаётся новый групповой чат с остальными ботами. Исходный завершится только после их присоединения и подтверждения остановки и отзыва доступа каждого исходного участника. При сбое любого шага оба чата сохраняются. Прежние сообщения не копируются. Повторное действие после создания создаст ещё один групповой чат.',
+    deleteGroupChat: 'Удалить групповой чат…',
+    moreActions: 'Другие действия',
+    noPurpose: 'Добавить цель или общие заметки'
   },
   fr: {
     ...GROUP_REASON_LOCALES["fr"],
     roomStopped: 'Arrêt demandé',
     roomDisbanded: 'Groupe dissous',
+    memberAdded: '{name} a été ajouté à la discussion de groupe',
+    memberRemoved: '{name} a été retiré de la discussion de groupe',
     authorityLost: 'Gestionnaire du groupe modifié',
     workLimitReached: 'Limite de travail du groupe atteinte',
     turnFailed: 'Tour échoué',
@@ -1174,6 +1297,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Message au groupe — @mentionnez pour assigner',
     groupDetails: 'Détails du groupe',
     stopGroup: 'Arrêter le groupe',
+    stopShort: 'Arrêter',
     pendingApproval: '{name} demande une approbation. À vous de décider.',
     pendingRetry: 'Le tour de {name} n’est pas terminé. Réessayer ?',
     pendingDiscard: 'Abandonner le tour de {name} ? Le travail déjà effectué ne sera pas annulé.',
@@ -1266,15 +1390,31 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: '{name} n’a pas encore rejoint cette discussion de groupe.',
     peerRejoin: 'L’accès de {name} à cette discussion de groupe a expiré. Pour l’inviter à nouveau, choisissez Réessayer depuis un Desktop connecté à son ordinateur.',
     peerAway: 'Impossible de joindre l’ordinateur de {name}. Le prochain message qui lui sera adressé réessaiera.',
+    peerUpdateFirst: 'Hermes sur {connection} est trop ancien pour participer sans configuration. Mettez-y Hermes à jour, puis vérifiez de nouveau. Sans la mise à jour : {reason}',
+    peerAttention: '{name} ne pourra pas répondre tant que quelqu’un n’aura pas vérifié Hermes sur son ordinateur. Assurez-vous qu’il y est connecté et à jour, puis choisissez Réessayer.',
+    peerSignIn: 'L’ordinateur qui exécute cette discussion de groupe n’est plus connecté à celui de {name}. Reconnectez-vous-y depuis cet ordinateur, sous Machines dans les réglages, puis choisissez Réessayer.',
+    peerMachineRemoved: 'L’ordinateur de {name} n’est plus enregistré sur celui qui exécute cette discussion de groupe. Ajoutez-le de nouveau sous Machines dans les réglages, puis choisissez Réessayer.',
+    peerJoinPaused: '{name} ne peut pas encore répondre. {reason}',
+    peerAttentionBadge: 'à vérifier',
+    peerConnecting: 'Connexion à {name}…',
+    peerOffline: '{name} sur {machine} est hors ligne. La réponse arrivera au retour de {machine}.',
+    peerOfflineUnnamed: '{name} est hors ligne. La réponse arrivera au retour de son ordinateur.',
+    peerBack: '{name} est de nouveau en ligne. Les messages en attente recevront une réponse.',
+    peerWaiting: 'Messages en attente : {count}.',
     peerRetryFailed: 'Impossible de reconnecter {name}. Vérifiez que Hermes fonctionne sur son ordinateur, puis réessayez.',
     peerJoinConnect: '{name} n’a pas encore rejoint la discussion de groupe : connectez-vous à l’ordinateur où il fonctionne, puis choisissez Réessayer.',
     peerStartWithout: 'Démarrer une nouvelle discussion de groupe sans {name}',
-    peerStartWithoutConfirm: 'Une nouvelle discussion de groupe est créée avec les autres bots. L’originale ne se termine qu’après leur arrivée et la confirmation de l’arrêt et de la révocation des accès de chaque membre d’origine. Si une étape échoue, les deux discussions sont conservées. Les messages précédents ne sont pas copiés. Réutiliser cette action après la création crée une autre discussion de groupe.'
+    peerStartWithoutConfirm: 'Une nouvelle discussion de groupe est créée avec les autres bots. L’originale ne se termine qu’après leur arrivée et la confirmation de l’arrêt et de la révocation des accès de chaque membre d’origine. Si une étape échoue, les deux discussions sont conservées. Les messages précédents ne sont pas copiés. Réutiliser cette action après la création crée une autre discussion de groupe.',
+    deleteGroupChat: 'Supprimer la discussion de groupe…',
+    moreActions: 'Plus d’actions',
+    noPurpose: 'Ajouter un objectif ou des notes partagées'
   },
   de: {
     ...GROUP_REASON_LOCALES["de"],
     roomStopped: 'Stopp angefordert',
     roomDisbanded: 'Gruppe aufgelöst',
+    memberAdded: '{name} wurde zum Gruppenchat hinzugefügt',
+    memberRemoved: '{name} wurde aus dem Gruppenchat entfernt',
     authorityLost: 'Gruppenverwaltung gewechselt',
     workLimitReached: 'Arbeitslimit der Gruppe erreicht',
     turnFailed: 'Zug fehlgeschlagen',
@@ -1335,6 +1475,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Nachricht an die Gruppe — @erwähnen, um zuzuweisen',
     groupDetails: 'Gruppendetails',
     stopGroup: 'Gruppe stoppen',
+    stopShort: 'Stoppen',
     pendingApproval: '{name} bittet um Freigabe. Du entscheidest.',
     pendingRetry: 'Der Turn von {name} ist noch nicht abgeschlossen. Erneut versuchen?',
     pendingDiscard: 'Den Turn von {name} verwerfen? Bereits ausgeführte Arbeit wird nicht rückgängig gemacht.',
@@ -1427,15 +1568,31 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: '{name} ist diesem Gruppenchat noch nicht beigetreten.',
     peerRejoin: 'Der Zugriff von {name} auf diesen Gruppenchat ist abgelaufen. Um das Mitglied erneut einzuladen, wählen Sie „Erneut versuchen“ in einem Desktop, der mit seinem Computer verbunden ist.',
     peerAway: 'Der Computer von {name} konnte nicht erreicht werden. Bei der nächsten Nachricht an dieses Mitglied wird es erneut versucht.',
+    peerUpdateFirst: 'Hermes auf {connection} ist zu alt, um ohne Einrichtung teilzunehmen. Aktualisieren Sie Hermes dort und prüfen Sie es erneut. Ohne Aktualisierung: {reason}',
+    peerAttention: '{name} kann erst antworten, wenn jemand Hermes auf dem zugehörigen Computer geprüft hat. Stellen Sie sicher, dass es dort angemeldet und aktuell ist, und wählen Sie dann „Erneut versuchen“.',
+    peerSignIn: 'Der Computer, auf dem dieser Gruppenchat läuft, ist nicht mehr beim Computer von {name} angemeldet. Melden Sie sich dort in den Einstellungen unter „Rechner“ erneut an und wählen Sie dann „Erneut versuchen“.',
+    peerMachineRemoved: 'Der Computer von {name} ist auf dem Computer, auf dem dieser Gruppenchat läuft, nicht mehr gespeichert. Fügen Sie ihn dort in den Einstellungen unter „Rechner“ wieder hinzu und wählen Sie dann „Erneut versuchen“.',
+    peerJoinPaused: '{name} kann noch nicht antworten. {reason}',
+    peerAttentionBadge: 'benötigt Aufmerksamkeit',
+    peerConnecting: 'Verbindung zu {name} wird hergestellt…',
+    peerOffline: '{name} auf {machine} ist offline. Die Antwort kommt, sobald {machine} wieder da ist.',
+    peerOfflineUnnamed: '{name} ist offline. Die Antwort kommt, sobald der zugehörige Computer wieder da ist.',
+    peerBack: '{name} ist wieder online. Wartende Nachrichten werden beantwortet.',
+    peerWaiting: 'Wartende Nachrichten: {count}.',
     peerRetryFailed: 'Die Verbindung zu {name} konnte nicht wiederhergestellt werden. Prüfen Sie, ob Hermes auf seinem Computer läuft, und versuchen Sie es erneut.',
     peerJoinConnect: '{name} ist noch nicht beigetreten: Verbinden Sie sich mit dem Computer, auf dem er läuft, und wählen Sie dann Erneut versuchen.',
     peerStartWithout: 'Neuen Gruppenchat ohne {name} starten',
-    peerStartWithoutConfirm: 'Ein neuer Gruppenchat wird mit den anderen Bots erstellt. Der ursprüngliche endet erst, wenn alle beigetreten sind und Stopp und Zugriffsentzug aller ursprünglichen Mitglieder bestätigt wurden. Schlägt ein Schritt fehl, bleiben beide Gruppenchats erhalten. Frühere Nachrichten werden nicht kopiert. Nach der Erstellung legt diese Aktion beim nächsten Mal einen weiteren Gruppenchat an.'
+    peerStartWithoutConfirm: 'Ein neuer Gruppenchat wird mit den anderen Bots erstellt. Der ursprüngliche endet erst, wenn alle beigetreten sind und Stopp und Zugriffsentzug aller ursprünglichen Mitglieder bestätigt wurden. Schlägt ein Schritt fehl, bleiben beide Gruppenchats erhalten. Frühere Nachrichten werden nicht kopiert. Nach der Erstellung legt diese Aktion beim nächsten Mal einen weiteren Gruppenchat an.',
+    deleteGroupChat: 'Gruppenchat löschen…',
+    moreActions: 'Weitere Aktionen',
+    noPurpose: 'Zweck oder gemeinsame Notizen hinzufügen'
   },
   es: {
     ...GROUP_REASON_LOCALES["es"],
     roomStopped: 'Parada solicitada',
     roomDisbanded: 'Grupo disuelto',
+    memberAdded: 'Se añadió a {name} al chat de grupo',
+    memberRemoved: 'Se quitó a {name} del chat de grupo',
     authorityLost: 'Propietario del grupo cambiado',
     workLimitReached: 'Límite de trabajo del grupo alcanzado',
     turnFailed: 'Turno fallido',
@@ -1495,6 +1652,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: 'Mensaje al grupo — @menciona para asignar',
     groupDetails: 'Detalles del grupo',
     stopGroup: 'Detener el grupo',
+    stopShort: 'Detener',
     pendingApproval: '{name} pide aprobación. Tú decides.',
     pendingRetry: 'El turno de {name} no ha terminado. ¿Reintentar?',
     pendingDiscard: '¿Descartar el turno de {name}? El trabajo ya realizado no se deshará.',
@@ -1587,9 +1745,23 @@ export const CANONICAL_GROUP_LOCALES = {
     peerNotJoined: '{name} aún no se ha unido a este chat de grupo.',
     peerRejoin: 'El acceso de {name} a este chat de grupo ha caducado. Para volver a invitarlo, elige Reintentar desde un Desktop conectado a su equipo.',
     peerAway: 'No se pudo conectar con el equipo de {name}. El próximo mensaje dirigido a ese miembro lo volverá a intentar.',
+    peerUpdateFirst: 'Hermes en {connection} es demasiado antiguo para unirse sin configuración. Actualiza Hermes allí y vuelve a comprobarlo. Sin la actualización: {reason}',
+    peerAttention: '{name} no podrá responder hasta que alguien revise Hermes en su equipo. Comprueba que allí haya sesión iniciada y que esté actualizado, y elige Reintentar.',
+    peerSignIn: 'El equipo que ejecuta este chat de grupo ya no tiene la sesión iniciada en el equipo de {name}. Vuelve a iniciarla allí, en Máquinas dentro de Ajustes, y elige Reintentar.',
+    peerMachineRemoved: 'El equipo de {name} ya no está guardado en el equipo que ejecuta este chat de grupo. Vuelve a añadirlo allí, en Máquinas dentro de Ajustes, y elige Reintentar.',
+    peerJoinPaused: '{name} todavía no puede responder. {reason}',
+    peerAttentionBadge: 'requiere atención',
+    peerConnecting: 'Conectando con {name}…',
+    peerOffline: '{name} en {machine} está sin conexión. Responderá cuando {machine} vuelva.',
+    peerOfflineUnnamed: '{name} está sin conexión. Responderá cuando su equipo vuelva.',
+    peerBack: '{name} vuelve a estar en línea. Responderá a los mensajes en espera.',
+    peerWaiting: 'Mensajes en espera: {count}.',
     peerRetryFailed: 'No se pudo reconectar a {name}. Comprueba que Hermes se esté ejecutando en su equipo y vuelve a intentarlo.',
     peerJoinConnect: '{name} aún no se ha unido: conéctate al equipo donde funciona y elige Reintentar.',
     peerStartWithout: 'Iniciar nuevo chat de grupo sin {name}',
-    peerStartWithoutConfirm: 'Se crea un nuevo chat de grupo con los demás bots. El original solo termina cuando todos se unen y cada miembro original confirma la detención y la revocación de acceso. Si falla algún paso, se conservan ambos chats. Los mensajes anteriores no se copian. Usar esta acción de nuevo tras la creación genera otro chat de grupo.'
+    peerStartWithoutConfirm: 'Se crea un nuevo chat de grupo con los demás bots. El original solo termina cuando todos se unen y cada miembro original confirma la detención y la revocación de acceso. Si falla algún paso, se conservan ambos chats. Los mensajes anteriores no se copian. Usar esta acción de nuevo tras la creación genera otro chat de grupo.',
+    deleteGroupChat: 'Eliminar chat de grupo…',
+    moreActions: 'Más acciones',
+    noPurpose: 'Añadir un propósito o notas compartidas'
   }
 } satisfies Record<string, CanonicalGroupMessages>

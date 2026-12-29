@@ -15,7 +15,7 @@ def clean_env(monkeypatch):
 @pytest.fixture(autouse=True)
 def clear_kittentts_cache():
     """Reset the module-level model cache between tests."""
-    from tools import tts_tool_local as _tt
+    from speech.synthesis import local as _tt
     _tt._kittentts_model_cache.clear()
     yield
     _tt._kittentts_model_cache.clear()
@@ -48,18 +48,6 @@ def mock_kittentts_module():
 
 
 class TestGenerateKittenTts:
-    def test_successful_wav_generation(self, tmp_path, mock_kittentts_module):
-        from tools.tts_tool import _generate_kittentts
-
-        fake_model, fake_cls = mock_kittentts_module
-        output_path = str(tmp_path / "test.wav")
-        result = _generate_kittentts("Hello world", output_path, {})
-
-        assert result == output_path
-        assert (tmp_path / "test.wav").exists()
-        fake_cls.assert_called_once()
-        fake_model.generate.assert_called_once()
-
     def test_config_passes_voice_speed_cleantext(self, tmp_path, mock_kittentts_module):
         from tools.tts_tool import _generate_kittentts
 

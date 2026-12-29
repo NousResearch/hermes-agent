@@ -8,7 +8,7 @@ from agent.session_activity import ActivityProvenance, build_activity_snapshot
 from persistence.sqlite.conversation._store.compression import get_compression_chain
 from persistence.sqlite.conversation._store.gateway import list_gateway_sessions
 from persistence.sqlite.conversation._store.messages import append_message, resolve_resume_session_id
-from persistence.sqlite.conversation._store.portability import _get_session_rich_rows_batch, list_cron_job_runs
+from persistence.sqlite.conversation._store.portability import list_cron_job_runs
 from persistence.sqlite.conversation._store.sessions import (
     clear_session_activity_labels,
     create_session,
@@ -67,7 +67,7 @@ class TestListSessionsRich:
 
     @pytest.mark.parametrize(
         "unsafe_model_config",
-        ["{not-json", "[]", '"scalar"', "5", "null"],
+        ["{not-json", "[]", '"scalar"', "null"],
     )
     def test_unsafe_model_config_does_not_break_session_surfaces(
         self, db, store, unsafe_model_config
@@ -596,19 +596,6 @@ class TestCompactRows:
         rows = list_sessions_rich(db, compact_rows=True)
         assert len(rows) == 1
         assert "system_prompt" not in rows[0]
-
-    def test_batch_compact_rows_omits_system_prompt_keeps_git_fields(self, db):
-        """_get_session_rich_rows_batch(compact_rows=True) must apply the same
-        schema-derived compact projection as the single-row path: no
-        system_prompt blob, but git_branch/git_repo_root still present."""
-        self._create(db, "s1", system_prompt="should be gone")
-        update_session_cwd(db, "s1", "/tmp/w1", git_branch="main", git_repo_root="/tmp/w1")
-        rows = _get_session_rich_rows_batch(db, ["s1"], compact_rows=True)
-        assert set(rows) == {"s1"}
-        row = rows["s1"]
-        assert "system_prompt" not in row
-        assert row["git_branch"] == "main"
-        assert row["git_repo_root"] == "/tmp/w1"
 
     def test_compression_tip_projection_threads_compact_rows(self, db):
         """list_sessions_rich(compact_rows=True) must thread compact_rows

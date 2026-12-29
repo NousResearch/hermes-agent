@@ -22,7 +22,7 @@ ADMIN, MEMBER = "111", "222"
 
 @pytest.fixture(autouse=True)
 def _clean_state():
-    from tools import approval, slash_confirm
+    from approval import gate as approval, slash_confirm
 
     approval._gateway_queues.clear()
     slash_confirm._pending.clear()
@@ -38,8 +38,8 @@ def _gate(admins):
 def _raise_approval(session_key, platform, requester=ADMIN):
     """Enqueue an approval the way the agent thread does, inside the requester's DM turn."""
     from gateway.session_context import clear_session_vars, set_session_vars
-    from tools import approval
-    from tools.approval_gateway_wait import _ApprovalEntry
+    from approval import gate as approval
+    from approval.gateway_wait import _ApprovalEntry
 
     tokens = set_session_vars(platform=platform, chat_type="dm", user_id=requester, user_name="Req",
                               session_key=session_key)
@@ -81,7 +81,7 @@ def _bare_always(extra):
 
 
 def _typed_confirm(extra):
-    from tools import slash_confirm
+    from approval import slash_confirm
 
     runner = _runner(extra)
     key = runner._session_key_for_source(_event(ADMIN, "").source)
@@ -137,35 +137,6 @@ def _slack_button(extra):
     return answer
 
 
-def _feishu_card(extra, monkeypatch):
-    import tests.gateway.test_feishu_approval_buttons as fx
-
-    key = "agent:main:feishu:dm:oc_1"
-    entry = _raise_approval(key, "feishu")
-    adapter = fx._make_adapter()
-    adapter.config.extra.update(extra)
-    adapter._loop = MagicMock(is_closed=MagicMock(return_value=False))
-    adapter.set_authorization_check(lambda *_a, **_kw: True)
-    adapter._approval_state[1] = {"session_key": key, "message_id": "m", "chat_id": "oc_1",
-                                  "request_id": entry.data["request_id"]}
-    monkeypatch.setattr(fx.feishu_module, "P2CardActionTriggerResponse", fx._FakeP2Response)
-    monkeypatch.setattr(fx.feishu_module, "CallBackCard", fx._FakeCallBackCard)
-    monkeypatch.setattr(fx.feishu_module, "CallBackToast", SimpleNamespace, raising=False)
-
-    def submit(coro, _loop):
-        asyncio.run(coro)
-        return SimpleNamespace(add_done_callback=lambda *_a, **_k: None)
-
-    def answer(uid):
-        data = fx._make_card_action_data({"hermes_action": "approve_once", "approval_id": 1}, chat_id="oc_1", open_id=uid)
-        with patch("asyncio.run_coroutine_threadsafe", side_effect=submit):
-            response = adapter._on_card_action_trigger(data)
-        if entry.result is None:  # refused: the card keeps its buttons (Greptile 4504999357)
-            assert response.card is None and 1 in adapter._approval_state
-        return entry.result == "once"
-    return answer
-
-
 def _whatsapp_cloud_tap(extra, monkeypatch):
     from tests.gateway.test_whatsapp_cloud import _make_adapter, _mock_httpx_response
 
@@ -188,7 +159,7 @@ def _whatsapp_cloud_tap(extra, monkeypatch):
 
 
 _PATHS = {"bare_always": _bare_always, "typed_confirm": _typed_confirm, "telegram_button": _telegram_button,
-          "slack_button": _slack_button, "feishu_card": _feishu_card, "whatsapp_cloud_tap": _whatsapp_cloud_tap}
+          "slack_button": _slack_button, "whatsapp_cloud_tap": _whatsapp_cloud_tap}
 
 
 @pytest.mark.parametrize("path", sorted(_PATHS))

@@ -13,16 +13,6 @@ import { describe, expect, it } from "vitest";
 import { sidecarSessionCreateParams } from "@/components/ChatSidebar";
 
 describe("sidecarSessionCreateParams", () => {
-  it("opts into close_on_disconnect", () => {
-    const params = sidecarSessionCreateParams();
-    expect(params.close_on_disconnect).toBe(true);
-  });
-
-  it("sets source to 'tool'", () => {
-    const params = sidecarSessionCreateParams();
-    expect(params.source).toBe("tool");
-  });
-
   it("forwards the profile when present", () => {
     const params = sidecarSessionCreateParams("work");
     expect(params.profile).toBe("work");

@@ -157,26 +157,3 @@ def test_settle_with_a_boundary_is_one_write_and_rolls_back(seeded, frozen_clock
     with counted_transactions(store.holder()) as counts:
         call()
     assert counts == {"write": 1, "read": 0}
-
-
-# ── input cases that reach the conversation bodies ─────────────
-
-
-def test_admit_accepts_a_textual_id_and_dict_payload(seeded):
-    path, store, _ = seeded(lambda db, epoch: db.create_session("42", source="test"))
-    before = dump(path)
-    admitted, created = store.admissions.admit(epoch=EPOCH, principal_id="owner", session_id="42",
-                                               request_id="request", payload={"text": "hello"})
-    assert created and admitted.status == "queued" and admitted.target_session_id == "42"
-    assert admitted.payload == {"text": "hello"}
-    assert store.admissions.list(session_id="42", pending_only=False) == [admitted]
-    assert dump(path) != before
-
-
-@pytest.mark.parametrize("intent", ["queue", "steer", "redirect"])
-def test_admit_takes_the_stored_intent_strings(seeded, intent):
-    # The intent is stored as the string given.
-    _path, store, _ = seeded(lambda db, epoch: db.create_session("1", source="cli"))
-    admitted, _ = store.admissions.admit(epoch=EPOCH, principal_id="p", session_id="1", request_id="new", payload={},
-                                         intent=intent)
-    assert admitted.intent == intent

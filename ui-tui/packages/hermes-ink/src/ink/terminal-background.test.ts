@@ -76,6 +76,20 @@ describe('terminal background storage', () => {
     expect(t.terminalBackgroundHex()).toBe('#ffffff')
   })
 
+  it('a re-probe that reports a new background notifies change listeners only on a change', async () => {
+    const t = await freshTerminal()
+    const changes: string[] = []
+
+    t.onTerminalBackgroundChange(hex => changes.push(hex))
+    t.setTerminalBackgroundHex('#1e1e1e')
+    t.updateTerminalBackgroundHex('#1e1e1e')
+    expect(changes).toEqual([])
+
+    t.updateTerminalBackgroundHex('#fafafa')
+    expect(changes).toEqual(['#fafafa'])
+    expect(t.terminalBackgroundHex()).toBe('#fafafa')
+  })
+
   it('foreground (OSC 10) is an independent slot with the same semantics', async () => {
     const t = await freshTerminal()
     const seen: string[] = []

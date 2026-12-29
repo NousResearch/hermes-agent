@@ -303,6 +303,19 @@ def test_purge_abandons_unfinished_replies_and_leaves_delivered_history(backend,
     assert store_a.profile_identity.purge_profile(OLD).delivery_obligations == 0
 
 
+def test_a_routes_only_purge_leaves_replies_and_heartbeats_that_name_the_profile(backend, scope_a):
+    store_a = backend.open(scope_a)
+    seed_profile(backend, scope_a, OLD, "t1")
+    record_reply(store_a, "reply-pending", f"{NS}:dm:42", OLD)  # another agent's reply sent through OLD
+    store_a.maintenance.register_backend_heartbeat(backend_id="hb-old", pid=1, started_at=time.time(), profile=OLD)
+    counts = store_a.profile_identity.purge_profile(OLD, routes_only=True)
+    # CONTRACT: only what a rekey onto the name collides with goes: routing and topic rows.
+    assert (counts.gateway_routing, counts.telegram_dm_topic_bindings) == (2, 1)
+    assert not counts.delivery_obligations and not counts.gateway_heartbeats
+    assert recovered(store_a) == {"reply-pending": (f"{NS}:dm:42", OLD)}
+    assert store_a.maintenance.clear_backend_heartbeat("hb-old") is True
+
+
 def test_profile_identity_is_scope_isolated(backend, scope_a, scope_b):
     store_a = backend.open(scope_a)
     store_b = backend.open(scope_b)
@@ -314,3 +327,45 @@ def test_profile_identity_is_scope_isolated(backend, scope_a, scope_b):
     assert store_a.profile_identity.purge_profile(NEW).gateway_routing == 2
     assert keys_of(backend, scope_b, OLD, "t1")["binding_key"] == profile_namespace(OLD) + f"{NS}:t1"
     assert store_b.profile_identity.purge_profile(OLD).telegram_dm_topic_bindings == 1
+
+
+def test_rehome_paths_rewrites_saved_media_paths_once_and_leaves_the_rest(backend, scope_a):
+    """A profile copied to another home: its messages' paths under the old home move to the new one."""
+    from persistence.conversation.messages import NewMessage
+    store = backend.open(scope_a)
+    sid = SessionId("media-1")
+    store.sessions.create(NewSession(session_id=sid, source=NS))
+    store.messages.append(sid, NewMessage(role="user", content="@image:/old/home/images/a.png\n\nwhat is it?"))
+    store.messages.append(sid, NewMessage(role="assistant", content="A cat, in /elsewhere/images/a.png."))
+    identity = store.profile_identity
+
+    assert identity.rehome_paths({"/old/home/images/": "/new/home/images/", "": "/x/", "/same/": "/same/"}) == 1
+    contents = [row.content for row in store.messages.read_transcript(sid)]
+    assert contents == ["@image:/new/home/images/a.png\n\nwhat is it?", "A cat, in /elsewhere/images/a.png."]
+    assert identity.rehome_paths({"/old/home/images/": "/new/home/images/"}) == 0
+
+
+def test_rehome_paths_reaches_every_stored_copy_in_the_form_it_is_stored(backend, scope_a):
+    """The replay copy moves with the shown one, and a path escaped inside structured content (a Windows
+    home's backslashes, a non-ASCII home) matches like a plain one. The longest old text wins (a file
+    named whole over its directory), each path of a list moves, and a home inside a longer path is not
+    that home."""
+    from persistence.conversation.messages import NewMessage
+    store = backend.open(scope_a)
+    sid = SessionId("media-2")
+    store.sessions.create(NewSession(session_id=sid, source=NS))
+    win, accented = "C:\\Users\\bob\\.hermes\\images\\", "/home/jos\u00e9/.hermes/images/"
+    store.messages.append(sid, NewMessage(role="user", content=f"@image:{accented}a.png",
+                                          api_content=f"[context]\n@image:{accented}a.png"))
+    store.messages.append(sid, NewMessage(role="user", content=[
+        {"type": "text", "text": f"see {win}My Pics\\b.png, {win}e.png; not /mnt/mirror{accented}d.png"},
+        {"type": "image_url", "image_url": {"url": f"{accented}c.png"}}]))
+
+    moves = {win: "/cloud/w/images/", f"{win}My Pics\\b.png": "/cloud/w/images/My Pics/b.png",
+             accented: "/cloud/w/images/"}
+    assert store.profile_identity.rehome_paths(moves) == 2
+    rows = store.messages.read_transcript(sid)
+    assert rows[0].content == "@image:/cloud/w/images/a.png"
+    assert rows[0].api_content == "[context]\n@image:/cloud/w/images/a.png"
+    assert rows[1].content == [{"type": "text", "text": f"see /cloud/w/images/My Pics/b.png, /cloud/w/images/e.png; not /mnt/mirror{accented}d.png"},
+                               {"type": "image_url", "image_url": {"url": "/cloud/w/images/c.png"}}]

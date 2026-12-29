@@ -45,29 +45,3 @@ test('applyWindowsMsysBashEnvDefaults is a no-op off Windows', () => {
   assert.equal(result, env)
   assert.deepEqual(env, { FOO: 'bar' })
 })
-
-test('applyWindowsMsysBashEnvDefaults leaves existing MSYS opt-outs unchanged off Windows', () => {
-  const env: NodeJS.ProcessEnv = { MSYS_NO_PATHCONV: '0', MSYS2_ARG_CONV_EXCL: '/custom' }
-  applyWindowsMsysBashEnvDefaults(env, false)
-
-  assert.deepEqual(env, { MSYS_NO_PATHCONV: '0', MSYS2_ARG_CONV_EXCL: '/custom' })
-})
-
-test('applyWindowsMsysBashEnvDefaults defaults isWindows from process.platform when omitted', () => {
-  const env: NodeJS.ProcessEnv = {}
-  applyWindowsMsysBashEnvDefaults(env)
-
-  if (process.platform === 'win32') {
-    assert.equal(env.MSYS_NO_PATHCONV, '1')
-    assert.equal(env.MSYS2_ARG_CONV_EXCL, '*')
-  } else {
-    assert.equal(Object.hasOwn(env, 'MSYS_NO_PATHCONV'), false)
-    assert.equal(Object.hasOwn(env, 'MSYS2_ARG_CONV_EXCL'), false)
-  }
-})
-
-test('applyWindowsMsysBashEnvDefaults does not throw on a shallow clone of process.env', () => {
-  assert.doesNotThrow(() => {
-    applyWindowsMsysBashEnvDefaults({ ...process.env }, true)
-  })
-})

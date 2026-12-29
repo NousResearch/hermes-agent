@@ -17,6 +17,7 @@ These tests drive ``run_conversation()`` through real tool iterations and pin:
 
 from __future__ import annotations
 
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 import json
 import os
 import time
@@ -25,6 +26,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.context_engine.contract import ContextEngine
 from run_agent import AIAgent
 
 
@@ -79,7 +81,7 @@ def _quiet_compressor() -> MagicMock:
     branch where the proactive prune arm lives.  ``should_compress_info``
     reports unblocked (no block reason) so the overflow warning stays quiet.
     """
-    compressor = MagicMock()
+    compressor = MagicMock(spec=ContextEngine, last_real_prompt_tokens=0)
     compressor.protect_first_n = 3
     compressor.protect_last_n = 20
     compressor.threshold_tokens = 500_000
@@ -89,15 +91,15 @@ def _quiet_compressor() -> MagicMock:
     compressor.should_compress.return_value = False
     compressor.should_compress_info.return_value = (False, None)
     compressor.should_defer_preflight_to_real_usage.return_value = True
-    compressor.get_active_compression_failure_cooldown.return_value = None
+    compressor.get_active_compression_failure_cooldown = MagicMock(return_value=None)
     return compressor
 
 
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -116,6 +118,8 @@ def agent():
     a.save_trajectories = False
     a.compression_enabled = True
     a.context_compressor = _quiet_compressor()
+    a.context_compressor.prune_needs_session_store = True
+    a.context_compressor._session_id = a.session_id
     a.context_compressor._session_db = MagicMock()  # the prune only runs where its store archives originals
     return a
 
@@ -130,7 +134,7 @@ def _run_tool_loop(agent, n_tool_iterations: int, task_id=None):
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
         patch(
-            "model_tools.handle_function_call",
+            "tools.calls.handle_function_call",
             lambda name, args, task_id=None, **kwargs: json.dumps({"ok": True}),
         ),
     ):
@@ -141,7 +145,7 @@ def _run_tool_loop(agent, n_tool_iterations: int, task_id=None):
 
 class TestProactivePruneLoopWiring:
     def test_pending_checkpoint_waits_without_warning_or_pruning(self, agent):
-        from agent.turn_preflight import compress_after_tool_results
+        from agent.compaction.turn.preflight_flow import compress_after_tool_results
 
         compressor = agent.context_compressor
         compressor.awaiting_real_usage_after_compression = True
@@ -157,7 +161,7 @@ class TestProactivePruneLoopWiring:
                 active_system_prompt="system", conversation_history=[],
                 compression_attempts=0, max_compression_attempts=3,
                 effective_task_id=None, final_response="", turn_exit_reason=None,
-                current_turn_user_idx=0,
+                current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
             )
         assert verdict.messages is messages
         assert not verdict.end_turn
@@ -165,15 +169,30 @@ class TestProactivePruneLoopWiring:
         compressor.prune_tool_results_only.assert_not_called()
 
     def test_full_compression_preempts_proactive_prune(self, agent):
+        """When the summary runs, no prune commits before it: the projection is offered only behind
+        ``accept`` (projected request must re-measure under the threshold), and a rejected candidate
+        hands the summarizer the untouched rows."""
         agent.context_compressor.should_compress.return_value = True
+        offered = []
+
+        def _prune(messages, current_tokens=None, *, accept=None, **_kw):
+            candidate = [dict(m, content="[pruned]") if m.get("role") == "tool" else m for m in messages]
+            offered.append(accept)
+            if accept is None or not accept(candidate):
+                return messages, 0
+            return candidate, 1
+
+        agent.context_compressor.prune_tool_results_only = _prune
+        summarized = []
 
         def _compress(messages, system_message, **_kwargs):
+            summarized.append([m.get("content") for m in messages if m.get("role") == "tool"])
             return [dict(m) for m in messages], system_message
 
         with (
             patch.object(agent, "_compress_context", side_effect=_compress) as compress,
             patch(
-                "agent.conversation_compression.conversation_history_after_compression",
+                "agent.compaction.conversation_compression.conversation_history_after_compression",
                 return_value=[],
             ),
         ):
@@ -181,7 +200,8 @@ class TestProactivePruneLoopWiring:
 
         assert result["completed"] is True
         compress.assert_called_once()
-        agent.context_compressor.prune_tool_results_only.assert_not_called()
+        assert all(callable(a) for a in offered)  # never an unconditional prune ahead of a summary
+        assert summarized and "[pruned]" not in summarized[0]
 
     def test_prune_consulted_when_compression_stands_down(self, agent):
         calls = []
@@ -284,16 +304,8 @@ class TestProactivePruneLoopWiring:
     def test_engine_without_method_does_not_raise(self, agent):
         """Plugin engines predating the hook / minimal doubles lack the
         method entirely — the getattr guard treats absence as a no-op."""
-        compressor = SimpleNamespace(
-            protect_first_n=3,
-            protect_last_n=20,
-            threshold_tokens=500_000,
-            context_length=1_000_000,
-            last_prompt_tokens=120_000,
-            should_compress=lambda _t: False,
-            should_defer_preflight_to_real_usage=lambda _t: True,
-            get_active_compression_failure_cooldown=lambda: None,
-        )
+        compressor = _quiet_compressor()
+        del compressor.prune_tool_results_only
         agent.context_compressor = compressor
         result = _run_tool_loop(agent, n_tool_iterations=2)
         assert result["completed"] is True
@@ -318,7 +330,7 @@ class TestCommittedPruneIsDedupBoundary:
 
     @staticmethod
     def _seed_dedup(tmp_path, task_id):
-        from tools.file_tools_read_tracking import _read_tracker, _read_tracker_lock, _task_data
+        from tools.builtin.files.tracking import _read_tracker, _read_tracker_lock, _task_data
         from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 
         skill_md = tmp_path / "SKILL.md"
@@ -334,7 +346,7 @@ class TestCommittedPruneIsDedupBoundary:
 
     @staticmethod
     def _dedup_state(task_id):
-        from tools.file_tools_read_tracking import _read_tracker
+        from tools.builtin.files.tracking import _read_tracker
         from tools.skills_tool_dedup import _skill_view_tracker
 
         skill_stubbed = ("bigskill", "") in _skill_view_tracker.get(task_id, {})

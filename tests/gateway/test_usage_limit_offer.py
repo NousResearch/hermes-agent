@@ -72,7 +72,7 @@ async def test_a_text_platform_gets_one_line_with_its_own_prefix_and_no_topup():
     runner._try_send_choice_picker.assert_not_awaited()
     text = adapter.send.await_args.args[1]
     assert text.startswith("Switch to Model Free (free) with !model")
-    assert "Portal" in text and "/topup" not in text
+    assert "Portal" in text and "/billing topup" not in text
 
 
 @pytest.mark.asyncio
@@ -263,16 +263,16 @@ async def test_a_turn_that_ran_during_the_switch_is_not_retried(monkeypatch):
 
 def test_a_messaging_refusal_points_at_the_portal_not_topup():
     from agent.plan_limits import portal_wording
-    assert portal_wording("You've hit your daily limit · resets 15:56 · turn on Keep going in /topup") == (
+    assert portal_wording("You've hit your daily limit · resets 15:56 · turn on Keep going in /billing topup") == (
         "You've hit your daily limit · resets 15:56 · turn on Keep going in the Portal")
-    assert "/topup" not in portal_wording("You've hit your weekly limit · /topup to add credits")
+    assert "/billing topup" not in portal_wording("You've hit your weekly limit · /billing topup to add credits")
 
 
 def test_a_chat_refusal_is_worded_for_the_chat_and_other_replies_are_untouched():
     runner = _runner(_TextAdapter())
     refusal = {"usage_window_message": "x", "failure_resets_at": None}
-    assert runner._usage_window_chat_wording(refusal, "Limit · /topup to add credits") == "Limit · add credits in the Portal"
-    assert runner._usage_window_chat_wording({}, "use /topup to add credits") == "use /topup to add credits"
+    assert runner._usage_window_chat_wording(refusal, "Limit · /billing topup to add credits") == "Limit · add credits in the Portal"
+    assert runner._usage_window_chat_wording({}, "use /billing topup to add credits") == "use /billing topup to add credits"
 
 
 @pytest.mark.asyncio

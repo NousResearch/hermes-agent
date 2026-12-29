@@ -165,7 +165,7 @@ def test_catalog_entry_is_inspected_at_its_reviewed_pin(tmp_path, sentinel, monk
     entry = SimpleNamespace(name="demo", install_identifier=repo.as_uri(), sha=pin)
     monkeypatch.setattr(plugins_cmd_catalog, "get_live_catalog_entry", lambda name: entry if name == "demo" else None)
 
-    pinned = inspect_plugin_source("ignored/identifier", catalog_name="demo")
+    pinned = inspect_plugin_source("ignored/identifier", catalog_name="demo", ref="f" * 40)
     unknown = inspect_plugin_source("", catalog_name="missing")
 
     assert (pinned["ok"], pinned["agent"], pinned["desktop"]) == (True, True, False)

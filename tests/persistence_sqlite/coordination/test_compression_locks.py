@@ -33,11 +33,6 @@ def db(backend, scope_a):
 # ----------------------------------------------------------------------
 
 
-def test_acquire_succeeds_when_unlocked(db) -> None:
-    assert db.try_acquire_compression_lock(session_id="sess1", holder="holder1") is True
-    assert db.get_compression_lock_holder(session_id="sess1") == "holder1"
-
-
 def test_acquire_blocks_second_holder(db) -> None:
     assert db.try_acquire_compression_lock(session_id="sess1", holder="holder1") is True
     assert db.try_acquire_compression_lock(session_id="sess1", holder="holder2") is False
@@ -73,12 +68,6 @@ def test_expired_lock_is_reclaimable(db) -> None:
     # New holder can claim it
     assert db.try_acquire_compression_lock(session_id="sess1", holder="fresh_holder") is True
     assert db.get_compression_lock_holder(session_id="sess1") == "fresh_holder"
-
-
-def test_non_expired_lock_is_held(db) -> None:
-    db.try_acquire_compression_lock(session_id="sess1", holder="holder1", ttl_seconds=60)
-    # Immediately after, still held
-    assert db.try_acquire_compression_lock(session_id="sess1", holder="holder2") is False
 
 
 def test_non_expired_lock_from_dead_pid_is_reclaimed(

@@ -105,11 +105,12 @@ def test_fan_out_runs_under_the_calling_profile(
         set_multiplex_active(previous)
 
     if profile_requires_signature:
-        assert "Agent Card rejected" in out
+        assert out.count("Agent Card rejected") == 2  # both peers
         assert unsigned_peer.messages == []
     else:
         assert "peer answer" in out
         assert unsigned_peer.messages
+        assert mode != "all" or out.count("peer answer") == 2
         assert (routed / "a2a_audit.jsonl").exists()
         assert (routed / "a2a_conversations" / "ctx-peer.jsonl").exists()
     assert not (launch / "a2a_audit.jsonl").exists()

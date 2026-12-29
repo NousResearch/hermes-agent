@@ -109,7 +109,8 @@ def _sample_messages() -> list[dict[str, Any]]:
     ]
 
 
-def test_manual_native_compaction_preserves_plaintext_and_replays_checkpoint():
+@pytest.mark.parametrize("force", [True, False], ids=["manual", "automatic"])
+def test_native_compaction_preserves_plaintext_and_replays_checkpoint(force):
     captured: list[dict[str, Any]] = []
 
     def fake_create(**kwargs):
@@ -129,7 +130,7 @@ def test_manual_native_compaction_preserves_plaintext_and_replays_checkpoint():
     msgs = _sample_messages()
 
     compacted = try_native_manual_compaction(
-        agent, msgs, system_message="System prompt", force=True, focus_topic=None,
+        agent, msgs, system_message="System prompt", force=force, focus_topic=None,
     )
 
     assert compacted is not None
@@ -240,10 +241,31 @@ def test_local_compress_followed_by_native_compress_commits_through_compress_con
     assert any(i.get("type") == "compaction" and i.get("encrypted_content") == "enc_blob_after_local_456" for i in items)
 
 
+def test_overflow_recovery_shortens_the_rows_instead_of_adding_a_checkpoint():
+    """The provider refused the request: recovery scores the rows, so a checkpoint that keeps them all
+    would read as no progress and end the turn."""
+    asked = []
+
+    def fake_create(**kwargs):
+        asked.append(kwargs)
+        return SimpleNamespace(status="completed", output=[
+            SimpleNamespace(type="compaction", id="cmp_1", encrypted_content="enc_blob")])
+
+    agent = _make_agent(responses_create=fake_create)
+    agent.context_compressor.compress = lambda m, **_kw: [{"role": "user", "content": "Short summary."}]
+    automatic, _ = compress_context(agent, _sample_messages(), "System prompt", trigger="post_tool")
+    assert len(asked) == 1 and len(automatic) == len(_sample_messages())
+
+    after_refusal, _ = compress_context(
+        agent, _sample_messages(), "System prompt", bypass_cooldown=True, trigger="overflow")
+    assert len(asked) == 1 and len(after_refusal) < len(_sample_messages())
+
+
 @pytest.mark.parametrize(
     ("kwargs", "agent_overrides"),
     [
-        ({"force": False, "focus_topic": None}, {}),
+        # Automatic compaction off the Codex subscription is the server's own (compact_threshold).
+        ({"force": False, "focus_topic": None}, {"provider": "openai", "base_url": "https://api.openai.com/v1"}),
         ({"force": True, "focus_topic": "focus on SQLite"}, {}),
         ({"force": True, "focus_topic": None}, {"native_mode": False}),
         ({"force": True, "focus_topic": None}, {"checkpoint_required": True}),

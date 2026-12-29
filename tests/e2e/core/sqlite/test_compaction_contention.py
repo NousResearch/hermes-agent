@@ -6,12 +6,12 @@ provider on ONE shared ``state.db`` — once per journal mode Hermes deploys (WA
 production ``apply_wal_with_fallback`` picks on a WAL-reset-vulnerable SQLite, see ``_helpers``) — while other
 processes write to, read and open/close the same file:
 
-* a gateway-like agent with rolling micro-compaction on (every turn folds the oldest exchange into a summary
-  and commits it through ``archive_and_compact``);
+* a gateway-like agent that runs ``/compress here 1`` early in its session (in-place compaction committed
+  through ``archive_and_compact``);
 * a TUI-like agent that runs ``/compress here 2`` mid-session (in-place manual compaction, kept tail);
 * a plain gateway writer on another session, a dashboard reader, and a CLI-style open/close churner.
 
-Fault matrix: clean, ``kill -9`` of the micro-compacting agent mid-turn, and ``kill -9`` timed into its
+Fault matrix: clean, ``kill -9`` of the gateway-like agent mid-turn, and ``kill -9`` timed into its
 compaction (the summary stream / commit window). A fresh process then resumes the session and runs more
 turns. Invariants after every episode:
 
@@ -29,7 +29,6 @@ turns. Invariants after every episode:
 from __future__ import annotations
 
 import contextlib
-import json
 import random
 import re
 import sqlite3
@@ -63,7 +62,7 @@ pytestmark = [
 ]
 
 Q_TOKEN = re.compile(r"TA[a-z]+\d+N\d+Q")
-MICRO_CONFIG = "compression:\n  micro_compact: true\n  target_ratio: 0.1\n  protect_last_n: 4\n"
+GW_COMPRESSION_CONFIG = "compression:\n  target_ratio: 0.1\n  protect_last_n: 4\n"
 DB_CONFIG = "database:\n  journal_mode: wal\n"
 ANSWER_FILLER = "lorem " * 1200  # big enough that the compressible window is non-empty at 64K context
 
@@ -84,55 +83,33 @@ def _responder(record: dict):
     return ToolCall("terminal", {"command": f"echo {base}T"})
 
 
-class _Aux:
-    """Summaries for compaction; flags every micro-compaction summary request of the gateway agent."""
-
-    def __init__(self):
-        self.summaries = 0
-        self._cond = threading.Condition()
-
-    def wait_beyond(self, seen: int, still_running) -> bool:
-        """Block until a summary request newer than ``seen`` arrives (False if the agent exited first)."""
-        with self._cond:
-            while self.summaries <= seen:
-                if not still_running():
-                    return False
-                self._cond.wait(0.05)
-            return True
-
-    def __call__(self, record: dict):
-        body = json.dumps(record["body"])
-        if re.search(r"TAg\d+N\d+T", body):  # the exchange text carries the tool result -> a summary call
-            with self._cond:
-                self.summaries += 1
-                self._cond.notify_all()
-        return Text("Rolling summary: the user asked numbered questions and each was answered.",
-                    chunk_chars=6, delay_per_chunk=0.01)
+def _aux(_record: dict):
+    """Every auxiliary call (compaction summaries included) gets one short streamed summary."""
+    return Text("Rolling summary: the user asked numbered questions and each was answered.",
+                chunk_chars=6, delay_per_chunk=0.01)
 
 
 @dataclass
 class Rig:
     ch: Chamber
     server: FakeLLMServer
-    aux: _Aux
     tui_env: dict
 
 
 @pytest.fixture(scope="module", params=JOURNAL_MODES)
 def rig(request, tmp_path_factory):
     skip_unless_deployable(request.param)
-    aux = _Aux()
-    server = FakeLLMServer(_responder, aux=aux)
+    server = FakeLLMServer(_responder, aux=_aux)
     server.start()
     ch = Chamber(tmp_path_factory.mktemp(f"compaction-{request.param}"), journal=request.param)
     ctx = "  context_length: 128000\n"
-    write_hermes_home(ch.hermes_home, server.base_url, extra_config=MICRO_CONFIG + DB_CONFIG)
+    write_hermes_home(ch.hermes_home, server.base_url, extra_config=GW_COMPRESSION_CONFIG + DB_CONFIG)
     tui_home = ch.root / "tui-home"
     write_hermes_home(tui_home / ".hermes", server.base_url, extra_config=DB_CONFIG)
     for home in (ch.hermes_home, tui_home / ".hermes"):
         cfg = home / "config.yaml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace(ctx, "  context_length: 64000\n"), encoding="utf-8")
-    yield Rig(ch, server, aux, {"HOME": str(tui_home), "HERMES_HOME": str(tui_home / ".hermes")})
+    yield Rig(ch, server, {"HOME": str(tui_home), "HERMES_HOME": str(tui_home / ".hermes")})
     ch.shutdown()
     server.stop()
 
@@ -226,7 +203,7 @@ def _reap_ok(ch: Chamber, name: str, deadline: float = 120.0) -> None:
     assert rc == 0, f"{name} exited {rc}: {errors}\n{ch.stderr(name)}"
 
 
-@pytest.mark.parametrize("fault", ["clean", "kill9_agent_mid_turn", "kill9_during_micro_compaction"])
+@pytest.mark.parametrize("fault", ["clean", "kill9_agent_mid_turn", "kill9_during_compaction"])
 def test_compaction_episode(rig, fault):
     ch = rig.ch
     seed = episode_seed(f"compaction:{fault}")
@@ -237,10 +214,8 @@ def test_compaction_episode(rig, fault):
     sampler = _GrowOnly(ch)
     sampler.start()
     try:
-        _agent(rig, gw, sid=gw_sid, tag="g", turns=5)
+        _agent(rig, gw, sid=gw_sid, tag="g", turns=5, compress_at=2, keep=1)
         _agent(rig, tui, sid=tui_sid, tag="t", turns=5, compress_at=3, keep=2, env=rig.tui_env)
-        micro = [e for e in ch.events(gw) if e.get("event") == "ready"][0]["micro"]
-        assert micro, f"{ctx} gateway agent did not load micro_compact from its config"
         ch.spawn("writer", plain, tag="p", sessions=[f"{fault}-plain"], source="telegram", pace=0.01)
         ch.spawn("reader", reader, pace=0.05)
         ch.spawn("churn", f"{fault}-churn", iterations=30)
@@ -249,11 +224,12 @@ def test_compaction_episode(rig, fault):
             ch.wait_acks(gw, rng.randint(2, 4), deadline=120)
             time.sleep(rng.uniform(0.0, 0.8))  # fault-injection jitter inside the next turn, not a sync
             ch.kill9(gw)
-        elif fault == "kill9_during_micro_compaction":
-            ch.wait_acks(gw, rng.randint(2, 3), deadline=120)
-            # Turn k's summary precedes ack k, so the next one belongs to a later turn's finalize.
-            if rig.aux.wait_beyond(rig.aux.summaries, lambda: ch.procs[gw].poll() is None):
-                time.sleep(rng.uniform(0.0, 0.3))  # inside the summary stream or its archive_and_compact commit
+        elif fault == "kill9_during_compaction":
+            # The gateway journals turn 2's ack, then runs its only compaction (/compress here 1) at once: the
+            # jitter lands the kill before that commit, inside it, or just after it; the checks below accept each.
+            ch.wait_acks(gw, 2, deadline=120)
+            time.sleep(rng.uniform(0.0, 0.3))  # fault-injection jitter across the compaction window, not a sync
+            ch.kill9(gw)
             ch.kill9(gw)
         else:
             _reap_ok(ch, gw)
@@ -262,7 +238,7 @@ def test_compaction_episode(rig, fault):
         ch.request_stop(plain)
         _reap_ok(ch, plain)
 
-        # A fresh process resumes the gateway session and keeps going (micro-compaction still on).
+        # A fresh process resumes the gateway session and keeps going.
         first = len(rig.server.main_requests())
         resumed = f"{fault}-agent-gw-resume"
         _agent(rig, resumed, sid=gw_sid, tag="g", turns=1, resume=True)
@@ -294,7 +270,15 @@ def test_compaction_episode(rig, fault):
     problems += fts_problems(ch.db, [])
     if not compress_journal(ch, tui):
         problems.append("the TUI agent never ran /compress here")
-    for sid in (gw_sid, tui_sid):  # vacuity guard: a compaction commit really landed in this episode
+    # The gateway agent has one planned compaction. A kill fault can land before its commit (inside the
+    # summary stream, or before the /compress journal line): that episode proves recovery with no compaction
+    # committed, which the checks above already judged. Only a compaction the gateway journaled must have
+    # landed rows; the clean run must journal it.
+    gw_committed = bool(compress_journal(ch, gw))
+    if fault == "clean" and not gw_committed:
+        problems.append("the gateway agent never ran /compress here")
+    # Vacuity guard: a journaled compaction commit really landed rows in its session.
+    for sid in (tui_sid, *((gw_sid,) if gw_committed else ())):
         if not _compacted_rows(ch, sid):
             problems.append(f"no compacted history rows in {sid}: compaction never committed")
     busy = busy_summary(ch, fault)

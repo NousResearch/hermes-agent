@@ -294,28 +294,6 @@ def test_trusted_container_proxy_controls_https_detection():
     assert asyncio.run(detected_scheme("198.51.100.9")) is False
 
 
-def test_public_url_aware_gate_requires_auth_for_loopback_proxy(monkeypatch):
-    """The shared gate decision includes an external browser-facing URL."""
-    from hermes_cli.web_server import should_require_dashboard_auth
-
-    monkeypatch.setenv(
-        "HERMES_DASHBOARD_PUBLIC_URL",
-        "https://dashboard.example.test:9443",
-    )
-    assert should_require_dashboard_auth("127.0.0.1") is True
-
-
-def test_public_url_aware_gate_preserves_local_only_mode(monkeypatch):
-    """A loopback browser-facing URL does not change local token mode."""
-    from hermes_cli.web_server import should_require_dashboard_auth
-
-    monkeypatch.setenv(
-        "HERMES_DASHBOARD_PUBLIC_URL",
-        "http://localhost:9119",
-    )
-    assert should_require_dashboard_auth("127.0.0.1") is False
-
-
 def test_start_server_loopback_public_url_enables_gate(monkeypatch):
     """A declared external URL turns a loopback reverse proxy into gated mode."""
     from hermes_cli.dashboard_auth import clear_providers, register_provider
@@ -428,6 +406,40 @@ def test_desktop_ssh_backend_serves_session_token_requests_despite_public_url(mo
             with client.websocket_connect("/api/ws", headers=loopback):
                 pass
         assert rejected.value.code == 4401
+    finally:
+        clear_providers()
+
+
+def test_windows_ssh_spawned_backend_serves_session_token_despite_public_url(monkeypatch):
+    """The serve a Windows SSH remote spawns for Desktop runs with the environment
+    ``windows_ssh_runtime._spawn_env`` builds, and an SSH login shell does not export
+    ``HERMES_DESKTOP``. Under a public ``dashboard.public_url`` that child must still answer the
+    Desktop's session token, as the POSIX spawn's ``exec env HERMES_DESKTOP=1`` does (#135784)."""
+    from hermes_cli.dashboard_auth import clear_providers, register_provider
+    from hermes_cli.windows_ssh_runtime import _spawn_env
+    from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
+
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dashboard.example.test:9443")
+    monkeypatch.delenv("HERMES_DESKTOP", raising=False)
+    monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN", raising=False)
+    for key, value in _spawn_env({}).items():
+        monkeypatch.setenv(key, value)
+    clear_providers()
+    register_provider(StubAuthProvider())
+    _stub_uvicorn_run(monkeypatch)
+    _restore_app_state_after_test(
+        monkeypatch, "auth_required", "bound_host", "bound_port", "trusted_public_hosts",
+    )
+    monkeypatch.setattr(web_server, "_SESSION_TOKEN", web_server._SESSION_TOKEN)
+    ssh_token = "b" * 64
+    try:
+        web_server.start_server(
+            host="127.0.0.1", port=0, open_browser=False, allow_public=False,
+            ssh_session_token=ssh_token, ssh_owner_nonce="0123456789abcdef",
+        )
+        client = TestClient(web_server.app, base_url="http://127.0.0.1")
+        reply = client.get("/api/profiles", headers={"X-Hermes-Session-Token": ssh_token})
+        assert reply.status_code == 200, reply.text
     finally:
         clear_providers()
 

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { allPaneIds, group, type LayoutNode, split } from './model'
@@ -34,7 +35,10 @@ function dirtyDeck() {
 }
 
 const storedPresets = () =>
-  JSON.parse(window.localStorage.getItem(USER_KEY) ?? 'null') as Record<string, { resting?: string[]; tree: LayoutNode }>
+  JSON.parse(window.localStorage.getItem(USER_KEY) ?? 'null') as Record<
+    string,
+    { resting?: string[]; tree: LayoutNode }
+  >
 
 beforeEach(() => {
   window.localStorage.clear()

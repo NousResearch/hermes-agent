@@ -19,7 +19,6 @@ from agent.lsp.protocol import (
     LSPProtocolError,
     classify_message,
     encode_message,
-    make_notification,
     read_message,
 )
 
@@ -27,7 +26,7 @@ from agent.lsp.protocol import (
 # encode_message
 # ---------------------------------------------------------------------------
 
-def test_encode_message_uses_compact_separators_and_utf8():
+def test_encode_message_frames_utf8_body_with_exact_length():
     msg = {"jsonrpc": "2.0", "id": 1, "method": "x", "params": {"k": "ä"}}
     out = encode_message(msg)
     # Header is plain ASCII Content-Length CRLF CRLF
@@ -41,8 +40,6 @@ def test_encode_message_uses_compact_separators_and_utf8():
     # Body parses as JSON and round-trips.
     parsed = json.loads(body.decode("utf-8"))
     assert parsed == msg
-    # Body uses compact separators (no spaces between kv).
-    assert b'"id":1' in body
 
 # ---------------------------------------------------------------------------
 # read_message
@@ -68,11 +65,6 @@ async def test_read_message_rejects_runaway_header():
 # ---------------------------------------------------------------------------
 # envelope helpers
 # ---------------------------------------------------------------------------
-
-def test_make_notification_omits_id():
-    msg = make_notification("log", {"line": "hi"})
-    assert "id" not in msg
-    assert msg["method"] == "log"
 
 # ---------------------------------------------------------------------------
 # classify_message

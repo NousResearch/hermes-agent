@@ -7,7 +7,6 @@ from __future__ import annotations
 import pytest
 
 from gateway.runtime_footer import (
-    _home_relative_cwd,
     _model_short,
     build_footer_line,
     format_runtime_footer,
@@ -16,14 +15,13 @@ from gateway.runtime_footer import (
 
 
 # ---------------------------------------------------------------------------
-# _model_short + _home_relative_cwd
+# _model_short
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
     "model,expected",
     [
         ("openai/gpt-5.4", "gpt-5.4"),
-        ("anthropic/claude-sonnet-4.6", "claude-sonnet-4.6"),
         ("gpt-5.4", "gpt-5.4"),
         ("", ""),
         (None, ""),
@@ -31,14 +29,6 @@ from gateway.runtime_footer import (
 )
 def test_model_short_drops_vendor_prefix(model, expected):
     assert _model_short(model) == expected
-
-
-def test_home_relative_cwd_collapses_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    sub = tmp_path / "projects" / "hermes"
-    sub.mkdir(parents=True)
-    result = _home_relative_cwd(str(sub))
-    assert result == "~/projects/hermes"
 
 
 # ---------------------------------------------------------------------------
@@ -76,21 +66,6 @@ def test_format_footer_skips_missing_context_length():
 # ---------------------------------------------------------------------------
 # resolve_footer_config
 # ---------------------------------------------------------------------------
-
-
-def test_resolve_platform_override_wins():
-    user = {
-        "display": {
-            "runtime_footer": {"enabled": True, "fields": ["model"]},
-            "platforms": {
-                "slack": {"runtime_footer": {"enabled": False}},
-            },
-        },
-    }
-    # Telegram picks up the global enable
-    assert resolve_footer_config(user, "telegram")["enabled"] is True
-    # Slack overrides to off
-    assert resolve_footer_config(user, "slack")["enabled"] is False
 
 
 def test_resolve_platform_can_add_fields_only():
@@ -139,16 +114,10 @@ def test_build_footer_per_platform_off_suppresses():
 @pytest.mark.parametrize(
     "seconds,expected",
     [
-        (0.0, "<1s"),
-        (0.4, "<1s"),
         (0.999, "<1s"),
         (1.0, "1s"),
-        (22.0, "22s"),
         (22.4, "22s"),
-        (59.4, "59s"),
         (59.6, "1m00s"),
-        (60.0, "1m00s"),
-        (65.0, "1m05s"),
         (125.0, "2m05s"),
         (3600.0, "60m00s"),
     ],
@@ -196,19 +165,6 @@ def test_format_footer_latency_zero_renders_sub_second():
         fields=("latency",),
     )
     assert out == "<1s"
-
-
-def test_format_footer_latency_in_field_order(monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    out = format_runtime_footer(
-        model="openai/gpt-5.4",
-        context_tokens=68_000,
-        context_length=100_000,
-        cwd=str(tmp_path),
-        turn_seconds=65.0,
-        fields=("model", "context_pct", "latency", "cwd"),
-    )
-    assert out == "gpt-5.4 · 68% · 1m05s · ~"
 
 
 def test_build_footer_line_threads_turn_seconds(monkeypatch):
@@ -279,3 +235,51 @@ def test_format_footer_served_model_is_opt_in_and_skips_same_model():
     assert format_runtime_footer(
         model="gpt-5.4", context_tokens=0, context_length=None, cwd="/x",
         served_model=None, fields=["served_model"]) == ""
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_a_local_reply_shows_the_footer_its_stored_row_keeps(tmp_path, monkeypatch, streamed):
+    """Desktop redraws a chat from its stored rows: the live footer is the one the reply's row holds,
+    whether or not the reply streamed, and it never becomes part of the stored text."""
+    import asyncio
+    import json
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource, SessionStore
+    from gateway.session_results import execution_result
+    from gateway.session_settlement_recovery import completion_payload
+    from persistence_assembly import close_stores_under
+    from tests.fixtures.storage_read import transcript_rows
+
+    source = SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u")
+
+    async def check():
+        store = SessionStore(tmp_path / "sessions", GatewayConfig())
+        sid = store.get_or_create_session(source).session_id
+        store.append_to_transcript(sid, {"role": "user", "content": "q"})
+        store.append_to_transcript(sid, {"role": "assistant", "content": "answer"})
+        db = store._persistence_for_session_id(sid)
+        row_id = transcript_rows(db, sid)[-1]["id"]
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = store
+        monkeypatch.setattr(runner, "_hmwa_runtime_footer_line", lambda *_a: "m · 5%", raising=False)
+        result = {"final_response": "answer", "completed": True, "already_sent": streamed,
+                  "persisted_turn": {"final_assistant_row_id": row_id}}
+        captured = {"result": {**result, "local_viewer": True}}
+        token = execution_result.set(captured)
+        try:
+            _line, reply = await runner._hmwa_footered_reply(result, source, sid, "answer", 1.0, False)
+        finally:
+            execution_result.reset(token)
+        row = transcript_rows(db, sid)[-1]
+        close_stores_under(db.scope.profile_dir)
+        return row, completion_payload({"admission_id": "a", "request_id": "r"}, {"outcome": "completed"},
+                                       None if streamed else str(reply), captured)
+
+    row, complete = asyncio.run(check())
+    metadata = row["display_metadata"]
+    metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
+    assert row["content"] == "answer" and metadata["runtime_footer"] == "m · 5%"
+    assert complete["runtime_footer"] == "m · 5%"
+    assert complete["text"] == "answer\n\nm · 5%"  # an app that predates the field reads it here

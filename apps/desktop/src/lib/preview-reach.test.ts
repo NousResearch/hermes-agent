@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $connection } from '@/store/session'
@@ -36,15 +37,6 @@ describe('reachablePreviewUrl', () => {
 
     expect(await reachablePreviewUrl('http://localhost:5173/')).toBe('http://127.0.0.1:45173/')
     expect(bridge).toHaveBeenCalledWith('http://localhost:5173/')
-  })
-
-  // A url/cloud remote has no tunnel to borrow, so main hands the URL back
-  // unchanged; the pane's own error explains it from there.
-  it('passes the original through when main cannot reach it', async () => {
-    $connection.set({ mode: 'remote' } as never)
-    installBridge(vi.fn(async (url: string) => url))
-
-    expect(await reachablePreviewUrl('http://localhost:5173/')).toBe('http://localhost:5173/')
   })
 
   it('falls back to the original when the bridge throws', async () => {

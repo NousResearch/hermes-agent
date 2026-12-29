@@ -58,7 +58,7 @@ export function groupTranscriptRowText(row: GroupTranscriptRow): string {
 
 /** Openers of the user-role rows the agent loop, compressor, cron and
  *  delegation plumbing inject into a transcript. Mirrors
- *  `agent/context_compressor.py::_SYNTHETIC_USER_ROW_PREFIXES` — keep the two
+ *  `agent/compaction/context_compressor.py::_SYNTHETIC_USER_ROW_PREFIXES` — keep the two
  *  lists in step. `session.resume` already drops `[System:` and
  *  `display_kind: hidden` rows and projects compaction carriers, so most of
  *  these only matter for rows persisted before the gateway typed them. */
@@ -67,6 +67,7 @@ export const SYNTHETIC_USER_ROW_PREFIXES = [
   '[CONTEXT',
   '[PRIOR CONTEXT',
   '[IMPORTANT: Background',
+  '[IMPORTANT: Shell hook wake.',
   '[Your active task list',
   '[Planning state preserved',
   '[ASYNC DELEGATION',

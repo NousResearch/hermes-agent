@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { INITIAL_STATE, parseMultipleKeypresses } from './parse-keypress.js'
+import { BURST_END_QUIET_MS, INITIAL_STATE, parseMultipleKeypresses } from './parse-keypress.js'
 import { PASTE_END, PASTE_START } from './termio/csi.js'
 
 describe('legacy modified return parsing', () => {
@@ -134,6 +134,79 @@ describe('parseMultipleKeypresses text control splitting', () => {
 
     expect(keys).toEqual([expect.objectContaining({ raw: 'a\rb' })])
   })
+
+  it('submits a single-line read ending in CR once input stays quiet (scripted text + Enter in one write)', () => {
+    // `tmux send-keys '/help' Enter` and a PTY write of `/help\r` arrive as one read.
+    const [keys, held] = parseMultipleKeypresses(INITIAL_STATE, '/help\r', 1_000)
+
+    expect(keys).toEqual([expect.objectContaining({ raw: '/help' })])
+    expect(held.pendingReturn).toBe(true)
+
+    const [flushed, after] = parseMultipleKeypresses(held, null, 1_000 + BURST_END_QUIET_MS)
+
+    expect(flushed).toEqual([expect.objectContaining({ name: 'return' })])
+    expect(after.pendingReturn).toBe(false)
+  })
+
+  it('keeps every CR of a non-bracketed paste split across reads as content', () => {
+    // Tail read: 'line one\rline ' then 'two\r' inside the quiet window.
+    const [first, mid] = parseMultipleKeypresses(INITIAL_STATE, 'line one\rline ', 1_000)
+    const [second, end] = parseMultipleKeypresses(mid, 'two\r', 1_010)
+    const [flushed] = parseMultipleKeypresses(end, null, 1_010 + BURST_END_QUIET_MS)
+
+    expect([...first, ...second, ...flushed]).toEqual([
+      expect.objectContaining({ raw: 'line one\rline ' }),
+      expect.objectContaining({ raw: 'two\r' })
+    ])
+
+    // Head read: 'line one\r' then 'line two' inside the quiet window.
+    const [a, held] = parseMultipleKeypresses(INITIAL_STATE, 'line one\r', 2_000)
+    const [b, rest] = parseMultipleKeypresses(held, 'line two', 2_010)
+    const [c] = parseMultipleKeypresses(rest, null, 2_010 + BURST_END_QUIET_MS)
+
+    expect([...a, ...b, ...c]).toEqual([
+      expect.objectContaining({ raw: 'line one' }),
+      expect.objectContaining({ raw: '\rline two' })
+    ])
+  })
+
+  it('keeps the trailing CR of a paste whose reads keep arriving past the quiet window', () => {
+    // 'one\r', 'two', ' continued', ' again', ' end\r' 100 ms apart: the last break is older than
+    // BURST_END_QUIET_MS, but input never went quiet, so the trailing CR is still paste content.
+    let state = INITIAL_STATE
+    const keys = []
+
+    for (const [i, chunk] of ['one\r', 'two', ' continued', ' again', ' end\r'].entries()) {
+      const [parsed, next] = parseMultipleKeypresses(state, chunk, 1_000 + i * 100)
+
+      keys.push(...parsed)
+      state = next
+    }
+
+    const [flushed] = parseMultipleKeypresses(state, null, 1_400 + BURST_END_QUIET_MS)
+
+    keys.push(...flushed)
+    expect(keys.some(key => 'name' in key && key.name === 'return')).toBe(false)
+    expect(keys.at(-1)).toEqual(expect.objectContaining({ raw: ' end\r' }))
+  })
+
+  it('holds a CR that arrives as its own read inside a non-bracketed paste', () => {
+    const [, mid] = parseMultipleKeypresses(INITIAL_STATE, 'line one\rline two', 1_000)
+    const [alone, held] = parseMultipleKeypresses(mid, '\r', 1_100)
+    const [rest] = parseMultipleKeypresses(held, 'line three', 1_200)
+    const [submitted] = parseMultipleKeypresses(held, null, 1_100 + BURST_END_QUIET_MS)
+
+    expect(alone).toEqual([])
+    expect(rest).toEqual([expect.objectContaining({ raw: '\rline three' })])
+    // Nothing followed: it was the user's Enter after all.
+    expect(submitted).toEqual([expect.objectContaining({ name: 'return' })])
+  })
+
+  it('keeps the trailing CR of a multi-line non-bracketed paste inside the text token', () => {
+    const [keys] = parseMultipleKeypresses(INITIAL_STATE, 'line one\rline two\r')
+
+    expect(keys).toEqual([expect.objectContaining({ raw: 'line one\rline two\r' })])
+  })
 })
 
 describe('parseMultipleKeypresses CSI u (Kitty keyboard protocol)', () => {
@@ -163,6 +236,24 @@ describe('parseMultipleKeypresses CSI u (Kitty keyboard protocol)', () => {
       meta: false,
       super: false
     })
+  })
+
+  it('names a Ctrl chord on a non-Latin layout by its base-layout key, alternate fields included', () => {
+    const parse = (sequence: string) => {
+      const [keys] = parseMultipleKeypresses(INITIAL_STATE, sequence)
+      expect(keys).toHaveLength(1)
+
+      return keys[0]
+    }
+
+    // Russian layout: Ctrl+С (U+0441) on the c key, Ctrl+В (U+0432) on the d key.
+    expect(parse('\x1b[1089::99;5u')).toMatchObject({ kind: 'key', name: 'c', ctrl: true })
+    expect(parse('\x1b[1074::100;5u')).toMatchObject({ kind: 'key', name: 'd', ctrl: true })
+    // Ctrl+Shift+A with its shifted alternate still parses as one key.
+    expect(parse('\x1b[97:65;6u')).toMatchObject({ kind: 'key', name: 'a', ctrl: true, shift: true })
+    // No modifier, or no base key reported: never re-named to the Latin key.
+    expect(parse('\x1b[1089::99u')).not.toMatchObject({ name: 'c' })
+    expect(parse('\x1b[1089;5u')).not.toMatchObject({ name: 'c' })
   })
 })
 
@@ -233,6 +324,17 @@ describe('flush-boundary SGR mouse reassembly', () => {
     const [[key]] = parseMultipleKeypresses(INITIAL_STATE, tail)
 
     expect(key).toMatchObject({ name: 'wheelup' })
+  })
+})
+
+describe('color-scheme notice parsing (DEC 2031)', () => {
+  it.each([
+    ['\x1b[?997;1n', true],
+    ['\x1b[?997;2n', false]
+  ])('parses %j as a terminal response, never as typed input', (sequence, dark) => {
+    const [[key]] = parseMultipleKeypresses(INITIAL_STATE, sequence)
+
+    expect(key).toMatchObject({ kind: 'response', response: { type: 'colorScheme', dark } })
   })
 })
 

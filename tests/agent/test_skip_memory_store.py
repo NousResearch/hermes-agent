@@ -26,8 +26,8 @@ class _FakeOpenAI:
 def _make_agent(
     monkeypatch, enabled_toolsets=None, disabled_toolsets=None, skip_memory=True
 ):
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: [])
-    monkeypatch.setattr("model_tools.check_toolset_requirements", lambda: {})
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kw: [])
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", _FakeOpenAI)
     return AIAgent(
         api_key="test-key",

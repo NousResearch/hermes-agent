@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.context_engine.contract import ContextEngine
 from agent.conversation_loop import _should_rearm_compression_budget
 from run_agent import AIAgent
 
@@ -136,7 +137,7 @@ THRESHOLD = 10_000
 # Each tool result is large enough that the assembled request crosses
 # THRESHOLD every iteration (estimator is ~chars/4), forcing one pre-API
 # compaction per iteration — but stays below the 100K-char per-result
-# persistence threshold (tools/budget_config.py) so it reaches the context
+# persistence threshold (tools/results.py) so it reaches the context
 # untruncated.
 BIG_TOOL_RESULT = "x" * 60_000
 
@@ -148,7 +149,7 @@ def _coherent_compressor() -> MagicMock:
     real coupling: pressure at/over threshold → compress; pressure gone →
     healthy. That coupling is what makes the refund safe.
     """
-    compressor = MagicMock()
+    compressor = MagicMock(spec=ContextEngine, last_real_prompt_tokens=0)
     compressor.protect_first_n = 3
     compressor.protect_last_n = 20
     compressor.threshold_tokens = THRESHOLD
@@ -158,7 +159,7 @@ def _coherent_compressor() -> MagicMock:
     compressor.awaiting_real_usage_after_compression = False
     compressor.should_compress.side_effect = lambda t=None: (t or 0) >= THRESHOLD
     compressor.should_defer_preflight_to_real_usage.return_value = False
-    compressor.get_active_compression_failure_cooldown.return_value = None
+    compressor.get_active_compression_failure_cooldown = MagicMock(return_value=None)
 
     def _update_from_response(usage):
         compressor.last_prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
@@ -172,8 +173,8 @@ def _coherent_compressor() -> MagicMock:
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -229,9 +230,9 @@ def _run_marathon_turn(
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
         patch(
-            "model_tools.handle_function_call",
+            "tools.calls.handle_function_call",
             lambda name, args, task_id=None, **kwargs: json.dumps(
-                {"ok": True, "payload": BIG_TOOL_RESULT}
+                {"ok": True, "payload": f"{args}:{BIG_TOOL_RESULT}"}
             ),
         ),
     ):

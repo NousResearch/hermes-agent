@@ -50,7 +50,7 @@ class _FakeVisionChat:
         server = self
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_a):  # noqa: D401
+            def log_message(self, *_a):
                 pass
 
             def do_POST(self):
@@ -124,7 +124,6 @@ def run(out_path: str) -> dict:
     cc.context_length = CONTEXT_LENGTH
     cc.threshold_tokens = THRESHOLD
     compress_calls: list[dict] = []
-    original = agent._compress_context
 
     def counting(messages, system_message, **kw):
         # Real compaction would need a summarizer; drop everything but the last 2 rows like one.
@@ -135,7 +134,7 @@ def run(out_path: str) -> dict:
         return kept, kw.get("active_system_prompt") or sys_prompt
 
     agent._compress_context = counting  # type: ignore[method-assign]
-    from agent.image_token_cost import current_image_token_cost, learned_image_token_cost
+    from agent.compaction.context_accounting import current_image_token_cost, image_cost_context, learned_image_token_cost
     history: list = []
     per_turn = []
     try:
@@ -149,7 +148,6 @@ def run(out_path: str) -> dict:
     # Compaction sizing: how many screenshots does the protected tail keep under the tail budget?
     # With images priced under their real cost the walk protects too many rows and the
     # "compacted" request is still over the window (the #70328 "cannot compress further" loop).
-    from agent.image_token_cost import image_cost_context
     walk_history = [m for i in range(40) for m in ({"role": "user", "content": _screenshot_turn(i)}, {"role": "assistant", "content": "ok"})]
     tail_budget = int(THRESHOLD * cc.summary_target_ratio)
     with image_cost_context(learned_image_token_cost("vision-local-ab", wire.base_url)):
@@ -157,7 +155,7 @@ def run(out_path: str) -> dict:
     tail = walk_history[cut:]
     tail_real = _count_images(tail) * IMAGE_REAL + len(tail) * TEXT_PER_TURN // 2
     result = {
-        "head": subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip(),
+        "head": subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False).stdout.strip(),
         "image_real_cost": IMAGE_REAL, "context_length": CONTEXT_LENGTH, "threshold": THRESHOLD,
         "learned_image_cost_after": learned_image_token_cost("vision-local-ab", wire.base_url),
         "provider_overflows": wire.overflows, "compress_calls": compress_calls, "per_turn": per_turn,

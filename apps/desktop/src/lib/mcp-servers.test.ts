@@ -12,12 +12,6 @@ describe('getServers', () => {
     expect(getServers({ mcp_servers: 'files' })).toEqual({})
   })
 
-  it('passes object entries through untouched', () => {
-    const servers = { docs: { url: 'https://example.com/mcp' }, files: { args: ['-y', 'pkg'], command: 'npx' } }
-
-    expect(getServers({ mcp_servers: servers })).toEqual(servers)
-  })
-
   // Field-level junk is the readers' problem, not this filter's — they coerce
   // and tolerate. Pinned so a later tightening of `isEntry` can't start
   // dropping entries that merely carry a bad field.

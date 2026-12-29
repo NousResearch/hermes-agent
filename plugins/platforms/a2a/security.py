@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from agent.context_references import inert_references
 from agent.proxy_bypass import is_loopback_host
+from agent.redact import redact_for_egress
 from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
 from gateway.platforms._shared import loopback_peer_uid
 from gateway.platforms._shared import profile_scoped as _profile_scoped
@@ -262,8 +263,6 @@ def redact_outbound(text: str) -> str:
     and e-mail addresses before text ships to a remote peer."""
     if not text:
         return text
-    from agent.redact import redact_for_egress
-
     return _EMAIL_RE.sub(lambda m: "[redacted-email]" if m.group(1) else m.group(0), redact_for_egress(text))
 
 
@@ -334,7 +333,6 @@ def audit(direction: str, peer: str, task_id: str, summary: str) -> None:
     Inbound text arrives here as the peer sent it, so credentials are masked like in the other logs,
     before the clip: a token cut at the limit would no longer match its pattern."""
     try:
-        from agent.redact import redact_for_egress
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
         rec = {"ts": time.time(), "direction": direction, "peer": peer, "task_id": task_id,
                "summary": redact_for_egress(summary or "", urls=True)[:500]}

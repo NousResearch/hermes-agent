@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from agent import shell_hooks
+from agent.redact_headers import SECRET_HEADER_NAME_LIST
 from hermes_cli import hooks as hooks_cli
 
 
@@ -357,6 +358,15 @@ _SECRET_FIELDS = [
     {"password": {"value": "s3cr3t"}},
     {"secret": [{"v": "s3cr3t"}]},
     {"token": {"prod": "s3cr3t", "staging": ["s3cr3t"]}},
+    # the name alone decides: not the value's length, its type or how deep it sits
+    {"X-Api-Key": {"value": "s3cr3t"}},
+    {"api_key_value": {"v": ["s3cr3t"]}},
+    {"X-Api-Key": 918273645546372819},
+    {"Set-Cookie": [918273645546372819]},
+    {"Cookie": "s3cr3t"},
+    {"Cookie:": "s3cr3t"},
+    {"Proxy-Authorization": "Basic dXNlcjpwYXNz"},
+    {"token": {"Cookie": {"session": "s3cr3t"}}},
 ]
 _SECRET_TEXTS = ("dXNlcjpwYXNz", "s3cr3t", "opaque", "abc123def456", "918273645546372819")
 
@@ -391,6 +401,9 @@ def test_credential_fields_are_masked_on_every_output_line(fields, monkeypatch):
     '{"action": "modify", "args": {"token": "s3cr3t"',
     '{"action": "modify", "args": {"token": "s3cr3t',
     '{"token": "s3cr3t\\',
+    '{"api_key_value": "s3cr3t',
+    '{"Cookie": "s3cr3t", "path": ',
+    '{"X-Api-Key": 918273645546372819, "path": ',
 ])
 def test_credential_fields_are_masked_in_output_that_is_not_valid_json(text):
     out = _printed(stdout=text)
@@ -401,8 +414,28 @@ def test_credential_fields_are_masked_in_output_that_is_not_valid_json(text):
 def test_masking_leaves_ordinary_output_alone():
     text = json.dumps({"action": "block", "message": "no", "max_tokens": 100, "password": None, "key_id": "k1"}, indent=1)
     assert f"stdout: {text}\n" in _printed(stdout=text)
-    policy = {"action": "modify", "args": {"password": {"min_length": 8, "required": True}}}
+    policy = {"action": "modify", "args": {"password": {"min_length": 8, "required": True}, "X-Api-Key": {"max_age": 9}}}
     assert json.dumps(policy) in _printed(parsed=policy)
+
+
+@pytest.mark.parametrize("name", SECRET_HEADER_NAME_LIST)
+def test_every_header_the_text_redactor_knows_is_a_credential_name(name):
+    directive = {"action": "modify", "args": {name.title(): {"v": "s3cr3t"}}}
+    assert "s3cr3t" not in _printed(parsed=directive, stdout=json.dumps(directive))
+
+
+def test_a_url_as_field_name_hides_only_the_credential():
+    text = json.dumps({"https://example.org": "access_token=example123456789"})
+    for result in (
+        {"stdout": text},
+        {"stderr": text},
+        {"parsed": {"wake": text}},
+        {"parsed": {"action": "block", "message": text}},
+        {"parsed": {"context": text}},
+        {"parsed": {"action": "modify", "args": json.loads(text)}},
+    ):
+        out = _printed(**result)
+        assert "access_token=***" in out and "example123456789" not in out, result
 
 
 def test_masked_field_names_do_not_drop_entries():

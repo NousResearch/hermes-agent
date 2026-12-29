@@ -8,8 +8,19 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 
-# ``"name": "value"`` in text that is not valid JSON as a whole; a truncated value runs to the end.
-_JSON_TEXT_FIELD_RE = re.compile(r'("([^"\\\n]{1,128}+)"\s*+:\s*+")(?:[^"\\]|\\.)++\\?', re.DOTALL)
+# ``"name": "value"`` or a number in text that is not valid JSON as a whole; a truncated value runs to the end.
+_JSON_TEXT_FIELD_RE = re.compile(
+    r'("([^"\\\n]{1,128}+)"\s*+:\s*+(")?+)(?(3)(?:[^"\\]|\\.)++\\?|-?\d[\w.+\-]*+)', re.DOTALL)
+# Header names that hold a credential but do not end in a word for one.
+_CREDENTIAL_HEADERS = frozenset({"cookie", "set-cookie", "proxy-authorization"})
+
+
+def _is_credential_name(key: str) -> bool:
+    """Whether a field with this name holds a credential. Every check here uses it, and it sees only the
+    name, so a value is masked the same whatever its length, type or depth."""
+    from agent.redact import _is_numeric_secret_key  # health: allow PLC0415 -- keep CLI startup lean
+    name = key.strip(" :=")  # {"Cookie:": "..."}
+    return name.casefold() in _CREDENTIAL_HEADERS or _is_numeric_secret_key(name.replace("-", "_"))
 
 
 def _redacted(text: str) -> str:
@@ -24,7 +35,7 @@ def _shown(value: Any) -> str:
 
     A hook's output is mostly JSON, so a field named like a credential is masked whatever its value
     looks like; the text redactor alone leaves short and unusual ones."""
-    from agent.redact import _redact_enabled, is_secret_field_name  # health: allow PLC0415 -- keep CLI startup lean
+    from agent.redact import _redact_enabled  # health: allow PLC0415 -- keep CLI startup lean
     text = str(value)
     if not _redact_enabled():
         return _redacted(text)
@@ -37,43 +48,28 @@ def _shown(value: Any) -> str:
         if masked != parsed:
             return json.dumps(masked)
     return _redacted(_JSON_TEXT_FIELD_RE.sub(
-        lambda m: f"{m[1]}***" if is_secret_field_name(m[2]) else m[0], text))
+        lambda m: f"{m[1]}***" if _is_credential_name(m[2]) else m[0], text))
 
 
 def _shown_json(value: Any, key: str = "") -> Any:
     """:func:`_shown` for parsed JSON, by leaf: a text pass over the dumped JSON can swallow a closing
     quote, and the hook would look like it wrote broken JSON. *key* is the field the value sits under."""
-    # health: allow PLC0415 -- keep CLI startup lean
-    from agent.redact import _is_numeric_secret_key, _redact_enabled, is_secret_field_name
+    from agent.redact import _redact_enabled  # health: allow PLC0415 -- keep CLI startup lean
     from agent.redact_structured import distinct_keys  # health: allow PLC0415 -- keep CLI startup lean
     if isinstance(value, dict):
         shown = {}
         for name, (field, item) in zip(distinct_keys(value, [_shown(k) for k in value]), value.items(), strict=True):
             # {"password": {"value": "..."}}: text keeps the credential's name, a number (min_length) its own.
-            inherits = is_secret_field_name(key) and not is_secret_field_name(field) and not isinstance(item, (int, float))
+            inherits = _is_credential_name(key) and not isinstance(item, (int, float))
             shown[name] = _shown_json(item, key if inherits else field)
         return shown
     if isinstance(value, list):
         return [_shown_json(item, key) for item in value]
     if not value or isinstance(value, bool):
         return value
-    if not isinstance(value, str):
-        return "***" if _redact_enabled() and _is_numeric_secret_key(key) else value
-    text = _shown(value)
-    if not _redact_enabled():
-        return text
-    return "***" if is_secret_field_name(key) or _masked_for_its_name(key, text) else text
-
-
-def _masked_for_its_name(key: str, text: str) -> bool:
-    """Whether the text redactor masks *text* because of the field name (``X-Api-Key``, ``Cookie``): it
-    treats ``"key": "text"`` differently from the same text under a name that means nothing."""
-    if _redacted(key) != key:  # the name is itself a credential, so it says nothing about the text
-        return False
-    named, neutral = json.dumps(key), '"x"'
-    value = json.dumps(text)
-    return (_redacted(f"{named}: {value}").removeprefix(named)
-            != _redacted(f"{neutral}: {value}").removeprefix(neutral))
+    if _redact_enabled() and _is_credential_name(key):
+        return "***"
+    return _shown(value) if isinstance(value, str) else value
 
 
 def hooks_command(args) -> None:

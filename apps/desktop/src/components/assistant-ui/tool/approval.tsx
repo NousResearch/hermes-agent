@@ -753,9 +753,10 @@ function ApprovalFileChange({ change }: { change?: ApprovalFileDiff }) {
         {change.path}
       </p>
       <FileDiffPanel
-        className="mx-0 mb-0 max-h-80 [&_span.block]:min-w-0 [&_span.block]:whitespace-pre-wrap! [&_span.block]:[overflow-wrap:anywhere]"
+        className="mx-0 mb-0 max-h-80"
         diff={change.diff}
         path={change.path}
+        wrap
       />
       {change.partial && (
         <p className="m-0 px-2.5 pt-1.5 text-xs text-(--ui-text-secondary)">{t.assistant.approval.fileEdit.partial}</p>

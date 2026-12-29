@@ -425,6 +425,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   warning: 'warning-diamond',
   watch: 'date-time', // rail "Routines" (1040:17988)
   window: 'window-frame',
+  'word-wrap': KEEP_CLASSIC, // no text-wrap glyph in the set
   worktree: 'git-branch',
   x: 'close',
   zap: 'zap',

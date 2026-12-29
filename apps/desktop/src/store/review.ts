@@ -57,7 +57,6 @@ export const REVIEW_PANE_ID = 'review'
 const OPEN_KEY = 'hermes.desktop.reviewOpen'
 const COMMIT_DEFAULT_KEY = 'hermes.desktop.reviewCommitDefault'
 const TREE_MODE_KEY = 'hermes.desktop.reviewTreeMode'
-const WRAP_LINES_KEY = 'hermes.desktop.reviewWrapLines'
 const SCOPE_KEY = 'hermes.desktop.reviewScope'
 const SELECTED_KEY = 'hermes.desktop.reviewSelectedPath'
 const REVIEW_REFRESH_DEBOUNCE_MS = 100
@@ -88,14 +87,6 @@ export const $reviewTreeMode = persistentAtom<ReviewTreeMode>(TREE_MODE_KEY, 'tr
 
 export function toggleReviewTreeMode(): void {
   $reviewTreeMode.set($reviewTreeMode.get() === 'tree' ? 'list' : 'tree')
-}
-
-// Persisted so a relaunch restores whether long diff lines wrap instead of
-// scrolling horizontally (long markdown lines read better wrapped).
-export const $reviewWrapLines = persistentAtom(WRAP_LINES_KEY, false, Codecs.bool)
-
-export function toggleReviewWrapLines(): void {
-  $reviewWrapLines.set(!$reviewWrapLines.get())
 }
 
 // Diff scope for the review pane. 'uncommitted' (staged+unstaged+untracked) is

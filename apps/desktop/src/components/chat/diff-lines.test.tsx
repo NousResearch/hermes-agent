@@ -23,6 +23,7 @@ vi.mock('./syntax-diff', () => ({
 }))
 
 import { ErrorBoundary } from '@/components/error-boundary'
+import { performScopedFind, releaseFindScope } from '@/lib/find-in-page-scope'
 
 import { FileDiffPanel } from './diff-lines'
 
@@ -92,15 +93,23 @@ describe('FileDiffPanel survives a failed lazy syntax-diff chunk', () => {
   })
 })
 
-it('swaps lines to the wrapping classes when wrap is on, also in the windowed shell of the review pane', () => {
-  for (const virtualized of [false, true]) {
-    const { container } = render(<FileDiffPanel diff={DIFF} path="notes.unknown" virtualized={virtualized} wrap />)
+it('wraps every row of a large diff without mounting them all, and find still reaches a far row', () => {
+  const lines = Array.from({ length: 6000 }, (_, i) => `row ${i + 1} ${'long prose '.repeat(20)}`)
+  const diff = ['--- a/notes.unknown', '+++ b/notes.unknown', '@@ -1,1 +1,1 @@', '-old', `+${lines[0]}`].join('\n')
 
-    for (const row of container.querySelectorAll('[data-find-row]')) {
-      expect(row.className).toContain('whitespace-pre-wrap')
-      expect(row.className.split(/\s+/)).not.toContain('whitespace-pre')
-    }
+  const { container } = render(
+    <FileDiffPanel diff={diff} fullText={lines.join('\n')} path="notes.unknown" showLineNumbers wrap />
+  )
 
-    cleanup()
-  }
+  const rows = () => [...container.querySelectorAll('[data-find-row]')]
+  const wraps = (row: Element) => row.classList.contains('whitespace-pre-wrap') && !row.classList.contains('min-w-max')
+
+  expect(rows().length).toBeGreaterThan(0)
+  expect(rows().length).toBeLessThan(500)
+  expect(rows().every(wraps)).toBe(true)
+
+  act(() => void performScopedFind(container, 'row 5500 ', { findNext: false, forward: true }))
+  expect(container.querySelector('mark[data-find-active]')?.closest('[data-find-row]')?.textContent).toBe(lines[5499])
+  expect(rows().length).toBeLessThan(500)
+  releaseFindScope()
 })

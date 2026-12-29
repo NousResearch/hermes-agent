@@ -3703,6 +3703,7 @@ export const jaOverrides = {
     folderTip: cwd => cwd,
     openFolder: 'フォルダーを開く',
     refreshTree: 'ツリーを更新',
+    wrapLines: '行を折り返す',
     collapseAll: 'すべてのフォルダーを折りたたむ',
     showIgnored: 'gitignore されたファイルを表示',
     hideIgnored: 'gitignore されたファイルを非表示',

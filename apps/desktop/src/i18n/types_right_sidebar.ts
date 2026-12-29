@@ -18,7 +18,6 @@ export interface RightSidebarTranslations {
   openFolder: string
   refreshTree: string
   wrapLines: string
-  unwrapLines: string
   collapseAll: string
   showIgnored: string
   hideIgnored: string

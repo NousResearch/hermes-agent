@@ -280,3 +280,29 @@ describe('ReviewPane pinned chat', () => {
     )
   })
 })
+
+it('the Wrap lines button wraps the open diff at once and is remembered', () => {
+  $reviewIsRepo.set(true)
+  $reviewFiles.set([file('a.unknown')])
+  $reviewSelectedPath.set('a.unknown')
+  $reviewDiffLoading.set(false)
+  $reviewDiff.set('--- a/a.unknown\n+++ b/a.unknown\n@@ -1 +1 @@\n-old\n+new')
+
+  const { container } = renderPane()
+
+  const wrapped = () =>
+    [...container.querySelectorAll('[data-find-row]')].map(row => row.classList.contains('whitespace-pre-wrap'))
+
+  const button = screen.getByRole('button', { name: 'Wrap lines' })
+
+  expect(button.getAttribute('aria-pressed')).toBe('false')
+  expect(wrapped()).toEqual([false, false])
+
+  fireEvent.click(button)
+  expect(button.getAttribute('aria-pressed')).toBe('true')
+  expect(wrapped()).toEqual([true, true])
+  expect(localStorage.getItem('hermes.desktop.diffWrapLines')).toBe('true')
+
+  fireEvent.click(button)
+  expect(wrapped()).toEqual([false, false])
+})

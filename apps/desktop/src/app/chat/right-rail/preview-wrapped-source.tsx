@@ -1,29 +1,21 @@
 import type { ThemedToken, TokensResult } from '@pierre/highlights'
-import { defaultRangeExtractor, observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
-import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { chunkTextLines, type TextLineChunk } from '@/components/chat/fixed-row-window'
+import { useMeasuredChunkWindow } from '@/components/chat/measured-chunk-window'
 import type { HighlightTheme } from '@/components/chat/shiki-config'
-import { registerFindVirtualSource } from '@/lib/find-virtual-source'
 
 import { usePreviewSelectAll } from './preview-select-all'
 
 const CHUNK_LINES = 200
-const LINE_PX = 20
-// Only sizes chunks that have not been on screen yet; mounted ones are measured.
-const ESTIMATED_COLUMNS = 90
-const UNMEASURED_PANE = { height: 800, width: 600 }
+
+const rowText = (row: string) => row
 
 export interface SourceBodyProps {
   language: string
   renderGutterCell: (line: number) => ReactNode
   text: string
   theme: HighlightTheme
-}
-
-function estimateChunkPx(chunk: TextLineChunk): number {
-  return chunk.lines.reduce((px, line) => px + Math.max(1, Math.ceil(line.length / ESTIMATED_COLUMNS)) * LINE_PX, 0)
 }
 
 /** Tokens name their CSS properties the CSS way (`font-style`). */
@@ -95,42 +87,17 @@ function WrappedChunk({
  *  measured, unlike the fixed-height rows code uses. */
 export function WrappedSource({ language, renderGutterCell, text, theme }: SourceBodyProps) {
   const { ref: selectAllRef, ...selectAllProps } = usePreviewSelectAll(text)
-  const scrollerRef = useRef<HTMLDivElement | null>(null)
   const chunks = useMemo(() => chunkTextLines(text, CHUNK_LINES), [text])
   const findRows = useMemo(() => chunks.flatMap(chunk => chunk.lines), [chunks])
-  // Find-in-page needs its target row mounted before the scroll reaches it.
-  const [revealed, setRevealed] = useState(0)
 
-  const virtualizer = useVirtualizer({
-    count: chunks.length,
-    estimateSize: index => estimateChunkPx(chunks[index]!),
-    getScrollElement: () => scrollerRef.current,
-    initialRect: UNMEASURED_PANE,
-    measureElement: element =>
-      (element as HTMLElement).offsetHeight || estimateChunkPx(chunks[Number((element as HTMLElement).dataset.index)]!),
-    // A pane with no layout yet still renders its first rows.
-    observeElementRect: (instance, onRect) =>
-      observeElementRect(instance, rect => onRect(rect.height ? rect : UNMEASURED_PANE)),
+  const { items, measureRef, scrollerRef, totalPx } = useMeasuredChunkWindow({
+    chunkRows: CHUNK_LINES,
+    chunks,
+    findRows,
     overscan: 1,
-    rangeExtractor: range =>
-      [...new Set([...defaultRangeExtractor(range), Math.min(revealed, chunks.length - 1)])].sort((a, b) => a - b)
+    rowAttr: 'data-find-row-start',
+    rowText
   })
-
-  useLayoutEffect(() => {
-    const node = scrollerRef.current
-
-    if (!node) {
-      return
-    }
-
-    return registerFindVirtualSource(node, {
-      revealRow: row => {
-        flushSync(() => setRevealed(Math.floor(row / CHUNK_LINES)))
-        node.querySelector(`[data-find-row-start="${row}"]`)?.scrollIntoView?.({ block: 'nearest' })
-      },
-      rows: findRows
-    })
-  }, [findRows])
 
   return (
     <div
@@ -143,13 +110,13 @@ export function WrappedSource({ language, renderGutterCell, text, theme }: Sourc
       }}
       {...selectAllProps}
     >
-      <div className="relative font-mono text-[0.7rem]" style={{ height: virtualizer.getTotalSize() }}>
-        {virtualizer.getVirtualItems().map(item => (
+      <div className="relative font-mono text-[0.7rem]" style={{ height: totalPx }}>
+        {items.map(item => (
           <div
             className="absolute inset-x-0"
             data-index={item.index}
             key={item.key}
-            ref={virtualizer.measureElement}
+            ref={measureRef}
             style={{ top: item.start }}
           >
             <WrappedChunk

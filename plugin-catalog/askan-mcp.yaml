@@ -1,0 +1,26 @@
+# ASKAN hosted MCP servers as a portable Agent Plugins v1 package.
+#
+# Submitted by the owner of samwang0420-code/askan-mcp.
+name: askan-mcp
+title: ASKAN MCP
+repo: https://github.com/samwang0420-code/askan-mcp
+sha: "633014143a3dbfb116490f65e75d3a4b5788f3ea"
+description: >-
+  ASKAN's hosted MCP tools in Hermes: 117 research tools across five servers covering SEO & GEO, web/search, social profiles and posts, e-commerce, and knowledge data (local businesses, jobs, reviews, GitHub, graded cards), plus a skill for choosing the right server. Disclosure: Hermes connects only to mcp.askan.top (five channel endpoints) and sends ASKAN_API_KEY as an Authorization: Bearer header to those URLs only; ASKAN forwards queries to third-party data providers, and inputs and returned data also reach the user's model provider through the session; each call can consume ASKAN account credits (prices are in tool descriptions; failed or empty calls are free); all five servers are declared trust: untrusted, so Hermes asks before non-read-only calls and fails closed in unattended runs; the tool list is served at runtime and is not covered by the pinned SHA. No code runs locally: no shell commands, background processes, files written, or telemetry.
+maintainer: samwang0420-code
+tier: community
+category: tools
+docs_url: https://github.com/samwang0420-code/askan-mcp/tree/633014143a3dbfb116490f65e75d3a4b5788f3ea#install-in-hermes-agent
+requires_hermes: ">=0.21.6"
+version: "1.0.0"
+image: https://raw.githubusercontent.com/samwang0420-code/askan-mcp/633014143a3dbfb116490f65e75d3a4b5788f3ea/assets/banner.jpg
+readme: true
+platforms: []
+known_issues:
+  - "Non-read-only tools ask for approval on every call until approved for the session or always; unattended runs fail closed."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ASKAN_API_KEY

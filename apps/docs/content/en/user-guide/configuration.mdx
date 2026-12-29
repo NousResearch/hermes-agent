@@ -1089,7 +1089,7 @@ Writes from the background self-improvement review are always scanned, whatever 
 
 ### Dangerous scan verdicts on official skills
 
-Every skill from the Skills Hub is scanned before it is installed. A `dangerous` verdict always stops a trusted or community skill, but by default an official optional skill (`official/...`) is installed anyway: many of them document commands the scanner matches, such as `curl ... | sh`. To decide on those findings yourself:
+Every skill from the Skills Hub is scanned before it is installed. A `dangerous` verdict always stops a trusted or community skill, but by default an official optional skill (`official/...`) that ships in the Hermes repository is installed anyway: many of them document commands the scanner matches, such as `curl ... | sh`. (An `official/...` entry that installs from someone else's repository counts as trusted, so it is always stopped.) To decide on those findings yourself:
 
 ```yaml
 skills:
@@ -1102,7 +1102,7 @@ skills:
 | `ask` | is installed only after you accept the findings, a separate question (default No) before `Install?`. Where nobody can answer (`--yes`, no terminal, `/skills install`, the dashboard, `hermes skills update`), it is refused |
 | `block` | is refused |
 
-Any other value counts as `ask`. A refused update leaves the installed version in place. To install after reading the findings, run `hermes skills install <identifier> --force`; `hermes skills update --force` only overwrites local edits. Skills that ship active with Hermes and `hermes skills repair-official` are not scanned, so this setting does not cover them. The agent can run the same commands through its terminal, so this protects you from installing something unnoticed, not from the agent.
+`off` or a key without a value means `allow`; any other value counts as `ask`. A refused update leaves the installed version in place. To install after reading the findings, run `hermes skills install <identifier> --force`; `hermes skills update --force` only overwrites local edits. Skills that ship active with Hermes and `hermes skills repair-official` are not scanned, so this setting does not cover them. The agent can run the same commands through its terminal, so this protects you from installing something unnoticed, not from the agent.
 
 ### Write approval for skill writes
 

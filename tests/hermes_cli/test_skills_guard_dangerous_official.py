@@ -48,7 +48,7 @@ def _installed():
     return path.read_text(encoding="utf-8") if path.exists() else None
 
 
-@pytest.mark.parametrize("value", [None, "allow", "off"])
+@pytest.mark.parametrize("value", [None, "allow", "off", "null"])
 def test_default_still_installs_without_a_new_question(official, monkeypatch, capsys, value):
     _set(value)
     left = _terminal(monkeypatch, "y")  # the ordinary Install? prompt only
@@ -58,7 +58,7 @@ def test_default_still_installs_without_a_new_question(official, monkeypatch, ca
     assert "Verdict: DANGEROUS" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("value", ["ask", "block", "blokc"])
+@pytest.mark.parametrize("value", ["ask", "block", "blokc", "0", "''"])
 def test_unattended_install_is_refused_and_names_the_override(official, monkeypatch, capsys, value):
     """``--yes`` and ``/skills install`` never ask, also not when a terminal is there."""
     _set(value)
@@ -74,14 +74,28 @@ def test_unattended_install_is_refused_and_names_the_override(official, monkeypa
     assert _installed() == RISKY
 
 
-@pytest.mark.parametrize("answers, installed", [(["n"], False), (["y", "n"], False), (["y", "y"], True)])
-def test_ask_is_a_question_of_its_own(official, monkeypatch, answers, installed):
+@pytest.mark.parametrize("answers, installed", [([""], False), (["n"], False), (["y", "n"], False), (["y", "y"], True)])
+def test_ask_is_a_question_of_its_own(official, monkeypatch, capsys, answers, installed):
     """Accepting the findings and confirming the install are two answers; declining either installs nothing."""
     _set("ask")
     left = _terminal(monkeypatch, *answers)
 
     assert cli_hub.do_install(IDENT) is (True if installed else None)
     assert left == [] and (_installed() is not None) is installed
+    report, question, rest = capsys.readouterr().out.partition("Accept the findings listed above?")
+    assert "Verdict: DANGEROUS" in report and question and "Install 'risky'?" not in report
+    assert ("Install 'risky'?" in rest) is (len(answers) == 2)
+
+
+def test_connect_card_shows_the_reason_and_the_override(official, monkeypatch):
+    """The card keeps only the last line of what the install printed."""
+    from tools.connectors import catalog
+
+    _set("ask")
+    monkeypatch.setattr(catalog, "refresh", lambda: None)
+    with pytest.raises(RuntimeError, match=f"^Stopped by skills.guard_dangerous_official.*`hermes skills install {IDENT} --force`"):
+        catalog.HostInstaller().install_skill(IDENT, force=False)
+    assert _installed() is None
 
 
 @pytest.mark.parametrize("piped", ["stdin", "stdout"])

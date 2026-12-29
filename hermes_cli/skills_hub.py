@@ -17,7 +17,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 # tools.skills_hub / tools.skills_guard are imported inside functions (cycles + startup cost).
-from hermes_cli.skill_install import official_override_hint, settle_ask
+from hermes_cli.skill_install import official_refusal, settle_ask
 from hermes_constants import display_hermes_home
 
 _console = Console()
@@ -659,9 +659,10 @@ def _scan_block_message(result, identifier: str) -> str:
     n = len(result.findings)
     findings = f"{n} high-risk pattern(s)" if n else "high-risk patterns"
     hard_block = result.verdict == "dangerous" and result.trust_level in ("community", "trusted")
-    policy = ("Hermes never installs unverified skills with high-risk findings, even with --force." if hard_block
-              else official_override_hint(identifier) if result.trust_level == "builtin"
-              else "Re-run with --force to install anyway.")
+    if result.trust_level == "builtin":
+        return official_refusal(findings, identifier)
+    policy = ("Hermes never installs unverified skills with high-risk findings, even with --force."
+              if hard_block else "Re-run with --force to install anyway.")
     return (f"the security scan found {findings} in '{identifier}' (listed above). "
             f"{policy} Review the findings or ask the author to fix them; to read the skill without "
             f"installing, run `hermes skills inspect {identifier}`.")

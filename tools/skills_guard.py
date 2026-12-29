@@ -1240,12 +1240,13 @@ def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url
 
 
 def _official_dangerous_decision() -> str:
-    """``skills.guard_dangerous_official`` of the active profile. Unset (or YAML ``off``) keeps the builtin row's
-    "allow"; a value that is none of the three was meant to restrict something, so it asks."""
+    """``skills.guard_dangerous_official`` of the active profile. Unset (or YAML null / ``off``) keeps the builtin
+    row's "allow"; any other value that is none of the three was meant to restrict something, so it asks."""
     # health: allow PLC0415 -- only this verdict needs the config module; scanning must not load it
     from hermes_cli.config import cfg_get, load_config_readonly
-    value = str(cfg_get(load_config_readonly(), "skills", "guard_dangerous_official") or "allow").strip().lower()
-    return value if value in ("allow", "ask", "block") else "ask"
+    value = cfg_get(load_config_readonly(), "skills", "guard_dangerous_official")
+    word = "allow" if value is None or value is False else str(value).strip().lower()
+    return word if word in ("allow", "ask", "block") else "ask"
 
 
 def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool | None, str]:

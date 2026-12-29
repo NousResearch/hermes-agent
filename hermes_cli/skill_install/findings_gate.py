@@ -26,7 +26,9 @@ def settle_ask(c: Console, allowed: bool | None, name: str, skip_confirm: bool,
                            cancel="[dim]Installation cancelled.[/]\n") else None
 
 
-def official_override_hint(identifier: str) -> str:
-    """Names the full install command: ``--force`` on ``skills update`` does not override the scan."""
-    return ("The skills.guard_dangerous_official setting stops this install. "
-            f"To install anyway, run `hermes skills install {identifier} --force`.")
+def official_refusal(findings: str, identifier: str) -> str:
+    """Why an official skill was not installed. The reason and the way past it are the last line: the connect card
+    and the TUI show only that one. It names the full command, as ``skills update --force`` keeps the scan's verdict."""
+    return (f"the security scan found {findings} in '{identifier}' (listed above). To read the skill without "
+            f"installing, run `hermes skills inspect {identifier}`.\n"
+            f"Stopped by skills.guard_dangerous_official. To install anyway, run `hermes skills install {identifier} --force`.")

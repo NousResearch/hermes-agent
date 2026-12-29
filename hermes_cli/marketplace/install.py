@@ -8,7 +8,7 @@ import re
 import shutil
 import stat
 import tempfile
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ import hermes_yaml
 from ruamel.yaml.events import AliasEvent
 
 from agent.runtime_scope import bind_profile_scope
+from agent.secret_scope import get_secret
 from hermes_cli import (
     agent_catalog,
     config,
@@ -37,8 +38,11 @@ from hermes_cli.config_model_section import _normalize_root_model_keys
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.marketplace import lifecycle, ownership, recall
 from hermes_cli.profile_distribution import DistributionManifest, InstallPlan
-from hermes_cli.profile_env import load_env_file
-from hermes_cli.profile_model_seed import _selected_model_seed
+from hermes_cli.profile_model_seed import (
+    _selected_model_seed,
+    credential_refs,
+    model_key_warnings,
+)
 from hermes_cli.profile_provision import (
     ProfileCreateRequest,
     ProvisionResult,
@@ -368,7 +372,7 @@ def _endpoint_address(value: object) -> bool:
 
 
 def _launch_settings() -> dict:
-    """Use the selected route and the standard shared root login, not a credential snapshot."""
+    """Use the selected route, where its key is kept and the shared root login, never a key itself."""
     source = read_user_config_raw()
     seed, selected = _selected_model_seed(_normalize_root_model_keys(source))
     # Both package formats describe tools; only the owner selects them. An empty platform list is explicit.
@@ -396,6 +400,7 @@ def _launch_settings() -> dict:
         )
         # Only a resolved endpoint uses api as an address. model.api is a credential.
         result = {k: entry[k] for k in fields if k in entry}
+        result.update(credential_refs(entry, model=not endpoint))
         if endpoint and _endpoint_address(entry.get("api")):
             result["api"] = entry["api"]
         if (
@@ -578,6 +583,20 @@ def granted_toolsets(settings: dict) -> list[str]:
     )
 
 
+def missing_env(home: Path, declared: Iterable[Any]) -> list[str]:
+    """Required variables the profile at *home* does not have itself. Another profile's never count."""
+    with bind_profile_scope(home, hydrate_secrets=False):
+        return [
+            var.name
+            for var in declared
+            if var.required and not (get_secret(var.name) or "").strip()
+        ]
+
+
+def env_warning(name: str) -> str:
+    return f"Set required environment variable {name} before using this agent."
+
+
 def _mcp_requests(
     pkg: AgentPackage, entry: AgentCatalogEntry
 ) -> tuple[MCPServerCreate, ...]:
@@ -711,12 +730,19 @@ def _provision(
                 "Could not save MCP headers. Review this agent's MCP settings."
             )
     if pkg.env_requires:
-        env = load_env_file(get_hermes_home() / ".env")
-        for var in pkg.env_requires:
-            if var.required and not (os.environ.get(var.name) or env.get(var.name)):
-                result.warnings.append(
-                    f"Set required environment variable {var.name} before using this agent."
-                )
-    if not config.get("model"):
+        result.warnings.extend(
+            map(env_warning, missing_env(result.path, pkg.env_requires))
+        )
+    if config.get("model"):
+        try:
+            with bind_profile_scope(get_hermes_home(), hydrate_secrets=False):
+                source = _normalize_root_model_keys(read_user_config_raw())
+                result.warnings.extend(model_key_warnings(source, result.path))
+        except (OSError, ValueError):
+            # The agent already exists. Say what was not checked instead of failing its Add.
+            result.warnings.append(
+                "Could not check the model's key. Review this agent's model settings."
+            )
+    else:
         result.warnings.append("Choose a model for this agent before starting a chat.")
     return result

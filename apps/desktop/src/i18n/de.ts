@@ -594,6 +594,8 @@ export const deOverrides = {
       scheduleTitleNamed: session => `Hermes möchte einen Job planen — ${session}`,
       scheduleEditTitle: 'Hermes möchte einen geplanten Job ändern',
       scheduleEditTitleNamed: session => `Hermes möchte einen geplanten Job ändern — ${session}`,
+      spendTitle: 'Hermes möchte ein kostenpflichtiges Video starten',
+      spendTitleNamed: session => `Hermes möchte ein kostenpflichtiges Video starten — ${session}`,
       allowAction: 'Erlauben',
       denyAction: 'Ablehnen',
       inputTitle: 'Eingabe erforderlich',

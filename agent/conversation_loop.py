@@ -1494,6 +1494,7 @@ class _LoopState:
     truncated_response_parts: list[tuple[str, bool]] = field(default_factory=list)
     compression_attempts: int = 0
     _last_preflight_pressure: Optional[int] = None
+    recheck_prepared_fit: bool = False  # Recheck even after compaction clears the prepared marker.
     # A provider overflow outweighs the rough-estimate calibration that defers preflight after
     # compaction: stays armed until the rebuilt request is below the threshold.
     _provider_overflow_recovery_pending: bool = False
@@ -1777,6 +1778,7 @@ def _run_conversation_turn(
             break
         if _rs.action == "continue":
             continue
+        s.recheck_prepared_fit = False
 
         try:
             _ri = _run_phase(normalize_model_response, agent, s)

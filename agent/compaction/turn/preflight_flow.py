@@ -898,7 +898,7 @@ def _compaction_committed(agent: Any, result_messages: Any, input_messages: Any)
 
 def _relief_before_summary(
     agent: Any, v: PreflightGateVerdict, compressor: Any, request_pressure_tokens: int,
-    provider_overflow_preflight: bool, turn_compaction_guard: Any, turn_start: Optional[int],
+    summary_required: bool, turn_compaction_guard: Any, turn_start: Optional[int],
     effective_task_id: Any, grow_fn: Any,
 ) -> Optional[str]:
     """The one pre-summary admission decision, cheapest first: grow a managed local window
@@ -906,14 +906,14 @@ def _relief_before_summary(
     the request plus output reserve fits the window (``fallthrough``: no prefix rewrite at all); else
     the recoverable tool-result projection when it alone re-measures under the threshold
     (``continue``: re-enter and re-measure, the send-side fit check still runs). ``None`` = summarize.
-    Provider-proven overflow only ever takes growth or the summary."""
+    After provider overflow or a failed wire check, a preliminary fit cannot justify skipping the summary."""
     grown = grow_fn(agent, compressor, request_pressure_tokens)
     if grown:
         # Never reached the provider: refund like the compression path does.
         _apply_grown_window(agent, compressor, grown)
         v.api_call_count = _refund_api_call(agent, v.api_call_count)
         return "continue"
-    if provider_overflow_preflight:
+    if summary_required:
         return None
     if turn_compaction_guard.admits_skip(agent, request_pressure_tokens):
         return "fallthrough"
@@ -1107,6 +1107,7 @@ def run_preflight_compression(
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
     system_message: Any, user_message: Any, max_compression_attempts: int, effective_task_id: Any,
     turn_compaction_guard: TurnCompactionGuard, turn_start: Optional[int] = None,
+    recheck_prepared_fit: bool = False,
 ) -> PreflightGateVerdict:
     """Mirror of the turn-prologue guard chain (defer on noisy estimate → skip in failure
     cooldown → ``should_compress``), rebinding the loop locals on ``v`` and setting
@@ -1165,13 +1166,14 @@ def run_preflight_compression(
         and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
         and not _compression_cooldown
         and (_admission := _should_compress_now(compressor, request_pressure_tokens, provider_overflow_preflight))[0]
-        and not defer_for_running_prepared(
+        and (recheck_prepared_fit or not defer_for_running_prepared(
             agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight,
             active_system_prompt=v.active_system_prompt,
-        )
+        ))
     ):
+        summary_required = provider_overflow_preflight or recheck_prepared_fit
         _pre_action = _relief_before_summary(
-            agent, v, compressor, request_pressure_tokens, provider_overflow_preflight,
+            agent, v, compressor, request_pressure_tokens, summary_required,
             turn_compaction_guard, turn_start, effective_task_id, _maybe_grow_local_window,
         )
         if _pre_action != "fallthrough" and moa_prepared_request is not None:
@@ -1260,7 +1262,7 @@ def run_preflight_compression(
             else:
                 _reset_retry_state_after_compaction(agent)
                 turn_compaction_guard.note_compaction(
-                    agent, elective=not provider_overflow_preflight,
+                    agent, elective=not summary_required,
                     committed=_compaction_committed(agent, v.messages, _pre_api_input),
                 )
                 # Re-baseline the flush cursor BEFORE reattaching unpersisted staged steer rows:
@@ -1773,6 +1775,7 @@ def run_preflight_gate(
     final_response: Any, failed: Any, _turn_exit_reason: Any, _compression_timeout_exhausted: Any,
     _preflight_compression_blocked: Any, _provider_overflow_recovery_pending: Any,
     _last_preflight_pressure: Any, turn_compaction_guard: Any, current_turn_user_idx: Any = None,
+    recheck_prepared_fit: bool = False,
 ) -> PreflightGateVerdict:
     """Run the pre-API guard chain in the original order. ``_last_preflight_pressure`` is
     consumed here (set to None) and re-armed only by a compression pass, so a blocked
@@ -1854,4 +1857,5 @@ def run_preflight_gate(
         user_message=user_message, max_compression_attempts=max_compression_attempts,
         effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,
         turn_start=current_turn_user_idx if isinstance(current_turn_user_idx, int) else None,
+        recheck_prepared_fit=recheck_prepared_fit,
     )

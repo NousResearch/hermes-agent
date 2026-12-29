@@ -14,6 +14,6 @@ _INFISICAL_SERVICE_TOKEN_RE = re.compile(
 
 def mask_infisical_tokens(text: str, mask) -> str:
     """*text* with every Infisical static service token replaced by ``mask(token)``."""
-    if INFISICAL_GATE_RE.search(text) is None:
+    if "-" not in text or INFISICAL_GATE_RE.search(text) is None:  # the uuid has dashes: most dash-free text ends here
         return text
     return _INFISICAL_SERVICE_TOKEN_RE.sub(lambda m: mask(m.group()), text)

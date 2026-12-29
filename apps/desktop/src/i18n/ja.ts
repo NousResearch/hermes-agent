@@ -808,7 +808,8 @@ export const jaOverrides = {
         exportFailed: slug => `${slug} をエクスポートできませんでした`,
         noneAvailable: 'オンにできるペットがありません。',
         turnOnFailed: 'ペットをオンにできませんでした。',
-        turnOffFailed: 'ペットをオフにできませんでした。'
+        turnOffFailed: 'ペットをオフにできませんでした。',
+        renderFailed: 'ペットを表示できませんでした。設定で別のペットを選んでください。'
       }
     },
     fieldLabels: defineFieldCopy({

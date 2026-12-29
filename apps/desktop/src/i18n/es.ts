@@ -1286,7 +1286,8 @@ export const esOverrides = {
         exportFailed: slug => `No se pudo exportar ${slug}`,
         noneAvailable: 'No hay mascotas disponibles para activar ahora mismo.',
         turnOnFailed: 'No se pudo activar la mascota.',
-        turnOffFailed: 'No se pudo desactivar la mascota.'
+        turnOffFailed: 'No se pudo desactivar la mascota.',
+        renderFailed: 'No se pudo mostrar la mascota. Elige otra en Configuración.'
       }
     },
     fieldLabels: defineFieldCopy({

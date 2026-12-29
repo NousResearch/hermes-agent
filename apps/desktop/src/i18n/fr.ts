@@ -1290,7 +1290,8 @@ export const frOverrides = {
         exportFailed: slug => `Impossible d'exporter ${slug}`,
         noneAvailable: 'Aucun animal disponible pour le moment.',
         turnOnFailed: "Impossible d'activer l'animal.",
-        turnOffFailed: "Impossible de désactiver l'animal."
+        turnOffFailed: "Impossible de désactiver l'animal.",
+        renderFailed: "Impossible d'afficher l'animal. Choisissez-en un autre dans les paramètres."
       }
     },
     fieldLabels: defineFieldCopy({

@@ -755,7 +755,8 @@ export const ruOverrides = {
         exportFailed: slug => `Не удалось экспортировать ${slug}`,
         noneAvailable: 'Сейчас нет доступных питомцев для включения.',
         turnOnFailed: 'Не удалось включить питомца.',
-        turnOffFailed: 'Не удалось выключить питомца.'
+        turnOffFailed: 'Не удалось выключить питомца.',
+        renderFailed: 'Не удалось отобразить питомца. Выберите другого в настройках.'
       }
     },
     fieldLabels: defineFieldCopy({

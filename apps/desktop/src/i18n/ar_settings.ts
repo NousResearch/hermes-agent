@@ -502,7 +502,8 @@ export const arSettings = {
         exportFailed: slug => `تعذّر تصدير ${slug}`,
         noneAvailable: 'لا توجد حيوانات أليفة متاحة للتشغيل الآن.',
         turnOnFailed: 'تعذّر تشغيل الحيوان الأليف.',
-        turnOffFailed: 'تعذّر إيقاف الحيوان الأليف.'
+        turnOffFailed: 'تعذّر إيقاف الحيوان الأليف.',
+        renderFailed: 'تعذّر عرض الحيوان الأليف. اختر حيوانًا آخر من الإعدادات.'
       }
     },
     fieldLabels: {

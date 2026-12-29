@@ -1029,6 +1029,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         noneAvailable: string
         turnOnFailed: string
         turnOffFailed: string
+        renderFailed: string
       }
     }
     fieldLabels: Record<string, string>

@@ -1011,7 +1011,8 @@ export const zhOverrides = {
         exportFailed: slug => `无法导出 ${slug}`,
         noneAvailable: '当前没有可开启的宠物。',
         turnOnFailed: '无法开启宠物。',
-        turnOffFailed: '无法关闭宠物。'
+        turnOffFailed: '无法关闭宠物。',
+        renderFailed: '无法显示宠物。请在设置中选择其他宠物。'
       }
     },
     fieldLabels: defineFieldCopy({

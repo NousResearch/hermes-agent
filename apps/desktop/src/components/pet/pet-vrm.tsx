@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from 'react'
 import { type AnimationAction, type AnimationMixer, LoopOnce, LoopRepeat, type Mesh, type MeshBasicMaterial, type Object3D, type PerspectiveCamera, type Scene, Vector3, type WebGLRenderer } from 'three'
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 
+import { ErrorBanner } from '@/components/ui/error-state'
+import { translateNow } from '@/i18n'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { $petRoamDir, $petState, petFrameWidth, type PetInfo, type PetModelAsset, type PetState } from '@/store/pet'
 
@@ -559,23 +561,27 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
     }
   }, [currentModel, dragMotion, frameWidth, info.frameH, info.frameW, info.modelRevision, pauseWhenUnfocused])
 
-  if (failed && !info.spritesheetBase64) {
-    return null
-  }
-
   const width = frameWidth * (info.scale ?? 0.33)
   const height = (info.frameH ?? 208) * (info.scale ?? 0.33)
 
   return (
     <div style={{ height, lineHeight: 0, position: 'relative', width }}>
       {info.spritesheetBase64 && !ready && <PetSprite info={info} pauseWhenUnfocused={pauseWhenUnfocused} />}
-      {!failed && (
-        <canvas
-          aria-label={`${info.displayName ?? 'VRM pet'} 3D avatar`}
-          ref={canvasRef}
-          style={{ height, left: 0, pointerEvents: 'none', position: 'absolute', top: 0, width }}
-        />
+      {failed && !info.spritesheetBase64 && (
+        <div
+          className="w-48 rounded-xl bg-background shadow-nous"
+          role="alert"
+          style={{ bottom: 0, left: '50%', position: 'absolute', transform: 'translateX(-50%)' }}
+        >
+          <ErrorBanner>{translateNow('settings.appearance.pet.renderFailed')}</ErrorBanner>
+        </div>
       )}
+      {/* Keep the canvas mounted so selecting another model can initialize a fresh renderer. */}
+      <canvas
+        aria-label={`${info.displayName ?? 'VRM pet'} 3D avatar`}
+        ref={canvasRef}
+        style={{ display: failed ? 'none' : undefined, height, left: 0, pointerEvents: 'none', position: 'absolute', top: 0, width }}
+      />
     </div>
   )
 }

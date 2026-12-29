@@ -57,6 +57,11 @@ folder and selects it; the original is unchanged. For remote connections the
 file is sent to that profile's gateway. Ordinary WebP images are not animated
 pet spritesheets.
 
+If a VRM model cannot be displayed, Hermes uses its spritesheet when available.
+Otherwise, an error placeholder appears in place of the pet, including in the
+pop-out overlay. Choose another pet in **Settings → Appearance** to recover;
+the imported model is not removed.
+
 No VRM avatar is bundled, keeping the codebase and downloads compact. You can
 find free avatars at [Shapeweld](https://shapeweld.com/free-vrm-models), then
 import the downloaded `.vrm` file with **Browse…**.

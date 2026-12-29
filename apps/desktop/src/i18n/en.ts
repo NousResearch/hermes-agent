@@ -1217,7 +1217,8 @@ export const en: Translations = {
         exportFailed: slug => `Could not export ${slug}`,
         noneAvailable: 'No pets available to turn on right now.',
         turnOnFailed: 'Could not turn the pet on.',
-        turnOffFailed: 'Could not turn the pet off.'
+        turnOffFailed: 'Could not turn the pet off.',
+        renderFailed: 'Could not display the pet. Pick a different pet in Settings.'
       }
     },
     fieldLabels: FIELD_LABELS,

@@ -1284,7 +1284,8 @@ export const deOverrides = {
         exportFailed: slug => `„${slug}“ konnte nicht exportiert werden`,
         noneAvailable: 'Aktuell sind keine Haustiere verfügbar, die eingeschaltet werden können.',
         turnOnFailed: 'Das Haustier konnte nicht eingeschaltet werden.',
-        turnOffFailed: 'Das Haustier konnte nicht ausgeschaltet werden.'
+        turnOffFailed: 'Das Haustier konnte nicht ausgeschaltet werden.',
+        renderFailed: 'Das Haustier konnte nicht angezeigt werden. Wähle in den Einstellungen ein anderes Haustier aus.'
       }
     },
     fieldLabels: defineFieldCopy({

@@ -497,7 +497,8 @@ export const zhHantSettings = {
         exportFailed: slug => `無法匯出 ${slug}`,
         noneAvailable: '目前沒有可開啟的寵物。',
         turnOnFailed: '無法開啟寵物。',
-        turnOffFailed: '無法關閉寵物。'
+        turnOffFailed: '無法關閉寵物。',
+        renderFailed: '無法顯示寵物。請在設定中選擇其他寵物。'
       }
     },
     fieldLabels: defineFieldCopy({

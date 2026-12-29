@@ -184,7 +184,7 @@ def validate_output(text: str, schema: dict[str, Any]) -> tuple[bool, list[str]]
     try:
         errors = sorted(validator.iter_errors(parsed), key=lambda e: list(e.absolute_path))
     except Unresolvable as exc:
-        return False, [f"output_schema has an unresolvable reference: {exc.ref}"]
+        return False, [f"output_schema has an unresolvable reference: {str(exc.ref)[:200]}"]
     except Exception as exc:  # health: allow BLE001 -- any failure here is the model-written schema's
         logger.warning("output_schema could not be applied to a child's answer", exc_info=True)
         return False, [f"output_schema could not be applied: {type(exc).__name__}: {str(exc)[:200]}"]

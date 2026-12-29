@@ -581,8 +581,9 @@ class TestSchemaReferencesStayLocal:
     @pytest.mark.parametrize(("ref", "expected"), [
         ("{url}/city.json", "unresolvable reference: http://127.0.0.1:"),
         ("#/$defs/cty", "unresolvable reference: /$defs/cty"),
+        ("#/$defs/" + "c" * 5000, "unresolvable reference: /$defs/ccc"),
         ("#/type", "could not be applied"),
-    ], ids=["remote", "dangling-local", "non-schema-target"])
+    ], ids=["remote", "dangling-local", "dangling-long", "non-schema-target"])
     def test_broken_reference_fails_validation_without_fetch(self, schema_server, ref, expected):
         url, requests = schema_server
         schema = {
@@ -595,5 +596,6 @@ class TestSchemaReferencesStayLocal:
 
         assert ok is False
         assert expected in errors[0]
+        assert len(errors[0]) < 400
         assert "properties" not in errors[0]  # the schema is not pasted back into the retry turn
         assert requests == []

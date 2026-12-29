@@ -1054,17 +1054,22 @@ class TestDeferredCallSchemaProbe:
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
 
-    def test_external_dynamic_ref_fails_open_without_fetch(self, schema_server):
+    @pytest.mark.parametrize("shape", [
+        {"payload": {"$dynamicRef": "{url}/schema.json"}},
+        {"default": {"$ref": "{url}/schema.json"}},  # a parameter named like a schema keyword
+    ], ids=["dynamic-ref", "keyword-named-parameter"])
+    def test_external_reference_is_never_fetched(self, schema_server, shape):
         from tools.deferral import validate_deferred_call_args
 
         url, requests = schema_server
-        name = "mcp_probe_external_dynamic_ref_validation"
-        self._register_schema(name, "mcp-probe-external-dynamic-ref", {
+        (parameter, node), = shape.items()
+        name = f"mcp_probe_never_fetched_{parameter}"
+        self._register_schema(name, f"mcp-probe-never-fetched-{parameter}", {
             "type": "object",
-            "properties": {"payload": {"$dynamicRef": f"{url}/schema.json"}},
+            "properties": {parameter: {key: ref.format(url=url) for key, ref in node.items()}},
         }, [])
 
-        assert validate_deferred_call_args(name, {"payload": 42}) is None
+        assert validate_deferred_call_args(name, {parameter: 42}) is None
         assert requests == []
 
 

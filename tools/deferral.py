@@ -188,12 +188,14 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
                                      path="arguments", constraint="type", parameters=params)
         try:
             from jsonschema.exceptions import best_match
+            from referencing import Registry  # health: allow PLC0415 -- comes with jsonschema, imported on use like it
             validator_cls = schema_validator_class(validation_schema)
         except ImportError:
             logger.debug("jsonschema unavailable; keeping required-only validation for %s", name)
             return None
         validator_cls.check_schema(validation_schema)
-        errors = validator_cls(validation_schema).iter_errors(candidate_args)
+        # The empty registry keeps jsonschema from fetching a reference the check above did not see.
+        errors = validator_cls(validation_schema, registry=Registry()).iter_errors(candidate_args)
         entry = _registry.get_entry(name)
         if entry is not None and _registry.is_builtin(entry):
             own_parameters = entry.schema.get("parameters")

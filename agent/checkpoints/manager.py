@@ -1260,7 +1260,7 @@ class CheckpointManager:
             return {"success": False, "error": "No checkpoints exist for this directory"}
 
         if unusable := _unusable_checkpoint(store, abs_dir, commit_hash):
-            return unusable
+            return {"success": False, "error": unusable["error"]}
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)

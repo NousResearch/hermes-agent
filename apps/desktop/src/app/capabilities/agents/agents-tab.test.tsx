@@ -392,7 +392,10 @@ it('offers a distinct name without treating a name collision as an installation'
   expect(input.value).toBe('Daily Newspaper 2')
   fireEvent.change(input, { target: { value: 'Daily Newspaper' } })
   expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Add agent' }).disabled).toBe(true)
-  fireEvent.change(input, { target: { value: 'Daily Newspaper 2' } })
+  // Cancel closes the field too, but the name it will add stays in view.
+  fireEvent.click(sheet.getByRole('button', { name: 'Cancel' }))
+  expect(sheet.queryByRole('textbox', { name: 'Agent name' })).toBeNull()
+  expect(sheet.getByText('Daily Newspaper 2')).toBeTruthy()
   fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
   await sheet.findByRole('button', { name: 'Start chat' })
   expect(api.add).toHaveBeenCalledWith(paper.name, 'daily-newspaper-2', 'Daily Newspaper 2')

@@ -85,6 +85,15 @@
   padding-right: 1.25rem;
   margin-bottom: 1rem;
 }
+.market-person > div:last-child {
+  flex: 1;
+  min-width: 0;
+}
+.market-name {
+  display: grid;
+  gap: 0.375rem;
+  margin-bottom: 0.375rem;
+}
 .market-cover img {
   position: absolute;
   inset: 0;

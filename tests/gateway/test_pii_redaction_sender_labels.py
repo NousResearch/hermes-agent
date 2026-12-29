@@ -2,6 +2,7 @@
 ``[name|id]`` tag (#169729) and an ID or phone number standing in for a missing display name (#161669)."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,13 +10,21 @@ from gateway.config import GatewayConfig, HomeChannel, Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.run_inbound import GatewayInboundMixin
-from gateway.session import SessionContext, SessionSource, SessionStore, _hash_sender_id, build_session_context_prompt
+from gateway.session import (
+    SessionContext, SessionSource, SessionStore, _hash_chat_id, _hash_sender_id, build_session_context_prompt,
+    label_shared_sender,
+)
+from hermes_constants import get_hermes_home
+from tests.gateway.test_internal_event_pin_wiring import _capture, _drive, _make_runner
 from tests.fixtures.storage_read import transcript_rows
 
 
-def _home(path, redact):
+def _home(path, redact, names=None):
     path.mkdir(parents=True, exist_ok=True)
-    (path / "config.yaml").write_text(f"privacy:\n  redact_pii: {str(redact).lower()}\n", encoding="utf-8")
+    privacy = f"privacy:\n  redact_pii: {str(redact).lower()}\n"
+    if names is not None:
+        privacy += f"  redact_names: {str(names).lower()}\n"
+    (path / "config.yaml").write_text(privacy, encoding="utf-8")
     return path
 
 
@@ -147,3 +156,82 @@ def test_a_numeric_name_that_is_no_id_stays(tmp_path, monkeypatch):
     prompt = build_session_context_prompt(SessionContext(
         source=source, connected_platforms=[], home_channels={Platform.WHATSAPP: phone}), redact_pii=True)
     assert "491701234567" not in prompt
+
+@pytest.mark.parametrize("platform", [Platform.WHATSAPP, Platform.SIGNAL, Platform.TELEGRAM])
+def test_display_name_in_direct_chat(platform):
+    dm = SessionSource(platform=platform, chat_id="222", chat_type="dm", chat_name="Alice Smith",
+                       user_id="111", user_name="Alice Smith")
+    context = SessionContext(source=dm, connected_platforms=[platform], home_channels={})
+    default = build_session_context_prompt(context, redact_pii=True)
+    assert 'DM with Alice Smith' in default and '**User:** "Alice Smith"' in default
+    assert default == build_session_context_prompt(context, redact_pii=True, redact_names=False)
+    assert build_session_context_prompt(context, redact_names=True) == build_session_context_prompt(context)
+    prompt = build_session_context_prompt(context, redact_pii=True, redact_names=True)
+    hashed = _hash_sender_id("111")
+    assert f'**User:** "{hashed}"' in prompt
+    assert any(line.startswith("**Source:**") and f"DM with {hashed}" in line for line in prompt.splitlines())
+    assert any('"origin"' in line and _hash_chat_id("222") in line for line in prompt.splitlines())
+    assert "Alice Smith" not in prompt
+    dm.platform = Platform.DISCORD
+    assert "Alice Smith" in build_session_context_prompt(context, redact_pii=True, redact_names=True)
+
+
+def test_shared_name_labels_follow_privacy_settings(tmp_path, monkeypatch):
+    event = _group_event("Alice")
+    event.source.chat_name = "Workshop"
+    hashed = _hash_sender_id("11111111")
+    for pii, names, name, uid in [(True, None, "Alice", hashed), (False, True, "Alice", "11111111"),
+                                  (True, True, hashed, hashed)]:
+        monkeypatch.setattr("gateway.run._hermes_home", _home(tmp_path / str(names) / str(pii), pii, names))
+        assert label_shared_sender(event.source, "hi", group_sessions_per_user=False) == f"[{name}] hi"
+        assert _telegram()._telegram_group_observe_attributed_text(event) == f"[{name}|{uid}]\nhi all"
+    context = SessionContext(source=event.source, connected_platforms=[], home_channels={})
+    prompt = build_session_context_prompt(context, redact_pii=True, redact_names=True)
+    assert "Workshop" in prompt and "Alice" not in prompt
+
+
+def test_display_name_uses_routed_profile(tmp_path, monkeypatch):
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = GatewayConfig(multiplex_profiles=True, group_sessions_per_user=False)
+    event = _group_event("Alice", profile="work")
+    monkeypatch.setattr("gateway.run._hermes_home", _home(tmp_path / "home", True, False))
+    _home(get_hermes_home() / "profiles" / "work", True, True)
+    hashed = _hash_sender_id("11111111")
+    assert _telegram(runner=runner)._telegram_group_observe_attributed_text(event) == f"[{hashed}|{hashed}]\nhi all"
+    assert runner._steer_text_with_origin("hi", event).endswith(f"[{hashed}] hi")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("internal", [False, True])
+async def test_display_name_policy_rekeys_pin_only_on_change(monkeypatch, internal):
+    privacy = {"redact_pii": True}
+    monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {"privacy": privacy})
+    runner = _make_runner(monkeypatch)
+    calls = []
+    _capture(runner, calls)
+    render = Mock(wraps=build_session_context_prompt)
+    monkeypatch.setattr("gateway.run_agent_cache.build_session_context_prompt", render)
+    dm = SessionSource(platform=Platform.SIGNAL, chat_id="222", chat_type="dm", chat_name="Alice",
+                       user_id="111", user_name="Alice", message_id="1")
+    for count, names in enumerate((False, True, False), 1):
+        privacy["redact_names"] = names
+        await _drive(runner, ((internal, dm), (internal, dm)))
+        assert ("Alice" in calls[-1]["context_prompt"]) is not names
+        assert calls[-1]["context_prompt"] == calls[-2]["context_prompt"]
+        assert render.call_count == count
+
+
+def test_display_name_without_a_user_id_is_hashed_too():
+    source = SessionSource(platform=Platform.SIGNAL, chat_id="-100", chat_type="group", user_name="Alice Smith")
+    context = SessionContext(source=source, connected_platforms=[], home_channels={})
+    assert "Alice Smith" in build_session_context_prompt(context, redact_pii=True)
+    prompt = build_session_context_prompt(context, redact_pii=True, redact_names=True)
+    assert "Alice Smith" not in prompt and _hash_sender_id("Alice Smith") in prompt
+
+
+def test_shared_label_reads_no_config_where_redaction_never_applies(monkeypatch):
+    def refuse():
+        raise AssertionError("config read")
+    monkeypatch.setattr("gateway.run._load_gateway_config", refuse)
+    source = SessionSource(platform=Platform.DISCORD, chat_id="1", chat_type="group", user_id="2", user_name="Alice")
+    assert label_shared_sender(source, "hi", group_sessions_per_user=False) == "[Alice] hi"

@@ -2827,6 +2827,7 @@ Signal is listed as a valid platform key because the setting can be saved per pl
 ```yaml
 privacy:
   redact_pii: false  # Strip PII from LLM context (gateway only)
+  redact_names: false  # With redact_pii: also replace sender display names with the hashed ID (gateway only)
   private_account_usage: false  # /usage and /billing account detail only in the owner's private chat (gateway only)
 ```
 
@@ -2840,12 +2841,14 @@ When `redact_pii` is `true`, the gateway redacts personally identifiable informa
 | User IDs | Hashed to `user_<12-char-sha256>` |
 | Chat IDs | Numeric portion hashed, platform prefix preserved (`telegram:<hash>`) |
 | Home channel IDs | Numeric portion hashed |
-| User names / usernames | **Not affected** (user-chosen, publicly visible). If the platform sent no name and the ID or phone number stands in for it, it is hashed like the ID |
+| User names / usernames | **Not affected** by default (user-chosen, publicly visible); hashed like the ID with `redact_names: true` (see below). If the platform sent no name and the ID or phone number stands in for it, it is hashed like the ID either way |
 | Sender tags on group messages | An ID or phone number in the tag is hashed like the ID, on messages that arrive while the setting is on |
 
 **Platform support:** Redaction applies to WhatsApp, Signal, and Telegram. Discord and Slack are excluded because their mention systems (`<@user_id>`) require the real ID in the LLM context.
 
 Hashes are deterministic — the same user always maps to the same hash, so the model can still distinguish between users in group chats. Routing and delivery use the original values internally.
+
+On some platforms a display name is a real full name that was never public (a WhatsApp profile name, for example). Set `redact_names: true` together with `redact_pii: true` to keep those names from the model as well: the sender's name is replaced by the same `user_<hash>` as their ID in the session context, in the `[name]` prefix of messages in shared group sessions and in stored sender tags, and a direct chat (which is named after its person) is shown by its hashed chat ID. The agent can still tell people apart but can no longer address them by name. `redact_names` does nothing without `redact_pii`, or on a platform where redaction does not apply. Group, channel and home channel names stay visible, as do names inside messages stored before the setting was turned on and anything people type themselves.
 
 ### OpenAI Codex request identity
 

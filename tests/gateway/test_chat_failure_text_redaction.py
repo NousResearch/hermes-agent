@@ -66,10 +66,36 @@ async def test_background_attachments_survive_a_replaced_text():
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(b"%PDF-1.4 page")
     adapter = await _bg_adapter({
-        "final_response": f"HTTP 404 page saved ![shot {KEY}](https://example.test/a.png)\nMEDIA:{file}"})
+        "failed": True, "final_response": f"HTTP 401: refused ![shot {KEY}](https://example.test/a.png)\nMEDIA:{file}"})
+    assert "HTTP 401" not in adapter.send.call_args.kwargs["content"]
     assert adapter.send_document.call_args.kwargs["file_path"] == str(file)
     image = adapter.send_image.call_args.kwargs
     assert image["image_url"] == "https://example.test/a.png" and "shot" in image["caption"] and KEY not in image["caption"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply, text, caption", [
+    ("![HTTP 404 page screenshot](https://example.test/a.png)", None, "HTTP 404 page screenshot"),
+    ("![](https://example.test/a.png)HTTP 200 check output attached", "HTTP 200 check output attached", ""),
+    ("HTTP 404 on /about, the other pages load ![](https://example.test/a.png)", "HTTP 404 on /about, the other pages load", ""),
+])
+async def test_background_answer_that_starts_with_an_http_status_is_kept(reply, text, caption):
+    adapter = await _bg_adapter({"final_response": reply})
+    assert adapter.send_image.call_args.kwargs["caption"] == caption
+    if text is None:
+        adapter.send.assert_not_called()
+    else:
+        assert text in adapter.send.call_args.kwargs["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["![shot]({})", '<img src="{}">'], ids=["markdown", "html"])
+async def test_background_image_link_is_scrubbed(tag):
+    url = f"https://example.test/a.png?w=9&api_key={KEY}"
+    reply = {"final_response": tag.format(url)}
+    sent = (await _bg_adapter(reply)).send_image.call_args.kwargs["image_url"]
+    assert sent.startswith("https://example.test/a.png?w=9&api_key=") and KEY not in sent, sent
+    assert (await _bg_adapter(reply, Platform.WEBHOOK)).send_image.call_args.kwargs["image_url"] == url
 
 
 @pytest.mark.asyncio

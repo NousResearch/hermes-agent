@@ -140,8 +140,10 @@ class GatewayBackgroundMixin:
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)
                 images, text_content = adapter.extract_images(response)
                 # The scrub a chat turn's reply gets: this one does not pass through the turn's delivery
-                # path. After the extraction, so a replaced text cannot take its attachments with it.
-                text_content = _sanitize_gateway_final_response(source.platform, text_content)
+                # path. After the extraction, so a replaced text cannot take its attachments with it. Only a
+                # failed run's text can be a provider error: "HTTP 404 on /about" is an answer.
+                text_content = _sanitize_gateway_final_response(
+                    source.platform, text_content, replace_errors=bool(result.get("failed") or result.get("error")))
             if text_content:
                 await adapter.send(chat_id=source.chat_id, content=header + text_content, metadata=_thread_metadata)
             elif not images and not media_files:
@@ -151,8 +153,10 @@ class GatewayBackgroundMixin:
             for image_url, alt_text in (images or []):
                 with suppress(Exception):
                     await adapter.send_image(
-                        chat_id=source.chat_id, image_url=image_url, metadata=_thread_metadata,
-                        caption=_sanitize_gateway_final_response(source.platform, alt_text),
+                        chat_id=source.chat_id, metadata=_thread_metadata,
+                        # An adapter that cannot show the image sends its URL as text.
+                        image_url=_sanitize_gateway_final_response(source.platform, image_url, replace_errors=False),
+                        caption=_sanitize_gateway_final_response(source.platform, alt_text, replace_errors=False),
                     )
             # Route each media file by type (voice bubble / video / image / document), as the
             # streaming + kanban paths do.

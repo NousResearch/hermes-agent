@@ -139,14 +139,26 @@ class TestScanContent:
 
         assert "pickle_deserialization" in [name for name, _ in findings]
 
-    def test_scan_windows_overlap_at_chunk_boundaries(self):
+    @pytest.mark.parametrize("shift", (-40, -24, -16, -6, 0, 8))
+    def test_a_write_across_a_window_edge_is_judged_like_a_small_one(self, shift):
+        """The text on both sides of an edge counts: a call cut in two is still found, and a safe call is
+        not reported because the edge hides what makes it safe."""
         mod = _load_plugin_init()
-        dangerous = "\npickle.load(open('p.pkl', 'rb'))"
-        prefix = "x" * (mod._MAX_SCAN_BYTES - len("\npickle."))
+        step = mod._SCAN_WINDOW - mod._SCAN_OVERLAP
+        for edge in (step, mod._SCAN_WINDOW):
+            pad = "\n" * (edge + shift)
+            for line in ("x = pickle.loads(blob)", "x = yaml.load(f, Loader=yaml.SafeLoader)", "model.eval()",
+                         "torch.load(path, map_location=device, weights_only=True)"):
+                expected = [name for name, _ in mod._scan_content("/tmp/foo.py", line)]
+                found = [name for name, _ in mod._scan_content("/tmp/foo.py", pad + line + "\n" * mod._SCAN_WINDOW)]
+                assert found == expected, line
 
-        findings = mod._scan_content("/tmp/foo.py", prefix + dangerous)
-
-        assert "pickle_deserialization" in [name for name, _ in findings]
+    def test_block_mode_refuses_a_large_write(self, monkeypatch):
+        mod = _load_plugin_init()
+        monkeypatch.setenv("SECURITY_GUIDANCE_BLOCK", "1")
+        content = "x = 1\n" * 100_000 + "import os; os.system(cmd)\n"
+        refusal = mod._on_pre_tool_call(tool_name="write_file", args={"path": "/tmp/foo.py", "content": content})
+        assert refusal["action"] == "block" and "os_system_injection" in refusal["message"]
 
 # ---------------------------------------------------------------------------
 # Hooks

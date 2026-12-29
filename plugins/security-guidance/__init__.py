@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import patterns as _patterns
 
@@ -27,10 +27,10 @@ _TARGET_TOOLS: dict[str, tuple[str, tuple[str, ...]]] = {
     "skill_manage": ("file_path", ("file_content", "new_string")),
 }
 
-# Bound each regex input without leaving larger writes uninspected. Adjacent
-# windows overlap so a short dangerous construct cannot hide at a boundary.
-_MAX_SCAN_BYTES = 256 * 1024
-_SCAN_OVERLAP_BYTES = 4 * 1024
+# Characters one regex search sees: some patterns backtrack along a whole line, so an unbounded search
+# of a multi-MB single-line file would stall the agent loop. Neighbouring windows share the overlap.
+_SCAN_WINDOW = 256 * 1024
+_SCAN_OVERLAP = 4 * 1024
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -68,21 +68,19 @@ def _rule_matches(entry: dict[str, Any], path: str, content: str) -> bool:
             return False
     except Exception:
         return False
-    return any(sub in content for sub in entry["substrings"]) or (entry["regex"] is not None and bool(entry["regex"].search(content)))
+    return any(sub in content for sub in entry["substrings"]) or (entry["regex"] is not None and _regex_hits(entry["regex"], content))
 
 
-def _scan_windows(content: str) -> Iterator[str]:
-    """Yield bounded, overlapping windows covering the complete write."""
-    encoded = content.encode("utf-8", errors="ignore")
-    if len(encoded) <= _MAX_SCAN_BYTES:
-        yield content
-        return
-
-    step = _MAX_SCAN_BYTES - _SCAN_OVERLAP_BYTES
-    for start in range(0, len(encoded), step):
-        yield encoded[start : start + _MAX_SCAN_BYTES].decode(
-            "utf-8", errors="ignore"
-        )
+def _regex_hits(regex: re.Pattern[str], content: str) -> bool:
+    """Whether *regex* matches anywhere, searched window by window. ``pos`` keeps the text before a window
+    visible to lookbehinds, and a match that starts in the overlap is left to the next window: this one
+    may have cut off the text a lookahead has to see (``yaml.load(f, Loader=SafeLoader)``)."""
+    step = _SCAN_WINDOW - _SCAN_OVERLAP
+    for start in range(0, len(content), step):
+        match = regex.search(content, start, start + _SCAN_WINDOW)
+        if match is not None and match.start() < start + step:
+            return True
+    return False
 
 
 def _scan_content(path: str, content: str) -> list[tuple[str, str]]:
@@ -90,18 +88,7 @@ def _scan_content(path: str, content: str) -> list[tuple[str, str]]:
     if not content:
         return []
     path = path or ""
-    matched: set[int] = set()
-    for window in _scan_windows(content):
-        for index, entry in enumerate(_COMPILED):
-            if index not in matched and _rule_matches(entry, path, window):
-                matched.add(index)
-        if len(matched) == len(_COMPILED):
-            break
-    return [
-        (entry["ruleName"], entry["reminder"])
-        for index, entry in enumerate(_COMPILED)
-        if index in matched
-    ]
+    return [(e["ruleName"], e["reminder"]) for e in _COMPILED if _rule_matches(e, path, content)]
 
 
 def _scan_args(tool_name: str, args: Any) -> list[tuple[str, str]]:

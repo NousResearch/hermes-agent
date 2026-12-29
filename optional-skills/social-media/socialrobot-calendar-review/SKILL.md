@@ -34,9 +34,9 @@ performance (that is `socialrobot-analytics` / `socialrobot-campaign-report`).
 
 ## Prerequisites
 
-- The `socialrobot` MCP server is installed and connected: `hermes mcp install
-  socialrobot`. OAuth signs you in through a browser; an API key
-  (`x-api-key` header) works for headless setups. No account yet?
+- The `socialrobot` MCP server is connected: `hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth`.
+  Complete the browser OAuth sign-in. An API key (`Authorization: Bearer` or
+  `x-api-key`) works for headless setups. No account yet?
   [Get a free account](https://socialrobot.io).
 - Scopes granted include `publishing:read` (audit) and `publishing:write`
   (applying changes).

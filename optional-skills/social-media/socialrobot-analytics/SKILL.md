@@ -31,9 +31,9 @@ platforms the user has not connected (the tools only cover linked accounts).
 
 ## Prerequisites
 
-- The `socialrobot` MCP server is installed and connected: `hermes mcp install
-  socialrobot`. OAuth signs you in through a browser; an API key
-  (`x-api-key` header) works for headless setups. No account yet?
+- The `socialrobot` MCP server is connected: `hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth`.
+  Complete the browser OAuth sign-in. An API key (`Authorization: Bearer` or
+  `x-api-key`) works for headless setups. No account yet?
   [Get a free account](https://socialrobot.io).
 - Scopes granted include `analytics:read` and `audience:read`.
 
@@ -41,14 +41,14 @@ platforms the user has not connected (the tools only cover linked accounts).
 
 Pick the tool that matches the question, call it, and report what it returns
 with the time range and account it covers. Tool signatures and fields live in
-`tools/list`; this skill covers choosing the right tool and reporting the
-results faithfully. All analytics tools require the account ID from
-`list_connected_accounts` first.
+the connected server's tool schemas; this skill covers choosing the right tool
+and reporting the results faithfully. All analytics tools require the account
+ID from `list_connected_accounts` first.
 
 ## Quick Reference
 
-`tools/list` is the source of truth for signatures and fields. The mapping from
-question to tool:
+The connected server's tool schemas are the source of truth for signatures
+and fields. The mapping from question to tool:
 
 | Tool | Question it answers |
 |------|---------------------|

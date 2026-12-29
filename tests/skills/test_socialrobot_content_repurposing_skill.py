@@ -29,9 +29,15 @@ KNOWN_MCP_TOOLS = {
     "linkedin_search_organizations",
 }
 
-ALLOWED_PROTOCOL_METHODS = {"skills/get", "skills/list", "resources/read"}
+ALLOWED_HERMES_TOOLS = {
+    "read_file",
+    "web_extract",
+    "image_generate",
+    "list_resources",
+    "read_resource",
+}
 
-ALLOWED_HERMES_TOOLS = {"read_file", "web_extract", "image_generate"}
+SETUP_COMMAND = "hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth"
 
 REQUIRED_SECTIONS = [
     "## When to Use",
@@ -96,12 +102,33 @@ def test_referenced_tools_exist(skill_text):
     for token in re.findall(r"`([^`]+)`", skill_text):
         if re.fullmatch(r"[a-z]+(?:_[a-z0-9]+)+", token):
             referenced.add(token)
-    unknown = referenced - KNOWN_MCP_TOOLS - ALLOWED_PROTOCOL_METHODS - ALLOWED_HERMES_TOOLS
+    unknown = referenced - KNOWN_MCP_TOOLS - ALLOWED_HERMES_TOOLS
     assert not unknown, f"referenced tools not allowed: {sorted(unknown)}"
 
 
 def test_adaptation_is_mandatory(skill_text):
     assert "not the same copy" in skill_text or "Identical copy" in skill_text
+
+
+def test_supported_oauth_setup(skill_text):
+    assert SETUP_COMMAND in skill_text
+    assert "hermes mcp install" not in skill_text
+
+
+def test_uses_advertised_resources_not_skills_get(skill_text):
+    assert "skills/get" not in skill_text
+    assert "list_resources" in skill_text
+    assert "read_resource" in skill_text
+    assert "advertised" in skill_text
+
+
+def test_publish_requires_explicit_approval(skill_text):
+    procedure = skill_text.split("## Procedure", 1)[1]
+    assert "explicit" in procedure.lower() and "approv" in procedure.lower()
+    assert "SCHEDULE" in procedure and "NOW" in procedure
+    assert "DRAFT" in procedure or "drafts" in procedure.lower()
+    verification = skill_text.split("## Verification", 1)[1]
+    assert "approv" in verification.lower()
 
 
 def test_no_secrets_in_skill(skill_text):

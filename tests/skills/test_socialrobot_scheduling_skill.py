@@ -29,7 +29,9 @@ KNOWN_MCP_TOOLS = {
     "linkedin_search_organizations",
 }
 
-ALLOWED_PROTOCOL_METHODS = {"skills/get", "skills/list", "resources/read"}
+ALLOWED_HERMES_TOOLS = {"list_resources", "read_resource"}
+
+SETUP_COMMAND = "hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth"
 
 REQUIRED_SECTIONS = [
     "## When to Use",
@@ -94,7 +96,7 @@ def test_referenced_tools_exist(skill_text):
     for token in re.findall(r"`([^`]+)`", skill_text):
         if re.fullmatch(r"[a-z]+(?:_[a-z0-9]+)+", token):
             referenced.add(token)
-    unknown = referenced - KNOWN_MCP_TOOLS - ALLOWED_PROTOCOL_METHODS
+    unknown = referenced - KNOWN_MCP_TOOLS - ALLOWED_HERMES_TOOLS
     assert not unknown, f"referenced tools not in the SocialRobot MCP surface: {sorted(unknown)}"
 
 
@@ -106,3 +108,16 @@ def test_no_secrets_in_skill(skill_text):
 
 def test_verification_section_mentions_list_posts(skill_text):
     assert "list_posts" in skill_text.split("## Verification", 1)[1]
+
+
+def test_supported_oauth_setup(skill_text):
+    assert SETUP_COMMAND in skill_text
+    assert "hermes mcp install" not in skill_text
+
+
+def test_uses_advertised_resources_not_skills_get(skill_text):
+    assert "skills/get" not in skill_text
+    assert "list_resources" in skill_text
+    assert "read_resource" in skill_text
+    assert "advertised" in skill_text
+    assert "reconnect" not in skill_text.lower()

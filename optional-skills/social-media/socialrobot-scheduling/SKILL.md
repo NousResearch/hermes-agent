@@ -14,9 +14,9 @@ metadata:
 # SocialRobot Scheduling Skill
 
 Schedule approved posts to connected social accounts through the SocialRobot
-MCP server. Read the server's `create-post` skill with MCP `skills/get` first;
-it has the per-platform steps and the SocialRobot team keeps it current. This
-skill covers what that one does not: approval gating, timing, verification, and
+MCP server. If the connected server advertises a post-creation workflow
+resource, read it with `read_resource` for per-platform mechanics. This skill
+covers what that workflow does not: approval gating, timing, verification, and
 honest status reporting. It does not write copy; pair it with
 `social-media-content-calendar` for a brief-to-published flow.
 
@@ -33,10 +33,9 @@ platform skill directly, e.g. `xurl`).
 
 ## Prerequisites
 
-- The `socialrobot` MCP server is installed and connected: `hermes mcp install
-  socialrobot` (or add `mcp_servers.socialrobot.url: https://socialrobot.io/api/mcp`
-  to `~/.hermes/config.yaml`). OAuth signs you in through a browser; an API key
-  (`x-api-key` header) works for headless setups. No account yet?
+- The `socialrobot` MCP server is connected: `hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth`.
+  Complete the browser OAuth sign-in. An API key (`Authorization: Bearer` or
+  `x-api-key`) works for headless setups. No account yet?
   [Get a free account](https://socialrobot.io).
 - The user has linked the social accounts they want to post to inside the
   SocialRobot app first. The MCP server cannot invent platform logins; it only
@@ -46,17 +45,17 @@ platform skill directly, e.g. `xurl`).
 
 ## How to Run
 
-1. Confirm the server is connected: `tools/list` returns the SocialRobot tools.
-2. Load the server's current workflow: MCP `skills/get` on `create-post` (or
-   `resources/read` on `skill://create-post/SKILL.md`). It documents the
-   account, media, and per-platform steps, and the SocialRobot team keeps it
-   current with the product.
-3. Execute the pipeline below, following the server skill for mechanics.
+1. Confirm the server is connected: the SocialRobot tools are available.
+2. Call `list_resources`. If a post-creation workflow resource is advertised,
+   read that advertised URI with `read_resource`. If no such resource is
+   advertised, continue with the connected server's tool schemas and this
+   skill. Do not invent a resource URI.
+3. Execute the pipeline below, following any advertised workflow for mechanics.
 
 ## Quick Reference
 
-`tools/list` and `skills/get` are the source of truth for tool signatures and
-workflow details. The orchestration-relevant tools:
+The connected server's tool schemas are the source of truth for signatures.
+The orchestration-relevant tools:
 
 | Tool | Role in this skill |
 |------|--------------------|
@@ -74,7 +73,7 @@ workflow details. The orchestration-relevant tools:
    `instagram_best_post_times` for Instagram accounts and use
    `get_account_analytics` trends for other platforms, then set `scheduledFor`
    accordingly. Confirm the user's timezone before choosing datetimes.
-4. **Follow the server's `create-post` skill for mechanics**: media upload
+4. **Follow advertised workflow mechanics when present**: media upload
    before `create_post` (keep the returned media reference), Pinterest board
    resolution, TikTok `privacyLevel` and `postMode` (`DIRECT_POST` publishes,
    `UPLOAD` is an inbox draft), LinkedIn geo and @mention URN resolution.
@@ -89,16 +88,14 @@ workflow details. The orchestration-relevant tools:
 ## Pitfalls
 
 - Never invent account IDs, board IDs, or TikTok `privacyLevel` values; always
-  read them from the tools or the server-served skill.
+  read them from the tools or an advertised workflow resource.
 - Upload media before `create_post`; keep the returned media reference.
 - `UPLOAD` mode on TikTok means an inbox draft, not a published post. Say so.
 - A queued post is not published. Do not claim publication for posts that only
   show as scheduled or pending.
-- API key quota is one shared pool between the HTTP OpenAPI endpoints and MCP
-  `tools/call` + `tools/list` for that key. Handshake traffic (login, OAuth,
-  `initialize`, `get-session`) does not consume quota.
-- If `skills/get` fails, the connection may be stale; reconnect the MCP server
-  before proceeding.
+- If `list_resources` returns no workflow resource, keep going with tool
+  schemas. Do not invent a URI, and do not treat a missing resource as a
+  missing Hermes capability.
 
 ## Verification
 

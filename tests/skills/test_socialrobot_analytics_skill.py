@@ -29,6 +29,8 @@ REQUIRED_SECTIONS = [
 
 BANNED_MARKETING_WORDS = ["powerful", "comprehensive", "seamless", "advanced"]
 
+SETUP_COMMAND = "hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth"
+
 
 def _frontmatter(text):
     match = re.search(r"^---\n(.*?)\n---", text, re.DOTALL)
@@ -89,3 +91,8 @@ def test_no_secrets_in_skill(skill_text):
 def test_reporting_discipline_mentioned(skill_text):
     verification = skill_text.split("## Verification", 1)[1]
     assert "time range" in verification or "period" in verification
+
+
+def test_supported_oauth_setup(skill_text):
+    assert SETUP_COMMAND in skill_text
+    assert "hermes mcp install" not in skill_text

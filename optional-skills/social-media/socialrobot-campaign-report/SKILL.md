@@ -31,18 +31,19 @@ or scheduling (use `socialrobot-scheduling`).
 
 ## Prerequisites
 
-- The `socialrobot` MCP server is installed and connected: `hermes mcp install
-  socialrobot`. OAuth signs you in through a browser; an API key
-  (`x-api-key` header) works for headless setups. No account yet?
+- The `socialrobot` MCP server is connected: `hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth`.
+  Complete the browser OAuth sign-in. An API key (`Authorization: Bearer` or
+  `x-api-key`) works for headless setups. No account yet?
   [Get a free account](https://socialrobot.io).
 - Scopes granted include `analytics:read` and `audience:read`.
 
 ## How to Run
 
 1. Define the window and scope with the user (campaign, platform, account).
-2. Pull per-platform data with `get_posts_with_analytics` (needs `platform`
+2. For a named campaign, establish membership before aggregating.
+3. Pull per-platform data with `get_posts_with_analytics` (needs `platform`
    and `accountId` from `list_connected_accounts`).
-3. Aggregate, compare, and write the recap.
+4. Aggregate, compare, and write the recap.
 
 ## Quick Reference
 
@@ -51,32 +52,45 @@ or scheduling (use `socialrobot-scheduling`).
 | `list_connected_accounts` | Discover the account IDs to query. |
 | `get_posts_with_analytics` | Per-platform post list with metrics and history for the window. |
 | `get_account_analytics` | Account-level series over the window. |
-| `get_follower_demographics` | Audience context (who the platform reached). |
+| `get_follower_demographics` | Account follower context, not post reach. |
 
 ## Procedure
 
 1. **Scope the report.** Confirm the campaign name or window (start and end
    dates), and which platforms and accounts it covers. A report without an
    explicit window is not verifiable.
-2. **Pull the data.** For each platform in scope: `get_posts_with_analytics`
+2. **Establish campaign membership.** For a named campaign, keep only posts
+   that belong to it. Use a campaign identifier when the tools return one.
+   Otherwise ask the user to confirm the post IDs. If membership cannot be
+   established, label the output as an account-wide period report, not a
+   campaign report. An account and date range can include unrelated posts
+   from concurrent campaigns.
+3. **Pull the data.** For each platform in scope: `get_posts_with_analytics`
    with the account ID and `startDate`/`endDate`. Note the platforms it covers
    (instagram, facebook, threads, pinterest, linkedin, tiktok) and state
-   clearly when a platform is not covered.
-3. **Aggregate honestly.** Sum or average only within comparable metric
+   clearly when a platform is not covered. When membership is established,
+   aggregate only the confirmed campaign posts.
+4. **Aggregate honestly.** Sum or average only within comparable metric
    families. Platforms report different native metrics (for example reach vs
    impressions vs engagements); keep them labeled per platform instead of
    forcing one cross-platform number.
-4. **Add context.** `get_account_analytics` for the window trend and
-   `get_follower_demographics` for who the posts reached, where supported.
-5. **Write the recap.** Structure: window and scope, per-platform performance,
-   top posts (with ids), what worked and what did not, and a recommendation
-   grounded in the numbers. Flag data gaps (platforms with no posts, metrics
-   the platform did not return).
+5. **Add context.** `get_account_analytics` for the window trend.
+   `get_follower_demographics` describes the account's followers. Label it as
+   account context unless the returned metrics explicitly describe the
+   reached audience.
+6. **Write the recap.** Structure: window and scope, membership (campaign
+   posts or account-wide period), per-platform performance, top posts (with
+   ids), what worked and what did not, and a recommendation grounded in the
+   numbers. Flag data gaps (platforms with no posts, metrics the platform did
+   not return).
 
 ## Pitfalls
 
 - Comparing incompatible metrics across platforms as if they were the same
   number. Label each metric with its platform.
+- Treating every post in the window as campaign membership without a campaign
+  identifier or user-confirmed post IDs.
+- Labeling follower demographics as the audience those posts reached.
 - Claiming causation ("this post caused signups") from engagement data alone.
 - Ignoring the window: numbers from outside the requested range do not belong
   in the report.
@@ -88,5 +102,10 @@ or scheduling (use `socialrobot-scheduling`).
 ## Verification
 
 Every number in the recap traces to a tool call with an explicit platform,
-account, and window. The report states per-platform coverage, and no metric is
-presented without its platform label and time range.
+account, and window. A named-campaign recap lists the membership rule used
+(campaign identifier or confirmed post IDs). If membership was not
+established, the recap is labeled as an account-wide period report. Follower
+demographics are labeled as account context unless the returned metrics
+explicitly describe the reached audience. The report states per-platform
+coverage, and no metric is presented without its platform label and time
+range.

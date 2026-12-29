@@ -27,6 +27,8 @@ REQUIRED_SECTIONS = [
 
 BANNED_MARKETING_WORDS = ["powerful", "comprehensive", "seamless", "advanced"]
 
+SETUP_COMMAND = "hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth"
+
 
 def _frontmatter(text):
     match = re.search(r"^---\n(.*?)\n---", text, re.DOTALL)
@@ -81,6 +83,24 @@ def test_report_tools_are_referenced(skill_text):
 def test_explicit_window_required(skill_text):
     assert "window" in skill_text
     assert "start" in skill_text.lower() and "end" in skill_text.lower()
+
+
+def test_supported_oauth_setup(skill_text):
+    assert SETUP_COMMAND in skill_text
+    assert "hermes mcp install" not in skill_text
+
+
+def test_campaign_membership_before_aggregation(skill_text):
+    procedure = skill_text.split("## Procedure", 1)[1]
+    assert "membership" in procedure.lower()
+    assert "post IDs" in procedure or "post ids" in procedure.lower()
+    assert "account-wide period report" in skill_text
+
+
+def test_follower_demographics_are_account_context(skill_text):
+    assert "account context" in skill_text.lower()
+    assert "who the platform reached" not in skill_text
+    assert "who the posts reached" not in skill_text
 
 
 def test_no_secrets_in_skill(skill_text):

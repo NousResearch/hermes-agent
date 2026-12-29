@@ -1,6 +1,11 @@
 {
   "title": "social-media",
   "pages": [
-    "social-media-reddit-reading"
+    "social-media-reddit-reading",
+    "social-media-socialrobot-analytics",
+    "social-media-socialrobot-calendar-review",
+    "social-media-socialrobot-campaign-report",
+    "social-media-socialrobot-content-repurposing",
+    "social-media-socialrobot-scheduling"
   ]
 }

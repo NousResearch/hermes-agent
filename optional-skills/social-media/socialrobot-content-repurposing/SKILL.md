@@ -14,11 +14,11 @@ metadata:
 # SocialRobot Content Repurposing Skill
 
 Turn one long-form source (blog post, video, newsletter) into platform-adapted
-posts and schedule them through the SocialRobot MCP server. Read the server's
-`create-post` skill with MCP `skills/get` for media upload and per-platform
-fields; this skill covers the adaptation: one distinct post per platform,
-within each platform's length limits, with every claim traceable to the source.
-It does not write copy with no source; pair it with
+posts through the SocialRobot MCP server. If the connected server advertises a
+post-creation workflow resource, read it with `read_resource` for media upload
+and per-platform fields. This skill covers the adaptation: one distinct post
+per platform, within each platform's length limits, with every claim traceable
+to the source. It does not write copy with no source; pair it with
 `social-media-content-calendar` and `humanizer` for that.
 
 ## When to Use
@@ -35,9 +35,9 @@ avoid).
 
 ## Prerequisites
 
-- The `socialrobot` MCP server is installed and connected: `hermes mcp install
-  socialrobot`. OAuth signs you in through a browser; an API key
-  (`x-api-key` header) works for headless setups. No account yet?
+- The `socialrobot` MCP server is connected: `hermes mcp add socialrobot https://socialrobot.io/api/mcp --auth oauth`.
+  Complete the browser OAuth sign-in. An API key (`Authorization: Bearer` or
+  `x-api-key`) works for headless setups. No account yet?
   [Get a free account](https://socialrobot.io).
 - The target platforms are linked in the SocialRobot app. The MCP server only
   schedules to accounts already connected there.
@@ -47,9 +47,11 @@ avoid).
 
 1. Load the source with `read_file` (local file) or `web_extract` (URL).
 2. Call `list_connected_accounts` to see which platforms are available.
-3. Read the server's `create-post` skill via MCP `skills/get` for current
-   mechanics (media upload, per-platform fields).
-4. Build the adapted package below, then create and verify each post.
+3. Call `list_resources`. If a post-creation workflow resource is advertised,
+   read that advertised URI with `read_resource` for current mechanics (media
+   upload, per-platform fields). If none is advertised, continue with the
+   connected server's tool schemas and this skill. Do not invent a resource URI.
+4. Build the adapted package below, get approval, then create and verify.
 
 ## Quick Reference
 
@@ -80,10 +82,13 @@ avoid).
    geo via `linkedin_search_geo_locations`. Pinterest: board ID from
    `pinterest_list_boards`, title and link. TikTok: `privacyLevel` from
    `tiktok_get_creator_info`, `postMode` `DIRECT_POST` or `UPLOAD`.
-5. **Schedule or draft.** One `create_post` call with multiple targets when the
-   copy is shared; separate calls when platforms need different copy (the usual
-   case here). Use `SCHEDULE` with an explicit ISO datetime, `NOW` for
-   immediate publish, or `DRAFT` when the user wants to review first.
+5. **Get approval, then schedule or draft.** Present the final adapted copy,
+   target accounts, media, and timing. A request to repurpose content is not
+   approval to publish. Call `create_post` with `SCHEDULE` or `NOW` only after
+   the user explicitly approves those four items. Otherwise return the drafts,
+   or create `DRAFT` posts when the user wants them saved for review. One
+   `create_post` call with multiple targets when the copy is shared; separate
+   calls when platforms need different copy (the usual case here).
 6. **Verify.** `list_posts` read-back for every created item: scheduled time,
    account, preview, and provider post/job ID. Report status honestly.
 
@@ -92,16 +97,21 @@ avoid).
 - Identical copy on every platform. Adaptation is the point of this skill.
 - Inventing or embellishing claims the source does not support. Every post
   must trace to a verified source fact.
+- Publishing freshly generated copy without explicit approval of the final
+  adaptations, accounts, media, and timing.
 - Forgetting to upload media before `create_post`; the media reference must
   come from the upload response.
 - Mixing timezones. Ask for the user's timezone before picking `SCHEDULE`
   datetimes.
 - Claiming "published" when the post is only scheduled or is a TikTok
   `UPLOAD` inbox draft.
+- If `list_resources` returns no workflow resource, keep going with tool
+  schemas. Do not invent a URI.
 
 ## Verification
 
 Every post in the package has platform-adapted copy within its schema limits,
 media references from real uploads, and a `list_posts` entry with the scheduled
 time, account, and status. All claims in the posts trace back to the source
-material.
+material. No `SCHEDULE` or `NOW` post was created without explicit approval of
+the final adapted copy, accounts, media, and timing.

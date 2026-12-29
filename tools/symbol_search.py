@@ -50,8 +50,8 @@ def symbol_search(
         row = cursor.fetchone()
         indexed_root = row[0] if row else abs_root
 
-        conditions: List[str] = []
-        params: List[Any] = []
+        conditions: list[str] = []
+        params: list[Any] = []
 
         if exact:
             conditions.append("s.name = ?")
@@ -130,7 +130,7 @@ def symbol_search(
                 r["usages"] = usages[:30]
                 r["usage_count"] = len(usages)
 
-        per_file: Dict[str, List[Dict]] = {}
+        per_file: dict[str, list[dict]] = {}
         for r in results:
             key = r["file"]
             if key not in per_file:

@@ -86,7 +86,7 @@ def _detect_language(file_path: str) -> str:
     return mapping.get(ext, "unknown")
 
 
-def _extract_symbols(content: str, language: str) -> List[Dict[str, Any]]:
+def _extract_symbols(content: str, language: str) -> list[dict[str, Any]]:
     symbols = []
 
     if language == "python":
@@ -146,7 +146,7 @@ def _extract_symbols(content: str, language: str) -> List[Dict[str, Any]]:
     return symbols
 
 
-def _extract_dependencies(content: str, language: str) -> List[str]:
+def _extract_dependencies(content: str, language: str) -> list[str]:
     deps = []
 
     if language == "python":
@@ -247,7 +247,13 @@ def code_index(
                     "success": False,
                     "error": f"Path not found: {path}",
                 })
-            scope_rel = rel_scope
+            if walk_root == abs_root or rel_scope == ".":
+                # path="." / "" / the absolute root is a full-project rebuild: prune every
+                # stale row (not only rows under a "." prefix, which would match nothing).
+                full_build = True
+                scope_rel = "."
+            else:
+                scope_rel = rel_scope
 
         conn = None
         try:

@@ -242,15 +242,11 @@ class TestStaleRowPruning:
             assert status2["files"] == 1
 
             # Verify the deleted file's symbols are also gone
-            import sqlite3, hashlib
-            abs_root = os.path.abspath(tmpdir)
-            root_hash = hashlib.sha256(abs_root.encode()).hexdigest()[:16]
-            db_path = os.path.join(
-                os.path.dirname(os.path.dirname(abs_root)),  # walk up from tmpdir
-            )
+            import sqlite3
+
             # Use the helper to find the DB
             from tools.code_index import _index_db_path
-            db_path = _index_db_path(abs_root)
+            db_path = _index_db_path(os.path.abspath(tmpdir))
             conn = sqlite3.connect(db_path)
             sym_files = conn.execute("SELECT DISTINCT file_path FROM symbols").fetchall()
             conn.close()
@@ -261,8 +257,8 @@ class TestToolsetScope:
     """Re-scoped per review: opt-in `code_search` toolset, never in the core schema."""
 
     def test_code_search_tools_are_opt_in_not_core_and_not_in_web_search(self):
-        import tools.code_index  # noqa: F401  (registers code_index)
-        import tools.symbol_search  # noqa: F401  (registers symbol_search)
+        import tools.code_index
+        import tools.symbol_search
         from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
 
         for tool in ("code_index", "symbol_search"):
@@ -347,6 +343,23 @@ class TestTargetedPathUpdate:
         assert "escapes" in absolute["error"].lower()
         # Index untouched by rejected targeted updates.
         assert json.loads(code_index(str(root), operation="status"))["files"] == 2
+
+    @pytest.mark.parametrize("root_path", [".", "", "ROOT_ABS"])
+    def test_targeted_root_path_prunes_deleted_files(self, tmp_path, root_path):
+        """path='.', path='' or the absolute root is a full rebuild and must prune stale rows."""
+        from tools.code_index import code_index
+        from tools.symbol_search import symbol_search
+        root = self._make_project(tmp_path)
+        code_index(str(root), operation="build")
+        (root / "src" / "a.py").unlink()
+
+        arg = str(root) if root_path == "ROOT_ABS" else root_path
+        upd = json.loads(code_index(str(root), operation="build", path=arg))
+        assert upd["success"] is True, upd
+        assert upd["stats"]["stale_files_pruned"] == 1
+        assert json.loads(code_index(str(root), operation="status"))["files"] == 1
+        assert json.loads(symbol_search("beta_two", str(root)))["total"] == 1
+        assert json.loads(symbol_search("alpha_one", str(root)))["total"] == 0
 
 
 class TestCanonicalRootIdentity:

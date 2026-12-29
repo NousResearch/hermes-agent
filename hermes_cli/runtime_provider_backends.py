@@ -6,6 +6,7 @@ collaborators are resolved on the origin module at call time via :func:`_rp` so 
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Dict, Optional
 
@@ -14,6 +15,8 @@ from agent.custom_entry_pool import bare_custom_withheld
 from agent.secret_scope import get_secret_str
 from hermes_constants import OPENROUTER_BASE_URL
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
+
+logger = logging.getLogger("hermes_cli.runtime_provider")
 
 
 def _rp():
@@ -293,15 +296,23 @@ def _resolve_openrouter_runtime(
 # ── AWS Bedrock ────────────────────────────────────────────────────────────────────────────
 
 
+def _bedrock_endpoint(bedrock_cfg: Any, model: str) -> tuple[str, str]:
+    """``(region, base_url)`` startup calls *model* at: ``bedrock.region`` in config.yaml → env → us-east-1 (the adapter's
+    order), on Mantle for bare in-Region OpenAI ids and on bedrock-runtime for the rest."""
+    from agent.bedrock_adapter import bedrock_openai_base_url, bedrock_openai_uses_mantle, resolve_bedrock_runtime_region
+    region = resolve_bedrock_runtime_region({"bedrock": bedrock_cfg})
+    return region, (bedrock_openai_base_url(region) if bedrock_openai_uses_mantle(model)
+                    else f"https://bedrock-runtime.{region}.amazonaws.com")
+
+
 def _resolve_bedrock_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: Optional[str]) -> dict[str, Any]:
     """AWS Bedrock with triple-path routing: bare in-Region OpenAI IDs → Bedrock Mantle's Responses
     endpoint (their ``us.``/``global.`` profile IDs are bedrock-runtime IDs and take Converse);
     Claude → AnthropicBedrock SDK (prompt caching, thinking budgets); others → Converse API.
     AWS_BEARER_TOKEN_BEDROCK auth is unsupported by AnthropicBedrock (SigV4 only), so bearer users
     go through Converse regardless of model."""
-    from agent.bedrock_adapter import (bedrock_openai_base_url, bedrock_openai_uses_mantle, has_aws_credentials,
-                                       is_anthropic_bedrock_model, resolve_aws_auth_env_var, resolve_bedrock_bearer_token,
-                                       resolve_bedrock_runtime_region, bedrock_guardrail_config)
+    from agent.bedrock_adapter import (bedrock_guardrail_config, bedrock_openai_uses_mantle, has_aws_credentials,
+                                       is_anthropic_bedrock_model, resolve_aws_auth_env_var, resolve_bedrock_bearer_token)
     from hermes_cli.config import load_config  # direct (not the origin delegate), as before
     rp = _rp()
     # Explicitly selected bedrock trusts boto3's credential chain (IMDS, ECS/Lambda roles, SSO)
@@ -317,19 +328,18 @@ def _resolve_bedrock_runtime(requested_provider: str, model_cfg: dict[str, Any],
             code="no_aws_credentials",
         )
     bedrock_cfg = load_config().get("bedrock", {})
-    # Region priority (config.yaml bedrock.region → env → us-east-1) lives in the adapter.
-    region = resolve_bedrock_runtime_region({"bedrock": bedrock_cfg})
+    current_model = str(target_model or model_cfg.get("default") or "").strip()
+    region, base_url = _bedrock_endpoint(bedrock_cfg, current_model)
     auth_source = resolve_aws_auth_env_var() or "aws-sdk-default-chain"
     guardrail_config = bedrock_guardrail_config({"bedrock": bedrock_cfg})
-    current_model = str(target_model or model_cfg.get("default") or "").strip()
     # Scoped read, not os.environ: under multiplexing the process env holds the LAUNCH profile's
     # bearer, which must not steer a served profile's model routing (#132685).
     has_bearer_token = bool(resolve_bedrock_bearer_token())
-    runtime = rp._runtime("bedrock", "bedrock_converse", f"https://bedrock-runtime.{region}.amazonaws.com", "aws-sdk",
+    runtime = rp._runtime("bedrock", "bedrock_converse", base_url, "aws-sdk",
                           source=auth_source, region=region, requested_provider=requested_provider)
     if bedrock_openai_uses_mantle(current_model):
         bearer = resolve_bedrock_bearer_token()
-        runtime.update(api_mode="codex_responses", base_url=bedrock_openai_base_url(region), api_key=bearer or "aws-sdk",
+        runtime.update(api_mode="codex_responses", api_key=bearer or "aws-sdk",
                        source="AWS_BEARER_TOKEN_BEDROCK" if bearer else auth_source, model=current_model, bedrock_openai=True)
     elif is_anthropic_bedrock_model(current_model) and not has_bearer_token:
         runtime.update(api_mode="anthropic_messages", bedrock_anthropic=True)
@@ -497,9 +507,61 @@ def _preview_logins(rp, route: str, model: str, model_cfg: dict[str, Any], env_u
 
 
 def _preview_login(rp, route: str, model: str, model_cfg: dict[str, Any], login: dict[str, Any]) -> str:
-    """The URL half of ``_resolve_runtime_from_pool_entry`` for one stored login."""
     from agent.credential_pool import PooledCredential
 
-    entry = PooledCredential.from_dict(route, login)
+    return _login_url(rp, route, model, model_cfg, PooledCredential.from_dict(route, login))
+
+
+def _login_url(rp, route: str, model: str, model_cfg: dict[str, Any], entry: Any) -> str:
+    """The URL half of ``_resolve_runtime_from_pool_entry`` for one stored login."""
     api_mode, url = rp._pool_entry_mode_and_url(route, entry, model_cfg, model, rp._pool_entry_base_url(entry).rstrip("/"))
     return str(rp._runtime(route, api_mode, rp._finalize_base_url(route, api_mode, url), "")["base_url"] or "").rstrip("/")
+
+
+def _env_login_url(rp, route: str, saved: Any, token: str) -> str:
+    """The URL the pool seeder (``_seed_from_env``) gives an environment key. Z.AI's own derivation probes the network, so
+    there the *saved* answer stands until the next start."""
+    from agent.credential_pool import AUTH_TYPE_API_KEY
+    from agent.credential_pool.seeding import _ENV_SEED_PROFILE_BASE_URL, _profile_seeds_pool, get_env_prefer_dotenv
+    from hermes_cli.auth_declared_providers import resolve_provider_base_url
+    from hermes_cli.route_identity import provider_owns_route
+
+    registered = rp.PROVIDER_REGISTRY.get(route)
+    if registered is None or registered.auth_type != AUTH_TYPE_API_KEY or _profile_seeds_pool(route):
+        return str(saved or "")
+    if registered.base_url_env_var and (url := get_env_prefer_dotenv(registered.base_url_env_var).rstrip("/")):
+        return url
+    if route == "zai":
+        return str(saved) if provider_owns_route(route, saved, {}) is True else registered.inference_base_url
+    if route in _ENV_SEED_PROFILE_BASE_URL:
+        return resolve_provider_base_url(route, token, registered.inference_base_url, "", bundled_only=True)
+    return registered.inference_base_url
+
+
+def pickable_login_urls(rp, route: str, model: Optional[str], model_cfg: dict[str, Any]) -> set[Optional[str]]:
+    """The endpoints of the stored logins ``_resolve_from_pool`` may pick for *route* now; empty when it can pick none, and
+    None among them for a login with a placeholder key, which startup picks and then leaves for the configured URL.
+    Under ``fill_first`` that is one login. The other strategies move on with every start, the one that made a running
+    child included, so any eligible login counts. The saved rows are brought up to date in memory only: none is saved,
+    probed, refreshed or counted."""
+    from agent.credential_pool import STRATEGY_FILL_FIRST, PooledCredential, get_pool_strategy
+    from agent.credential_pool.seeding import _env_payload, _normalize_pool_priorities, _upsert_entry, get_env_prefer_dotenv
+    from agent.credential_pool_selection import eligible_pool_entries
+
+    try:
+        entries = [PooledCredential.from_dict(route, row) for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+        for source, saved in [(entry.source, entry.base_url) for entry in entries if entry.source.startswith("env:")]:
+            variable = source.removeprefix("env:")  # these rows are saved without their key
+            if (token := get_env_prefer_dotenv(variable)) and not rp.auth_mod.is_source_suppressed(route, source):
+                payload = _env_payload(env_var=variable, token=token, base_url=_env_login_url(rp, route, saved, token))
+                _upsert_entry(entries, route, source, {"source": source, **payload})
+        _normalize_pool_priorities(route, entries)
+        eligible = eligible_pool_entries(sorted(entries, key=lambda entry: entry.priority), model=model or None)
+    except Exception as exc:  # health: allow BLE001 -- startup goes on without a pool it cannot load (_optional_runtime_pool)
+        logger.debug("Stored %s logins unreadable: %s", route, type(exc).__name__)
+        return set()
+    if get_pool_strategy(route) == STRATEGY_FILL_FIRST:
+        eligible = eligible[:1]
+    effective_model = rp._effective_model(model_cfg, model)
+    return {_login_url(rp, route, effective_model, model_cfg, entry) if rp.has_usable_secret(rp._pool_entry_api_key(entry)) else None
+            for entry in eligible}

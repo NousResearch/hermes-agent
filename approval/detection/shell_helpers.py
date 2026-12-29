@@ -4,7 +4,8 @@
 sees both (#150329). :func:`inline_shell_helpers` puts them together (``{ rm -rf X; }``) and the detector
 scans that text in addition to the command. Only what the call would run is added, so a harmless helper
 stays quiet. Not followed: ``shift``, ``set --``, arrays, parameters edited in the body (``${1%/}`` counts as
-``$1``), and helpers from an earlier command or a sourced file.
+``$1``), ``<(...)`` arguments, the splitting of an unquoted ``$1``, quoted text that the body hands to
+another shell, and helpers from an earlier command or a sourced file.
 """
 
 import bisect
@@ -12,7 +13,7 @@ import re
 
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
-    _SHELL_REDIRECTION_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
+    _SHELL_REDIRECTION_RE, _contains_shell_carrier, _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
     _iter_shell_command_word_spans, _read_shell_word, _shell_command_segment, _skip_shell_whitespace,
     _strip_shell_word_syntax,
 )
@@ -69,17 +70,19 @@ def _arguments(call: str, pos: int) -> list[str]:
         words.append(word)
 
 
-def _as_argument(word: str, filler: str) -> str:
-    """*word* as the call passes it. Text in quotes is one argument, so its ``;`` or ``|`` is no operator, also
-    where the rules lose track of the quotes (``notify "done; ..."``). Code in ``$(...)`` still runs: kept."""
+def _as_argument(word: str) -> str:
+    """*word* as the call passes it. Text in quotes is one argument: its spaces and ``;`` become commas, or it
+    would read as a command where the rules lose track of the quotes (``notify "done; ..."``). Code in ``$(...)``
+    still runs and stays."""
     if not re.search(r"['\"]", word) or "$(" in word or "`" in word:
         return word
-    return re.sub(r"[\s;&|()<>]", filler, word)
+    return re.sub(r"[\s;&|()<>]", ",", word)
 
 
 def _with_arguments(body: str, words: list[str]) -> str:
     """*body* with ``$1``, ``$@`` ... replaced by *words*. A parameter that fills its quotes (``"$@"``) becomes
-    the words as written; one inside a longer quoted text stays quoted text. Empty past the size limit."""
+    the words as written; one inside a longer quoted text stays quoted text. A text past the size limit is
+    dropped."""
     parts, size, resume = [], 0, 0
     for kind, i, j, quote in _scan_shell(body, subst="uq", comments=True):
         if i < resume:
@@ -93,14 +96,13 @@ def _with_arguments(body: str, words: list[str]) -> str:
             parts.append(body[i:j])
         else:
             chosen = [words[int(name) - 1]] if name.isdigit() else words[int(match[3] or 1) - 1:]
-            # Outside quotes the shell splits an argument at its spaces; inside them it stays one word.
-            chosen = " ".join(_as_argument(word, "_" if quote else " ") for word in chosen)
+            chosen = " ".join(chosen)
             resume = match.end()
             if quote and parts[-1] == '"' and body.startswith('"', resume):
                 parts.pop()
                 resume += 1
             elif quote:
-                chosen = re.sub(r'["\\`;&|()<>\n]', "", _strip_shell_word_syntax(chosen))
+                chosen = re.sub(r'["\\`]', "", _strip_shell_word_syntax(chosen))
             parts.append(chosen)
         size += len(parts[-1])
         if size > _MAX_WRITTEN_CHARS:
@@ -126,15 +128,19 @@ def _written_out(source: str, helpers: dict[str, tuple[str, bool]]):
     begins = _pipeline_starts(source, starts)
     for start, end, word in _iter_shell_command_word_spans(source):
         helper = helpers.get(_deobfuscate_shell_word_for_detection(word))
-        if helper is None or _FUNCTION_HEAD_RE.match(source, start):
+        if helper is None:
             continue
         text, is_function = helper
         call = _shell_command_segment(source, start)
+        pipeline = source[begins[bisect.bisect_right(starts, start) - 1]:start]
         if not is_function:
             text += call[end - start:]
         elif words := _arguments(call, end - start):
-            text = _with_arguments(text, words)
-        yield source[begins[bisect.bisect_right(starts, start) - 1]:start] + text
+            # `run bash -c "..."`: the quoted text is code.
+            text = _with_arguments(text, words if _contains_shell_carrier(call[end - start:]) else list(map(_as_argument, words)))
+        elif "|" not in pipeline:
+            continue  # nothing to fill in: the body is read where it stands
+        yield pipeline + text
 
 
 def inline_shell_helpers(command: str) -> str:

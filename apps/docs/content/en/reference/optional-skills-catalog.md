@@ -51,6 +51,7 @@ hermes skills uninstall <skill-name>
 
 | Skill | Description |
 |-------|-------------|
+| [**i-have-adhd**](../user-guide/skills/optional/communication/communication-i-have-adhd.md) | ADHD-friendly output: action first, numbered, no filler. |
 | [**one-three-one-rule**](../user-guide/skills/optional/communication/communication-one-three-one-rule.md) | 1-3-1 decision briefs: problem, three options, one pick. |
 
 ## creative

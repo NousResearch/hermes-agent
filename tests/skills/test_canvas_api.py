@@ -158,6 +158,103 @@ def test_another_scheme_port_or_host_is_not_followed(canvas_api, monkeypatch, ca
     assert "Results are incomplete" in err and "None" not in err and "://:" not in err
 
 
+def _redirecting_to_https(first_page_link):
+    """A server that redirects every http:// request to https:// and then serves two pages."""
+
+    def answer(url):
+        if url.startswith("http://"):
+            return 301, [], {"Location": url.replace("http://", "https://", 1)}
+        if "page=2" in url:
+            return 200, [{"id": 2}], {}
+        return 200, [{"id": 1}], {"Link": f'<{first_page_link}>; rel="next"'}
+
+    return answer
+
+
+@pytest.mark.parametrize("command, args, path", [
+    ("list_courses", SimpleNamespace(per_page=1, enrollment_state=""), "/api/v1/courses"),
+    ("list_assignments", SimpleNamespace(course_id="7", per_page=1, order_by=""), "/api/v1/courses/7/assignments"),
+])
+def test_paging_continues_after_the_server_redirects_http_to_https(
+    canvas_api, monkeypatch, capsys, command, args, path
+):
+    """An http:// base URL whose server redirects to HTTPS answers with https:// next links."""
+    monkeypatch.setattr(canvas_api, "CANVAS_BASE_URL", "http://canvas.example.edu")
+    sent = _wire(monkeypatch, _redirecting_to_https(f"https://canvas.example.edu{path}?page=2"))
+
+    getattr(canvas_api, command)(args)
+
+    out, err = capsys.readouterr()
+    assert [item["id"] for item in json.loads(out)] == [1, 2]
+    assert err == ""
+    assert [url.split("?")[0] for url, _auth in sent] == [
+        f"http://canvas.example.edu{path}",
+        f"https://canvas.example.edu{path}",
+        f"https://canvas.example.edu{path}",
+    ]
+    assert {auth for _url, auth in sent} == {"Bearer tok-TEST"}
+
+
+@pytest.mark.parametrize("next_url", [
+    "https://other.example.com/api/v1/courses?page=2",
+    "https://canvas.example.edu:8443/api/v1/courses?page=2",
+])
+def test_a_redirect_to_https_does_not_open_other_origins(canvas_api, monkeypatch, capsys, next_url):
+    monkeypatch.setattr(canvas_api, "CANVAS_BASE_URL", "http://canvas.example.edu")
+    sent = _wire(monkeypatch, _redirecting_to_https(next_url))
+
+    result = canvas_api._paginated_get("http://canvas.example.edu/api/v1/courses")
+
+    assert result == [{"id": 1}]
+    assert [url for url, _auth in sent] == [
+        "http://canvas.example.edu/api/v1/courses",
+        "https://canvas.example.edu/api/v1/courses",
+    ]
+    assert "Results are incomplete" in capsys.readouterr().err
+
+
+def test_an_http_next_link_still_pages_after_the_redirect(canvas_api, monkeypatch, capsys):
+    """A server behind a TLS proxy may keep writing http:// links: that is the configured address."""
+    monkeypatch.setattr(canvas_api, "CANVAS_BASE_URL", "http://canvas.example.edu")
+    sent = _wire(monkeypatch, _redirecting_to_https("http://canvas.example.edu/api/v1/courses?page=2"))
+
+    result = canvas_api._paginated_get("http://canvas.example.edu/api/v1/courses")
+
+    assert result == [{"id": 1}, {"id": 2}]
+    assert [url for url, _auth in sent] == [
+        "http://canvas.example.edu/api/v1/courses",
+        "https://canvas.example.edu/api/v1/courses",
+        "http://canvas.example.edu/api/v1/courses?page=2",
+        "https://canvas.example.edu/api/v1/courses?page=2",
+    ]
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("base, redirected_to", [
+    ("http://canvas.example.edu:8080", "https://canvas.example.edu"),
+    ("http://canvas.example.edu", "https://canvas.example.edu:8443"),
+    ("http://canvas.example.edu", "https://other.example.com"),
+])
+def test_a_redirect_elsewhere_does_not_add_an_origin(canvas_api, monkeypatch, capsys, base, redirected_to):
+    """requests drops the token on such a redirect; the next page must not bring it back."""
+    monkeypatch.setattr(canvas_api, "CANVAS_BASE_URL", base)
+
+    def answer(url):
+        if url.startswith("http://"):
+            return 301, [], {"Location": f"{redirected_to}/api/v1/courses"}
+        return 200, [{"id": 1}], {"Link": f'<{redirected_to}/api/v1/courses?page=2>; rel="next"'}
+
+    sent = _wire(monkeypatch, answer)
+    result = canvas_api._paginated_get(f"{base}/api/v1/courses")
+
+    assert result == [{"id": 1}]
+    assert sent == [
+        (f"{base}/api/v1/courses", "Bearer tok-TEST"),
+        (f"{redirected_to}/api/v1/courses", None),
+    ]
+    assert "Results are incomplete" in capsys.readouterr().err
+
+
 def _serve(handler_body, seen):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

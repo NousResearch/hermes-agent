@@ -84,9 +84,14 @@ def _paginated_get(url, params=None, max_items=200):
     with requests.Session() as session:
         request, origin = _prepare(session, url, params)
         resp = _send(session, request)
+    allowed = {origin}
     while True:
         resp.raise_for_status()
         results.extend(resp.json())
+        # A server that redirects http to https answers with https links. requests kept the token
+        # on that redirect only for the same host on the default ports; follow it that far.
+        if origin[0::2] == ("http", 80) and _origin(resp.url) == ("https", origin[1], 443):
+            allowed.add(_origin(resp.url))
         candidate = _next_link(resp)
         if candidate is None or len(results) >= max_items:
             break
@@ -95,7 +100,7 @@ def _paginated_get(url, params=None, max_items=200):
                 request, target = _prepare(session, candidate)  # params are in the Link URL
             except ValueError:  # includes the URL errors of requests
                 target = None
-            if target != origin:
+            if target not in allowed:
                 # Say so: a silently shorter list reads as "that is everything".
                 if target and target[1]:
                     port = f":{target[2]}" if target[2] else ""

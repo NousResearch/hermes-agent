@@ -8,6 +8,7 @@ PYTHONPATH hygiene, UTF-8 forcing, TZ) cannot drift between them.
 import logging
 import os
 import platform
+import re
 import subprocess
 import sys
 from typing import Dict
@@ -38,6 +39,12 @@ _IS_WINDOWS = platform.system() == "Windows"
 _SAFE_ENV_PREFIXES = ("PATH", "HOME", "USER", "LANG", "LC_", "TERM", "TMPDIR", "TMP", "TEMP", "SHELL",
                       "LOGNAME", "XDG_", "PYTHONPATH", "VIRTUAL_ENV", "CONDA")
 
+# The prefixes also admit an operator's own names (``USER_PASS``, ``HOME_DB_URL``), so a password suffix
+# or a database URL with a password in it still withholds one. A bare "PASS" substring would hit
+# COMPASS_DIR (session_rules.local_create); other URL schemes stay, a package index may need its login.
+_DB_URL_PASSWORD_RE = re.compile(
+    r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|amqps?)(?:\+\w+)?://[^:/@\s]*:[^/\s]+@", re.IGNORECASE)
+
 # Non-secret runtime-location flags that repo-root modules a sandbox script
 # imports may read at import time. HERMES_DELEGATED_CHILD_CONTEXT must ride
 # along or a child that imports Hermes code loses the Kanban mutation guard
@@ -60,14 +67,20 @@ _WINDOWS_ESSENTIAL_ENV_VARS = frozenset({
 })
 
 
+def _is_safe_prefixed(name: str, value: str) -> bool:
+    return (name.startswith(_SAFE_ENV_PREFIXES) and not name.upper().endswith("_PASS")
+            and not _DB_URL_PASSWORD_RE.search(value))
+
+
 def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain=frozenset()):
     """Produce the scrubbed child-process env for execute_code.
 
     Rules, in order: (1) passthrough vars (skill/config-declared) resolve
     through the active profile secret scope — an absent scoped value is
     omitted; (2) secret-substring, Tier-1 (``_is_always_strip``) and
-    plugin-secret names are blocked; (3) safe prefixes pass,
-    as do a local session's client ``toolchain`` names (NVM_DIR, GOPATH...);
+    plugin-secret names are blocked; (3) safe prefixes pass
+    unless the variable holds a password (``_is_safe_prefixed``), as do a local
+    session's client ``toolchain`` names (NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
     OS-essential allowlist passes by exact name.
     """
@@ -105,7 +118,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
         # otherwise ride in as a local session's opted-in toolchain names.
         if is_secret_env_name(k) or _is_always_strip(k) or k.upper() in bootstrap or k.upper() in plugin_secrets:
             continue
-        if (any(k.startswith(p) for p in _SAFE_ENV_PREFIXES) or k in toolchain
+        if (_is_safe_prefixed(k, v) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED
                 or (is_windows and k.upper() in _WINDOWS_ESSENTIAL_ENV_VARS)):
             scrubbed[k] = v

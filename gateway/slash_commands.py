@@ -1275,6 +1275,7 @@ class GatewaySlashCommandsMixin(
 
         async def _run_side_question() -> None:
             from agent.side_question import answer_side_question
+            from gateway.run import _sanitize_gateway_final_response
             try:
                 answer = await asyncio.to_thread(
                     answer_side_question, question, history_snapshot,
@@ -1282,9 +1283,10 @@ class GatewaySlashCommandsMixin(
                 reply = t("gateway.btw.answer", preview=preview, answer=answer or "")
             except Exception as e:
                 logger.warning("/btw side question failed: %s", e)
-                reply = t("gateway.btw.failed", preview=preview, error=str(e))
+                # Before the header goes on: a provider error is recognised by how its text starts.
+                reply = t("gateway.btw.failed", preview=preview,
+                          error=_sanitize_gateway_final_response(source.platform, str(e)))
             if adapter is not None:
-                from gateway.run import _sanitize_gateway_final_response
                 await adapter.send(source.chat_id, _sanitize_gateway_final_response(source.platform, reply),
                                    metadata=_thread_metadata)
 

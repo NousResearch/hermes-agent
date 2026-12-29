@@ -104,10 +104,7 @@ async def test_background_result_for_a_program_stays_raw():
     assert KEY in text
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [{"return_value": f"it was {KEY}"}, {"side_effect": RuntimeError(f"refused {KEY}")}],
-                         ids=["answer", "error"])
-async def test_side_question_reply_is_scrubbed(answer):
+async def _btw_text(question: str = "which key?", platform=Platform.TELEGRAM, **answer) -> str:
     runner, adapter = _make_runner(), AsyncMock()
     store = AsyncMock()
     store.get_or_create_session.return_value = MagicMock(session_id="s1")
@@ -120,11 +117,31 @@ async def test_side_question_reply_is_scrubbed(answer):
     runner._thread_metadata_for_source = MagicMock(return_value=None)
     runner._delivery_adapter_for = MagicMock(return_value=adapter)
     with patch("agent.side_question.answer_side_question", **answer):
-        await runner._handle_btw_command(_make_event(text="/btw which key?"))
+        await runner._handle_btw_command(_make_event(text=f"/btw {question}", platform=platform))
         for task in list(runner._background_tasks):
             await task
-    text = adapter.send.call_args.args[1]
+    return adapter.send.call_args.args[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [{"return_value": f"it was {KEY}"}, {"side_effect": RuntimeError(f"refused {KEY}")}],
+                         ids=["answer", "error"])
+async def test_side_question_reply_is_scrubbed(answer):
+    text = await _btw_text(f"is it {KEY}?", **answer)
     assert ("it was" in text or "refused" in text) and KEY not in text, text
+
+
+@pytest.mark.asyncio
+async def test_side_question_provider_error_becomes_the_category_reply():
+    error = RuntimeError(f"HTTP 401: Unauthorized for {KEY} (host llm.internal.test)")
+    text = await _btw_text(side_effect=error)
+    assert "which key?" in text and "/login" in text and "HTTP 401" not in text and "llm.internal.test" not in text, text
+    assert str(error) in await _btw_text(side_effect=error, platform=Platform.WEBHOOK)
+
+
+@pytest.mark.asyncio
+async def test_side_question_answer_that_starts_with_an_http_status_is_kept():
+    assert "HTTP 502 from the proxy" in await _btw_text("which status?", return_value="HTTP 502 from the proxy")
 
 
 def _engine_with_aux_failure() -> ContextCompressor:

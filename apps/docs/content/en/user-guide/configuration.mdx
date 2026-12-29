@@ -3459,6 +3459,16 @@ approvals:
 
 Patterns are case-insensitive fnmatch globs and must be quoted in YAML (a bare leading `*` is a parse error). See [Security — User-Defined Deny Rules](./security.md#user-defined-deny-rules-approvalsdeny) for details.
 
+### What a command does, in plain words
+
+`approvals.explain` adds a line above the command on approval prompts that says what allowing it would do: `static` (default, built-in sentences, no model), `auto` (a model describes commands that carry their own script), `aux` (a model describes every command) or `off`. `approvals.explain_timeout` (default `5`, 1-30) is how many seconds a prompt may wait for its line. See [Security: What the command does](./security.md#what-the-command-does).
+
+```yaml
+approvals:
+  explain: auto
+  explain_timeout: 5
+```
+
 ### Custom smart-approval policy
 
 `approvals.smart_policy` lets you append your own rules to the smart-approval reviewer's instructions. When set, the text is added to the guardian LLM's system prompt (the trusted channel — never alongside the untrusted command text), so you can tighten or relax its judgment for your environment without editing code:

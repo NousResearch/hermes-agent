@@ -9,7 +9,7 @@ records that the job really went to scrollback; otherwise it asks for a bigger t
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from agent.i18n import t
 from hermes_cli.cli_approval_kinds import (JOBS_PAGE, approval_card, batch_checklist, batch_full_text, jobs_page,
@@ -26,11 +26,12 @@ class ApprovalPanelLayout:
     description_rows: list[str]
     compact: bool
     body_cut: bool  # the body did not fit and ends in the card's truncated notice
+    lead_rows: list[str] = field(default_factory=list)  # what the command does, drawn above the body
 
 
 def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
     """The panel for ``state`` in ``available`` terminal rows. Title + body + choices always render;
-    the description sits last and takes only the rows left over."""
+    the explanation (whole or not at all), then the description (cut to fit) take only the rows left over."""
     from cli import _panel_box_width, _wrap_panel_text_keep_ws
     wrap = _wrap_panel_text_keep_ws
     card = approval_card(state.get("kind"))
@@ -77,13 +78,17 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
 
     # Remaining rows go to the description (minus the blank separator in full mode), capped at 10.
     mandatory_no_desc = chrome_rows + len(cmd_wrapped) + len(choice_wrapped)
-    available_for_desc = max(0, min(available - mandatory_no_desc - (0 if compact else 1), 10))
+    spare = available - mandatory_no_desc
+    lead = wrap(state["explanation"], inner_text_width) if state.get("explanation") else []
+    if len(lead) > spare:
+        lead = []
+    available_for_desc = max(0, min(spare - len(lead) - (0 if compact else 1), 10))
     desc_wrapped = wrap(description, inner_text_width) if description else []
     if available_for_desc < 1 or not desc_wrapped:
         desc_wrapped = []
     elif len(desc_wrapped) > available_for_desc:
         desc_wrapped = desc_wrapped[:max(1, available_for_desc - 1)] + [t("cli.tui.approval_description_truncated")]
-    return ApprovalPanelLayout(title, box_width, cmd_wrapped, choice_wrapped, desc_wrapped, compact, body_cut)
+    return ApprovalPanelLayout(title, box_width, cmd_wrapped, choice_wrapped, desc_wrapped, compact, body_cut, lead)
 
 
 def _batch_layout(state: dict, available: int, card, title: str) -> ApprovalPanelLayout:

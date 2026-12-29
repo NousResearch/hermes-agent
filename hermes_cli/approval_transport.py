@@ -51,12 +51,14 @@ class ApprovalRequest:
     surface: str
     timeout_seconds: float
     allowed_choices: tuple[ApprovalChoice, ...]
+    # One redacted line saying what the command does (``approval.explain``); "" when there is none.
+    explanation: str = ""
 
     @classmethod
     def create(
         cls, *, command: str, description: str, pattern_key: str, pattern_keys: tuple[str, ...],
         session_key: str, surface: str, allow_session: bool, allow_permanent: bool,
-        timeout_seconds: float = 300,
+        timeout_seconds: float = 300, explanation: str = "",
     ) -> ApprovalRequest:
         choices: list[ApprovalChoice] = ["once"]
         if allow_session:
@@ -69,9 +71,11 @@ class ApprovalRequest:
             description=description, pattern_key=pattern_key, pattern_keys=list(pattern_keys),
             surface=surface, timeout_seconds=timeout_seconds, allowed_choices=choices,
         )
-        canonical = json.dumps({**fields, "session_key": session_key}, sort_keys=True, separators=(",", ":"))
+        canonical = json.dumps({**fields, "explanation": explanation, "session_key": session_key},
+                               sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        return cls(**{**fields, "pattern_keys": pattern_keys, "allowed_choices": tuple(choices)}, digest=digest)
+        return cls(**{**fields, "pattern_keys": pattern_keys, "allowed_choices": tuple(choices)}, digest=digest,
+                   explanation=explanation)
 
     def respond(self, choice: ApprovalChoice | str) -> ApprovalDecision:
         """Build the correlated response a transport should return."""

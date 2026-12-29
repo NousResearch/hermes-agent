@@ -148,7 +148,7 @@ def test_discord_native_slash_text_respects_100_char_cap(fake_locale):
 def test_discord_card_uses_shared_contract_and_platform_copy(fake_locale):
     fake_locale()
     adapter = DiscordAdapter.__new__(DiscordAdapter)
-    assert adapter._EA_HEADER == "⚠️ **Hermes <wants> & runs**\n\nQ?\n\n**Cmd:**\n"
+    assert adapter._EA_HEADER + adapter._EA_CODE_OPEN == "⚠️ **Hermes <wants> & runs**\n\nQ?\n\n**Cmd:**\n```bash\n"
     assert adapter._EA_REASON_LABEL == "**Why <flag>:** "
     assert adapter._EA_SMART_DENY_LINE == "\n\n**Smart & <DENY>:** one op only"
 

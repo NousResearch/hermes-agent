@@ -1241,12 +1241,13 @@ class CLIModalMixin:
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
                            smart_denied: bool = False, why: str | None = None,
-                           kind: str = "command",
+                           explanation: str | None = None, kind: str = "command",
                            jobs: list | None = None, optional: bool = False, settled=None) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
         ``why`` (which policy asked, what saved choices already cover) is shown under the
         description, the panel's truncatable tail, so it never pushes the command or choices off.
+        ``explanation`` (what the command does) is shown above the command when it fits in spare rows.
 
         Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
         commands; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``). ``jobs`` (a
@@ -1268,6 +1269,7 @@ class CLIModalMixin:
             state: dict[str, Any] = {
                 "command": command,
                 "description": f"{description}\n{why}" if why else description,
+                "explanation": explanation,
                 "kind": kind,
                 "optional": optional,
                 "choices": card.choices(self._approval_choices(

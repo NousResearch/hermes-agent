@@ -420,6 +420,7 @@ In the interactive CLI, dangerous commands show an inline approval prompt:
 
 ```
   ⚠️  DANGEROUS COMMAND: recursive delete
+      What it does: Permanently deletes files or folders. Nothing goes to the trash, so it cannot be undone.
       rm -rf ~/old-project
 
       [o]nce  |  [s]ession  |  [a]lways  |  [d]eny
@@ -449,6 +450,40 @@ asks again; the line says so. It reads only the asking chat's and profile's own 
 it never names another chat or another profile, and it never suggests a broader grant. In
 the desktop app the line links to **Settings → Safety**. On messaging platforms it follows the
 flagged reason, and a card that runs out of room shortens this line first.
+
+#### What the command does
+
+Above the command, the prompt says in plain words what allowing it would do, so the person answering does not
+have to read shell. `approvals.explain` picks where that line comes from:
+
+| Value | Where the line comes from |
+|-------|---------------------------|
+| `static` (default) | A built-in sentence for the command's known family ("Permanently deletes files or folders..."), in your `display.language`. No model and no network. A command Hermes flags for another reason gets no line. |
+| `auto` | Like `static`, but a command that carries its own script (a heredoc, `python -c`, `bash -c`, an `execute_code` run) is described by the `auxiliary.approval` model, because no built-in sentence can say what that script does. |
+| `aux` | The `auxiliary.approval` model describes every flagged command. |
+| `off` | No line. |
+
+```yaml
+approvals:
+  explain: auto
+  explain_timeout: 5   # seconds a prompt may wait for its line (1-30)
+```
+
+A plugin can write the line itself with the [`approval_explanation`](./features/hooks.md#approval_explanation) hook. It is asked
+first in every mode except `off`, and the table above applies when it has nothing to say.
+
+The line is display-only: it never changes what is flagged, which answers are offered or the decision.
+
+- **What the model sees.** The command with secrets redacted, and only once a person is about to be asked. It never sees part of a
+  command: one longer than 16,000 characters gets the built-in sentence instead.
+- **What you see.** A line from a model or a plugin is labelled *unverified*. The command was written by an AI agent and can try to mislead
+  the model describing it, so read the command before you allow it. If whoever writes the line fails or takes longer than
+  `explain_timeout`, the built-in sentence is shown instead; your time to answer starts when the prompt is sent.
+- **On small cards.** The line never costs you the command or a button: when the whole command fits, the line is added
+  only if there is room left. When the command is too long for the card anyway, the line stays, shortened if needed.
+
+The classic CLI, messaging platforms and approval transport plugins show the line. The TUI and the desktop app do not yet.
+A file Hermes only runs from elsewhere (`bash -s < script.sh`) is not in the command, so the line cannot describe it.
 
 ### Approval Flow (Gateway/Messaging)
 

@@ -11174,6 +11174,18 @@
             "default": null,
             "title": "Why"
           },
+          "explanation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Explanation"
+          },
           "effect": {
             "anyOf": [
               {

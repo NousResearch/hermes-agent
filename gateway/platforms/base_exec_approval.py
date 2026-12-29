@@ -147,6 +147,7 @@ class ExecApprovalPrompt:
     command: str
     description: str
     smart_denied: bool
+    explanation: str = ""  # already in ``text``; for a platform that builds its card from the parts
     metadata: Optional[dict[str, Any]] = None
     request_id: Optional[str] = None  # the ``approval.gate`` request this card answers (and only that one)
     # The card kind it was rendered as: a click handler runs outside the send's binding and rebuilds the
@@ -263,6 +264,8 @@ def fit_fenced(command: str, fit) -> tuple[str, str]:
 
 # Shortest preview a hard-capped card keeps beside the cut notice; a longer reason is shortened to leave it.
 _EA_MIN_PREVIEW = 120
+# What a card whose command is cut anyway gives, out of the preview, to the line saying what the command does.
+_EA_EXPLANATION_ROOM = 280
 
 
 def exec_approval_cmd_budget(adapter: Any, description: str, smart_denied: bool) -> int:
@@ -282,20 +285,34 @@ def audience_suffix(adapter: Any, audience: str) -> str:
     return adapter._EA_DEADLINE_PREFIX + adapter._ea_escape(audience) if audience else ""
 
 
-def render_exec_approval(adapter: Any, command: str, description: str, smart_denied: bool,
-                         full_command_shown: bool, audience: str = "") -> tuple[str, bool]:
+def _explanation_lead(adapter: Any, explanation: str, room: int, cut: bool) -> str:
+    """What the command does (``approval.explain``), as the paragraph above the command, in ``adapter``'s markup.
+
+    Beside a whole command it gets only the *room* left over, whole or not at all: it never cuts a command, so
+    it never takes a choice away. A command that is *cut* anyway is where it is needed most, so there it is
+    shortened to a fixed share of the preview instead of dropped."""
+    if cut:
+        room = min(room, _EA_EXPLANATION_ROOM)
+        explanation = adapter._ea_fit(explanation, max(0, room - len("…\n\n")), suffix="…")
+    lead = f"{adapter._ea_escape(explanation)}\n\n"
+    return lead if len(explanation) > 1 and adapter.message_len_fn(lead) <= room else ""
+
+
+def render_exec_approval(adapter: Any, command: str, description: str, smart_denied: bool, full_command_shown: bool,
+                         audience: str = "", *, explanation: str = "") -> tuple[str, bool]:
     """``(card text, truncated)`` for ``adapter``'s markup. A preview that cannot hold the whole command
     says so in the card: where the full command was sent just before it (``full_command_shown``), or
-    that only Deny is offered because it could not be (#62359). *audience* names who may answer."""
+    that only Deny is offered because it could not be (#62359). *audience* names who may answer; *explanation*
+    says what the command does (:func:`_explanation_lead`) and never changes whether the preview is cut."""
     if is_schedule_kind():
         return _render_schedule_approval(adapter, command, smart_denied, full_command_shown, audience)
-    text, truncated, _ = _render_card(adapter, command, description, smart_denied, full_command_shown, audience)
-    return text, truncated
+    return _render_card(adapter, command, description, smart_denied, full_command_shown, audience, explanation)[:2]
 
 
-def _render_card(adapter: Any, command: str, description: str, smart_denied: bool,
-                 full_command_shown: bool, audience: str = "") -> tuple[str, bool, str]:
-    """Return the fitted reason separately: the command may itself contain the reason."""
+def _render_card(adapter: Any, command: str, description: str, smart_denied: bool, full_command_shown: bool,
+                 audience: str = "", explanation: str = "") -> tuple[str, bool, str, bool]:
+    """``(text, truncated, reason, explained)``. The fitted reason and whether the explanation is on the card
+    are returned separately: the command may itself contain either."""
     if adapter._EA_REASON_BUDGET:
         description = adapter._ea_fit(str(description or ""), adapter._EA_REASON_BUDGET)
     key = "truncated_full_above" if full_command_shown else "truncated_deny_only"
@@ -311,8 +328,8 @@ def _render_card(adapter: Any, command: str, description: str, smart_denied: boo
     # extra backticks come out of the preview budget.
     base = adapter._exec_approval_cmd_budget(description, smart_denied) - who_len
 
-    def fit(fence: str) -> str:
-        budget = base - 2 * (len(fence) - 3)
+    def fit(fence: str, taken: int = 0) -> str:
+        budget = base - taken - 2 * (len(fence) - 3)
         preview = adapter._ea_fit(command, budget)
         if preview == command:
             return preview
@@ -323,12 +340,19 @@ def _render_card(adapter: Any, command: str, description: str, smart_denied: boo
     preview, fence = fit_fenced(command, fit)
     truncated = preview != command
     notice = cut_notice if truncated else ""
+    lead = ""
+    if explanation:
+        beside = _EA_MIN_PREVIEW + adapter.message_len_fn(cut_notice) if truncated else (
+            adapter.message_len_fn(adapter._ea_escape(preview)) + 2 * (len(fence) - 3))
+        lead = _explanation_lead(adapter, explanation, base - beside, truncated)
+        if lead and truncated:
+            preview, fence = fit_fenced(command, lambda fence: fit(fence, adapter.message_len_fn(lead)))
     code_open, code_close = (part.replace("```", fence, 1) for part in (adapter._EA_CODE_OPEN, adapter._EA_CODE_CLOSE))
-    text = (f"{adapter._EA_HEADER}"
+    text = (f"{adapter._EA_HEADER}{lead}"
             f"{code_open}{adapter._ea_escape(preview)}{code_close}"
             f"{adapter._EA_REASON_LABEL}{adapter._ea_escape(description)}{notice}"
             f"{adapter._ea_deadline_line()}{who}")
-    return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated, description
+    return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated, description, bool(lead)
 
 
 def with_why(description: str, why: str) -> str:
@@ -337,16 +361,21 @@ def with_why(description: str, why: str) -> str:
 
 
 def card_reason_with_why(adapter: Any, command: str, description: str, why: str, smart_denied: bool,
-                         audience: str = "") -> str:
+                         audience: str = "", explanation: str = "") -> str:
     """The card's reason, carrying ``why`` only when the card still shows the whole command and the
-    whole line. The explanation is budgeted last: it never costs command preview (a cut preview can
-    leave the card Deny-only), the flagged reason or the *audience* line. Adapters that render their
-    own card (no shared ``_EA_HEADER`` on the class) get the line as the reason's tail."""
+    whole line. The policy line is budgeted last: it never costs command preview (a cut preview can
+    leave the card Deny-only), the flagged reason, the *audience* line or the *explanation* of what the
+    command does. Adapters that render their own card (no shared ``_EA_HEADER`` on the class) get the line as the reason's tail."""
     full = with_why(description, why)
     if not why or getattr(type(adapter), "_EA_HEADER", None) is None:
         return full
-    _, truncated, fitted = _render_card(adapter, command, full, smart_denied, True, audience)
-    return full if not truncated and fitted == full else description
+    _, truncated, fitted, explained = _render_card(adapter, command, full, smart_denied, True, audience, explanation)
+    if truncated or fitted != full:
+        return description
+    if explanation and not explained:  # the policy line took its room, unless it would not fit without it either
+        explained = not _render_card(adapter, command, description, smart_denied, True, audience, explanation)[3]
+        return full if explained else description
+    return full
 
 
 def _render_schedule_approval(adapter: Any, body: str, smart_denied: bool,

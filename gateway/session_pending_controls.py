@@ -73,6 +73,8 @@ class PendingControls:
                     prompt['boundary'] = deepcopy(data['boundary'])
             if data.get('why'):
                 prompt['why'] = _redact_approval_command(data['why'])
+            if data.get('explanation'):
+                prompt['explanation'] = data['explanation']  # cleaned where it was written (approval/explain.py)
             if (effect := redact_effect(data.get('effect'))) is not None:
                 prompt['effect'] = effect
             if data.get('file_diff'):  # a file write's change, redacted where it was built (files/guards.py)

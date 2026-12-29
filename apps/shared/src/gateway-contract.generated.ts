@@ -5984,6 +5984,7 @@ export interface CanonicalPendingPrompt {
   remaining_s?: number | null
   restored?: boolean | null
   why?: string | null
+  explanation?: string | null
   effect?: Record<string, unknown> | null
   file_diff?: ApprovalFileDiff | null
 }

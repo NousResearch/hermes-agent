@@ -24,39 +24,48 @@ def kind_and_body(approval_data: dict, command: str, description: str) -> tuple[
 
 
 def approval_text_prompt(adapter: Any, chat_id: str, session_key: str, request_id: str | None, command: str,
-                         description: str, prefix: str, why: str = "", audience: str = "", **flags: bool) -> str:
+                         description: str, prefix: str, why: str = "", audience: str = "", explanation: str = "",
+                         **flags: bool) -> str:
     """The plain-text approval prompt for ``adapter``. An adapter that splits long messages gets the
     default layout; one whose send cuts text gets ``_cutting_text_prompt``, and when even that cannot
     show the whole command the request is marked Deny-only like a card that could not. The optional
     ``why`` line rides as the reason's tail only on a prompt that offers every choice; otherwise it is
-    left out before the command is shortened or a choice dropped."""
+    left out before the command is shortened or a choice dropped, and so is ``explanation`` (what the
+    command does, above it) after it. A prompt that is Deny-only without them too shows the explanation."""
     from gateway.platforms.base_exec_approval import with_why
-    for reason in ((with_why(description, why), description) if why else (description,)):
-        text, deny_only = _text_prompt(adapter, chat_id, command, reason, prefix, audience=audience, **flags)
+    full = with_why(description, why)
+    for reason, lead in dict.fromkeys(((full, explanation), (description, explanation), (full, ""), (description, ""))):
+        text, deny_only = _text_prompt(adapter, chat_id, command, reason, prefix, audience=audience, explanation=lead,
+                                       **flags)
         if not deny_only:
             return text
+    if explanation:
+        text, _ = _text_prompt(adapter, chat_id, command, description, prefix, audience=audience,
+                               explanation=explanation, **flags)
     from approval.gate import restrict_gateway_approval_text_to_deny
     restrict_gateway_approval_text_to_deny(session_key, request_id)  # once, for the prompt actually sent
     return text
 
 
 def _text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str,
-                 audience: str = "", **flags: bool) -> tuple[str, bool]:
+                 audience: str = "", explanation: str = "", **flags: bool) -> tuple[str, bool]:
     """``(prompt, deny_only)`` without registering anything."""
     from gateway.platforms.base_exec_approval import send_cannot_prove_whole
     from gateway.run import _format_exec_approval_fallback
     if getattr(adapter, "splits_long_messages", True):
-        text = _format_exec_approval_fallback(command, description, prefix, audience=audience, **flags)
+        text = _format_exec_approval_fallback(command, description, prefix, audience=audience, explanation=explanation, **flags)
         if not send_cannot_prove_whole(adapter, chat_id, text):  # a capped split drops the instructions too
             return text, False
-    return _cutting_text_prompt(adapter, chat_id, command, description, prefix, audience=audience, **flags)
+    return _cutting_text_prompt(adapter, chat_id, command, description, prefix, audience=audience,
+                                explanation=explanation, **flags)
 
 
 def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str, *,
                          allow_permanent: bool = True, allow_session: bool = True,
-                         smart_denied: bool = False, audience: str = "") -> tuple[str, bool]:
+                         smart_denied: bool = False, audience: str = "", explanation: str = "") -> tuple[str, bool]:
     """``(prompt, deny_only)``: instructions and deadline ahead of the command, so a cut can only
     shorten the command; when the whole prompt does not fit, a shortened command and Deny alone.
+    ``explanation`` goes before a whole command is shortened for it.
     LINE has no ``MAX_MESSAGE_LENGTH``, so its 4096 default is used: conservative, never cut."""
     from gateway.platforms.base import fit_prefix
     from gateway.platforms.base_exec_approval import (
@@ -66,7 +75,7 @@ def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: 
     measure = adapter.message_len_fn_for_chat(chat_id)
     heading = t("gateway.exec_approval.smart_deny_heading") if smart_denied else f"⚠️ **{ea_header_text()}**"
 
-    def prompt(choices: list[str], notice: str, shown: str, fence: str) -> str:
+    def prompt(choices: list[str], notice: str, shown: str, fence: str, lead: str = "") -> str:
         instructions = (t("gateway.exec_approval.text_choice_joiner").join(choices[:-1])
                         + t("gateway.exec_approval.text_choice_last", choice=choices[-1])) if choices[1:] else f"{choices[0]}.\n"
         deadline = format_approval_deadline_line(approval_timeout_seconds())
@@ -74,7 +83,7 @@ def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: 
         if schedule:  # the body is the model-written job description: fenced like a command, nothing "flagged"
             return f"{heading}\n\n{instructions}{notice}{deadline}{who}\n{fence}\n{shown}\n{fence}"
         return (f"{heading}\n\n{instructions}{notice}{deadline}{who}"
-                f"\n\n{ea_reason_label_text()}: {description}\n{fence}\n{shown}\n{fence}")
+                f"\n\n{lead}{ea_reason_label_text()}: {description}\n{fence}\n{shown}\n{fence}")
 
     schedule = is_schedule_kind()
     choices = [ea_t("gateway.exec_approval.text_choice_once", prefix=prefix)]
@@ -83,17 +92,21 @@ def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: 
         if allow_permanent:
             choices.append(ea_t("gateway.exec_approval.text_choice_always", prefix=prefix))
     choices.append(t("gateway.exec_approval.text_choice_deny", prefix=prefix))
-    full = prompt(choices, "", command, code_fence(command))
+    lead = f"{explanation}\n\n" if explanation else ""
+    full = prompt(choices, "", command, code_fence(command), lead)
     if measure(full) <= limit:
         return full, False
     deny = [t("gateway.exec_approval.text_choice_deny", prefix=prefix)]
     # The whole command fits beside Deny alone but not beside every choice: say so, not "shortened".
-    whole = prompt(deny, t("gateway.exec_approval.text_prompt_deny_only") + "\n", command, code_fence(command))
-    if measure(whole) <= limit:
-        return whole, True
+    for line in dict.fromkeys((lead, "")):
+        whole = prompt(deny, t("gateway.exec_approval.text_prompt_deny_only") + "\n", command, code_fence(command), line)
+        if measure(whole) <= limit:
+            return whole, True
     notice = ea_t("gateway.exec_approval.truncated_deny_only", total=len(command)) + "\n"
+    if measure(prompt(deny, notice, "...", "```", lead)) >= limit:
+        lead = ""  # no room for it beside the instructions, let alone any of the command
     # The fence is sized from the shortened command, so it always closes within the cut; the budget stays
     # under the whole command so the "shortened" notice is never shown beside the full text.
     shown, fence = fit_fenced(command, lambda fence: fit_prefix(command, max(0, min(
-        measure(command) - 1, limit - measure(prompt(deny, notice, "", fence)) - measure("..."))), measure))
-    return prompt(deny, notice, shown, fence), True
+        measure(command) - 1, limit - measure(prompt(deny, notice, "", fence, lead)) - measure("..."))), measure))
+    return prompt(deny, notice, shown, fence, lead), True

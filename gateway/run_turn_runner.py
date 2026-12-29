@@ -1003,6 +1003,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Which policy asked rides as the reason's tail, budgeted last on both renders: it is left out
         # before the command preview is cut, so it can never make a prompt Deny-only.
         why = _redact_approval_command(approval_data.get("why") or "")
+        explanation = approval_data.get("explanation") or ""  # what the command does, cleaned by approval/explain.py
         # The user may be away from the screen while a realtime supervisor consult runs.
         if getattr(getattr(self, "_runner", None), "_voice_realtime_controllers", None):
             self._runner._notify_voice_realtime_blocked(ctx, "Hermes needs your approval in Discord.")
@@ -1015,10 +1016,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 fut = self._schedule(
                     with_approval_kind(kind, adapter.send_exec_approval(
                         chat_id=ctx._status_chat_id, command=cmd, session_key=ctx.session_key or "",
-                        description=card_reason_with_why(adapter, cmd, desc, why, flags["smart_denied"], audience),
+                        description=card_reason_with_why(adapter, cmd, desc, why, flags["smart_denied"], audience, explanation),
                         metadata=ctx._status_thread_metadata,
                         request_id=approval_data.get("request_id"), **flags,
                         **({"audience": audience} if audience else {}),
+                        # An adapter whose override predates the parameter keeps its buttons.
+                        **({"explanation": explanation}
+                           if explanation and _accepts_keyword(adapter.send_exec_approval, "explanation") else {}),
                     )),
                     "send_exec_approval scheduling error",
                 )
@@ -1085,7 +1089,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         with approval_kind_scope(kind):
             msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
                                        cmd, desc, getattr(adapter, "typed_command_prefix", "/"), why,
-                                       audience=audience, **flags)
+                                       audience=audience, explanation=explanation, **flags)
         try:
             # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it
             # in "important" mode (#132516). Never ``notify`` — A2A reads that as the turn-final reply.

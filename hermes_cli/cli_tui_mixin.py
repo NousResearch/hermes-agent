@@ -155,11 +155,13 @@ class CLITuiMixin:
         approval_drawn(state)
         layout = approval_panel_layout(state, _approval_panel_rows())
         selected = state.get("selected", 0)
-        # Title → command → choices → description; any overflow clips the least-critical content.
+        # Title → explanation → command → choices → description; any overflow clips the least-critical content.
         panel = _Panel('class:approval-border', layout.box_width)
         panel.row('class:approval-title', layout.title)
         if not layout.compact:
             panel.blank()
+        for wrapped in layout.lead_rows:
+            panel.row('class:approval-desc', wrapped)
         for wrapped in layout.body_rows:
             panel.row('class:approval-cmd', wrapped)
         if not layout.compact:

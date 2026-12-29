@@ -22,7 +22,7 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
                               allow_permanent: bool = True, approval_callback=None,
                               *, allow_session: bool = True, smart_denied: bool = False,
                               title: str | None = None, why: str | None = None, kind: str = "command",
-                              jobs: list | None = None, pattern_key: str = "") -> str:
+                              jobs: list | None = None, pattern_key: str = "", explain=None) -> str:
     """Prompt the user to approve a dangerous command (CLI only).
 
     allow_permanent=False hides [a]lways. allow_session=False hides
@@ -34,6 +34,8 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     ("Save to memory?", "<server> is asking"); the default header stays the dangerous-command one.
     why: one line naming the policy that asked and what saved choices already cover
     (``approval.provenance.prompt_reason``); passed only to callbacks that accept it.
+    explain: gives the line saying what the command does (``approval.explain``), shown above it. Called only for a
+    prompt that shows it: ours, or a callback that names ``explanation`` (an automatic answer takes ``**kwargs``).
     kind: which card this is (``schedule`` = a new scheduled job); reaches callbacks that accept it.
     pattern_key: with ``kind``, tells a job suggestion, which the person may dismiss by typing a message.
     jobs: a batched schedule card's ``{index, name, summary}`` rows; a callback that accepts them may
@@ -60,7 +62,7 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     with human_input_request("approval", prompt=command) as human, human_wait_window():
         human.outcome = choice = _ask_human(command, description, timeout_seconds, allow_permanent,
                                             approval_callback, allow_session, smart_denied, title=title, why=why,
-                                            kind=kind, jobs=jobs,
+                                            kind=kind, jobs=jobs, explain=explain,
                                             optional=is_optional_card({"kind": kind, "pattern_key": pattern_key}))
         return choice
 
@@ -110,21 +112,21 @@ def _read_choice(prompt: str, timeout_seconds: int) -> str | None:
     return None if thread.is_alive() else result["choice"]
 
 
-def callback_accepts(callback, keyword: str) -> bool:
-    """True when *callback* takes ``keyword`` (or ``**kwargs``); approval callbacks predate ``title``
-    and a TypeError inside the callback would read as a deny."""
+def callback_accepts(callback, keyword: str, *, by_name: bool = False) -> bool:
+    """True when *callback* takes ``keyword`` (or ``**kwargs``, unless *by_name*); approval callbacks predate
+    ``title`` and a TypeError inside the callback would read as a deny."""
     import inspect
     try:
         params = inspect.signature(callback).parameters
     except (TypeError, ValueError):
         return False
-    return keyword in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return keyword in params or not by_name and any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def _ask_human(command: str, description: str, timeout_seconds: int, allow_permanent: bool,
                approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None,
                why: str | None = None, kind: str = "command", jobs: list | None = None,
-               optional: bool = False) -> str:
+               optional: bool = False, explain=None) -> str:
     # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
     # memory/log sanitization so tokens mask consistently across surfaces.
     from agent.redact import redact_approval_display
@@ -142,6 +144,8 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
                                **({"title": title} if title and callback_accepts(approval_callback, "title") else {}),
                                **({"why": redact_approval_display(why)}
                                   if why and callback_accepts(approval_callback, "why") else {}),
+                               **({"explanation": explain()}
+                                  if explain and callback_accepts(approval_callback, "explanation", by_name=True) else {}),
                                **({"kind": kind} if kind != "command" and callback_accepts(approval_callback, "kind")
                                   else {}),
                                **({"jobs": jobs} if jobs and callback_accepts(approval_callback, "jobs") else {}),
@@ -183,7 +187,9 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
         why_line = f"\n      {redact_approval_display(why)}" if why else ""
         # A schedule card's command is a synthetic ``<cronjob_manage> ...`` string; its header carries the job.
         body = "" if kind in ("schedule", "schedule_edit") else f"\n      {display_command}"
-        print(f"\n  {header}{body}{why_line}\n\n{t(menu_key)}\n")
+        explanation = explain() if explain else None
+        explained = f"\n      {explanation}" if explanation else ""
+        print(f"\n  {header}{explained}{body}{why_line}\n\n{t(menu_key)}\n")
         sys.stdout.flush()
         choice = _read_choice(t(prompt_key), timeout_seconds)
         if choice is None:
@@ -224,7 +230,7 @@ def _attempt(name: str, choice, failure, fallback) -> dict:
 
 def _present_with_selected_transport(*, command: str, description: str, pattern_key: str,
                                      pattern_keys: list[str], session_key: str, surface: str,
-                                     allow_session: bool, allow_permanent: bool) -> dict:
+                                     allow_session: bool, allow_permanent: bool, explain=None) -> dict:
     """Present through an explicitly selected plugin transport, if any. A selected
     transport replaces every built-in prompt surface; detection, allowed scopes,
     persistence, timeout, and final authorization stay host-owned. A failed
@@ -254,6 +260,7 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
             description=redact_approval_display(description, force=True), pattern_key=pattern_key,
             pattern_keys=tuple(pattern_keys), session_key=session_key, surface=surface, allow_session=allow_session,
             allow_permanent=allow_permanent, timeout_seconds=timeout_seconds,
+            explanation=(explain() if explain else None) or "",
         )
     except Exception:
         # Never fall back to raw text if redaction or request construction fails:

@@ -22,6 +22,7 @@ from agent.child_identity import ChildIdentity
 from agent.i18n import t
 from agent.memory_delta import dropped_changes_note
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
+from agent.review_signals import before_memory_trigger
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.turn_surface_tools import request_tools
 
@@ -560,6 +561,17 @@ _SKILL_REVIEW_PROMPT = (
     + _SKILL_EVIDENCE_BLOCK + _SKILL_WRITE_RULES +
     "If there is no evidence, say 'Nothing to save.' and stop. Otherwise make the change now and name the "
     "evidence in one line."
+)
+
+# The skill review of a chat that memory's own review has not reached yet, with one way out for what no skill
+# would hold. Not the combined prompt: that one names project conventions as memory, and smaller models then
+# stopped writing them into skills.
+_SHORT_CHAT_REVIEW_PROMPT = _SKILL_REVIEW_PROMPT.replace(
+    "If there is no evidence, say",
+    "One exception: a plain fact that is not about how work is done (who handles what, a name, a price, an address, "
+    "a time) and will still hold next time goes to memory with the memory tool, as one short entry. Rules, limits, "
+    "formats and conventions for doing work always go in a skill, never in memory.\n\n"
+    "If there is no evidence, say",
 )
 
 _COMBINED_REVIEW_PROMPT = (
@@ -1604,6 +1616,8 @@ def spawn_background_review_thread(
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
     name = _PROMPT_NAME_BY_SCOPE[(review_memory, review_skills)]
     prompt = getattr(agent, name, globals()[name])
+    if prompt is _COMBINED_REVIEW_PROMPT and not (explicit or focus) and before_memory_trigger(agent):
+        prompt = _SHORT_CHAT_REVIEW_PROMPT
     if focus := (focus or "").strip():
         prompt = (
             f"{prompt}\n\nThe user explicitly requested this review with the following "

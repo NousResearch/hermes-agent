@@ -63,6 +63,31 @@ _SHORT_CONVERSATION_MESSAGES = 80
 _ANSWERED_SHARE = 0.5  # of the interval
 
 
+def before_memory_trigger(agent: Any) -> bool:
+    """The conversation has fewer user turns than memory's own review waits for, so that one cannot have run."""
+    return agent._user_turn_count < agent._memory_nudge_interval
+
+
+def memory_joins_skill_review(agent: Any, messages: list[dict[str, Any]]) -> bool:
+    """A short conversation often ends before the memory trigger, which counts user turns. What it taught can be a
+    plain fact, which has no place in a skill, so the skill review of a short conversation looks at both.
+    Not for a session started without memory (``--ignore-rules`` still builds the store) or without reviews."""
+    return bool(
+        len(messages) <= _SHORT_CONVERSATION_MESSAGES
+        and not agent._skip_memory
+        and not agent.skip_background_review
+        and before_memory_trigger(agent)
+        and "memory" in agent.valid_tool_names
+        and agent._memory_store
+    )
+
+
+def reviews_due(agent: Any, messages: list[dict[str, Any]], memory_due: bool) -> tuple[bool, bool]:
+    """(memory, skills) to review at the end of this turn; ``memory_due`` is the memory trigger's own verdict."""
+    skills = skill_review_due(agent, messages)
+    return memory_due or (skills and memory_joins_skill_review(agent, messages)), skills
+
+
 def _user_followed_up(messages: list[dict[str, Any]]) -> bool:
     return sum(1 for message in messages if user_wrote(message)) > 1
 

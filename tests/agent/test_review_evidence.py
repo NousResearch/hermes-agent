@@ -5,7 +5,7 @@ import types
 import pytest
 
 from agent.review_evidence import learnable_evidence
-from agent.review_signals import skill_review_due
+from agent.review_signals import memory_joins_skill_review, skill_review_due
 from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
 
 
@@ -73,3 +73,20 @@ def test_short_chats_are_reviewed_early_and_long_ones_only_for_a_reason():
     assert not due(5, [_user(), *WRITE, _user(GOAL_STEP), *FAILED])  # nobody answered
     assert not due(9, filler + redo) and due(10, filler + redo)
     assert not due(39, filler + one_request) and due(40, filler + one_request)
+
+
+def test_only_a_short_chat_takes_memory_along_in_its_skill_review():
+    def joins(messages, **changed):
+        agent = types.SimpleNamespace(**{"_memory_nudge_interval": 10, "_user_turn_count": 2, "_memory_store": object(), "valid_tool_names": {"memory"},
+                                         "_skip_memory": False, "skip_background_review": False, **changed})
+        return memory_joins_skill_review(agent, messages)
+
+    short, long = [_user()] * 3, [_user()] * 81
+    assert joins(short) and not joins(long)
+    assert not joins(short, _user_turn_count=10)  # memory's own review takes over, with its fuller instructions
+    # Turned off, no store, no tool: a review must not start writing memory for a user who switched that off.
+    assert not joins(short, _memory_nudge_interval=0)
+    assert not joins(short, _memory_store=None)
+    assert not joins(short, valid_tool_names=set())
+    assert not joins(short, _skip_memory=True)
+    assert not joins(short, skip_background_review=True)

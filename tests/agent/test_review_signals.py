@@ -70,7 +70,7 @@ def _reply(text=None, tool=None):
 _STOP = object()
 
 
-def _run_turns(monkeypatch, scripts, *, skip_background_review=False):
+def _run_turns(monkeypatch, scripts, *, skip_background_review=False, facts_join=False):
     """Run one turn per entry of ``scripts`` (a list of replies each); return the
     ``_spawn_background_review`` calls, one entry (or None) per turn. The user stops the turn
     while the model is sending a ``_STOP`` reply."""
@@ -103,6 +103,7 @@ def _run_turns(monkeypatch, scripts, *, skip_background_review=False):
         agent._memory_nudge_interval = 2
         agent._skill_nudge_interval = 2
         agent.skip_background_review = skip_background_review
+        agent._skip_memory = not facts_join
         agent._spawn_background_review = lambda **kw: spawns.append(kw)
         history: list = []
         per_turn = []
@@ -123,6 +124,11 @@ def test_reviews_due_on_an_interrupted_turn_run_once_after_the_next_completed_tu
     spawns = _run_turns(monkeypatch, [[_reply("a")], [_STOP], [_reply("b")], [_reply("c")]])
     assert [spawn is not None for spawn in spawns] == [False, False, True, False]
     assert spawns[2]["review_memory"] and spawns[2]["review_skills"]
+
+
+def test_memory_joining_a_skill_review_does_not_push_back_memorys_own_review(monkeypatch):
+    spawns = _run_turns(monkeypatch, [[_reply(tool="noop"), _reply("a")], [_reply("b")]], facts_join=True)
+    assert [(spawn["review_memory"], spawn["review_skills"]) for spawn in spawns] == [(True, True), (True, False)]
 
 
 def test_review_signals_track_the_review_decision_across_turns(monkeypatch):

@@ -545,3 +545,20 @@ class TestMattermostSendUrlAsFile:
         assert not [m for m in messages if "presigned-value" in m or "sig=" in m or "bucket" in m]
         if not batch:  # the chat still gets the working link
             assert url in adapter.send.call_args[0][1]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_mattermost_logs_no_link_when_the_url_check_errors(caplog, batch):
+    """The URL check runs before the download and logs too, so no logger may name the link."""
+    url = "https://cdn.example.com/private/bucket/img.png?hash=presigned-value"
+    adapter = _make_mm_adapter()
+    load = adapter._load_batch_image(url, 0) if batch else adapter._send_url_as_file("C123", url, None, None)
+    with patch("utils.url_safety._getaddrinfo", side_effect=OSError(24, "Too many open files")), \
+            caplog.at_level("DEBUG"):
+        asyncio.run(load)
+
+    adapter._session.get.assert_not_called()
+    assert "URL safety check error (OSError)" in caplog.text
+    assert "presigned-value" not in caplog.text and "bucket" not in caplog.text
+    if not batch:  # the chat still gets the working link
+        assert url in adapter.send.call_args[0][1]

@@ -25,7 +25,7 @@ def _tui_compression_config_signature(cfg: dict | None) -> tuple:
     cache-busting extract plus ``idle_compact_after_seconds``/``tail_mode`` (live-TUI-only keys)."""
     from gateway.run import GatewayRunner
     keys = GatewayRunner._extract_cache_busting_config(cfg)
-    picked = {k: v for k, v in keys.items() if k.startswith("compression.") or k == "model.context_length"}
+    picked = {k: v for k, v in keys.items() if k.startswith("compression.") or k in ("model.context_length", "model.compression")}
     compression = cfg.get("compression") if isinstance(cfg, dict) and isinstance(cfg.get("compression"), dict) else {}
     picked.update({f"compression.{k}": compression.get(k) for k in ("idle_compact_after_seconds", "tail_mode")})
     return tuple(sorted(picked.items()))
@@ -193,6 +193,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     # Absence restores the agent_init/config default (0 = disabled).
     with contextlib.suppress(TypeError, ValueError, OverflowError):
         agent.compression_idle_compact_after_seconds = max(0, int(compression.get("idle_compact_after_seconds", 0) or 0))
+    from agent.compaction.config import ModelCompression
     from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.host_views import agent_engine
     from agent.compaction.protocols import EngineSizing
@@ -210,7 +211,10 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
         # hand-written knob update; the next agent build applies the edit.
         _log.info("Live compression config skipped: the running compressor predates apply_config")
         return
-    cc.apply_config(**_live_compressor_knobs(agent, compression, thresholds))
+    cc.apply_config(
+        model_compression=ModelCompression.from_config(cfg),
+        **_live_compressor_knobs(agent, compression, thresholds),
+    )
     _sync_live_context_length_pin(agent, cfg, cc)
 
 

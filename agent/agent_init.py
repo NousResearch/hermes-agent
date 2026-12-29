@@ -29,6 +29,7 @@ from agent.agent_init_fallback import (
     walk_init_fallback_chain)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
+from agent.compaction.config import ModelCompression
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
 from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
@@ -1313,8 +1314,9 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     """Parse the ``compression`` section. Defaults here MUST match DEFAULT_CONFIG."""
     cfg = _cfg_dict(_agent_cfg, "compression")
     threshold, autoraise_notice_enabled = _compression_threshold(agent, cfg)
-    # Plain int()/float() coercions raise on garbage; evaluated up front, in config order.
-    target_ratio = float(cfg.get("target_ratio", 0.20))
+    override = ModelCompression.from_config(_agent_cfg)
+    if override and override.threshold is not None and override.matches(agent.model, agent.provider):
+        agent._compression_threshold_autoraised = None
     protect_last = int(cfg.get("protect_last_n", 20))
     # max_attempts: retry rounds before "max compression attempts reached"; some sessions
     # need >3 (incompressible tool schemas). Default 3, floor 1, cap 10.
@@ -1338,7 +1340,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         threshold=threshold,
         autoraise_notice_enabled=autoraise_notice_enabled,
         enabled=_cfg_flag(cfg, "enabled", True),
-        target_ratio=target_ratio,
+        target_ratio=float(cfg.get("target_ratio", 0.20)), model_compression=override,
         protect_last=protect_last,
         # "lean" keeps a clamped 2.5%/10K-25K verbatim tail (continuity rides the summary);
         # "legacy" restores the 0.20*threshold tail. Unknown → lean inside the compressor.
@@ -1356,8 +1358,6 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         ),
         protect_first=protect_first,
         abort_on_summary_failure=_cfg_flag(cfg, "abort_on_summary_failure", False),
-        # Per-model threshold overrides: keys substring-matched against the model name
-        # (longest match wins); {} = global threshold for all models.
         model_thresholds={
             str(k): float(v) for k, v in _cfg_dict(cfg, "model_thresholds").items()
             if isinstance(v, (int, float)) and not isinstance(v, bool)

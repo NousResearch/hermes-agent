@@ -130,3 +130,34 @@ class TestBaseEngineConfigSnapshot:
         engine.update_model(model="some-other-model", context_length=1_000_000)
         assert engine.threshold_percent == 0.50
         assert engine.threshold_tokens == int(1_000_000 * 0.50)
+
+
+def test_default_model_compression_is_scoped_to_exact_model_and_provider():
+    from agent.compaction.config import ModelCompression
+
+    override = ModelCompression.from_config({"model": {"default": "deepseek-v4-pro", "provider": "deepseek",
+                                                        "compression": {"threshold": 0.15, "target_ratio": 0.30}}})
+    cc = ContextCompressor(model="deepseek-v4-pro", provider="deepseek", config_context_length=1_000_000,
+                           model_thresholds={"deepseek": 0.45}, model_compression=override, quiet_mode=True)
+    assert (cc.threshold_percent, cc.summary_target_ratio) == (0.15, 0.30)
+    for model, provider in (("deepseek-v4-pro-plus", "deepseek"), ("deepseek-v4-pro", "other")):
+        cc.update_model(model=model, context_length=1_000_000, provider=provider)
+        assert (cc.threshold_percent, cc.summary_target_ratio) == (0.45, 0.20)
+    cc.update_model(model="deepseek-v4-pro", context_length=1_000_000, provider="deepseek")
+    assert (cc.threshold_percent, cc.summary_target_ratio) == (0.15, 0.30)
+
+
+def test_default_model_override_preserves_codex_autoraise_and_notice_gates():
+    from types import SimpleNamespace
+    from agent.agent_init import _parse_compression_config
+
+    for model in ("gpt-5.5", "gpt-5.6", "gpt-5.3-codex-spark"):
+        agent = SimpleNamespace(model=model, provider="openai-codex")
+        global_settings = {"threshold": 0.90, "codex_gpt55_autoraise_notice": False}
+        cfg = {"compression": global_settings, "model": {"default": model}}
+        inherited = _parse_compression_config(agent, cfg)
+        assert inherited.threshold == 0.90 and not inherited.autoraise_notice_enabled
+        cfg["model"]["compression"] = {"threshold": 0.60}
+        chosen = _parse_compression_config(agent, cfg)
+        assert chosen.model_compression.threshold == 0.60
+        assert agent._compression_threshold_autoraised is None

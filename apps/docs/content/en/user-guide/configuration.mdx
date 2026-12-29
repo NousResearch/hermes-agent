@@ -1295,6 +1295,22 @@ auxiliary:
     base_url: null                                  # Custom OpenAI-compatible endpoint (overrides provider)
 ```
 
+For the built-in compressor, set `model.compression` to tune the configured default model without changing other models.
+
+```yaml
+model:
+  default: deepseek-v4-pro
+  provider: deepseek
+  compression:
+    threshold: 0.15
+    target_ratio: 0.30
+```
+
+An explicit threshold for the exact model and provider takes precedence over `compression.model_thresholds`
+and automatic model defaults. The small-window floor and absolute token cap still apply. The target ratio
+controls retained tail size in legacy mode. A missing field inherits its global setting. Switching models
+or providers stops applying this override, and switching back restores it.
+
 :::info[Legacy config migration]
 Older configs with `compression.summary_model`, `compression.summary_provider`, and `compression.summary_base_url` are automatically migrated to `auxiliary.compression.*` on first load (config version 17). No manual action needed.
 :::

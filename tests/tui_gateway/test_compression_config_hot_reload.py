@@ -411,3 +411,12 @@ def test_apply_live_compression_config_is_self_contained():
     assert agent.compression_enabled is True
     from agent.compaction.modes.native import native_compaction_context_management
     assert native_compaction_context_management(agent, is_codex_backend=False) is None
+
+
+def test_live_model_compression_applies_and_clears_with_the_default_model(monkeypatch):
+    session, cc = _neutral_session()
+    model = {"default": cc.model, "context_length": 600_000, "compression": {"threshold": 0.32, "target_ratio": 0.27}}
+    _sync_with_cfg(monkeypatch, session, {"model": model})
+    assert (cc.threshold_percent, cc.summary_target_ratio) == (0.32, 0.27)
+    _sync_with_cfg(monkeypatch, session, {"model": {"default": cc.model, "context_length": 600_000}})
+    assert (cc.threshold_percent, cc.summary_target_ratio) == (0.50, 0.20)

@@ -23,6 +23,7 @@ from agent.compaction.stubs import (
     shortened_result, unfinished_outcome, fallback_tool_action, tool_calls_by_result_index, tool_output_text,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.config import ModelCompression
 from agent.auxiliary_client import (
     CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,
@@ -860,7 +861,7 @@ class ContextCompressor(
         trigger math lives, shared by ``update_model`` and the switch guard's preview so the number the
         guard quotes is the number the compressor installs (#83450). Excludes the auxiliary-summariser
         ceiling, which the feasibility probe re-derives per runtime."""
-        base_percent = resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
+        base_percent = self._configured_trigger(model, provider)
         effective_percent = self._effective_threshold_percent(context_length, base_percent)
         threshold = self._compute_threshold_tokens(context_length, effective_percent, self.max_tokens)
         cap = self._effective_threshold_cap(context_length)
@@ -882,7 +883,7 @@ class ContextCompressor(
         threshold_tokens_cap: Any = None, summary_target_ratio: float = 0.20, protect_last_n: int = 20,
         min_tail_user_messages: int = 1, proactive_prune_tokens: int = 0,
         proactive_prune_min_result_chars: int = 8000, proactive_prune_min_reclaim_tokens: int = 4096,
-        tail_mode: str = "lean",
+        tail_mode: str = "lean", model_compression: ModelCompression | None = None,
     ) -> None:
         """Install the config-derived knobs, normalised as construction does; ``__init__`` calls this too.
 
@@ -897,8 +898,8 @@ class ContextCompressor(
         self.model_thresholds = dict(model_thresholds or {})
         # Raw config value, before override/floor; fallback when switching to a model with no override.
         self._config_threshold_percent = threshold_percent
-        self._base_threshold_percent = resolve_model_threshold(
-            self.model, self.model_thresholds, threshold_percent, self.provider)
+        self.model_compression = model_compression
+        self._base_threshold_percent = self._configured_trigger(self.model, self.provider)
         self._configured_threshold_percent = self._base_threshold_percent
         # The raise-only small-context floor needs the window; before it resolves, the base percent stands
         # (_resolve_context_length applies the floor on first resolution).
@@ -916,7 +917,8 @@ class ContextCompressor(
         # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch so fires are episodic.
         self.proactive_prune_min_reclaim_tokens = max(0, int(proactive_prune_min_reclaim_tokens or 0))
         self.min_tail_user_messages = min_tail_user_messages
-        self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
+        self._global_target_ratio = summary_target_ratio
+        self._apply_model_target_ratio()
         self._threshold_tokens = self._tail_token_budget = None
 
     def update_model(
@@ -938,6 +940,8 @@ class ContextCompressor(
             self._aux_context_ceiling = None
         self._base_threshold_percent, self.threshold_percent, self.threshold_tokens = self._derive_trigger(
             model, context_length, provider)
+        if self.model_compression:
+            self._apply_model_target_ratio()
         self._apply_threshold_tokens_cap()
         # Reset to None so the property recomputes via the mode-aware path (not the legacy formula).
         self._tail_token_budget = None
@@ -1030,7 +1034,7 @@ class ContextCompressor(
         model_thresholds: Mapping[str, float] | None = None, threshold_tokens_cap: Any = None,
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
-        custom_providers: list | None = None,
+        custom_providers: list | None = None, model_compression: ModelCompression | None = None,
     ):
         self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
         # Per-model context_length overrides live in custom_providers; without them deferred
@@ -1041,7 +1045,7 @@ class ContextCompressor(
         self._window_resolvable = True
         # The config-derived knobs, through the one normalisation a live config edit also uses.
         self.apply_config(
-            threshold_percent=threshold_percent, model_thresholds=model_thresholds,
+            threshold_percent=threshold_percent, model_thresholds=model_thresholds, model_compression=model_compression,
             threshold_tokens_cap=threshold_tokens_cap, summary_target_ratio=summary_target_ratio,
             protect_last_n=protect_last_n, min_tail_user_messages=min_tail_user_messages,
             proactive_prune_tokens=proactive_prune_tokens,

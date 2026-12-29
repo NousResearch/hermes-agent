@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from agent.compaction.config import ModelCompression
 from agent.interrupt_compat import _accepts_keyword
 from gateway.config import Platform
 from gateway.run_shutdown import _log_suppressed
@@ -66,6 +67,8 @@ class GatewayAgentCacheMixin:
         generation: MCP reloads mutate the registry without touching config.yaml."""
         out: dict[str, Any] = {}
         cfg = user_config if isinstance(user_config, dict) else {}
+        if override := ModelCompression.from_config(cfg):
+            out["model.compression"] = (override.model, override.provider, override.threshold, override.target_ratio)
         for section, key in cls._CACHE_BUSTING_CONFIG_KEYS:
             default = cfg_get(DEFAULT_CONFIG, section, key)
             section_val = cfg.get(section)

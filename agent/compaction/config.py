@@ -116,3 +116,36 @@ class CompactionConfig:
     def replace(self, **changes: Any) -> CompactionConfig:
         """A new value with ``changes`` applied and validated (the live-reload path)."""
         return dataclasses.replace(self, **changes)
+
+
+@dataclass(frozen=True)
+class ModelCompression:
+    """Exact defaults for the configured model, independent of substring-matched model_thresholds."""
+
+    model: str
+    provider: str
+    threshold: float | None
+    target_ratio: float | None
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> ModelCompression | None:
+        model = config.get("model")
+        if not isinstance(model, dict) or not isinstance(model.get("compression"), dict):
+            return None
+        settings = model["compression"]
+        default = model.get("default") or model.get("model")
+        provider = model.get("provider")
+        if isinstance(default, dict):
+            provider = default.get("provider") or provider
+            default = default.get("model") or default.get("default")
+        if not isinstance(default, str) or not default.strip():
+            return None
+
+        def ratio(key: str) -> float | None:
+            value = settings.get(key)
+            return float(value) if _is_int(value) or isinstance(value, float) else None
+
+        return cls(default.strip(), str(provider or "").strip().lower(), ratio("threshold"), ratio("target_ratio"))
+
+    def matches(self, model: str, provider: str) -> bool:
+        return self.model == model and self.provider in ("", "auto", (provider or "").strip().lower())

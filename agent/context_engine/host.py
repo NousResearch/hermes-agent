@@ -77,7 +77,7 @@ def build_stock_compressor(
     compressor = compressor_cls(
         model=agent.model, threshold_percent=cs.threshold,
         protect_first_n=cs.protect_first, protect_last_n=cs.protect_last,
-        summary_target_ratio=cs.target_ratio, summary_model_override=None,
+        summary_target_ratio=cs.target_ratio, model_compression=cs.model_compression, summary_model_override=None,
         quiet_mode=agent.quiet_mode, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
         config_context_length=context_length, provider=agent.provider, api_mode=agent.api_mode,
         abort_on_summary_failure=cs.abort_on_summary_failure, max_tokens=max_tokens(agent),

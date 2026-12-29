@@ -249,10 +249,14 @@ def attempt_payload(record: dict[str, Any], *, compression_count: Any = None) ->
 
 def prune_payload(
     *, session_id: str, tokens_before: int, tokens_after: int, messages: int, tool_results_pruned: int,
+    overflow_reason: str | None = None,
 ) -> dict[str, Any]:
-    """A committed proactive tool-result prune: deterministic, no LLM, message count unchanged."""
+    """A committed tool-result prune: deterministic, no LLM, message count unchanged. With ``overflow_reason`` it
+    is provider-overflow recovery (trigger ``overflow``), else the proactive prune."""
     return _payload(
-        kind="prune_tool_results", scope="history", official=False, trigger="proactive_prune", outcome="committed",
+        kind="prune_tool_results", scope="history", official=False, outcome="committed",
+        trigger="overflow" if overflow_reason else "proactive_prune",
+        overflow_reason=_closed(overflow_reason, _trigger_vocabulary()[3]),
         method="deterministic_prune", failure_class="none", session_id=session_id, tokens_before=tokens_before,
         tokens_after=tokens_after, tokens_reclaimed=tokens_before - tokens_after, token_count_method="estimate_rough",
         messages_before=messages, messages_after=messages, tool_results_pruned=tool_results_pruned,
@@ -450,9 +454,11 @@ def publish_attempt(agent: Any, record: dict[str, Any]) -> None:
                  turn_session_id=_turn_session_id(agent), live_session_id=agent_session_id(agent))
 
 
-def publish_prune(agent: Any, messages: list, pruned: list, tool_results_pruned: int) -> None:
-    """Publish one committed proactive tool-result prune, measured like the attempt record (rough estimate of
-    the message list the model sees next)."""
+def publish_prune(
+    agent: Any, messages: list, pruned: list, tool_results_pruned: int, *, overflow_reason: str | None = None,
+) -> None:
+    """Publish one committed tool-result prune, measured like the attempt record (rough estimate of the message
+    list the model sees next). ``overflow_reason``: the prune answered a provider overflow."""
     from agent.compaction.host_views import agent_session_id
     from agent.model_metadata import estimate_messages_tokens_rough
 
@@ -462,7 +468,7 @@ def publish_prune(agent: Any, messages: list, pruned: list, tool_results_pruned:
         _publish(lambda: prune_payload(
             session_id=session_id, tokens_before=estimate_messages_tokens_rough(messages),
             tokens_after=estimate_messages_tokens_rough(pruned), messages=len(pruned),
-            tool_results_pruned=tool_results_pruned,
+            tool_results_pruned=tool_results_pruned, overflow_reason=overflow_reason,
         ), turn_session_id=turn_session_id, require_target_session_id=session_id)
 
 

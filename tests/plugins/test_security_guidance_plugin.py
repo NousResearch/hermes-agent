@@ -19,6 +19,7 @@ Covers ``plugins/security-guidance/``:
 import importlib.util
 import sys
 import types
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -152,6 +153,21 @@ class TestScanContent:
                 expected = [name for name, _ in mod._scan_content("/tmp/foo.py", line)]
                 found = [name for name, _ in mod._scan_content("/tmp/foo.py", pad + line + "\n" * mod._SCAN_WINDOW)]
                 assert found == expected, line
+
+    def test_one_search_never_sees_more_than_a_window(self):
+        """Some rules backtrack along a whole line, so the size of one search is what bounds the time."""
+        mod = _load_plugin_init()
+        spans = []
+
+        class Recorder:
+            def search(self, content, start=0, end=None):
+                spans.append((start, len(content) if end is None else min(end, len(content))))
+
+        size = 3 * mod._SCAN_WINDOW
+        assert mod._regex_hits(Recorder(), "x" * size) is False
+        assert max(end - start for start, end in spans) <= mod._SCAN_WINDOW
+        assert spans[0][0] == 0 and spans[-1][1] == size
+        assert all(after[0] < before[1] for before, after in pairwise(spans))
 
     def test_block_mode_refuses_a_large_write(self, monkeypatch):
         mod = _load_plugin_init()

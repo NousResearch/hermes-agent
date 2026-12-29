@@ -1225,7 +1225,8 @@ def cronjob(
     *, _owner_plugin: str | None = None,
 ) -> str:
     """Unified cron job management tool. ``approve`` (model-tool dispatch only) shows a model-initiated
-    create or update on a schedule card first; CLI, dashboard and Desktop callers never pass it."""
+    create or update on a schedule card first, within its session's own toolset list if the session was
+    started with one; CLI, dashboard and Desktop callers never pass it."""
     a = dict(locals())
     try:
         if approve and isinstance(enabled_toolsets, list):

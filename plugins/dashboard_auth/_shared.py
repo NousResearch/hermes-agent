@@ -23,6 +23,7 @@ import httpx
 
 from hermes_cli import managed_scope
 from hermes_cli.config import FailedConfigRead, cfg_get, get_config_path
+from hermes_cli.config_backend import user_config_ignored
 from hermes_cli.dashboard_auth import (
     DashboardAuthProvider, InvalidCodeError, LoginStart, ProviderError, RefreshExpiredError, Session,
     classify_jwks_lookup_error)
@@ -64,21 +65,23 @@ def load_config_section(logger: logging.Logger, tag: str, *path: str) -> dict:
     return section
 
 
-def _file_may_set(path: Path, key: str, *, if_unreadable: bool) -> bool:
-    """Whether the broken YAML file at ``path`` may set ``key``. Only its raw text is left to judge
-    by, so a comment that names the key counts."""
+def _file_may_set(path: Path, key: str) -> bool:
+    """Whether a YAML file that was not loaded may set ``key``. Only its raw text is left to judge
+    by, so a comment that names the key counts, and so does a file that cannot be opened."""
     try:
         text = path.read_text(encoding="utf-8-sig", errors="replace")
     except FileNotFoundError:
         return False
     except OSError:
-        return if_unreadable
+        return True
     return "\x00" in text or key in text  # NUL: UTF-16, which hides the key
 
 
-def config_file_hiding(section: dict, key: str, *path: str) -> Optional[Path]:
-    """The config.yaml that could not be read and may set ``key`` at ``path``, when ``section`` (from
-    :func:`load_config_section`) does not reflect it; ``None`` when the section can be trusted."""
+def lost_setting_reason(section: dict, key: str, *path: str) -> str:
+    """Why ``key`` at ``path`` may be set in a config.yaml that ``section`` (from
+    :func:`load_config_section`) does not reflect; ``""`` when a missing key really is unset."""
+    dotted = ".".join((*path, key))
+    unread = f"{{}} could not be read and may set {dotted}. Fix the file, then restart."
     # The administrator's file first, whatever the section holds: its value outranks the user's, and
     # load_config() only logs a managed file it cannot read and goes on without it.
     managed_dir = managed_scope.configured_managed_dir()
@@ -86,16 +89,21 @@ def config_file_hiding(section: dict, key: str, *path: str) -> Optional[Path]:
         managed_file = managed_dir / "config.yaml"
         try:
             pinned = cfg_get(managed_scope.load_managed_config(strict=True), *path, default=None)
-            hidden = isinstance(pinned, dict) and key in pinned and key not in section
+            lost = isinstance(pinned, dict) and key in pinned and key not in section
         except Exception:  # health: allow BLE001 -- any failure means the file is not applied; its text decides
-            hidden = _file_may_set(managed_file, key, if_unreadable=True)
-        if hidden:
-            return managed_file
-    if not isinstance(section, FailedConfigRead) or key in section:
-        return None
+            lost = _file_may_set(managed_file, key)
+        if lost:
+            return unread.format(managed_file)
+    ignored = user_config_ignored()
+    if key in section or not (ignored or isinstance(section, FailedConfigRead)):
+        return ""
+    # An earlier good copy may stand in for the file. It says nothing about a key added since.
     user_file = get_config_path()
-    # Unreadable, but an earlier good copy was served: that copy says the key was not set.
-    return user_file if _file_may_set(user_file, key, if_unreadable=section.fallback == "defaults") else None
+    if not _file_may_set(user_file, key):
+        return ""
+    if ignored:
+        return f"{user_file} is ignored in this run and may set {dotted}. Restart without --ignore-user-config, --safe-mode or HERMES_IGNORE_USER_CONFIG=1."
+    return unread.format(user_file)
 
 
 def resolve_env_or_cfg(env_name: str, cfg_value: Any) -> str:

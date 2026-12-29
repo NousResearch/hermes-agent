@@ -30,9 +30,9 @@ from plugins.dashboard_auth._shared import (
     TOKEN_ENDPOINT_TIMEOUT_SEC as _TOKEN_ENDPOINT_TIMEOUT_SEC,
     JwtOAuthProvider,
     SkipRegistration,
-    config_file_hiding,
     exchange_token,
     load_config_section,
+    lost_setting_reason,
     parse_json_body,
     parse_leeway,
     pkce_login_start,
@@ -364,11 +364,9 @@ def _settings() -> dict:
             f"(issuer set: {bool(issuer)}; client_id set: {bool(client_id)})")
     # The issuer and client id can come from the environment or from an earlier good copy, so the
     # provider would start without the list.
-    hiding = config_file_hiding(oidc_cfg, "allowed_emails", *_CONFIG_PATH)
-    if hiding is not None:
-        raise SkipRegistration(
-            f"{hiding} could not be read and may limit who can sign in "
-            "(dashboard.oauth.self_hosted.allowed_emails). Fix the file, then restart.", level="warning")
+    lost = lost_setting_reason(oidc_cfg, "allowed_emails", *_CONFIG_PATH)
+    if lost:
+        raise SkipRegistration(f"The list of accounts that may sign in could be missing: {lost}", level="warning")
     return {
         "issuer": issuer, "client_id": client_id,
         "scopes": setting("HERMES_DASHBOARD_OIDC_SCOPES", "scopes") or _DEFAULT_SCOPES,

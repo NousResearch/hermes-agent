@@ -1024,6 +1024,7 @@ class TestPluginRegister:
         (_LIST.encode() + b" bad: [\n", None),
         ("a: [\n# allowed_emails".encode("utf-16"), None),
         (None, None),  # cannot be opened as a file
+        (None, "model: {default: x}\n"),  # ...and the good copy only says there was no list then
         (_LIST.encode() + b" bad: [\n", "model: {default: x}\n")])  # the good copy predates the list
     def test_unreadable_config_does_not_drop_the_list(self, register_from_file, text, good):
         emails, reason = register_from_file(text, good)
@@ -1032,7 +1033,7 @@ class TestPluginRegister:
 
     @pytest.mark.parametrize("text, good, emails", [
         (b"model: [\n", None, set()),
-        (None, "model: {default: x}\n", set()),  # the good copy says there is no list
+        (None, _LIST, {"me@example.org"}),
         (b"allowed_emails: [\n", _LIST, {"me@example.org"})])
     def test_unreadable_config_keeps_a_known_answer(self, register_from_file, text, good, emails):
         assert register_from_file(text, good) == (emails, "")
@@ -1053,6 +1054,24 @@ class TestPluginRegister:
         # The administrator's file was broken for load_config() and is repaired by the time it is checked.
         monkeypatch.setattr("hermes_cli.config.load_config", dict)
         assert register_from_file(b"", managed=self._LIST.encode())[0] is None
+
+    @pytest.mark.parametrize("text", [_LIST.encode(), None])
+    def test_ignored_user_config_does_not_drop_the_list(self, register_from_file, monkeypatch, text):
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+        emails, reason = register_from_file(text)
+        assert emails is None
+        assert f"{get_config_path()} is ignored in this run" in reason
+        assert "without --ignore-user-config" in reason
+
+    @pytest.mark.parametrize("text, managed, emails", [
+        (b"model: {default: x}\n", b"", set()), (_LIST.encode(), _LIST.encode(), {"me@example.org"})])
+    def test_ignored_user_config_keeps_a_known_answer(self, register_from_file, monkeypatch, text, managed, emails):
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+        assert register_from_file(text, managed=managed) == (emails, "")
+        get_config_path().unlink()  # no file, so no list to lose
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        ctx.register_dashboard_auth_provider.assert_called_once()
 
     def test_config_loader_error_does_not_drop_the_list(self, register_from_file, monkeypatch):
         monkeypatch.setattr("hermes_cli.config.load_config", MagicMock(side_effect=RuntimeError("boom")))

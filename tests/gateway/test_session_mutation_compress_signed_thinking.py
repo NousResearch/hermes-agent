@@ -2,9 +2,9 @@
 
 Desktop, the TUI and mobile compress through ``session.mutate``, which summarizes outside the agent's
 ``compress_context``. Each signed block the compaction keeps was bound to the prefix it replaced, so the next
-request must not replay it. A real gateway daemon compresses a cold Anthropic-route session through a plugin
-context engine (no model call, nothing leaves the host); afterwards an agent opened on the committed session
-builds its next request with production assembly and the native converter.
+request must not replay it. A real gateway daemon compresses a cold session (on a signed route, and on one that does
+not sign) through a plugin context engine (no model call, nothing leaves the host); afterwards a native Anthropic
+agent opened on the committed session builds its next request with production assembly and the native converter.
 """
 import asyncio
 import json
@@ -50,9 +50,10 @@ def _history(turns):
     return rows
 
 
-@pytest.mark.parametrize(('url', 'retires'), [(URL, True), ('https://api.kimi.com/coding', False)],
-                         ids=['signed-route', 'unsigned-route'])
-def test_gateway_compress_retires_kept_signed_thinking(tmp_path, monkeypatch, url, retires):
+@pytest.mark.parametrize('url', [URL, 'https://api.kimi.com/coding'], ids=['signed-route', 'unsigned-route'])
+def test_gateway_compress_retires_kept_signed_thinking(tmp_path, monkeypatch, url):
+    """Whatever route the session compacts on, the next native Anthropic request on it (the same route, or after a
+    switch back from one that does not sign) replays none of the kept blocks."""
     from persistence_assembly import open_persistence, profile_scope
     from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as KEY
 
@@ -103,12 +104,9 @@ def test_gateway_compress_retires_kept_signed_thinking(tmp_path, monkeypatch, ur
         kept = [m.as_openai_message() for m in store.messages.read_conversation(target)]
         kept_sigs = [d['signature'] for m in kept for d in m.get('reasoning_details') or ()]
         assert kept_sigs == [f'sig-{i}' for i in range(6 - KEEP // 2, 6)], kept  # the engine kept signed rows
-        agent = AIAgent(api_key='sk-ant-loopback-only', base_url=url, provider='anthropic',
+        agent = AIAgent(api_key='sk-ant-loopback-only', base_url=URL, provider='anthropic',
                         api_mode='anthropic_messages', model=MODEL, quiet_mode=True, skip_context_files=True,
                         skip_memory=True, enabled_toolsets=[], session_id=target, session_db=store, persistence=store)
         stored = store.sessions.get_model_config_value(target, KEY, None)
         wire = wire_opaques(agent, kept)
-    if retires:
-        assert len(stored) == len(kept_sigs) and wire == []
-    else:
-        assert stored is None
+    assert len(stored) == len(kept_sigs) and wire == []

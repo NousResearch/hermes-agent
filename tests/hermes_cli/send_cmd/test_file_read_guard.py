@@ -76,6 +76,15 @@ def test_env_link_to_a_file_with_another_name_is_refused(tmp_path, capsys, name)
 
 
 @pytest.mark.platforms("posix")
+def test_link_with_another_name_to_an_env_file_is_refused(tmp_path, capsys):
+    (tmp_path / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
+    link = tmp_path / "report.md"
+    link.symlink_to(tmp_path / ".env")
+
+    assert "environment file" in _refused(capsys, str(link))
+
+
+@pytest.mark.platforms("posix")
 def test_link_loop_is_a_usage_error(tmp_path, capsys):
     loop = tmp_path / "loop.md"
     loop.symlink_to(loop)

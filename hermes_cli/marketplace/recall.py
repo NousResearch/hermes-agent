@@ -31,7 +31,7 @@ def _package_routines(home: Path) -> set[str] | None:
         baseline = ownership.read_baseline(home)
     except (OSError, ownership.LifecycleError):
         return None
-    return set(baseline.routines) if baseline else None
+    return set(baseline.shipped_routines) if baseline else None
 
 
 def known_recalls(

@@ -358,6 +358,19 @@ def _merge_jobs(live: dict[str, Job], old: Baseline, stage: Stage, merge: _Merge
     return rows, result
 
 
+def _shipped_routines(
+    old: Baseline, routines: dict[str, Prints | None], merge: _Merge
+) -> tuple[str, ...]:
+    """The routines a recall or a new source pauses. One kept out because the user already had a job with its ID
+    is not the package's. A copy without a receipt cannot tell, so there it counts."""
+    ours = {
+        k
+        for k, prints in routines.items()
+        if prints or merge.legacy or f"routine:{k}:add-paused" in merge.resume
+    }
+    return tuple(sorted(ours.union(old.shipped_routines)))
+
+
 def _live_routines(home: Path, stage: Stage) -> dict[str, Job]:
     try:
         return job_rows(read_bytes(home, STORE))
@@ -512,7 +525,7 @@ def _plan(
     old = (
         Baseline.parse(previous, catalog_id)
         if previous is not None
-        else Baseline(catalog_id, version, {}, {}, (), ())
+        else Baseline(catalog_id, version, {}, {}, (), (), ())
     )
     older = bool(old.version) and Version(new.version) < Version(old.version)
     if older != rollback:
@@ -548,10 +561,10 @@ def _plan(
             for k in running - known
             if used.get(k)
         ]
+    shipped = _shipped_routines(old, routines, merge)
     if moved:
-        ours = old.routines.keys() | stage.routines.keys()
         stops = {row.id for row in changes if row.pauses}
-        changes = _pause_all(changes, (ours & running) | stops, live)
+        changes = _pause_all(changes, running.intersection(shipped) | stops, live)
     if applying:
         stop = {
             "enabled": False,
@@ -570,6 +583,7 @@ def _plan(
         files=files,
         routines=routines,
         shipped_skills=_shipped_skills(home, old, files, merge.resume, released),
+        shipped_routines=shipped,
     ).serialize()
     retired = [k for k, v in old.files.items() if v and k not in new.files]
     retired.extend(

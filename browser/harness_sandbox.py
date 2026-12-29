@@ -5,7 +5,9 @@ Hermes host, even when Bot Desktop places the browser itself in the terminal san
 confined, the agent's Python is not. With ``harness_placement: sandbox`` the harness runs next to that
 Chromium instead, through the sandbox's exec stream, against the browser's sandbox-loopback DevTools port
 (no host forward involved), so the code sees the sandbox's filesystem and network, host paths
-only where the operator mounts them into it, and nothing else of the host.
+only where they are mounted into it (the operator's volumes and the backend's own mounts: on docker the
+persistent /root and /workspace, and read-only skills, declared credential files, attachments and caches),
+and nothing else of the host.
 
 Fail-closed by construction: this mode never falls back to a host harness. It needs the browser in the
 sandbox (Bot Desktop ``placement`` resolving to the terminal backend) and refuses routes that would put the

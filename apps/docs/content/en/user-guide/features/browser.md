@@ -605,7 +605,10 @@ browser:
 With `sandbox`:
 
 - The code sees the sandbox's filesystem and network, host paths only where
-  you mount them into it (`docker_volumes`), and nothing else of the host. Its `workspace` (with `agent_helpers.py` and `.env`) is a directory
+  they are mounted into it (your `docker_volumes`, and what Hermes mounts
+  itself: the sandbox's persistent `/root` and `/workspace`, and read-only
+  skills, declared credential files, attachments and caches), and nothing else
+  of the host. Its `workspace` (with `agent_helpers.py` and `.env`) is a directory
   inside the sandbox. A screenshot the code prints is copied to the host as
   bytes, so `screenshot_path` and native vision keep working; Hermes keeps the
   20 newest copies.

@@ -596,6 +596,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scheduleTitleNamed: (session: string) => string
       scheduleEditTitle: string
       scheduleEditTitleNamed: (session: string) => string
+      spendTitle: string
+      spendTitleNamed: (session: string) => string
       allowAction: string
       denyAction: string
       inputTitle: string

@@ -8,7 +8,7 @@ help: ## Show this help
 
 setup: ## Install all dependencies
 	pip install uv
-	$(PYTHON) -m uv sync --locked --extra all --extra dev
+	$(PYTHON) -m uv sync --locked --python 3.14 --extra all --group dev --extra anthropic --extra mistral --extra fal --extra modal --extra daytona --extra parallel-web --extra keychain
 	cd ui-tui && npm install
 	cd website && npm install
 

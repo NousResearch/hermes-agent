@@ -1,13 +1,13 @@
 {
   "name": "Hermes Agent",
-  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "image": "mcr.microsoft.com/devcontainers/python:3.14",
   "features": {
     "ghcr.io/devcontainers/features/node:1": {
       "version": "20"
     },
     "ghcr.io/devcontainers/features/git:1": {}
   },
-  "postCreateCommand": "pip install uv && uv sync --locked --extra all --extra dev && cd ui-tui && npm install && cd ../website && npm install",
+  "postCreateCommand": "pip install uv && uv sync --locked --python 3.14 --extra all --group dev --extra anthropic --extra mistral --extra fal --extra modal --extra daytona --extra parallel-web --extra keychain && cd ui-tui && npm install && cd ../website && npm install",
   "containerEnv": {
     "SHELL": "/bin/bash",
     "LANG": "C.UTF-8",

@@ -128,18 +128,45 @@ const AUTHORED_LINK_RE = new RegExp(
   'gm'
 )
 
+/** True when the character at `index` is backslash-escaped. */
+function escapedAt(text: string, index: number): boolean {
+  let slashes = 0
+
+  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) {
+    slashes += 1
+  }
+
+  return slashes % 2 === 1
+}
+
 /** Rewrite every citation marker in Markdown prose (inline code, math and
  *  code lines already set aside), the rule the chat reply and the tool
  *  summaries share with the rendered report. Markers inside an authored
- *  link stay as written. */
+ *  link stay as written. A generated link right after a literal `!` would
+ *  read as an image (`Wow![\[1\]](…)`), so that `!` is escaped; a marker
+ *  that stays text or goes away leaves it alone. */
 export function replaceProseCitationMarkers(prose: string, replace: (marker: string) => string): string {
   const shielded = Array.from(prose.matchAll(AUTHORED_LINK_RE), match => [match.index, match.index + match[0].length])
+  let out = ''
+  let cursor = 0
 
-  return prose.replace(MARKDOWN_CITATION_MARKER_RE, (marker: string, offset: number) =>
-    closesEmphasis(prose, offset) && !shielded.some(([start, end]) => offset >= start && offset < end)
-      ? replace(marker)
-      : marker
-  )
+  for (const match of prose.matchAll(MARKDOWN_CITATION_MARKER_RE)) {
+    const offset = match.index
+
+    if (!closesEmphasis(prose, offset) || shielded.some(([start, end]) => offset >= start && offset < end)) {
+      continue
+    }
+
+    const replacement = replace(match[0])
+    const makesLink = replacement.startsWith('[') && replacement.includes('](')
+    const bang = makesLink && prose[offset - 1] === '!' && !escapedAt(prose, offset - 1)
+
+    out += bang ? `${prose.slice(cursor, offset - 1)}\\!` : prose.slice(cursor, offset)
+    out += replacement
+    cursor = offset + match[0].length
+  }
+
+  return cursor === 0 ? prose : out + prose.slice(cursor)
 }
 
 /** `text` split at its inline code spans, odd indexes being the spans: a

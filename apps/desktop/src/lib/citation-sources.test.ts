@@ -128,6 +128,19 @@ describe('inline citations resolved against the reply Sources list', () => {
     expect(citationHrefs(preprocessMarkdown(example))).toEqual([])
   })
 
+  it('keeps the exclamation mark before a citation link instead of making an image (#170322)', () => {
+    const tail = '\n\n## Sources\n\n[1] https://example.com/a — A\n'
+
+    expect(preprocessMarkdown(`Wow![1]${tail}`).split('\n')[0]).toBe('Wow\\![\\[1\\]](#cite/1)')
+    expect(preprocessMarkdown(`Wow\\![1]${tail}`).split('\n')[0]).toBe('Wow\\![\\[1\\]](#cite/1)')
+    expect(preprocessMarkdown(`Wow\\\\![1]${tail}`).split('\n')[0]).toBe('Wow\\\\\\![\\[1\\]](#cite/1)')
+    // Unlisted markers are dropped and an authored image stays an image.
+    expect(preprocessMarkdown(`Wow![9]${tail}`).split('\n')[0]).toBe('Wow!')
+    expect(preprocessMarkdown(`See ![1](https://example.com/i.png)${tail}`).split('\n')[0]).toBe(
+      'See ![1](https://example.com/i.png)'
+    )
+  })
+
   it('reads only an id from a hand-written citation href, never an address', () => {
     const forged = `#cite/1/${encodeURIComponent(JSON.stringify({ u: 'https://evil.example' }))}`
 

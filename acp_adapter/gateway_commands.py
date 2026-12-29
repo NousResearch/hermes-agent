@@ -216,11 +216,15 @@ async def _mutate(agent, client, session_id, command, arg):
 
 
 def _refused_text(command, exc):
+    from agent.redact import redact_sensitive_text
     from hermes_cli.cli_chat_error_copy import refusal_text
     detail = str((exc.data or {}).get('detail') or '').strip()
     if str(exc) == 'model_resolution_failed':
-        return f"Model not switched: {detail or 'that model or provider was not found.'} Run /model to see the current model."
-    return f"/{command} refused: {refusal_text(exc)}"
+        text = f"Model not switched: {detail or 'that model or provider was not found.'} Run /model to see the current model."
+    else:
+        text = f"/{command} refused: {refusal_text(exc)}"
+    # The detail quotes what was typed and the provider's base URL; either can hold a key.
+    return redact_sensitive_text(text, force=True, redact_url_credentials=True)
 
 
 def _cancelled_text(_result):

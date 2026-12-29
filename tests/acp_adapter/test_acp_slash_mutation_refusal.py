@@ -56,6 +56,14 @@ async def test_refused_model_pick_is_the_command_reply(tmp_path):
     assert not agent._mutations.pending
 
 
+def test_refusal_never_prints_a_key():
+    from acp_adapter.gateway_commands import _refused_text
+    key = 'sk-live-' + '9f8e7d6c5b4a39281706'
+    text = _refused_text('model', GatewayRPCError('model_resolution_failed', code=4001, data={
+        'detail': f"Unknown provider '{key}'. No model detected on x (http://bob:hunter2pass@host/v1)."}))
+    assert key not in text and 'hunter2pass' not in text and 'Unknown provider' in text
+
+
 @pytest.mark.asyncio
 async def test_failed_turn_error_names_the_turns_failure():
     """A failed turn's ACP error carries its ``error_surface`` beside ``details``: an editor can tell

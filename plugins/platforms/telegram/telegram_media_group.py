@@ -13,7 +13,9 @@ import contextlib
 import functools
 from typing import Any, Iterator
 
+from agent.context_references import inert_references
 from gateway.platforms.event import MessageEvent
+from plugins.platforms.telegram.telegram_entities import is_forwarded
 
 # Private event attribute: an item's own notes (too large, …), which an album merge never dedupes away
 # (#151871). Not ``event.metadata``: native admission refuses any metadata key outside its allowlist.
@@ -39,7 +41,10 @@ CAPTION_TEXT_ATTR = "_telegram_caption_text"
 
 
 def inline_item_text(event: Any, injection: str) -> None:
-    """Prepend a document's text to the item's caption and flag it inlined (``media_text_inlined``)."""
+    """Prepend a document's text to the item's caption and flag it inlined (``media_text_inlined``).
+    A forwarded document is not the sender's text: its ``@`` references stay literal."""
+    if is_forwarded(getattr(event, "raw_message", None)):
+        injection = inert_references(injection)
     event.__dict__[CAPTION_TEXT_ATTR] = event.text or ""
     event.text = f"{injection}\n\n{event.text}" if event.text else injection
     event.media_text_inlined = [True]

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agent.context_references import parse_context_references
 from gateway.config import PlatformConfig
 from gateway.platforms.base import (
     SendResult,
@@ -184,6 +185,20 @@ class TestDocumentDownloadBlock:
         event = adapter.handle_message.call_args[0][0]
         assert "file text" in event.text
         assert "Please summarize" in event.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("forwarded", [True, False])
+    async def test_forwarded_caption_and_file_carry_no_live_reference(self, adapter, forwarded):
+        """A forwarded caption and file were written by somebody else; the sender's own stay live."""
+        content = b"read @file:notes.txt now"
+        doc = _make_document(file_name="todo.txt", mime_type="text/plain", file_size=len(content),
+                             file_obj=_make_file_obj(content))
+        msg = _make_message(document=doc, caption="see @diff too")
+        msg.forward_origin = MagicMock() if forwarded else None
+        await adapter._handle_media_message(_make_update(msg), MagicMock())
+        event = adapter.handle_message.call_args[0][0]
+        assert len(parse_context_references(event.text)) == (0 if forwarded else 2)
+        assert "notes.txt now" in event.text
 
 
 

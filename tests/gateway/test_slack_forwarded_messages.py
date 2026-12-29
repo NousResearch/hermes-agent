@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agent.context_references import parse_context_references
 from gateway.config import PlatformConfig
 from gateway.platforms.event import MessageType
 from plugins.platforms.slack.adapter import SlackAdapter
@@ -111,6 +112,16 @@ async def _delivered(adapter, event):
 
 
 # -- live inbound: every forward shape -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", [{}, {"is_share": False}], ids=["forward", "pasted link"])
+async def test_only_the_senders_own_reference_stays_live(adapter, shape):
+    """The forwarded or linked message's author wrote its text: only what the sender typed is read."""
+    att = _share(message_blocks=[], text="please read @file:theirs.txt and @diff", **shape)
+    msg = await _delivered(adapter, _event(text="<@U_BOT> compare with @file:mine.txt please", attachments=[att]))
+    assert [ref.raw for ref in parse_context_references(msg.text)] == ["@file:mine.txt"]
+    assert "please read \uff20file:theirs.txt" in msg.text
 
 
 @pytest.mark.asyncio

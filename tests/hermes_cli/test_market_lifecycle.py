@@ -802,3 +802,86 @@ def test_shared_skills_directory_is_not_followed(tmp_path):
     with pytest.raises(market.LifecycleError, match="linked"):
         market.preview_update(home, package(tmp_path, "2.0.0"))
     assert (home / SKILL).read_text() == "1.0.0"
+
+
+@pytest.mark.parametrize(
+    "schedules",
+    [
+        ("every 2h", "every 15m", "every 90m"),
+        ("0 8 * * *", "*/15 * * * *", "0 9 * * 1-5"),
+        *[
+            tuple({"kind": "interval", "minutes": n, **extra} for n in (120, 15, 90))
+            for extra in ({}, {"display": "often"})
+        ],
+    ],
+)
+def test_a_running_routine_follows_every_schedule_update_the_user_did_not_edit(
+    tmp_path, schedules
+):
+    first, second, third = (
+        package(tmp_path, f"{n}.0.0", schedule=schedule)
+        for n, schedule in enumerate(schedules, 1)
+    )
+    key = f"routine:{PULSE}:schedule"
+    home = install(tmp_path, first)
+    turn_on(home)
+    assert key in review_apply(home, second, tier="official").changes
+    edited = shutil.copytree(home, tmp_path / "edited")
+
+    preview = review_apply(home, third, tier="official")
+    assert key in preview.changes and not preview.conflicts
+    (updated,), (wanted,) = rows(home), rows(third)
+    assert updated["schedule"] == wanted["schedule"] and updated["enabled"]
+
+    edit_jobs(edited, schedule="every 45m")
+    preview = review_apply(edited, third, tier="official")
+    assert key in preview.conflicts and key not in preview.changes
+    assert rows(edited)[0]["schedule"]["minutes"] == 45
+
+
+def test_a_display_the_user_wrote_is_an_edit_and_a_derived_one_is_not(tmp_path):
+    home = install(tmp_path, release(tmp_path, "1.0.0", schedule_display="0 8 * * *"))
+    turn_on(home)
+    key = f"routine:{PULSE}:schedule"
+    # Leaving out what cron derives anyway changes nothing, and the package still owns it.
+    same = review_apply(home, release(tmp_path, "2.0.0"))
+    assert key not in {*same.changes, *same.conflicts} and not same.routines
+    new = release(tmp_path, "3.0.0", schedule={"kind": "interval", "minutes": 90})
+    assert key in market.preview_update(home, new).changes
+    edit_jobs(home, schedule_display="My mornings")
+    assert key in market.preview_update(home, new).conflicts
+
+
+def test_an_interrupted_schedule_update_is_not_mistaken_for_an_edit(
+    tmp_path, monkeypatch
+):
+    home = install(tmp_path, package(tmp_path, "1.0.0"))
+    turn_on(home)
+    new = package(tmp_path, "2.0.0", schedule="every 15m")
+    publish = market._publish
+
+    def stop(home, write):
+        if write.key == RECEIPT:
+            raise InterruptedError
+        publish(home, write)
+
+    with monkeypatch.context() as m:
+        m.setattr(market, "_publish", stop)
+        m.setattr(market, "_restore", lambda *_: None)
+        with pytest.raises(InterruptedError):
+            review_apply(home, new, tier="official")
+    assert not review_apply(home, new, tier="official").conflicts
+    review_apply(home, package(tmp_path, "3.0.0", schedule="every 90m"))
+    assert rows(home)[0]["schedule"]["minutes"] == 90
+
+
+def test_an_interval_without_a_display_is_readable_in_the_review(tmp_path):
+    def every(version, minutes):
+        schedule = {"kind": "interval", "minutes": minutes}
+        return release(tmp_path, version, schedule=schedule)
+
+    home = install(tmp_path, every("1.0.0", 120))
+    turn_on(home)
+    (row,) = review_apply(home, every("2.0.0", 15), tier="official").routines
+    assert row.before == {"schedule": "every 120m"}
+    assert row.after == {"schedule": "every 15m"}

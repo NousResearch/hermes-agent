@@ -208,11 +208,14 @@ def _merge_files(home: Path, old: Baseline, stage: Stage, merge: _Merge) -> Prin
 
 def _routine_text(job: Job) -> dict[str, str]:
     schedule = job.get("schedule")
-    shown = job.get("schedule_display") or (
-        schedule.get("display") or schedule.get("expr")
-        if isinstance(schedule, dict)
-        else schedule
-    )
+    if isinstance(schedule, dict):
+        minutes = schedule.get("minutes")
+        schedule = (
+            schedule.get("display")
+            or schedule.get("expr")
+            or (f"every {minutes}m" if minutes else "")
+        )
+    shown = job.get("schedule_display") or schedule
     zone = job.get("timezone")
     skills = jobs._apply_skill_fields(job).get("skills") or []
     return {
@@ -248,6 +251,18 @@ def _delivery_prints(job: Job) -> set[str | None]:
     return {job_prints(row)["delivery"] for row in same}
 
 
+def _schedule_prints(job: Job) -> set[str | None]:
+    """The prints of this job's schedule. Cron fills in ``schedule_display`` when it saves a new schedule on a
+    running job, while a package may leave it out. A label that says something else is the user's."""
+    schedule = job.get("schedule")
+    derived = schedule.get("display") if isinstance(schedule, dict) else schedule
+    same = [job]
+    if job.get("schedule_display") in (None, derived):
+        rest = {k: v for k, v in job.items() if k != "schedule_display"}
+        same += [rest, *({**rest, "schedule_display": v} for v in (None, derived))]
+    return {job_prints(row)["schedule"] for row in same}
+
+
 def _update_routine(
     local: Job, old: Prints, incoming: Job, merge: _Merge
 ) -> tuple[Job, Prints]:
@@ -256,6 +271,13 @@ def _update_routine(
     # Another spelling of the default is no change. The receipt keeps the one it has.
     if {old["delivery"], result["delivery"]} <= _delivery_prints(local):
         current["delivery"] = result["delivery"] = old["delivery"]
+    # So is a display cron derived. Compare in the spelling the receipt or the release has.
+    same = _schedule_prints(local)
+    if {old["schedule"], result["schedule"]} <= same:
+        result["schedule"] = old["schedule"]
+    for stamp in (result["schedule"], old["schedule"]):
+        if stamp in same:
+            current["schedule"] = stamp
     selected = dict(local)
     changed = set()
     for group, keys in GROUPS.items():

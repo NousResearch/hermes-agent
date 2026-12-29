@@ -12,7 +12,7 @@ import { ComboboxInput } from './combobox-input'
 import { CONTROL_TEXT, EMPTY_SELECT_VALUE, FIELD_DESCRIPTIONS, FIELD_LABELS, FREE_INPUT_KEYS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
-import { fieldDisplayValue, schemaSelectOptions } from './helpers'
+import { applyListEdit, fieldDisplayValue, schemaSelectOptions } from './helpers'
 import { ListRow, ToggleRow } from './primitives'
 import { SearchableSelect } from './searchable-select'
 
@@ -310,13 +310,7 @@ function ListField({
     const typed = parseListFieldDraft(draft, before)
     const now = listEntries(value)
 
-    const next =
-      now.join() === before.join()
-        ? typed
-        : [
-            ...now.filter(item => typed.includes(item) || !before.includes(item)),
-            ...typed.filter(item => !before.includes(item) && !now.includes(item))
-          ]
+    const next = applyListEdit(now, before, typed)
 
     setDraft(next.join(', '))
     onChange(next)

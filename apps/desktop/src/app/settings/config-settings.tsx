@@ -723,6 +723,8 @@ function ConfigSettingsInner({
         afterPlainSave(patch)
 
         if (pending.version === v) {
+          setConfig(pending.config)
+
           // The repo-discovery scan reads the ACTIVE agent's workspace
           // policy; skip it when this page is editing another one.
           if (editsActiveAgent) {

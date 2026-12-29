@@ -150,6 +150,17 @@ export function diffConfig(base: HermesConfigRecord, next: HermesConfigRecord): 
   return patch
 }
 
+/** The user's edit of a list (*before* became *typed*) applied to the list as it is *now*: only the
+ *  entries they removed go, only the ones they typed are added. */
+export function applyListEdit(now: readonly string[], before: readonly string[], typed: readonly string[]): string[] {
+  return JSON.stringify(now) === JSON.stringify(before)
+    ? [...typed]
+    : [
+        ...now.filter(item => typed.includes(item) || !before.includes(item)),
+        ...typed.filter(item => !before.includes(item) && !now.includes(item))
+      ]
+}
+
 /**
  * True when an edit clears the entire "Enabled Toolsets" list — i.e. the
  * previous config had a non-empty toolsets array and the next one is an

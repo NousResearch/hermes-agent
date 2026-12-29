@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
-import { saveHermesConfig } from '@/hermes'
+import { getHermesConfigRecord, saveHermesConfig } from '@/hermes'
 
 import { type ConfigSettingsDraft, saveDraftSnapshot } from './config-draft'
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
+  getHermesConfigRecord: vi.fn(),
   saveHermesConfig: vi.fn()
 }))
 
@@ -62,5 +63,21 @@ describe('saveDraftSnapshot', () => {
 
     expect(saveHermesConfig).toHaveBeenCalledWith(recreated, 'research', { unset: [['personalities', 'poet']] })
     expect(pending.removals).toEqual([{ path: ['personalities', 'poet'], version: 3 }])
+  })
+
+  it('keeps an "Always allow" that reached the file after the page read it, and brings nothing else back', async () => {
+    const pending = draft({ command_allowlist: ['ls *', 'git push', 'podman *'] }, [])
+    const edited = { command_allowlist: ['ls *', 'git push', 'npm run *'] }
+    pending.config = edited
+    // Meanwhile a chat granted `execute_code`, and another client took `git push` back.
+    vi.mocked(getHermesConfigRecord).mockResolvedValue({ command_allowlist: ['ls *', 'podman *', 'execute_code'] })
+
+    await saveDraftSnapshot(pending, 2, edited, 'failed')
+
+    const saved = { command_allowlist: ['ls *', 'execute_code', 'npm run *'] }
+    expect(saveHermesConfig).toHaveBeenCalledWith(saved, 'research', { unset: [] })
+    // The page shows it, so clearing the list next clears it all.
+    expect(pending.config).toEqual(saved)
+    expect(pending.baseline).toEqual(saved)
   })
 })

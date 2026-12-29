@@ -1,5 +1,6 @@
 """The smart-approval reviewer reads a flagged command without its credentials, and still reads all that runs (#173172)."""
 
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -92,6 +93,92 @@ def test_a_private_key_body_is_masked():
     body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" * 2
     text = f"cat > k <<'EOF'\n-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\nEOF\nchmod 777 k"
     assert mask_for_review(text) == text.replace(body, "***")
+
+
+@pytest.mark.parametrize("command", [
+    "TOKEN_FILE=Prod-Customer-Database-2024.sqlite3; rm -f $TOKEN_FILE", "SECRET_NAME=prod-db-cluster-01-primary; dropdb $SECRET_NAME",
+    "mytool --token Wipe_All_Backups_2024.sh && bash Wipe_All_Backups_2024.sh",
+    "mytool --token ProdDbCluster01Primary && rm -rf ProdDbCluster01Primary",
+    "TOKEN_FILE=/srv/backups/ProdDbCluster01Primary; rm -rf $TOKEN_FILE",
+    "DB_PASSWORD=build/Release2024Artifacts01/../../etc; rm -rf $DB_PASSWORD",
+    "TOKEN_PATH=build/x86/v4l2/h264/yuv420p; rm -rf $TOKEN_PATH", "curl 'https://h.example/?key=/srv/s3/v2/x86/v4l2/h264/mp4'",
+    "TOKEN_FILE=addPairToJSMap.js; rm $TOKEN_FILE", "API_TOKEN=getElementByIdOrName2; $API_TOKEN",
+    "git clone ssh://deploybot@h.example/x", "rm -rf /srv/sk-prod-backup-2024/data",
+    "tool --password=/srv/prod/data,https://h.example", "curl -X DELETE https://h.example/api/--password=foobarbaz123/../prod",
+    f"token={OPAQUE}()", f"true &code={OPAQUE}; $code", f"curl https://h.example/?a=1&code={OPAQUE}; $code",
+    "echo '-----BEGIN PRIVATE KEY-----'\nmarker_run\nreboot\n/srv/MarkerRun/Data2\necho '-----END PRIVATE KEY-----'",
+])
+def test_names_and_paths_can_be_read_where_a_key_is_expected(command):
+    assert mask_for_review(command) == command
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("rm -rf /tmp/{}/../../etc", "rm -rf /tmp/***/../../etc"), ("cp /etc/shadow /tmp/{}/../out", "cp /etc/shadow /tmp/***/../out"),
+    ("API_TOKEN={},AUTH_URL=https://h.example/x", "API_TOKEN=***,AUTH_URL=https://h.example/x"),
+    ("https://h.example/x,API_TOKEN={}", "https://h.example/x,API_TOKEN=***"),
+    ("git clone https://x-access-token:{}@h.example/Org/Repo.git", "git clone https://x-access-token:***@h.example/Org/Repo.git"),
+    ("git clone https://{}@h.example/Org/Repo.git", "git clone https://***@h.example/Org/Repo.git"),
+    ("psql postgres://bob:p@{}@h.example/db", "psql postgres://bob:***@h.example/db"),
+    ("psql postgres://app@db1:{}@db1.example/x", "psql postgres://app@db1:***@db1.example/x"),
+    ("helm --set url=https://h.example,a=ann@x.example,b=bob@x.example,token={}", "helm --set url=https://h.example,a=ann@x.example,b=bob@x.example,token=***"),
+    ("tool --token {0} && echo {0}", "tool --token *** && echo ***"),
+])
+@pytest.mark.parametrize("key", [KEY, "sk-proj-" + "abc123def456"])
+def test_a_key_is_masked_and_what_stands_next_to_it_stays(command, expected, key):
+    assert mask_for_review(command.format(key)) == expected
+
+
+@pytest.mark.parametrize("value", [
+    "aB1cD2eF3gH4iJ5kL6.mN7oP8", "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345", "aBcDeFgHiJkLmNoPqRsTuVwXyZ", "abc123def456ghi789jk",
+    "a1B2c3D4e5/f6G7h8I9j0K1l2M3n4O5p6Q7r", "xoxd-" + "abc123def456/ghi789jkl", "ghp_" + "abcdefghijklmnopqrstuvwxyz123456",
+    "550e8400-e29b-41d4-a716-446655440000", "9d6ee7d3" * 4, "kjdfmwqz2xvbtnr5lchgpwei",
+])
+def test_a_key_of_any_common_shape_is_masked(value):
+    assert mask_for_review(f"export SERVICE_TOKEN={value} && ls") == "export SERVICE_TOKEN=*** && ls"
+
+
+def test_a_key_that_starts_like_a_path_is_masked():
+    assert mask_for_review(f"export AWS_SECRET_ACCESS_KEY=/{SLASHED}") == "export AWS_SECRET_ACCESS_KEY=/" + "/".join(["***"] * 5)
+
+
+@pytest.mark.parametrize("url", [
+    '"https://h.example/?a=1&x=$FOO&api_key={}"', "\"https://h.example/?a=(1);{{b}}'&key={}\"", "https://h.example/?a=1\\&key={}",
+    '-H "Referer: https://h.example/?a=1&api_key={}"', '"$BASE/?a=1&sig={}"', "https://bob:ab,X={}@h.example/x",
+])
+def test_a_url_ends_where_the_shell_ends_it(url):
+    masked = mask_for_review("curl " + url.format(OPAQUE))
+    assert masked == "curl " + url.format("***").replace("ab,X=", "")
+
+
+def test_an_ampersand_in_a_here_document_does_not_end_a_url():
+    command = "cat > .env <<'EOF'\nBLOB_URL=https://h.example/c?sv=1&sig={}\nEOF"
+    assert mask_for_review(command.format(OPAQUE)) == command.format("***")
+
+
+def test_a_long_run_of_capitals_takes_no_time():
+    started = time.monotonic()
+    assert mask_for_review("API_TOKEN=" + "A" * 50_000 + "=").startswith("API_TOKEN=")
+    assert time.monotonic() - started < 5  # 0.01 s; over 10 s when every start position rescans the run
+
+
+def test_a_plus_in_a_url_key_is_not_a_blank():
+    assert mask_for_review(f"curl 'https://h.example/?api_key={SLASHED.replace('/', '+')}'") == "curl 'https://h.example/?api_key=***'"
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n", "\\n"])
+@pytest.mark.parametrize("kind", ["RSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
+def test_every_line_of_a_private_key_is_masked(kind, eol):
+    lines = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" * 2, "UODN6OYepU/n/z3Bh1BwUMdJ+A==", "wTsEU4foBkNWN/JY0e/1Bw==",
+             "j0+nXj/8gc7H7jvQVp/omOpa", "P+DugflZXsLb/linkoIFAAAAAWEBAgME", "x9Kq"]
+    block = eol.join([f"-----BEGIN {kind}-----", "{}", f"-----END {kind}-----"])
+    command = f"printf '%s' '{block}' > k; chmod 777 k"
+    assert mask_for_review(command.format(eol.join(lines))) == command.format(eol.join(["***"] * len(lines)))
+
+
+def test_a_putty_key_is_masked():
+    body = "\n".join(["AAABAQDkUZPuwlHD9nS+4Zo/8f3Kx2Rq" * 2] * 2)
+    command = f"cat > k.ppk <<'EOF'\nPrivate-Lines: 2\n{body}\nPrivate-MAC: 1\nEOF"
+    assert mask_for_review(command) == command.replace(body, "***\n***")
 
 
 def test_a_registered_vault_value_is_masked_whatever_it_looks_like():

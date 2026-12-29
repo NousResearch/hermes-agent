@@ -66,8 +66,9 @@ class MCPRuntimeStore:
     parallel_safe: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
-    # Held by a schema-cache registration from its retirement check to its last write, and by a shutdown while
-    # it retires attempts: those writes take ``lock`` one by one. Taken before ``lock``.
+    # Held by a schema-cache registration from its retirement check to its last write, while such a registration
+    # and its tools are dropped, and by a shutdown while it retires attempts: those writes take ``lock`` one by
+    # one. Taken before ``lock``.
     publish_lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None

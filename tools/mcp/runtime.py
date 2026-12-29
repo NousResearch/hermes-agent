@@ -600,6 +600,10 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         # Nothing to close under these keys: by the time the servers below are closed they may be in use again.
         clear_status(selected_status.difference(selected))
 
+    def still_published():
+        """The selected keys that hold the server picked above, not one registered since (under ``lock``)."""
+        return [key for key, server in zip(selected, servers_snapshot) if _store.servers.get(key) is server]
+
     if servers_snapshot:
         async def _shutdown():
             results = await asyncio.gather(*(server.shutdown() for server in servers_snapshot), return_exceptions=True)
@@ -607,10 +611,10 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
             with _store.lock:
-                for key in selected:
-                    _store.servers.pop(key, None)
-                    _store.scope_keys.pop(key, None)
-                clear_status(selected)
+                closed = still_published()
+                for key in closed:
+                    del _store.servers[key]
+                clear_status(closed)
                 if wildcard:
                     _clear_connect_cooldowns()
 
@@ -627,7 +631,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                     logger.debug("Error during MCP shutdown: %s", exc)
 
     with _store.lock:
-        _clear_connect_cooldowns(None if wildcard else selected)
+        _clear_connect_cooldowns(None if wildcard else still_published())
     _stop_mcp_loop(only_if_idle=not wildcard)
     if names is None:
         from tools.mcp.transport import _close_mcp_stderr_logs

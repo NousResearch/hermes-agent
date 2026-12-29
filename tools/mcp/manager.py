@@ -307,6 +307,35 @@ def _adopt_server(name: str, server: _conn.MCPServerTask) -> bool:
         return True
 
 
+def _drop_lazy_registration(key, tool_names: list[str]) -> None:
+    """Drop *key*'s schema-cache registration and *tool_names* from the registry (under ``publish_lock``). The
+    tools go first: removal is by name, and no other registration can take the name while the config is there."""
+    for tool_name in tool_names:
+        _registration._deregister_mcp_tool_all_scopes(key, tool_name)
+    with _store.lock:
+        _store.lazy_configs.pop(key, None)
+        _store.lazy_fingerprints.pop(key, None)
+        _store.lazy_tool_names.pop(key, None)
+
+
+async def _connect_lazy_server(server_name: str, key, config: dict) -> None:
+    """Connect the lazy server registered with *config*, then drop that registration and the cached tools the
+    server does not serve. No await after the connect: a tools refresh or reconnect runs on this loop too, and
+    must not change the live tools before the last removal."""
+    await _discover_and_register_server(server_name, config)
+    with _store.publish_lock:
+        with _store.lock:
+            if _store.lazy_configs.get(key) is not config:  # dropped meanwhile, and maybe registered again
+                return
+            live_names = set(getattr(_store.servers.get(key), "_registered_tool_names", []) or [])
+            phantom_names = [n for n in _store.lazy_tool_names.get(key, ()) if n not in live_names]
+            stale_fingerprint = _store.lazy_fingerprints.get(key)
+        _drop_lazy_registration(key, phantom_names)
+    if phantom_names:
+        logger.info("MCP server '%s': deregistered %d phantom cached tool(s) not served live (stale schema-cache "
+                    "fingerprint %s): %s", server_name, len(phantom_names), stale_fingerprint, ", ".join(phantom_names))
+
+
 @_models.connect_attempt()
 def _ensure_lazy_server_connected(server_name: str) -> bool:
     """Connect a lazily-registered server on demand (sync; blocks). Honours the cooldown and the
@@ -343,7 +372,7 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
     _loop._ensure_mcp_loop()
     connect_timeout = config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT)
     try:
-        _loop._run_on_mcp_loop(lambda: _discover_and_register_server(server_name, config),
+        _loop._run_on_mcp_loop(lambda: _connect_lazy_server(server_name, key, config),
                                timeout=float(connect_timeout) + 30.0)
     except BaseException as exc:
         logger.warning("Lazy MCP connect failed for '%s': %s%s",
@@ -351,19 +380,7 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
         return False
     _note_connect_success(server_name)
     with _store.lock:
-        stale_fingerprint, cached_names = None, []
-        if _store.lazy_configs.get(key) is config:  # else dropped meanwhile, and maybe registered again
-            del _store.lazy_configs[key]
-            stale_fingerprint = _store.lazy_fingerprints.pop(key, None)
-            cached_names = _store.lazy_tool_names.pop(key, None) or []
         server = _store.servers.get(key)
-        live_names = set(getattr(server, "_registered_tool_names", []) or [])
-    phantom_names = [n for n in cached_names if n not in live_names]
-    if phantom_names:
-        for tool_name in phantom_names:
-            _registration._deregister_mcp_tool_all_scopes(key, tool_name)
-        logger.info("MCP server '%s': deregistered %d phantom cached tool(s) not served live (stale schema-cache "
-                    "fingerprint %s): %s", server_name, len(phantom_names), stale_fingerprint, ", ".join(phantom_names))
     return server is not None and server.session is not None
 
 
@@ -878,12 +895,10 @@ def restart_mcp_servers_with_new_inputs(names: set[str]) -> list[str]:
 def _forget_lazy_server(key) -> None:
     """Drop a schema-cache (lazy) registration whose config entry is gone: its cached tools would
     otherwise stay callable and spawn the server on first use."""
-    with _store.lock:
-        _store.lazy_configs.pop(key, None)
-        _store.lazy_fingerprints.pop(key, None)
-        cached_names = _store.lazy_tool_names.pop(key, None) or []
-    for tool_name in cached_names:
-        _registration._deregister_mcp_tool_all_scopes(key, tool_name)
+    with _store.publish_lock:
+        with _store.lock:
+            cached_names = list(_store.lazy_tool_names.get(key, ()))
+        _drop_lazy_registration(key, cached_names)
 
 
 def is_mcp_tool_parallel_safe(tool_name: str) -> bool:

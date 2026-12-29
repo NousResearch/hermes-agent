@@ -7,7 +7,7 @@ import json
 import socket
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -1302,8 +1302,7 @@ def test_registration_that_dies_before_connecting_releases_its_servers(hermes_ho
 
 
 def test_lazy_connect_keeps_the_registration_that_replaced_it(hermes_home, monkeypatch) -> None:
-    """A config change replaces the server after its first-use connect was adopted, before that connect
-    drops the cached registration it started from."""
+    """A config change replaces the server after its first-use connect finished, before that call returns."""
     from tools.mcp import manager
 
     store, settle = get_runtime_store(), manager._note_connect_success
@@ -1325,3 +1324,170 @@ def test_lazy_connect_keeps_the_registration_that_replaced_it(hermes_home, monke
         assert store.lazy_configs["same"]["url"] == new.url
         assert set(store.lazy_tool_names["same"]) == {"mcp__same__read_item", "mcp__same__cached"}
         assert all(registry.get_entry(name) for name in store.lazy_tool_names["same"])
+
+
+@contextmanager
+def _replaced_during_cached_tool_cleanup(monkeypatch, replace: Any) -> Iterator[None]:
+    """Start *replace* on another thread when a dropped cache registration is about to lose its first tool, and
+    give it a second to finish before that removal. It has finished when the block ends."""
+    from tools.mcp import handlers
+
+    deregister = handlers._deregister_mcp_tool_all_scopes
+    with ThreadPoolExecutor(1) as pool:
+        started: list[Future[None]] = []
+
+        def replace_then_deregister(server: Any, tool_name: str) -> None:
+            if not started and isinstance(server, (str, tuple)):  # a key: cached tools, not a live server's own
+                started.append(pool.submit(replace))
+                wait(started, timeout=1.0)
+            deregister(server, tool_name)
+
+        monkeypatch.setattr(handlers, "_deregister_mcp_tool_all_scopes", replace_then_deregister)
+        yield
+        [replacement] = started
+        replacement.result(timeout=20.0)
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_first_use_drops_only_its_own_unserved_cached_tools(tmp_path, monkeypatch, replaced: bool) -> None:
+    from tools.mcp import manager
+
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    home_a.mkdir()
+    home_b.mkdir()
+    with (multiplex_profiles(), RunningFakeHttpMcpServer() as old, RunningFakeHttpMcpServer() as new,
+          RunningFakeHttpMcpServer() as peer):
+        def register_cached(url: str) -> None:
+            cfg = {"url": url, "trust": "full", "lazy": True}
+            with scoped_home(home_a):
+                write_cache_entry("same", config_fingerprint(cfg), tools=_CACHED_TOOLS)
+                register_mcp_servers({"same": cfg})
+
+        def replace() -> None:
+            if replaced:
+                MCPManager(home_a).shutdown(names={"same"})
+                register_cached(new.url)
+
+        with scoped_home(home_b):
+            register_mcp_servers({"same": {"url": peer.url, "trust": "full"}})
+        peer_state = _ledger_entries(home_b), _cached_publication(home_b)
+        register_cached(old.url)
+        with _replaced_during_cached_tool_cleanup(monkeypatch, replace), scoped_home(home_a):
+            manager._ensure_lazy_server_connected("same")
+
+        tools, ledgers = _cached_publication(home_a)
+        if replaced:
+            assert ledgers["lazy_configs"]["url"] == new.url
+            assert tools == set(ledgers["lazy_tool_names"]) == {"mcp__same__read_item", "mcp__same__cached"}
+        else:
+            assert "mcp__same__read_item" in tools and "mcp__same__cached" not in tools
+            assert set(ledgers) == {"trust_levels"}
+        assert new.faults.requests_seen == []
+        assert (_ledger_entries(home_b), _cached_publication(home_b)) == peer_state
+
+
+def test_first_use_keeps_a_cached_tool_that_a_refresh_brings_back(hermes_home, monkeypatch) -> None:
+    from tools.mcp import manager
+
+    store = get_runtime_store()
+    with RunningFakeHttpMcpServer() as srv:
+        cfg = {"url": srv.url, "trust": "full", "lazy": True}
+        write_cache_entry("same", config_fingerprint(cfg), tools=_CACHED_TOOLS)
+        register_mcp_servers({"same": cfg})
+
+        def refresh() -> None:
+            live = store.servers["same"]
+            list_tools = live._list_all_tools
+
+            async def list_with_cached(*args: Any) -> list[Any]:
+                tools = await list_tools(*args)
+                return [*tools, tools[0].model_copy(update={"name": "cached"})]
+
+            monkeypatch.setattr(live, "_list_all_tools", list_with_cached)
+            _run_on_mcp_loop(live._refresh_tools)
+
+        with _replaced_during_cached_tool_cleanup(monkeypatch, refresh):
+            assert manager._ensure_lazy_server_connected("same")
+
+        assert "mcp__same__cached" in store.servers["same"]._registered_tool_names
+        assert registry.get_entry("mcp__same__cached") is not None
+
+
+@pytest.mark.parametrize("lazy", [True, False])
+def test_reconcile_drops_a_cached_server_without_touching_its_replacement(hermes_home, monkeypatch, lazy: bool) -> None:
+    store = get_runtime_store()
+
+    def configure(url: str, lazy: bool = True) -> None:
+        cfg = {"url": url, "trust": "full", "lazy": lazy}
+        write_cache_entry("same", config_fingerprint(cfg), tools=_CACHED_TOOLS)
+        hermes_home.write_config({"mcp_servers": {"same": cfg}}, merge=False)
+
+    with RunningFakeHttpMcpServer() as old, RunningFakeHttpMcpServer() as new:
+        configure(old.url)
+        discover_mcp_tools()
+        configure(new.url, lazy)
+        with _replaced_during_cached_tool_cleanup(monkeypatch, discover_mcp_tools):
+            reconcile_mcp_servers_with_config()
+
+        tools = set(registry.get_tool_names_for_toolset("mcp-same"))
+        if lazy:
+            assert store.lazy_configs["same"]["url"] == new.url
+            assert tools == set(store.lazy_tool_names["same"]) == {"mcp__same__read_item", "mcp__same__cached"}
+        else:
+            assert store.servers["same"]._config["url"] == new.url and store.lazy_configs == {}
+            assert "mcp__same__read_item" in tools and tools == set(store.servers["same"]._registered_tool_names)
+
+
+def test_overlapping_named_shutdowns_keep_the_server_registered_between_them(tmp_path, monkeypatch) -> None:
+    """Both calls picked the same live server; the slower one finishes after the name is in use again."""
+    with (_pending_connect_beside_live_peer(tmp_path, monkeypatch) as run, RunningFakeHttpMcpServer() as other,
+          RunningFakeHttpMcpServer() as new):
+        with scoped_home(run.home_a):
+            register_mcp_servers({"other": {"url": other.url, "trust": "full"}})
+            live = get_runtime_store().servers[key := _server_key("other")]
+        close = live.shutdown
+
+        def replace() -> None:
+            MCPManager(run.home_a).shutdown(names={"other"})
+            with scoped_home(run.home_a):
+                register_mcp_servers({"other": {"url": new.url, "trust": "full"}})
+
+        async def close_after_the_replacement() -> None:
+            live.shutdown = close
+            await asyncio.to_thread(replace)
+
+        live.shutdown = close_after_the_replacement
+        MCPManager(run.home_a).shutdown(names={"other"})
+
+        store = get_runtime_store()
+        assert live.session is None
+        assert store.servers[key]._config["url"] == new.url and key in store.scope_keys
+
+
+def test_named_shutdown_keeps_the_cooldown_of_a_server_that_failed_after_it_closed(tmp_path, monkeypatch) -> None:
+    from agent import async_utils
+
+    with _pending_connect_beside_live_peer(tmp_path, monkeypatch) as run, RunningFakeHttpMcpServer() as other:
+        with scoped_home(run.home_a):
+            register_mcp_servers({"other": {"url": other.url, "trust": "full"}})
+            key = _server_key("other")
+        schedule = async_utils.safe_schedule_threadsafe
+
+        def schedule_then_fail_replacement(*args: Any, **kwargs: Any) -> Any:
+            monkeypatch.setattr(async_utils, "safe_schedule_threadsafe", schedule)
+            closing = schedule(*args, **kwargs)
+
+            def result(timeout: float) -> None:
+                closing.result(timeout)
+                with scoped_home(run.home_a):
+                    register_mcp_servers({"other": {
+                        "url": other.url, "headers": {"Authorization": "Bearer ${MCP_TEST_UNSET_TOKEN}"}}})
+
+            return SimpleNamespace(result=result)
+
+        monkeypatch.setattr(async_utils, "safe_schedule_threadsafe", schedule_then_fail_replacement)
+        MCPManager(run.home_a).shutdown(names={"other"})
+
+        store = get_runtime_store()
+        assert store.connect_error_classes[key] == "missing_credentials"
+        assert store.connect_failures[key] == 1 and key in store.connect_retry_after

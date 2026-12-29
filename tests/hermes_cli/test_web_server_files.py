@@ -1374,7 +1374,7 @@ def test_recursive_delete_refuses_a_folder_that_holds_a_home_or_credential_store
 
 def test_managed_writes_refuse_a_database_this_process_has_open(forced_files_client):
     """Replacing or deleting a live database loses every later write of the open connection:
-    409 as for reads, on the file, its WAL and a folder above it, until the connection closes."""
+    409 as for reads, on the file, its WAL or journal and a folder above it, until the connection closes."""
     from hermes_cli.sqlite_safe_read import connect_tracked
 
     client, root = forced_files_client
@@ -1394,6 +1394,13 @@ def test_managed_writes_refuse_a_database_this_process_has_open(forced_files_cli
         assert db.stat().st_ino == inode
         _seed_file(client, root, "app-2/plain.txt")
         assert _delete_tree(client, root / "app-2") == 200
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("INSERT INTO t VALUES (1)")  # an open write transaction keeps its journal on disk
+        journal = db.with_name("live.db-journal")
+        assert journal.is_file()
+        assert _refused_writes(client, journal) == (409, 409)
+        assert _delete_tree(client, journal) == 409
+        conn.rollback()
     finally:
         conn.close()
     assert _refused_writes(client, db) == (200, 200)

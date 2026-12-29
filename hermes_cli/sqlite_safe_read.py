@@ -117,11 +117,12 @@ def _live_main_key(key: str) -> Optional[str]:
     """The tracked main-database key that makes *key* live, or ``None`` (caller holds ``_live_lock``).
 
     SQLite locks the main file and its WAL sidecars; a raw ``close()`` of any of those
-    inodes cancels this process's POSIX locks, but the registry is keyed by the main path."""
+    inodes cancels this process's POSIX locks, but the registry is keyed by the main path.
+    A rollback ``-journal`` holds no lock, but a crash mid-write cannot be undone without it."""
     _apply_releases()
     if key in _live_connections:
         return key
-    for suffix in ("-wal", "-shm"):
+    for suffix in ("-wal", "-shm", "-journal"):
         if key.endswith(suffix) and key[:-len(suffix)] in _live_connections:
             return key[:-len(suffix)]
     return None

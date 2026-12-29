@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.display import build_tool_preview, verbose_tool_args_text
+from gateway.run_turn_progress import _chat_safe_args
 from gateway.run_turn_runner import TurnRunner
 from tests.gateway.test_run_progress_topics import ProgressCaptureAdapter, _run_with_agent
 from tests.waiting import wait_until
@@ -111,6 +112,13 @@ async def test_progress_masks_secrets_in_tool_arguments(monkeypatch, tmp_path, m
     assert any(adapter.phrases)
     for text in (bubbles, " ".join(adapter.phrases)):
         assert KEY[:16] not in text and OPAQUE not in text, text
+
+
+def test_label_arguments_keep_a_long_link_and_clip_a_written_file():
+    url = "https://example.test/" + "path/" * 1000 + "end.html"
+    safe = _chat_safe_args({"url": url, "files": [{"content": "words " * 100_000}]})
+    assert safe["url"] == url and len(safe["files"][0]["content"]) < 20_000
+    assert len(_chat_safe_args({"content": "words " * 3000}, whole=True)["content"]) == 18_000
 
 
 def test_native_task_card_masks_secrets_before_the_preview_is_cut():

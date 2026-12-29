@@ -192,7 +192,7 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     return True
 
 
-_LABEL_ARG_CHARS = 4000
+_LABEL_ARG_CHARS = 10_000  # above any link a chat takes: a shortened label still links to its whole URL
 
 
 def _clip_args(value: Any) -> Any:
@@ -205,7 +205,7 @@ def _clip_args(value: Any) -> Any:
 
 def _chat_safe_args(args: Any, *, whole: bool = False) -> Any:
     """Tool-call arguments as a chat may show them: secrets masked under their own key, before any cut.
-    Holds with ``security.redact_secrets`` off, like the reply itself. One-line labels show far less than
+    Holds with ``security.redact_secrets`` off, like the reply itself. One-line labels need no more than
     ``_LABEL_ARG_CHARS``, and masking a whole written file takes seconds; ``whole`` (verbose) keeps all."""
     if not args:
         return args

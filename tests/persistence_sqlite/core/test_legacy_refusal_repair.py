@@ -8,6 +8,9 @@ current build takes those turns out of the model context once, keeps the asks on
 refused rows, and leaves alone every chat it cannot prove locked.
 """
 import json
+import os
+
+import pytest
 
 from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.messages import ConversationRequest, TranscriptView
@@ -94,7 +97,9 @@ def test_locked_chat_answers_again_and_unlocked_chats_are_untouched(tmp_path):
         db.close()
 
 
-def test_refusal_folded_into_a_summary_is_left_alone_and_a_busy_chat_waits(tmp_path):
+@pytest.mark.parametrize("damaged_queue", [None, "{bad", '"busy"', "[{}]", r'["\ud800"]'],
+                         ids=["intact", "malformed", "not-a-list", "invalid-id", "invalid-unicode"])
+def test_refusal_folded_into_a_summary_is_left_alone_and_a_busy_chat_waits(tmp_path, damaged_queue):
     db = _open(tmp_path)
     seed_session(db, "compacted", "cli")
     _refused_turn(db, "compacted", "the blocked ask")
@@ -106,7 +111,8 @@ def test_refusal_folded_into_a_summary_is_left_alone_and_a_busy_chat_waits(tmp_p
     summary_view = _model(db, "compacted")
     seed_session(db, "busy", "cli")
     _refused_turn(db, "busy", "the blocked ask")
-    assert db.coordination.try_acquire_turn_lease(session_id="busy", holder="pid=1:turn=live", ttl_seconds=300.0)
+    holder = f"pid={os.getpid()}:turn=live"
+    assert db.coordination.try_acquire_turn_lease(session_id="busy", holder=holder, ttl_seconds=300.0)
     _as_legacy_store(db)
 
     db = _open(tmp_path)
@@ -117,15 +123,46 @@ def test_refusal_folded_into_a_summary_is_left_alone_and_a_busy_chat_waits(tmp_p
         assert _model(db, "busy") == [("user", "the blocked ask"), ("assistant", _BOUNDARY)]
         assert db.state_meta.get(LEGACY_REFUSAL_REPAIR_DONE) is None
         assert json.loads(db.state_meta.get("legacy_refusal_repair_pending")) == ["busy"]
-        db.coordination.release_turn_lease(session_id="busy", holder="pid=1:turn=live")
+        if damaged_queue is not None:
+            # Discovery has already passed this chat. An empty replacement queue would lose it.
+            _raw(db, "UPDATE state_meta SET value = ? WHERE key = 'legacy_refusal_repair_pending'", (damaged_queue,))
+        db.coordination.release_turn_lease(session_id="busy", holder=holder)
     finally:
         db.close()
     db = _open(tmp_path)
     try:
         assert _model(db, "busy") == []
+        assert _display(db, "busy") == [("user", "the blocked ask", CONTENT_REFUSED_DISPLAY_KIND)]
+        assert db.state_meta.get("legacy_refusal_repair_pending") is None
         assert db.state_meta.get(LEGACY_REFUSAL_REPAIR_DONE) == "1"
     finally:
         db.close()
+
+
+def test_damaged_queue_restarts_discovery_across_bounded_opens(tmp_path, monkeypatch):
+    from persistence.sqlite.conversation._store import legacy_refusal
+
+    db = _open(tmp_path)
+    for sid in ("first", "second"):
+        seed_session(db, sid, "cli")
+        _refused_turn(db, sid, "the blocked ask")
+    _raw(db, "INSERT INTO state_meta (key, value) VALUES "
+             "('legacy_refusal_repair_session_cursor', 'second'), "
+             "('legacy_refusal_repair_scanned', '1'), ('legacy_refusal_repair_pending', '{bad')")
+    _as_legacy_store(db)
+
+    # End the first pass after one batch, before the old cursor.
+    with monkeypatch.context() as limited:
+        limited.setattr(legacy_refusal, "_DISCOVER_BATCH", 1)
+        limited.setattr(legacy_refusal, "_SCAN_BUDGET_S", 0.0)
+        with _open(tmp_path) as db:
+            assert _model(db, "first") == []
+            assert _model(db, "second") == [("user", "the blocked ask"), ("assistant", _BOUNDARY)]
+            assert db.state_meta.get(LEGACY_REFUSAL_REPAIR_DONE) is None
+
+    with _open(tmp_path) as db:
+        assert _model(db, "second") == []
+        assert db.state_meta.get(LEGACY_REFUSAL_REPAIR_DONE) == "1"
 
 
 def test_subagent_and_cron_runs_keep_their_record(tmp_path):

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 from cron import jobs
 from hermes_cli import agent_catalog, profiles
@@ -48,14 +49,24 @@ def recall_reason(removed: agent_catalog.RemovedAgentEntry) -> str:
     return str(agent_catalog.RemovedAgentError(removed))
 
 
+def _held(job: dict[str, Any]) -> bool:
+    return not jobs.is_job_runnable(job) and str(
+        job.get("paused_reason") or ""
+    ).startswith(_PAUSED_BY)
+
+
+def held_reason(home: Path, job_id: str) -> str | None:
+    """Why a recall keeps this routine off; None when it does not, or the user turned it back on."""
+    with jobs.use_cron_store(home):
+        job = jobs.get_job(job_id)
+    return job["paused_reason"] if job is not None and _held(job) else None
+
+
 def holds_a_routine(home: Path) -> bool:
     """Whether a routine is still off because a recall paused it. One the user turned back on, or had
     already paused, does not count."""
     with jobs.use_cron_store(home):
-        return any(
-            str(job.get("paused_reason") or "").startswith(_PAUSED_BY)
-            for job in jobs.load_jobs()
-        )
+        return any(_held(job) for job in jobs.load_jobs())
 
 
 def pause_routines(home: Path, removed: agent_catalog.RemovedAgentEntry) -> set[str]:

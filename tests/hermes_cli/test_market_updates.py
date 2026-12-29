@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ from hermes_cli import (
     profiles,
 )
 from hermes_cli import profile_distribution as dist
-from hermes_cli.marketplace import install, lifecycle, ownership, updates
+from hermes_cli.marketplace import install, lifecycle, ownership, recall, updates
 from hermes_constants import get_hermes_home
 from utils import atomic_yaml_write
 
@@ -645,6 +646,80 @@ def test_a_removed_agents_routine_stops_at_its_next_run_without_the_app(catalog)
     assert not _running(home)
     _routines(home)
     assert fire() is None and _running(home) == {ROUTINE}
+
+
+def _claim_due(home, *ids):
+    """The scheduler's claims on *ids*, all due in one tick."""
+    with bind_profile_scope(home, hydrate_secrets=False), jobs.use_cron_store(home):
+        due = (hermes_time.now() - timedelta(minutes=1)).isoformat()
+        for key in ids:
+            jobs.update_job(key, {"next_run_at": due})
+        claims = [jobs.claim_job_for_fire(key, return_job=True) for key in ids]
+    assert all(isinstance(claim, dict) for claim in claims)
+    return claims
+
+
+def _gate(home, job):
+    from cron.scheduler_pregate import run_pre_agent_gates
+
+    with bind_profile_scope(home, hydrate_secrets=False), jobs.use_cron_store(home):
+        return run_pre_agent_gates(job, job["id"], job["name"], None, None)[0]
+
+
+def _held_by_recall(home):
+    with jobs.use_cron_store(home):
+        return {
+            job["id"]
+            for job in jobs.load_jobs()
+            if (job.get("paused_reason") or "").startswith(recall._PAUSED_BY)
+        }
+
+
+def test_a_recall_blocks_every_routine_claimed_in_the_same_tick(catalog):
+    second = "5a03f8a7b2a5"
+    store = catalog.package(PULSE) / "cron" / "jobs.json"
+    data = json.loads(store.read_text(encoding="utf-8"))
+    data["jobs"].append({**data["jobs"][0], "id": second, "name": "Second"})
+    store.write_text(json.dumps(data), encoding="utf-8")
+    manifest = catalog.package(PULSE) / dist.MANIFEST_FILENAME
+    listed = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    listed["marketplace"]["routines"].append({"id": second, "description": "Second"})
+    atomic_yaml_write(manifest, listed)
+    home = catalog.install()
+    with bind_profile_scope(home, hydrate_secrets=False), jobs.use_cron_store(home):
+        jobs.resume_job(second)
+    _routines(home)
+    both = {ROUTINE, second}
+    claims = _claim_due(home, *sorted(both))
+    _recall(catalog, "2026-12-01")
+    for job in claims:
+        early = _gate(home, job)
+        assert early is not None, f"{job['id']} ran after the recall paused it"
+        assert not early[0] and "Security problem" in early[3]
+    assert not _running(home) and _held_by_recall(home) == both
+    assert recall.holds_a_routine(home)
+
+
+def test_a_recall_the_agent_list_recorded_blocks_a_claimed_routine(catalog):
+    home = catalog.install()
+    _routines(home)
+    (job,) = _claim_due(home, ROUTINE)
+    _recall(catalog, "2026-12-01")
+    install.installed_agents()
+    early = _gate(home, job)
+    assert early is not None and not early[0] and "Security problem" in early[3]
+    assert _held_by_recall(home) == {ROUTINE}
+
+
+def test_a_recalled_routine_the_user_turned_back_on_still_runs(catalog):
+    home = catalog.install()
+    _routines(home)
+    _recall(catalog, "2026-12-01")
+    install.installed_agents()
+    assert _held_by_recall(home) == {ROUTINE}
+    _routines(home)
+    (job,) = _claim_due(home, ROUTINE)
+    assert _gate(home, job) is None and _running(home) == {ROUTINE}
 
 
 def test_a_community_update_from_another_repository_is_named_and_needs_a_yes(catalog):

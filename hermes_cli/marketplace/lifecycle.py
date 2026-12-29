@@ -523,6 +523,8 @@ def _plan(
             "state": "paused",
             "paused_at": hermes_now().isoformat(),
             "paused_reason": _MOVED_REASON if moved else _PAUSED_REASON,
+            # A fire claimed before the update must not run what it changed.
+            "fire_claim": None,
         }
         for row in changes:
             if row.pauses and row.id not in keep_running:

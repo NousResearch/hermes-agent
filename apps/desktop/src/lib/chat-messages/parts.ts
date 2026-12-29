@@ -219,7 +219,7 @@ const MEDIA_LINE_RE = new RegExp(
   'g'
 )
 
-const MEDIA_WRAPPED_TAG_RE = /\[([^\]]+)\]\(\s*MEDIA:\s*([^\s)]+)\)/g
+const MEDIA_WRAPPED_TAG_RE = /(!?)\[([^\]]+)\]\(\s*MEDIA:\s*([^\s)]+)\)/g
 
 const MEDIA_TAG_RE = new RegExp(
   `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?`,
@@ -279,7 +279,9 @@ function mediaLink(value: string): string | null {
 }
 
 export function renderMediaTags(text: string): string {
-  return text.replace(MEDIA_WRAPPED_TAG_RE, (_match, _label: string, value: string) => mediaLink(value) ?? _match)
+  return text.replace(MEDIA_WRAPPED_TAG_RE, (_match, image: string, _label: string, value: string) =>
+    mediaLink(value)?.replace(/^\[Image: /, image === '!' ? '[Image: ' : '[File: ') ?? _match
+  )
     .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
       const link = mediaLink(value)
 

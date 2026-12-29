@@ -100,6 +100,27 @@ def test_auto_moves_a_refused_or_spent_sign_in_to_the_api_key(xai, caplog, statu
     assert OAUTH not in caplog.text and API_KEY not in caplog.text
 
 
+def test_auto_moves_an_unreachable_sign_in_to_the_api_key_and_a_pinned_one_reads_a_live_error(xai, monkeypatch):
+    """No HTTP answer at all (DNS, TLS, timeout) takes the same shared fallback a refusal does under
+    auto; a pinned sign-in reports it as a live-session error, never a raw ``URLError``."""
+    def unreachable_sign_in(req, timeout=0):
+        bearer = req.headers["Authorization"].removeprefix("Bearer ")
+        xai.sent.append(bearer)
+        if bearer == OAUTH:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        return _Resp({"value": f"secret-for-{bearer}", "expires_at": 1})
+
+    monkeypatch.setattr(grok_live, "open_credentialed_url", unreachable_sign_in)
+
+    session = grok_live.create_grok_session({})
+    assert xai.sent == [OAUTH, API_KEY] and session["token"] == f"secret-for-{API_KEY}"
+    assert session["auth_fallback"]["from"] == "subscription"
+
+    with pytest.raises(RuntimeError, match=r"^Grok Voice: could not reach") as err:
+        grok_live.create_grok_session({"grok_live": {"auth": "subscription"}})
+    assert not isinstance(err.value, OSError)
+
+
 def test_a_pinned_or_keyless_sign_in_refusal_names_the_way_out(xai, monkeypatch):
     xai.refuse = {OAUTH: 429}
     with pytest.raises(RuntimeError, match=r"allowance is used up .*Set Grok Voice to use your xAI API key"):

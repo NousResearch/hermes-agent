@@ -64,17 +64,6 @@ export const $portalDetachedSessionIds = persistentAtom<Readonly<Record<string, 
  *  reloads and devices with zero extra RPCs. */
 export const $portalNoProjectPreviewSessions = atom<Readonly<Record<string, SessionInfo[]>>>({})
 
-function tagOwnedNoProjectRow(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
-}
-
 export function setPortalNoProjectPreviewSessions(owner: AgentSidebarOwner, rows: readonly SessionInfo[]): void {
   const key = agentSidebarKey(owner)
   const seen = new Set<string>()
@@ -83,7 +72,7 @@ export function setPortalNoProjectPreviewSessions(owner: AgentSidebarOwner, rows
   for (const row of rows) {
     if (row?.id && !seen.has(row.id)) {
       seen.add(row.id)
-      tagged.push(tagOwnedNoProjectRow(row, owner))
+      tagged.push(tagPortalProjectTreeSession(row, owner))
     }
   }
 
@@ -558,25 +547,40 @@ export function explicitLocalSessionFiling(
     : undefined
 }
 
+// Unhydrated project ids mostly miss, and each miss used to scan every loaded chat. The map is
+// built once per render pass and never edited afterwards, so its reference is the cache key.
+const lineageOwnersByMap = new WeakMap<ReadonlyMap<string, SessionInfo>, Map<string, SessionInfo>>()
+
+/** Lineage id -> the first loaded row (in map order) answering to it. */
+function lineageOwners(allById: ReadonlyMap<string, SessionInfo>): Map<string, SessionInfo> {
+  const cached = lineageOwnersByMap.get(allById)
+
+  if (cached) {
+    return cached
+  }
+
+  const owners = new Map<string, SessionInfo>()
+
+  for (const row of allById.values()) {
+    for (const alias of [row._lineage_root_id, ...(row._lineage_ids ?? [])]) {
+      if (typeof alias === 'string' && !owners.has(alias)) {
+        owners.set(alias, row)
+      }
+    }
+  }
+
+  lineageOwnersByMap.set(allById, owners)
+
+  return owners
+}
+
 /** Resolve a session id against `allById` including compressed tips sharing `_lineage_root_id` /
  *  `_lineage_ids` so a filed root id does not double-count or miss live archive/move/pin state. */
 export function findLiveSessionByIdentity(
   allById: ReadonlyMap<string, SessionInfo>,
   id: string
 ): SessionInfo | undefined {
-  const direct = allById.get(id)
-
-  if (direct) {
-    return direct
-  }
-
-  for (const row of allById.values()) {
-    if (row._lineage_root_id === id || row._lineage_ids?.includes(id)) {
-      return row
-    }
-  }
-
-  return undefined
+  return allById.get(id) ?? lineageOwners(allById).get(id)
 }
 
 /** Persisted session IDs explicitly filed into a local-only project (`sessionProject[id] === projectId`). */
@@ -667,7 +671,7 @@ function rowBelongsInPagedWindow(
   optimisticTarget: string | null | undefined,
   projectId: string
 ): boolean {
-  if (backendRowIds.has(row.id) || optimisticTarget === projectId || row.is_active || !tail) {
+  if (backendRowIds.has(row.id) || optimisticTarget === projectId || row.is_running || !tail) {
     return true
   }
 
@@ -716,4 +720,21 @@ export function seedMergedLiveRows(params: {
   }
 
   return mergedById
+}
+
+/** Tag a `projects.tree` / `projects.project_sessions` row with its owner and truthful live-turn
+ *  flag. Project-tree endpoints set `is_active` only for live running sessions (never the 300s
+ *  activity window), so promoting it to `is_running` at this boundary preserves older gateways
+ *  while preventing `session.list` rows from ever matching the Working filter (#175950). */
+export function tagPortalProjectTreeSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
+  const profile = session.profile?.trim() || owner.profile || 'default'
+  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
+  const isRunning = session.is_running !== undefined ? Boolean(session.is_running) : Boolean(session.is_active)
+
+  return {
+    ...session,
+    is_running: isRunning,
+    profile,
+    ...(connectionId ? { connection_id: connectionId } : {})
+  }
 }

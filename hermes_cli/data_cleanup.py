@@ -57,13 +57,18 @@ def _is_hermes_auth_store(path: Path) -> bool:
 def _is_hermes_state_db(path: Path) -> bool:
     """A SQLite file holding the tables Hermes's session store has created since its first
     version; any app may keep its own SQLite file under this name."""
-    import sqlite3
-    from contextlib import closing
+    from persistence import PersistenceError
+    from persistence.core.admin import AdminUnsupported
+    from persistence_assembly import open_store_admin
 
     try:
-        with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=1)) as db:
-            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    except sqlite3.Error:
+        # Naming the provider keeps the door from loading the current home's configuration, which would seed
+        # Hermes's folders into a directory not yet proven to be a Hermes home.
+        admin = open_store_admin(path, provider="sqlite")
+        if isinstance(admin, AdminUnsupported):
+            return False
+        tables = admin.table_names_of(path, timeout_s=1)
+    except (PersistenceError, OSError, RuntimeError):  # RuntimeError: a symlink loop on Python 3.11 and 3.12
         return False
     return _STATE_DB_TABLES <= tables
 

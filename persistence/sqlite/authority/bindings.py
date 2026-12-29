@@ -15,6 +15,7 @@ from persistence.authority.admissions import AdmissionGate
 from persistence.authority.bindings import (
     ApiBinding,
     BindingMarks,
+    DeleteOwner,
     LegacyAdoptionScan,
     LocalLineage,
     NewApiBinding,
@@ -101,6 +102,10 @@ class SQLiteSessionBindingRepository:
         with refused():
             return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder())]
 
+    def acp_session_ids(self) -> list[SessionId]:
+        with refused():
+            return [SessionId(sid) for sid in _local.acp_candidate_ids(self._store.holder())]
+
     def list_lineages(self) -> list[LocalLineage]:
         with refused():
             found = _local.local_lineages(self._store.holder())
@@ -114,6 +119,11 @@ class SQLiteSessionBindingRepository:
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         with refused():
             return SessionId(_local.lineage_owner(self._store.holder(), session_id))
+
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        with refused():
+            owner, principal, route = _local.delete_owner(self._store.holder(), session_id)
+        return DeleteOwner(owner=SessionId(owner), principal_id=principal, route=route)
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:
         with refused():

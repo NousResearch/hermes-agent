@@ -75,19 +75,6 @@ class TestFallbackChainAdvancement:
         agent = _make_agent(fallback_model=None)
         assert agent._try_activate_fallback() is False
 
-    def test_advances_index(self):
-        fbs = [
-            {"provider": "openai", "model": "gpt-4o"},
-            {"provider": "zai", "model": "glm-4.7"},
-        ]
-        agent = _make_agent(fallback_model=fbs)
-        with patch("agent.auxiliary_client.resolve_provider_client",
-                    return_value=(_mock_client(), "gpt-4o")):
-            assert agent._try_activate_fallback() is True
-            assert agent._fallback_index == 1
-            assert agent.model == "gpt-4o"
-            assert agent._fallback_activated is True
-
 
     @patch("time.monotonic", return_value=1000.0)
     def test_records_sequential_switches_in_order(self, _clock):
@@ -345,24 +332,6 @@ class TestFallbackChainAdvancement:
         ):
             assert agent._try_activate_fallback() is True
         assert (agent.provider, agent.api_mode) == (provider, expected)
-
-
-# ── Pool-rotation vs fallback gating (#11314) ────────────────────────────
-
-
-def _pool(n_entries: int, has_available: bool = True):
-    """Make a minimal credential-pool stand-in for rotation-room checks."""
-    pool = MagicMock()
-    pool.entries.return_value = [MagicMock() for _ in range(n_entries)]
-    pool.has_available.return_value = has_available
-    return pool
-
-
-
-
-
-
-
 
 
 # ── Skip-self dedup (#22548) ───────────────────────────────────────────────

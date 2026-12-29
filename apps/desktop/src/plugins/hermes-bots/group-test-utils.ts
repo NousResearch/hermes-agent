@@ -105,6 +105,9 @@ export interface RpcCall {
 }
 
 export interface GatewayOptions {
+  /** Profiles `profiles.list` reports besides `default`: the room mirror
+   *  only lives on a gateway hosting one of the room's members. */
+  hostedProfiles?: string[]
   /** Per profile: report inflight/running on its first N `session.resume`s. */
   busyResumes?: Record<string, number>
   /** Per profile: carry `pending_approval` on its first `until` resumes. */
@@ -168,8 +171,12 @@ export interface ScriptedGateway {
   uiMetaRevisions: Record<string, number>
 }
 
+/** The member names the room suites seat; a real gateway lists each profile
+ *  it serves, and the mirror is scoped by that list (group-chat-scope.ts). */
+const SCRIPTED_GATEWAY_PROFILES = ['research', 'builder', 'reviewer', 'alpha', 'beta', 'gamma', 'impl', 'ops', 'helper', 'renamed', 'a', 'b']
+
 export function createGroupGateway(options: GatewayOptions = {}): ScriptedGateway {
-  const { turn = () => '(pass)' } = options
+  const { hostedProfiles = SCRIPTED_GATEWAY_PROFILES, turn = () => '(pass)' } = options
   const sessions = new Map<string, ScriptedSession>()
   const runtimeToStored = new Map<string, string>()
   const titleToStored = new Map<string, string>()
@@ -252,7 +259,10 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
 
     if (method === 'profiles.list') {
       return {
-        profiles: [{ name: 'default', ui_meta: { ...uiMeta }, ui_meta_revisions: { ...uiMetaRevisions } }]
+        profiles: [
+          { name: 'default', ui_meta: { ...uiMeta }, ui_meta_revisions: { ...uiMetaRevisions } },
+          ...hostedProfiles.map(name => ({ name }))
+        ]
       }
     }
 
@@ -480,6 +490,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
 export async function pluginSdkMock(host: Record<string, unknown>) {
   const nanostores = await import('nanostores')
   const { Textarea } = await import('@/components/ui/textarea')
+  const { firstStrongDirection } = await import('@/lib/bidi')
   const { cn } = await import('@/lib/utils')
   const { randomUuid } = await import('@hermes/shared')
   const { LruCache } = await import('@/lib/lru-cache')
@@ -517,6 +528,7 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     DropdownMenuTrigger,
     icons,
     cn,
+    firstStrongDirection,
     APPROVAL_RESPOND_TIMEOUT_MS: 300_000,
     atom: nanostores.atom,
     // Feature-detected SDK members: the modules read them off the namespace

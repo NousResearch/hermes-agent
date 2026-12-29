@@ -12,16 +12,21 @@ import sys
 import inspect
 import threading
 import time
+import weakref
 from contextlib import contextmanager
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 from terminal_backends.backends import (
     _container_config_from_config,
     _local_config_from_config,
     _ssh_config_from_config,
+    is_retired_env,
 )
 from terminal_backends.config import _quiet
 from terminal_backends.environment_foreground import kill_live_foreground_processes
 from terminal_backends.teardown_scope import owner_scope, wait_for_finalizers
+
+if TYPE_CHECKING:
+    from terminal_backends.plugin import SharedClose
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("tools.terminal_tool")
@@ -29,15 +34,22 @@ logger = logging.getLogger("tools.terminal_tool")
 
 def _create_configured_env(
     config: dict[str, Any], env_type: str, *, image: str, cwd: str, timeout: int,
-    task_id: str, host_cwd: Optional[str],
+    task_id: str, host_cwd: Optional[str], overrides: Optional[dict[str, Any]] = None,
 ):
     """``_create_environment`` with the ssh/local/container kwargs shaped from *config*
     (shared by the terminal tool, the file tools and the lazy :func:`ensure_task_env` bring-up)."""
     from terminal_backends.backends import _create_environment
     from terminal_backends.config import _is_container_backend
+    ssh_cfg = None
+    if env_type == "ssh":
+        if overrides is None:
+            from tools.terminal_tool import resolve_task_overrides  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
+            overrides = resolve_task_overrides(task_id)
+        merged = {**config, **{k: v for k, v in overrides.items() if k.startswith("ssh_")}} if overrides else config
+        ssh_cfg = _ssh_config_from_config(merged)
     return _create_environment(
         env_type=env_type, image=image, cwd=cwd, timeout=timeout,
-        ssh_config=_ssh_config_from_config(config) if env_type == "ssh" else None,
+        ssh_config=ssh_cfg,
         container_config=(
             _container_config_from_config(config) if _is_container_backend(env_type) else None
         ),
@@ -271,7 +283,8 @@ def ensure_task_env(task_id: Optional[str] = None):
             _last_activity[effective_task_id] = time.time()
         return existing
 
-    image = _select_image(env_type, resolve_task_overrides(task_id), config)
+    overrides = resolve_task_overrides(task_id)
+    image = _select_image(env_type, overrides, config)
 
     _start_cleanup_thread()
 
@@ -287,6 +300,7 @@ def ensure_task_env(task_id: Optional[str] = None):
                 config, env_type, image=image, cwd=config["cwd"],
                 timeout=config["timeout"], task_id=effective_task_id,
                 host_cwd=_resolve_task_host_cwd(config, task_id),
+                overrides=overrides,
             )
         except Exception as exc:
             logger.warning(
@@ -344,6 +358,8 @@ def cleanup_all_environments():
     # ...and one that already exited may have left a daemonized descendant in its scope.
     from terminal_backends.local import stop_foreground_scopes  # health: allow PLC0415 -- host-exit only; the lifecycle module must import without the local backend (a remote-only terminal loads just its own backend)
     stop_foreground_scopes()
+    for env in list(_retired_envs):
+        _teardown_env(env, "of a replaced plugin")
     cleaned = 0
     for task_id in list(_active_environments.keys()):
         try:
@@ -386,6 +402,31 @@ def cleanup_vm(task_id: str, *, force_remove: bool = False):
         env, task_id, force_remove=force_remove,
         done_msg="Manually cleaned up environment for task: %s",
     )
+
+
+# Retired envs (``is_retired_env``) out of the cache that a call, a background job or a Python cell still holds.
+_retired_envs: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def retire_env(key: str) -> "SharedClose | None":
+    """Drop the env cached under *key* when its hosted sandbox is retired (``is_retired_env``). Nobody closes it
+    under whoever holds it: it cleans itself up when the last of them lets go (``BaseEnvironment.__del__``). While
+    one does, returns a share of its ``close()`` for the env opened next, which may resume the same container."""
+    from tools.terminal_tool import (  # health: allow PLC0415 -- tools.terminal_tool imports this module; the cache is read at call time
+        _active_environments, _env_lock)
+    with _env_lock:
+        env = _active_environments.get(key)
+        if env is None or not is_retired_env(env):
+            return None
+        del _active_environments[key]
+        _retired_envs.add(env)
+    logger.info("The plugin behind the sandbox for task %s was reloaded or stopped; not reusing it", key[:16])
+    from tools.code_kernel_remote import stop_idle_kernels_in  # health: allow PLC0415 -- it imports the backends
+    _clear_file_ops_cache(key)
+    stop_idle_kernels_in(env)
+    share = env._closing.join() if env._closing is not None else None
+    del env
+    return share.leave_if_last() if share is not None else None
 
 
 def _evict_environment_for_task(task_id: Optional[str]) -> None:

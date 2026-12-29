@@ -262,6 +262,12 @@ test('Webapp renders file://, ~/, spaced-path markdown screenshots and tool scre
           .toBe(true)
       }
 
+      // Scroll away from the live edge before clicking content above it.
+      const transcript = page.locator('[data-slot="aui_thread-viewport"]').first()
+      await transcript.hover()
+      await page.mouse.wheel(0, -600)
+      await expect.poll(() => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(0)
+
       // Clicking a rendered screenshot opens the zoomable lightbox dialog.
       await page.getByRole('img', { name: 'Browser capture' }).click()
       const dialog = page.getByRole('dialog')

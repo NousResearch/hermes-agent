@@ -24,6 +24,7 @@ import { useRoutinesCopy } from './routines-copy'
 import { RoutineGroups } from './routines-panel'
 import {
   $routineSelection,
+  $routineSheet,
   closeRoutineSheet,
   openRoutineSheet,
   refOf,
@@ -60,9 +61,17 @@ function useListOnNextVisit() {
     clearTimeout(pendingListReset)
 
     return () => {
+      // A link can set the next visit's sheet or selection before that visit mounts.
+      const selection = $routineSelection.get()
+      const sheet = $routineSheet.get()
       pendingListReset = setTimeout(() => {
-        selectRoutine(null)
-        closeRoutineSheet()
+        if ($routineSelection.get() === selection) {
+          selectRoutine(null)
+        }
+
+        if ($routineSheet.get() === sheet) {
+          closeRoutineSheet()
+        }
       })
     }
   }, [])

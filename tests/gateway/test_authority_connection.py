@@ -26,7 +26,7 @@ async def test_repeated_resume_and_close_preserve_only_live_memberships(tmp_path
         request = {'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}}
         for connection in (first, peer, first, first):
             result = (await connection.dispatch(request))['result']
-            assert result['info'] == {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+            assert result['info'] == {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL, 'turn_started_at': None}
         members = authority.sessions['s'].subscribers
         assert len(members) == 2
         await first.close()
@@ -198,6 +198,30 @@ async def test_a_sqlite_failure_keeps_the_wire_error_and_logs_its_cause(tmp_path
         assert any('session.storage_probe storage failure for profile=test session_id=' in record.getMessage()
                    and 'database is locked' in record.getMessage() for record in caplog.records)
         assert 'sqlite3.OperationalError: database is locked' in caplog.text
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_full_disk_is_named_beside_the_retryable_wire_error(tmp_path):
+    """``storage_unavailable`` alone made the CLI blame the model connection. The reason stays (clients
+    retry on it); ``cause`` tells them what to say."""
+    db = storage_handle(tmp_path)
+    try:
+        epoch = db.runtime.begin_epoch(instance_id='test')
+        authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test',
+                                     persistence=db, epoch=epoch)
+
+        class Connection(AuthorityConnection):
+            def handlers(self):
+                async def write(ref, params):
+                    raise sqlite3.OperationalError('database or disk is full')
+                return {'session.full_disk_probe': write}
+
+        connection = Connection(authority, object(), {'user_id': 'human'})
+        reply = await connection.dispatch({'id': 9, 'method': 'session.full_disk_probe', 'params': {}})
+        assert reply['error'] == {'code': 5001, 'message': 'storage_unavailable',
+                                  'data': {'reason': 'storage_unavailable', 'cause': 'disk_full'}}
     finally:
         db.close()
 

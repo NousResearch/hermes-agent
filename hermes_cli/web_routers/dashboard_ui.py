@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_deps import late
 from hermes_cli.config import cfg_get
-from hermes_cli.web_routers._common import config_scoped_to_thread
+from hermes_cli.web_routers._common import config_scoped_to_thread, config_write_allowed_or_409
 from hermes_cli.web_server_dashboard import (
     _BUILTIN_DASHBOARD_THEMES, _discover_user_themes, _invalidate_plugins_hub_cache, _merged_plugins_hub,
     _plugin_consent_withheld,
@@ -43,6 +43,7 @@ _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_pro
 def _set_dashboard_key(key: str, value, profile: Optional[str] = None) -> None:
     """Write ``dashboard.<key>`` to the profile's config.yaml under the config mutation lock."""
     with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+        config_write_allowed_or_409(f"save dashboard {key}")
         config = load_config()
         if "dashboard" not in config:
             config["dashboard"] = {}
@@ -277,10 +278,11 @@ async def post_agent_plugin_enable(request: Request, name: str):
 
 
 @router.post("/api/dashboard/agent-plugins/{name:path}/disable")
-async def post_agent_plugin_disable(request: Request, name: str):
+async def post_agent_plugin_disable(request: Request, name: str, force: bool = False):
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
-    return await _named_plugin_action(request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=False),
-                                      "Disable failed.", rescan=False)
+    return await _named_plugin_action(
+        request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=False, force=force),
+        "Disable failed.", rescan=False)
 
 
 @router.post("/api/dashboard/agent-plugins/{name:path}/update")
@@ -301,9 +303,10 @@ async def post_agent_plugin_update(request: Request, name: str):
 
 
 @router.delete("/api/dashboard/agent-plugins/{name:path}")
-async def delete_agent_plugin(request: Request, name: str):
+async def delete_agent_plugin(request: Request, name: str, force: bool = False):
     from hermes_cli.plugins_cmd import dashboard_remove_user_plugin
-    return await _named_plugin_action(request, name, dashboard_remove_user_plugin, "Remove failed.", rescan=True)
+    return await _named_plugin_action(request, name, lambda n: dashboard_remove_user_plugin(n, force=force),
+                                      "Remove failed.", rescan=True)
 
 
 @router.post("/api/dashboard/agent-plugins/activate")
@@ -351,6 +354,7 @@ async def put_plugin_providers(request: Request, body: _PluginProvidersPutBody,
         # serving profile), these two keys are per-profile settings — `memory.provider` is the
         # same key PUT /api/memory/provider scopes — so they follow ``?profile=``.
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+            config_write_allowed_or_409("save plugin provider settings")
             if body.memory_provider is not None:
                 memory_provider = _normalize_memory_provider_name(body.memory_provider)
                 # Readiness resolves through load_config(); inside the scope so the answer is
@@ -374,6 +378,7 @@ async def post_plugin_visibility(request: Request, name: str, body: _PluginVisib
 
     def _run():
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+            config_write_allowed_or_409(f"save plugin visibility for {name}")
             config = load_config()
             if "dashboard" not in config or not isinstance(config.get("dashboard"), dict):
                 config["dashboard"] = {}

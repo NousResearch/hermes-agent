@@ -16,7 +16,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
 
 import { groupAdvertisedMethods, groupExecutionMode, offersGroupMethod } from './canonical-group-capabilities'
 import { CANONICAL_GROUP_CAPABILITIES, STANDALONE_GROUP_CAPABILITIES } from './canonical-group-contract-test-utils'
-import { actCanonicalGroup, canonicalGroupRequest, createCanonicalGroup, discoverCanonicalGroups } from './canonical-groups'
+import { actCanonicalGroup, canonicalGroupRequest, canonicalGroupRoster, createCanonicalGroup, discoverCanonicalGroups } from './canonical-groups'
 import type { CanonicalPendingAction } from './canonical-groups'
 
 beforeEach(() => {
@@ -187,4 +187,23 @@ it('classifies both gateway surfaces by their driver and offers only the methods
   // No method list keeps every control; an unanswered read offers none yet.
   expect(offersGroupMethod(groupAdvertisedMethods({ driver: true }), 'groups.discard')).toBe(true)
   expect(offersGroupMethod(undefined, 'groups.discard')).toBe(false)
+})
+
+it('disambiguates transitive 3-way local handle swaps and bounds 129-char handles', () => {
+  const route = { connectionId: 'local', profile: 'default' }
+  const threeWay = canonicalGroupRoster(route, [
+    { connectionId: 'local', handle: 'helper', name: 'coder' },
+    { connectionId: 'local', handle: 'helper', name: 'writer' },
+    { connectionId: 'local', handle: 'coder', name: 'helper' }
+  ])
+
+  expect('roster' in threeWay && threeWay.roster.map(member => member.handle)).toEqual(['coder', 'writer', 'helper'])
+
+  const longTitle = 'a'.repeat(129)
+  const bounded = canonicalGroupRoster(route, [
+    { connectionId: 'local', handle: longTitle, name: 'default' },
+    { connectionId: 'local', handle: 'research', name: 'research' }
+  ])
+
+  expect('roster' in bounded && bounded.roster.map(member => member.handle)).toEqual(['hermes', 'research'])
 })

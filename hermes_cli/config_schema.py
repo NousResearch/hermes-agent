@@ -358,8 +358,15 @@ class FallbackSection(SectionSchema):
             min_value=0,
             hint="Set fallback.min_switch_reset_seconds to a non-negative number (0 disables).",
         ),
+        FieldSpec(
+            "on_usage_window",
+            False,
+            FieldKind.BOOL,
+            hint="Set fallback.on_usage_window to true or false.",
+        ),
     )
     min_switch_reset_seconds: float
+    on_usage_window: bool
 
 
 class DatabaseSection(SectionSchema):
@@ -417,9 +424,21 @@ class RuntimeSection(SectionSchema):
             min_value=0,
             hint="Set runtime.malloc_arena_max to a non-negative integer, false, or null.",
         ),
+        FieldSpec(
+            "disk_reserve_mb",
+            16,
+            FieldKind.INT,
+            nullable=True,
+            false_as_none=True,
+            strict_type=True,
+            invalid_value=None,
+            min_value=0,
+            hint="Set runtime.disk_reserve_mb to a non-negative integer, false, or null.",
+        ),
     )
     nofile_soft_limit: Optional[int]
     malloc_arena_max: Optional[int]
+    disk_reserve_mb: Optional[int]
 
 
 class SessionSection(SectionSchema):

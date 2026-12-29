@@ -1,8 +1,10 @@
 import { type RefObject, useEffect } from 'react'
 
+import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { $petMotion, $petRoamDir, type PetState } from '@/store/pet'
 
+import { clampPetPoint } from './pet-bounds'
 import { chooseMove, dwellMs, PAUSE_DWELL, pickStrollTarget } from './roam-behavior'
 import {
   GROUND_EPS,
@@ -115,7 +117,8 @@ export function usePetRoam({
 
     // Seed from the live DOM rect so we resume from wherever the pet actually is
     // (after a drag, reclamp, or activity pause) rather than a stale closure.
-    const rect = el.getBoundingClientRect()
+    // `layoutRect` yields the same layout CSS px that `position: fixed` left/top use.
+    const rect = layoutRect(el)
     const cur: Point = { x: rect.left, y: rect.top }
 
     let phase: Phase = 'pause'
@@ -136,9 +139,15 @@ export function usePetRoam({
     let jumpFromY = 0
     let jumpElapsed = 0
 
+    // Every DOM write goes through the clamp, so a viewport that shrank under a
+    // stale `cur` (app zoom) can never park the sprite off-screen between resyncs.
     const applyDom = () => {
-      el.style.left = `${cur.x}px`
-      el.style.top = `${cur.y}px`
+      const point = clampPetPoint(cur.x, cur.y, petW, petH, topInset)
+
+      cur.x = point.x
+      cur.y = point.y
+      el.style.left = `${point.x}px`
+      el.style.top = `${point.y}px`
     }
 
     // One chokepoint for the wander signals: the pose (drives `$petState`) and
@@ -191,6 +200,24 @@ export function usePetRoam({
       }
 
       raf = window.requestAnimationFrame(step)
+    }
+
+    // An Electron webFrame zoom shrinks/grows the layout viewport in place, and a
+    // Webapp CSS-zoom change rescales it without moving the element; `cur` is a
+    // snapshot from before either. Re-seed from the live box (layout px), clamp,
+    // and replan — otherwise the next walk/fall writes the old, now-off-screen
+    // coordinates straight back and the pet vanishes (#165956).
+    const resyncToViewport = () => {
+      const live = layoutRect(el)
+
+      cur.x = live.left
+      cur.y = live.top
+      pendingHop = null
+      targetLedge = null
+      applyDom()
+      phase = 'pause'
+      pauseUntil = performance.now() + DROP_SETTLE_MS
+      schedule(performance.now())
     }
 
     const handleVisibilityChange = () => {
@@ -293,7 +320,7 @@ export function usePetRoam({
       // Yield to a drag: track the pet so we resume from the drop point, and
       // reset the idle beat so it doesn't bolt the instant it's let go.
       if (isInteracting()) {
-        const live = el.getBoundingClientRect()
+        const live = layoutRect(el)
         cur.x = live.left
         cur.y = live.top
         phase = 'pause'
@@ -382,11 +409,15 @@ export function usePetRoam({
     }
 
     pauseController = createRendererLoopPauseController(handleVisibilityChange)
+    window.addEventListener('resize', resyncToViewport)
+    const stopZoom = onBrowserZoomSettled(resyncToViewport)
     schedule()
 
     return () => {
       stopped = true
       clearScheduled()
+      window.removeEventListener('resize', resyncToViewport)
+      stopZoom()
       pauseController?.dispose()
       signal(null, 0)
       // Hand the final position back to React so its `style` matches the DOM once

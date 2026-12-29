@@ -326,6 +326,7 @@ export interface RewindOverlay {
   onFork: (target: RewindTarget) => void
   /** Cut back to just before `target` and send `text` (the armed edit's send). */
   onSubmit: (target: RewindTarget, edit: RewindSubmission | string) => void
+  onComposerEnter: () => void
   /** A printable key that is not a browse key: browsing closes and the key is typed into the composer. */
   onType: (text: string) => void
   /** Text pasted while browsing: browsing closes and it is pasted into the composer. */
@@ -424,6 +425,7 @@ export type MaybePromise<T> = Promise<T> | T
 export interface ComposerActions {
   /** Paste text at the end of the draft as a composer paste would (collapse, path and image detection). */
   appendPaste: (text: string) => Promise<void>
+  submitAfterPaste: () => void
   /** Type text at the end of the draft, after any `appendPaste` still resolving. */
   appendText: (text: string) => void
   /** Pull an image off the system clipboard in as a token. */
@@ -462,6 +464,8 @@ export interface ComposerActions {
 }
 
 export interface ComposerRefs {
+  inputGeneration: MutableRefObject<number>
+  deferRestoreSubmit: MutableRefObject<null | ((value: string) => boolean)>
   historyDraftRef: MutableRefObject<string>
   historyRef: MutableRefObject<string[]>
   queueEditRef: MutableRefObject<null | number>
@@ -514,8 +518,12 @@ export interface InputHandlerContext {
   actions: InputHandlerActions
   composer: {
     actions: ComposerActions
+    /** Live TextInput buffer ref, updated synchronously on every keystroke before deferred flushes. */
+    liveInputRef?: MutableRefObject<string>
     refs: ComposerRefs
     state: ComposerState
+    /** The next-prompt ghost painted in the composer (`paintedPromptSuggestion`), or null. */
+    suggestion?: null | string
   }
   gateway: GatewayServices
   terminal: {
@@ -603,6 +611,7 @@ export interface SlashHandlerContext {
     attachClipboardImage: () => void
     attachImagePath: (path: string) => Promise<void> | void
     appendPaste: ComposerActions['appendPaste']
+    submitAfterPaste: ComposerActions['submitAfterPaste']
     appendText: ComposerActions['appendText']
     attachImagePaths: ComposerActions['attachImagePaths']
     enqueue: ComposerActions['enqueue']
@@ -650,7 +659,7 @@ export interface SlashHandlerContext {
 }
 
 export interface AppLayoutActions {
-  answerApproval: (choice: string) => void
+  answerApproval: (choice: string, include?: number[]) => void
   answerApprovalTell: (text: string) => void
   answerClarifyQuestion: (qid: string, answer: string) => void
   answerSecret: (value: string) => void
@@ -677,12 +686,16 @@ export interface AppLayoutComposerProps {
   handleTextPaste: (event: PasteEvent) => MaybePromise<ComposerPasteResult | null>
   input: string
   inputBuf: string[]
+  /** Live TextInput buffer ref shared with global key handlers (same-read typing vs Tab/Right). */
+  liveInputRef?: MutableRefObject<string>
   pagerPageSize: number
   /** null = no paste chip in the composer; else whether one is expanded for editing. */
   pasteHint: null | 'collapse' | 'expand'
   queueEditIdx: null | number
   queuedDisplay: string[]
   submit: (value: string) => void
+  /** The next-prompt ghost to paint in the empty composer, or null. */
+  suggestion?: null | string
   updateInput: StateSetter<string>
   voiceRecordKey: ParsedVoiceRecordKey
 }
@@ -724,8 +737,10 @@ export interface AppOverlaysProps {
   cols: number
   compIdx: number
   completions: CompletionItem[]
-  onApprovalChoice: (choice: string) => void
+  onApprovalChoice: (choice: string, include?: number[]) => void
   onApprovalTell: (text: string) => void
+  /** Text typed while a job suggestion has the keys: it goes to the composer. */
+  onApprovalType: (text: string) => void
   onClarifyCancel: () => void
   onClarifyQuestionAnswer: (qid: string, value: string) => void
   onActiveSessionSelect: (sessionId: string) => void
@@ -753,3 +768,6 @@ export interface AppOverlaysProps {
 export type ComposerToken =
   | { index: number; kind: 'image'; label: string; path: string; mime?: string; text?: undefined }
   | { index?: undefined; kind: 'paste'; label: string; path?: string; text: string }
+  /** An audio file or video: queued by `media.attach` (standalone gateway), or staged with its `mime` and sent in
+   *  prompt.submit `attachments` like an image (session authority). Like an image, expands to nothing. */
+  | { index?: undefined; kind: 'media'; label: string; media: 'audio' | 'video'; path: string; mime?: string; text?: undefined }

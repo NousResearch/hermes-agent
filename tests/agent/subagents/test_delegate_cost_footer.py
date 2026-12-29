@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
-"""Per-delegation cost in the serialized result entry.
+"""A subagent's estimated cost stays inside Hermes.
 
-Each entry in the results array returned to the parent model should
-carry the child's spend (cost_usd + cost_status) so the model can see
-what each delegation cost — previously the cost was only folded into
-the parent session total and stripped from the entry.
-
-The parent rollup (session_estimated_cost_usd fold via _child_cost_usd)
-must stay unchanged, and the internal _child_cost_usd field must still
-be stripped before serialization.
-
-Inspired by: Perplexity Agent API result shape (idea-level)
+The parent model gets the child's token counts, never a dollar figure: the estimate reads 0 when the
+price is unknown. The spend still folds into the parent session total through the internal
+_child_cost_usd field, which is stripped before serialization.
 """
 
 import json
@@ -72,15 +65,12 @@ class TestCostInResultEntry(unittest.TestCase):
             )
         return parent, result
 
-    def test_entry_carries_cost_usd_and_status(self):
-        child = _make_mock_child(cost=0.1234567, cost_status="estimated")
-        _, result = self._run(child)
-        entry = result["results"][0]
-        self.assertIn("cost_usd", entry)
-        self.assertAlmostEqual(entry["cost_usd"], 0.123457, places=6)
-        self.assertEqual(entry["cost_status"], "estimated")
-
-
+    def test_entry_carries_tokens_and_no_cost(self):
+        for cost, status in ((0.1234567, "estimated"), (0.0, "unknown")):
+            _, result = self._run(_make_mock_child(cost=cost, cost_status=status))
+            entry = result["results"][0]
+            self.assertEqual(entry["tokens"], {"input": 100, "output": 50})
+            self.assertFalse({"cost_usd", "cost_status"} & set(entry))
 
     def test_internal_child_cost_field_still_stripped(self):
         child = _make_mock_child(cost=0.25)
@@ -99,10 +89,5 @@ class TestCostInResultEntry(unittest.TestCase):
     def test_non_numeric_child_cost_degrades_to_zero(self):
         child = _make_mock_child(cost=0.0)
         child.session_estimated_cost_usd = "not-a-number"
-        _, result = self._run(child)
-        entry = result["results"][0]
-        self.assertEqual(entry["cost_usd"], 0.0)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        parent, _ = self._run(child)
+        self.assertEqual(parent.session_estimated_cost_usd, 0.0)

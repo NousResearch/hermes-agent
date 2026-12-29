@@ -1,28 +1,74 @@
 """Display and heartbeat phase of the request-local streaming monitor.
 
 Also holds the stale-kill follow-up (re-arm, abandon a wedged worker, stop claiming liveness
-for a wedged inline call) and the shared "no visible text was delivered" check
-(``_forget_invisible_deltas``) used by the error and abandon paths.
+for a wedged inline call), the shared "no visible text was delivered" check
+(``_forget_invisible_deltas``) used by the error and abandon paths, the non-streaming
+unmask probe the error path reissues once the failed attempt's receipt is booked, and the
+caller-owned usage receipts of attempts (and probe replies) the loop never receives.
 """
 
 import contextlib
 import logging
 import time
+from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import urlsplit
 
 from agent import chat_completion_wait_notice as wn
+from agent.message_sanitization import normalize_finish_reason
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
 from agent.sleep_clock import SleepWatch
+from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
+from agent.usage_pricing import has_chat_usage_counts
+from hermes_constants import PARTIAL_STREAM_STUB_ID
 logger = logging.getLogger(__name__)
 
 # Kills of one dispatched attempt whose worker never unwinds before the monitor gives up on it.
 _STALE_ABANDON_KILLS = 3
 
 
+@dataclass(frozen=True)
+class ProbeReceiptKey:
+    """Held-receipt key of the unmask probe's reply. Never equal to an int stream-attempt id;
+    ``attempt`` is the failed attempt that triggered the probe, kept across a caller handoff."""
+    attempt: int
+
+
+ReceiptKey = int | ProbeReceiptKey
+
+
+def _cch():
+    """The helpers module, read at call time (it imports this one): its functions stay the patch targets."""
+    from agent import chat_completion_helpers
+    return chat_completion_helpers
+
+
 class StreamingWaitMonitor:
+    # Request state the host (``_StreamingCall``) owns and the monitor's kill/abort paths read.
+    agent: Any
+    api_kwargs: dict
+    clients: Any
+    worker: Any
+    deltas_were_sent: dict
+    stream_attempt_lock: Any
+    stream_attempt_state: dict
+    _attempt_stream_response: Any
+    _monitor_interrupted: dict
+    _request_cancelled: dict
+    _stale_counted_attempts: set
+    result: dict
+    _quiet: Any
+    _replay_final_response: Any
+    _request_route: tuple
+    _receipt_task: str
+    _receipt_lock: Any
+    _ledger_closed: bool
+    _booked_attempts: set
+    _owned_receipts: dict
+    _probe_receipt_key: ProbeReceiptKey | None = None  # set once the unmask probe is decided
     # Stale-kill bookkeeping: consecutive kills of the SAME dispatched attempt, and the error
     # that ends a call whose worker those kills could not unwind.
     _last_killed_attempt = 0
@@ -33,7 +79,91 @@ class StreamingWaitMonitor:
     _liveness_withheld_at = None
     _lifetime = StreamLifetime(0.0)  # opt-in agent.stream_max_lifetime; real clock set when the monitor starts
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
-    _released_attempt = 0  # the attempt the worker's except path last caught (it let go of it)
+    _released_attempt = 0  # attempt currently sleeping in interruptible retry backoff (_wait_stream_retry_backoff)
+
+    # ── caller-owned receipts for metered attempts the loop never receives ──
+
+    def _hold_receipt(self, key: ReceiptKey, trailer: Any) -> None:
+        """Worker side: queue a completed metered attempt for the OWNER thread to book. Never
+        touches the ledger itself; after ``run()`` closed the ledger a late worker's receipt is
+        dropped rather than mutating a later turn."""
+        if self._request_route[1] == "moa" or not has_chat_usage_counts(getattr(trailer, "usage", None)):
+            return
+        duration = time.time() - float((self.clients.diag or {}).get("started_at") or time.time())
+        with self._receipt_lock:
+            if self._ledger_closed:
+                logger.info("Dropping usage receipt of attempt %s: request already finished.", key)
+                return
+            self._owned_receipts[key] = (trailer, duration)
+
+    def _refresh_held_receipt(self, attempt_id: int, chunk: Any, *, active: bool, progress: bool) -> Any:
+        """Hold and return a final receipt: metered trailer or finished choice, then later metered choices.
+        Only a live attempt's non-progress chunk can carry one."""
+        if not active or progress:
+            return None
+        choices, usage = getattr(chunk, "choices", None), getattr(chunk, "usage", None)
+        if not has_chat_usage_counts(usage) or getattr(chunk, "error_type", None) or getattr(chunk, "error_message", None):
+            return None  # counts-less or malformed usage, or an error frame: its finish reason is never read
+        reason = normalize_finish_reason(getattr(choices[0], "finish_reason", None)) if isinstance(choices, list) and choices else None
+        ended = reason.strip() not in ("", "null", "none") if isinstance(reason, str) else bool(reason)  # null-likes are interim
+        if choices != [] and not (isinstance(choices, list) and choices and (attempt_id in self._owned_receipts or ended)):
+            return None  # an interim snapshot, or a choices value that is not a list
+        self._hold_receipt(attempt_id, chunk)
+        return usage
+
+    def _release_returned_receipts(self, response: Any) -> None:
+        """Caller side, under ``_receipt_lock``: the outer loop books returned replies itself, so
+        its held receipt is dropped here — EXCEPT a partial-delivery stub with an unbooked held
+        receipt, which stays held for ``_book_owned_receipts()`` under the immutable dispatch
+        route/task and is stamped with the private sentinel so outer accounting is a no-op
+        while ``response.usage`` stays intact for truncation headroom checks."""
+        current = self.stream_attempt_state["current"]
+        if (
+            getattr(response, "id", None) == PARTIAL_STREAM_STUB_ID
+            and current in self._owned_receipts
+            and current not in self._booked_attempts
+        ):
+            from agent.turn_usage import _USAGE_ALREADY_SETTLED_SENTINEL
+            response._usage_already_settled = _USAGE_ALREADY_SETTLED_SENTINEL
+            if getattr(response, "usage", None) is None:
+                response.usage = self._owned_receipts[current][0].usage
+        else:
+            self._owned_receipts.pop(current, None)
+        probe_key = self._probe_receipt_key
+        held_probe = self._owned_receipts.get(probe_key)
+        if held_probe is not None and held_probe[0] is response:
+            del self._owned_receipts[probe_key]
+
+    def _book_owned_receipts(self) -> None:
+        """Owner side (caller thread): book every held receipt exactly once, priced and queued
+        under the route/task captured at construction, not the live (possibly switched) agent."""
+        while True:
+            with self._receipt_lock:
+                pending = [(i, *r) for i, r in self._owned_receipts.items() if i not in self._booked_attempts]
+                self._owned_receipts.clear()
+                self._booked_attempts.update(r[0] for r in pending)
+            if not pending:
+                return
+            from agent.prompt_cache_clock import requested_cache_tier
+            from agent.turn_usage import record_response_usage
+            route = self._request_route
+            write_tier = (
+                requested_cache_tier(self.api_kwargs, provider=route[1], base_url=route[2],
+                                     api_mode=route[3], model=route[0])
+                if route is not None else None
+            )
+            for _key, trailer, duration in pending:
+                try:
+                    record_response_usage(self.agent, trailer, messages=[], api_call_count=0,
+                        api_duration=duration, compression_attempts=0, max_compression_attempts=0,
+                        accepted=False, receipt_route=route, receipt_task=self._receipt_task,
+                        receipt_write_tier=write_tier)
+                except Exception:
+                    logger.debug("Booking a discarded stream usage receipt failed", exc_info=True)
+
+    def _has_held_receipt(self) -> bool:
+        with self._receipt_lock:
+            return any(i not in self._booked_attempts for i in self._owned_receipts)
 
     def _claims_liveness(self) -> bool:
         since = self._liveness_withheld_at
@@ -60,7 +190,7 @@ class StreamingWaitMonitor:
         the monitor stops touching activity and the owner's inactivity watchdog ends it."""
         with self.stream_attempt_lock:
             attempt = int(self.stream_attempt_state["current"])
-        if attempt == self._released_attempt:  # retry backoff: the worker is not stuck in it
+        if attempt == self._released_attempt:  # retry backoff: only set during _wait_stream_retry_backoff
             return False
         rekill = bool(attempt) and attempt == self._last_killed_attempt
         self._last_killed_attempt = attempt
@@ -96,6 +226,108 @@ class StreamingWaitMonitor:
             self.deltas_were_sent["yes"] = False
             self.first_delta_fired["done"] = False
         return tool_in_flight
+
+    def _issue_unmask_probe(self, e: Exception) -> bool:
+        """Send the non-streaming probe for a pre-delta stream 5xx (gates and booking: the
+        host's ``_unmask_server_error_with_nonstreaming``). The stale check is suspended for
+        its duration (the probe has its own watchdog). True = handled; False = propagate ``e``."""
+        h = _cch()
+        if self._request_cancelled["value"] or self.agent._interrupt_requested:
+            raise InterruptedError("Agent interrupted before stream unmask probe")
+        if self._route_switched_under_request():  # ty: ignore[missing-attribute]
+            return False
+        probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
+        stale_timeout = self._stream_stale_timeout
+        self._stream_stale_timeout = float("inf")  # no chunks arrive during the probe
+        stamped = {"done": False}
+        held = {"done": False}
+        retired = {"done": False}
+        sent_at: dict = {"t": None}  # provider send time, written by whichever thread dispatches
+
+        def _stamp(sent: bool = False) -> None:
+            now = time.monotonic()
+            if sent and sent_at["t"] is None:
+                sent_at["t"] = now
+            if not stamped["done"]:
+                self.agent._stream_5xx_probe_ts = now
+                stamped["done"] = True
+
+        def _before_dispatch(commit: bool) -> None:
+            if retired["done"]:
+                raise TimeoutError("Stream unmask probe retired before provider send")
+            if self._request_cancelled["value"] or self.agent._interrupt_requested:
+                raise InterruptedError("Agent interrupted before stream unmask probe")
+            if self._route_switched_under_request():  # ty: ignore[missing-attribute]
+                raise h._RouteSwitchedRetryAbort(e)
+            if commit:
+                _stamp(sent=True)
+
+        def _after_response(probe_resp) -> None:
+            if self._probe_receipt_key is not None and not held["done"]:
+                self._hold_receipt(self._probe_receipt_key, probe_resp)
+                held["done"] = True
+
+        guard_tok = h._NONSTREAM_DISPATCH_HOOKS.set((_before_dispatch, _after_response))
+        self._probe_in_flight = True
+        try:
+            probe = h.interruptible_api_call(self.agent, probe_kwargs)
+            _stamp()
+        except h._RouteSwitchedRetryAbort:
+            return False
+        except (KeyboardInterrupt, InterruptedError):
+            raise  # the outer handler routes user interrupts; never swallow them
+        except Exception as probe_err:
+            h.logger.debug("Non-streaming probe failed while diagnosing a streaming 5xx", exc_info=True)
+            probe_status = h._extract_status_code(probe_err)
+            if probe_status is not None and probe_status < 500:
+                # The provider's REAL validation error beats the opaque 5xx.
+                h.logger.info("Non-streaming unmask probe surfaced the underlying error: %s", probe_err)
+                self.result["error"] = probe_err
+                return True
+            h.logger.info("Non-streaming unmask probe failed: %s", probe_err)
+            return False
+        finally:
+            self._probe_in_flight = False
+            retired["done"] = True  # before reading sent_at: a retired dispatch can no longer commit
+            h._NONSTREAM_DISPATCH_HOOKS.reset(guard_tok)
+            self._stream_stale_timeout = stale_timeout
+            self._open_probe_clock(sent_at["t"])
+        # Hold the paid reply BEFORE the replay callbacks: an interrupt or failure there discards
+        # it and the caller books it; ``run()`` drops the hold when it returns this reply.
+        if self._probe_receipt_key is not None and not held["done"]:  # None on a partially built call
+            self._hold_receipt(self._probe_receipt_key, probe)
+            held["done"] = True
+        if self._request_cancelled["value"] or self.agent._interrupt_requested:
+            raise InterruptedError("Agent interrupted during stream unmask probe")
+        h.logger.info("Streaming 5xx re-issued non-streaming successfully for %s/%s "
+                      "(not latched: the 5xx may be transient).",
+                      self.agent.provider or "unknown", self.agent.model or "unknown")
+        self._quiet(self.agent._buffer_status,
+                    "⚠  Streaming failed with a provider server error; the non-streaming retry succeeded.")
+        try:
+            # The failed attempt already emitted its terminal on_stream_end(finished=False),
+            # so the recovered delivery opens and closes its OWN stream pair — consumers must
+            # never see deltas after that error event.
+            h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
+        except Exception as replay_err:
+            # A response we cannot replay must not escape into _call()'s except block.
+            h.logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
+            return False
+        # The replay is display-only: the loop gets the probe object itself, the one its held
+        # receipt names, so ``run()`` relinquishes that hold exactly when it returns this reply.
+        self.result["response"] = probe
+        return True
+
+    def _open_probe_clock(self, sent_at: float | None) -> None:
+        """Time the probe as its own attempt, from its provider send. Only a dispatched probe counts, and the
+        clock opens here, on the thread that replays it (the dispatch may run on a pool worker): this thread
+        must own the clock its replay stamps. A cancelled or abandoned call opens none (a newer attempt may
+        own ``agent._api_timing``)."""
+        if sent_at is None or self._request_cancelled["value"] or self.agent._interrupt_requested:
+            return
+        clock = api_timing_owned_start(self.agent)
+        if isinstance(clock, dict):
+            clock["send"] = sent_at
 
     def _abandon_wedged_worker(self, elapsed: float, attempt: int, kind: str) -> None:
         """Like the /stop path, leave the (daemon) worker behind and end this call with a
@@ -211,11 +443,11 @@ class StreamingWaitMonitor:
         abort the request-local client) so the retry loop or the partial-delivery continuation
         takes over. Never counted in the cross-turn stale breaker: the provider WAS responding,
         and a streak of cap kills would refuse the next healthy request with nothing sent."""
-        if not self._lifetime.cap or self._call_done.is_set():  # off (the default) or call over
+        if not self._lifetime.cap or self._call_done.is_set() or getattr(self, "_probe_in_flight", False):  # off, call over, or unmask probe active
             return
         with self.stream_attempt_lock:
             attempt = int(self.stream_attempt_state["current"])
-        # A released attempt (retry backoff) has no stream left to cut.
+        # A released attempt (only set while sleeping in _wait_stream_retry_backoff) has no stream left to cut.
         elapsed = self._lifetime.exceeded(attempt) if attempt and attempt != self._released_attempt else None
         if elapsed is None:
             return
@@ -261,16 +493,19 @@ class StreamingWaitMonitor:
 
     def _poll_until_done(self) -> None:
         _HEARTBEAT_INTERVAL = 30.0  # seconds between gateway activity touches
-        self._mon = SimpleNamespace(
-            last_heartbeat=time.time(), last_load_poll=0.0,
-            load_notice_shown=False, load_notice_misses=0, wait_notice_started_ts=None,
-            wait_notice=wn.WaitNoticeState(),
-        )
+        rearmed = "_mon" in self.__dict__  # re-entered after a caller-side handoff: same request
+        if not rearmed:
+            self._mon = SimpleNamespace(
+                last_heartbeat=time.time(), last_load_poll=0.0,
+                load_notice_shown=False, load_notice_misses=0, wait_notice_started_ts=None,
+                wait_notice=wn.WaitNoticeState(),
+            )
         _is_local_base = is_local_server(self.agent.base_url, self.agent.provider)
         # Only a server on this machine sleeps with it; a remote one kept working (or died).
         sleep_watch = (SleepWatch(interval=0.3) if self.agent.base_url
                        and is_loopback_host(urlsplit(self.agent.base_url).hostname) else None)
-        self._lifetime = StreamLifetime(resolve_stream_max_lifetime(self._stream_stale_timeout))
+        if not rearmed:  # one lifetime clock per request, as when retries stayed on one worker
+            self._lifetime = StreamLifetime(resolve_stream_max_lifetime(self._stream_stale_timeout))
         logger.debug("stream watchdog armed: stale=%.0fs cap=%.0fs model=%s", self._stream_stale_timeout,
                      self._lifetime.cap, self.api_kwargs.get("model", "unknown"))
         while not self._call_done.is_set():
@@ -300,3 +535,134 @@ class StreamingWaitMonitor:
                 self._abort_for_interrupt(_stale_elapsed)
                 return
 
+    def _resolve_stale_timeout(self) -> None:
+        """Set ``_stream_stale_timeout``. Local endpoints (unless a stale timeout is set) get
+        long but FINITE patience — 900s / ``agent.local_stream_stale_timeout`` /
+        HERMES_LOCAL_STREAM_STALE_TIMEOUT — an infinite one stalled sessions on a
+        crashed endpoint forever. Cloud values scale with context size and are
+        floored for known reasoning models (else BrokenPipeError from the gateway)."""
+        # Presence, not value: an explicit 180 is the operator's deadline, not the unset default.
+        # A default the provider's profile declares replaces the local ceiling, which the user can still set.
+        if (not _cch()._stream_stale_timeout_is_explicit(self.agent)
+                and _cch().waits_like_local(self.agent.base_url, self.agent.provider)
+                and _cch().get_provider_default_stale_timeout(self.agent.provider, local=True) is None):
+            self._stream_stale_timeout = _cch()._local_stream_stale_timeout_default()
+            logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
+                self.agent.base_url, self._stream_stale_timeout)
+            return
+        self._stream_stale_timeout = _cch()._cloud_stale_timeout_for(self.agent, self.api_kwargs)
+
+    def _cancel_current_stream_attempt(self, reason: str) -> None:
+        with self.stream_attempt_lock:
+            current = int(self.stream_attempt_state["current"])
+            if current:
+                self.stream_attempt_state["cancelled"].add(current)
+        if current:
+            logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
+
+    def _shutdown_stale_attempt_socket(self, response: Any) -> None:
+        """Best-effort ``shutdown()`` on the killed attempt's socket (monitor thread).
+
+        The pool sweep in ``close_once`` can miss a connection that is checked
+        out for the in-flight body read. ``shutdown(SHUT_RDWR)`` is FD-safe
+        from any thread — it wakes the owner's ``recv`` without releasing the
+        descriptor — so the worker unwinds and releases its own response on
+        the owner thread (``_call``'s ``except``/``finally``). Never
+        ``close()`` here: releasing a live TLS descriptor from a stranger
+        thread lets the kernel recycle it under the owner's SSL BIO, which is
+        exactly what the shutdown-only rule in ``_abort_request_slot_client``
+        forbids (it covers request-local clients too, #30858).
+        """
+        if response is None or response is not self._attempt_stream_response:
+            return
+        try:
+            from agent.agent_runtime_helpers import _shutdown_socket, _socket_from_response
+            sock = _socket_from_response(response)
+            if sock is not None:
+                _shutdown_socket(sock)
+                logger.info("Shut down the stale stream's socket to unblock the reader "
+                            "(attempt superseded; model=%s).", self.api_kwargs.get("model", "unknown"))
+                return
+            logger.debug("Stale stream socket shutdown found no socket; pool sweep is the only abort")
+        except Exception:
+            logger.debug("Stale stream socket shutdown failed", exc_info=True)
+
+    def _uncounted_stale_attempt(self) -> int:
+        """The started attempt the circuit breaker (see ``_stale_streak()``) has not counted
+        yet, else 0. Like the non-streaming and inline watchdogs, each attempt counts once:
+        the stale timer re-fires every window while the worker has not dispatched yet or is
+        still unwinding a kill, and none of those re-kills is another unresponsive attempt."""
+        with self.stream_attempt_lock:
+            attempt = int(self.stream_attempt_state["current"])
+        return 0 if attempt in self._stale_counted_attempts else attempt
+
+    def _count_stale_attempt(self) -> None:
+        attempt = self._uncounted_stale_attempt()
+        if attempt:
+            self._stale_counted_attempts.add(attempt)
+            _cch()._bump_stale_streak(self.agent)
+
+    def _kill_stale_stream(self, elapsed: float) -> None:
+        """SSE pings but no chunks: cancel the attempt and abort the request-local
+        client so the retry loop opens a fresh one. The shared client is never
+        closed from this (stranger) thread — earlier stale-killed workers may
+        still be unwinding SSL BIOs (FD-recycle corruption); the OpenAI primary
+        is replaced lazily."""
+        _est_ctx = _cch().estimate_request_context_tokens(self.api_kwargs)
+        logger.warning(
+            "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
+            elapsed, self._stream_stale_timeout, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
+        )
+        self.agent._buffer_diagnostic_status(
+            f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
+            f"context: ~{_est_ctx:,} tokens). Reconnecting...")
+        # Captured BEFORE the cancel/abort: the pool sweep can miss a checked-out
+        # connection, so shut down the killed attempt's own socket too — still
+        # shutdown-only, never close (see the helper).
+        _killed_response = self._attempt_stream_response
+        with contextlib.suppress(Exception):
+            self._cancel_current_stream_attempt("stale_stream_kill")
+            self.clients.close_once("stale_stream_kill")
+        self._shutdown_stale_attempt_socket(_killed_response)
+        self._count_stale_attempt()
+        self._rearm_or_abandon_after_kill(elapsed)
+
+    def _abort_for_interrupt(self, stale_elapsed: float) -> None:
+        """/stop seen by the monitor: mark cancelled, abort the request-local
+        socket, wait for the worker, flag the interrupt."""
+        # Once per attempt: a stale kill that already counted this attempt wins.
+        attempt = self._uncounted_stale_attempt()
+        if attempt and self._stream_stale_timeout is not None and stale_elapsed <= self._stream_stale_timeout and _cch()._record_interrupted_provider_wait(
+                self.agent, stale_elapsed, response_started=self.deltas_were_sent["yes"]):
+            self._stale_counted_attempts.add(attempt)
+        self._abort_stream_worker()
+        self._monitor_interrupted["yes"] = True
+
+    def _abort_stream_worker(self) -> None:
+        # Mark cancelled BEFORE force-closing so the worker treats the forced
+        # transport error as a cancel, not a network error (#6600).
+        self._request_cancelled["value"] = True
+        logger.debug("Force-closing streaming httpx client due to interrupt (not a network error).")
+        # Same as the stale kill: the pool sweep can miss the connection checked out for the
+        # in-flight body read, so shut down the attempt's own socket too (#98974).
+        _killed_response = self._attempt_stream_response
+        with contextlib.suppress(Exception):
+            self._cancel_current_stream_attempt("stream_interrupt_abort")
+            # Kind-aware: only the request-local socket; the shared _anthropic_client is never closed here.
+            self.clients.close_once("stream_interrupt_abort")
+        self._shutdown_stale_attempt_socket(_killed_response)
+        # Let the worker unwind Relay-managed scopes first; raising first lets
+        # turn teardown race a still-open scope and corrupt the LIFO stack.
+        if self.worker is not None:
+            _cch()._join_worker_for_relay_teardown(self.worker, label="Streaming")
+
+    def _guarded_monitor(self) -> None:
+        try:
+            self._monitor_loop()
+        except BaseException as error:
+            # A failed monitor cannot leave an unobserved retry or a blocked reader.
+            # Inline monitors also have to ferry the original failure to the owner.
+            self._monitor_error = error
+            logger.debug("stream monitor stopped by %s; aborting its worker", type(error).__name__, exc_info=True)
+            # The reconnect backoff polls the cancel flag, so the worker exits without a fixed wait.
+            self._abort_stream_worker()

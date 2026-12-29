@@ -1,0 +1,30 @@
+name: system-details
+title: System Details
+repo: https://github.com/x0mh0x/system-details
+sha: 0501ca0581c1502a39877b092d73c3e39768f6f9
+subdir: hermes-plugin
+description: "Read-only Linux/Fedora system intelligence and diagnostics across six domains (hardware, power, storage, network, security, and system services) with seven conversational tools and a native Hermes Desktop dashboard. Successor to fedora-intelligence. Disclosure — reads local system telemetry (hardware, power, storage, network, security, systemd services, permitted journal entries) from a separate unprivileged sd-daemon systemd user service over a local mode-0600 Unix socket; sd-daemon is installed and started by hand from the author's repository (git clone, pip install, a systemd user unit) outside this catalog pin; the telemetry its tools return enters the model context and so reaches your model provider; sd-daemon stores observation history in your user data directory; defaults to SD_JOURNAL_SCOPE=user_only, so the system journal, SELinux AVC counts, Snapper snapshots, Btrfs chunk allocation and other users' processes are permission-limited; makes no third-party network calls, stores no credentials and makes no changes to the host."
+maintainer: x0mh0x
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/x0mh0x/system-details/blob/0501ca0581c1502a39877b092d73c3e39768f6f9/README.md
+version: "0.1.0"
+readme: true
+platforms: [linux]
+known_issues:
+  - "Requires Linux (Fedora Workstation tested) with the separate unprivileged sd-daemon systemd user service installed and running; without sd-daemon, tools return daemon_offline and the dashboard shows an offline state."
+  - "Read-only by design: system journal, SELinux AVC counts (CAP_AUDIT_READ), Snapper snapshots, Btrfs chunk allocation, and other-UID process attribution are permission_limited under SD_JOURNAL_SCOPE=user_only."
+  - "Desktop dashboard renders inside Hermes Agent Desktop; on CLI/messaging platforms the seven conversational tools work in text as usual."
+capabilities:
+  provides_tools:
+    - sd_get_system_overview
+    - sd_get_domain_health
+    - sd_get_active_incidents
+    - sd_get_incident_detail
+    - sd_get_observations
+    - sd_get_collector_status
+    - sd_investigate
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

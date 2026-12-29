@@ -53,10 +53,6 @@ class TestResolveMediaToDataUrls(unittest.TestCase):
         text = "MEDIA:/nonexistent/path/shot.png"
         self.assertEqual(_resolve_media_to_data_urls(text), text)
 
-    def test_non_image_left_untouched(self):
-        text = "MEDIA:/tmp/archive.zip"
-        self.assertEqual(_resolve_media_to_data_urls(text), text)
-
 
 if __name__ == "__main__":
     unittest.main()

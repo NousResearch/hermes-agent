@@ -9,7 +9,7 @@ def test_signal_cleared_on_entry_between_calls(monkeypatch):
     be None after call 2 because the entry code cleared it. This prevents
     a prior auto-compress lock-skip from causing a subsequent successful
     manual /compress to falsely report 'Compression already in progress'."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     agent = MagicMock()
     agent._cached_system_prompt = ""
@@ -17,6 +17,9 @@ def test_signal_cleared_on_entry_between_calls(monkeypatch):
     agent._memory_manager = None
     agent._build_system_prompt = MagicMock(return_value="sys prompt")
     agent._emit_warning = MagicMock()
+    # A real AIAgent always carries a TodoStore; a MagicMock one would hand the todo fold a MagicMock snapshot.
+    from tools.todo_tool import TodoStore
+    agent._todo_store = TodoStore()
 
     msgs = [
         {"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
@@ -24,7 +27,7 @@ def test_signal_cleared_on_entry_between_calls(monkeypatch):
     ]
 
     monkeypatch.setattr(
-        "agent.conversation_compression._compression_lock_holder",
+        "agent.compaction.conversation_compression._compression_lock_holder",
         lambda a: "pid=test:holder",
     )
 

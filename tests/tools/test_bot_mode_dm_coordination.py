@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import sys
+from types import SimpleNamespace
 
 from bots import live_delivery as live
 from bots import dm_delivery as bot_mode_dm, dm_coordination as coordination
@@ -188,3 +189,16 @@ def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
     # 'mini' goes to the peer (dispatch checks peers first); 'qa' is the local bot named Mini.
     assert coordination.split_targets("mini, qa", sender) == ["mini", "qa"]
     assert coordination.split_targets("qa, Mini, mini/default", sender) == ["qa", "Mini", "mini/default"]
+
+
+def test_a_large_fan_out_reply_stays_within_one_turns_tool_budget(tmp_path, monkeypatch):
+    from bots.dm_delivery import REPLY_COMPLETION_CHARS
+    from tools.results import DEFAULT_TURN_BUDGET_CHARS
+    sizes = []
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery",
+                        lambda *a, **kw: sizes.append(kw["completion_chars"]) or "{}")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    entry = {"command": "true", "label": "@x", "delivery_id": "d"}
+    for count in (1, 5):
+        coordination._start_combined([entry] * count, SimpleNamespace(task_id=None, agent=None))
+    assert sizes == [REPLY_COMPLETION_CHARS, DEFAULT_TURN_BUDGET_CHARS]

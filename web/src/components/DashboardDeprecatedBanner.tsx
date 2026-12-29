@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Info, X } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { en } from "@/i18n/en";
 
 /**
  * `hermes dashboard` is deprecated: one notice above every page, dismissed for the browser session.
@@ -8,8 +9,6 @@ import { useI18n } from "@/i18n";
  * which carries the same wording).
  */
 const STORAGE_KEY = "dashboardDeprecatedBannerDismissed";
-export const DASHBOARD_DEPRECATED_TEXT =
-  "The Web Dashboard is deprecated: the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it. See what a move would do with `hermes gateway migrate --backends --apply --dry-run`.";
 
 function readDismissed(): boolean {
   try {
@@ -41,7 +40,7 @@ export function DashboardDeprecatedBanner() {
     >
       <Info className="h-3.5 w-3.5 shrink-0" />
       <span className="min-w-0 flex-1">
-        {t.app.dashboardDeprecatedBanner ?? DASHBOARD_DEPRECATED_TEXT}
+        {t.app.dashboardDeprecatedBanner ?? en.app.dashboardDeprecatedBanner}
       </span>
       <button
         type="button"

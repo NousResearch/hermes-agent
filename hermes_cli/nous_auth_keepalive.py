@@ -115,6 +115,26 @@ def _entry_state(entry: object) -> dict:
     return {k: getattr(entry, k, None) for k in ("agent_key", "agent_key_expires_at", "agent_key_obtained_at", "scope")}
 
 
+def _report_nous_relogin_required(fallback_detail: str = "Nous Portal sign-in expired.") -> None:
+    """Publish a canonical REFRESH_REJECTED stale notice matching `_inspect_nous`."""
+    from hermes_cli.auth_nous import get_nous_auth_status_local
+    from hermes_cli.provider_auth_health import StaleReason
+    from hermes_cli.provider_auth_monitor import report_provider_auth_failure
+
+    detail = str(get_nous_auth_status_local().get("error") or fallback_detail)
+    report_provider_auth_failure("nous", reason=StaleReason.REFRESH_REJECTED, detail=detail)
+
+
+def _pool_all_dead(pool: object) -> bool:
+    from agent.credential_pool import STATUS_DEAD
+
+    entries_fn = getattr(pool, "entries", None)
+    if not callable(entries_fn):
+        return False
+    entries = list(entries_fn() or ())
+    return bool(entries) and all(getattr(e, "last_status", None) == STATUS_DEAD for e in entries)
+
+
 def _refresh_selected_pool_entry(*, min_key_ttl_seconds: int, min_access_ttl_seconds: Optional[int] = None) -> Optional[bool]:
     """Refresh the current pool entry when stale. True = usable/refreshed; False = pool exists but
     no usable entry; None = no Nous pool.
@@ -134,6 +154,8 @@ def _refresh_selected_pool_entry(*, min_key_ttl_seconds: int, min_access_ttl_sec
         logger.debug("Nous auth keepalive: credential pool selection failed: %s", exc)
         return False
     if entry is None:
+        if _pool_all_dead(pool):
+            _report_nous_relogin_required()
         return False
     if min_access_ttl_seconds is None:
         min_access_ttl_seconds = ACCESS_TOKEN_REFRESH_SKEW_SECONDS
@@ -141,6 +163,8 @@ def _refresh_selected_pool_entry(*, min_key_ttl_seconds: int, min_access_ttl_sec
     key_usable = _agent_key_is_usable(_entry_state(entry), min_key_ttl_seconds)
     if access_expiring or not key_usable:
         if pool.try_refresh_current() is None:
+            if getattr(pool, "peek", lambda: None)() is None and (not pool.has_credentials() or _pool_all_dead(pool)):
+                _report_nous_relogin_required()
             return False
         logger.debug("Nous auth keepalive: refreshed credential pool entry")
     return True
@@ -182,6 +206,7 @@ def refresh_nous_auth_keepalive_once(
         except Exception as exc:
             if isinstance(exc, AuthError) and exc.relogin_required:
                 logger.info("Nous auth keepalive requires re-login: %s", exc)
+                _report_nous_relogin_required(str(exc))
             else:
                 logger.debug("Nous auth keepalive failed: %s", exc)
             return False

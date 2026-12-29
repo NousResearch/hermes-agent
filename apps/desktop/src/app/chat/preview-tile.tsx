@@ -16,6 +16,7 @@ import {
   $developerToolShown,
   DEVELOPER_TOOL_PANEL_WIDTH,
   hiddenByPanelToggle,
+  hideDeveloperToolPanel,
   inDeveloperToolPanel,
   portalPreviewHostPane,
   prepareDeveloperToolPanel
@@ -28,36 +29,41 @@ import {
   $narrowViewport,
   closeTabPane,
   revealTreePane,
+  setTreePaneHidden,
   treePanesWithPrefix
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
-import { translateNow } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
+import { useStoreSelector } from '@/lib/use-session-slice'
+import { $browserPages, type BrowserPage, forgetBrowserPage } from '@/store/browser-pages'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
-  $browserPages,
   $dockedVisiblePreviewTabs,
+  $offscreenPreviewOpen,
   $poppedBrowserTabIds,
   $previewReveal,
   $previewTabs,
   $visiblePreviewTabs,
   adoptPersistedBrowserTab,
-  type BrowserPage,
   closeRightRailTab,
-  forgetBrowserPage,
+  discardDraftAndCloseTab,
   isPreviewSelectionHeld,
   isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
   popOutBrowserTab,
   preferredVisibleTabId,
+  previewTabInAnyProfile,
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
+import { $dirtyPreviewUrls, $pendingPreviewDiscards, dequeuePreviewDiscard } from '@/store/preview-edit'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
@@ -215,7 +221,8 @@ function BrowserTabLabel({ tabId }: { tabId: string }) {
 /** The tab's lead glyph — the same file/tool icon family the file tree and code
  *  fences resolve through, so a `.tsx` peek and its sidebar row agree. */
 function PreviewTabLead({ tabId }: { tabId: string }) {
-  const target = targetFor(tabId)
+  // Subscribed: the tab around it draws again only for its own changes.
+  const target = useStoreSelector($previewTabs, () => targetFor(tabId))
 
   if (!target) {
     return null
@@ -229,7 +236,26 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
     return <ToolIcon className="opacity-70" name="globe" size="0.6875rem" />
   }
 
-  return <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
+  return (
+    <span className="relative flex items-center">
+      <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
+      <PreviewDraftDot tabId={tabId} />
+    </span>
+  )
+}
+
+/** The "modified" dot on a file tab whose spot editor holds an unsaved draft. */
+function PreviewDraftDot({ tabId }: { tabId: string }) {
+  const dirty = useStore($dirtyPreviewUrls)[tabId]
+
+  return dirty ? (
+    <span
+      aria-label={translateNow('preview.unsavedChanges')}
+      className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-ds-warning"
+      data-slot="preview-draft-dot"
+      role="img"
+    />
+  ) : null
 }
 
 const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
@@ -303,6 +329,14 @@ export function watchPreviewTiles(): void {
     rehome()
 
     if (!isSilentPreviewTabUpdate()) {
+      reveal()
+    }
+  })
+  // Registered after the mirror on the same `$dockedVisiblePreviewTabs` atom:
+  // when a previously parked tab enters the tree on focus change, `reveal()`
+  // above ran before the mirror adopted it, so front it once adoption finishes.
+  $dockedVisiblePreviewTabs.listen(() => {
+    if (!isPreviewSelectionHeld() && !isSilentPreviewTabUpdate()) {
       reveal()
     }
   })
@@ -410,16 +444,18 @@ export function watchPreviewTiles(): void {
 const HIDDEN_LIVE_PREVIEW_LIMIT = 8
 
 /** A page (live Browser guest or rendered HTML) whose body must survive
- *  being out of view; a text peek is cheap to re-render. */
+ *  being out of view; a text peek is cheap to re-render. Looked up in every
+ *  profile's rail: switching to another bot's chat swaps the view onto that
+ *  profile, and the page left behind is still an open, hidden tab. */
 function keepsLiveBody(tabId: string): boolean {
-  const target = targetFor(tabId)
+  const target = previewTabInAnyProfile(tabId)?.target
 
   return target?.kind === 'url' || target?.previewKind === 'html'
 }
 
 /** A tab whose session left the screen keeps its live body when it is a page
- *  still open in this profile's rail (`targetFor` reads it) and not popped
- *  out (the pop-out window owns that guest). */
+ *  still open in some profile's rail (`keepsLiveBody` reads them all) and not
+ *  popped out (the pop-out window owns that guest). */
 const retainHiddenPreview = (tabId: string) => keepsLiveBody(tabId) && !$poppedBrowserTabIds.get().has(tabId)
 
 const watchPreviewTileMirror = paneMirror<{ id: string }>({
@@ -430,6 +466,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // Browser's pane leaves the docked tree for good.
   source: $dockedVisiblePreviewTabs,
   retain: retainHiddenPreview,
+  offscreenOpen: $offscreenPreviewOpen,
   retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
   key: tab => tab.id,
   prefix: PREVIEW_TILE_PREFIX,
@@ -441,6 +478,18 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   dir: tab => (existingPreviewAnchor(tab.id) ? 'center' : 'right'),
   anchor: tab => existingPreviewAnchor(tab.id),
   minWidth: '22rem',
+  // A Browser stacked into the tool panel folds with it on a deep sash drag (the left
+  // sidebar's mirror): hide the panel's tools first; alone in a zone of its own, the tile
+  // hides itself — its rail tab still reveals it, and the fold writes no size so it comes
+  // back at its width.
+  dragCollapseBelow: 'var(--developer-tool-panel-collapse-width, 0px)',
+  onDragCollapse: tabId => {
+    const paneId = previewPaneId(tabId)
+
+    if (!hideDeveloperToolPanel(paneId)) {
+      setTreePaneHidden(paneId, true)
+    }
+  },
   // The redesign's tool panel shares one width across its tools (redesign/developer-tool-panel.ts).
   width: () => ($portalShell.get() ? DEVELOPER_TOOL_PANEL_WIDTH : undefined),
   // Below wide the redesign shows a side tool as a sheet over the full-width
@@ -473,21 +522,59 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   lifecycleKeepAlive: keepsLiveBody,
   // The body's own Close (an error state's way out) is the tab's ✕, verbatim.
   render: tabId => <PreviewTilePane onClose={() => closeTabPane(previewPaneId(tabId))} tabId={tabId} />,
-  close: tabId => {
-    const paneId = previewPaneId(tabId)
-    const wasInPanel = inDeveloperToolPanel(paneId)
-    const lastDocked = $dockedVisiblePreviewTabs.get().length <= 1
-
-    forgetBrowserPage(tabId)
-    forgetPreviewConsole(tabId)
-    closeRightRailTab(tabId)
-
-    // A page opened into the side panel must leave a usable panel behind:
-    // closing its last page fronts the pinned Overview rather than an empty
-    // strip (a visible sibling tool stays put).
-    if (wasInPanel && lastDocked && !$developerToolShown.get()) {
-      openOverviewPane()
-      revealTreePane(OVERVIEW_PANE_ID)
-    }
-  }
+  close: tabId => closePreviewTile(tabId, closeRightRailTab)
 })
+
+function closePreviewTile(tabId: string, close: (tabId: string) => void) {
+  const paneId = previewPaneId(tabId)
+  const wasInPanel = inDeveloperToolPanel(paneId)
+  const lastDocked = $dockedVisiblePreviewTabs.get().length <= 1
+
+  close(tabId)
+
+  // A tab holding an unsaved draft stays open until the discard is confirmed.
+  if (targetFor(tabId)) {
+    return
+  }
+
+  forgetBrowserPage(tabId)
+  forgetPreviewConsole(tabId)
+
+  // A page opened into the side panel must leave a usable panel behind:
+  // closing its last page fronts the pinned Overview rather than an empty
+  // strip (a visible sibling tool stays put).
+  if (wasInPanel && lastDocked && !$developerToolShown.get()) {
+    openOverviewPane()
+    revealTreePane(OVERVIEW_PANE_ID)
+  }
+}
+
+/** Mounted once at the shell root: "Discard unsaved changes?" for a preview
+ *  tab whose close was held back because its spot editor has a draft. Cancel
+ *  keeps the tab and the draft; Discard closes the tab and forgets it. */
+export function PreviewDiscardConfirm() {
+  const { t } = useI18n()
+  const pending = useStore($pendingPreviewDiscards)
+  const tabs = useStore($previewTabs)
+  // A queued tab that closed some other way (its session was deleted) is skipped.
+  const tab = pending.map(id => tabs.find(item => item.id === id)).find(Boolean)
+  const tabId = tab?.id ?? null
+
+  return (
+    <ConfirmDialog
+      confirmLabel={t.previewDraft.discardConfirm}
+      description={t.previewDraft.discardBody(tab?.target.label || t.preview.unsavedChanges)}
+      destructive
+      dismissOnConfirm
+      onClose={() => tabId && dequeuePreviewDiscard(tabId)}
+      onConfirm={() => {
+        if (tabId) {
+          dequeuePreviewDiscard(tabId)
+          closePreviewTile(tabId, discardDraftAndCloseTab)
+        }
+      }}
+      open={tabId !== null}
+      title={t.previewDraft.discardTitle}
+    />
+  )
+}

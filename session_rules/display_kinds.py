@@ -44,9 +44,21 @@ def identity_producer(identity: object) -> str | None:
     return parts[0] if isinstance(parts, list) and parts and isinstance(parts[0], str) else None
 
 
+def _is_process_heartbeat_identity(identity: object) -> bool:
+    """True for a 3-part process liveness tick ``["heartbeat", process, event_id]``, distinct from
+    the 4-part scheduled ``/heartbeat`` wake ``["heartbeat", session_id, created_at, fire_count]``."""
+    if not isinstance(identity, str) or not identity.startswith("["):
+        return False
+    try:
+        parts = json.loads(identity)
+    except ValueError:
+        return False
+    return isinstance(parts, list) and len(parts) == 3 and parts[0] == "heartbeat"
+
+
 def is_process_heartbeat_identities(identities: Sequence[object]) -> bool:
     """True iff *identities* is non-empty and every admission identity belongs to a process heartbeat."""
-    return bool(identities) and all(identity_producer(identity) == "heartbeat" for identity in identities)
+    return bool(identities) and all(_is_process_heartbeat_identity(identity) for identity in identities)
 
 
 def is_hidden_notice_row(message: Mapping[str, object]) -> bool:

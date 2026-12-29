@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agent.redaction.cut import CONTEXT_CHARS, clean_cut, hidden_head
+from agent.redaction.cut import CONTEXT_CHARS, _candidates, clean_cut, hidden_head
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +94,21 @@ def _redact(text: str) -> str:
         return redact_sensitive_text(text, force=True) or ""
     except Exception:  # pragma: no cover - core module; never leak on failure
         return "[line withheld: redaction unavailable]"
+
+
+def _split_at(text: str) -> int:
+    """Where to end the first line of *text*: at the cap, else in front of the secret there, else behind it.
+    ``clean_cut`` vouches for the side it keeps only. Both sides are written here, so masking them apart has to
+    give what masking them together gives."""
+    cap = _STREAM_BUFFER_FLUSH_CHARS
+    if len(text) <= cap:
+        return len(text)
+    whole = _redact(text)
+    for keep in ("head", "tail"):
+        for cut in _candidates(text, cap, 0, len(text), keep):
+            if _redact(text[:cut]) + _redact(text[cut:]) == whole:
+                return cut
+    return len(text)
 
 
 def _joined(*parts: str) -> str:
@@ -198,8 +213,7 @@ class LiveTranscriptWriter:
         # Cut the text as it is masked later, on one line: a header's value can stand on the line below its name.
         text = _WHITESPACE_RE.sub(" ", "".join(self._stream_buf))
         while len(text) > keep:
-            cut = (clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="head")
-                   or clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="tail"))
+            cut = _split_at(text[:_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS])
             self.assistant_text(text[:cut])
             text = text[cut:]
         self._stream_buf, self._stream_len = [text] if text else [], len(text)

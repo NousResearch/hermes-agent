@@ -449,6 +449,27 @@ def test_a_streamed_header_value_on_the_line_below_its_name_is_redacted(name, va
     assert f"send {name} ***" in body, "the name and its masked value share a line"
 
 
+_PASSWORD = "Zq7Wx2Er5Ty8Ui1Op4As7Df0Gh3Jk6Lz8Xc1"
+_OPTIONS = [f"opt{i}=val{i}" for i in range(9)]
+
+
+@pytest.mark.parametrize("text", [
+    "a" * (_STREAM_BUFFER_FLUSH_CHARS - 40) + " postgresql://db.example.com/app?" + "&".join(_OPTIONS) + "&password=" + _PASSWORD,
+    "a" * (_STREAM_BUFFER_FLUSH_CHARS - 40) + " Host=db.example.com;" + ";".join(_OPTIONS) + ";Password=" + _PASSWORD + ";Timeout=30",
+    "pwd=" + _PASSWORD + ";ApplicationName=" + "n" * (_STREAM_BUFFER_FLUSH_CHARS - 50) + ";Host=db.example.com;Database=app",
+], ids=["url", "connection-string", "name-behind-the-cut"])
+def test_a_streamed_password_far_from_what_names_it_is_redacted(text):
+    """Both sides of a cut are written, so what makes the value a password must stay on its side."""
+    w = LiveTranscriptWriter("deleg_redact_connstr", 0, "g")
+    text += " and that is all " + "word " * 3000
+    for i in range(0, len(text), 7):
+        w.add_stream_delta(text[i:i + 7])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert _PASSWORD[8:] not in body
+    assert "word word" in body
+
+
 @pytest.mark.parametrize("other", ["append", "finalize"])
 def test_a_flush_that_overlaps_another_thread_keeps_every_word_once(other):
     """An interrupted batch finalizes the log from the parent's thread while the child still streams."""

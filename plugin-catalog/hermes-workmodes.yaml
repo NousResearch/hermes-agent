@@ -1,0 +1,45 @@
+name: hermes-workmodes
+title: Work Modes
+repo: https://github.com/angelowounds-oss/hermes-workmodes
+sha: "44b4fb1a43a0a7eb8ca420470e085cbadaa7e51b"
+version: "1.0.0"
+maintainer: angelowounds-oss
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+description: >-
+  Start multi-round work in a local Hermes Desktop chat. Persistent continues until you finish
+  or pause it. Ultra targets active model and tool time. Set an attempt limit, steer the next
+  round, pin a constraint and compare recent answers. English and Korean controls.
+  Explicitly started jobs can continue with the panel closed and incur model and tool charges.
+  Uses the chat's configured model, tools and approval policy. Stores job history locally.
+  Optional Windows status sharing writes a small record for Live Preview.
+docs_url: https://github.com/angelowounds-oss/hermes-workmodes/blob/44b4fb1a43a0a7eb8ca420470e085cbadaa7e51b/README.md
+readme: true
+image: https://raw.githubusercontent.com/angelowounds-oss/hermes-workmodes/44b4fb1a43a0a7eb8ca420470e085cbadaa7e51b/docs/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/angelowounds-oss/hermes-workmodes/44b4fb1a43a0a7eb8ca420470e085cbadaa7e51b/docs/persistent-en.png
+  - https://raw.githubusercontent.com/angelowounds-oss/hermes-workmodes/44b4fb1a43a0a7eb8ca420470e085cbadaa7e51b/docs/ultra-en.png
+  - https://raw.githubusercontent.com/angelowounds-oss/hermes-workmodes/44b4fb1a43a0a7eb8ca420470e085cbadaa7e51b/docs/ultra-ko.png
+known_issues:
+  - "Requires both components and a connected local Desktop session. Keep Desktop open. A paused or ambiguous turn may need your input."
+  - "Zero or no attempt limit permits unlimited rounds. A round can include multiple paid calls. Ultra is an active-time target, not a spending cap or a hard deadline."
+  - "Do not overwrite an existing private Work Modes installation. Live Preview integration is optional and status sharing is limited to the default Windows profile."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - api_request_error
+    - on_human_input_request
+    - on_human_input_resolved
+    - on_session_end
+    - on_session_prompt
+    - on_session_prompt_settled
+    - on_tool_start
+    - post_api_request
+    - post_llm_call
+    - post_tool_call
+    - pre_api_request
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

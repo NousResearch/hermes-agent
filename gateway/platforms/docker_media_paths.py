@@ -295,15 +295,27 @@ def docker_media_mounts(
     return mounts
 
 
-def _mounted_profile_homes(mounts: list[tuple[Path, Path]]) -> set[Path]:
-    """``/root/.hermes/profiles/<name>`` for every named profile ``mounts`` (host, container) bring in."""
-    profiles = Path("/root/.hermes/profiles")
+def _container_homes() -> list[Path]:
+    """``/root``, and the home a ``HOME`` entry in ``docker_env`` gives the container's tools instead."""
+    from gateway.platforms.base import _tenv
+    from terminal_backends.docker import _normalize_env_dict
+
+    homes = [Path("/root")]
+    with contextlib.suppress(ValueError):  # not JSON: the container gets no entry
+        if home := _normalize_env_dict(json.loads(_tenv("TERMINAL_DOCKER_ENV", "") or "{}")).get("HOME"):
+            homes.append(Path(home))
+    return homes
+
+
+def _mounted_profile_homes(home: Path, mounts: list[tuple[Path, Path]]) -> set[Path]:
+    """``<home>/.hermes/profiles/<name>`` for every named profile ``mounts`` (host, container) bring in."""
+    profiles = home / ".hermes" / "profiles"
     homes: set[Path] = set()
     for host, container in mounts:
         if profiles in container.parents:
             homes.add(profiles / container.relative_to(profiles).parts[0])
         elif container == profiles or container in profiles.parents:
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError, ValueError):  # ValueError: a NUL in the configured home
                 homes.update(profiles / p.name for p in (host / profiles.relative_to(container)).iterdir())
     return homes
 
@@ -317,8 +329,9 @@ def docker_volume_credential_paths() -> list[Path]:
         mounts = list(dict.fromkeys([*_configured_volume_mounts(), *_running_container_mounts()]))
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
-    hermes_homes = [Path("/root/.hermes"), *_mounted_profile_homes(mounts)]
-    stores = [home / rel for home in (Path("/root"), *(h / "home" for h in hermes_homes))
+    homes = _container_homes()
+    hermes_homes = [h for home in homes for h in (home / ".hermes", *_mounted_profile_homes(home, mounts))]
+    stores = [home / rel for home in (*homes, *(h / "home" for h in hermes_homes))
               for rel in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS]
     stores += [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
     # One path holds the other when the shorter one's parts lead the longer one's.

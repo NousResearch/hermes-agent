@@ -14,7 +14,7 @@ from terminal_backends.terminal_scope import TerminalPolicyRefusal, reset_termin
 from tools.terminal_tool import _active_environments
 
 _HOME_STORES = (".claude/settings.json", ".claude/.credentials.json", ".claude.json", ".codex/auth.json",
-                ".netrc", ".git-credentials", ".npmrc")
+                ".netrc", ".git-credentials", ".npmrc", ".qwen/oauth_creds.json", ".xurl")
 
 
 class _Adapter(BasePlatformAdapter):
@@ -131,6 +131,26 @@ def test_credentials_in_a_docker_volume_home_are_refused(home, monkeypatch, moun
     assert validate_media_delivery_path(str(host_path)) is None
     assert validate_media_delivery_path("/data/" + host_path.relative_to(volume).as_posix()) is None
     assert validate_media_delivery_path("/data/report.pdf") == str((volume / "report.pdf").resolve())
+
+
+@pytest.mark.parametrize("docker_env, home_is_moved", [
+    ({"HOME": "/home/agent"}, True), ({"HOME": "/home/agent/"}, True), ({" HOME ": "/home/agent"}, True),
+    ({"DEBUG": "1"}, False), ({"HOME": "/home/agent/\x00"}, False), ({"HOME": 1}, False), ({"HOME": "agent"}, False), (["HOME"], False), (None, False),
+])
+@pytest.mark.parametrize("rel", [".ssh/id_rsa", ".hermes/auth.json", ".hermes/profiles/work/home/.netrc"])
+def test_credentials_in_a_moved_container_home_are_refused(home, monkeypatch, docker_env, home_is_moved, rel):
+    """``docker_env`` can give the container another ``HOME``; ``/root`` and the volume's other files are as before."""
+    volume, root = home.parent / "volume", home.parent / "root"
+    for path in (volume / rel, root / rel, volume / "report.pdf"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{volume}:/home/agent", f"{root}:/root"]))
+    monkeypatch.setenv("TERMINAL_DOCKER_ENV", "{not json" if docker_env is None else json.dumps(docker_env))
+    for path in (f"/home/agent/{rel}", str(volume / rel)):
+        assert (validate_media_delivery_path(path) is None) is home_is_moved
+    assert validate_media_delivery_path(f"/root/{rel}") is None
+    assert validate_media_delivery_path("/home/agent/report.pdf") == str((volume / "report.pdf").resolve())
 
 
 def test_ordinary_files_in_docker_volumes_still_deliver(home, monkeypatch):

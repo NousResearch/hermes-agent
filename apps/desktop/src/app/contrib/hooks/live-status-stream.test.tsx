@@ -607,6 +607,47 @@ it('ignores a late answer about a turn the next reconnect parked', async () => {
   check('answer about this turn', 'unread')
 })
 
+it('reads live statuses again after each reconnect reconcile clears a quiet running turn', async () => {
+  const { cache, check, start } = setup()
+  const connectionId = 'homelab'
+  const answers: ((list: unknown) => void)[] = []
+  const request = vi.fn((method: string) =>
+    method === 'session.active_list' ? new Promise(resolve => answers.push(resolve)) : Promise.resolve({})
+  )
+  const working = { sessions: [{ id, session_key: id, status: 'working' }] }
+  act(() => {
+    setPrimaryGateway({ connectionState: 'open', request } as never, 'default')
+    setPrimaryGatewayConnectionId(connectionId, 'remote')
+    $sessions.set([...$sessions.get(), makeSessionInfo({ id: foreground, profile: 'default' })])
+    recordSessionEventScope({ session_id: id, connectionId, profile: 'default' })
+  })
+  start()
+  await mountBackgroundSync(cache, { activeConnectionId: connectionId, focused: foreground })
+  expect(answers).toHaveLength(1)
+
+  // The socket came back: the first read is already out when the reconcile clears busy.
+  act(() => reconcileBusyStatesOnReconnect({ connectionId, primary: true }))
+  check('socket reset', 'idle')
+  answers[0](working)
+  await settlePolls()
+  check('read from before the reset', 'idle')
+
+  // A quiet tool call sends no stream event and no change broadcast to ask again.
+  expect(answers).toHaveLength(2)
+  answers[1](working)
+  await settlePolls()
+  check('read from after the reset', 'working')
+
+  // A later reconcile of the same reconnect finds no read in flight.
+  act(() => reconcileBusyStatesOnReconnect({ connectionId, primary: true }))
+  check('second reset', 'idle')
+  await settlePolls()
+  expect(answers).toHaveLength(3)
+  answers[2](working)
+  await settlePolls()
+  check('read after the second reset', 'working')
+})
+
 it('does not reap a runtime rebound to another busy chat before an empty poll', () => {
   const { cache, cached, poll } = setup()
   poll('working')

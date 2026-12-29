@@ -73,12 +73,56 @@ def test_whole_line_pass_preserves_non_secret_and_code(line):
         # A reader that writes a file or echoes a here-document prints no file either.
         "cat > app.py <<'EOF'\nprint(1)\nEOF\npython3 app.py",
         "cat <<EOF\nit's\nEOF\nsudo env | grep PASSWORD",
-        # Also when the reader takes a pattern or an option value before the here-document.
+        # Also when the reader takes a pattern or an option value first, or reads a program's output.
         "grep PASSWORD <<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\nEOF",
         "grep PASSWORD<<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\nEOF",
         "grep PASSWORD <<-'EOF'\nMY_DB_PASSWORD=placeholder\nEOF\nsudo env",
         "head -n 5 <<EOF\nMY_DB_PASSWORD=$MY_DB_PASSWORD\nEOF",
         'grep -i password <<< "$(env)"',
+        'rg -i password <<< "$(env)"',
+        "cat < <(env)",
+        "cat <(env)",
+        "head -n 5 < <(env)",
+        "cat notes.txt > copy.txt && sudo env",
+        "cat notes.txt &>/dev/null && sudo env",
+        "cat notes.txt>copy.txt && sudo env",
+        "cat notes.txt >& copy.txt && sudo env",
+        ">copy.txt cat notes.txt && sudo env",
+        # A reader that prints nothing of the file it names: quiet, counting, listing, editing in place.
+        "grep -q root /etc/passwd && sudo env",
+        "grep --quiet root /etc/passwd && sudo env",
+        "grep -l PASSWORD *.conf && sudo env",
+        "grep -c PASSWORD app.conf && sudo env",
+        "sed -i s/a/b/ app.conf && ./run.sh",
+        "sed -ni.bak s/a/b/ app.conf && ./run.sh",
+        "sed --in-place=.bak s/a/b/ app.conf && ./run.sh",
+        "grep --cou PASSWORD app.conf && sudo env",
+        "grep -L PASSWORD *.conf && sudo env",
+        "rg -q PASSWORD && sudo env",
+        "rg --files && sudo env",
+        "rg --count-matches PASSWORD app.conf && sudo env",
+        "git grep --name-only PASSWORD && sudo env",
+        # A reader that names no file: its program, pattern or option value is not one.
+        "awk 'BEGIN{for(k in ENVIRON) print k\"=\"ENVIRON[k]}'",
+        "awk 'BEGIN{print 1}' 2> /dev/null && sudo env",
+        "awk 'BEGIN{print 1}'\nsudo env",
+        "awk -f dump.awk && sudo env",
+        "grep -e foo && sudo env",
+        "head -n 5 && sudo env",
+        "head -c 5 && sudo env",
+        "grep -A 3 PASSWORD && sudo env",
+        "sed -l 5 p && sudo env",
+        "cat notes.txt 1>copy.txt && sudo env",
+        "cat notes.txt 2>&1>/dev/null && sudo env",
+        # An assignment's value is no command, nor is the end of a ``$(...)`` the end of a subshell.
+        "VERSION=$(sudo cat version.txt)\n./run.sh",
+        'MSG="show more rows" ./run.sh',
+        "head -n $(cat n.txt) && sudo env",
+        "cat > notes.md <<\\EOF\nmore text here\nEOF\nsudo env",
+        "cat > notes.md <<-EOF\n\tcat demo.sh\n\tEOF\nsudo env",
+        "git show HEAD && sudo env",
+        "./run.sh |\n  rg PASSWORD",
+        "./run.sh \\\n  | rg PASSWORD",
         "./run.sh | rg PASSWORD",
         None,
     ],
@@ -107,7 +151,55 @@ def test_program_output_masks_whole_line_secret(command):
         "cat demo.sh\npython3 - <<EOF\nprint(1)\nEOF",
         'grep -n "x << 3" bits.sh',
         "tail -c $((1<<20)) build.log",
-        # Other everyday filters print files the same way.
+        # Letters after an option that takes a value are that value, not ``-q`` / ``-i``.
+        "grep -es/q/ app.py",
+        "sed -es/i/x/ app.py",
+        "grep -c PASSWORD app.conf; cat app.conf",
+        # A redirected stderr, a line of its own, a continued line.
+        "cat 2>/dev/null demo.sh",
+        "cat 2> /dev/null demo.sh",
+        "cat demo.sh 2>&1",
+        "cat demo.sh>&2",
+        "2>/dev/null cat demo.sh",
+        "cat<demo.sh",
+        "Get-Content -Path:demo.ps1",
+        "cat demo.sh >&-",
+        "cat -- -demo.sh",
+        "wc -l <<EOF\ncat demo.sh",
+        # A comment's apostrophe or an escaped quote in a pattern opens no quote that hides the reader or its file.
+        "# Let's look at the script\ncat demo.sh",
+        "echo a#b; cat demo.sh",
+        "cd /srv/app # don't stop\ncat demo.sh",
+        "sed 's/'\\''//g' demo.sh",
+        'grep "AUTH_MODE=\\"" demo.sh',
+        "grep --recursive -h AUTH_",
+        "gawk '/AUTH/' demo.sh",
+        # Behind a shell keyword, a group opener or an assignment the reader is still the command.
+        "LANG=C cat demo.sh",
+        "(cat demo.sh)",
+        "( cat demo.sh )",
+        "( LANG=C cat demo.sh )",
+        "(set -e; cat demo.sh)",
+        "{ cat demo.sh; }",
+        "time cat demo.sh",
+        "! cat demo.sh",
+        "if cat demo.sh; then :; fi",
+        "if [ -f demo.sh ]; then cat demo.sh; fi",
+        "if false; then :; elif cat demo.sh; then :; fi",
+        "if false; then :; else cat demo.sh; fi",
+        "while cat demo.sh; do break; done",
+        "until cat demo.sh; do :; done",
+        'for f in demo.sh; do cat "$f"; done',
+        "pwd\ncat demo.sh",
+        "cd repo\nexport NODE_ENV=test\ncat demo.sh",
+        "cat demo.sh \\\n  | head -5",
+        "cat <<EOF > notes.md\nit's fine\nEOF\ncat demo.sh",
+        "type C:\\app\\demo.cmd 2>nul",
+        # Other everyday readers.
+        "git show HEAD:scripts/publish.sh",
+        "git -C repo show HEAD:scripts/publish.sh",
+        "git --no-pager show v1.2:scripts/publish.sh",
+        "git grep -h AUTH_",
         "rg AUTH_ scripts/publish.sh",
         "rg -N AUTH_",
         "egrep 'AUTH|TOKEN' scripts/publish.sh",
@@ -126,11 +218,57 @@ def test_added_filters_read_a_secret_file_like_grep(command):
     assert FAKE not in redact_terminal_output(f"HOME=/root\napp_db_password={FAKE}\n", command, force=True)
 
 
-@pytest.mark.parametrize("command", ["rg .env app.py", "egrep .bashrc app.py", "fgrep .env app.py", "mawk .env app.py"])
+@pytest.mark.parametrize("command", [
+    "rg .env app.py", "egrep .bashrc app.py", "fgrep .env app.py", "mawk .env app.py",
+    # Nor an option's value, nor a word of a later line.
+    "rg -t py .env app.py", "rg -n TODO app.py\nls .env", "grep -n TOKEN -e:.env app.py",
+    "rg -g '!node_modules' .env app.py", "rg -A 3 .env app.py", "egrep -A 3 .env app.py", "fgrep -B 2 .env app.py",
+    "egrep -n TODO app.py\nls .env", "fgrep -n TODO app.py\nls .env", "mawk /TODO/ app.py\nls .env", "gawk /TODO/ app.py\nls .env",
+])
 def test_added_filters_do_not_take_their_pattern_for_a_secret_file(command):
     text = "MAX_TOKENS = 100\nrun(APP_AUTH_MODE=password)\n"
     assert redact_terminal_output(text, command, force=True) == redact_terminal_output(text, "grep .env app.py", force=True)
     assert redact_terminal_output(text, command, force=True) != redact_terminal_output(text, "cat .env", force=True)
+
+
+def test_shell_source_a_reader_prints_is_not_rewritten():
+    source = 'AUTH_ARGS=()\nAUTH_MODE="anonymous"\nAPI_KEY=your-key-here\nDB_PASSWORD=${DB_PASSWORD:-}\n'
+    assert redact_terminal_output(source, "git show HEAD:scripts/publish.sh", force=True) == source
+    assert redact_terminal_output(source, "rg -N 'AUTH|KEY|PASSWORD' scripts/publish.sh", force=True) == source
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git show HEAD:.env",
+        "git -C /srv/app show HEAD:deploy/.env",
+        "git show :0:.env",
+        "rg PASSWORD .env",
+        "fgrep PASSWORD .env",
+        "grep -ePASSWORD .env",
+        "cd /srv/app\ncat .env",
+        "cat 2>/dev/null .env",
+        "2>/dev/null cat .env",
+        "cat<.env",
+        "grep --regexp=PASSWORD .env",
+        "git --git-dir /srv/app/.git show HEAD:.env",
+        "git --work-tree /srv/app show HEAD:.env",
+        "rg -N -ePASSWORD .env",
+        "LANG=C grep PASSWORD .env",
+        "(cd /srv/app && cat .env)",
+        'sed "s/\\"//g" .env',
+        # As before the reader's arguments were parsed: named behind a wrapper on a later line, in a script fed to a shell.
+        "cat README.md\nsudo cat .env",
+        "/bin/cat README.md\nsudo cat .env",
+        "Get-Content README.md\nsudo cat .env",
+        "type README.md\npwsh -Command Get-Content -Path:.env",
+        "cat README.md\n# the user's settings\ncat .env",
+        "ssh host <<'EOF'\ncd /srv/app && cat .env\nEOF",
+    ],
+)
+def test_secret_file_read_by_any_reader_is_masked(command):
+    red = redact_terminal_output(f"HOME=/root\nmy_db_password: {FAKE}\nMY_DB_PASSWORD={FAKE}", command, force=True)
+    assert FAKE not in red
 
 
 def test_whole_line_pass_follows_the_redaction_preference(monkeypatch):

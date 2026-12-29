@@ -30,6 +30,10 @@ def _ensure_redaction_enabled(monkeypatch):
     "ps -E -ww -o command= -p 62807 | tr ' ' '\\n' | grep -E '^(APP_|XPC_SERVICE)'",
     "cat /proc/1234/environ | tr '\\0' '\\n'",
     "tr '\\0' '\\n' < /proc/1234/environ",
+    # The process id looked up inline; a reader other than cat.
+    "cat /proc/$(pgrep app)/environ | tr '\\0' '\\n'",
+    "strings /proc/$(pgrep -f 'app serve')/environ",
+    "xargs -0 -n1 < /proc/$(pgrep app)/environ",
 ])
 def test_process_env_lines_mask_secret_named_values(command):
     out = redact_terminal_output(ENV_LINES, command)
@@ -48,6 +52,17 @@ def test_process_env_lines_mask_secret_named_values(command):
     # An option's value written onto the option leaves the next word a flag.
     "ps -ocommand= eww -p 34048",
     "ps -uapp eww",
+    "cd /srv/app\nsudo ps eww -o command= -p 34048",
+    "PID=$(pgrep app)\nsudo ps eww -p $PID",
+    # Behind a shell keyword, a group opener or an assignment.
+    "if true; then ps eww -p 34048; fi",
+    "(ps eww -p 34048)",
+    "LANG=C ps eww -p 34048",
+    "for p in 34048; do ps eww -p $p; done",
+    "{ ps eww -p 34048; }",
+    "if ! ps eww -p 34048; then ls; fi",
+    "X='a b' ps eww -p 34048",
+    "X=$(pgrep app) ps eww -p 34048",
 ])
 def test_one_line_ps_environment_masks_secret_named_values(command):
     line = f"/usr/bin/python3 -m app serve HOME=/srv/app APP_BASIC_AUTH_PASSWORD={PASSWORD} APP_BASIC_AUTH_SECRET={SECRET} XPC_SERVICE_NAME=0\n"
@@ -74,6 +89,13 @@ def test_combined_macos_flags_print_the_environment():
     "grep -a --regexp=PASSWORD /proc/1234/environ /dev/null",
     "grep -a --regex=PASSWORD /proc/1234/environ /dev/null",
     "grep -a PASSWORD < /proc/1234/environ",
+    "gawk -e1 /proc/self/environ",
+    # A here-string opens no here-document: the next line is a command.
+    "wc -c <<< x\ncat /proc/1/environ | tr '\\0' '\\n'\nx",
+    "# what's running\ncat /proc/1/environ | tr '\\0' '\\n'",
+    "echo done # note; env",
+    "env&>snapshot.txt; cat snapshot.txt",
+    "sudo grep -a PASSWORD /proc/1234/environ",
 ])
 def test_process_environment_is_redacted_exactly_like_env(command):
     # The lower-case name tells the env-dump pass from the whole-line pass every program's output gets.
@@ -93,6 +115,13 @@ def test_process_environment_is_redacted_exactly_like_env(command):
     # Only the file itself, under /proc.
     "cat /srv/backup/proc/1/environ", "cat /proc/1/environ.md", "cat /proc/1/environ/x", "cat ~/proc/1/environ",
     "cat ${ROOT}/proc/1/environ",
+    # The name of a looked-up process is no flag letter.
+    "ps -o pid,args -p $(pgrep node)",
+    # A search for the path, however the filter is invoked.
+    "grep -rn /proc/self/environ", "grep -rn -A 3 /proc/self/environ", "git grep -n /proc/self/environ",
+    "LANG=C grep -rn /proc/self/environ", "cd src\ngrep -rn /proc/self/environ",
+    # ``export NAME=value`` on a later line of a script prints nothing.
+    "cd repo\nexport NODE_ENV=test\ncat app.py",
 ])
 def test_process_listings_without_environment_keep_source_preserving_policy(command):
     # ``ps -e`` selects every process; it prints no environment, so it keeps the code_file policy.

@@ -1698,6 +1698,18 @@ def _command_reads_secret_file(command: str | None) -> bool:
     return any(_is_secret_file_arg(arg) for operands in file_read_operands(command) for arg in operands)
 
 
+def _segment_tokens(command: str, *, lines: bool) -> list[tuple[str, list[str]]]:
+    found = []
+    for seg in _command_segments(command, lines=lines):
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        if tokens:
+            found.append((seg, tokens))
+    return found
+
+
 def is_env_dump_command(command: str | None) -> bool:
     """True if any pipeline/sequence segment starts with an _ENV_DUMP_COMMANDS
     token. Conservative: unrecognized → False (callers fall back to code_file=True)."""
@@ -1705,14 +1717,10 @@ def is_env_dump_command(command: str | None) -> bool:
         return False
     if looks_up_environ_through_a_pipe(command):
         return True
-    for seg in _command_segments(command):
-        try:
-            tokens = shlex.split(seg)
-        except ValueError:
-            tokens = seg.split()
-        if tokens and (tokens[0] in _ENV_DUMP_COMMANDS or prints_process_environment(tokens)):
-            return True
-    return False
+    # Those commands are looked for per ``| ; &`` segment only: a later line of a script that starts with
+    # ``set -e`` or ``export NAME=value`` prints nothing. A process's environment is looked for in every line.
+    return any(tokens[0] in _ENV_DUMP_COMMANDS for _, tokens in _segment_tokens(command, lines=False)) or any(
+        prints_process_environment(seg, tokens) for seg, tokens in _segment_tokens(command, lines=True))
 
 
 REDACTION_UNAVAILABLE = "[redaction-unavailable]"

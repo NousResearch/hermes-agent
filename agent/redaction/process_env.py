@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from agent.redaction.file_reads import _PATTERN_FIRST_COMMANDS
+from agent.redaction.file_reads import read_in
 
 # The process id may be looked up inline (``/proc/$(pgrep app)/environ``), which splits into several words.
 _PROC_ENVIRON_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\d+|self|\$\w+|\$\{\w+\}|\$\([^()]*\))/environ(?![\w./-])")
@@ -17,7 +17,6 @@ _PROC_ENVIRON_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\d+|self|\$\w+|\$\{\w+\}|
 _WRAPPER_VALUE_OPTIONS = {"sudo": "ughpCDRTUrt", "doas": "uC"}
 # ``ps`` options that take a value: a column or user name (``-o user``) is no BSD flag letter.
 _PS_VALUE_OPTIONS = "opuUCgGtOkq"
-_PATTERN_OPTION_RE = re.compile(r"--(?:reg|fil|exp)|-[A-Za-z]*[ef]")
 # ``/proc/$(pgrep -f app | head -1)/environ``: the pipe splits the path over two pipeline segments.
 _PIPED_LOOKUP_RE = re.compile(r"(?<![\w./~}-])/proc/\$\([^()]*[|;&][^()]*\)/environ(?![\w./-])")
 
@@ -47,18 +46,15 @@ def _ps_prints_environment(args: list[str]) -> bool:
     return False
 
 
-def prints_process_environment(tokens: list[str]) -> bool:
-    """True when the command ``tokens`` (one segment of a pipeline, quotes removed) prints a process's environment."""
+def prints_process_environment(segment: str, tokens: list[str]) -> bool:
+    """True when ``segment`` (one command of a pipeline, ``tokens`` with quotes removed) prints a process's environment."""
     values = _WRAPPER_VALUE_OPTIONS.get(tokens[0].rsplit("/", 1)[-1])
     at = 0 if values is None else 1
     while values is not None and at < len(tokens) and tokens[at].startswith("-"):
         at += 2 if _value_is_next_word(tokens[at], values) else 1
     if tokens[at:] and tokens[at].rsplit("/", 1)[-1] == "ps":
         return _ps_prints_environment(tokens[at + 1:])
-    # A filter's pattern is not the file it reads (``grep /proc/self/environ notes.md``), unless an option gave
-    # the pattern and every other word is a file.
-    words = [word for word in tokens[1:] if not word.startswith("-")]
-    if (tokens[0].rsplit("/", 1)[-1].lower() in _PATTERN_FIRST_COMMANDS and len(words) > 1
-            and not any(_PATTERN_OPTION_RE.match(word) for word in tokens[1:])):
-        tokens = words[1:]
-    return bool(_PROC_ENVIRON_RE.search(" ".join(tokens)))
+    # A reader names the file among its operands; its pattern is not one (``grep /proc/self/environ notes.md``).
+    read = read_in(segment)
+    texts = [word.replace("'", "").replace('"', "") for word in read.operands] if read else [" ".join(tokens)]
+    return any(_PROC_ENVIRON_RE.search(text) for text in texts)

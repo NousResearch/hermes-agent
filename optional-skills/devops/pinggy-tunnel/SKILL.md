@@ -247,7 +247,8 @@ Composite patterns combining a local origin with a Pinggy tunnel. Each recipe is
 Use this when an external service (Stripe, GitHub, Discord, AgentMail, etc.) needs to POST to a publicly reachable URL during a local task.
 
 ```bash
-# 1. Tiny capturing server: every request gets appended to a hits log next to this file.
+# 1. Tiny capturing server: every request gets appended to a hits log next to this file
+#    (without the Authorization header, so the tunnel's token is not copied into the log).
 #    Write it to the Hermes scratch dir.
 cat >~/.hermes/cache/scratch/webhook-server.py <<'PY'
 import http.server, json, datetime, pathlib
@@ -257,7 +258,7 @@ class H(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(n).decode("utf-8", "replace") if n else ""
         rec = {"t": datetime.datetime.now().astimezone().isoformat(), "path": self.path,
-               "method": self.command, "headers": dict(self.headers), "body": body}
+               "method": self.command, "headers": {k: v for k, v in self.headers.items() if k.lower() != "authorization"}, "body": body}
         with LOG.open("a") as f: f.write(json.dumps(rec) + "\n")
         self.send_response(200); self.send_header("content-type","application/json")
         self.end_headers(); self.wfile.write(b'{"ok":true}\n')
@@ -275,7 +276,7 @@ python ~/.hermes/cache/scratch/webhook-server.py
 
 ```bash
 # 3. Make the bearer token once and keep it: the tunnel and the check below both read it
-(umask 077; openssl rand -hex 12 >~/.hermes/cache/scratch/webhook-pinggy.token)
+(umask 077; rm -f ~/.hermes/cache/scratch/webhook-pinggy.token; openssl rand -hex 12 >~/.hermes/cache/scratch/webhook-pinggy.token)
 ```
 
 ```bash
@@ -311,7 +312,7 @@ python my_mcp_server.py --transport http --port 8765
 
 ```bash
 # 2. Make the bearer token once and keep it: the tunnel and the check below both read it
-(umask 077; openssl rand -hex 16 >~/.hermes/cache/scratch/mcp-pinggy.token)
+(umask 077; rm -f ~/.hermes/cache/scratch/mcp-pinggy.token; openssl rand -hex 16 >~/.hermes/cache/scratch/mcp-pinggy.token)
 ```
 
 ```bash
@@ -342,7 +343,7 @@ Pre-req: the model server is already running on `127.0.0.1:11434` (Ollama defaul
 
 ```bash
 # 1. Make the bearer token once and keep it: the tunnel and the check below both read it
-(umask 077; openssl rand -hex 16 >~/.hermes/cache/scratch/llm-pinggy.token)
+(umask 077; rm -f ~/.hermes/cache/scratch/llm-pinggy.token; openssl rand -hex 16 >~/.hermes/cache/scratch/llm-pinggy.token)
 ```
 
 ```bash
@@ -404,7 +405,8 @@ Stronger check that an auth gate actually fires. Do this on every tunnel started
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" "$URL/"                                  # expect 401
-curl -s -o /dev/null -w "%{http_code}\n" "$URL/" -H "Authorization: Bearer $TOKEN"  # expect 200
+curl -s -o /dev/null -w "%{http_code}\n" "$URL/" -H "Authorization: Bearer $TOKEN"  # k: tunnel, expect the origin's answer
+curl -s -o /dev/null -w "%{http_code}\n" "$URL/" -u "dev:$PASS"                     # b: tunnel, expect the origin's answer
 ```
 
 A `w:` allowlist sends no `401`: a source that is not listed gets no answer at all, so check it from an address outside the list.

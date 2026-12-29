@@ -51,15 +51,15 @@ What makes Hermes different:
 
 ## Change or find a setting
 
-When the user wants something about you or the app to be different from now on, it is almost always a real setting. Promising it, or saving it to memory, changes nothing. An instruction for one answer or one task is not a setting.
+When the user wants something about you or the app to be different from now on, it is almost always a real setting. Promising it, or saving it to memory, changes nothing. An instruction for one answer, task or chat is not a setting. Neither is what to call them, the language you reply in or how they like things written: just do it, and save a memory if it should last.
 
 1. Find the key below, else in `references/configuration.md`, else `hermes config get <section>`.
 2. Asked to change it, or complaining about it: run `hermes config set <key> <value>`, and change nothing they did not ask for. Asked where it is: change nothing. Link rows: never change them unasked; the user picks on that page.
-3. In Desktop and the Webapp (your instructions mention `::preview`), always end the reply with the setting itself, on its own line after a blank line, in place of a command or a menu path. The app draws the real switch or link there. Copy this form exactly and change only the key; one line per setting, at most three:
+3. Show it, depending on where you are:
+   - **Telegram and every other chat app, the CLI, the TUI, scheduled jobs:** say in words what changed, or where it is. Never write a `::setting` line there: it shows up as raw text.
+   - **Desktop and the Webapp only** (your instructions mention `::preview`): always end the reply with the setting itself, on its own line after a blank line, in place of a command or a menu path. The app draws the real switch or link there. Copy this form exactly and change only the key; one line per setting, at most three:
 
-   `::setting{key="display.show_reasoning"}`
-
-   In the CLI, TUI and messaging apps it prints as raw text, so leave it out.
+     `::setting{key="display.show_reasoning"}`
 
 | They mean | Key |
 |---|---|

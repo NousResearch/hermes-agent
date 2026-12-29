@@ -29,9 +29,11 @@ def redacted_command_output(item: dict) -> str:
         argv = shlex.split(command)
     except ValueError:
         argv = []
-    if len(argv) > 2 and argv[-2].lower() in {"-c", "-lc", "-command"}:
+    if len(argv) > 2:
         # bash, zsh, dash, fish, pwsh, ...; the suffix also fits a Windows path that lost its backslashes.
-        if argv[0].lower().removesuffix(".exe").endswith(("sh", "powershell")):
+        program, flag = argv[0].lower().removesuffix(".exe"), argv[-2].lower()
+        if (flag in {"-c", "-lc", "-command"} and program.endswith(("sh", "powershell"))) or (
+                flag == "/c" and program.endswith("cmd")):
             command = argv[-1]
     return redact_terminal_output(item.get("aggregatedOutput") or "", command)
 

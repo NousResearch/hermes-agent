@@ -355,6 +355,7 @@ def test_native_command_secret_is_redacted_in_display_but_not_execution(monkeypa
     "cat .env", "/bin/bash -lc 'cat .env'", "/usr/bin/zsh -lc env",
     '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "cat .env"',
     "C:\\Windows\\powershell.exe -Command 'cat .env'", ["bash", "-lc", "cat .env"], ["env"], ["cat", ".env"],
+    "'C:\\Windows\\System32\\cmd.exe' /c 'type .env'", "cmd /C set",
 ])
 def test_native_command_output_follows_the_terminal_tools_redaction(monkeypatch, command):
     """A credential a native codex command printed is masked in the progress event, the tool card and the
@@ -380,11 +381,12 @@ def test_native_command_output_follows_the_terminal_tools_redaction(monkeypatch,
     assert seen() == [output] * 3
 
 
-def test_native_command_output_that_is_source_code_is_kept(monkeypatch):
+@pytest.mark.parametrize("command", ["/bin/bash -lc 'cat main.py'", "cmd.exe /c 'type main.py'", "tool.exe /c set"])
+def test_native_command_output_that_is_source_code_is_kept(monkeypatch, command):
     from agent import redact
     from agent.codex_runtime import _codex_item_completion_payload
 
     monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
-    source = "MAX_TOKENS = 100\nAPI_KEY = os.environ['API_KEY']"
-    item = {"type": "commandExecution", "command": "/bin/bash -lc 'cat main.py'", "aggregatedOutput": source, "exitCode": 0}
+    source = "MAX_TOKENS = 100\nAPI_KEY = os.environ['API_KEY']\nSERVICE_API_KEY=opaque-file-value-123456789"
+    item = {"type": "commandExecution", "command": command, "aggregatedOutput": source, "exitCode": 0}
     assert _codex_item_completion_payload(item) == (source, False)

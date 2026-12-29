@@ -194,8 +194,10 @@ def _render_apikey_providers(ctx):
     # configs see no noise. Auth rejection vs. a silent empty list is the common support case.
     # Not for a profile a plugin runs elsewhere: the address is in config.yaml, which that backend
     # writes, and its model is reached from there, not from this host.
+    from hermes_cli.models import normalize_provider as _hermes_provider_id
     from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
-    if _status._effective_provider_label() == "LM Studio" and not home_runs_elsewhere(_status.get_hermes_home()):
+    if (_hermes_provider_id(_status._effective_provider_id()) == "lmstudio"
+            and not home_runs_elsewhere(_status.get_hermes_home())):
         from hermes_cli.models_local import probe_lmstudio_models
         model_cfg = ctx.config.get("model")
         base = ((model_cfg.get("base_url") if isinstance(model_cfg, dict) else None)

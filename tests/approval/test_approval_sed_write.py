@@ -2,7 +2,7 @@
 
 import pytest
 
-from approval.detection.patterns import detect_dangerous_command
+from approval.detection.patterns import _OUTPUT_OPTION_WRITE_DESCRIPTION, detect_dangerous_command
 from approval.gate import check_all_command_guards
 
 
@@ -33,10 +33,14 @@ from approval.gate import check_all_command_guards
     "sed -n -i.new 'w /etc/hosts' input",
     "gsed -n 'w /etc/hosts' input",
     "cat payload | sudo sed -n 'w /etc/hosts'",
-    'bash -c "sed -n \'w /etc/hosts\' input"',
+    "(sed -n 'w /etc/hosts' input)",
+    "sed -n 'W /etc/hosts' input",
+    "sed 's/x/y/Mw /etc/hosts' input",
+    "sed -n -- 'w /etc/hosts' input",
+    "sed -l 'w /etc/hosts' input",  # BSD: no value
 ])
 def test_sed_write_to_a_sensitive_file_is_flagged(command):
-    assert detect_dangerous_command(command)[0]
+    assert detect_dangerous_command(command)[1] == _OUTPUT_OPTION_WRITE_DESCRIPTION
 
 
 @pytest.mark.parametrize("command", [
@@ -52,6 +56,10 @@ def test_sed_write_to_a_sensitive_file_is_flagged(command):
     "sed p /srv/w/etc/hosts",
     "sed -e p /srv/w/etc/hosts",
     "sed -f prog.sed /srv/w/etc/hosts",
+    "sed --file prog.sed /srv/w/etc/hosts",
+    "sed 's|^-w /etc/passwd|passwd:|' audit.rules",
+    "sed 's|docker run -w /etc/app|docker run|' README.md",
+    "sed 's|tool -pw /etc/app|tool|' README.md",
     "sed 's|old|new /etc/hosts|' input",
     "sed -n '/show /p' /etc/hosts",
     "echo \"sed -n 'w /etc/hosts' input\"",

@@ -287,6 +287,8 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
             d.action, d.reason = "skip-live-process", f"in use by pid {', '.join(map(str, live[str(entry)][:5]))}"
         elif verdict == "locked-live":
             d.action, d.reason = "skip-live-lock", "lock owner still running"
+        elif verdict == "unpushed" and ops._worktree_baseline_unknown(str(entry)):
+            d.action, d.reason = "keep-no-baseline", "no comparison trunk; cannot tell pushed from unpushed"
         elif verdict in _ARCHIVE_REASONS and classic_mode(settings):
             d.action, d.reason = f"keep-{verdict}", _ARCHIVE_REASONS[verdict]
         elif verdict in _ARCHIVE_REASONS:

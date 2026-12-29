@@ -535,6 +535,22 @@ def _worktree_has_unpushed_commits(worktree_path: str, timeout: int = 10) -> boo
         return True
 
 
+def _worktree_baseline_unknown(path: str, timeout: int = 10) -> bool:
+    """True when there is nothing to compare HEAD against: no remote-tracking refs
+    and no local trunk. ``_worktree_has_unpushed_commits`` fails safe to True there,
+    which must not be read as a confirmed unpushed branch — the CLI guide promises
+    such repos retain their trees and branches. Git failures also count as unknown
+    (preserve rather than guess)."""
+    try:
+        remote_refs = _git_out(["for-each-ref", "--format=%(refname)", "refs/remotes"], path,
+                               timeout=timeout)
+        if remote_refs is None:
+            return True
+        return remote_refs == "" and _worktree_local_trunk(path, timeout=timeout) is None
+    except Exception:
+        return True
+
+
 def _include_symlink_paths(worktree_path: str, repo_root) -> set:
     """Relative paths in *worktree_path* that are ``.worktreeinclude`` directory symlinks.
 

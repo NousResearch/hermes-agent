@@ -444,3 +444,36 @@ def test_exit_question_never_prompts_without_a_tty(repo, monkeypatch):
     info = {"path": str(wt), "repo_root": str(repo), "branch": "wt/hermes-exit"}
     assert worktree_exit.ask_exit_choice(info) == worktree_exit.KEEP
     assert "exit_choice" not in info and wt.exists()
+
+
+def test_sweep_preserves_tree_when_repo_has_no_comparison_trunk(tmp_path):
+    """No remote-tracking refs and no local trunk (detached main checkout): the
+    unpushed verdict is a guess, so the sweep keeps the tree and its branch
+    instead of archive-removing both (#177995)."""
+    from hermes_cli import worktree_sweep
+
+    repo = tmp_path / "notrunk"
+    _git(["init", "-q", "-b", "feature", str(repo)], tmp_path)
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    _git(["add", "-A"], repo)
+    _git(["commit", "-qm", "init"], repo)
+    wt = repo / ".worktrees" / "hermes-notrunk"
+    _git(["worktree", "add", "-q", "-b", "hermes/hermes-notrunk", str(wt), "HEAD"], repo)
+    (wt / "feature.py").write_text("unique\n", encoding="utf-8")
+    _git(["add", "feature.py"], wt)
+    _git(["commit", "-qm", "wip"], wt)
+    _git(["checkout", "-q", "--detach", "HEAD"], repo)
+    _git(["branch", "-D", "feature"], repo)
+    assert worktree_ops._worktree_local_trunk(str(wt)) is None
+    _idle(wt, 100)
+
+    decisions = {
+        d.name: d
+        for d in worktree_sweep.plan_sweep(str(repo), settings=worktree_sweep.sweep_settings())
+    }
+    assert decisions["hermes-notrunk"].action == "keep-no-baseline"
+
+    worktree_sweep.run_sweep(str(repo), 24, worktree_sweep.sweep_settings())
+    assert wt.exists()
+    assert _git(["rev-parse", "--verify", "-q", "refs/heads/hermes/hermes-notrunk"], repo)

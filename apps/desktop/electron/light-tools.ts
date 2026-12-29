@@ -288,11 +288,12 @@ export class LightTools {
 
   private async remove() {
     this.status = 'removing'
+    // Even if deleting fails halfway: the folder may already be out of use.
+    this.removed = true
     try {
       // Nothing to move when an earlier try got that far: finish deleting it.
       await (existsSync(this.host.root) ? this.discard(this.host.root) : removeTree(`${this.host.root}.removed`))
       this.status = null
-      this.removed = true
     } catch (error) {
       this.status = 'removeFailed'
       this.host.log(`[light-tools] remove failed: ${error instanceof Error ? error.message : String(error)}`)

@@ -514,15 +514,15 @@ def _quarantine_xai_oauth_tokens(exc: AuthError) -> None:
         store = _load_auth_store()
         state = _load_provider_state(store, "xai-oauth") or {}
         tokens = dict(state.get("tokens") or {})
+        state["last_auth_error"] = _last_auth_error_marker(
+            "xai-oauth", exc, reason="runtime_refresh_failure", tokens=tokens, default_code="xai_refresh_failed",
+        )
         tokens.pop("access_token", None)
         tokens.pop("refresh_token", None)
         # Capture the previous singleton tokens BEFORE overwriting them. The pool-sync step uses this to
         # distinguish legacy singleton-aliases (which should be refreshed) from independent accounts that
         # ``hermes auth add openai-codex`` created (which must not be overwritten — see #39236).
         state["tokens"] = tokens
-        state["last_auth_error"] = _last_auth_error_marker(
-            "xai-oauth", exc, reason="runtime_refresh_failure", default_code="xai_refresh_failed",
-        )
         _store_provider_state(store, "xai-oauth", state, set_active=False)
         _save_auth_store(store)
     except Exception as save_exc:

@@ -30,7 +30,9 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.stubs import elide
-from agent.compaction.attempt import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
+from agent.compaction.attempt import (
+    lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor, unread_delegation_result_cut,
+)
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
     align_boundary_forward as _cut_align_boundary_forward,
@@ -235,11 +237,15 @@ def _mark_model_only_restatement(row: dict[str, Any]) -> None:
 
 
 def _typed_user_text(content: str) -> str:
-    """A ``/skill``, bundle or auto-load turn as the user typed it (``/skill do X``); other text unchanged."""
+    """A ``/skill``, bundle or auto-load turn as the user typed it (``/skill do X``); other text unchanged.
+    A turn restated after an earlier compaction is still that turn: its replay header comes off first,
+    or a second pass would quote the whole skill body as if the user had written it."""
+    from agent.compaction.attempt import _request_text_as_typed
     from agent.skill_commands import skills_loaded_by_scaffold
     from session_rules.turns import describe_skill_invocation
 
-    return (describe_skill_invocation(content, separator=" ") or "") if skills_loaded_by_scaffold(content) else content
+    request = _request_text_as_typed(content)
+    return (describe_skill_invocation(request, separator=" ") or "") if skills_loaded_by_scaffold(request) else content
 
 
 @dataclass
@@ -259,6 +265,13 @@ class HandoffAndInflightMixin:
 
     if TYPE_CHECKING:
         quiet_mode: bool
+        api_mode: str
+        provider: str
+        model: str
+        base_url: str
+        tail_mode: str
+        min_tail_user_messages: int
+        _summary_has_user_turn: Optional[bool]
         protect_last_n: int
         tail_token_budget: int
         threshold_tokens: int
@@ -402,7 +415,7 @@ class HandoffAndInflightMixin:
         summary; this grounds it in the exact compacted turns."""
         # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
         from agent.compaction.attempt import _authored_request_text, _redact_compaction_text
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.conversation_compression import _is_real_user_message
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
                 continue
@@ -615,7 +628,7 @@ class HandoffAndInflightMixin:
         whose only user-role row is an inherited summary yields ``None`` and is
         never re-animated (#80622).
         """
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.conversation_compression import _is_real_user_message
 
         last_user_idx = -1
         # Find the newest user message that carries at least one image part. We anchor on image-bearing user
@@ -1097,7 +1110,7 @@ class HandoffAndInflightMixin:
         try:
             from agent.message_sanitization import stale_thinking_reaches_wire
             return stale_thinking_reaches_wire(
-                *(getattr(self, attr, "") or "" for attr in ("api_mode", "provider", "model", "base_url"))
+                self.api_mode or "", self.provider or "", self.model or "", self.base_url or "",
             )
         except Exception:
             return False
@@ -1118,7 +1131,7 @@ class HandoffAndInflightMixin:
         progress; pass False to consume complete exchanges only."""
         from agent.compaction.attempt import _estimate_msg_budget_tokens, _is_text_only_content
 
-        use_lean_share = token_budget is None and getattr(self, "tail_mode", "lean") == "lean"
+        use_lean_share = token_budget is None and self.tail_mode == "lean"
         if token_budget is None:
             token_budget = self.tail_token_budget
         n = len(messages)
@@ -1199,13 +1212,14 @@ class HandoffAndInflightMixin:
             cut_idx = self._ensure_last_assistant_message_in_tail(
                 messages, cut_idx, head_end, allow_split_turn=allow_split_turn, soft_ceiling=soft_ceiling,
             )
+        cut_idx = unread_delegation_result_cut(self, messages, head_end, cut_idx)  # unread results stay verbatim
 
         # Optional multi-user anchor; n<=1 is gated here (not delegated): re-running the single-user anchor after
         # the assistant anchor could re-trigger its forward turn-pair push. Runs even under the split: the
         # N-user promise (#70250) is a user-facing setting and must outrank the budget, so it pulls the cut
         # back to the Nth user turn — which is why the split only ever relaxes the single-user anchor.
-        # getattr: plugin engines and __new__ doubles skip __init__.
-        _min_tail_users = getattr(self, "min_tail_user_messages", 1)
+        # Declared on ContextCompressor with its construction default, so __new__ doubles read 1.
+        _min_tail_users = self.min_tail_user_messages
         if isinstance(_min_tail_users, int) and not isinstance(_min_tail_users, bool) and _min_tail_users > 1:
             cut_idx = self._ensure_last_n_user_messages_in_tail(messages, cut_idx, head_end, _min_tail_users)
 
@@ -1231,7 +1245,7 @@ class HandoffAndInflightMixin:
             turns_to_summarize=turns_to_summarize, summary_indices=set(), tail_start=compress_end,
             # Snapshot so an aborted attempt can roll back the self-heal mutation (#57835).
             previous_summary_before=self._previous_summary,
-            has_user_turn_before=getattr(self, "_summary_has_user_turn", None),
+            has_user_turn_before=self._summary_has_user_turn,
         )
         # Always scan the full transcript for handoffs: a narrow scan could hide a same-session
         # handoff and wrongly trigger the cross-session discard (#57835, #83248).

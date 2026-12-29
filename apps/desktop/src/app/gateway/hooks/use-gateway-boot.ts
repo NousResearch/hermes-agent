@@ -1,4 +1,5 @@
 import {
+  errorMessageOf,
   type GatewayEvent,
   isGatewayReauthRequired,
   isGatewayWebSocketUrl,
@@ -37,6 +38,7 @@ import {
   applyDesktopUpdateHold,
   completeDesktopBoot,
   failDesktopBoot,
+  isPluginPreflightPhase,
   markDesktopBootSessionsLoaded,
   registerBootRetry,
   resumeDesktopBootForRetry,
@@ -71,7 +73,6 @@ import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   type GatewayReconnectOptions,
-  reconnectGateway,
   registerGatewayReconnect,
   registerPrimaryGatewayRecovery
 } from '@/store/gateway-reconnect'
@@ -86,7 +87,8 @@ import {
 } from '@/store/gateway-switch'
 import { forgetItemIndexOwner } from '@/store/item-index'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
-import { notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { noteMachineUpdating } from '@/store/machine-updating'
+import { notify, notifyError } from '@/store/notifications'
 import { startPresenceReporter } from '@/store/presence'
 import {
   $activeGatewayProfile,
@@ -135,6 +137,7 @@ import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
+import { escalateLostConnection } from './reconnect-escalation'
 import { createReconnectGate } from './reconnect-gate'
 import { redialMovedProfile } from './redial-moved-profile'
 import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
@@ -151,18 +154,6 @@ import {
   type WakeSignalSource
 } from './wake-recovery'
 import { type BootStage, decideBootRetry, mintBootGatewayWsUrl } from './webapp-boot-mint-retry'
-
-// After the reconnect loop has been failing for this long, raise a NON-blocking
-// warning toast. Full-screen BootFailureOverlay used to lock the user out of
-// reading/drafting for the whole blip even though the transcript is still on
-// screen underneath. Confirmed reauth still escalates to the overlay (Sign in
-// is required). Time-based (not attempt-count) because full-jitter backoff
-// makes attempt counts a meaningless clock.
-//
-// 5 minutes (not the historical ~45s) so brief transport weather — ticket mint
-// flaps, sleep/wake, Wi‑Fi blips that self-heal in 1–3 minutes — never even
-// toast. Chat stays readable/draftable the whole time either way.
-const RECONNECT_ESCALATE_AFTER_MS = 300_000
 
 // Bound for the sleep/wake liveness probe (see reconnectNow): long enough to
 // ride out a busy-but-healthy backend's scheduling jitter, short enough that a
@@ -356,13 +347,13 @@ export function useGatewayBoot({
     // publish overlays it; a descriptor minted later already carries it.
     let latestWindowState: HermesWindowState | null = null
 
-    const publish = (next: HermesConnection | null) => {
+    const publish = (next: HermesConnection | null, shown?: string) => {
       if (next && latestWindowState) {
         next = { ...next, ...latestWindowState }
       }
 
       callbacksRef.current.onConnectionReady(next)
-      setConnection(next)
+      setConnection(next, shown)
       desktop?.setActiveConnectionRoute?.(
         next
           ? {
@@ -569,7 +560,7 @@ export function useGatewayBoot({
         // Otherwise a background-profile view would inherit the primary's
         // mode/baseUrl and break image.attach / fs / media routing (#46651).
         if (isActivePrimary()) {
-          publish(conn)
+          publish(conn, $activeGatewayProfile.get())
         }
 
         // Re-mint the WS URL before reconnecting. OAuth tickets are single-use
@@ -604,7 +595,7 @@ export function useGatewayBoot({
             recordPrimaryConnection(refreshed)
             dialRevision = primaryRouteRevision
             if (isActivePrimary()) {
-              publish(refreshed)
+              publish(refreshed, $activeGatewayProfile.get())
             }
           },
           wsUrl
@@ -657,6 +648,7 @@ export function useGatewayBoot({
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
         cloudPrimary.notePrimaryDialOutcome(err, answeredRow())
+        void (isActivePrimary() && noteMachineUpdating(err))
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
@@ -670,22 +662,7 @@ export function useGatewayBoot({
             reconnectFailingSince = Date.now()
           }
 
-          if (Date.now() - reconnectFailingSince >= RECONNECT_ESCALATE_AFTER_MS && !escalated) {
-            escalated = true
-            // Non-blocking: chat stays readable/draftable while we keep retrying.
-            // Settings / Gateway menu remain reachable without a modal lockout.
-            notify({
-              kind: 'warning',
-              title: translateNow('boot.errors.gatewayConnectionLost'),
-              message: translateNow('boot.errors.gatewayConnectionLostDetail'),
-              durationMs: 0,
-              action: {
-                label: translateNow('boot.errors.reconnectNow'),
-                onClick: () => void reconnectGateway().catch(() => undefined)
-              },
-              secondaryAction: RECOVERY_ACTIONS.openGateways()
-            })
-          }
+          escalated = escalateLostConnection(reconnectFailingSince, escalated)
 
           if (retryAction === 'prompt') {
             clearReconnectTimer()
@@ -1077,7 +1054,7 @@ export function useGatewayBoot({
           !cancelled && (switchToken === null ? !$gatewaySwitching.get() : isCurrentGatewaySwitch(switchToken))
 
         if (mayPublishFailure) {
-          const message = err instanceof Error ? err.message : String(err)
+          const message = errorMessageOf(err)
           bootFailed = true
           failDesktopBoot(message, sshGatewayAttachErrorKind(err))
 
@@ -1272,6 +1249,7 @@ export function useGatewayBoot({
 
       if (st === 'open') {
         bootSnapshotSuperseded = true
+        desktop.gatewayConnected?.()
         openedAt = Date.now()
         primaryReauth.clear()
         clearReconnectTimer()
@@ -1607,7 +1585,7 @@ export function useGatewayBoot({
       const current = $connection.get()
 
       if (current) {
-        publish(current)
+        publish(current, $activeGatewayProfile.get())
       }
     })
 
@@ -1676,7 +1654,7 @@ export function useGatewayBoot({
           'Timed out connecting to Hermes backend',
           onChange => $desktopBoot.subscribe(onChange),
           () =>
-            $desktopBoot.get().phase === 'bootstrap.choice' || $desktopBoot.get().phase === 'backend.default-plugins',
+            $desktopBoot.get().phase === 'bootstrap.choice' || isPluginPreflightPhase($desktopBoot.get().phase),
           undefined,
           bootAbort.signal
         )
@@ -1844,7 +1822,7 @@ export function useGatewayBoot({
           return
         }
 
-        const message = err instanceof Error ? err.message : String(err)
+        const message = errorMessageOf(err)
 
         // Main's classification (#82679) still decides every failure it can
         // see. The one it cannot see is the renderer-owned WebSocket dial:
@@ -1867,7 +1845,7 @@ export function useGatewayBoot({
         }
 
         if (decision.retry) {
-          bootRetryAttempt += 1
+          bootRetryAttempt += noteMachineUpdating(err) ? 0 : 1
           bootFailed = false
           resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
           clearBootRetryTimer()

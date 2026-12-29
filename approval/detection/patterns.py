@@ -33,8 +33,9 @@ from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operan
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
+from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
 from approval.detection.quoted_args import unquoted_word_variant
-from approval.detection.quoted_newlines import _mask_quoted_newlines
+from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
@@ -106,6 +107,9 @@ _HOME_SENSITIVE_CREATE_TARGET = (
     r'(?=["\'\s;&|)`<>]|$))'
 )
 _PROJECT_SENSITIVE_WRITE_TARGET = rf'(?:{_PROJECT_ENV_PATH}|{_PROJECT_CONFIG_PATH})'
+# The same files after a free `.*` (the tee rule): the bare name matches exactly when `<dir>/.../<name>` does, without
+# walking a long word's directory run from every position the `.*` backs off to (see _ENV_FILE_ANYWHERE).
+_PROJECT_SENSITIVE_WRITE_TARGET_ANYWHERE = rf'(?:{_ENV_FILE_ANYWHERE}|config\.yaml)'
 # cp/mv/install: the sensitive path is a write target only as the LAST argument (destination), so
 # `cp config.yaml backup.yaml` (config.yaml as SOURCE) stays out.
 _COMMAND_TAIL = r'(?:\s*(?:&&|\|\||;).*)?$'
@@ -577,7 +581,7 @@ DANGEROUS_PATTERNS = [
     # to the rm rules. The span runs to the OUTER quote, so a nested `'C:\\work dir'` cannot end it.
     (_PS_EXE_AT_COMMAND_POSITION + r'(?:\s+-\S+)*\s+(?:"[^"\n]*|\'[^\'\n]*)[|;{(]\s*' + _PS_DELETE_VERB + r'(?![\w-])',
      "Windows PowerShell destructive delete (later in the script)"),
-    (r'\b(?:powershell|pwsh)(?:\.exe)?\b.*\s-(?:encodedcommand|enc|e)\b', "PowerShell encoded command execution"),
+    (r'\b(?:powershell|pwsh)(?:\.exe)?\b' + _PS_ENCODED_COMMAND_SWITCH, "PowerShell encoded command execution"),
     # ── Windows destructive tier: native Windows EXEs/cmdlets reachable from ANY backend on a
     # Windows host (incl. git-bash). Input is lowercased by the variant loop, so patterns are
     # lowercase. Each requires the destructive flag/verb so benign usage (`taskkill /IM app.exe`,
@@ -727,7 +731,7 @@ DANGEROUS_PATTERNS = [
      _INVISIBLE_UNICODE_DESCRIPTION),
     (rf'\btee\b.*["\']?{_SENSITIVE_WRITE_TARGET}', "overwrite system file via tee"),
     (rf'>>?\s*["\']?{_SENSITIVE_WRITE_TARGET}', "overwrite system file via redirection"),
-    (rf'\btee\b.*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via tee"),
+    (rf'\btee\b.*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET_ANYWHERE}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via tee"),
     (rf'>>?\s*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via redirection"),
     (r'\bxargs\s+.*\brm\b', "xargs with rm"),
     # -execdir has the same semantics as -exec (runs in each match's directory).
@@ -1611,7 +1615,7 @@ def _command_detection_variants(
     """
     seen: set[str] = set()
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
-        for text in dict.fromkeys((source, escape_bytes_as_text(source))):
+        for text in with_plain_redirects(dict.fromkeys((source, escape_bytes_as_text(source)))):
             for variant in _single_command_detection_variants(text, eval_depth, capped, floors=floors):
                 if variant not in seen:
                     seen.add(variant)

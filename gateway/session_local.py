@@ -175,6 +175,48 @@ def authorize_local_source(runner, source):
     return adapter.authorize_source(source)
 
 
+_PLATFORM_LABELS = {'api_server': 'api'}
+
+
+def _nonlocal_owner_detail(source, shown):
+    """Where a refused write actually runs: a messaging chat, or a non-chat session."""
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+    platform = getattr(getattr(source, 'platform', None), 'value', None)
+    label = _PLATFORM_LABELS.get(platform, platform)
+    if platform and platform not in PLATFORMS_WITHOUT_MESSAGING_INGRESS:
+        where = f'the {label} chat that owns this session'
+    elif label:
+        where = f'the {label} session'
+    else:
+        where = 'the session that owns this conversation'
+    return f'{shown} runs in {where}, not from this viewer'
+
+
+def refuse_unless_local_command(runner, source, *, command='', label=None):
+    """Refuse a write on a nonlocal route, or fail closed when the source is not local.
+
+    ``authorize_local_source`` answers True for this runtime's local sessions, False for a
+    LOCAL source naming a profile this runtime does not serve, and None for messaging and
+    other nonlocal routes. A missing source, or a LOCAL source on a runtime with no
+    authorities, fails closed. Callers admit reviewed reads before reaching this helper.
+    """
+    verdict = authorize_local_source(runner, source)
+    if verdict is True:
+        return
+    if (verdict is False or source is None
+            or getattr(source, 'platform', None) == Platform.LOCAL):
+        raise AuthorityRefusal('permission_denied')
+    if label:
+        shown = label
+    elif (command := (command or '').strip()):
+        shown = command if command.split()[0].startswith('/') else f'/{command}'
+    else:
+        shown = 'This command'
+    raise AuthorityRefusal(
+        'unsupported_command', field='session_source',
+        detail=_nonlocal_owner_detail(source, shown))
+
+
 def _bypass_policy(params, *, private_secrets, client_local=False):
     """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
     launch options. The profile's config.yaml/.env are never read, so a malformed profile cannot
@@ -371,7 +413,7 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
         policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
     else:
-        from gateway.session_local_route import entry_default_model, resolve_launch_route, trial_pick_provider
+        from gateway.session_local_route import launch_default_model, resolve_launch_route, trial_pick_provider
         raw_model, sent = params.get('model'), params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
@@ -393,10 +435,10 @@ def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_sec
         if policy.model is None:
             from hermes_cli.anon_auth import GUEST_MODEL
             # Owner-filled like the profile default, so the client's request (and its exact retry) stays as sent.
-            entry_model = entry_default_model(params, config)
+            entry_model = launch_default_model(params, config, policy)
             policy = replace(policy, model=entry_model or _resolve_gateway_model(policy.config()) or None)
             if not entry_model and policy.model == GUEST_MODEL:
-                # Follows its profile, so the provider the user connects later replaces the trial model.
+                # Follows its profile until it leaves the trial, once (``leave_trial``).
                 marks[FOLLOW_ADOPTED] = True
         if marks:
             import json

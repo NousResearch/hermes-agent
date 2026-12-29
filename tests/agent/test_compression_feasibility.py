@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from run_agent import AIAgent
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +61,9 @@ def _make_agent(
     compressor.tail_token_budget = int(
         compressor.threshold_tokens * compressor.summary_target_ratio
     )
+    # Fields ContextCompressor declares on its class are attributes of the spec, so pin them: these tests drive the
+    # ratio-sized (legacy) tail resize the spec double always took, with no output reservation or aux ceiling.
+    compressor.tail_mode, compressor.max_tokens, compressor._aux_context_ceiling = "legacy", None, None
     agent.context_compressor = compressor
 
     return agent
@@ -351,7 +354,7 @@ def test_the_probe_reads_provider_entries_as_configured_now(monkeypatch, tmp_pat
     """A provider entry's per-model ``context_length`` is read from config.yaml when the compression model
     is measured, not from the entry list captured at agent start: an edit that shrinks the summariser's
     pin is what the probe uses."""
-    from agent.conversation_compression import check_compression_model_feasibility
+    from agent.compaction.conversation_compression import check_compression_model_feasibility
     import json
     home = tmp_path / "home"
     home.mkdir()
@@ -376,7 +379,7 @@ def test_a_bypass_session_measures_with_the_entries_from_agent_start(monkeypatch
     """Inside a bypass session (its side tasks carry their own saved section) the probe never reads the
     profile's provider entries; it keeps the list captured at agent start."""
     from agent.auxiliary_task_config import session_auxiliary_scope
-    from agent.conversation_compression import check_compression_model_feasibility
+    from agent.compaction.conversation_compression import check_compression_model_feasibility
     import json
     home = tmp_path / "home"
     home.mkdir()
@@ -516,7 +519,7 @@ def test_unavailable_provider_notice_is_a_warning_and_never_compaction_progress(
     """A summariser without credentials is a warning, and neither it nor its first-turn replay is
     compaction progress: a client shown one as such draws a "Compacting context" line for a
     compaction that never ran."""
-    from agent.conversation_compression import compaction_status_kind
+    from agent.compaction.conversation_compression import compaction_status_kind
 
     agent = _make_agent()
     events = []
@@ -737,8 +740,22 @@ def test_a_moved_compression_route_clears_the_previous_summarisers_cooldown():
     )
     agent._emit_warning = lambda message: None
     agent._compression_feasibility_checked = False
-    session_db = MagicMock()
-    session_db.get_compression_failure_cooldown.return_value = None
+    class _CooldownStore:
+        """A legacy store: cooldown verbs declared on its class, as store capabilities are judged."""
+
+        def __init__(self):
+            self.cleared = []
+
+        def get_compression_failure_cooldown(self, session_id):
+            return None
+
+        def record_compression_failure_cooldown(self, session_id, cooldown_until, error):
+            pass
+
+        def clear_compression_failure_cooldown(self, session_id):
+            self.cleared.append(session_id)
+
+    session_db = _CooldownStore()
     compressor.bind_session_state(session_db, "s1")
     client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
     old = {"compression": {"provider": "custom", "model": "retired", "base_url": "http://localhost/v1"}}
@@ -752,4 +769,4 @@ def test_a_moved_compression_route_clears_the_previous_summarisers_cooldown():
         with session_auxiliary_scope(new):
             ensure_compression_feasibility_checked(agent, 200_000)
     assert compressor.get_active_compression_failure_cooldown() is None
-    session_db.clear_compression_failure_cooldown.assert_called_with("s1")
+    assert session_db.cleared and session_db.cleared[-1] == "s1"

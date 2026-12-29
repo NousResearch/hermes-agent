@@ -26,8 +26,9 @@ from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
 from terminal_backends.credential_files import to_agent_visible_cache_path
-from tools.context import propagate_context_to_thread
+from tools.context import hard_stop_pending, propagate_context_to_thread, script_stop_scope
 from tools.registry import registry, tool_error
+from tools.results import POLICY_STOP_KEY
 
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
@@ -542,10 +543,12 @@ def _with_timeout_notice(stdout_text: str, timeout_msg: str) -> str:
 
 
 def _error_result(error: str, *, tool_calls_made: int = 0, duration: float = 0,
-                  user_summary: Optional[str] = None) -> str:
+                  user_summary: Optional[str] = None, policy_stop: bool = False) -> str:
     body = {"status": "error", "error": error, "tool_calls_made": tool_calls_made, "duration_seconds": duration}
     if user_summary:
         body["user_summary"] = user_summary  # one human sentence; surfaces show it before the model text
+    if policy_stop:
+        body[POLICY_STOP_KEY] = True
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -682,6 +685,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     return json.dumps(result, ensure_ascii=False)
 
 
+@script_stop_scope()
 def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[list[str]],
                     reset: bool = False, session_id: Optional[str] = None,
                     turn_id: Optional[str] = None, conversation_id: Optional[str] = None) -> str:
@@ -792,12 +796,17 @@ def execute_code(
     _guard = check_execute_code_guard(code, env_type, has_host_access=_docker_has_host_access(_env_config))
     if not _guard.get("approved", False):
         return _error_result(_guard.get("message") or "execute_code blocked by approval guard.",
-                             user_summary=_guard.get("user_summary"))
+                             user_summary=_guard.get("user_summary"), policy_stop=_guard.get(POLICY_STOP_KEY) is True)
     # Clear a stale interrupt bit that landed during the blocking approval-wait so it can't
     # kill the just-approved run on the first poll. A genuine post-clear interrupt re-sets it.
+    # An explicit stop is not stale: do not start.
     if _guard.get("user_approved"):
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return json.dumps({"status": "interrupted", "output": _format_interrupted_output(""),
+                           "error": "The code did not run: a stop was requested before it started.",
+                           "tool_calls_made": 0, "duration_seconds": 0}, ensure_ascii=False)
     from hermes_cli.observability.shared_metrics_loop import record_execution_backend
     from terminal_backends.hosted_scope import hosted_scope
     # A hosted agent's code runs only in its sandbox, never in a kernel on this host.

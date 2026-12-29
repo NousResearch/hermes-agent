@@ -3,10 +3,12 @@ import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
+import { returnSlashFiles } from '@/app/chat/composer/hooks/return-slash-files'
+import { getSessionMessages } from '@/hermes'
 import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $composerDraft, setComposerDraft } from '@/store/composer'
+import { createComposerAttachmentScope } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { $connection } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
@@ -18,8 +20,18 @@ import { truncateRewoundMessages } from './slash-session-commands'
 // /undo, /retry, /steer and /queue run against the session owner's canonical verbs (the Ink TUI's
 // behaviour on the same gateway), never as `slash.exec`, which the shared gateway refuses.
 
+// The paginated REST transcript the /undo and /retry target derivation reads (never a bare session.resume).
+// `capabilities`: what the serving backend names in its reply (absent on an older one).
+const READS = vi.hoisted(() => ['session-history-reads-v1'])
+const rest = vi.hoisted(() => ({ capabilities: undefined as string[] | undefined, rows: [] as unknown[] }))
+
 vi.mock('@/hermes', () => ({
-  getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
+  getAllSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
+  getLatestSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
+  getOlderSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
+  getSessionMessages: vi.fn(async () => ({ capabilities: rest.capabilities, messages: rest.rows, session_id: 'session' })),
+  LATEST_SESSION_MESSAGES_LIMIT: 120,
+  TOOL_OUTPUT_PREVIEW_CHARS: 2048,
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   getSession: vi.fn(),
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
@@ -51,12 +63,24 @@ type Responder = (method: string, params?: Record<string, unknown>) => unknown
 // A canonical client answers the replay-only rewind probe locally while nothing is retained
 // (CanonicalDesktopProtocol.localAnswer); these single-shot peers retain nothing.
 function gateway(respond: Responder) {
-  return vi.fn(
-    async (method: string, params?: Record<string, unknown>) =>
-      (method === 'session.rewind' && params?.replay_only
-        ? { status: 'nothing', rewound_count: 0 }
-        : (respond(method, params) ?? {})) as never
-  )
+  return vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'session.rewind' && params?.replay_only) {
+      return { status: 'nothing', rewound_count: 0 } as never
+    }
+
+    const result = respond(method, params) ?? {}
+
+    // A resume snapshot's rows are served by the REST read; the (omit_messages) resume keeps only
+    // the CAS metadata, as the owner does.
+    if (method === 'session.resume' && result && typeof result === 'object' && 'messages' in result) {
+      const { messages, ...metadata } = result as { messages: unknown[] }
+      rest.rows = messages
+
+      return metadata as never
+    }
+
+    return result as never
+  })
 }
 
 async function mount(requestGateway: ReturnType<typeof gateway>) {
@@ -81,6 +105,21 @@ const renderedText = (handle: HarnessHandle) =>
     .messages.flatMap(message => message.parts.map(part => ('text' in part ? String(part.text) : '')))
     .join('\n')
 
+/** The composer a command is typed in, wired through the same give-back callback ChatBar passes. */
+function composerWith(typed = '') {
+  let draft = typed
+
+  const onAttachmentsUnconsumed = returnSlashFiles(
+    createComposerAttachmentScope(),
+    () => 'typed-in',
+    () => 'typed-in',
+    en.desktop,
+    { get: () => draft, set: next => void (draft = next) }
+  )
+
+  return { options: { onAttachmentsUnconsumed }, text: () => draft }
+}
+
 const queuedTexts = () =>
   Object.values($queuedPromptsBySession.get())
     .flat()
@@ -98,10 +137,11 @@ const COMPRESSING = new JsonRpcGatewayError('session_busy', {
 })
 
 beforeEach(() => {
+  rest.rows = []
+  rest.capabilities = READS
   clearSingleFlightSessionResumeState()
   window.localStorage.removeItem('hermes.desktop.composerQueue.v1')
   $queuedPromptsBySession.set({})
-  setComposerDraft('')
 })
 
 afterEach(() => {
@@ -125,18 +165,40 @@ describe('/undo on a canonical session', () => {
       }
     })
 
+    const composer = composerWith()
     const handle = await mount(requestGateway)
-    await handle.submitText('/undo')
+    await handle.submitText('/undo', composer.options)
 
     expect(requestGateway.mock.calls.filter(([name]) => name === 'session.rewind').map(([, params]) => params)).toEqual(
       [
         { session_id: RUNTIME_SESSION_ID, derived_target: true, replay_only: true },
-        { session_id: RUNTIME_SESSION_ID, target_message_id: 14, derived_target: true }
+        { session_id: RUNTIME_SESSION_ID, target_message_id: 14, derived_target: true, expected_revision: 4, expected_generation: 2 }
       ]
     )
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
-    expect($composerDraft.get()).toBe('second question')
+    expect(composer.text()).toBe('second question')
     expect(renderedText(handle)).toContain(copy.undidOther('2'))
+  })
+
+  it('returns the text to the split pane it was typed in, even when another chat is in the foreground', async () => {
+    const requestGateway = gateway(method => {
+      if (method === 'session.resume') {
+        return SNAPSHOT
+      }
+
+      if (method === 'session.rewind') {
+        return { rewound_count: 2, target_message: { content: 'second question' } }
+      }
+    })
+
+    const composer = composerWith()
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo', { ...composer.options, sessionId: 'runtime-pane', storedSessionId: 'stored-pane' })
+
+    expect(callsOf(requestGateway, 'session.rewind')).toMatchObject([
+      { session_id: 'runtime-pane', target_message_id: 14, derived_target: true }
+    ])
+    expect(composer.text()).toBe('second question')
   })
 
   it('/undo N targets the Nth newest user turn, skipping compaction carriers', async () => {
@@ -154,7 +216,7 @@ describe('/undo on a canonical session', () => {
     await handle.submitText('/undo 2')
 
     expect(callsOf(requestGateway, 'session.rewind')).toEqual([
-      { session_id: RUNTIME_SESSION_ID, target_message_id: 11, derived_target: true }
+      { session_id: RUNTIME_SESSION_ID, target_message_id: 11, derived_target: true, expected_revision: 4, expected_generation: 2 }
     ])
   })
 
@@ -180,14 +242,14 @@ describe('/undo on a canonical session', () => {
     })
 
     publishSessionState(RUNTIME_SESSION_ID, { ...createClientSessionState(RUNTIME_SESSION_ID), busy: true })
-    setComposerDraft('half-typed follow-up')
+    const composer = composerWith('half-typed follow-up')
     const handle = await mount(requestGateway)
-    await handle.submitText('/undo')
+    await handle.submitText('/undo', composer.options)
 
     expect(renderedText(handle)).toContain('Stop the current reply first')
     expect(renderedText(handle)).toContain('then run /undo')
     expect(renderedText(handle)).not.toContain('error: session_busy')
-    expect($composerDraft.get()).toBe('half-typed follow-up')
+    expect(composer.text()).toBe('half-typed follow-up')
     expect(callsOf(requestGateway, 'session.interrupt')).toEqual([])
     expect(callsOf(requestGateway, 'prompt.submit')).toEqual([])
     expect(queuedTexts()).toEqual([])
@@ -212,7 +274,7 @@ describe('/retry on a canonical session', () => {
     await handle.submitText('/retry')
 
     expect(callsOf(requestGateway, 'session.rewind')).toEqual([
-      { session_id: RUNTIME_SESSION_ID, target_message_id: 14, derived_target: true }
+      { session_id: RUNTIME_SESSION_ID, target_message_id: 14, derived_target: true, expected_revision: 4, expected_generation: 2 }
     ])
     expect(callsOf(requestGateway, 'prompt.submit')).toEqual([
       expect.objectContaining({ session_id: RUNTIME_SESSION_ID, text: 'second question' })
@@ -307,6 +369,273 @@ describe('/undo and /retry while a compression holds the session', () => {
   })
 })
 
+describe('#173070: /undo and /retry never inline the transcript', () => {
+  beforeEach(canonical)
+
+  for (const command of ['/undo', '/retry'] as const) {
+    it(`${command} primes CAS with a metadata-only resume and reads rows over REST`, async () => {
+      const requestGateway = gateway(method => {
+        if (method === 'session.resume') {
+          return SNAPSHOT
+        }
+
+        if (method === 'session.rewind') {
+          return { rewound_count: 2, target_message: { content: 'second question' } }
+        }
+      })
+
+      const handle = await mount(requestGateway)
+      await handle.submitText(command)
+
+      const resumes = callsOf(requestGateway, 'session.resume')
+      expect(resumes).toEqual([{ session_id: RUNTIME_SESSION_ID, omit_messages: true }])
+      expect(resumes.every(params => (params as { omit_messages?: unknown }).omit_messages === true)).toBe(true)
+      expect(callsOf(requestGateway, 'session.rewind')).toEqual([
+        { session_id: RUNTIME_SESSION_ID, target_message_id: 14, derived_target: true, expected_revision: 4, expected_generation: 2 }
+      ])
+      expect(vi.mocked(getSessionMessages)).toHaveBeenCalledWith(
+        'rt-abc123',
+        undefined,
+        expect.objectContaining({ includeCompacted: false, order: 'latest' })
+      )
+    })
+  }
+
+  it('reads REST rows that carry the durable id as `id` and skips compaction-archived rows', async () => {
+    const requestGateway = gateway(method => {
+      if (method === 'session.resume') {
+        return { revision: 4, execution_generation: 2 }
+      }
+
+      if (method === 'session.rewind') {
+        return { rewound_count: 1, target_message: { content: 'live question' } }
+      }
+    })
+
+    rest.rows = [
+      { role: 'user', content: 'old question', id: 5, compacted: 1, active: 0 },
+      { role: 'user', content: 'live question', id: 9, compacted: 0, active: 1 }
+    ]
+
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo')
+
+    expect(callsOf(requestGateway, 'session.rewind')).toEqual([
+      { session_id: RUNTIME_SESSION_ID, target_message_id: 9, derived_target: true, expected_revision: 4, expected_generation: 2 }
+    ])
+  })
+
+  it('pages back through older REST pages until the Nth selectable user turn is found', async () => {
+    const requestGateway = gateway(method => {
+      if (method === 'session.resume') {
+        return { revision: 4, execution_generation: 2 }
+      }
+
+      if (method === 'session.rewind') {
+        return { rewound_count: 3, target_message: { content: 'first question' } }
+      }
+    })
+
+    // The newest page: a user turn plus a hidden role=user notice (not a turn).
+    vi.mocked(getSessionMessages).mockResolvedValueOnce({
+      capabilities: READS,
+      messages: [
+        { role: 'user', content: 'second question', id: 14, session_id: 's' },
+        { role: 'user', content: '[System: notice]', id: 15, display_kind: 'hidden', session_id: 's' }
+      ],
+      pagination: { has_more: true, limit: 2, next_cursor: 'older', offset: 0, order: 'latest', returned: 2 },
+      session_id: 'session'
+    } as never)
+    vi.mocked(getSessionMessages).mockResolvedValueOnce({
+      capabilities: READS,
+      messages: [{ role: 'user', content: 'first question', id: 11, session_id: 's' }],
+      pagination: { has_more: false, limit: 2, offset: 2, order: 'latest', returned: 1 },
+      session_id: 'session'
+    } as never)
+
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo 2')
+
+    expect(vi.mocked(getSessionMessages).mock.calls.at(-1)?.[2]).toMatchObject({ beforeCursor: 'older', includeCompacted: false })
+    expect(callsOf(requestGateway, 'session.rewind')).toEqual([
+      { session_id: RUNTIME_SESSION_ID, target_message_id: 11, derived_target: true, expected_revision: 4, expected_generation: 2 }
+    ])
+  })
+
+  it('treats rows of a rotated ancestor segment as archived, and says so when the page budget runs out', async () => {
+    const requestGateway = gateway(method => (method === 'session.resume' ? { revision: 4, execution_generation: 2 } : undefined))
+
+    rest.rows = [
+      { role: 'user', content: 'OLD_Q', id: 1, session_id: 'parent', active: 1, compacted: 0 },
+      { role: 'user', content: 'TAIL_Q', id: 6, session_id: 'child', active: 1, compacted: 0 }
+    ]
+
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo 2')
+
+    expect(callsOf(requestGateway, 'session.rewind')).toEqual([])
+    expect(renderedText(handle)).toContain(copy.undoNothing)
+
+    vi.mocked(getSessionMessages).mockImplementation(
+      async () =>
+        ({
+          capabilities: READS,
+          messages: [{ role: 'tool', content: 'x', id: 1, session_id: 's' }],
+          pagination: { has_more: true, limit: 1, next_cursor: 'c', offset: 0, order: 'latest', returned: 1 },
+          session_id: 'session'
+        }) as never
+    )
+
+    await handle.submitText('/undo')
+    expect(renderedText(handle)).toContain('Searched the most recent stored history')
+    vi.mocked(getSessionMessages).mockImplementation(
+      (async () => ({ capabilities: rest.capabilities, messages: rest.rows, session_id: 'session' })) as never
+    )
+  })
+
+  it('/undo derives a live model_only merged row the display view would hide', async () => {
+    const requestGateway = gateway(method => {
+      if (method === 'session.resume') {
+        return { revision: 4, execution_generation: 2 }
+      }
+
+      if (method === 'session.rewind') {
+        return { rewound_count: 3, target_message: { content: 'Q1\n\nQ2' } }
+      }
+    })
+
+    rest.rows = [
+      { role: 'user', content: 'Q1\n\nQ2', id: 14, session_id: 'micro', active: 1, compacted: 0, display_metadata: { model_only: true } },
+      { role: 'assistant', content: '[CONTEXT COMPACTION]\nsummary', id: 15, session_id: 'micro', active: 1, compacted: 0 },
+      { role: 'user', content: 'Q3', id: 16, session_id: 'micro', active: 1, compacted: 0 }
+    ]
+
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo 2')
+
+    expect(callsOf(requestGateway, 'session.rewind')).toMatchObject([{ target_message_id: 14 }])
+  })
+
+  it('on an older backend, /undo and /retry target the prompt the owner still holds, not the one before it', async () => {
+    // An older backend's REST view leaves out the live merged prompt (row 24) of a rotated chat.
+    const OLD_REST = [
+      { role: 'user', content: 'prompt 4', id: 20, session_id: 'child', active: 1, compacted: 0 },
+      { role: 'assistant', content: 'merged reply', id: 25, session_id: 'child', active: 1, compacted: 0 }
+    ]
+
+    const owned = [
+      { role: 'user', content: 'prompt 4', row_id: 20 },
+      { role: 'assistant', content: 'answer 4', row_id: 23 },
+      { role: 'user', content: 'Q1\n\nQ2', row_id: 24 },
+      { role: 'assistant', content: 'merged reply', row_id: 25 }
+    ]
+
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'session.resume') {
+        return { execution_generation: 2, messages: params?.omit_messages ? [] : owned, revision: 4 } as never
+      }
+
+      if (method === 'session.rewind') {
+        return (params?.replay_only
+          ? { status: 'nothing', rewound_count: 0 }
+          : { rewound_count: 2, target_message: { content: 'Q1\n\nQ2' } }) as never
+      }
+
+      return {} as never
+    })
+
+    rest.capabilities = undefined
+    rest.rows = OLD_REST
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo')
+    await handle.submitText('/retry')
+
+    expect(callsOf(requestGateway, 'session.rewind')).toMatchObject([
+      { target_message_id: 24 },
+      { target_message_id: 24 }
+    ])
+    expect(callsOf(requestGateway, 'prompt.submit')).toMatchObject([{ text: 'Q1\n\nQ2' }])
+  })
+
+  it('keeps the CAS revision/generation from the omit_messages resume for the rewind mutation', async () => {
+    const protocol = new CanonicalDesktopProtocol()
+    const seen: Record<string, unknown>[] = []
+
+    const requestGateway = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method !== 'session.resume' && method !== 'session.rewind') {
+        return {} as never
+      }
+
+      const local = protocol.localAnswer(method, params)
+
+      if (local) {
+        return local as never
+      }
+
+      const prepared = protocol.prepare(method, params)
+      seen.push(prepared)
+      const wire = protocol.wire(method, prepared)
+
+      const value =
+        wire === 'session.resume'
+          ? { session_id: RUNTIME_SESSION_ID, revision: 7, execution_generation: 3 }
+          : { session_id: RUNTIME_SESSION_ID, revision: 8, rewound_count: 1, target_message: { id: 14, content: 'q' } }
+
+      return protocol.result(method, prepared, value) as never
+    })
+
+    rest.rows = SNAPSHOT.messages
+    const handle = await mount(requestGateway as never)
+    await handle.submitText('/undo')
+
+    expect(seen[0]).toMatchObject({ omit_messages: true })
+    expect(seen.find(call => call.operation === 'rewind')).toMatchObject({
+      expected_revision: 7,
+      expected_generation: 3,
+      payload: { target_message_id: 14 }
+    })
+  })
+
+  it('a WS session.info landing during the REST read does not advance the derived rewind fence', async () => {
+    const protocol = new CanonicalDesktopProtocol()
+    const seen: Record<string, unknown>[] = []
+
+    const requestGateway = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method !== 'session.resume' && method !== 'session.rewind') {
+        return {} as never
+      }
+
+      const local = protocol.localAnswer(method, params)
+
+      if (local) {
+        return local as never
+      }
+
+      const prepared = protocol.prepare(method, params)
+      seen.push(prepared)
+      const wire = protocol.wire(method, prepared)
+
+      const value =
+        wire === 'session.resume'
+          ? { session_id: RUNTIME_SESSION_ID, revision: 7, execution_generation: 3 }
+          : { session_id: RUNTIME_SESSION_ID, revision: 9, rewound_count: 1, target_message: { id: 14, content: 'q' } }
+
+      return protocol.result(method, prepared, value) as never
+    })
+
+    vi.mocked(getSessionMessages).mockImplementationOnce((async () => {
+      protocol.event({ type: 'session.info', session_id: RUNTIME_SESSION_ID, payload: { revision: 8, execution_generation: 4 } } as never)
+
+      return { capabilities: READS, messages: SNAPSHOT.messages, session_id: 'session' }
+    }) as never)
+
+    const handle = await mount(requestGateway as never)
+    await handle.submitText('/undo')
+
+    expect(seen.find(call => call.operation === 'rewind')).toMatchObject({ expected_revision: 7, expected_generation: 3 })
+  })
+})
+
 // The real CanonicalDesktopProtocol in front of a revision-fenced owner that answers an exact retry with
 // its original receipt (the authority's durable receipt by request_id). The first rewind commits and its
 // reply is lost; the user repeats the command.
@@ -329,9 +658,9 @@ function lostRewindReply(transcript = THREE_EXCHANGES) {
 
   const owner = (wire: string, params: Record<string, unknown>) => {
     if (wire === 'session.resume') {
-      const messages = rows.filter(row => row.active).map(({ active: _active, ...row }) => row)
+      rest.rows = rows.filter(row => row.active).map(({ active: _active, ...row }) => row)
 
-      return { session_id: RUNTIME_SESSION_ID, revision, execution_generation: 2, messages }
+      return { session_id: RUNTIME_SESSION_ID, revision, execution_generation: 2 }
     }
 
     const replay = receipts.get(params.request_id)
@@ -447,13 +776,15 @@ describe('a repeat after a lost rewind reply on a canonical session', () => {
       />
     )
 
-    await handle!.submitText('/undo')
+    const composer = composerWith()
+    await handle!.submitText('/undo', composer.options)
     expect(renderedText(handle!)).toContain('Hermes gateway connection lost')
+    expect(composer.text()).toBe('')
 
-    await handle!.submitText('/undo')
+    await handle!.submitText('/undo', composer.options)
 
     expect(owner.active()).toEqual(['first question', 'first answer', 'second question', 'second answer'])
-    expect($composerDraft.get()).toBe('third question')
+    expect(composer.text()).toBe('third question')
     expect(renderedText(handle!)).toContain(copy.undidOther('2'))
     // The view drops the rewound rows the owner named, not the turn this repeat's snapshot pointed at.
     expect(renderedText(handle!)).toContain('second answer')
@@ -492,11 +823,12 @@ describe('a repeat after a lost rewind reply on a canonical session', () => {
     const owner = lostRewindReply()
     const handle = await mount(owner.requestGateway)
 
-    await handle.submitText('/undo 2')
-    await handle.submitText('/undo 2')
+    const composer = composerWith()
+    await handle.submitText('/undo 2', composer.options)
+    await handle.submitText('/undo 2', composer.options)
 
     expect(owner.active()).toEqual(['first question', 'first answer'])
-    expect($composerDraft.get()).toBe('second question')
+    expect(composer.text()).toBe('second question')
     expect(renderedText(handle)).toContain(copy.undidOther('4'))
   })
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any, Callable, Optional
 
 from agent.i18n import t
@@ -41,7 +42,9 @@ def register_timeout_notice(
     session_key = runner._ctx.session_key or ""
     if not request_id or not session_key:
         return
-    timeout_s = approval_data.get("timeout_s")
+    timeout_s, armed = approval_data.get("timeout_s"), time.monotonic()
+    # An MCP form expires with its tool call, which can be before approvals.timeout: that window never passed.
+    full_wait_s = timeout_s or 0
     if timeout_s is None:
         timeout_s = approval_timeout_seconds()
     kind = approval_kind_of(approval_data)
@@ -56,15 +59,18 @@ def register_timeout_notice(
         still_current = getattr(runner._ctx, "_run_still_current", None)
         if callable(still_current) and not still_current():
             return
+        early = time.monotonic() - armed < full_wait_s
         runner._schedule(
-            with_approval_kind(kind, _post_timeout_notice(runner._ctx, command, card_message_id, timeout_s, flagged)),
+            with_approval_kind(kind, _post_timeout_notice(
+                runner._ctx, command, card_message_id, timeout_s, flagged, early=early)),
             "Approval timeout notice scheduling error")
 
     register_gateway_settle(session_key, request_id, settle)
 
 
 async def _post_timeout_notice(
-        ctx, command: str, card_message_id: Optional[str], timeout_s: int, reason: str = "") -> None:
+        ctx, command: str, card_message_id: Optional[str], timeout_s: int, reason: str = "",
+        early: bool = False) -> None:
     from gateway.run import _interim_metadata
 
     from gateway.bot_peer_notices import automatic_notices_allowed
@@ -72,7 +78,7 @@ async def _post_timeout_notice(
     adapter = ctx._status_adapter
     if not automatic_notices_allowed(getattr(ctx, "source", None)):
         return
-    notice = format_approval_timed_out_notice(timeout_s)
+    notice = t("gateway.approval_expired") if early else format_approval_timed_out_notice(timeout_s)
     metadata = _interim_metadata(ctx._status_thread_metadata)
     try:
         # Plain markdown, not the card's platform markup: ``edit_message`` re-formats it itself.

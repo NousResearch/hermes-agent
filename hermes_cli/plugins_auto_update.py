@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -20,6 +22,7 @@ logger = logging.getLogger(__name__)
 # A second updater of the same plugin is refused rather than queued: the first one's result already
 # answers the second's question, and a queued pull would run against a tree the first just replaced.
 _LOCK_WAIT_SECONDS = 1.0
+_UPDATES_AT_ONCE = 4
 _lock_holders: dict[str, threading.local] = {}
 _lock_holders_guard = threading.Lock()
 
@@ -177,6 +180,17 @@ def _apply_one(name: str) -> dict[str, str]:
             "detail": ""}
 
 
+def _apply_together(names: list[str]) -> list[dict[str, str]]:
+    """:func:`_apply_one` for each name, several at a time, answers in the order asked. Downloading and
+    checking take most of an update; PM's install lock still publishes one plugin at a time."""
+    if len(names) < 2:
+        return [_apply_one(name) for name in names]
+    with ThreadPoolExecutor(max_workers=_UPDATES_AT_ONCE, thread_name_prefix="plugin-update") as pool:
+        # Each task keeps the request's profile and the batch's one catalog snapshot.
+        return list(pool.map(lambda name, context: context.run(_apply_one, name),
+                             names, [copy_context() for _ in names]))
+
+
 @refresh_catalog_once()
 def update_all_unattended() -> dict[str, Any]:
     """Check every installed plugin, then update each one ``hermes plugins update`` would move (same
@@ -194,7 +208,7 @@ def update_all_unattended() -> dict[str, Any]:
     results = run_checks(plugins_dir)
     record_check_results(results, checked)
     plan = plan_update_all(results, checked)
-    applied = [_apply_one(row.name) for row in plan.movable]
+    applied = _apply_together([row.name for row in plan.movable])
     return {"results": [r for r in applied if r["status"] != "held"],
             "skipped": [{"name": row.name, "reason": reason} for row, reason in plan.skipped]
                        + [{"name": r["name"], "reason": r["detail"]} for r in applied if r["status"] == "held"],

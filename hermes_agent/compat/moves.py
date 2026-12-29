@@ -125,22 +125,23 @@ MOVES: dict[str, str] = {
     "agent.relay_compaction": "agent.compaction.ui.display",
     "agent.agent_init_compression_notice": "agent.compaction.ui.display",
     "agent.conversation_compression_feasibility": "agent.compaction._feasibility",
-    "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",
+    "agent.compression_lock_attestation": "agent.compaction.persistence.locks",
     "agent.compression_marker": "agent.compaction.stubs",
-    "agent.native_compaction": "agent.compaction.native_compaction",
+    "agent.native_compaction": "agent.compaction.modes.native",
     # Same move; the pinned tldr catalog plugin imports this one.
     "agent.compaction_display": "agent.compaction.ui.display",
     # Same move; processes that outlived an update import these lazily.
     "agent.compaction_events": "agent.compaction.ui.display",
-    "agent.conversation_compression_archive": "agent.compaction.conversation_compression_archive",
+    "agent.conversation_compression_archive": "agent.compaction.persistence.store",
     "agent.conversation_compression_scaffolding": "agent.compaction._scaffolding",
-    "agent.conversation_compression_store": "agent.compaction.conversation_compression_store",
-    "agent.conversation_compression_watermark": "agent.compaction.conversation_compression_watermark",
+    "agent.conversation_compression_store": "agent.compaction.persistence.store",
+    "agent.conversation_compression_watermark": "agent.compaction.persistence.store",
     "agent.manual_compression_feedback": "agent.compaction.ui.display",
     # Same move; the pinned talaria-webui catalog plugin imports these five names.
-    "agent.conversation_compression_manual": "agent.compaction.conversation_compression_manual",
+    "agent.conversation_compression_manual": "agent.compaction.modes.manual",
     # Same move; an open process that outlived an update imports these lazily on its next turn.
-    "agent.conversation_compression_checkpoint": "agent.compaction.conversation_compression_checkpoint",
+    "agent.conversation_compression_checkpoint": "agent.compaction.persistence.store",
+    "agent.conversation_compression_deadline": "agent.compaction.persistence.locks",
     "agent.conversation_compression_image_shrink": "agent.compaction.media",
     # Collapsed into agent.compaction.media; a canary process that outlived an update imports it lazily.
     "agent.compaction.conversation_compression_image_shrink": "agent.compaction.media",
@@ -170,7 +171,7 @@ MOVES: dict[str, str] = {
     "agent.context_compressor_tail": "agent.compaction.attempt",
     "agent.context_compressor_window": "agent.compaction.attempt",
     "agent.context_compressor_prune": "agent.compaction.stubs",
-    "agent.prepared_compaction": "agent.compaction.prepared_compaction",
+    "agent.prepared_compaction": "agent.compaction.modes.prepared",
     "agent.turn_context_compaction": "agent.compaction.turn.preflight_flow",
     "agent.turn_preflight": "agent.compaction.turn.preflight_flow",
     "agent.turn_preflight_gate": "agent.compaction.turn.preflight_flow",
@@ -221,4 +222,33 @@ MOVES: dict[str, str] = {
     # Folded into compaction_events before this collapse; canary.20261226T064437Z's compaction_events
     # imports it lazily when it publishes.
     "agent.compaction.relay_compaction": "agent.compaction.ui.display",
+    # Collapsed into three modules no release or canary had (agent.compaction.persistence.store / locks /
+    # recovery): a process that outlived the update may hold an earlier owner, so every path above and these
+    # point straight at the new modules. Canary processes import the first six lazily (required_names.py).
+    "agent.compaction.compression_lock_attestation": "agent.compaction.persistence.locks",
+    "agent.compaction.conversation_compression_archive": "agent.compaction.persistence.store",
+    "agent.compaction.conversation_compression_checkpoint": "agent.compaction.persistence.store",
+    "agent.compaction.conversation_compression_deadline": "agent.compaction.persistence.locks",
+    "agent.compaction.conversation_compression_store": "agent.compaction.persistence.store",
+    "agent.compaction.conversation_compression_watermark": "agent.compaction.persistence.store",
+    "agent.compaction.conversation_compression_fence": "agent.compaction.persistence.locks",
+    "agent.compaction.conversation_compression_lease": "agent.compaction.persistence.locks",
+    "agent.compaction.conversation_compression_timeout": "agent.compaction.persistence.locks",
+    "agent.compaction.conversation_compression_recovery": "agent.compaction.persistence.recovery",
+    # Collapsed into agent.compaction.modes, paths no release or canary shipped: a process that outlived the
+    # update may hold an earlier copy, so every path above and these point straight at the new modules.
+    # Canary processes import the first three lazily (required_names.py pins them).
+    "agent.compaction.conversation_compression_manual": "agent.compaction.modes.manual",
+    "agent.compaction.native_compaction": "agent.compaction.modes.native",
+    "agent.compaction.prepared_compaction": "agent.compaction.modes.prepared",
+    "agent.compaction.conversation_compression_codex": "agent.compaction.modes.native",
+    # The flat path v0.21.6..canary.20261226T064437Z-v1.1.1 shipped for the Codex app-server route.
+    "agent.conversation_compression_codex": "agent.compaction.modes.native",
+    # Moved into agent/compaction at a path no release or canary had. Every release and canary imports it lazily
+    # (required_names.py pins the callers) and pinned catalog plugins (hermes-vcc-engine, talaria-webui, tameru)
+    # import it.
+    "agent.conversation_compression": "agent.compaction.conversation_compression",
+    # The default context engine, at a path no release or canary shipped. Every release imports the flat path
+    # inside functions and pinned catalog plugins subclass ContextCompressor from it (required_names.py pins it).
+    "agent.context_compressor": "agent.compaction.context_compressor",
 }

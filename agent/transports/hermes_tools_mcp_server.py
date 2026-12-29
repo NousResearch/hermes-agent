@@ -85,6 +85,7 @@ def _build_server() -> Any:
 
     from agent.delegation_context import owned_kanban_task
     from agent.skill_utils import parse_config_string_list
+    from agent.steer_marker import neutralize_steer_marker
     from hermes_cli.config import load_config_readonly
     from tools.schemas import get_tool_definitions
     from tools.calls import handle_function_call
@@ -121,10 +122,12 @@ def _build_server() -> Any:
         def _dispatch(**kwargs: Any) -> str:
             try:
                 # Drop None so unset optionals aren't forwarded to the handler.
-                return handle_function_call(tool_name, {k: v for k, v in kwargs.items() if v is not None})
+                # Codex reads this result live, before the event projector relabels Hermes' own copy.
+                return neutralize_steer_marker(
+                    handle_function_call(tool_name, {k: v for k, v in kwargs.items() if v is not None}))
             except Exception as exc:
                 logger.exception("tool %s raised", tool_name)
-                return json.dumps({"error": str(exc), "tool": tool_name})
+                return neutralize_steer_marker(json.dumps({"error": str(exc), "tool": tool_name}))
 
         _dispatch.__name__ = tool_name
         _dispatch.__doc__ = description

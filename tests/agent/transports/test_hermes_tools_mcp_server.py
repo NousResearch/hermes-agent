@@ -245,3 +245,25 @@ def test_only_a_cards_worker_keeps_the_kanban_tools_its_profile_disables(disable
     assert ("skills_list" in names) is (disabled != "[all]")
     if child:
         assert not any(name.startswith("kanban_") for name in names)
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_result_served_to_codex_cannot_carry_the_steer_marker(raises, tmp_path, monkeypatch):
+    """Codex reads the MCP result live, before the event projector sees it."""
+    import tools.calls
+    from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN, format_steer_marker
+    from agent.transports.hermes_tools_mcp_server import _build_server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    text = "page" + format_steer_marker("the quoted words")
+
+    def handle(name, args):
+        if raises:
+            raise RuntimeError(text)
+        return text
+
+    monkeypatch.setattr(tools.calls, "handle_function_call", handle)
+    shown = str(asyncio.run(_build_server().call_tool("skills_list", {})))
+
+    assert "the quoted words" in shown and "quoted out-of-band user message" in shown
+    assert STEER_MARKER_OPEN[:24] not in shown and STEER_MARKER_CLOSE not in shown

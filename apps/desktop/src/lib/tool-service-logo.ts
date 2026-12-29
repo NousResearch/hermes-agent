@@ -35,40 +35,45 @@ export interface ServiceToolLabels {
   pending: string
 }
 
-const HERMES_TOOL_LABELS: Readonly<Record<string, ServiceToolLabels>> = {
-  cronjob: { done: 'Updated scheduled jobs', pending: 'Updating scheduled jobs' },
-  cronjob_manage: { done: 'Updated scheduled jobs', pending: 'Updating scheduled jobs' },
-  delegate_task: { done: 'Delegated a task', pending: 'Delegating a task' },
-  desktop_project: { done: 'Updated workspace', pending: 'Updating workspace' },
-  kanban_attach: { done: 'Attached a file to a task', pending: 'Attaching a file to a task' },
-  kanban_attach_url: { done: 'Attached a link to a task', pending: 'Attaching a link to a task' },
-  kanban_attachments: { done: 'Checked task attachments', pending: 'Checking task attachments' },
-  kanban_block: { done: 'Blocked a task', pending: 'Blocking a task' },
-  kanban_comment: { done: 'Commented on a task', pending: 'Commenting on a task' },
-  kanban_complete: { done: 'Completed a task', pending: 'Completing a task' },
-  kanban_create: { done: 'Created a task', pending: 'Creating a task' },
-  kanban_heartbeat: { done: 'Updated task progress', pending: 'Updating task progress' },
-  kanban_link: { done: 'Linked tasks', pending: 'Linking tasks' },
-  kanban_list: { done: 'Checked tasks', pending: 'Checking tasks' },
-  kanban_request_changes: { done: 'Requested task changes', pending: 'Requesting task changes' },
-  kanban_request_review: { done: 'Requested task review', pending: 'Requesting task review' },
-  kanban_schedule: { done: 'Scheduled a task', pending: 'Scheduling a task' },
-  kanban_show: { done: 'Opened a task', pending: 'Opening a task' },
-  kanban_unblock: { done: 'Unblocked a task', pending: 'Unblocking a task' },
-  manage_connections: { done: 'Checked connections', pending: 'Checking connections' },
-  session_search: { done: 'Searched past chats', pending: 'Searching past chats' },
-  session_search_recall: { done: 'Searched past chats', pending: 'Searching past chats' },
-  skill_manage: { done: 'Updated a skill', pending: 'Updating a skill' },
-  skill_view: { done: 'Loaded a skill', pending: 'Loading a skill' },
-  skills_list: { done: 'Checked skills', pending: 'Checking skills' }
+const NATIVE_TOOL_TITLE_KEY: Readonly<Record<string, string>> = {
+  cronjob: 'cronjob',
+  cronjob_manage: 'cronjob',
+  delegate_task: 'delegate_task',
+  desktop_project: 'desktop_project',
+  kanban_attach: 'kanban_attach',
+  kanban_attach_url: 'kanban_attach_url',
+  kanban_attachments: 'kanban_attachments',
+  kanban_block: 'kanban_block',
+  kanban_comment: 'kanban_comment',
+  kanban_complete: 'kanban_complete',
+  kanban_create: 'kanban_create',
+  kanban_heartbeat: 'kanban_heartbeat',
+  kanban_link: 'kanban_link',
+  kanban_list: 'kanban_list',
+  kanban_request_changes: 'kanban_request_changes',
+  kanban_request_review: 'kanban_request_review',
+  kanban_schedule: 'kanban_schedule',
+  kanban_show: 'kanban_show',
+  kanban_unblock: 'kanban_unblock',
+  manage_connections: 'manage_connections',
+  session_search: 'session_search',
+  session_search_recall: 'session_search',
+  skill_manage: 'skill_manage',
+  skill_view: 'skill_view',
+  skills_list: 'skills_list'
 }
 
 export function hermesNativeToolLabels(name: string): ServiceToolLabels | null {
-  if (currentRuntimeLocale() !== 'en') {
+  const key = NATIVE_TOOL_TITLE_KEY[name]
+
+  if (!key) {
     return null
   }
 
-  return HERMES_TOOL_LABELS[name] ?? null
+  return {
+    done: translateNow(`assistant.tool.nativeTitles.${key}.done`),
+    pending: translateNow(`assistant.tool.nativeTitles.${key}.pending`)
+  }
 }
 
 /** Format an MCP server slug cleanly for chat display without altering shared

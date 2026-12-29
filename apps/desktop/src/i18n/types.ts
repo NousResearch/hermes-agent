@@ -4694,6 +4694,32 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       usedIntegration: (service: string) => string
       usedIntegrationsTwo: (first: string, second: string) => string
       usedIntegrationsMore: (first: string, second: string, extra: number) => string
+      nativeTitles: Record<
+        | 'cronjob'
+        | 'delegate_task'
+        | 'desktop_project'
+        | 'kanban_attach'
+        | 'kanban_attach_url'
+        | 'kanban_attachments'
+        | 'kanban_block'
+        | 'kanban_comment'
+        | 'kanban_complete'
+        | 'kanban_create'
+        | 'kanban_heartbeat'
+        | 'kanban_link'
+        | 'kanban_list'
+        | 'kanban_request_changes'
+        | 'kanban_request_review'
+        | 'kanban_schedule'
+        | 'kanban_show'
+        | 'kanban_unblock'
+        | 'manage_connections'
+        | 'session_search'
+        | 'skill_manage'
+        | 'skill_view'
+        | 'skills_list',
+        { done: string; pending: string }
+      >
       actions: {
         read: string
         reading: string

@@ -87,3 +87,44 @@ def test_unscoped_backend_read_still_fails_closed(hosted):
 
     with pytest.raises(UnscopedSecretError):
         _ScopedReadProvider().is_available()
+
+
+@pytest.mark.parametrize("params", [{"profile": "bot"}, {"session_id": "bot-sid"}], ids=["profile", "session"])
+def test_image_is_generated_with_the_requested_profiles_key_and_home(hosted, monkeypatch, params):
+    """The provider sees the credential and the home of the profile the request belongs to, so the
+    picture is billed to and cached under that profile, not the launch one."""
+    import threading
+
+    import tools.image_generation_tool as image_tool
+    from agent.secret_scope import get_secret
+    from hermes_constants import get_hermes_home
+
+    launch, bot = hosted
+    (launch / ".env").write_text("IMAGE_ACCOUNT=launch\n", encoding="utf-8")
+    (bot / ".env").write_text("IMAGE_ACCOUNT=bot\n", encoding="utf-8")
+    seen: list[tuple] = []
+
+    class Provider(_ScopedReadProvider):
+        def generate(self, **_kwargs) -> dict:
+            home = Path(get_hermes_home())
+            seen.append((get_secret("IMAGE_ACCOUNT"), home))
+            (home / "out.png").write_bytes(b"png")
+            return {"success": True, "image": str(home / "out.png")}
+
+    monkeypatch.setattr(image_tool, "_get_plugin_provider", lambda name, force=False: Provider())
+    monkeypatch.setitem(server._sessions, "bot-sid", {"session_key": "k", "profile_home": str(bot)})
+    frames: list[dict] = []
+    done = threading.Event()
+
+    class Client:
+        def write(self, frame: dict) -> bool:
+            frames.append(frame)
+            done.set()
+            return True
+
+    request = {"jsonrpc": "2.0", "id": 1, "method": "image.generate", "params": {"prompt": "a robot", **params}}
+    if (reply := server.dispatch(request, Client())) is None:  # a long handler answers from the pool
+        assert done.wait(20)
+        reply = frames[0]
+    assert reply["result"]["success"] is True, reply
+    assert seen == [("bot", bot)]

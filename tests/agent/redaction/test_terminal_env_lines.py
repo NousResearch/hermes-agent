@@ -50,3 +50,52 @@ def test_whole_line_secret_forms_mask(line):
 )
 def test_whole_line_pass_preserves_non_secret_and_code(line):
     assert redact_terminal_output(line, "cat config.py", force=True) == line
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sudo env",
+        "sudo -u root /usr/bin/printenv",
+        "bash -c env",
+        "timeout 5 env",
+        "ssh host printenv",
+        "docker exec web env",
+        "python3 dump_env.py",
+        # A reader that only filters a pipe names no file.
+        "python3 dump_env.py | grep -i password",
+        "./run.sh | sed -n '1,5p'",
+        # A reader that writes a file or echoes a here-document prints no file either.
+        "cat > app.py <<'EOF'\nprint(1)\nEOF\npython3 app.py",
+        "cat <<EOF\nit's\nEOF\nsudo env | grep PASSWORD",
+        None,
+    ],
+)
+def test_program_output_masks_whole_line_secret(command):
+    red = redact_terminal_output(f"HOME=/root\nMY_DB_PASSWORD={FAKE}\nLANG=C", command, force=True)
+    assert red == "HOME=/root\nMY_DB_PASSWORD=Zq9xFA...abcd\nLANG=C"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat .env.example",
+        "cat app.py",
+        "cat < app.py",
+        "head -20 settings.py | cat -n",
+        "grep -n PASSWORD deploy/template.env",
+        "sed -n '1,20p' template.yaml",
+        "cd src && tail -5 config.py",
+    ],
+)
+def test_file_a_reader_prints_stays_readable(command):
+    text = f"HOME=/root\nMY_DB_PASSWORD={FAKE}\nLANG=C"
+    assert redact_terminal_output(text, command, force=True) == text
+
+
+def test_whole_line_pass_follows_the_redaction_preference(monkeypatch):
+    line = f"MY_DB_PASSWORD={FAKE}"
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    assert redact_terminal_output(line, "python3 dump_env.py") == line
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    assert FAKE not in redact_terminal_output(line, "python3 dump_env.py")

@@ -56,5 +56,5 @@ def test_process_environment_is_redacted_exactly_like_env():
 @pytest.mark.parametrize("command", ["ps -ef | grep app", "ps aux", "ps -o command= -p 1", "cat /proc/1/status"])
 def test_process_listings_without_environment_keep_source_preserving_policy(command):
     # ``ps -e`` selects every process; it prints no environment, so it keeps the code_file policy.
-    text = "MAX_TOKENS = 100\nAPP_AUTH_MODE=password\n"
+    text = "MAX_TOKENS = 100\nrun(APP_AUTH_MODE=password)\n"
     assert redact_terminal_output(text, command) == redact_terminal_output(text, "cat app.py")

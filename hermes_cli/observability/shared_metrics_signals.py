@@ -1,7 +1,7 @@
 """v5 signals: which disabled built-in tools models reach for, and when an install first adopts a feature.
 
 ``hermes.tool_unavailable.count`` is counted where the agent validates the calls a model emitted: a
-name Hermes ships (``toolsets.BUILTIN_TOOL_NAMES``) that this session did not enable. Any other name
+name Hermes ships (``tools.toolsets.BUILTIN_TOOL_NAMES``) that this session did not enable. Any other name
 stays the v4 ``unknown_tool`` quality issue only, so a plugin, MCP or hallucinated name never leaves.
 
 ``hermes.feature_adoption.count`` rides on counters the subscriber already records: the first counter
@@ -12,10 +12,11 @@ Features no counter can see report through :func:`record_feature_used`.
 from __future__ import annotations
 
 import logging
-import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+from persistence.core.errors import STORE_FAILURES
 
 from . import shared_metrics_contract as contract
 
@@ -108,7 +109,7 @@ def days_since_install_bucket(home: Path) -> str:
 
     try:
         first = _first_session_started_at(home)
-    except (sqlite3.Error, OSError, TypeError, ValueError):  # unreadable, or a non-numeric started_at
+    except (*STORE_FAILURES, OSError, TypeError, ValueError):  # unreadable, or a non-numeric started_at
         return "unknown"
     age = contract._non_negative_number(time.time() - first) if first is not None else None
     return "unknown" if age is None else contract._bucket(age, _DAYS_SINCE_INSTALL_THRESHOLDS, "gte_90d")

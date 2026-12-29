@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
 
+from utils.json_schema import schema_validator_class
+
 logger = logging.getLogger(__name__)
 
 
@@ -352,7 +354,7 @@ def _check_schema(parsed: Any, json_schema: Optional[Any]) -> None:
         return
     try:
         import jsonschema  # type: ignore[import-untyped]
-        jsonschema.validate(parsed, json_schema)
+        jsonschema.validate(parsed, json_schema, cls=schema_validator_class(json_schema))
     except ImportError:
         logger.debug("jsonschema unavailable; skipping schema validation")
     except jsonschema.ValidationError as exc:  # type: ignore[attr-defined]
@@ -414,6 +416,17 @@ def _extract_text(response: Any) -> str:
     except (AttributeError, IndexError, TypeError):
         pass
     return ""
+
+
+def _text_or_reasoning(response: Any) -> str:
+    """The reply's text, or its reasoning when a reasoning-only model left the content empty."""
+    from agent.auxiliary_client import extract_content_or_reasoning
+    text = _extract_text(response)
+    choices = getattr(response, "choices", None)
+    # Content in parts without any text would come back as the printed list.
+    if text.strip() or not choices or isinstance(getattr(getattr(choices[0], "message", None), "content", None), list):
+        return text
+    return extract_content_or_reasoning(response) or text
 
 
 def _main_config_value(reader: str, default: str) -> str:
@@ -564,7 +577,8 @@ class PluginLlm:
     ) -> Any:
         """Build the result object + audit dict and emit the INFO audit line."""
         real_provider, real_model, response = invoked
-        text = _extract_text(response)
+        # Reasoning is no answer to a schema: a structured call keeps reporting an empty reply as one.
+        text = _extract_text(response) if spec is not None else _text_or_reasoning(response)
         usage = _extract_usage(response)
         eff_task = kw["task"] or ""
         audit: dict[str, Any] = {"plugin_id": self._plugin_id, "purpose": purpose or "", "profile": kw["profile_override"] or ""}

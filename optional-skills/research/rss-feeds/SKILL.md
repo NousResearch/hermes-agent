@@ -40,7 +40,7 @@ Run through `terminal` with the skill-relative script path:
 ```bash
 python3 scripts/feed.py read https://hnrss.org/frontpage --limit 10
 python3 scripts/feed.py read https://simonwillison.net/            # page URL → discovers the feed
-python3 scripts/feed.py read URL --since 2026-09-01 --json          # only newer entries, machine-readable
+python3 scripts/feed.py read URL --since 2026-09-01 --json          # on or after this date, machine-readable
 python3 scripts/feed.py discover https://example.com/               # list candidate feed URLs
 ```
 
@@ -65,9 +65,14 @@ Output fields per entry: `title`, `link`, `published` (UTC ISO 8601), `author`, 
 and reports which URL it used (`discovered_from`). Use `discover` when you want to choose
 between several advertised feeds (comments feed vs posts feed, per-category feeds).
 
-② Bound the request: `--limit` for "latest N", `--since YYYY-MM-DD` for "since last
-check". For a cron digest persist the last-seen `published` value and pass it as
-`--since` next run.
+② Use `--limit` for the latest N entries. `--since` includes the cutoff itself.
+For a recurring digest, keep the newest `published` timestamp and the entries
+already delivered at that timestamp for each feed. Reuse that timestamp with
+`--since` and skip only entries already delivered there (compare stable links,
+or the full entry if links are missing or reused). Advancing the cutoff by a
+second can skip a new post with the same timestamp. If the result hits the
+limit, raise it until the whole interval fits before advancing the saved state.
+Update state only after successful delivery.
 
 ③ For full text, hand the entry `link` to `web_extract`; feed summaries are frequently
 truncated or the first paragraph only.

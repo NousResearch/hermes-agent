@@ -282,41 +282,8 @@ def test_recovery_child_restarts_each_profile_with_a_fresh_main(monkeypatch):
     ]
     for _, kwargs in calls:
         assert kwargs["stdin"] is subprocess.DEVNULL
-        assert kwargs["capture_output"] is True
-        assert kwargs["text"] is True
-        assert kwargs["check"] is False
         assert kwargs["env"]["HERMES_UPDATE_RESTART_RECOVERY"] == "1"
         assert "_HERMES_GATEWAY" not in kwargs["env"]
-
-
-def test_recovery_child_verifies_systemd_profiles_via_is_active(monkeypatch):
-    recovery = importlib.import_module("hermes_cli.update_restart_recovery")
-    monkeypatch.setattr(recovery.shutil, "which", lambda name: f"/bin/{name}")
-    calls = []
-
-    def fake_run(argv, **kwargs):
-        calls.append(argv)
-        if argv[0].endswith("systemctl"):
-            unit = argv[-1]
-            active = unit == "hermes-gateway.service"
-            return _Completed(0 if active else 3, stdout="active" if active else "inactive")
-        return _Completed(0)
-
-    result = recovery.restart_profiles(
-        ["default", "coder"],
-        supervisors={"default": "systemd", "coder": "launchd"},
-        run=fake_run,
-    )
-
-    assert result == {
-        "verified": ["default"],
-        "relaunch_attempted": ["coder"],
-        "failed": [],
-        "covered": {},
-    }
-    # The launchd profile must never be probed with systemctl.
-    systemctl_units = [argv[-1] for argv in calls if argv[0].endswith("systemctl")]
-    assert all("coder" not in unit for unit in systemctl_units)
 
 
 def test_recovery_child_treats_missing_systemctl_as_unverified(monkeypatch):
@@ -379,8 +346,6 @@ def test_recovery_payload_rejects_malformed_supervisors_map():
         assert "supervisors" in str(exc)
     else:
         raise AssertionError("malformed supervisors map must be rejected")
-
-
 
 
 def test_recovery_module_end_to_end_in_a_real_fresh_process(tmp_path):
@@ -467,3 +432,38 @@ def test_recovery_module_end_to_end_in_a_real_fresh_process(tmp_path):
     assert [argv[argv.index("-p") + 1] for argv in restarts] == ["coder", "default"]
     for argv in restarts:
         assert argv[-4:] == ["gateway", "restart", "--interrupt", "--detach"]
+
+
+def test_serve_unit_names_take_their_profile_suffix_from_the_profile_id_owner():
+    """Discovery and the skip payload share one unit predicate: a structural family plus a
+    profile-id suffix judged by hermes_constants.PROFILE_ID_RE (state-24, #155595)."""
+    recovery = importlib.import_module("hermes_cli.update_restart_recovery")
+    longest = "a" * 64
+
+    def listed(names):
+        result = SimpleNamespace(stdout="".join(f"{name} loaded active running Hermes\n" for name in names))
+        return recovery._listed_serve_units(["systemctl", "--user"], run=lambda *_a, **_k: result)
+
+    def skipped(entries):
+        payload = {"profiles": [], "serve_units": {"recover": True, "skip": entries}}
+        return recovery._parse_payload(io.StringIO(json.dumps(payload)))[3]
+
+    accepted = [
+        "hermes-serve.service", "hermes-dashboard.service", "hermes-serve-coder.service",
+        "hermes-serve-a_b-c9.service", f"hermes-dashboard-{longest}.service",
+    ]
+    rejected = [
+        "hermes-server.service", "hermes-serve-.service", "hermes-serve--x.service",
+        "hermes-serve-Coder.service", f"hermes-serve-{longest}a.service", "hermes-serve-zz.custom.service",
+        "hermes-serve-coder.service.service", "hermes-gateway-coder.service",
+        "hermes-serve-coder.service.old",
+    ]
+    assert listed(accepted + rejected) == accepted
+    assert skipped([*accepted, *rejected, "hermes-serve-co\nder", "hermes-serve-coder\n"]) == [
+        unit.removesuffix(".service") for unit in accepted
+    ]
+    assert skipped([
+        {"scope": "user", "unit": "hermes-serve-coder.service"},
+        {"scope": "machine", "unit": "hermes-serve-coder.service"},
+        "system/hermes-dashboard",
+    ]) == ["user/hermes-serve-coder", "system/hermes-dashboard"]

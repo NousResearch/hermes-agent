@@ -24,8 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-# Pinned name: these lines stay under `hermes logs --component tools`.
-logger = logging.getLogger("tools.checkpoint_undo_hint")
+logger = logging.getLogger(__name__)
 
 _MAX_NAMED_FILES = 8
 
@@ -47,7 +46,7 @@ def undo_span_start(target_timestamp, kept_history=()) -> Optional[float]:
     """When the undone span began: the undone user message's stamp, or the newest kept message's when that is
     later. A gateway stamps a message with its platform send time, so a prompt queued while the previous turn
     ran is stamped before that turn's checkpoints; the kept turn's last row bounds them out."""
-    from agent.context_compressor import is_compaction_summary_message
+    from session_rules.turns import is_compaction_summary_message
 
     start = _epoch(target_timestamp)
     for message in kept_history or ():
@@ -138,7 +137,7 @@ def checkpoint_taken_at(cwd: str, commit: str) -> Optional[tuple[float, bool]]:
     from agent.checkpoints import manager as cm
 
     store = cm._store_path()
-    if not commit or not (store / "HEAD").exists():
+    if cm._validate_commit_hash(commit) or not (store / "HEAD").exists():
         return None
     ok, out, _ = cm._run_git(["log", "-1", "--format=%at%x00%B", commit], store, str(cm._normalize_path(cwd)),
                              allowed_returncodes={128})
@@ -166,13 +165,14 @@ def rollback_rewinds_newest_turn(history: list, user_indices: list[int], taken) 
     A snapshot from an older build records only its git second, so a row inside that same second may be
     either side of it: that is ambiguous, and an ambiguous turn is KEPT (losing a turn the user kept is the
     worse mistake). Unknown times keep main's behaviour."""
-    from agent.context_compressor import is_compaction_summary_message
+    from session_rules.turns import is_compaction_summary_message
 
     if not user_indices or taken is None:
         return bool(user_indices)
     when, exact = taken
     stamps = [_epoch(m.get("timestamp")) for m in history[user_indices[-1]:]
-              if isinstance(m, dict) and not is_compaction_summary_message(m)]
+              if isinstance(m, dict) and m.get("display_kind") not in ("model_switch", "personality_switch")
+              and not is_compaction_summary_message(m)]
     known = [s for s in stamps if s is not None]
     if not stamps or len(known) != len(stamps):
         return True

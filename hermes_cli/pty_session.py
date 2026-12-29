@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 from concurrent.futures import Executor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -180,16 +181,18 @@ class PtySession:
                 return True
             generation = self._attach_generation
 
-            def viewer_fence(write):
-                def admitted_write():
-                    with self._viewer_lock:
-                        if self._ws is not ws or self._attach_generation != generation or not self.alive:
-                            return None
-                        return write()
-
-                return fence(admitted_write)
-
             if fence is not None:
+                active_fence = fence
+
+                def viewer_fence(write):
+                    def admitted_write():
+                        with self._viewer_lock:
+                            if self._ws is not ws or self._attach_generation != generation or not self.alive:
+                                return None
+                            return write()
+
+                    return active_fence(admitted_write)
+
                 bridge_options["fence"] = viewer_fence
             task = self._input_task = asyncio.create_task(self.bridge.write(data, **bridge_options))
             try:
@@ -384,10 +387,23 @@ class PtySession:
 
 
 class RegistryFull(Exception):
-    """Every keep-alive slot holds a PTY that some tab is still attached to."""
+    """No terminal can start now: every keep-alive slot is held, or the backend is retiring."""
 
     def __init__(self, message: str = "Too many chat terminals are open in other tabs; close one and try again.") -> None:
         super().__init__(message)
+
+
+@contextmanager
+def terminal_admission():
+    """Reserve the backend's retirement admission while a terminal starts.
+
+    Refused (``RegistryFull``) while the backend is retiring, so a terminal never starts under an exit."""
+    from hermes_cli.backend_retirement import retirement
+
+    with retirement.work() as admitted:
+        if not admitted:
+            raise RegistryFull("Hermes is restarting; reconnect in a moment.")
+        yield
 
 
 async def run_reaper(registry: PtySessionRegistry, *, interval: float = 60.0) -> None:
@@ -477,19 +493,22 @@ class PtySessionRegistry:
             self._close_in_background(existing)
         if len(self._sessions) >= self._max:
             self._reap_one_idle_or_raise()
-        # PTY spawn does blocking fork/exec work — keep it off the event loop.
-        # See #53227.
-        bridge = await asyncio.to_thread(spawn)
-        session = PtySession(
-            key,
-            bridge,
-            buffer_cap=self._buffer_cap,
-            read_timeout=self._read_timeout,
-            active_session_file=active_session_file,
-            drain_executor=self._drain_executor,
-        )
-        await session.start()
-        self._sessions[key] = session
+        # Admission is held until the session is registered: a retiring backend re-checks this
+        # registry with admission frozen, so a terminal is either visible to it or never started.
+        with terminal_admission():
+            # PTY spawn does blocking fork/exec work — keep it off the event loop.
+            # See #53227.
+            bridge = await asyncio.to_thread(spawn)
+            session = PtySession(
+                key,
+                bridge,
+                buffer_cap=self._buffer_cap,
+                read_timeout=self._read_timeout,
+                active_session_file=active_session_file,
+                drain_executor=self._drain_executor,
+            )
+            await session.start()
+            self._sessions[key] = session
         return session, True
 
     async def close_other_sessions(self, prefix: str, *, keep_key: str) -> None:
@@ -549,6 +568,12 @@ class PtySessionRegistry:
         # session lease is only released once its close finishes.
         for session in sessions:
             await session.close()
+
+    def open_count(self) -> int:
+        """Terminals this registry holds (attached or kept alive for a reattach), plus one mid-spawn.
+
+        Read from other threads: a ``len`` and a flag read, never an iteration."""
+        return len(self._sessions) + (1 if self._spawn_lock.locked() else 0)
 
     def detach(self, key: str, ws) -> None:
         s = self._sessions.get(key)

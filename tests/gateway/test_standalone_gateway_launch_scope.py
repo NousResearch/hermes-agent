@@ -64,9 +64,28 @@ def test_standalone_turn_binds_launch_profile_scope_after_hosted_activation(stan
         get_secret("OPENAI_API_KEY")
 
 
+def test_bare_webhook_route_script_gets_launch_profile_passthrough_after_activation(standalone, monkeypatch):
+    """#166023: a bare ``/webhooks/<route>`` script died with UnscopedSecretError once a passthrough
+    name was registered; it must run under the launch profile's own scope, not a sibling's."""
+    from gateway.platforms.webhook import WebhookAdapter
+    from gateway.platforms.webhook_filters import WebhookRouteProcessor
+    from hermes_constants import get_process_hermes_home
+    launch = get_process_hermes_home()
+    (launch / "scripts").mkdir()
+    script = launch / "scripts" / "probe.py"
+    script.write_text(f"import json, os, sys\nsys.stdin.read()\nprint(json.dumps({{'v': os.environ.get('{INJECTED}')}}))\n")
+    monkeypatch.setattr("terminal_backends.env_passthrough._allowed_env_vars", {INJECTED})
+    launch_profile_policy.activate_multi_profile_hosting()
+    with WebhookAdapter._profile_scope(None):
+        assert _keys() == ("launch-dotenv-key", "launch-env-injected")
+        assert WebhookRouteProcessor().run_route_script(str(script), {}) == (True, {"v": "launch-env-injected"})
+
+
 def test_standalone_without_hosted_activation_stays_unscoped(standalone):
     runner, _secondary = standalone
     source = mock.MagicMock(profile=None)
     assert isinstance(runner._profile_scope_for_source(source), nullcontext)
+    from gateway.platforms.webhook import WebhookAdapter
+    assert isinstance(WebhookAdapter._profile_scope(None), nullcontext)
     runner._handle_message = mock.AsyncMock(side_effect=lambda event: current_secret_scope())
     assert asyncio.run(runner._primary_message_handler()(mock.MagicMock(source=source))) is None

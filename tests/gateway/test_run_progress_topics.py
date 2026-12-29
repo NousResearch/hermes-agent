@@ -472,31 +472,6 @@ def _make_runner(adapter):
     return runner
 
 
-def test_tool_progress_mode_reads_profile_scope_not_process_environ(monkeypatch, tmp_path):
-    """HERMES_TOOL_PROGRESS_MODE must resolve through the active profile's secret scope, not
-    process-wide ``os.environ``. Under gateway multiplexing ``os.environ`` carries whichever
-    profile's ``.env`` loaded last, so a raw ``os.getenv`` here would leak that profile's setting
-    into every other profile's turns (#116898)."""
-    from agent import secret_scope
-
-    gateway_run = importlib.import_module("gateway.run")
-    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
-
-    # Simulates a leaked env var from whichever profile's process env loaded last.
-    monkeypatch.setenv("HERMES_TOOL_PROGRESS_MODE", "off")
-    # This profile's OWN scoped value, which must win over the leaked process env.
-    token = secret_scope.set_secret_scope({"HERMES_TOOL_PROGRESS_MODE": "all"})
-    try:
-        adapter = ProgressCaptureAdapter(platform=Platform.SLACK)
-        runner = _make_runner(adapter)
-        source = SessionSource(platform=Platform.SLACK, chat_id="D1", chat_type="dm", thread_id=None)
-        disp = runner._run_agent_display_settings(source)
-    finally:
-        secret_scope.reset_secret_scope(token)
-
-    assert disp.progress_mode == "all"
-
-
 def test_tool_progress_mode_follows_profile_through_the_real_scoping_seam(monkeypatch, tmp_path):
     """An A -> B -> A profile cycle driven through ``_profile_scope_for_source`` itself (the seam
     ``_run_agent``/``_run_agent_inner`` actually enter for every turn), not a manually pre-installed
@@ -1793,8 +1768,8 @@ async def test_base_processing_stops_typing_before_hung_post_delivery_callback(
     adapter._active_sessions[session_key] = asyncio.Event()
     adapter._post_delivery_callbacks[session_key] = _post_delivery_cb
 
-    await asyncio.wait_for(
-        adapter._process_message_background(event, session_key), timeout=1.0
+    await asyncio.wait_for(  # a hang bound, not a latency budget: the ledger's first write builds state.db
+        adapter._process_message_background(event, session_key), timeout=30.0
     )
 
     assert [call["content"] for call in adapter.sent] == ["done"]

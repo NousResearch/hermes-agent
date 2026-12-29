@@ -9,22 +9,36 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any
+from session_rules.turns import sanitize_context
+from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
 logger = logging.getLogger(__name__)
 
-_FENCE_TAG_RE = re.compile(r'</?\s*memory-context\s*>', re.IGNORECASE)
-_INTERNAL_CONTEXT_RE = re.compile(r'<\s*memory-context\s*>[\s\S]*?</\s*memory-context\s*>', re.IGNORECASE)
-_INTERNAL_NOTE_RE = re.compile(
-    r'\[System note:\s*The following is recalled memory context,\s*NOT new user input\.\s*Treat as (?:informational background data|authoritative reference data[^\]]*)\.\]\s*',
-    re.IGNORECASE,
-)
 
+def provider_visible_messages(messages: Any) -> Any:
+    """Copies of transcript rows without display-only text that must stay on the host."""
+    from agent.message_metadata import without_withheld_prompts
 
-def sanitize_context(text: str) -> str:
-    """Strip fence tags, injected context blocks, and system notes from provider output."""
-    for pattern in (_INTERNAL_CONTEXT_RE, _INTERNAL_NOTE_RE, _FENCE_TAG_RE):
-        text = pattern.sub('', text)
-    return text
+    rows = without_withheld_prompts(messages)
+    if not isinstance(rows, list):
+        return rows
+    return [
+        {
+            **row,
+            "display_metadata": {
+                key: value
+                for key, value in row["display_metadata"].items()
+                if key not in {"display_text", "plugin_card", VOICE_TRANSCRIPT_METADATA_KEY}
+            },
+        }
+        if (
+            isinstance(row, dict)
+            and isinstance(row.get("display_metadata"), dict)
+        )
+        else row
+        for row in rows
+    ]
 
 
 def fence_recalled_context(text: str) -> str:

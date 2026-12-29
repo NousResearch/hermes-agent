@@ -8,6 +8,8 @@ prefix is itself a real file, a second, unrelated file was attached.
 
 import os
 
+import pytest
+
 from gateway.platforms.base import BasePlatformAdapter
 
 
@@ -63,3 +65,35 @@ def test_prose_ending_in_a_known_extension_never_hides_the_real_attachment(tmp_p
     media, _ = BasePlatformAdapter.extract_media(f"MEDIA:{tmp_path}/run.py — exported as out.png")
 
     assert str((tmp_path / "run.py").resolve()) in [p for p, _ in media]
+
+
+@pytest.mark.parametrize("folder", [".", "My Documents"])
+def test_underscore_continues_the_filename_after_a_known_extension(tmp_path, monkeypatch, folder):
+    root = tmp_path / folder
+    root.mkdir(exist_ok=True)
+    (tmp_path / "My").write_bytes(b"unrelated")
+    (root / "report.pdf").write_bytes(b"original")
+    backup = root / "report.pdf_backup"
+    backup.write_bytes(b"backup")
+    _allow(monkeypatch, tmp_path)
+
+    text = f"Here.\nMEDIA:{backup}"
+    media, cleaned = BasePlatformAdapter.extract_media(text)
+
+    assert media == [(str(backup.resolve()), False)]
+    assert cleaned == "Here."
+    assert BasePlatformAdapter.strip_media_directives_for_display(text).strip() == "Here."
+
+    longer = root / "report.pdf_backup copy.txt"
+    longer.write_bytes(b"copy")
+    assert BasePlatformAdapter.extract_media(f"Here.\nMEDIA:{longer}") == ([(str(longer), False)], "Here.")
+
+    prose = " — see notes.txt"
+    assert BasePlatformAdapter.extract_media(text + prose) == ([(str(backup), False)], "Here.\n" + prose)
+    assert BasePlatformAdapter.strip_media_directives_for_display(text + prose).strip() == "Here.\n" + prose
+
+    other = tmp_path / "other.pdf"
+    other.write_bytes(b"other")
+    media, cleaned = BasePlatformAdapter.extract_media(f"{text} MEDIA:{other}")
+    assert sorted(media) == sorted([(str(other), False), (str(backup.resolve()), False)])
+    assert cleaned == "Here."

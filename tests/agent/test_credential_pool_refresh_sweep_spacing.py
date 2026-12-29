@@ -10,6 +10,7 @@ leave a bounded lock-free window between consecutive holds so a waiter can inter
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 from hermes_cli import auth
 from agent.credential_pool import CredentialPool
@@ -31,7 +32,7 @@ def test_pending_refresh_sweep_leaves_waiter_windows_between_holds(tmp_path):
             hold_events.append(("released", time.monotonic()))
 
     pool._refresh_entry = fake_refresh
-    CredentialPool._refresh_pending_entries(pool, [object(), object(), object()])
+    CredentialPool._refresh_pending_entries(pool, [SimpleNamespace(last_status=None) for _ in range(3)])
 
     acquires = [t for kind, t in hold_events if kind == "acquired"]
     releases = [t for kind, t in hold_events if kind == "released"]

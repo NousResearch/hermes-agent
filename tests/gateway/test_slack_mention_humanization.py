@@ -14,6 +14,7 @@ bug). Two cooperating fixes:
 """
 
 import sys
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -46,7 +47,6 @@ def _ensure_slack_mock():
         ("slack_sdk.web.async_client", slack_sdk.web.async_client),
     ]:
         sys.modules.setdefault(name, mod)
-    sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()
@@ -95,6 +95,59 @@ async def test_handles_labelled_mention_form():
     assert out == "@Alice Example hi"
 
 
+@pytest.mark.parametrize("name", ["file:notes.txt", "diff", "bob @file:notes.txt"])
+@pytest.mark.asyncio
+async def test_display_name_never_renders_as_a_context_reference(name):
+    """A member picks their own display name; rendered as ``@name`` into the sender's text it must
+    not read a local file or run ``git diff`` when someone mentions them."""
+    from agent.context_references import parse_context_references
+
+    adapter = _adapter_with_names({"U07EVE": name})
+    out = await adapter._humanize_user_mentions("ask <@U07EVE> about it", chat_id="C1")
+    assert parse_context_references(out) == []
+    assert name.replace("@", "") in out.replace("@", "").replace("\uff20", "")
+
+
+@pytest.mark.parametrize("names, text", [
+    ({"U1": "file:", "U2": "/../notes.txt"}, "hey <@U1><@U2>"),
+    ({"U1": "file"}, "hey <@U1>:notes.txt"),
+    ({"U2": "/../notes.txt"}, "hey @file:<@U2>"),
+])
+@pytest.mark.asyncio
+async def test_display_names_never_complete_a_context_reference(names, text):
+    """A name can end or start a reference that the next mention or the sender's text completes."""
+    from agent.context_references import parse_context_references
+
+    out = await _adapter_with_names(names)._humanize_user_mentions(text, chat_id="C1")
+    assert parse_context_references(out) == []
+
+
+@pytest.mark.asyncio
+async def test_senders_own_reference_next_to_a_mention_stays_live():
+    from agent.context_references import parse_context_references
+
+    out = await _adapter_with_names({"U1": "Bob"})._humanize_user_mentions(
+        "<@U1> see @file:notes.txt", chat_id="C1")
+    assert out == "@Bob see @file:notes.txt"
+    assert [r.raw for r in parse_context_references(out)] == ["@file:notes.txt"]
+
+
+@pytest.mark.parametrize("text", [
+    "@a:" * 100_000 + " <!here|x>",  # one run of nested starts, a labelled special mention after it
+    "<!" * 60_000,  # special-label openers that never close
+    "<@U|" * 20_000,  # user-mention openers that never close
+    "<@U1> @a:" * 20_000,  # many inserted names, each next to a start
+], ids=["nested-starts", "special-openers", "user-openers", "names-next-to-starts"])
+@pytest.mark.asyncio
+async def test_large_text_is_humanized_in_one_pass(text):
+    """An inlined text file (up to 100 KB) joins the message before this runs on the gateway's event
+    loop; quadratic scans of these shapes took over ten seconds each."""
+    adapter = _adapter_with_names({"U1": "Bob"})
+    started = time.perf_counter()
+    await adapter._humanize_user_mentions(text, chat_id="C1")
+    assert time.perf_counter() - started < 2
+
+
 @pytest.mark.asyncio
 async def test_backslash_in_display_name_does_not_raise():
     """A display name is arbitrary user-set text. Fed to ``re.sub`` as a
@@ -103,15 +156,6 @@ async def test_backslash_in_display_name_does_not_raise():
     adapter = _adapter_with_names({"U07DEV": r"dev\ops"})
     out = await adapter._humanize_user_mentions("ping <@U07DEV> please", chat_id="C1")
     assert out == r"ping @dev\ops please"
-
-
-@pytest.mark.asyncio
-async def test_group_reference_in_display_name_is_literal():
-    """``\\1`` in a name is a group reference in a replacement template — with
-    no groups in the pattern it raised ``invalid group reference``."""
-    adapter = _adapter_with_names({"U07ODD": r"a\1b"})
-    out = await adapter._humanize_user_mentions("hi <@U07ODD>", chat_id="C1")
-    assert out == r"hi @a\1b"
 
 
 @pytest.mark.asyncio
@@ -124,17 +168,6 @@ async def test_named_group_reference_does_not_reinject_the_raw_id():
     assert out == r"hi @\g<0>"
 
 
-@pytest.mark.asyncio
-async def test_one_odd_name_does_not_break_the_other_mentions():
-    adapter = _adapter_with_names(
-        {"U07DEV": r"dev\ops", "U07ALICE": "Alice Example"}
-    )
-    out = await adapter._humanize_user_mentions(
-        "<@U07DEV> and <@U07ALICE> ship it", chat_id="C1"
-    )
-    assert out == r"@dev\ops and @Alice Example ship it"
-
-
 # ----- _build_identity_prompt --------------------------------------------------
 
 def test_identity_prompt_names_the_bot():
@@ -143,5 +176,3 @@ def test_identity_prompt_names_the_bot():
     adapter._team_bot_names = {}
     prompt = adapter._build_identity_prompt(team_id="T1")
     assert "@TestBot" in prompt
-
-

@@ -121,7 +121,7 @@ def _data_url_to_input_image_url(value: str) -> str:
 
 def _remote_image_to_data_url(value: str) -> str:
     """The edit endpoint takes inline data URLs only (as the official client sends), so fetch."""
-    from tools.url_safety import create_ssrf_safe_client, is_safe_url
+    from utils.url_safety import create_ssrf_safe_client, is_safe_url
 
     if not is_safe_url(value):
         raise ValueError(f"Image URL failed the SSRF safety check: {value}")
@@ -201,7 +201,7 @@ def _post_image_request(
     from agent.codex_headers import codex_cloudflare_headers
 
     base_url = base_url.strip().rstrip("/")
-    headers = codex_cloudflare_headers(token, base_url=base_url)
+    headers = codex_cloudflare_headers(token, base_url=base_url, stream_exclusions=False)
     headers.update({
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",

@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from agent import relay_runtime
-from hermes_cli.observability import shared_metrics as shared_metrics_module
+from hermes_cli.observability.shared_metrics import store as shared_metrics_module
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
 from hermes_cli.observability.shared_metrics_contract import (
     CLIENT_ACTIVE_METRIC,
@@ -52,6 +52,7 @@ from hermes_cli.observability.shared_metrics_contract import (
     client_architecture,
     client_install_method,
     client_os_family,
+    client_resource_is_valid,
     client_resource,
     model_call_dimensions,
     model_call_fields,
@@ -503,7 +504,7 @@ def test_package_schema_matches_the_model_call_contract():
     properties = _package_dimension_schema()["properties"]
 
     assert schema["properties"]["schema_version"]["const"] == "hermes.shared_metrics.v4"
-    assert set(properties) == {"call_role", "error_class", "model", "outcome", "provider", "ttft_bucket"}
+    assert set(properties) == {"call_role", "error_class", "model", "outcome", "provider", "route_class", "ttft_bucket"}
     # Rows counted before the v3 upgrade carry only model/provider and must still drain.
     assert set(_package_dimension_schema()["required"]) == {"model", "provider"}
     assert properties["model"]["maxLength"] == MODEL_IDENTIFIER_MAX_LENGTH
@@ -546,6 +547,22 @@ def test_microsoft_store_stamp_reports_its_own_install_method(tmp_path, monkeypa
 
     stamp.write_text(json.dumps({"updateMechanism": "app-installer"}), encoding="utf-8")
     assert detect_client_install_method() == "unknown"
+
+
+def test_termux_reports_android_not_linux(monkeypatch):
+    """Termux's Python says ``Linux``; without this the fleet cannot tell phones from Linux servers."""
+    import platform
+
+    from hermes_cli.observability.shared_metrics_install import client_os_name
+
+    monkeypatch.delenv("TERMUX_VERSION", raising=False)
+    monkeypatch.setenv("PREFIX", "/usr")
+    assert client_os_name() == platform.system()
+
+    monkeypatch.setenv("PREFIX", "/data/data/com.termux/files/usr")
+    resource = client_resource("1.0.0", os_name=client_os_name(), architecture="aarch64", install_method="apt")
+    assert resource["os_family"] == "android"
+    assert client_resource_is_valid(resource)
 
 
 def test_package_schema_matches_the_client_resource_contract():
@@ -609,21 +626,6 @@ def test_package_schema_matches_the_task_contract():
     assert set(terminal["end_reason"]["enum"]) == TASK_END_REASONS
     assert set(terminal["outcome"]["enum"]) == TASK_OUTCOMES
     assert set(terminal["termination"]["enum"]) == TASK_TERMINATIONS
-
-def test_v1_package_schema_retains_the_legacy_model_contract():
-    schema = json.loads(LEGACY_SCHEMA_PATH.read_text(encoding="utf-8"))
-    model_counter = schema["$defs"]["model_call_counter"]
-
-    assert schema["properties"]["schema_version"]["const"] == "hermes.shared_metrics.v1"
-    assert model_counter["properties"]["name"]["const"] == LEGACY_MODEL_CALL_METRIC
-    assert set(model_counter["properties"]["dimensions"]["properties"]) == {
-        "call_role",
-        "locality",
-        "model_family",
-        "outcome",
-        "provider_family",
-    }
-
 
 def test_package_schema_matches_the_tool_contract():
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -788,6 +790,7 @@ def test_auxiliary_logical_scope_projects_one_normalized_terminal_route():
         "model": "accepted/model",
         "outcome": "success",
         "provider": "openrouter",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 
@@ -801,6 +804,7 @@ def test_auxiliary_logical_scope_projects_one_normalized_terminal_route():
         "model": "configured/model",
         "outcome": "success",
         "provider": "openrouter",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 

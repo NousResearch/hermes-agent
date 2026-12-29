@@ -11,7 +11,7 @@ import json
 import logging
 
 from hermes_cli.plugins_dispatch import resolve_plugin_command_result
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ async def resolve_plugin_rpc(connection, method):
 
 async def call_plugin_rpc(connection, ref, method, handler, params):
     if ref.session_id is not None and not isinstance(ref.session_id, str):
-        raise RuntimeStoreError('invalid_params', field='session_id')
+        raise AuthorityRefusal('invalid_params', field='session_id')
     if ref.session_id:
         from gateway.session_busy_controls import authorize
         authorize(connection, ref, params, 'session:control')
@@ -44,7 +44,7 @@ async def call_plugin_rpc(connection, ref, method, handler, params):
         from gateway.session_authorities import require_serving
         require_serving(connection.authority)
         if 'session:control' not in connection.actor.capabilities:
-            raise RuntimeStoreError('permission_denied')
+            raise AuthorityRefusal('permission_denied')
     try:
         # Resolved in the worker: an ``async def`` handler's body must not run on the gateway loop.
         result = await _off_loop(connection, lambda: resolve_plugin_command_result(
@@ -52,21 +52,63 @@ async def call_plugin_rpc(connection, ref, method, handler, params):
         return json.loads(json.dumps(result, allow_nan=False))  # NaN/Infinity: not JSON, an error
     except Exception as exc:  # the call's only answer: a plugin failure is the client's error, not a crash
         logger.warning('plugin RPC %s failed', method, exc_info=True)
-        raise RuntimeStoreError('plugin_rpc_failed', field=method, detail=f'{type(exc).__name__}: {exc}') from exc
+        raise AuthorityRefusal('plugin_rpc_failed', field=method, detail=f'{type(exc).__name__}: {exc}') from exc
 
 
 def publish_session_event(session_id, event_type, payload) -> bool:
     """Publish on the event stream of the live session ``session_id`` names in the caller's profile;
     True when a live viewer took the frame (it is in the session's replay either way). False too when
     that profile's authority does not hold it: session ids are per-profile, so no other is searched."""
-    from gateway.run_api import _ACTIVE_RUNNER
-    from gateway.session_authorities import active_authority
-    authority = active_authority(_ACTIVE_RUNNER) if _ACTIVE_RUNNER is not None else None
-    found = _live(authority, session_id) if authority is not None else None
+    found = _find_live(session_id)
     if found is None:
         return False
     key, live = found
     return live.event_stream.publish(key, payload, event_type=event_type)
+
+
+def ask_session_client(session_id, params, *, timeout):
+    """One ``plugin.request`` to the viewers of the live session ``session_id`` names in the caller's
+    profile: their ``PluginRequestResult`` dict, or None when no viewer answered (none attached, every
+    one declined, the calling tool's turn was stopped, or the deadline passed).
+
+    Asked of ONE viewer at a time, in attach order, each alone (``ask_transport``): the plugin's
+    handler may change something (edit a document), so two windows showing the chat must never both
+    run it. Only a viewer that declines (not showing the chat, the plugin's desktop half off, a
+    terminal) or was already gone passes it to the next; the deadline is shared. One that disconnects
+    after receiving it may still be running it, so that ends the call unanswered. Never replayed to a
+    reconnecting viewer, for the same reason."""
+    import time
+
+    from gateway.session_server_requests import _DECLINE_CODES, ask_transport
+    from tools.context import is_interrupted
+    found = _find_live(session_id)
+    if found is None:
+        return None
+    key, live = found
+    deadline = time.monotonic() + timeout
+    for transport in list(live.event_stream.fanout.transports()):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or is_interrupted():
+            return None
+        if getattr(transport, "closed", False):
+            continue  # gone before it was asked: never received it
+        result, error = ask_transport(live.event_stream, key, "plugin.request", params, target=transport,
+                                      cancelled=is_interrupted, timeout=remaining)
+        if result is not None:
+            return result
+        if error is not None and error.get("code") not in _DECLINE_CODES:
+            return {"ok": False, "error": str(error.get("message") or "the window refused the request")}
+        if error is None:
+            return None  # stopped, out of time, or disconnected while it may still be acting
+    return None
+
+
+def _find_live(session_id):
+    """``_live`` in the caller's profile's authority; None when this process holds none."""
+    from gateway.run_api import _ACTIVE_RUNNER
+    from gateway.session_authorities import active_authority
+    authority = active_authority(_ACTIVE_RUNNER) if _ACTIVE_RUNNER is not None else None
+    return _live(authority, session_id) if authority is not None else None
 
 
 def _live(authority, session_id):

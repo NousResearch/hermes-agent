@@ -16,12 +16,14 @@ import mimetypes
 import os
 import re
 from pathlib import Path
+from time import monotonic
+from urllib.parse import quote as _quote
 from urllib.parse import unquote as _unquote
 from typing import Any, Dict, List, Optional, Tuple
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
@@ -44,9 +46,14 @@ _MATTERMOST_DISABLE_MENTIONS_PROPS = {"disable_mentions": True}
 
 _RECONNECT_BASE_DELAY, _RECONNECT_MAX_DELAY, _RECONNECT_JITTER = 2.0, 60.0, 0.2  # exponential backoff
 
+_USER_BOT_CACHE_TTL = 60.0  # Mattermost admins can convert accounts in place.
+_USER_BOT_LOOKUP_TIMEOUT = 1.0  # The WebSocket processes inbound events serially.
+_USER_BOT_FAILURE_TTL = 10.0
+_USER_BOT_CACHE_SIZE = 4096
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
+_FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _with_mentions_disabled(payload: dict[str, Any]) -> dict[str, Any]:
@@ -122,17 +129,33 @@ class MattermostAdapter(BasePlatformAdapter):
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
         self._last_post_status: Optional[int] = None  # POST-only, read by the broken-thread-root fallback
         self._last_post_error: str = ""
+        self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
         self._dedup = MessageDeduplicator()
 
     def _is_configured_bot_user(self, user_id: str) -> bool:
-        """Whether an inbound Mattermost sender is an explicitly configured peer bot.
-
-        Mattermost's posted WebSocket event contains only a sender ID, not a bot flag.  Keep the
-        classification opt-in: an unknown account stays a human rather than silently changing its
-        authorization or delivery behavior. ``bot_users`` in config.yaml is read by the base
-        ``build_source``; ``MATTERMOST_BOT_USERS`` is its env spelling.
-        """
+        """Whether the operator marked this sender as a bot via MATTERMOST_BOT_USERS."""
         return str(user_id) in _channel_id_set(_get_scoped_secret("MATTERMOST_BOT_USERS", ""))
+
+    async def _sender_is_bot(self, user_id: str) -> bool:
+        """Use Mattermost account identity, not properties of individual posts."""
+        if not isinstance(user_id, str) or not user_id or self._session is None:
+            return False
+        cached = self._user_is_bot_cache.get(user_id)
+        if cached is not None and monotonic() < cached[0]:
+            return cached[1]
+        try:
+            async with asyncio.timeout(_USER_BOT_LOOKUP_TIMEOUT):
+                user = await self._api_get(f"users/{_quote(user_id, safe='')}")
+        except (TimeoutError, ValueError):
+            # The REST helper already handles HTTP and aiohttp client errors.
+            user = None
+        is_bot = user.get("is_bot", False) if isinstance(user, dict) and user.get("id") == user_id else None
+        # Remember failures briefly so a bad account response does not delay every subsequent post.
+        ttl = _USER_BOT_CACHE_TTL if isinstance(is_bot, bool) else _USER_BOT_FAILURE_TTL
+        if user_id not in self._user_is_bot_cache and len(self._user_is_bot_cache) >= _USER_BOT_CACHE_SIZE:
+            self._user_is_bot_cache.pop(next(iter(self._user_is_bot_cache)))
+        self._user_is_bot_cache[user_id] = (monotonic() + ttl, is_bot is True)
+        return is_bot is True
 
     # --- HTTP helpers ---
 
@@ -340,12 +363,17 @@ class MattermostAdapter(BasePlatformAdapter):
         """Download a URL and upload it as a file attachment (text fallback with the URL on failure)."""
         from gateway.platforms.base import read_httpx_body_with_limit
         from gateway.platforms.helpers import ssrf_checked_aiohttp_get
-        from tools.url_safety import is_safe_url
+        from utils.url_safety import is_safe_url
 
-        async def fallback() -> SendResult:
-            return await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
+        async def fallback() -> SendResult:  # the URL as text is not the media (#160210)
+            sent = await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
+            sent.link_fallback = True
+            return sent
 
-        if not is_safe_url(url):
+        safe = await asyncio.to_thread(is_safe_url, url)
+        if self._closing:  # a disconnect landed during the check: the session is closed
+            return SendResult(success=False, error="Not connected")
+        if not safe:
             logger.warning("Mattermost: blocked unsafe URL (SSRF protection)")
             return await fallback()
         import aiohttp
@@ -403,8 +431,8 @@ class MattermostAdapter(BasePlatformAdapter):
             return p.read_bytes(), p.name, mimetypes.guess_type(p.name)[0] or "image/png"
         from gateway.platforms.base import read_httpx_body_with_limit
         from gateway.platforms.helpers import ssrf_checked_aiohttp_get
-        from tools.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        from utils.url_safety import is_safe_url
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Mattermost: blocked unsafe image URL in batch")
             return None
         try:
@@ -427,7 +455,7 @@ class MattermostAdapter(BasePlatformAdapter):
         if not images:
             return SendResult(success=False, error="no images to send")
         chunks = [images[i:i + 5] for i in range(0, len(images), 5)]  # Mattermost post file_ids cap
-        delivered = False
+        delivered = linked = False  # linked: a refused image's URL went out as text (no second notice)
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
@@ -439,8 +467,8 @@ class MattermostAdapter(BasePlatformAdapter):
                         # Refused/failed remote image already left the reply text: keep the link.
                         sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
                                                metadata=metadata)
-                        delivered = delivered or sent.success
                         retry.remove((image_url, alt_text))
+                        linked = linked or sent.success
                         continue
                     if alt_text:
                         caption_parts.append(alt_text)
@@ -456,13 +484,14 @@ class MattermostAdapter(BasePlatformAdapter):
                 else:
                     logger.warning("Mattermost: multi-image post failed, falling back")
                     fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                    delivered = delivered or fallback.success
+                    delivered, linked = delivered or fallback.success, linked or fallback.link_fallback
             except Exception as e:
                 logger.warning("Mattermost: multi-image send failed (chunk %d/%d), falling back: %s",
                                chunk_idx + 1, len(chunks), e, exc_info=True)
                 fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+                delivered, linked = delivered or fallback.success, linked or fallback.link_fallback
+        return SendResult(success=delivered, error=None if delivered else "all images failed to send",
+                          link_fallback=linked and not delivered)
 
     # --- WebSocket ---
 
@@ -558,6 +587,11 @@ class MattermostAdapter(BasePlatformAdapter):
         media_urls, media_types = [], []
         cache_fns = {"image/": cache_image_from_bytes_async, "audio/": cache_audio_from_bytes_async}
         for fid in file_ids:
+            # The id becomes one path segment of two requests that carry the bot token. The HTTP client
+            # resolves dot segments, also %-encoded ones, so anything else could name another endpoint.
+            if not isinstance(fid, str) or not _FILE_ID_RE.fullmatch(fid):
+                logger.warning("Mattermost: skipping attachment with a malformed file id: %.80r", fid)
+                continue
             try:
                 file_info = await self._api_get(f"files/{fid}/info")
                 fname = file_info.get("name", f"file_{fid}")
@@ -589,9 +623,15 @@ class MattermostAdapter(BasePlatformAdapter):
             post = json.loads(data.get("post") or "")
         except (json.JSONDecodeError, TypeError):
             return
-        # Ignore own messages, system posts and redeliveries.
+        # Ignore own messages, typed posts (system and plugin notices) and redeliveries. One type is a person
+        # talking: a link-preview plugin retypes their post to ``slack_attachment`` and keeps the text. Alert
+        # cards carry the same type, but have no text or come from a webhook.
         sender_id, post_id = post.get("user_id", ""), post.get("id", "")
-        if sender_id == self._bot_user_id or post.get("type") or self._dedup.is_duplicate(post_id):
+        props = post.get("props") if isinstance(post.get("props"), dict) else {}
+        link_preview = (post.get("type") == "slack_attachment" and str(post.get("message") or "").strip()
+                        and str(props.get("from_webhook", "")).lower() != "true")
+        if (sender_id == self._bot_user_id or (post.get("type") and not link_preview)
+                or self._dedup.is_duplicate(post_id)):
             return
         channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
         message_text = post.get("message", "")
@@ -606,13 +646,23 @@ class MattermostAdapter(BasePlatformAdapter):
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):
             message_text = message_text.lstrip()
         chat_type = _CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel")
+        source = self.build_source(
+            chat_id=channel_id, chat_type=chat_type,
+            user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
+            thread_id=thread_id, message_id=post_id,
+            is_bot=self._is_configured_bot_user(sender_id))
+        mode = _extra_or_secret(self.config.extra, "allow_bots", "MATTERMOST_ALLOW_BOTS", "none")
+        # A post hint may request verification; it never establishes account identity.
+        bot_hint = str(props.get("from_bot", "")).lower() == "true"
+        bot_admission = str(mode).strip().lower() in {"all", "mentions"}
+        if not source.is_bot and not source.profile_route_rejected and (bot_hint or bot_admission):
+            admitted = await authorization_ready(self) and self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
+            if (admitted and bot_hint) or (not admitted and bot_admission):
+                source.is_bot = await self._sender_is_bot(sender_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The post still dispatches so the runner applies denial/pairing.
-        # A bot account's post carries props.from_bot (a string "true" on the wire).
-        is_bot = (str((post.get("props") or {}).get("from_bot", "")).lower() == "true"
-                  or self._is_configured_bot_user(sender_id))
         file_ids = post.get("file_ids") or []
-        if file_ids and self._is_sender_authorized(sender_id, chat_type, channel_id, is_bot=is_bot,
+        if file_ids and self._is_sender_authorized(sender_id, chat_type, channel_id, is_bot=source.is_bot,
                                                    thread_id=thread_id) is True:
             media_urls, media_types = await self._download_attachments(file_ids)
         else:
@@ -624,10 +674,6 @@ class MattermostAdapter(BasePlatformAdapter):
                             MessageType.DOCUMENT)
         else:
             msg_type = MessageType.TEXT
-        source = self.build_source(
-            chat_id=channel_id, chat_type=chat_type,
-            user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
-            thread_id=thread_id, message_id=post_id, is_bot=is_bot)
         from gateway.platforms.base import resolve_channel_prompt
         await self.handle_message(MessageEvent(
             text=message_text, message_type=msg_type, source=source, raw_message=post, message_id=post_id,
@@ -736,8 +782,8 @@ def interactive_setup() -> None:
     print()
     info("📬 Home Channel: where Hermes delivers cron job results and notifications.",
          "   To get a channel ID: click channel name → View Info → copy the ID",
-         "   You can also set this later by typing /set-home in a Mattermost channel.")
-    home_channel = prompt("Home channel ID (leave empty to set later with /set-home)").strip()
+         "   You can also set this later by typing /sethome in a Mattermost channel.")
+    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
     if home_channel:
         save_env_value("MATTERMOST_HOME_CHANNEL", home_channel)
     elif remove_env_value("MATTERMOST_HOME_CHANNEL"):

@@ -15,12 +15,15 @@ projections put a verb that IS run back on that anchor:
 This is heuristic hardening of the in-process approval floor, not a security boundary.
 """
 
+import functools
 import itertools
 import os
 import re
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
+from approval.detection.env_split import _env_split_payload
 from approval.detection.parser_budget import _scan_shell
+from approval.detection.shell_tokens import _shell_segment_tokens
 
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
@@ -124,7 +127,6 @@ _MAX_CARRIER_DEPTH = 5
 # find's primaries that run a program on each match (findutils' insert_exec_ok). The program's argv
 # ends at a `;` word, or for -exec / -execdir at a `+` right after a `{}` word.
 _FIND_ACTIONS = {"-exec": True, "-execdir": True, "-ok": False, "-okdir": False}
-_FIND_NAMES = frozenset({"find", "gfind"})
 # Words that open, join or negate find expressions: never the program of an action.
 _FIND_EXPRESSION_WORDS = frozenset({"(", ")", "!", ","})
 
@@ -415,7 +417,7 @@ def _find_action_payloads(command: str):
         action = stop + 1
 
 
-def _watch_payload(command: str) -> str | None:
+def _watch_payloads(command: str):
     """What one bounded watch *command* runs: its words joined with blanks, read by `sh -c`; with -x the argv
     itself, returned as written."""
     words, index, argv = _command_words(command), 1, False
@@ -424,18 +426,38 @@ def _watch_payload(command: str) -> str | None:
         argv = argv or word == "--exec" or (word[1:2] != "-" and "x" in _short_bundle("watch", word)[0])
         if "=" not in word and _option_kind("watch", word):
             index += 1
-    if index >= len(words):
-        return None
-    return command[words[index][1]:words[-1][2]] if argv else " ".join(word[0] for word in words[index:])
+    if index < len(words):
+        yield command[words[index][1]:words[-1][2]] if argv else " ".join(word[0] for word in words[index:])
+
+
+def _env_payloads(command: str):
+    if (tokens := _shell_segment_tokens(command, 0)) and (payload := _env_split_payload(tokens)):
+        yield payload
+
+
+def _su_payloads(command: str, script: bool = False):
+    if (tokens := _shell_segment_tokens(command, 0)) and (payload := _su_command_payload(tokens[1:], script)):
+        yield payload
+
+
+# Carrier name -> reader of one bounded command, yielding what that command runs.
+_CARRIER_READERS = {
+    "env": _env_payloads,
+    "find": _find_action_payloads,
+    "gfind": _find_action_payloads,
+    "runuser": _su_payloads,
+    "script": functools.partial(_su_payloads, script=True),
+    "su": _su_payloads,
+    "watch": _watch_payloads,
+}
 
 
 def _carried_payloads(command: str):
     """Literal command strings that env -S, su -c, runuser -c, script -c, watch or a shell -c would run, and the
     argv of each find action."""
     from approval.detection.patterns import (
-        _deobfuscate_shell_word_for_detection, _env_split_payload, _execution_flag_findings,
-        _iter_shell_command_word_spans, _iter_top_level_shell_segments, _shell_command_segment,
-        _shell_segment_tokens,
+        _deobfuscate_shell_word_for_detection, _execution_flag_findings, _iter_shell_command_word_spans,
+        _iter_top_level_shell_segments, _shell_command_segment,
     )
 
     command = expand_ansi_c_quotes(command)  # `env -S $'cmd'`; `$';'` is find's `;`, as `$'-exec'` is its -exec
@@ -445,23 +467,10 @@ def _carried_payloads(command: str):
     for segment in _iter_top_level_shell_segments(command):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
-            if name in _FIND_NAMES:
-                yield from _find_action_payloads(_shell_command_segment(segment, start))
-                continue
-            if name == "watch":
-                if payload := _watch_payload(_shell_command_segment(segment, start)):
-                    yield payload
-                continue
-            if name not in ("env", "su", "runuser", "script"):
-                continue
-            # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
-            # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
-            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
-            if not tokens:
-                continue
-            payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:], name == "script")
-            if payload:
-                yield payload
+            if reader := _CARRIER_READERS.get(name):
+                # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
+                # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
+                yield from reader(_shell_command_segment(segment, start))
 
 
 def carried_command_variants(command: str, capped: list[str] | None = None):

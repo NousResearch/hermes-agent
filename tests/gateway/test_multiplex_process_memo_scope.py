@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 import hermes_yaml as yaml
 
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 
 
 @pytest.fixture
@@ -56,6 +56,104 @@ def test_max_turns_and_fallback_chain_follow_routed_profile(two_homes, monkeypat
     assert _under(b, refresh) == [{"provider": "openrouter", "model": "B/fallback"}]
     # Back on the default profile the chain is A's again (per-home last-known-good, not last writer).
     assert refresh() == [{"provider": "openrouter", "model": "A/fallback"}]
+
+
+def test_failed_first_fallback_read_never_borrows_another_profiles_chain(two_homes, monkeypatch):
+    """Last-known-good recovery belongs to one home; a home without its own gets no fallback."""
+    a, b = two_homes
+    from gateway import run as gateway_run
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setattr(gateway_run, "_hermes_home", a)
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._init_fallback_model()  # startup read of the launch home
+    refresh = runner._refresh_fallback_model
+    chain_a = [{"provider": "openrouter", "model": "A/fallback"}]
+    chain_b = [{"provider": "openrouter", "model": "B/fallback"}]
+    good_b = (b / "config.yaml").read_text(encoding="utf-8")
+    for home in (a, b):
+        (home / "config.yaml").write_text("fallback_providers: [", encoding="utf-8")
+
+    assert refresh() == chain_a  # the launch home keeps the chain startup read
+    assert _under(b, refresh) is None
+    (b / "config.yaml").write_text(good_b, encoding="utf-8")
+    assert _under(b, refresh) == chain_b
+    (b / "config.yaml").write_text("fallback_providers: [", encoding="utf-8")
+    assert _under(b, refresh) == chain_b
+    assert refresh() == chain_a
+
+
+def test_managed_fallbacks_reach_a_profile_without_a_config_file(two_homes, tmp_path, monkeypatch):
+    """An absent config.yaml is an empty user layer: the administrator's chain still applies."""
+    from gateway import run as gateway_run
+    from gateway.run import GatewayRunner
+    from hermes_cli import managed_scope
+
+    a, b = two_homes
+    monkeypatch.setattr(gateway_run, "_hermes_home", a)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    chain = [{"provider": "openrouter", "model": "managed/fallback"}]
+    (managed / "config.yaml").write_text(yaml.safe_dump({"fallback_providers": chain}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    (b / "config.yaml").unlink()
+    refresh = GatewayRunner._refresh_fallback_model.__get__(SimpleNamespace(_fallback_model=None))
+    try:
+        assert _under(b, refresh) == chain
+        (managed / "config.yaml").unlink()
+        managed_scope.invalidate_managed_cache()
+        assert _under(b, refresh) is None  # nothing configured anywhere clears the chain
+    finally:
+        managed_scope.invalidate_managed_cache()
+
+
+def test_concurrent_profile_refresh_returns_its_own_chain(two_homes, monkeypatch):
+    """Another profile's refresh landing between this one's read and return must not replace its result."""
+    a, _b = two_homes
+    from gateway import run as gateway_run
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setattr(gateway_run, "_hermes_home", a)
+
+    class Runner:
+        @property
+        def _fallback_model(self):
+            return [{"provider": "openrouter", "model": "B/fallback"}]  # B's thread wrote last
+
+        @_fallback_model.setter
+        def _fallback_model(self, _chain):
+            pass
+
+    assert GatewayRunner._refresh_fallback_model(Runner()) == [{"provider": "openrouter", "model": "A/fallback"}]
+
+
+def test_policy_route_reads_its_owners_chain_from_an_unbound_caller(two_homes, monkeypatch):
+    """A slash or inbound caller on the launch profile's ambient scope must not lend B the launch chain."""
+    a, b = two_homes
+    from gateway import run as gateway_run
+    from gateway.run import GatewayRunner
+    from gateway.run_turn_prepare import _resolve_policy_agent_runtime
+
+    monkeypatch.setattr(gateway_run, "_hermes_home", a)
+    runner = SimpleNamespace(_fallback_model=None, config=SimpleNamespace(multiplex_profiles=True))
+    runner._refresh_fallback_model = GatewayRunner._refresh_fallback_model.__get__(runner)
+    runner.session_authority = SimpleNamespace(runner=runner, profile_id=str(b))
+    policy = SimpleNamespace(safe_mode=False, ignore_user_config=False, followed_sections=(),
+                             effective=lambda _authority: ({"model": {"provider": "openrouter"}}, "m"))
+    chains, homes = [], []
+
+    def route(_policy, _frozen, _model, _key, *, fallback, chain, chain_scope):
+        chains.append(chain)
+        with chain_scope():  # entries resolve beside the providers and logins of the same home
+            homes.append(get_hermes_home())
+        return {"provider": "openrouter"}, None
+
+    monkeypatch.setattr("gateway.session_policy.route_launch_key", lambda *_a: None)
+    monkeypatch.setattr("gateway.session_worker_construct.route_runtime", route)
+    _resolve_policy_agent_runtime(runner, policy)
+    assert chains == [[{"provider": "openrouter", "model": "B/fallback"}]]
+    assert homes == [b]
 
 
 def test_aux_nous_auth_reads_routed_profile_auth_json(two_homes, monkeypatch):

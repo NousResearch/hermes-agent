@@ -50,20 +50,24 @@ _FIRST_CONTACT_CLAIM = threading.Lock()
 
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notice=True) -> tuple[str, dict]:
     """``_resolve_session_agent_runtime`` for a session bound to a launch policy: the route's FROZEN
-    config and launch credential, walking its own fallback chain on an AuthError unless
+    config and launch credential, walking the chain its next turn carries (``live_fallback_chain``, never the
+    receipt's obsolete one, so turn preparation and the turn itself agree) on an AuthError unless
     ``fallback=False`` (a session control asking which route the session itself runs). Module-level
     so tests that bind the method onto bare namespaces still reach it. ``record_notice=False``
     leaves the turn's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
     from gateway.run import _runtime_agent_kwargs
     from gateway.session_policy import route_launch_key
-    from gateway.session_worker_construct import route_runtime
+    from gateway.session_worker_construct import live_entry_scope, live_fallback_chain, route_runtime
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
     # A follow_profile_config session's route is the profile's current one, model and endpoint from one read.
     frozen, model = policy.effective(authority)
     provider = (frozen.get('model') or {}).get('provider')
+    # An empty live chain replaces the receipt's chain; only None preserves it.
+    chain = live_fallback_chain(authority, policy) if fallback else None
     runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),
-                                            fallback=fallback)
+                                            fallback=fallback, chain=chain,
+                                            chain_scope=lambda: live_entry_scope(authority))
     if fallback_entry is not None:
         from hermes_cli.fallback_config import pre_agent_fallback_notice
         from agent.primary_auth_fallback import RUNTIME_KEY, set_pending_fallback, set_pending_primary_auth_failure

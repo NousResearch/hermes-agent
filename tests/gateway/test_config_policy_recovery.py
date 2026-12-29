@@ -316,6 +316,36 @@ def test_a_changed_fallback_secret_removes_that_fallback(tmp_path, monkeypatch, 
     assert any('fallback' in r.getMessage() and 'removed' in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.parametrize('edit', ['moved', 'added'])
+def test_a_live_fallback_entry_never_mixes_with_the_frozen_providers(tmp_path, monkeypatch, edit):
+    """An ordinary session's next turn carries the profile's CURRENT chain, so each entry resolves against
+    the providers it is configured beside now. Resolved against the receipt's, a moved provider's new key
+    went to its old host and a provider added since creation was skipped as unknown."""
+    from gateway.run import GatewayRunner
+    from gateway.run_turn_prepare import _resolve_policy_agent_runtime
+    from gateway.session_policy import policy_scope
+    for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+        monkeypatch.delenv(name, raising=False)
+    old, new = 'http://127.0.0.1:1/v1', 'http://127.0.0.1:2/v1'
+    cfg = {'model': {'provider': 'anthropic', 'default': 'primary-model'},
+           'providers': {'box': {'base_url': old, 'api_key': 'old-box'}},
+           'fallback_providers': [{'provider': 'custom:box', 'model': 'backup-model', 'api_key': 'old-entry'}]}
+    policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
+    monkeypatch.setattr('gateway.run._hermes_home', config_path.parent)
+    name = 'box' if edit == 'moved' else 'fresh'
+    cfg['providers'][name] = {'base_url': new, 'api_key': 'new-box'}
+    cfg['fallback_providers'] = [{'provider': f'custom:{name}', 'model': 'backup-model', 'api_key': 'new-entry'}]
+    config_path.write_text(json.dumps(cfg))
+
+    authority = owner()
+    runner = SimpleNamespace(session_authority=authority, _fallback_model=None)
+    runner._refresh_fallback_model = GatewayRunner._refresh_fallback_model.__get__(runner)
+    authority.runner = runner
+    with policy_scope(policy, authority=authority):
+        model, runtime = _resolve_policy_agent_runtime(runner, policy)
+    assert (model, runtime['base_url'], runtime['api_key']) == ('backup-model', new, 'new-entry')
+
+
 def test_a_changed_auxiliary_secret_reaches_the_next_side_task_call(tmp_path, monkeypatch, caplog):
     """A side task follows its profile: an ``auxiliary.compression`` key rotated in config.yaml is the key
     the next turn's compression sends, to the endpoint config.yaml now pairs it with. The session's main

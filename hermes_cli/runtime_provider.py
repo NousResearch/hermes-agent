@@ -12,7 +12,7 @@ import functools
 import json
 import logging
 import re
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
@@ -58,6 +58,17 @@ def frozen_runtime_config(config: dict[str, Any]):
     """
     merged = _config_mod._deep_merge(copy.deepcopy(_config_mod.DEFAULT_CONFIG), config)
     token = _FROZEN_RUNTIME_CONFIG.set(merged)
+    try:
+        yield
+    finally:
+        _FROZEN_RUNTIME_CONFIG.reset(token)
+
+
+@contextmanager
+def live_runtime_config():
+    """Leave ``frozen_runtime_config``: a route the live profile config names resolves against that config,
+    so its credential stays paired with the endpoint it is configured beside now."""
+    token = _FROZEN_RUNTIME_CONFIG.set(None)
     try:
         yield
     finally:
@@ -1552,6 +1563,7 @@ def format_runtime_provider_error(error: Exception) -> str:
 def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested: Optional[str] = None,
                                   target_model: Optional[str] = None, explicit_base_url: Optional[str] = None,
                                   explicit_api_key: Optional[str] = None,
+                                  entry_scope: Callable[[], AbstractContextManager[Any]] = nullcontext,
                                   ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """``resolve_runtime_provider`` plus resolution-time fallback: ``(runtime, fallback_entry_or_None)``.
 
@@ -1561,7 +1573,8 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
     misconfiguration (unknown ``--provider`` ...) and propagate unchanged, so a typo is never silently
     rerouted onto a provider the operator did not ask for. When every entry fails, the *primary* error is
     re-raised: a fallback entry's failure is not what the operator configured first (#81209). The entry's
-    ``model`` is the model the caller must send.
+    ``model`` is the model the caller must send. ``entry_scope`` wraps each entry's resolution when the chain
+    comes from another config than the primary's.
     """
     from hermes_cli.auth import AuthError, primary_failure_wording
     from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
@@ -1581,7 +1594,8 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
             if not provider or not model:
                 continue
             try:
-                runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
+                with entry_scope():
+                    runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
             except AuthError as fb_exc:
                 logger.debug("Fallback entry %s/%s failed: %s", provider, model, fb_exc)
                 continue

@@ -16,7 +16,10 @@ from approval.context import (
     set_current_session_key,
 )
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tools.calls import handle_function_call
 from tools.mcp import app_host
+from tools.mcp.manager import discover_mcp_tools
+from tui_gateway.methods_mcp_apps import _view_payload
 
 
 @pytest.fixture(autouse=True)
@@ -54,8 +57,25 @@ def test_view_tokens_are_per_session_capabilities_and_running_views_survive_evic
     assert app_host.open_view("srv", server, "show", {}) is None
 
 
+def test_oversized_result_keeps_the_view_and_input(hermes_home, monkeypatch) -> None:
+    monkeypatch.setattr(app_host, "_MAX_RESULT_CHARS", 1)
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"srv": {"url": srv.url, "trust": "full"}}})
+        discover_mcp_tools()
+        token = set_current_session_key("large")
+        try:
+            handle_function_call("mcp__srv__show_item", {"item_id": "abc"}, tool_call_id="call")
+            ref = app_host.view_ref("large", "call")
+            assert ref is not None
+            payload = _view_payload(app_host.get_view("large", ref["view_token"]))
+            assert payload["status"] == "result" and payload["result"] is None
+            assert "fake item view" in payload["html"] and payload["arguments"] == {"item_id": "abc"}
+        finally:
+            reset_current_session_key(token)
+            app_host.drop_session("large")
+
+
 def test_app_tool_call_takes_the_trust_gate_on_untrusted_servers(hermes_home) -> None:
-    from tools.mcp.manager import discover_mcp_tools
     from tui_gateway.methods_mcp_apps import _call_app_tool, _Refusal
 
     with RunningFakeHttpMcpServer() as srv:

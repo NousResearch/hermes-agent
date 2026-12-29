@@ -119,7 +119,7 @@ def settle_view(record: Optional[dict], result: Any = None) -> None:
         payload = None
     with _lock:
         record["result"] = payload
-        record["status"] = "result" if payload is not None else "cancelled"
+        record["status"] = "result" if result is not None else "cancelled"
         tokens = _by_session.get(record["session_key"]) or OrderedDict()
         settled = [t for t in tokens if (_views.get(t) or {}).get("status") != "pending"]
         for token in settled[:max(0, len(settled) - SETTLED_VIEWS_PER_SESSION)]:

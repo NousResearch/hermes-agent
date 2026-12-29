@@ -286,3 +286,15 @@ it('preserves explicit SSE on reviewed local metadata instead of widening protoc
   expect(previewHermesProfile(doc, 'json')).toEqual({ candidates: [{ name: 'fixture', config: descriptor }], skipped: 0 })
   expect(extractLocalMcpCandidates(doc.toString())).toEqual({ candidates: [{ name: 'fixture', config: descriptor }], skipped: 0 })
 })
+
+it('requires local consent before inspecting running MCP processes', async () => {
+  const consent = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  const read = vi.fn().mockResolvedValue({ candidates: [], skipped: 0 })
+  const discover = createLocalMcpDiscovery({ consent, read, ownsTarget: () => true })
+  const request = { source: 'running', target: { connectionId: 'local', profile: 'default' } }
+  expect(await discover('owner', { ...request, target: { connectionId: 'remote', profile: 'default' } })).toEqual({ status: 'refused' })
+  expect(await discover('owner', request)).toEqual({ status: 'cancelled' })
+  expect(read).not.toHaveBeenCalled()
+  expect(await discover('owner', request)).toMatchObject({ status: 'ok', source: 'running' })
+  expect(read).toHaveBeenCalledTimes(1)
+})

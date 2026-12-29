@@ -50,8 +50,8 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice,
-    capped_attachment_notice, fence_step, split_table_line_breaks)
+    MD_LINK_LABEL, MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text,
+    skipped_attachment_notice, capped_attachment_notice, fence_step, split_table_line_breaks, unescape_md_link_label)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -1660,14 +1660,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
         # Every COMMAND_REGISTRY command is a native slash via one regex matcher. Commands must
         # ALSO be declared in the app manifest (`hermes slack manifest`): Socket Mode won't
-        # deliver undeclared commands at all.
-        from hermes_cli.commands_platforms import slack_native_slashes
-        _slash_names = [name for name, _d, _h in slack_native_slashes()]
-        if _slash_names:
-            _slash_pattern = re.compile(
-                r"^/(?:" + "|".join(re.escape(n) for n in _slash_names) + r")$")
-        else:  # pragma: no cover - registry always non-empty
-            _slash_pattern = re.compile(r"^/hermes$")
+        # deliver undeclared commands at all. The matcher covers the uncapped registrable
+        # universe, not the capped manifest list: an app created under Slack's older, higher
+        # cap keeps its extra commands declared and delivered, and those must keep being
+        # answered (#124762).
+        from hermes_cli.commands_platforms import slack_slash_command_pattern
+
+        _slash_pattern = slack_slash_command_pattern()
 
         self._app.command(_slash_pattern)(self._handle_hermes_command)
 
@@ -3180,7 +3179,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             url = m.group(2).strip()
             if url.startswith("<") and url.endswith(">"):
                 url = url[1:-1].strip()
-            return _ph(f"<{url}|{m.group(1)}>")
+            return _ph(f"<{url}|{unescape_md_link_label(m.group(1))}>")
 
         def _convert_header(m):
             inner = re.sub(r"\*\*(.+?)\*\*", r"\1", m.group(1).strip())
@@ -3199,7 +3198,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         passes = (
             (r"(```(?:[^\n]*\n)?[\s\S]*?```)", _protect_fence, 0),
             (r"(`[^`]+`)", lambda m: _ph(m.group(0)), 0),
-            (r"(?<!!)\[([^\]]+)\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)", _convert_markdown_link, 0),
+            (r"(?<!!)\[(" + MD_LINK_LABEL + r")\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)", _convert_markdown_link, 0),
             (r"(<(?:[@#!]|(?:https?|mailto|tel):)[^>\n]+>)", lambda m: _ph(m.group(1)), 0),
             (r"^(>+\s)", lambda m: _ph(m.group(0)), re.MULTILINE),
             None,
@@ -3464,7 +3463,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not self._app:
             return SendResult(success=False, error="Not connected")
         from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("[Slack] Blocked unsafe image URL (SSRF protection)")
             return await super().send_image(
                 chat_id, image_url, caption, reply_to, metadata=metadata)
@@ -3474,7 +3473,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 """Re-check redirect targets so public URLs cannot bounce into private IPs."""
                 from utils.url_safety import redirect_target_from_response
                 redirect_url = redirect_target_from_response(response)
-                if redirect_url and not is_safe_url(redirect_url):
+                if redirect_url and not await asyncio.to_thread(is_safe_url, redirect_url):
                     raise ValueError("Blocked redirect to private/internal address")
 
             from gateway.platforms.base import read_httpx_body_with_limit
@@ -5212,6 +5211,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 "elements": [
                     {
                         "type": "static_select",
+                        "show_search_input": True,  # off by default from 2027-01-13
                         "placeholder": {"type": "plain_text", "text": t("platform.slack.picker.choose_provider")[:150], "emoji": True},
                         "action_id": _MODEL_PICKER_PROVIDER_ACTION,
                         "options": options,
@@ -5261,6 +5261,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         elements = [
             {
                 "type": "static_select",
+                "show_search_input": True,  # off by default from 2027-01-13
                 "placeholder": {"type": "plain_text", "text": t("platform.slack.picker.choose_model", provider=pname)[:150], "emoji": True},
                 "action_id": _MODEL_PICKER_MODEL_ACTION,
                 "options": options,
@@ -6468,7 +6469,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         from utils.url_safety import (
             create_ssrf_safe_async_client, is_safe_url, redirect_target_from_response,
         )
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError(
                 f"Blocked unsafe Slack file URL (SSRF protection): {safe_url_for_log(url)}")
         if not is_slack_file_url(url):
@@ -6494,7 +6495,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                             target = redirect_target_from_response(response)
                             if not target:
                                 return await _read_slack_download_body(response, html_label, max_bytes)
-                        if not is_safe_url(target):
+                        if not await asyncio.to_thread(is_safe_url, target):
                             raise ValueError(
                                 "Blocked unsafe Slack file redirect (SSRF protection): "
                                 f"{safe_url_for_log(target)}")
@@ -6985,7 +6986,7 @@ _SETUP_HOME_CHANNEL_HELP = (
     "   cross-platform messages, and notifications.",
     "   To get a channel ID: open the channel in Slack, then right-click",
     "   the channel name → Copy link — the ID starts with C (e.g. C01ABC2DE3F).",
-    "   You can also set this later by typing /sethome in a Slack channel.",)
+    "   You can also set this later by typing /hermes sethome in a Slack channel.",)
 
 
 def _write_slack_manifest_and_instruct() -> None:
@@ -7062,7 +7063,7 @@ def interactive_setup() -> None:
     print()
     for line in _SETUP_HOME_CHANNEL_HELP:
         print_info(line)
-    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
+    home_channel = prompt("Home channel ID (leave empty to set later with /hermes sethome)").strip()
     if home_channel:
         save_env_value("SLACK_HOME_CHANNEL", home_channel)
     elif remove_env_value("SLACK_HOME_CHANNEL"):

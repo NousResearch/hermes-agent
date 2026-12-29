@@ -272,7 +272,7 @@ async def test_idle_checkpoint_follows_named_transport_at_the_same_endpoint(owne
 @pytest.mark.asyncio
 async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_agent(owner, monkeypatch):
     from agent import system_prompt
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from gateway.session_usage import tui_usage, usage_stats
 
     sid, stored = await _agentless_session(owner, 'resident', {'version': 'v', 'tools': []})
@@ -467,7 +467,7 @@ def test_an_idle_custom_endpoint_shows_its_last_resolved_window_not_the_built_in
     import httpx
     import requests
     from agent import model_metadata
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.context_accounting import persist_usage_anchor
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup
@@ -520,7 +520,7 @@ def test_a_custom_endpoint_listing_the_model_without_a_window_saves_no_built_in_
     built-in table's 1.05M (a name match), but the session never saves that as the endpoint's window, so a
     reopened idle chat shows the token count alone."""
     from agent import model_metadata
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.context_accounting import persist_usage_anchor
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup
@@ -552,7 +552,7 @@ def test_a_switch_to_an_endpoint_that_only_matches_the_catalog_saves_no_window(t
     match, which is never saved as the new endpoint's window. Switching back without a new lookup (a
     primary restore) saves the first endpoint's confirmed window again."""
     from agent import model_metadata
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.context_accounting import persist_usage_anchor
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
 
@@ -621,7 +621,7 @@ def test_a_pinned_lookup_never_confirms_another_sessions_catalog_guess(tmp_path,
     ``model.context_length``, the other runs on the built-in name match. The pinned lookup is that caller's own
     choice, so the unpinned session still saves no window, even when the pin equals its guess."""
     from agent import model_metadata
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.context_accounting import persist_usage_anchor
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     from gateway.session_tui_reads import _idle_lookup

@@ -231,7 +231,7 @@ def test_preflight_defer_without_a_running_pass_starts_nothing(real_agent: Any) 
 
 
 def _real_compressor(window: int) -> Any:
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     return ContextCompressor(
         model="test-model", threshold_percent=0.5, protect_first_n=1, protect_last_n=1, quiet_mode=True,
@@ -526,9 +526,9 @@ def test_a_second_rejection_after_a_cooldown_resend_defers_without_buying_summar
     sessions = iter(range(10**6))
 
     @_AGENT_SETTINGS
-    @given(window=st.integers(64_000, 200_000), share=st.floats(0.55, 0.7),
+    @given(window=st.integers(65_000, 200_000), share=st.floats(0.55, 0.7),
            control=st.sampled_from(["none", "smaller_limit", "answered", "no_cooldown", "switched"]))
-    @example(window=64_000, share=0.625, control="none")
+    @example(window=65_000, share=0.625, control="none")
     def check(window: int, share: float, control: str) -> None:
         _switch_session(agent, f"resend-{next(sessions)}")
         cc._session_id = agent.session_id
@@ -554,7 +554,7 @@ def test_a_second_rejection_after_a_cooldown_resend_defers_without_buying_summar
                                   max_compression_attempts=3)
         if control == "switched":
             _switch_session(agent, f"{agent.session_id}-other")
-        error = ("This model's maximum context length is 32000 tokens." if control == "smaller_limit"
+        error = ("This model's maximum context length is 64000 tokens." if control == "smaller_limit"
                  else "Request rejected: context length exceeded.")
         verdict = _rejected_again(agent, error, tokens)
         result = verdict.result or {}
@@ -595,7 +595,7 @@ class _SteppingClock:
 
 @contextlib.contextmanager
 def _clock(lapse_after: int) -> Iterator[_SteppingClock]:
-    import agent.context_compressor as module
+    import agent.compaction.context_compressor as module
 
     clock, real = _SteppingClock(lapse_after), module.time
     module.time = clock  # type: ignore[assignment]

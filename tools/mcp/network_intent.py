@@ -1,7 +1,7 @@
 """Validate endpoint namespace without discovering or translating addresses."""
 from __future__ import annotations
 
-import ipaddress
+from hermes_constants import is_wsl
 import sys
 from typing import Any, Mapping
 from urllib.parse import urlsplit
@@ -21,29 +21,28 @@ def network_intent_error(config: Mapping[str, Any]) -> str | None:
     if "network" not in config:
         return None  # Historical behavior: the backend's own namespace.
     network = config["network"]
-    if not isinstance(network, str) or network not in ("local", "windows"):
-        return "MCP network must be local or windows; automatic namespace selection is unsupported."
+    if not isinstance(network, str) or network not in ("local", "windows", "auto"):
+        return "MCP network must be local, windows, or auto."
     if not config.get("url") or config.get("command"):
         return "MCP network is only supported for HTTP/SSE URL entries."
     if network == "local":
         return None
-    if not native_windows():
-        return ("MCP network=windows requires a native Windows backend. "
-                "For WSL mirrored networking use network=local with the exact reachable URL; "
-                "automatic NAT routing is unsupported.")
+    if network == "windows" and not (native_windows() or is_wsl()):
+        return "MCP network=windows requires a WSL or native Windows backend."
     try:
         url = config["url"]
         if not isinstance(url, str) or url != url.strip() or "\\" in url or any(ord(c) < 32 for c in url):
             raise ValueError
         parsed = urlsplit(url)
         host = parsed.hostname
-        loopback = host == "localhost" or bool(host and ipaddress.ip_address(host).is_loopback)
-        if (parsed.scheme not in ("http", "https") or not loopback
+        loopback = host in {"localhost", "127.0.0.1", "::1"}
+        if (parsed.scheme not in ("http", "https") or (network == "windows" and not loopback)
                 or parsed.username is not None or parsed.password is not None):
             raise ValueError
-        parsed.port  # validate any explicitly supplied port
+        if not host or parsed.port == 0:
+            raise ValueError
     except (ValueError, TypeError, AttributeError):
-        return "MCP network=windows requires an explicit HTTP/SSE loopback URL without userinfo."
+        return f"MCP network={network} requires a valid HTTP(S) URL without userinfo (loopback only for windows)."
     return None
 
 

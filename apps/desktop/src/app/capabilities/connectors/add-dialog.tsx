@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { peekConfigReadOrigin, type ProfileScope } from '@/hermes'
-import type { LocalMcpDiscoveryTarget } from '../../../../electron/mcp-source-discovery'
+import type { LocalMcpDiscoveryTarget } from '../../../../electron/mcp-source-types'
 import { useI18n } from '@/i18n'
 import { notifyError } from '@/store/notifications'
 

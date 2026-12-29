@@ -49,6 +49,7 @@ import {
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
+import { ambientGatewayOwnsEverySession, sessionOwnerIsKnown } from '@/store/session-owner-resolution'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, knownOwnerForSession, noteSessionEvent } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
@@ -70,7 +71,12 @@ import {
   writePreparedSubmission
 } from './prepared-submissions'
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
-import { captureSubmissionDestination, destinationAfterCreate, sameAuthorityPublishedOwner } from './submission-destination'
+import {
+  captureSubmissionDestination,
+  destinationAfterCreate,
+  sameAuthorityPublishedOwner,
+  type SubmissionDestination
+} from './submission-destination'
 import {
   acquireSubmitInFlight,
   agentOnlyTextParam,
@@ -367,10 +373,106 @@ const clearOwnClock = (enteredAt: number) => (current: null | number) => (curren
 
 // Keep the owner's socket through staging until prompt.submit takes its turn
 // lease. Eager uploads and polls outside a send cannot wake the machine.
+const captureAmbientDestination = (
+  sessionId: null | string | undefined,
+  request: GatewayRequest,
+  restoredOwner?: { owner: SessionOwnerScope }
+) => captureSubmissionDestination(sessionId, request, restoredOwner, { ambient: true })
+
 function retainForStaging(owner: SessionOwnerScope) {
   return isSessionOwnerRoute(owner)
     ? retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn: true })
     : undefined
+}
+
+/** An existing stored session whose owner no synchronous rung knows yet: the
+ *  async probe must land BEFORE any bookkeeping that names a scope (retry
+ *  journal, optimistic submit scope) or side channel (staging) takes it. */
+function needsLateAmbientOwner(destination: SubmissionDestination): boolean {
+  return (
+    !sessionOwnerIsKnown(destination.owner) &&
+    Boolean(destination.sessionId) &&
+    !ambientGatewayOwnsEverySession()
+  )
+}
+
+function shouldSettleAmbientOwner(
+  destination: SubmissionDestination,
+  provided: SubmissionDestination | undefined
+): boolean {
+  return !provided && needsLateAmbientOwner(destination)
+}
+
+/** Recapture an ambient destination with the owner its lazy probe just proved,
+ *  so owner/source/scopeKey/requestGateway all name the same backend. */
+async function settleAmbientOwner(
+  destination: SubmissionDestination,
+  request: GatewayRequest,
+  runtimeId: null | string
+): Promise<SubmissionDestination> {
+  const owner = await destination.assertResolved('prompt.submit', runtimeId)
+
+  if (!sessionOwnerIsKnown(owner)) {
+    return destination
+  }
+
+  return captureSubmissionDestination(destination.sessionId, request, { owner }, { ambient: true })
+}
+
+/** A retained journal entry with no owner predates owner bookkeeping; use the
+ *  probe's proof rather than falling back to the ambient host. */
+function captureRetainedDestination(
+  retained: PreparedSubmission,
+  captured: SubmissionDestination,
+  sessionId: null | string | undefined,
+  request: GatewayRequest
+): SubmissionDestination {
+  return captureAmbientDestination(sessionId, request, {
+    owner: sessionOwnerIsKnown(retained.owner) ? retained.owner : captured.owner
+  })
+}
+
+function presentComposerAttachments(items: readonly ComposerAttachment[]): ComposerAttachment[] {
+  return items.filter((attachments): attachments is ComposerAttachment => Boolean(attachments))
+}
+
+function submitHasNothingToSend(
+  blocked: boolean,
+  visibleText: string,
+  attachments: readonly ComposerAttachment[]
+): boolean {
+  return blocked || (!visibleText && attachments.length === 0)
+}
+
+/** Freeze `@terminal:` chips into transport text before send. Queue drains
+ *  already carry frozen transport (tokens stripped at enqueue) — re-resolving
+ *  against the live selection would inject unrelated output (#77078). */
+function prepareSubmitTransport(
+  rawText: string,
+  options: SubmitTextOptions | undefined
+): null | { bubbleOverride: string | undefined; transportRaw: string } {
+  if (options?.fromQueue) {
+    return { bubbleOverride: options.displayText, transportRaw: rawText }
+  }
+
+  const frozen = freezeComposerTransportPayload(rawText)
+
+  if (frozen.missingLabels.length > 0) {
+    notify({
+      kind: 'warning',
+      title: translateNow('composer.terminalSelectionMissingTitle'),
+      message: translateNow('composer.terminalSelectionMissingBody')
+    })
+
+    return null
+  }
+
+  return {
+    bubbleOverride:
+      options?.displayText ||
+      (frozen.displayText !== frozen.transportText ? frozen.displayText : undefined),
+    transportRaw: frozen.transportText
+  }
 }
 
 // Attachments that need no upload: a retry's already-staged ones, or none at all. Answered without
@@ -693,39 +795,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // this, the sibling iterations below (a.kind / a.label / a.refText, and the
       // sync step) throw "Cannot read properties of undefined (reading 'refText')"
       // and break the chat surface.
-      const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
-        Boolean(a)
-      )
+      const attachments = presentComposerAttachments(options?.attachments ?? scope.readAttachments())
 
       const titlePreview = firstTitlePreview(attachments)
 
-      // Freeze `@terminal:` chips into transport text before send. Queue drains
-      // already carry frozen transport (tokens stripped at enqueue) — never
-      // re-resolve against the live selection map, or a later Cmd+L that reused
-      // the same shell:row label silently injects unrelated output (#77078).
-      let transportRaw = rawText
-      let bubbleOverride = options?.displayText
+      const preparedTransport = prepareSubmitTransport(rawText, options)
 
-      if (!options?.fromQueue) {
-        const frozen = freezeComposerTransportPayload(rawText)
-
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
-          return false
-        }
-
-        transportRaw = frozen.transportText
-
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+      if (!preparedTransport) {
+        return false
       }
 
+      const { transportRaw, bubbleOverride } = preparedTransport
       const visibleText = sanitizeComposerInput(transportRaw).trim()
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
@@ -768,7 +848,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
       )
 
-      if (blocked || (!visibleText && !attachments.length)) {
+      if (submitHasNothingToSend(blocked, visibleText, attachments)) {
         return false
       }
 
@@ -896,8 +976,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         targetStartedInCurrentView = true
       }
 
-      const captured =
-        options?.destination ?? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
+      let captured = options?.destination ?? captureAmbientDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
 
       const retryKeyForTarget = () =>
         preparedSubmissionKey(
@@ -913,6 +992,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       let retainedKey: string | undefined
 
       try {
+        // An existing chat whose owner only the async probe can name must be
+        // resolved before the retry journal and optimistic scope are built from
+        // its source; known owners and drafts stay synchronous.
+        if (shouldSettleAmbientOwner(captured, options?.destination)) {
+          captured = await settleAmbientOwner(captured, ambientRequestGateway, sessionId)
+        }
+
         const adoption = adoptionForRetry(options?.submission_id, retryKeyForTarget)
         const adopted = adoption && (await adoption)
 
@@ -940,10 +1026,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       let destination = retained
-        ? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway, retained)
+        ? captureRetainedDestination(retained, captured, targetStoredSessionId ?? sessionId, ambientRequestGateway)
         : captured
 
-      let requestGateway = destination.requestGateway
       const submissionId = retained?.id ?? options?.submission_id ?? randomUuid()
 
       let startingStoredSessionId = routedSessionNeedsResume
@@ -1237,6 +1322,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         sessionId = routedRuntimeId
+        destination = destinationAfterCreate(destination, routedStoredSessionId, ambientRequestGateway)
       }
 
       // A target stored session exists but its runtime binding is gone (the
@@ -1259,7 +1345,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             : await singleFlightSessionResume(storedId, async () => {
                 const resumeProfile = await resolveSessionProfile(storedId)
 
-                return requestGateway<{ session_id: string }>('session.resume', {
+                return destination.requestGateway<{ session_id: string }>('session.resume', {
                   session_id: storedId,
                   source: 'desktop',
                   omit_messages: true,
@@ -1294,7 +1380,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 activeSessionIdRef,
                 paneState:
                   paneRuntimeId && paneRuntimeId !== resumedSessionId ? $sessionStates.get()[paneRuntimeId] : undefined,
-                resumedRuntimeId: resumedSessionId,
+                resumedRuntimeId: resumed.session_id,
                 sessions: $sessions.get(),
                 storedSessionId: storedId,
                 updateSessionState
@@ -1335,6 +1421,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         sessionId = resumedRuntimeId
+        destination = destinationAfterCreate(destination, targetStoredSessionId, ambientRequestGateway)
       }
 
       // Genuine new-chat draft: create the backend session it submits into.
@@ -1454,7 +1541,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         sessionId = createdRuntimeId
         destination = destinationAfterCreate(destination, targetStoredSessionId ?? sessionId, ambientRequestGateway)
-        requestGateway = destination.requestGateway
       }
 
       let acceptedByServer = false
@@ -1469,7 +1555,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
             updateComposerAttachments: usingComposerAttachments,
             storedSessionId: targetStoredSessionId,
-            requestGateway
+            requestGateway: destination.requestGateway
           })
         }
 
@@ -1555,7 +1641,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return abortForSessionSwitch(liveSessionId)
         }
 
-        const sendPrompt = createPromptSender(requestGateway, options)
+        const sendPrompt = createPromptSender(destination.requestGateway, options)
         let legacyAccepted = false
         // The identity the backend actually accepted: the live runtime id,
         // replaced below when a stale binding was recovered.
@@ -1627,7 +1713,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 }
               }),
             {
-              requestGateway,
+              requestGateway: destination.requestGateway,
               driftReason: sessionDriftReason,
               onRecovered: recoveredId => {
                 if (onRuntimeRecovered) {

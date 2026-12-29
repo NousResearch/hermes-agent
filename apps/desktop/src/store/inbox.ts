@@ -1,8 +1,7 @@
 /**
  * Inbox: finished scheduled-job (cron) runs, newest first, with a backend read
  * state. The gateway is the authority (`inbox.list` / `inbox.read`, profile
- * scoped); these atoms are a cache of the ACTIVE profile's inbox on the active
- * connection.
+ * scoped); these atoms merge the visible owners on the current connection.
  *
  * Read state is the backend session-unread watermark, so opening the run
  * anywhere (sidebar, another surface) clears it too; the next refresh shows
@@ -14,13 +13,15 @@
  * in a scope (the baseline): a run first seen while still running notifies
  * when it completes; nothing replays on launch, reconnect or profile switch.
  */
-import { atom } from 'nanostores'
+import { atom, batch } from 'nanostores'
 
 import { INBOX_ROUTE } from '@/app/routes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { normalizeChangeProfile } from '@/store/change-notice-keys'
+import { changeNoticeConnectionMatches, normalizeChangeProfile } from '@/store/change-notice-keys'
+import { $connectionsRegistry, sshRemoteProfile } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { recordIaAction } from '@/store/ia-metrics'
 import {
@@ -32,8 +33,9 @@ import {
 } from '@/store/live-sync'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES } from '@/store/profile'
 import { $gatewayState, $messagingSessions, $sessions, sessionMatchesStoredId } from '@/store/session'
+import { isProfilePinnedWindow, secondaryWindowOwnerRoute } from '@/store/windows'
 
 export interface InboxItem {
   session_id: string
@@ -44,6 +46,12 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+}
+
+export interface InboxRow extends InboxItem {
+  connectionId: null | string
+  profile: string
+  key: string
 }
 
 interface InboxListResponse {
@@ -67,66 +75,160 @@ const TICK_COALESCE_MS = 1_500
 // unknown subagent ids), while keeping the first cron finish at TICK_COALESCE_MS.
 export const INBOX_TICK_MIN_GAP_MS = 5_000
 const INBOX_FOCUS_MIN_GAP_MS = 5_000
-// Older backends broadcast no change events: poll slowly instead.
+// Older backends broadcast no change events, and a gateway may not watch every
+// agent it serves: poll slowly instead (`syncPoll`).
 const BACKSTOP_POLL_MS = 60_000
 
-export const $inboxItems = atom<InboxItem[]>([])
+export const $inboxItems = atom<InboxRow[]>([])
 export const $inboxUnreadCount = atom(0)
-/** False until a backend answers `inbox.list`; false again on -32601 (older
- *  backend). Hides the sidebar entry rather than showing a dead page. */
+/** False until a backend answers `inbox.list`; false again once every visible
+ *  agent answers -32601 (older backend). Hides the sidebar entry rather than
+ *  showing a dead page. */
 export const $inboxAvailable = atom(false)
-/** True once the current scope's first list landed (the page's loading gate). */
+/** True once any visible agent's first list landed (the page's loading gate). */
 export const $inboxLoaded = atom(false)
-/** True when the current scope's first list failed (nothing to show yet), so
- *  the page offers Retry instead of loading forever. Cleared by a landed list. */
+/** True while there is nothing to show and a visible agent's last list failed, so
+ *  the page offers Retry instead of loading forever or claiming "No results yet". */
 export const $inboxLoadError = atom(false)
 
-interface ScopeState {
-  scope: string
-  /** Runs already seen FINISHED in this scope. Null = no baseline yet. */
-  settled: null | Set<string>
-  /** session_id -> unread value we wrote and have not seen confirmed. */
-  pendingWrites: Map<string, boolean>
+interface OwnerPage {
+  items: InboxRow[]
+  unreadCount: number
+  settled: Set<string>
+  pendingWrites: Map<string, { unread: boolean }>
 }
-
-let state: ScopeState = { scope: '', settled: null, pendingWrites: new Map() }
-// Only one window per app raises new-result alerts; peers just mirror the list.
-let announces = true
-let inFlight: null | Promise<void> = null
-let rerunRequested = false
 
 interface InboxScope {
   connectionId: null | string
-  profile: string
-  scope: string
+  profiles: string[]
+  key: string
+}
+
+// The active machine's /api/profiles is the inventory, including on an isolated
+// server. The fleet roster can narrow or alias it, never add another machine's
+// agents. A legacy untagged connection has no exact cross-profile resume route.
+function visibleProfiles(connectionId: null | string): string[] {
+  const active = $activeGatewayProfile.get()
+  const profiles = $profiles.get()
+
+  if (
+    !connectionId ||
+    !profiles.length ||
+    $sessionListProfileScope.get() !== ALL_PROFILES ||
+    isProfilePinnedWindow() ||
+    secondaryWindowOwnerRoute()
+  ) {
+    return [active]
+  }
+
+  const pinned = sshRemoteProfile(connectionId)
+
+  if (pinned) {
+    return [pinned]
+  }
+
+  const agents = new Map(
+    $fleetRoster
+      .get()
+      ?.agents.filter(agent => agent.connectionId === connectionId)
+      .map(agent => [agent.profile, agent])
+  )
+  const owners = new Set<string>()
+
+  for (const { name } of profiles) {
+    const profile = name.trim()
+    const agent = agents.get(profile)
+
+    if (profile && agent?.reachable !== false) {
+      owners.add(agent?.targetProfile?.trim() || profile)
+    }
+  }
+
+  return owners.size ? [...owners].sort() : [active]
 }
 
 function currentScope(): InboxScope {
-  const connectionId = $activeConnectionId.get() ?? null
-  const profile = $activeGatewayProfile.get()
+  const connectionId = $activeConnectionId.get()
+  const profiles = visibleProfiles(connectionId)
 
-  return { connectionId, profile, scope: `${connectionId ?? ''}\u0000${profile}` }
+  return { connectionId, profiles, key: JSON.stringify([connectionId, profiles]) }
 }
 
-/** A reply belongs on screen only while its scope is both the cached one and
- *  the one the window is on NOW (a switch may not have re-entered yet). */
-function isLive(scope: string): boolean {
-  return state.scope === scope && currentScope().scope === scope
+let scope: InboxScope | undefined
+const pages = new Map<string, OwnerPage>()
+// Only one window per app raises new-result alerts; peers just mirror the list.
+let announces = true
+// Visible agents whose last `inbox.list` failed: `failed` transiently, `unsupported`
+// for good (-32601). Only that agent's next answer, or leaving the scope, clears it.
+const failed = new Set<string>()
+const unsupported = new Set<string>()
+
+/** One agent's list read. Requests made while it runs fold into one follow-up. */
+interface OwnerRead {
+  again: boolean
+  done: Promise<void>
+  followUp: boolean
+  settle: () => void
+  started: boolean
 }
 
-function enterScope(scope: string): void {
-  if (state.scope === scope) {
-    return
+const reads = new Map<string, OwnerRead>()
+
+function publish(): void {
+  const loaded = pages.size > 0
+  const lists = [...pages.values()]
+  const empty = lists.every(page => !page.items.length)
+
+  batch(() => {
+    $inboxItems.set(lists.flatMap(page => page.items).sort((a, b) => b.delivered_at - a.delivered_at))
+    $inboxUnreadCount.set(lists.reduce((sum, page) => sum + page.unreadCount, 0))
+    // An agent still loading or failing transiently says nothing about support.
+    if (loaded || scope?.profiles.every(profile => unsupported.has(profile))) {
+      $inboxAvailable.set(loaded)
+    }
+
+    $inboxLoaded.set(loaded)
+    $inboxLoadError.set(empty && failed.size > 0)
+  })
+}
+
+// A started read settles when its (now discarded) reply lands; the rest never start.
+function dropReads(): void {
+  for (const read of reads.values()) {
+    if (!read.started) {
+      read.settle()
+    }
   }
 
-  state = { scope, settled: null, pendingWrites: new Map() }
-  $inboxItems.set([])
-  $inboxUnreadCount.set(0)
-  $inboxLoaded.set(false)
-  $inboxLoadError.set(false)
+  reads.clear()
 }
 
-function announce(fresh: InboxItem[]): void {
+function enterScope(next: InboxScope): InboxScope {
+  if (scope?.key === next.key) {
+    return scope
+  }
+
+  // Keep the baseline, optimistic writes and last failure of owners that remain visible.
+  for (const owners of [pages, failed, unsupported]) {
+    for (const profile of owners.keys()) {
+      if (scope?.connectionId !== next.connectionId || !next.profiles.includes(profile)) {
+        owners.delete(profile)
+      }
+    }
+  }
+
+  scope = next
+  dropReads()
+  publish()
+
+  return next
+}
+
+function isLive(start: InboxScope): boolean {
+  return scope === start && start.key === currentScope().key
+}
+
+function announce(fresh: InboxRow[]): void {
   if (!announces || !fresh.length) {
     return
   }
@@ -144,166 +246,221 @@ function announce(fresh: InboxItem[]): void {
     body,
     global: true,
     kind: 'inbox',
-    tag: single ? `inbox:${first.session_id}` : 'inbox',
+    tag: single ? `inbox:${first.key}` : 'inbox',
     title
   })
 }
 
-function commit(response: InboxListResponse): void {
-  const items = (response.items ?? []).map(item => {
-    const written = state.pendingWrites.get(item.session_id)
+function commit(connectionId: null | string, profile: string, response: InboxListResponse): InboxRow[] {
+  const previous = pages.get(profile)
+  const pendingWrites = previous?.pendingWrites ?? new Map<string, { unread: boolean }>()
+  const settled = previous?.settled ?? new Set<string>()
+  const fresh: InboxRow[] = []
+  let unreadCount = response.unread_count ?? response.items.filter(item => item.unread).length
 
-    if (written === undefined) {
-      return item
+  const items = response.items.map(item => {
+    const key = JSON.stringify([connectionId, profile, item.session_id])
+    const written = pendingWrites.get(key)
+    const unread = written?.unread ?? item.unread
+
+    if (unread !== item.unread) {
+      unreadCount += unread ? 1 : -1
+    } else {
+      pendingWrites.delete(key)
     }
 
-    if (written === item.unread) {
-      state.pendingWrites.delete(item.session_id)
+    const row = { ...item, connectionId, key, profile, unread }
+
+    if (!row.running && !settled.has(key)) {
+      settled.add(key)
+
+      if (previous) {
+        fresh.push(row)
+      }
     }
 
-    return { ...item, unread: written }
+    return row
   })
 
-  let unreadCount = response.unread_count ?? items.filter(item => item.unread).length
+  pages.set(profile, { items, pendingWrites, settled, unreadCount: Math.max(0, unreadCount) })
 
-  for (const [id, written] of state.pendingWrites) {
-    const listed = response.items.find(item => item.session_id === id)
-
-    if (listed && listed.unread !== written) {
-      unreadCount += written ? 1 : -1
-    }
-  }
-
-  const finished = items.filter(item => !item.running)
-
-  if (state.settled) {
-    const settled = state.settled
-
-    // The first routine result to land in an Inbox that had none (one alerting window counts it).
-    if (announces && settled.size === 0 && finished.length > 0) {
-      recordIaAction('ia.first_result.proactive', 'state')
-    }
-
-    announce(finished.filter(item => item.unread && !settled.has(item.session_id)))
-  }
-
-  state.settled = new Set([...(state.settled ?? []), ...finished.map(item => item.session_id)])
-  $inboxItems.set(items)
-  $inboxUnreadCount.set(Math.max(0, unreadCount))
-  $inboxAvailable.set(true)
-  $inboxLoaded.set(true)
-  $inboxLoadError.set(false)
+  return fresh
 }
 
-async function fetchOnce(): Promise<void> {
-  const { connectionId, profile, scope } = currentScope()
+// An owner may need its own pooled socket. Bound concurrent leases, and don't
+// start the rest of an old machine's queue after the user switches away.
+const MAX_CONCURRENT_LISTS = 4
 
-  enterScope(scope)
+async function fetchOwner(start: InboxScope, profile: string): Promise<void> {
+  let fresh: InboxRow[]
+  let hadResults: boolean
 
   try {
-    const response = await requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', {
+    const response = await requestGatewayForAgent<InboxListResponse>(start.connectionId, profile, 'inbox.list', {
       limit: INBOX_LIST_LIMIT
     })
 
-    if (isLive(scope)) {
-      commit(response)
+    if (!isLive(start)) {
+      return
     }
+
+    hadResults = [...pages.values()].some(page => page.settled.size)
+    fresh = commit(start.connectionId, profile, response)
+    failed.delete(profile)
+    unsupported.delete(profile)
   } catch (error) {
-    if (!isLive(scope)) {
+    if (!isLive(start)) {
       return
     }
 
     if (isMissingRpcMethod(error)) {
-      $inboxAvailable.set(false)
-      $inboxItems.set([])
-      $inboxUnreadCount.set(0)
-    } else if (!$inboxLoaded.get()) {
-      $inboxLoadError.set(true)
+      failed.delete(profile)
+      unsupported.add(profile)
+      pages.delete(profile)
+    } else {
+      // A transient error keeps this owner's last good page, if any.
+      failed.add(profile)
+      unsupported.delete(profile)
     }
-    // After a landed list a failure is transient: keep it; the next tick retries.
+
+    publish()
+
+    return
+  }
+
+  // `commit` just settled these runs: no await may come between it and the alert,
+  // or a scope change in the gap would lose the alert for good.
+  if (announces && !hadResults && fresh.length) {
+    recordIaAction('ia.first_result.proactive', 'state')
+  }
+
+  announce(fresh.filter(row => row.unread))
+  publish()
+}
+
+async function runRead(start: InboxScope, profile: string, read: OwnerRead): Promise<void> {
+  try {
+    await fetchOwner(start, profile)
+  } finally {
+    if (scope !== start) {
+      read.settle()
+    } else {
+      reads.delete(profile)
+
+      if (read.again) {
+        // Back of the line, so a busy agent cannot keep a slot from the others.
+        reads.set(profile, { ...read, again: false, followUp: true, started: false })
+      } else {
+        read.settle()
+      }
+
+      startReads(start)
+    }
   }
 }
 
-/** Fetch the active scope's inbox. Coalesced: calls during an in-flight fetch
- *  collapse into ONE follow-up fetch, so a burst of change ticks costs two
- *  requests at most. */
-export function refreshInbox(): Promise<void> {
-  if (inFlight) {
-    rerunRequested = true
+/** Fill the free slots, the active agent first so slow siblings cannot hold it back.
+ *  Its follow-ups wait their turn. */
+function startReads(start: InboxScope): void {
+  const active = $activeGatewayProfile.get()
+  const waiting = [...reads].filter(([, read]) => !read.started)
+  const free = MAX_CONCURRENT_LISTS - (reads.size - waiting.length)
 
-    return inFlight
+  waiting.sort(([a, ra], [b, rb]) => Number(b === active && !rb.followUp) - Number(a === active && !ra.followUp))
+
+  for (const [profile, read] of waiting.slice(0, free)) {
+    read.started = true
+    void runRead(start, profile, read)
   }
-
-  inFlight = (async () => {
-    try {
-      do {
-        rerunRequested = false
-        await fetchOnce()
-      } while (rerunRequested)
-    } finally {
-      inFlight = null
-    }
-  })()
-
-  return inFlight
 }
 
-function paintUnread(sessionId: string, unread: boolean): boolean {
-  const items = $inboxItems.get()
-  const index = items.findIndex(item => item.session_id === sessionId)
+/** Read the given visible agents (default: all), each on its own: an answer shows and
+ *  alerts as it lands. Resolves once every agent asked for has nothing left to read,
+ *  any follow-up included. */
+export async function refreshInbox(profiles?: ReadonlySet<string>): Promise<void> {
+  const start = enterScope(currentScope())
+  const done: Promise<void>[] = []
 
-  if (index === -1 || items[index].unread === unread) {
+  for (const profile of start.profiles) {
+    if (profiles && !profiles.has(profile)) {
+      continue
+    }
+
+    let read = reads.get(profile)
+
+    if (!read) {
+      let settle!: () => void
+      const settled = new Promise<void>(resolve => (settle = resolve))
+      read = { again: false, done: settled, followUp: false, settle, started: false }
+      reads.set(profile, read)
+    } else if (read.started) {
+      read.again = true
+    }
+
+    done.push(read.done)
+  }
+
+  startReads(start)
+  await Promise.all(done)
+}
+
+function paintUnread(page: OwnerPage, key: string, unread: boolean): boolean {
+  const index = page.items.findIndex(item => item.key === key)
+
+  if (index === -1 || page.items[index].unread === unread) {
     return false
   }
 
-  $inboxItems.set(items.map((item, i) => (i === index ? { ...item, unread } : item)))
-  $inboxUnreadCount.set(Math.max(0, $inboxUnreadCount.get() + (unread ? 1 : -1)))
+  page.items[index] = { ...page.items[index], unread }
+  page.unreadCount = Math.max(0, page.unreadCount + (unread ? 1 : -1))
+  publish()
 
   return true
 }
 
-/** Mark one run read (or unread): paint now, write `inbox.read`, roll back if
- *  the backend refuses. No-op when the row is unknown or already in that state. */
-export async function markInboxItemRead(sessionId: string, read = true): Promise<void> {
-  const { connectionId, profile, scope } = currentScope()
+/** Mark only the clicked owner's run. An old failure cannot undo a newer write. */
+export async function markInboxItemRead(item: InboxRow, read = true): Promise<void> {
+  const { connectionId, profile, key } = item
+  const page = pages.get(profile)
 
-  if (state.scope !== scope || !paintUnread(sessionId, !read)) {
+  if (!scope || !isLive(scope) || !page || !paintUnread(page, key, !read)) {
     return
   }
 
-  state.pendingWrites.set(sessionId, !read)
+  const write = { unread: !read }
+  page.pendingWrites.set(key, write)
 
   try {
     await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
       read,
-      session_id: sessionId
+      session_id: item.session_id
     })
   } catch (error) {
-    if (!isLive(scope)) {
+    const current = pages.get(profile)
+
+    if (!scope || !isLive(scope) || current?.pendingWrites.get(key) !== write) {
       return
     }
 
-    state.pendingWrites.delete(sessionId)
-    paintUnread(sessionId, read)
+    current.pendingWrites.delete(key)
+    paintUnread(current, key, read)
     throw error
   }
 }
 
-/** True unless every changed/deleted session id in a scoped notice is already
- *  known to be a non-cron chat outside `$inboxItems`. Inbox only tracks cron
- *  runs (`gateway/session_inbox.py`), so routine chat/subagent activity need
- *  not call `inbox.list`. Unknown ids, missing `source` (older backends), and
+/** True unless every session id changed for this owner in a scoped notice is
+ *  already known to be a non-cron chat of the SAME owner outside `$inboxItems`.
+ *  Inbox only tracks cron runs (`gateway/session_inbox.py`), so routine
+ *  chat/subagent activity need not call `inbox.list`. Unknown ids, another
+ *  owner's row with the same id, missing `source` (older backends), and
  *  unscoped/full-refresh notices conservatively return `true`. */
-function noticeMayAffectInbox(notice: SessionsChangeNotice, scope: InboxScope): boolean {
+function noticeMayAffectInbox(notice: SessionsChangeNotice, connectionId: null | string, profile: string): boolean {
   if (notice.fullRefresh || !notice.changes || notice.changes.length === 0) {
     return true
   }
 
-  const targetProfile = normalizeChangeProfile(scope.profile)
-  const matching = notice.changes.filter(
-    entry =>
-      targetProfile === 'all' || targetProfile === '__all__' || normalizeChangeProfile(entry.profile) === targetProfile
-  )
+  const target = normalizeChangeProfile(profile)
+  const matching = notice.changes.filter(entry => normalizeChangeProfile(entry.profile) === target)
 
   if (matching.length === 0 || matching.some(entry => entry.fullRefresh)) {
     return true
@@ -315,15 +472,23 @@ function noticeMayAffectInbox(notice: SessionsChangeNotice, scope: InboxScope): 
     return true
   }
 
-  const inboxIds = new Set($inboxItems.get().map(entry => entry.session_id))
-  const knownRows = [...$sessions.get(), ...$messagingSessions.get()]
+  const inboxIds = new Set(
+    $inboxItems
+      .get()
+      .filter(entry => entry.connectionId === connectionId && entry.profile === profile)
+      .map(entry => entry.session_id)
+  )
+  const ownerRows = [...$sessions.get(), ...$messagingSessions.get()].filter(
+    row =>
+      normalizeChangeProfile(row.profile) === target && changeNoticeConnectionMatches(row.connection_id, connectionId)
+  )
 
   for (const id of ids) {
     if (inboxIds.has(id)) {
       return true
     }
 
-    const row = knownRows.find(candidate => sessionMatchesStoredId(candidate, id))
+    const row = ownerRows.find(candidate => sessionMatchesStoredId(candidate, id))
 
     if (!row || !row.source || row.source.trim().toLowerCase() === 'cron') {
       return true
@@ -335,9 +500,9 @@ function noticeMayAffectInbox(notice: SessionsChangeNotice, scope: InboxScope): 
 
 /** Keep the inbox live for the window's life: refetch on gateway open and on
  *  scope change, on each (coalesced) `sessions.changed` tick that could touch
- *  an inbox run, and on a slow poll only while the backend cannot push change
- *  events. Call once at boot from each full-shell window; `announce` only in
- *  the one that owns alerts. */
+ *  an inbox run, and on a slow poll while the backend cannot push change events
+ *  or several agents are visible. Call once at boot from each full-shell
+ *  window; `announce` only in the one that owns alerts. */
 export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolean } = {}): () => void {
   announces = raiseAlerts
   let tickTimer: null | ReturnType<typeof setTimeout> = null
@@ -359,38 +524,47 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
       pollTimer = null
     }
 
-    if (open() && !$changeEventsAvailable.get()) {
+    // The gateway pushes changes only for its own agent and those it has already
+    // resolved for another call; reading a sibling's Inbox does not add it. With
+    // several agents in view, a sibling's finished run may get no notice at all.
+    if (open() && (!$changeEventsAvailable.get() || currentScope().profiles.length > 1)) {
       pollTimer = setInterval(refreshIfOpen, BACKSTOP_POLL_MS)
     }
   }
 
+  const changed = new Set<string>()
   const onTick = (tick: number) => {
-    const scope = currentScope()
+    const { connectionId, profiles } = currentScope()
     const notice = sessionsChangeNoticeForTick(tick)
 
-    if (!sessionsNoticeMatchesOwner(notice, scope.connectionId, scope.profile)) {
-      return
+    for (const profile of profiles) {
+      if (
+        sessionsNoticeMatchesOwner(notice, connectionId, profile) &&
+        noticeMayAffectInbox(notice, connectionId, profile)
+      ) {
+        changed.add(profile)
+      }
     }
 
-    if (!noticeMayAffectInbox(notice, scope)) {
-      return
-    }
-
-    if (tickTimer === null) {
+    if (changed.size && tickTimer === null) {
       const since = Date.now() - lastTickRefreshAt
       const delay = Math.max(TICK_COALESCE_MS, INBOX_TICK_MIN_GAP_MS - since)
       tickTimer = setTimeout(() => {
         tickTimer = null
-        lastTickRefreshAt = Date.now()
-        refreshIfOpen()
+
+        if (open() && changed.size) {
+          lastTickRefreshAt = Date.now()
+          void refreshInbox(changed)
+        }
+
+        changed.clear()
       }, delay)
     }
   }
 
   const onScopeOrState = () => {
-    // Drop the old scope's cache now, socket open or not: an in-flight reply
-    // for it then fails the scope check instead of painting or announcing.
-    enterScope(currentScope().scope)
+    changed.clear()
+    enterScope(currentScope())
     syncPoll()
 
     if (open()) {
@@ -399,10 +573,20 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     }
   }
 
+  const onOwners = () => {
+    if (scope?.key !== currentScope().key) {
+      onScopeOrState()
+    }
+  }
+
   const unsubscribers = [
     $gatewayState.listen(onScopeOrState),
-    $activeGatewayProfile.listen(onScopeOrState),
-    $activeConnectionId.listen(onScopeOrState),
+    $activeGatewayProfile.listen(onOwners),
+    $activeConnectionId.listen(onOwners),
+    $profiles.listen(onOwners),
+    $sessionListProfileScope.listen(onOwners),
+    $fleetRoster.listen(onOwners),
+    $connectionsRegistry.listen(onOwners),
     $changeEventsAvailable.listen(syncPoll),
     $sessionsChangeTick.listen(onTick)
   ]
@@ -458,13 +642,12 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
 
 /** @internal Tests: forget scope, baseline and in-flight bookkeeping. */
 export function _resetInboxForTests(): void {
-  state = { scope: '', settled: null, pendingWrites: new Map() }
-  inFlight = null
-  rerunRequested = false
+  scope = undefined
+  pages.clear()
+  failed.clear()
+  unsupported.clear()
+  dropReads()
   announces = true
-  $inboxItems.set([])
-  $inboxUnreadCount.set(0)
   $inboxAvailable.set(false)
-  $inboxLoaded.set(false)
-  $inboxLoadError.set(false)
+  publish()
 }

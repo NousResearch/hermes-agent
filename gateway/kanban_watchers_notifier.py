@@ -388,10 +388,11 @@ class _Collector:
         )
         if not events:
             return None
-        task = self.kb.get_task(conn, sub["task_id"])
+        task, result_files = _kbn().task_and_result_files(conn, sub["task_id"])
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
-        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug}
+        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task,
+                "result_files": result_files, "board": slug}
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
@@ -779,10 +780,14 @@ class _KanbanNotification:
         # handoff time. Retry exposure matches ``completed`` (the sub cursor is
         # rewound only when a send failed).
         if ev.kind in ("completed", "review_requested"):
+            # Text a chat member typed names no deliverable: neither this handoff's nor the card's result,
+            # which someone else may have written since.
+            typed = (ev.payload or {}).get("deliver_files") is False
             try:
                 await self.runner._deliver_kanban_artifacts(
                     adapter=adapter, chat_id=sub["chat_id"], metadata=metadata,
-                    event_payload=getattr(ev, "payload", None), task=self.task,
+                    event_payload=None if typed else getattr(ev, "payload", None),
+                    task=self.task if self.d.get("result_files") else None,
                 )
             except Exception as art_exc:
                 logger.debug("kanban notifier: artifact delivery for %s failed: %s", self.task_id, art_exc)

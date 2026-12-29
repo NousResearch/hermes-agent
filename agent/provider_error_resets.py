@@ -15,6 +15,16 @@ from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import http_date_timestamp, parse_retry_after_seconds
 
 
+def responses_reset_fields(error: Any) -> dict[str, Any]:
+    """Keep structured reset hints across raw Responses frames and SDK error objects."""
+    fields = {}
+    for key in ("resets_at", "reset_at", "resets_in_seconds", "retry_after"):
+        value = error.get(key) if isinstance(error, dict) else getattr(error, key, None)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool) and value != "":
+            fields[key] = value
+    return fields
+
+
 def body_reset(payload: dict[str, Any], *, keep_expired: bool = False) -> Optional[tuple[Any, float]]:
     """Return the pool's original instant and the classifier's remaining seconds, in that order."""
     for key in ("resets_at", "reset_at"):

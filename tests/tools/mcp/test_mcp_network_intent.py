@@ -16,9 +16,10 @@ from hermes_cli.web_server_mcp import normalize_mcp_server_create
 URL = "http://localhost:8765/sse"
 
 
-@pytest.mark.parametrize("network", ["windows", "auto", None, []])
+@pytest.mark.parametrize("network", ["windows", "unknown", None, []])
 def test_unsupported_namespace_rejected_before_connection(monkeypatch, network):
     monkeypatch.setattr(ni, "native_windows", lambda: False)
+    monkeypatch.setattr(ni, "is_wsl", lambda: False)
     cfg = {"url": URL, "network": network, "auth": "oauth"}
     live = Mock(side_effect=AssertionError("live endpoint lookup"))
     monkeypatch.setattr(transport, "_live_endpoint", live)
@@ -51,6 +52,7 @@ def test_native_windows_exact_static_url_and_same_owner_headers(monkeypatch):
 
 def test_omitted_local_identity_and_cache_compatibility(monkeypatch):
     monkeypatch.setattr(ni, "native_windows", lambda: False)
+    monkeypatch.setattr(ni, "is_wsl", lambda: False)
     omitted = {"url": URL}
     local = {**omitted, "network": "local"}
     windows = {**omitted, "network": "windows"}
@@ -64,6 +66,7 @@ def test_omitted_local_identity_and_cache_compatibility(monkeypatch):
 
 def test_desktop_and_cli_config_refuse_wrong_backend_before_auth(monkeypatch):
     monkeypatch.setattr(ni, "native_windows", lambda: False)
+    monkeypatch.setattr(ni, "is_wsl", lambda: False)
     cfg = {"url": URL, "network": "windows", "transport": "sse", "auth": "oauth"}
     with pytest.raises(ValueError, match="native Windows"):
         normalize_mcp_server_create(MCPServerCreate(name="editor", **cfg))
@@ -89,6 +92,7 @@ def test_wrong_backend_rejects_all_config_saves_without_mutation(hermes_home, mo
     from hermes_cli.subcommands.mcp import build_mcp_parser
     import argparse
     monkeypatch.setattr(ni, "native_windows", lambda: False)
+    monkeypatch.setattr(ni, "is_wsl", lambda: False)
     monkeypatch.setattr("hermes_cli.profiles_run_elsewhere.exit_if_profile_runs_elsewhere", lambda _: None)
     cfg = {"url": URL, "network": "windows"}
     hermes_home.write_config({"mcp_servers": {"existing": {"url": URL}}})
@@ -109,6 +113,7 @@ def test_hand_edited_namespace_detaches_live_tools_without_reconnecting(hermes_h
     from tools.mcp.manager import discover_mcp_tools, reconcile_mcp_servers_with_config
     from tools.registry import registry
     monkeypatch.setattr(ni, "native_windows", lambda: False)
+    monkeypatch.setattr(ni, "is_wsl", lambda: False)
     with reset_mcp_state(), RunningFakeHttpMcpServer() as server:
         cfg = {"url": server.url}
         hermes_home.write_config({"mcp_servers": {"editor": cfg}})

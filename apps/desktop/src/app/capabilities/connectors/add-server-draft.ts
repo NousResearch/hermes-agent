@@ -1,5 +1,5 @@
 import { type McpServerEntry, normalizeEntry } from '@/lib/mcp-servers'
-import type { ImportedMcpPolicy } from '../../../../electron/mcp-source-discovery'
+import type { ImportedMcpPolicy } from '../../../../electron/mcp-source-types'
 
 export type AddServerAuth = 'bearer' | 'none' | 'oauth'
 

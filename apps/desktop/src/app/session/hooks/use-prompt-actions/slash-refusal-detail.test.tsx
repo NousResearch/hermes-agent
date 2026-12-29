@@ -1,0 +1,47 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
+import { cleanup } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { actRender, Harness, type HarnessHandle } from './index-test-utils'
+
+vi.mock('@/hermes', () => ({
+  getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
+  getProfiles: vi.fn(async () => ({ profiles: [] })),
+  getSession: vi.fn(),
+  PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
+  setApiRequestProfile: vi.fn(),
+  transcribeAudio: vi.fn()
+}))
+
+afterEach(cleanup)
+
+it.each(['/debug', '/review it', '/probe-skill go', '/btw hi', '/bg hi'])(
+  "%s prints the gateway's sentence, not its reason code (#153927)",
+  async command => {
+    const detail = 'It runs in the telegram chat that owns this session, not from this viewer'
+    const seeds: Record<string, unknown>[] = []
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (['slash.exec', 'command.dispatch', 'prompt.btw', 'prompt.background'].includes(method)) {
+        throw new JsonRpcGatewayError('unsupported_command', { data: { detail, reason: 'unsupported_command' } })
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        onSeedState={state => seeds.push(state)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+    await handle!.submitText(command)
+
+    const shown = JSON.stringify(seeds)
+    expect(shown).toContain(detail)
+    expect(shown).not.toContain('unsupported_command')
+  }
+)

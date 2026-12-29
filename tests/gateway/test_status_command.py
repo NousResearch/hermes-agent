@@ -19,6 +19,7 @@ from gateway.session import (
     build_session_key,
 )
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
+from terminal_backends.process_registry import ProcessSession, process_registry
 from tests.fixtures.storage_seed import seed_session
 
 
@@ -433,18 +434,10 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     runner._session_state(session_key).turn.started_ts = time.time() - 8
     runner._background_tasks = set()
 
-    class _FakeRegistry:
-        def list_sessions(self):
-            return [
-                {
-                    "session_id": "proc-1",
-                    "status": "running",
-                    "uptime_seconds": 17,
-                    "command": "sleep 30",
-                }
-            ]
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
+    process = ProcessSession(id="proc-1", command="sleep 30", session_key=session_key, started_at=time.time() - 17)
+    monkeypatch.setattr(process_registry, "_running", {"proc-1": process})
+    monkeypatch.setattr(process_registry, "_refresh_detached_session", lambda session: session)
+    monkeypatch.setattr(process_registry, "_reconcile_local_exit", lambda session: None)
 
     result = await runner._handle_message(_make_event("/agents"))
 

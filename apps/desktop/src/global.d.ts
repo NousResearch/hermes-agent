@@ -9,7 +9,7 @@ import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
-import type { LocalMcpDiscoveryResult, LocalMcpDiscoveryTarget, LocalMcpSource } from '../electron/mcp-source-discovery'
+import type { LocalMcpDiscoveryResult, LocalMcpDiscoveryTarget, LocalMcpSource } from '../electron/mcp-source-types'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
@@ -1181,6 +1181,8 @@ export interface DesktopUpdateStatus {
   channelSelectable?: boolean
   /** The latest release tag on a release-feed channel, e.g. `v0.18.0`. */
   latestTag?: string | null
+  /** GitHub release tag for patch-notes lookup when distinct from native latestTag (e.g. MSIX quad or vX.Y.Z+canary.*). */
+  releaseTag?: string | null
   /** Source stable: the release version the channel resolves to, e.g. `0.21.6`. */
   sourceVersion?: string
   /** Source stable: true when forward-only and proven newer than the release; null when forward-only

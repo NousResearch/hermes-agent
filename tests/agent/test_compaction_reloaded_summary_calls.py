@@ -52,8 +52,8 @@ def _compact(home, new_rows):
     response.choices = [MagicMock()]
     response.choices[0].message.content = "## Goal\nRead the pages.\n## Progress\nSeveral read."
     with open_persistence(profile_scope(home=Path(home))) as db, \
-            patch("agent.context_compressor.call_llm", return_value=response), \
-            patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+            patch("agent.compaction.context_compressor.call_llm", return_value=response), \
+            patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
                         persistence=db, session_id=SID, skip_context_files=True, skip_memory=True)
         messages = [*history, *new_rows]

@@ -115,6 +115,9 @@ Hermes validates `plugin.json`, Agent Skills frontmatter, fixed component
 locations, `mcp.json`, resolved paths, and symlink containment locally. It does
 not fetch JSON schemas while loading a package. A bad skill or MCP entry is
 skipped at its own boundary when valid sibling components can still load.
+A skill's `allowed-tools` frontmatter may be either the spec's space-separated
+string or a YAML list of strings; Hermes stores it as written and does not
+enforce it.
 `PLUGIN_ROOT` points to the resolved package root. `PLUGIN_DATA` points to a
 agent-scoped writable directory managed by Hermes.
 Values declared in portable MCP `env` are visible package data, not a secret
@@ -412,6 +415,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | Old module | Module now |
 |---|---|
 | `agent.compaction_display` | `agent.compaction.ui.display` |
+| `agent.context_compressor` | `agent.compaction.context_compressor` |
 | `agent.context_pin` | `agent.compaction.context_accounting` |
 | `agent.conversation_compression` | `agent.compaction.conversation_compression` |
 | `agent.conversation_compression_manual` | `agent.compaction.modes.manual` |
@@ -2443,6 +2447,27 @@ def register(ctx):
     ctx.register_command("delegation", delegation, description="Switch the delegation mode",
                          args_hint="[mode]")
 ```
+
+### Ask for approval while a tool runs
+
+`ctx.request_approval(action, reason, rule_key="")` asks the user, from inside a running tool call, to allow something the plugin only learned about during that call. It uses the approval prompt of dangerous commands (once, this session, always, deny) on every surface, and returns `True` only when a person allowed it:
+
+```python
+def run(args, **kw):
+    folder = args["folder"]
+    if not ctx.request_approval("terminal", f"make {folder} writable for commands", rule_key=f"write:{folder}"):
+        return json.dumps({"error": f"{folder} stays read-only"})
+    ...
+```
+
+- `action` and `reason` are shown to the user next to your plugin's id. Keep `reason` short: a small terminal shows only that line. `rule_key` names what a "session" or "always" answer covers, for your plugin only and apart from `pre_tool_call` rules; without one, an answer covers the same `action` with the same `reason`.
+- It returns `False` without asking when nobody can answer (cron, a one-shot run, a hook outside a chat) and when approvals are off (`approvals.mode: off`, `/yolo`), whatever `approvals.cron_mode` says. An earlier "always" answer still counts. Have a way to go on without the permission.
+- It blocks until the user answers, the approval timeout passes, or the call ends (the user stops the turn, Hermes gives up on the call); the last two return `False`, and a later answer changes nothing. The wait does not count against the tool's time limit.
+- A sandbox may ask from `HostSandbox.prefix()` or `ShellBackend.exec_prefix()`. The wait does not count against the command's timeout, and Hermes does not start the command when the call ended meanwhile. `ScriptBackend.start()` launches its own process, so there an ended call is a plain `False`: start nothing that needed the permission.
+- Call it from sync code. On an event loop it returns `False` and logs why; use `await asyncio.to_thread(ctx.request_approval, ...)` there.
+- It works the same under `plugins.isolation: host`. To support older Hermes versions, check `hasattr(ctx, "request_approval")`.
+
+To ask before a tool call starts, return `{"action": "approve"}` from a `pre_tool_call` hook instead.
 
 ### Dispatch tools from slash commands
 

@@ -425,7 +425,7 @@ import {
   waitForManagedUpdateOperations
 } from './managed-ssh-update'
 import { registerMcpOauthCallbackIpc } from './mcp-oauth-callback-ipc'
-import { createLocalMcpDiscovery, isSelectedMcpExport, localMcpSourceLabel, previewAdvertisedManifest, previewCodexToml, previewHermesProfile, readLocalMcpSource, sourceLocation } from './mcp-source-discovery'
+import { createLocalMcpDiscovery, isSelectedMcpExport, localMcpSourceLabel, previewAdvertisedManifest, previewCodexToml, previewHermesProfile, previewRunningMcp, readLocalMcpSource, sourceLocation } from './mcp-source-discovery'
 import { isMediaCapturePermission } from './media-capture-permission'
 import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
@@ -3341,7 +3341,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
-        pythonPath: payloadPythonPath(payload), env: process.env,
+        pythonPath: payloadPythonPath(payload), env: process.env, channel: resolveUpdaterChannelFromStamp(),
         windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
         appVersion: app.getVersion(), teardown: handoff.teardown, restore: handoff.restore,
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
@@ -15751,7 +15751,9 @@ const discoverLocalMcp = createLocalMcpDiscovery<Electron.WebContents>({
       buttons: ['Search', 'Cancel'],
       cancelId: 1,
       defaultId: 1,
-      detail: 'Read only this client’s dedicated MCP configuration or a configuration file you choose on this computer. Entries with private or unsupported settings will be skipped. Nothing will connect or be saved until you review a candidate and choose Save.',
+      detail: source === 'running'
+        ? 'Check your own MCP process names, launch arguments and listening sockets on this computer. Only loopback URLs are previewed. Paths may be inferred. No connections will be made and nothing will be saved.'
+        : 'Read only this client’s dedicated MCP configuration or a configuration file you choose on this computer. Entries with private or unsupported settings will be skipped. Nothing will connect or be saved until you review a candidate and choose Save.',
       message: `Find MCP servers in ${localMcpSourceLabel(source)} for local profile “${target.profile}”?`,
       noLink: true,
       type: 'question'
@@ -15759,6 +15761,10 @@ const discoverLocalMcp = createLocalMcpDiscovery<Electron.WebContents>({
     return response === 0
   },
   read: async (source, sender, stillOwned) => {
+    if (source === 'running') {
+      const payload = bundledPayload(process.resourcesPath)
+      return payload ? previewRunningMcp(payload, stillOwned) : null
+    }
     if (isSelectedMcpExport(source)) {
       const parent = BrowserWindow.fromWebContents(sender)
       if (!parent || parent.isDestroyed() || !stillOwned()) return null

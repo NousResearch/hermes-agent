@@ -5,28 +5,8 @@ import { parseDocument, visit } from 'yaml'
 
 import { openFileForIpc } from './hardening'
 
-/** Only dedicated MCP settings or a user-selected client config; only sanitized descriptors are returned. */
-export type LocalMcpSource = 'cursor' | 'claude-desktop' | 'claude-code-export' | 'codex-export' | 'hermes-profile-export' | 'advertised-manifest'
-export interface LocalMcpDiscoveryTarget {
-  connectionId: 'local'
-  profile: string
-}
-export type ImportedMcpPolicy = {
-  tools?: { include?: string[]; exclude?: string[]; resources: boolean; prompts: boolean }
-  connect_timeout?: number
-  timeout?: number
-}
-export interface LocalMcpCandidate {
-  name: string
-  config: ({ command: string; args: string[] } | { url: string; transport?: 'sse' }) & ImportedMcpPolicy
-}
-export interface LocalMcpPreview {
-  candidates: LocalMcpCandidate[]
-  skipped: number
-}
-export type LocalMcpDiscoveryResult =
-  | { status: 'ok'; source: LocalMcpSource; candidates: LocalMcpCandidate[]; skipped: number }
-  | { status: 'cancelled' | 'unavailable' | 'refused' }
+import type { LocalMcpSource, LocalMcpDiscoveryTarget, LocalMcpCandidate, LocalMcpPreview, ImportedMcpPolicy, LocalMcpDiscoveryResult } from './mcp-source-types'
+export type { LocalMcpSource, LocalMcpDiscoveryTarget, LocalMcpCandidate, LocalMcpPreview, ImportedMcpPolicy, LocalMcpDiscoveryResult } from './mcp-source-types'
 
 const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_ENTRIES = 128
@@ -34,6 +14,7 @@ const LABELS: Record<LocalMcpSource, string> = {
   cursor: 'Cursor', 'claude-desktop': 'Claude Desktop',
   'claude-code-export': 'Claude Code (selected JSON)', 'codex-export': 'Codex (selected TOML/JSON)',
   'hermes-profile-export': 'Hermes profile (selected YAML/JSON)',
+  running: 'Running MCP processes (local listeners)',
   'advertised-manifest': 'Advertised local endpoints (unverified JSON)'
 }
 
@@ -47,7 +28,7 @@ export function localMcpSourceLabel(source: LocalMcpSource): string {
 }
 
 function knownSource(value: unknown): value is LocalMcpSource {
-  return value === 'cursor' || value === 'claude-desktop' || value === 'claude-code-export' || value === 'codex-export' || value === 'hermes-profile-export' || value === 'advertised-manifest'
+  return value === 'cursor' || value === 'claude-desktop' || value === 'claude-code-export' || value === 'codex-export' || value === 'hermes-profile-export' || value === 'advertised-manifest' || value === 'running'
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -391,9 +372,18 @@ except Exception:
 `
 
 export async function previewCodexToml(bytes: Buffer, bundledPython: string): Promise<LocalMcpPreview | null> {
-  if (bytes.length > MAX_CONFIG_BYTES || !path.isAbsolute(bundledPython)) return null
+  return runPreview(bytes, bundledPython, [TOML_MCP_PREVIEW], 3000)
+}
+
+export function previewRunningMcp(payload: { storePython: string; repoDir: string; sitePackages: string }, stillOwned: () => boolean) {
+  const script = 'import sys,json; sys.path[:0]=sys.argv[1:]; from tools.mcp.running import preview; print(json.dumps(preview()))'
+  return runPreview(Buffer.alloc(0), payload.storePython, [script, payload.repoDir, payload.sitePackages], 6000, stillOwned)
+}
+
+async function runPreview(bytes: Buffer, bundledPython: string, args: string[], timeout: number, stillOwned = () => true): Promise<LocalMcpPreview | null> {
+  if (bytes.length > MAX_CONFIG_BYTES || !path.isAbsolute(bundledPython) || !stillOwned()) return null
   return new Promise(resolve => {
-    const child = spawn(bundledPython, ['-I', '-B', '-S', '-c', TOML_MCP_PREVIEW], {
+    const child = spawn(bundledPython, ['-I', '-B', '-S', '-c', ...args], {
       env: process.platform === 'win32' && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true
@@ -405,9 +395,11 @@ export async function previewCodexToml(bytes: Buffer, bundledPython: string): Pr
       if (done) return
       done = true
       clearTimeout(timer)
-      resolve(result)
+      clearInterval(checkOwner)
+      resolve(stillOwned() ? result : null)
     }
-    const timer = setTimeout(() => { child.kill(); finish(null) }, 3000)
+    const timer = setTimeout(() => { child.kill(); finish(null) }, timeout)
+    const checkOwner = setInterval(() => { if (!stillOwned()) { child.kill(); finish(null) } }, 200)
     child.on('error', () => finish(null))
     child.stdin.on('error', () => { child.kill(); finish(null) })
     child.stdout.on('data', (chunk: Buffer) => {

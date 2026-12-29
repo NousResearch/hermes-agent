@@ -2,6 +2,8 @@ import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime }
 import { act, fireEvent, render } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { performScopedFind, releaseFindScope } from '@/lib/find-in-page-scope'
+import { jumpToReplyTarget } from '@/lib/reply-jump'
 import { $toolDisclosureStates } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
@@ -142,9 +144,39 @@ describe('when a closed "Worked for" line leaves the view short of the end', () 
 
   type Meanwhile = (chat: OpenChat) => (() => void) | void
   type WhileOpen = (chat: OpenChat) => Promise<void> | void
+  type Case = [name: string, meanwhile: Meanwhile, follows: boolean, whileOpen?: WhileOpen]
+
+  /** Code that scrolls for the reader. jsdom lays nothing out, so the scroll itself is played here. */
+  const playJump = (viewport: HTMLElement, distance: number, jump: () => void) => {
+    const move = () => {
+      viewport.scrollTop += distance
+    }
+
+    let later: (() => void) | undefined
+
+    // A smooth scroll starts after the call returned.
+    const scroll = vi.fn((options?: boolean | ScrollIntoViewOptions) => {
+      if (typeof options === 'object' && options.behavior === 'smooth') {
+        later = move
+      } else {
+        move()
+      }
+    })
+
+    HTMLElement.prototype.scrollIntoView = scroll
+
+    try {
+      act(jump)
+      expect(scroll).toHaveBeenCalledOnce()
+      later?.()
+      fireEvent.scroll(viewport) // the browser sends it after the jump returned
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    }
+  }
 
   // What else happens before the closed rows give their height back.
-  const cases: [name: string, meanwhile: Meanwhile, follows: boolean, whileOpen?: WhileOpen][] = [
+  const cases: Case[] = [
     ['follows again', () => undefined, true],
     [
       'follows again when a longer draft grew the space for the composer',
@@ -178,6 +210,24 @@ describe('when a closed "Worked for" line leaves the view short of the end', () 
         act(() => line.click())
       }
     ],
+    ...[-200, 200].map((distance): Case => [
+      `stays when the reader jumped ${distance < 0 ? 'up' : 'down'} to a quoted message`,
+      () => undefined,
+      false,
+      ({ viewport }) =>
+        playJump(viewport, distance, () => void jumpToReplyTarget({ messageId: 'u-short' }, viewport.firstElementChild))
+    ]),
+    ...[-200, 200].map((distance): Case => [
+      `stays when Find in page went ${distance < 0 ? 'up' : 'down'} to a match`,
+      () => releaseFindScope,
+      false,
+      ({ viewport }) =>
+        playJump(
+          viewport,
+          distance,
+          () => void performScopedFind(viewport, 'question', { forward: true, findNext: false })
+        )
+    ]),
     [
       'stays when the reader scrolled up in the middle of an edit',
       () => undefined,

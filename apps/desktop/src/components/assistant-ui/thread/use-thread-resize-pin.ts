@@ -54,17 +54,25 @@ export function markReaderInput(scroller: Element | null | undefined, direction:
 const TRANSCRIPT_VIEWPORT = '[data-slot="aui_thread-viewport"]'
 
 /**
- * Record that code is about to scroll the transcript holding *target* up on the
- * reader's behalf (Find in page, a reply-quote click). Without it the pin reads
- * the move as layout and snaps back to the end. `up` only: a jump that needs no
- * scroll must not arm a release for a later downward move. Returns whether *target* is in a
- * transcript; outside one there is nothing to record.
+ * Run *scroll*, which brings *target* into view on the reader's behalf (Find in page, a reply-quote
+ * click), and record the way it moved the transcript. Without that the pin reads the move as layout and
+ * snaps back to the end. The browser sends the scroll event later, so recording afterwards is in time.
+ * *unmoved* is what no movement yet means: `up` for a jump that needs no scroll, which must not arm a
+ * release for a later downward move, and `any` for a smooth one, which has yet to start.
  */
-export function markReaderJump(target: Element): boolean {
+export function scrollForReader(
+  target: Element,
+  scroll: (inTranscript: boolean) => void,
+  unmoved: ReaderDirection = 'up'
+): void {
   const viewport = target.closest(TRANSCRIPT_VIEWPORT)
-  markReaderInput(viewport, 'up')
+  const top = viewport?.scrollTop ?? 0
 
-  return viewport !== null
+  scroll(viewport !== null)
+
+  const moved = viewport ? viewport.scrollTop - top : 0
+
+  markReaderInput(viewport, moved > 0 ? 'down' : moved < 0 ? 'up' : unmoved)
 }
 
 /** Whether fresh reader input for *scroller* explains a move *toward* (`up`/`down`). */

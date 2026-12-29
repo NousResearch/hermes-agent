@@ -419,17 +419,17 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", strip_inert_heredoc_bodies(text, mask_code_consumers=False))
     if _contains_spelled_out_lifecycle_command(normalized):
         return True
-    # A second look with the variables and substitutions the text itself spells out filled in
-    # (`U=hermes-gateway; systemctl stop "$U"`, `systemctl st$(printf op) ...`). All of it, not only the
-    # lines that change: a launchctl label may be on another line than its verb.
-    expanded = _expand_literal_words(normalized)
-    return expanded != normalized and _contains_spelled_out_lifecycle_command(expanded)
+    # More looks with the variables and substitutions the text itself spells out filled in
+    # (`U=hermes-gateway; systemctl stop "$U"`, `systemctl st$(printf op) ...`, `H="${BIN:-hermes}"`). All
+    # of each, not only the lines that change: a launchctl label may be on another line than its verb.
+    return any(expanded != normalized and _contains_spelled_out_lifecycle_command(expanded)
+               for expanded in _expanded_views(normalized))
 
 
-def _expand_literal_words(text: str) -> str:
-    from approval.detection.literal_words import expand_literal_words
+def _expanded_views(text: str) -> tuple[str, ...]:
+    from approval.detection.literal_words import expanded_views
 
-    return expand_literal_words(text)
+    return expanded_views(text)
 
 
 def _matches_lifecycle_pattern(text: str) -> bool:
@@ -892,7 +892,7 @@ def contains_launchctl_submit_command(command: str) -> bool:
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
     # The expanded view too: `V=submit; launchctl $V ...`.
-    for view in dict.fromkeys((command, _expand_literal_words(strip_inert_heredoc_bodies(command)))):
+    for view in dict.fromkeys((command, *_expanded_views(strip_inert_heredoc_bodies(command)))):
         for segment in _iter_command_segments(view):
             index = _executed_command_index(segment)
             if index is not None and _executable_name(segment[index]) == "launchctl":
@@ -959,7 +959,7 @@ def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:
 
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", strip_inert_heredoc_bodies(text, mask_code_consumers=False))
     # Expanded first: masking joins tokens with spaces, which splits `st$(printf op)` for good.
-    for view in dict.fromkeys((normalized, _expand_literal_words(normalized))):
+    for view in dict.fromkeys((normalized, *_expanded_views(normalized))):
         escaped = _mask_data_sink_arguments(view)
         if _contains_spelled_out_lifecycle_command(escaped):
             return True
@@ -1767,11 +1767,11 @@ def _contains_unsafe_gateway_action(
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
     # Heredoc bodies masked first: an assignment in a note that is only written sets nothing here.
-    expanded = _expand_literal_words(strip_inert_heredoc_bodies(command))
+    expanded = _expanded_views(strip_inert_heredoc_bodies(command))
     if _direct_lifecycle_scan(command) or (
         executed and gateway_pid is not None
         and any(_targets_gateway_pid(view, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
-                for view in dict.fromkeys((command, expanded)))
+                for view in dict.fromkeys((command, *expanded)))
     ):
         return True
     if depth >= _MAX_REFERENCED_SCRIPT_DEPTH:
@@ -1787,8 +1787,8 @@ def _contains_unsafe_gateway_action(
     walk_command = strip_inert_heredoc_bodies(command)
 
     # The expanded view too: `H=/x/hermes; sh -c "sleep 3; $H gateway stop"`.
-    for payload in dict.fromkeys((*_iter_shell_command_payloads(walk_command),
-                                  *_iter_shell_command_payloads(expanded))):
+    for payload in dict.fromkeys(payload for view in (walk_command, *expanded)
+                                 for payload in _iter_shell_command_payloads(view)):
         if recurse(payload, cwd, executed):
             return True
 

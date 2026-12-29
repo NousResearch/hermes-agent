@@ -115,6 +115,60 @@ def test_quoted_executable_with_the_current_profile_is_blocked(blocked, monkeypa
     assert not blocked(command.format("venus"))
 
 
+@pytest.mark.parametrize("command", [
+    # The reference with a fallback is the whole value of an assignment, quoted or not.
+    'H="${HERMES_BIN:-/opt/hermes/bin/hermes}"; "$H" gateway restart',
+    "H=${HERMES_BIN-hermes}\n$H gateway stop",
+    "export H=\"${HERMES_BIN:-/opt/hermes/bin/hermes}\"; nohup sh -c 'sleep 3; $H gateway restart'",
+    'B=hermes; H="${HERMES_BIN:-$B}"; "$H" gateway restart',
+    'H="${HERMES_BIN:-$HOME/.local/bin/hermes}"; "$H" gateway stop',
+    # The verb, a part of the unit, the PID; a name that defaults to itself.
+    'V="${ACTION:-restart}"; systemctl $V hermes-gateway',
+    'P=hermes; U=$P; U+="${SUFFIX:--gateway}"; systemctl stop $U',
+    'V="${V:-restart}"; systemctl $V hermes-gateway',
+    f'P="${{GATEWAY_PID:-{PID}}}"; kill -9 $P',
+    'V="${V:-submit}"; launchctl $V -l neutral -- helper',
+    'S="${STEP:-gateway}"; sh -c "sleep 3; hermes $S restart"',
+    # An empty value the text gives counts as none for `:-`.
+    'H=; H="${H:-hermes}"; $H gateway restart',
+    # Both readings are checked: the environment may give the name another value than the fallback.
+    f'P={PID}; S="${{SIG:-0}}"; kill -$S $P',
+    'U=hermes-gateway; G="${G:-grep}"; $G "systemctl stop $U" units.txt',
+])
+def test_fallback_as_the_value_of_an_assignment_is_blocked(blocked, command):
+    assert blocked(command)
+
+
+@pytest.mark.parametrize("command", [
+    'H="${HERMES_BIN:-/opt/hermes/bin/hermes}"; "$H" gateway status',
+    'SERVICE="${SERVICE:-nginx}"; systemctl restart "$SERVICE"',
+    'APP="${APP:-/usr/local/bin/acme}"; $APP gateway restart',
+    'LOG="${LOG:-/var/log/hermes-gateway.log}"; tail -n 5 "$LOG"',
+    f'P="${{WORKER_PID:-{PID + 100000}}}"; kill $P',
+    f'P="${{GATEWAY_PID:-{PID}}}"; kill -0 $P',
+    # A value the text gives wins over the fallback; without the colon an empty one does too.
+    'V=status; V="${V:-restart}"; systemctl $V hermes-gateway',
+    'ACTION=status; V="${ACTION:-restart}"; systemctl $V hermes-gateway',
+    'H=; X="${H-hermes}"; $X gateway restart',
+    # A fallback used anywhere else, or one that is more than plain characters, is left as written.
+    'echo "Entry country: ${COUNTRY:-"none"}"; C="${COLOR:-#fff}"; echo "$C"',
+    'T="${TAG:-}"; git commit -m "$T#12"',
+    'M="${MSG:-hermes gateway}"; echo "$M restart"',
+    'V="pre${ACTION:-restart}"; systemctl $V hermes-gateway',
+    'echo "export H=\\${H:-hermes}" >> env.sh; echo "$H gateway restart"',
+])
+def test_fallback_with_another_value_or_use_stays_allowed(blocked, command):
+    assert not blocked(command)
+
+
+def test_cron_script_with_a_fallback_for_the_executable_is_blocked(blocked, tmp_path):
+    script = tmp_path / "update.sh"
+    script.write_text('#!/bin/sh\nBIN="${HERMES_BIN:-/opt/hermes/bin/hermes}"\n"$BIN" gateway restart\n', encoding="utf-8")
+    assert blocked(f"bash {script}")
+    with pytest.raises(GatewayLifecycleBlocked):
+        check_gateway_lifecycle("nightly update", str(script))
+
+
 def test_script_and_cron_job_with_the_unit_in_a_variable_are_blocked(blocked, tmp_path):
     script = tmp_path / "vacuum.sh"
     script.write_text(f'#!/usr/bin/env bash\nset -eu\nUNIT={UNIT}\nsystemctl stop "$UNIT"\n', encoding="utf-8")
@@ -126,6 +180,8 @@ def test_script_and_cron_job_with_the_unit_in_a_variable_are_blocked(blocked, tm
 @pytest.mark.parametrize("text", [
     "".join(f"V{i}=hermes-gateway\n" for i in range(1000)) + 'systemctl status "$V1"\n' * 1000,
     "A=" + "x" * 200 + "\n" + "A=$A$A$A$A\n" * 12 + "echo $A\n" * 2000,
+    "A=" + "x" * 200 + "\n" + 'B="${A:-y}"; A="${B:-$A$A}"\n' * 3000 + "echo $A$B\n" * 2000,
+    "".join(f'V{i}="${{W{i}:-hermes-gateway}}"\n' for i in range(2000)) + 'systemctl status "$V1"\n' * 1000,
     'A="$A' * 13000,
     "# A=$A\n" * 9000,
     "A=1; echo $A" + " #" * 30000 + "'",

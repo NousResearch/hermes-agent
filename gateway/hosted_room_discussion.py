@@ -27,6 +27,7 @@ from gateway.hosted_room_task_input import validate_task_input
 from gateway.hosted_rooms_common import compact_json
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from session_rules.hosted_rooms import room_tool_name
+from session_rules.hosted_tasks import seen_through
 
 
 MAX_DISCUSSION_MEMBERS = 6
@@ -126,6 +127,9 @@ class DiscussionMember:
     handle: str
     display_name: str = ""
     target: Mapping[str, Any] | None = None
+    #: Additional profile-level tag aliases (the canonical profile id, and `hermes` for an
+    #: unnamed default). The machine-facing `handle` is what members see and tag.
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -328,7 +332,13 @@ def validate_roster(value: Any, *, local_profiles: Iterable[str]) -> tuple[Discu
             if key in seen:
                 raise DiscussionValidationError(message)
             seen.add(key)
-        members.append(member)
+        aliases: set[str] = set()
+        if isinstance(member.target, Mapping) and member.target.get("kind") == "local":
+            aliases.add(member.profile.casefold())
+            if member.profile.casefold() == "default" and "hermes" not in {p.casefold() for p in known_profiles}:
+                aliases.add("hermes")
+        members.append(DiscussionMember(member.member_id, member.profile, member.handle,
+                                        member.display_name, member.target, tuple(sorted(aliases))))
     return tuple(members)
 
 
@@ -360,18 +370,30 @@ def resolve_mentions(
 ) -> tuple[DiscussionMember, ...]:
     """Resolve member handles deterministically against the frozen roster."""
     by_handle = {member.handle.casefold(): member for member in members}
+    by_alias: dict[str, DiscussionMember | None] = {}
+    for member in members:
+        for alias in member.aliases:
+            key = alias.casefold()
+            if key in by_handle and by_handle[key] is not member:
+                by_alias[key] = None  # a handle always wins; an alias never steals it
+            elif key not in by_alias:
+                by_alias[key] = member
+            elif by_alias[key] is not member:
+                by_alias[key] = None
     mentioned: set[str] = set()
     everyone = False
     for text in texts:
-        for match in _MENTION_RE.finditer(str(text or "")):
+        for match in _MENTION_RE.finditer(str(text or '')):
             handle = match.group(1).casefold()
             if handle in {"all", "everyone"}:
                 everyone = True
             elif handle in by_handle:
-                mentioned.add(handle)
+                mentioned.add(by_handle[handle].member_id)
+            elif (alias_target := by_alias.get(handle)) is not None:
+                mentioned.add(alias_target.member_id)
     if everyone or (default_all and not mentioned):
         return tuple(members)
-    return tuple(member for member in members if member.handle.casefold() in mentioned)
+    return tuple(member for member in members if member.member_id in mentioned)
 
 
 def _unaddressed_member_mentions(
@@ -555,7 +577,7 @@ def _derive_member_watermarks(events: Sequence[_ValidatedEvent]) -> dict[tuple[s
                 raise DiscussionValidationError(f"task '{task_id}' deferral generation did not advance")
         terminal_by_task[task_id] = event
         key = (str(event.payload["thread_id"]), str(event.payload["member_id"]))
-        watermark = int(event.payload["seen_through_seq"])
+        watermark = seen_through(event.kind, event.payload)
         if event.kind == "turn.settled" and not event.payload["passed"]:
             message = messages_by_id.get(str(event.payload["message_event_id"]))
             if message is None or any(
@@ -674,8 +696,10 @@ def _make_task_plan(
     *, room: DiscussionRoom, discussion_event: _ValidatedEvent, member: DiscussionMember, member_index: int,
     round_index: int, seen_through_seq: int, prompt: str,
     input_context: Mapping[str, Any] | None = None,
-    attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False) -> DiscussionTaskPlan:
-    turn_id = f"d{discussion_event.seq}.r{round_index}.p{member_index}.s{seen_through_seq}.m{_member_digest(member)}"
+    attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False,
+    member_digest: str | None = None) -> DiscussionTaskPlan:
+    turn_id = (f"d{discussion_event.seq}.r{round_index}.p{member_index}.s{seen_through_seq}"
+               f".m{member_digest or _member_digest(member)}")
     if attachments:
         attachments = driver.validate_bound_task_manifest(list(attachments))
     # A routing turn's id omits its prompt: the planner re-mints it on every replay to find its receipt, and
@@ -791,6 +815,17 @@ def _first_round_responders(discussion: _ValidatedEvent, room: DiscussionRoom) -
     if scheduled == "notice":
         return ()
     return resolve_mentions((str(discussion.payload["text"]),), room.members, default_all=scheduled is None)
+
+
+def addressees(room_value: Mapping[str, Any], event: Mapping[str, Any]) -> frozenset[str] | None:
+    """The members a user message asks to answer, by id; None when it cannot be told (then: anyone)."""
+    try:
+        members = room_value["members"]
+        room = validate_room(room_value, local_profiles=[str(member["profile"]) for member in members])
+        validated, = _validated_events([event], room=room)
+        return frozenset(member.member_id for member in _first_round_responders(validated, room))
+    except (DiscussionPolicyError, KeyError, TypeError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -934,7 +969,11 @@ def reconstruct_task_plan(
     member = next((
         m for m in room.members
         if m.profile == profile and (target_member_id is None or m.member_id == target_member_id)), None)
-    if member is None or _member_digest(member) != match.group("member"):
+    # A peer seat's pinned capability digest moves when its bot's tools change (a re-seat over a saved
+    # machine) while a turn minted under the old one is still in flight. Its machine and profile cannot
+    # change, so the turn keeps the digest it was minted with.
+    repinned = member is not None and (member.target or {}).get("kind") == "peer"
+    if member is None or not repinned and _member_digest(member) != match.group("member"):
         raise DiscussionReconstructionError("task target member does not match turn_id")
     if not isinstance(prompt := payload.get("prompt"), str) or not prompt.strip():
         raise DiscussionReconstructionError("task prompt is missing")
@@ -964,7 +1003,8 @@ def reconstruct_task_plan(
     reconstructed = _make_task_plan(
         room=room, discussion_event=discussion, member=member, member_index=int(match.group("position")),
         round_index=int(match.group("round")), seen_through_seq=int(match.group("seen")), prompt=prompt,
-        input_context=input_context, attachments=attachments, lead_routing=lead_routing)
+        input_context=input_context, attachments=attachments, lead_routing=lead_routing,
+        member_digest=match.group("member"))
     if reconstructed.identity != identity or dict(reconstructed.payload) != dict(payload):
         raise DiscussionReconstructionError("driver task failed deterministic reconstruction")
     return reconstructed
@@ -1052,8 +1092,17 @@ def _cancelled_effects(result: Any, *, newer_same_thread: bool, **_: Any) -> Eff
     return {"reason": _terminal_text(result, field="reason", fallback="member turn cancelled")}, []
 
 
-def _deferred_effects(result: Any, *, execution_generation: int | None, **_: Any) -> Effects:
+def _deferred_effects(
+        result: Any, *, task: DiscussionTaskPlan, execution_generation: int | None, **_: Any) -> Effects:
     reason = _terminal_text(result, field="reason", fallback="member_unavailable")
+    if reason == driver.NOT_REACHED_REASON:
+        # The member saw nothing: leave these messages to its next turn, whichever message that answers.
+        context = task.payload.get("input_context")
+        watermark = None if context is None else int(context["watermark"])
+        if watermark == 0:  # the log has no zero: the reason says it (``seen_through``)
+            return {"execution_generation": execution_generation, "reason": reason, "seen_through_seq": 1}, []
+        unseen = {} if watermark is None else {"seen_through_seq": watermark}
+        return {"execution_generation": execution_generation, "reason": "member_unavailable", **unseen}, []
     return {"execution_generation": execution_generation, "reason": reason}, []
 
 
@@ -1067,8 +1116,9 @@ def plan_publication(
     result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str]) -> PublicationPlan:
     """Plan idempotent room effects for one terminal driver task.
 
-    A newer user event in the same thread supersedes a late result: the task stays terminal in driver state,
-    but only a deterministic cancellation is published so stale prose and its watermark cannot hide it.
+    A newer user message to this member in the same thread supersedes a late result: the task stays terminal
+    in driver state, but only a deterministic cancellation is published so stale prose and its watermark cannot
+    hide it. A message to other members leaves this reply wanted.
     """
     room = validate_room(room_value, local_profiles=local_profiles)
     validated = _validated_events(events, room=room)
@@ -1082,7 +1132,8 @@ def plan_publication(
         _bounded_int(execution_generation, message="deferred publication requires an execution generation", low=1)
     newer_same_thread = any(
         event.kind == "message.user" and event.seq > int(task.payload["source_event_seq"])
-        and event.payload.get("thread_id") == task.identity.thread_id for event in validated)
+        and event.payload.get("thread_id") == task.identity.thread_id
+        and task.member in _first_round_responders(event, room) for event in validated)
     effective_status: TerminalKind = ("cancelled" if newer_same_thread and status != "deferred" else status)
     source = next((event for event in validated if event.event_id == task.discussion_event_id), None)
     if (effective_status == "settled" and _requires_direct_reply(room, source, task.member, task.round_index)

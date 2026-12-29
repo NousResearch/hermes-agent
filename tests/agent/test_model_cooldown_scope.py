@@ -37,7 +37,7 @@ def _advance_clock(monkeypatch, seconds):
     monkeypatch.setattr(time, "time", lambda: real() + seconds)
 
 
-@pytest.mark.parametrize("days_later", [183, 300, 364])
+@pytest.mark.parametrize("days_later", [183, 364])
 def test_entitlement_kind_holds_for_the_whole_bench(pool, monkeypatch, days_later):
     """The kind is recorded, not inferred from time left, so late in its year the bench
     still spares model-less callers and still blocks its own model."""

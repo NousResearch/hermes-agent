@@ -10,10 +10,11 @@ import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText, pathLabel } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
-import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
+import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { isGatewayStagedKind, isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { assertOwnerSttEnabled } from '@/lib/stt-gate'
 import { normalize } from '@/lib/text'
 import type { VoiceAside } from '@/lib/voice-aside'
 import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
@@ -48,6 +49,7 @@ import { flushStreamDeltas } from '@/store/stream-delta-flush'
 import { runGatewayRestart } from '@/store/system-actions'
 import { clearSessionTodos } from '@/store/todos'
 import { $signUpRequired } from '@/store/visitor-access'
+import type { SessionInfo } from '@/types/hermes'
 
 import type {
   ClientSessionState,
@@ -59,6 +61,7 @@ import type {
   SessionRedirectResponse
 } from '../../../types'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
+import { bindAcceptedCorrection } from '../use-session-actions/optimistic-user-dedup'
 import type { BranchTarget } from '../use-session-actions/options'
 
 import { uploadComposerMedia } from './attach-media'
@@ -77,6 +80,7 @@ import {
   planRestore,
   rebindSurvivorRowIds,
   retryKeepsDeepConfirm,
+  type RewindInterrupt,
   runRewindSubmit,
   sealAcceptedCorrection,
   type SurvivorUserRowIds
@@ -90,6 +94,7 @@ import {
   finishStop,
   offerStopRetry,
   revertStoppedTurn,
+  stopHoldNotStored,
   stopInterruptParams
 } from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
@@ -182,6 +187,10 @@ export async function uploadComposerAttachment(
   attachment: ComposerAttachment,
   opts: {
     backendCwd?: null | string
+    /** True when `requestGateway` is the window's ambient dispatcher, not a
+     *  gateway already pinned to the chat's owner. Only an ambient request is
+     *  re-resolved/failed closed here (see captureSubmissionDestination). */
+    ambientRequestGateway?: boolean
     remote: boolean
     requestGateway: GatewayRequest
     sessionId: string
@@ -196,7 +205,9 @@ export async function uploadComposerAttachment(
 ): Promise<ComposerAttachment> {
   const { backendCwd, remote, storedSessionId, onRecovered, onSessionRecovered, terminalBackend } = opts
 
-  const destination = captureSubmissionDestination(storedSessionId ?? opts.sessionId, opts.requestGateway)
+  const destination = captureSubmissionDestination(storedSessionId ?? opts.sessionId, opts.requestGateway, undefined, {
+    ambient: opts.ambientRequestGateway
+  })
   const requestGateway = destination.requestGateway
 
   const path = attachment.path ?? ''
@@ -205,9 +216,10 @@ export async function uploadComposerAttachment(
   // Edit-message drops bypass the main composer store, so also resolve their
   // source descriptor here. Absence means an older browser backend/native file
   // and retains the existing byte-upload rules.
-  const stagedUpload = attachment.kind === 'file'
-    ? attachment.stagedUpload ?? window.hermesDesktop?.getStagedFileForAttach?.(path)
-    : undefined
+  const stagedUpload =
+    attachment.kind === 'file'
+      ? (attachment.stagedUpload ?? window.hermesDesktop?.getStagedFileForAttach?.(path))
+      : undefined
 
   if (stagedUpload && stagedUpload.path !== path) {
     throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
@@ -222,7 +234,7 @@ export async function uploadComposerAttachment(
   if (attachment.kind === 'image' && serverOwnsComposerQueue(storedSessionId ?? opts.sessionId)) {
     // Pin HTTP to the same owner before the native byte read yields. Images
     // are immutable admission payloads, never legacy agent.pending_images.
-    return await uploadServerOwnedImage(attachment, destination, path, label, opts.sessionId)
+    return await uploadServerOwnedImage(attachment, destination, path, label, opts.sessionId, false, opts.sessionId)
   }
 
   // Read bytes/paths ONCE, outside the retry. Only the session-scoped RPC is
@@ -335,6 +347,7 @@ interface PromptActionsOptions {
   getRouteToken: () => string
   handleSkinCommand: (arg: string) => string
   openMemoryGraph: () => void
+  openPickedSession: (storedSessionId: string, session?: SessionInfo) => void
   refreshSessions: () => Promise<void>
   requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
   resumeStoredSession: (storedSessionId: string) => Promise<void> | void
@@ -387,6 +400,7 @@ export function usePromptActions({
   getRouteToken,
   handleSkinCommand,
   openMemoryGraph,
+  openPickedSession,
   refreshSessions,
   requestGateway,
   resumeStoredSession,
@@ -441,12 +455,18 @@ export function usePromptActions({
 
           return { ...state, messages: [...state.messages, message] }
         },
-        storedSessionId ?? selectedStoredSessionIdRef.current
+        // The selected stored id names the MAIN pane's conversation. Only the
+        // main runtime may fall back to it: a notice for a tile runtime (a
+        // slash command typed in a split tile) carrying the main chat's id
+        // reads as a stored-id rotation and re-keys the tile onto the main
+        // chat — the tile's tab is retitled and the split layout rebuilt.
+        // `undefined` leaves the tile's own stored id untouched.
+        storedSessionId ?? (sessionId === activeSessionIdRef.current ? selectedStoredSessionIdRef.current : undefined)
       )
 
       return messageId
     },
-    [selectedStoredSessionIdRef, updateSessionState]
+    [activeSessionIdRef, selectedStoredSessionIdRef, updateSessionState]
   )
 
   // In-flight drop-time eager uploads, keyed by attachment id. Submit joins
@@ -477,7 +497,8 @@ export function usePromptActions({
 
       const uploadRequest =
         options.requestGateway ??
-        captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway).requestGateway
+        captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway, undefined, { ambient: true })
+          .requestGateway
 
       const backendCwd = $currentCwd.get()
       const terminalBackend = $terminalBackend.get()
@@ -596,6 +617,7 @@ export function usePromptActions({
         // don't resurrect it — just drop the staged result on the floor.
         updateComposerAttachment(
           await uploadComposerAttachment(attachment, {
+            ambientRequestGateway: true,
             backendCwd: $currentCwd.get(),
             remote,
             requestGateway,
@@ -761,12 +783,13 @@ export function usePromptActions({
     handleSkinCommand,
     handoffSession,
     openMemoryGraph,
+    openPickedSession,
     refreshSessions,
     requestGateway,
-    resumeStoredSession,
     selectedStoredSessionIdRef,
     startFreshSessionDraft,
     submitPromptText,
+    syncAttachmentsForSubmit,
     updateSessionState
   })
 
@@ -791,12 +814,14 @@ export function usePromptActions({
         return true
       }
 
-      if (isSlashCommandText(visibleText)) {
-        if (attachments.length) {
+      // A hidden submit is machine text (an inline preview widget's `hermes.send`, a goal kickoff):
+      // a turn for the agent, never a command, since nobody typed it and no bubble shows it.
+      if (options?.displayKind !== 'hidden' && isSlashCommandText(visibleText)) {
+        if (attachments.length && rejectsSlashAttachments(visibleText)) {
           notify({
             kind: 'warning',
             title: copy.slashCommandIgnoredTitle,
-            message: slashWithAttachmentsRefusal(visibleText, copy)
+            message: copy.slashCommandIgnoredBody
           })
 
           return false
@@ -806,7 +831,7 @@ export function usePromptActions({
 
         // Forward the explicit target (background queue drain, tile) — dropping
         // it ran the command against whatever chat happened to be in front.
-        return await executeSlashCommand(visibleText, options)
+        return await executeSlashCommand(visibleText, { ...options, attachments })
       }
 
       return await submitPromptText(rawText, options)
@@ -816,9 +841,12 @@ export function usePromptActions({
 
   const transcribeVoiceAudio = useCallback(
     async (audio: Blob, owner?: ResolvedOwner) => {
-      if (!sttEnabled) {
+      if (!owner && !sttEnabled) {
         throw new Error(copy.sttDisabled)
       }
+
+      // The recording's own agent decides, read fresh for this take (fails closed).
+      await assertOwnerSttEnabled(owner, copy)
 
       // Client-direct first: mic audio goes straight to the profile's STT
       // provider (config + key fetched from the connected gateway), cutting
@@ -839,13 +867,13 @@ export function usePromptActions({
 
       return result.transcript
     },
-    [copy.sttDisabled, sttEnabled]
+    [copy, sttEnabled]
   )
 
   // One Stop of one chat. Its Retry is bound to that chat: clicked after switching chats, it must not
   // stop the chat now in front. Only the foreground chat's busy flag is written into the view.
   const stopSession = useCallback(
-    async (sessionId: string, storedSessionId: null | string) => {
+    async (sessionId: string, storedSessionId: null | string, intent?: 'advance') => {
       const inFront = () => activeSessionIdRef.current === sessionId
       const currentState = () => updateSessionState(sessionId, state => state)
 
@@ -861,10 +889,11 @@ export function usePromptActions({
       const attempt = beginStop(sessionId, updater => updateSessionState(sessionId, updater))
 
       try {
-        await withSessionNotFoundResume(
+        const { result: reply } = await withSessionNotFoundResume(
           sessionId,
           storedSessionId,
-          liveId => requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
+          liveId =>
+            requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId], intent)),
           {
             requestGateway,
             onRecovered: recoveredId => {
@@ -875,6 +904,11 @@ export function usePromptActions({
             }
           }
         )
+
+        if (stopHoldNotStored(reply)) {
+          notify({ kind: 'warning', message: copy.stopHoldNotStored })
+        }
+
         // A new send while the Stop was pending owns the chat now: leave its panels and busy flag.
         if (finishStop(attempt, currentState())) {
           clearStoppedTurnPanels(sessionId)
@@ -903,20 +937,20 @@ export function usePromptActions({
 
         const onRetry = () => {
           if (claimStopRetry(attempt, currentState())) {
-            void stopSessionRef.current(sessionId, storedSessionId)
+            void stopSessionRef.current(sessionId, storedSessionId, intent)
           }
         }
 
         notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
       }
     },
-    [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopRetry, requestGateway, updateSessionState]
+    [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopHoldNotStored, copy.stopRetry, requestGateway, updateSessionState]
   )
 
   const stopSessionRef = useRef(stopSession)
   stopSessionRef.current = stopSession
 
-  const cancelRun = useCallback(async () => {
+  const cancelRun = useCallback(async (intent?: 'advance') => {
     // Read from the ref, not the closure-captured `activeSessionId`. The
     // actions bag is a stable ref mutated in place (Object.assign on each
     // ContribWiring render), and ChatRoutesSurface is memoized on that stable
@@ -939,7 +973,7 @@ export function usePromptActions({
       return
     }
 
-    await stopSession(sessionId, selectedStoredSessionIdRef.current)
+    await stopSession(sessionId, selectedStoredSessionIdRef.current, intent)
   }, [activeSessionIdRef, busyRef, selectedStoredSessionIdRef, stopSession])
 
   // The desktop steering action is an immediate correction: the core cancels
@@ -1022,6 +1056,10 @@ export function usePromptActions({
             discardOptimisticMessage()
 
             return true
+          }
+
+          if (result?.status === 'redirected' || result?.status === 'queued') {
+            updateSessionState(id, state => bindAcceptedCorrection(state, messageId, result.submission_id))
           }
 
           if (result?.status === 'redirected') {
@@ -1169,7 +1207,7 @@ export function usePromptActions({
       text: string,
       truncateOrdinal: number | undefined,
       truncateMessageId: string | undefined,
-      interruptFirst: boolean,
+      interruptFirst: RewindInterrupt,
       truncateRowId?: number,
       sourceText?: string,
       rebindRowIds?: readonly number[],
@@ -1252,7 +1290,7 @@ export function usePromptActions({
           plan.text,
           plan.truncateOrdinal,
           plan.truncateMessageId,
-          false,
+          'never',
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
@@ -1341,7 +1379,7 @@ export function usePromptActions({
       setMutableRef(busyRef, true)
       setBusy(true)
       setAwaitingResponse(true)
-      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex))
+      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex, plan.restoredMessage))
 
       try {
         const survivorRowIds = await submitRewindPrompt(
@@ -1354,7 +1392,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           true,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 
@@ -1393,7 +1431,7 @@ export function usePromptActions({
                 retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
                 true,
-                undefined,
+                retryPlan.submissionId,
                 retryPlan.attachmentRefs
               )
 
@@ -1537,7 +1575,7 @@ export function usePromptActions({
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
           surfacedConfirmed,
-          undefined,
+          retryPlan.submissionId,
           retryPlan.attachmentRefs
         )
 
@@ -1630,7 +1668,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 

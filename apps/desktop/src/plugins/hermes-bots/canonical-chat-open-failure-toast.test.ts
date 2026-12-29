@@ -204,4 +204,21 @@ describe('notifyBotOpenFailure', () => {
 
     expect(hostMock.notify).not.toHaveBeenCalled()
   })
+  it('an SSH machine being updated is named as updating, with no raw error and no settings detour', async () => {
+    const { notifyBotOpenFailure } = await load()
+
+    notifyBotOpenFailure(
+      new Error(
+        "Could not check default's Bot Chat registry (Error invoking remote method 'hermes:connection:for': Error: Hermes on “studio” is being updated. Its chats open again when the update finishes.) — not starting a new chat"
+      ),
+      BOT,
+      'open'
+    )
+
+    expect(lastToast()).toEqual({
+      kind: 'info',
+      title: expect.any(String),
+      message: 'Hermes on studio is being updated. Try again when the update finishes.'
+    })
+  })
 })

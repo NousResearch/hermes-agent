@@ -17,15 +17,15 @@ from hypothesis import strategies as st
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 from tools.builtin.files.lint import (
-    _format_lsp_block,
     _lint_json_inproc as _lint_json,
     _lint_python_inproc as _lint_python,
     _lint_toml_inproc as _lint_toml,
     _lint_yaml_inproc as _lint_yaml,
     _looks_like_linter_unusable,
-    _post_deferred,
-    _queue_late_verdict,
 )
+from agent.lsp.check import _format_lsp_block, _post_deferred, _queue_late_verdict
+from agent.lsp.manager import ResolveResult
+from agent.lsp.servers import SERVERS
 from tools.builtin.files.tool import write_file_tool
 
 
@@ -68,6 +68,12 @@ def test_inproc_python_matches_ast_parse(src):
     except SyntaxError:
         expected = False
     assert ok is expected
+
+
+def test_python_lint_checks_scope_without_running_the_module():
+    assert _lint_python("raise RuntimeError('not executed')\n") == (True, "")
+    ok, error = _lint_python("def export():\n    break\n")
+    assert not ok and "break" in error and "line 2" in error
 
 
 def test_inproc_parsers_cover_errors_coding_cookies_and_missing_yaml(monkeypatch):
@@ -192,8 +198,15 @@ def test_linter_check_edge_cases_cat_failure_unusable_and_delta(tmp_path, monkey
         SimpleNamespace(success=False, skipped=False, output="err1\nerr2", message=""),
         SimpleNamespace(success=False, skipped=False, output="err1", message=""),
     ]):
-        d_mix = ops.linter.delta("/remote/m.js", pre_content="old", post_content="new")
+        d_mix = ops.linter.delta("/remote/m.py", pre_content="old", post_content="new")
         assert not d_mix.success and "err2" in d_mix.output and "err1" not in d_mix.output
+
+    # A shell linter reads the file on disk, never ``pre_content``: its errors are reported as they
+    # are, from one run, not relabelled as pre-existing.
+    before = len(js_ops.env.commands)
+    d_shell = js_ops.linter.delta("/remote/bad.js", pre_content="let ok = 1\n", post_content="let = \n")
+    assert not d_shell.success and "SyntaxError" in d_shell.output and not d_shell.message
+    assert len([c for c in js_ops.env.commands[before:] if "node --check" in c]) == 1
 
 
 @pytest.mark.platforms("posix")
@@ -278,9 +291,9 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
 
     # 1. future is None -> restores carried note, returns "".
     svc = MagicMock()
-    svc.enabled_for.return_value = True
+    svc.resolve_server.return_value = ResolveResult(server=SERVERS[0], root=str(tmp_path))
     svc.start_edit_check.return_value = None
-    with patch.object(ops.linter, "_lsp_service", return_value=svc), \
+    with patch("agent.lsp.get_service", return_value=svc), \
          patch.object(deferred, "current_owner", return_value=owner), \
          patch.object(deferred, "take", return_value="older-note"), \
          patch.object(deferred, "restore") as mock_restore:
@@ -290,10 +303,10 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
     # 2. Inline TimeoutError -> tracks pending and attaches deferred callback.
     pending_fut: concurrent.futures.Future = concurrent.futures.Future()
     svc.start_edit_check.return_value = pending_fut
-    with patch.object(ops.linter, "_lsp_service", return_value=svc), \
+    with patch("agent.lsp.get_service", return_value=svc), \
          patch.object(deferred, "current_owner", return_value=owner), \
          patch.object(deferred, "take", return_value=None), \
-         patch("tools.builtin.files.lint.inline_wait", return_value=0.001), \
+         patch("agent.lsp.check.inline_wait", return_value=0.001), \
          patch.object(deferred, "track_pending", return_value="tok-1") as mock_track, \
          patch.object(deferred, "settled") as mock_settled, \
          patch.object(deferred, "post") as mock_post:
@@ -301,7 +314,7 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
         mock_track.assert_called_once_with(owner)
         # Complete the future late with a real diagnostic and verify _post_deferred posts + settles.
         diag = [{"severity": 1, "message": "undefined name", "range": {"start": {"line": 0, "character": 0}}}]
-        with patch("tools.builtin.files.lint.report_for_file", return_value="ERROR [1:1] undefined name"):
+        with patch("agent.lsp.reporter.report_for_file", return_value="ERROR [1:1] undefined name"):
             pending_fut.set_result(SimpleNamespace(superseded=False, diagnostics=diag, carry=(), baseline_text="a"))
         mock_post.assert_called_once()
         mock_settled.assert_called_once_with(owner, "tok-1")
@@ -310,7 +323,7 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
     sup_fut: concurrent.futures.Future = concurrent.futures.Future()
     sup_fut.set_result(SimpleNamespace(superseded=True, diagnostics=None, carry=()))
     svc.start_edit_check.return_value = sup_fut
-    with patch.object(ops.linter, "_lsp_service", return_value=svc), \
+    with patch("agent.lsp.get_service", return_value=svc), \
          patch.object(deferred, "current_owner", return_value=owner), \
          patch.object(deferred, "take", return_value=None):
         assert ops.linter.lsp_diagnostics(str(target)) == ""
@@ -318,7 +331,7 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
     none_fut: concurrent.futures.Future = concurrent.futures.Future()
     none_fut.set_result(SimpleNamespace(superseded=False, diagnostics=None, carry=("c1",)))
     svc.start_edit_check.return_value = none_fut
-    with patch.object(ops.linter, "_lsp_service", return_value=svc), \
+    with patch("agent.lsp.get_service", return_value=svc), \
          patch.object(deferred, "current_owner", return_value=owner), \
          patch.object(deferred, "take", return_value=None), \
          patch.object(deferred, "restore") as mock_restore:
@@ -329,7 +342,7 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
     err_fut: concurrent.futures.Future = concurrent.futures.Future()
     err_fut.set_exception(RuntimeError("boom"))
     svc.start_edit_check.return_value = err_fut
-    with patch.object(ops.linter, "_lsp_service", return_value=svc), \
+    with patch("agent.lsp.get_service", return_value=svc), \
          patch.object(deferred, "current_owner", return_value=owner), \
          patch.object(deferred, "take", return_value="old"), \
          patch.object(deferred, "restore") as mock_restore:
@@ -338,7 +351,7 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
 
     # 5. _queue_late_verdict cancelled / failed / superseded / None-diagnostics + _format_lsp_block.
     assert _format_lsp_block(abs_p, [], "hdr") == ""
-    with patch("tools.builtin.files.lint.report_for_file", side_effect=RuntimeError("fmt fail")):
+    with patch("agent.lsp.reporter.report_for_file", side_effect=RuntimeError("fmt fail")):
         assert _format_lsp_block(abs_p, [{"m": 1}], "hdr") == ""
 
     canc_fut: concurrent.futures.Future = concurrent.futures.Future()
@@ -386,3 +399,83 @@ def test_shell_linter_uses_native_windows_path():
     assert res.skipped is False
     node_cmds = [c for c in commands if "node --check" in c]
     assert node_cmds and "C:/Users/alice/app/main.js" in node_cmds[0]
+
+
+_OPERAND_STUB = """#!/bin/sh
+# Stands in for a linter: like the real ones, it takes an argument starting with - or @ for an
+# option or a response file, and anything else for the file to check.
+for last; do :; done
+case "$last" in
+  -*|@*) echo "not a file argument: $last"; exit 2 ;;
+esac
+[ -f "$last" ] && echo "checked $last"
+"""
+
+
+def _stub_linters(directory, *names):
+    directory.mkdir()
+    for name in names:
+        (directory / name).write_text(_OPERAND_STUB, encoding="utf-8")
+        (directory / name).chmod(0o755)
+    return directory
+
+
+class _SandboxShellEnv:
+    """A backend whose files are not the host's: every command runs through a real shell in its own directory."""
+
+    is_local = False
+    uses_host_filesystem = False
+
+    def __init__(self, cwd, path_dir):
+        self.cwd = str(cwd)
+        self._env = {**os.environ, "PATH": f"{path_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+    def execute(self, command, **kwargs):
+        proc = subprocess.run(
+            ["bash", "-c", command], cwd=kwargs.get("cwd") or self.cwd, env=self._env,
+            input=kwargs.get("stdin_data"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        return {"output": proc.stdout, "returncode": proc.returncode}
+
+
+@pytest.mark.platforms("posix")
+def test_shell_linters_check_files_named_like_options(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    stubs = _stub_linters(tmp_path / "bin", "node", "npx", "go", "rustfmt")
+    ops = ShellFileOperations(_SandboxShellEnv(work, stubs), cwd=str(work))
+
+    # A relative name is sent to the backend as written (V4A headers on a sandboxed backend).
+    written = ops.write_file("@opts.ts", "export const x = 1;\n")
+    assert written.error is None and written.lint == {"status": "ok", "output": "checked ./@opts.ts"}
+
+    for name in ("-a.js", "--verbose.go", "-check.rs", "@list.js"):
+        (work / name).write_text("x\n", encoding="utf-8")
+        result = ops.linter.check(name)
+        assert result.success is True and result.output == f"checked ./{name}", name
+
+    # The read an in-process linter falls back to when it was not handed the content.
+    (work / "-n.py").write_text("x = 1\n", encoding="utf-8")
+    assert ops.linter.check("-n.py").success is True
+    (work / "-n.json").write_text("{", encoding="utf-8")
+    broken = ops.linter.check("-n.json")
+    assert broken.success is False and "JSONDecodeError" in broken.output
+
+    # Other names reach the linter unchanged.
+    (work / "sub").mkdir()
+    (work / "sub" / "-b.js").write_text("x\n", encoding="utf-8")
+    assert ops.linter.check("sub/-b.js").output == "checked sub/-b.js"
+    assert ops.linter.check(str(work / "-a.js")).output == f"checked {work / '-a.js'}"
+
+
+@pytest.mark.platforms("posix")
+def test_managed_node_linter_checks_a_file_named_like_an_option(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    pm_bin = _stub_linters(tmp_path / "pm-bin", "node")
+    monkeypatch.setattr("hermes_constants.with_hermes_node_path", lambda env: {**env, "PATH": str(pm_bin)})
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(work)), cwd=str(work))
+
+    written = ops.write_file("--flag.js", "const x = 1;\n")
+
+    assert written.error is None and (work / "--flag.js").read_text(encoding="utf-8") == "const x = 1;\n"
+    assert written.lint == {"status": "ok", "output": "checked ./--flag.js"}

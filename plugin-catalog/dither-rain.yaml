@@ -1,0 +1,24 @@
+name: dither-rain
+repo: https://github.com/themacbeth/hermes-dither-rain
+sha: 0b646ac34d57573175b7c6089f0c3a4f07de17df
+title: Dither + Rain
+description: "Drop in a picture and make a looping dithered GIF with falling rain, in one simple panel: Grade, Dither (ordered or error diffusion, many palettes) and Rain, with saved presets and a Clear All button. It remembers your last settings and picture. Disclosure — no network calls, no shell commands, no background processes, no credentials and no telemetry; the page runs in a sandboxed frame without allow-same-origin, so it cannot reach Hermes Desktop's storage or APIs. It writes one file, plugin-data/dither-rain/state.json (your settings, presets and the last picture after it was shrunk to a small palette) and reads nothing outside its own folder and that file. Your original picture is never written anywhere; the GIF is saved only by a normal download when you press Make GIF."
+maintainer: themacbeth
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/themacbeth/hermes-dither-rain#readme
+version: "0.2.0"
+image: https://raw.githubusercontent.com/themacbeth/hermes-dither-rain/0b646ac34d57573175b7c6089f0c3a4f07de17df/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/themacbeth/hermes-dither-rain/0b646ac34d57573175b7c6089f0c3a4f07de17df/docs/screenshot-neon.png
+  - https://raw.githubusercontent.com/themacbeth/hermes-dither-rain/0b646ac34d57573175b7c6089f0c3a4f07de17df/docs/screenshot-presets.png
+readme: true
+platforms: []
+known_issues:
+  - Needs Hermes Desktop (the page has no CLI or chat use). Quit and relaunch Desktop once after enabling so the plugin's API mounts.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

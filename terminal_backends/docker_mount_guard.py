@@ -23,6 +23,7 @@ from hermes_constants import (
     get_real_home, get_routing_process_hermes_home,
 )
 from terminal_backends.config import _host_path_key
+from utils.path_containment import is_within
 
 # Path prefixes below a Hermes (or profile) home that are work trees; "*" matches one component.
 _WORK_TREES = (
@@ -118,7 +119,7 @@ def is_within_host_dir(path: str | None, host_dir: str | None) -> bool:
     """
     if not path or not host_dir or not os.path.isabs(path) or not os.path.isabs(host_dir):
         return False
-    return Path(os.path.realpath(path)).is_relative_to(os.path.realpath(host_dir))
+    return is_within(path, host_dir, resolve=True)
 
 
 def _host_spellings(source: str) -> list[str] | None:

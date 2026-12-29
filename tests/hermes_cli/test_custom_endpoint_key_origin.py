@@ -9,6 +9,23 @@ import pytest
 import hermes_cli.main as hermes_main
 
 
+def test_custom_endpoint_does_not_display_saved_key(monkeypatch, capsys):
+    from hermes_cli.config import save_env_value
+
+    save_env_value("OPENAI_API_KEY", "QZMARKER-example")
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
+
+    def cancel(prompt):
+        print(prompt)
+        raise EOFError
+
+    monkeypatch.setattr("hermes_cli.secret_prompt.masked_secret_prompt", cancel)
+    hermes_main._model_flow_custom({})
+    output = capsys.readouterr().out
+    assert "API key" in output
+    assert "QZMARKER" not in output
+
+
 def _drive_cli_custom_flow(monkeypatch, url: str, secret_answers: list[str]) -> list[str]:
     """Run ``hermes model`` → Custom endpoint against the real temp HERMES_HOME; return the
     keys the endpoint probe was handed."""

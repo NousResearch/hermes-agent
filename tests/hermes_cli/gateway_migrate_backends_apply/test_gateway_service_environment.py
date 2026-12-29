@@ -202,6 +202,33 @@ def test_unset_environment_is_applied_on_both_sides_before_comparing(home, capsy
     assert (code, bool(_template_blockers(out))) == ((engine.EXIT_BLOCKED, True) if refused else (engine.EXIT_OK, False))
 
 
+# systemctl show-environment prints a value with a space, quote or control byte as $'...' (#142207).
+_QUOTED_MANAGER = "\n".join([r"SOMEVAR=$'it\'s two words'", r"GUESTFISH_PS1=$'\\[\\e[1;32m\\]><fs> '",
+                              r"TABBED=$'a\tb\001'"]) + "\n"
+
+
+@pytest.mark.parametrize(("gateway", "refused"), [
+    (_show(""), False),  # the gateway inherits the manager's decoded value: the old unit's own
+    (_show("SOMEVAR=other"), True),  # the gateway unit's Environment= still wins over the manager
+    (None, False),  # first install: no gateway unit yet, so the manager plus what `gateway install` writes
+], ids=["inherited", "unit-override", "first-install"])
+def test_a_move_compares_the_managers_systemd_quoted_values_decoded(home, capsys, monkeypatch, request,
+                                                                    gateway, refused):
+    _dotenv(home, _TEMPLATE)
+    old = _show(f"HERMES_HOME={_installed(home)} \"SOMEVAR=it's two words\"")
+    units = {"hermes-dashboard.service": old}
+    if gateway is None:
+        request.getfixturevalue("no_gateway_unit")
+        monkeypatch.setattr(SystemHost, "gateway_kind", lambda self: "systemd")  # a Mac would read a LaunchAgent
+    else:
+        units[request.getfixturevalue("gateway_unit")] = gateway
+    monkeypatch.setattr(backends_host, "_systemctl", FakeSystemctl(_QUOTED_MANAGER, units))
+
+    code, out = _plan(RealUnitsHost(home, {}), capsys)
+
+    assert (code, bool(_template_blockers(out))) == ((engine.EXIT_BLOCKED, True) if refused else (engine.EXIT_OK, False))
+
+
 def test_a_unit_that_unsets_its_hermes_home_is_not_this_homes(home, capsys, monkeypatch, gateway_unit, tmp_path):
     """``Environment=HERMES_HOME=<this home>`` with ``UnsetEnvironment=HERMES_HOME`` runs the account's default home."""
     old = _show(f"HERMES_HOME={_installed(home)} HOME={tmp_path / 'acct'}", "HERMES_HOME")

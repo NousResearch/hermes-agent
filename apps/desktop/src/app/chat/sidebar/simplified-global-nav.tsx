@@ -26,7 +26,6 @@ import { lastInputModality } from '@/lib/input-modality'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { openCommandPalette } from '@/store/command-palette'
-import { $cronJobs } from '@/store/cron'
 import {
   $globalNavCollapsed,
   $globalNavDragWidth,
@@ -69,6 +68,7 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../../routes'
+import { $routineJobs } from '../../routines/routine-dismissal'
 import { routineNeedsAttention } from '../../routines/routine-model'
 import { useRoutinesCopy } from '../../routines/routines-copy'
 import { selectRoutine } from '../../routines/routines-store'
@@ -275,7 +275,7 @@ function GlobalNavWingBadge({
 /** The Routines destination's dot (proposal point 3): how many routines need attention, from the
  *  snapshot the sidebar sync keeps for every agent. Nothing when all is well. */
 function useRoutinesAlert(): string | undefined {
-  const jobs = useStore($cronJobs)
+  const jobs = useStore($routineJobs)
   const copy = useRoutinesCopy()
   const count = jobs.filter(job => routineNeedsAttention(job)).length
 
@@ -988,7 +988,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       ref={navRef}
       style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
-      <div className="portal-nav-header" data-slot="global-nav-header">
+      <div className="portal-nav-header" data-slot="global-nav-header" data-window-drag="">
         <GlobalNavWingBadge collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />
         <span className="portal-nav-brand">Hermes Agent</span>
         <Tip label={t.titlebar.search}>

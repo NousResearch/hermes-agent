@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionArchived } from '@/hermes'
 import { en } from '@/i18n/en'
+import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
 import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -63,6 +64,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  resetArchiveUndoHistory()
 })
 
 describe('SessionsSettings unarchive', () => {
@@ -125,6 +127,13 @@ describe('SessionsSettings unarchive', () => {
       }
     ])
 
+    for (const connectionId of ['local', 'remote-b']) {
+      const profile = connectionId === 'local' ? 'default' : 'agent-a'
+      const row = { ...archivedMatrixSession, connection_id: connectionId, id: 'shared-arch-1', profile }
+
+      rememberArchivedSession({ row, sessionId: row.id })
+    }
+
     render(<SessionsSettings />)
     fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
     const buttons = await screen.findAllByRole('button', { name: en.settings.sessions.unarchive })
@@ -140,6 +149,8 @@ describe('SessionsSettings unarchive', () => {
     )
     expect(screen.queryByText('Remote archived copy')).toBeNull()
     expect(screen.getByText('Local archived copy')).toBeTruthy()
+    expect(takeLastArchivedSession()?.row?.connection_id).toBe('local')
+    expect(takeLastArchivedSession()).toBeUndefined()
   })
 })
 

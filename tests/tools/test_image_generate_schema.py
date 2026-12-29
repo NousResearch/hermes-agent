@@ -160,6 +160,19 @@ class TestDynamicParamGating(unittest.TestCase):
         self.assertLessEqual({"thinking", "resolution"}, set(props))
         self.assertNotIn("creativity", props)
 
+    def test_managed_fal_model_advertises_the_fal_catalog(self):
+        """provider nous + a FAL catalog id generates on FAL, so the schema advertises that model's
+        FAL limits and upscale, not the Portal plugin's."""
+        home = Path(os.environ["HERMES_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text("image_gen:\n  provider: nous\n  model: fal-ai/nano-banana-pro\n")
+        caps = ig._active_image_capabilities()
+        props = _build_dynamic_image_schema()["parameters"]["properties"]
+        cap = int(FAL_MODELS["fal-ai/nano-banana-pro"]["max_reference_images"])
+        self.assertEqual(caps["provider"], "FAL.ai")
+        self.assertEqual(props["reference_image_urls"]["maxItems"], cap)
+        self.assertIn("upscale", props)
+
     def test_static_schema_carries_no_capability_args(self):
         """The registration-time placeholder must stay minimal — dynamic
         overrides own the capability args (do-not-re-add guard)."""

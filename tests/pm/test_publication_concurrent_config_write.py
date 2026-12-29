@@ -231,13 +231,144 @@ def test_eviction_rollback_keeps_an_edit_started_after_replacing_a_link(prepared
     assert second.read_bytes() == theirs
 
 
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("recover", [False, True], ids=["publish", "recover"])
-@pytest.mark.parametrize("target_in_batch", [False, True])
-def test_eviction_refuses_a_profile_redirected_while_waiting(prepared, monkeypatch, recover, target_in_batch):
+@pytest.fixture
+def pm_waiting(monkeypatch):
     import fcntl
     from threading import Event
 
+    waiting = Event()
+    flock = fcntl.flock
+
+    def observe_wait(fd, flags):
+        try:
+            return flock(fd, flags)
+        except BlockingIOError:
+            waiting.set()
+            raise
+
+    monkeypatch.setattr(fcntl, "flock", observe_wait)
+    return waiting
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("key,value", [("plugins.enabled", ["extra"]), ("memory.provider", "other"),
+                                       ("terminal.cwd", "work")])
+def test_selection_rechecks_other_live_profiles_after_waiting(prepared, pm_waiting, key, value):
+    from hermes_cli.config_backend import path_write_lock, write_config_key
+    from hermes_cli.runtime_state import finish_publication, runtime_lock
+    from hermes_yaml import safe_load
+    from pm.environments import install_state_dir
+    from pm.publication import PluginSelection, SelectionChanged
+
+    home, repo = prepared
+    config = home / "config.yaml"
+    before = config.read_bytes()
+    other = home / "profiles" / "work" / "config.yaml"
+    (other.parent / "plugins" / "extra").mkdir(parents=True)
+    other.write_bytes(before)
+    with ThreadPoolExecutor(max_workers=1) as pool, runtime_lock(repo):
+        change = PluginSelection({"home": str(home), "enabled": ["qqbot"], "disabled": []})
+        assert other in change.configs
+        with path_write_lock(config, "config"):
+            future = pool.submit(change.publish, repo)
+            assert pm_waiting.wait(5)
+            write_config_key(other, key, value)
+            theirs = other.read_bytes()
+            section, field = key.split(".")
+            assert safe_load(theirs)[section][field] == value
+        if key == "terminal.cwd":
+            future.result(timeout=10)
+            finish_publication(repo)
+            assert safe_load(config.read_bytes())["plugins"]["enabled"] == ["qqbot"]
+        else:
+            with pytest.raises(SelectionChanged):
+                future.result(timeout=10)
+            assert config.read_bytes() == before
+        assert other.read_bytes() == theirs
+        assert not (install_state_dir(repo) / "publication.json").exists()
+
+
+@pytest.mark.platforms("windows", "posix")
+def test_inactive_plugin_enabled_while_waiting_for_metadata_needs_a_new_selection(prepared, monkeypatch):
+    from hermes_cli.config_backend import path_write_lock, write_config_key
+    from hermes_cli.runtime_state import runtime_lock
+    from pm.environments import install_state_dir
+    from pm.publication import SelectionChanged, StagedPlugin
+    from tests.lock_contention import watch_file_lock_contention
+
+    home, repo = prepared
+    target = home / "plugins" / "example"
+    target.parent.mkdir()
+    staged = home / "staged"
+    staged.mkdir()
+    (staged / "plugin.yaml").write_text('name: example\npython_dependencies: ["example-dep==1.0"]\n', encoding="utf-8")
+    waiting = watch_file_lock_contention(monkeypatch)
+    with ThreadPoolExecutor(max_workers=1) as pool, runtime_lock(repo):
+        change = StagedPlugin({"staged": str(staged), "target": str(target), "target_digest": None,
+                               "old_metadata": {}, "new_metadata": {"example": {"revision": "new"}}})
+        assert not change.active
+        with path_write_lock(change.metadata, "metadata"):
+            future = pool.submit(change.publish, repo)
+            assert waiting.wait(5)
+            write_config_key(home / "config.yaml", "plugins.enabled", ["example"])
+        with pytest.raises(SelectionChanged):
+            future.result(timeout=10)
+        assert staged.exists() and not target.exists()
+        assert not change.metadata.exists()
+        assert not (install_state_dir(repo) / "publication.json").exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("recover", [False, True], ids=["publish", "recover"])
+@pytest.mark.parametrize("replaced", ["first", "work"])
+def test_eviction_refuses_a_directory_replaced_while_waiting(prepared, pm_waiting, recover, replaced):
+    from hermes_cli import runtime_state
+    from hermes_cli.config_backend import path_write_lock
+    from hermes_yaml import safe_load
+    from pm.environments import install_state_dir
+    from pm.plugin_eviction import PluginEviction
+    from pm.workspace import enabled_plugin_entries
+
+    home, repo = prepared
+    profiles = home / "profiles"
+    incoming = home / "incoming"
+    configs = [profiles / name / "config.yaml" for name in ("first", "work")]
+    for root in (configs[0].parent, configs[1].parent, incoming):
+        (root / "plugins" / "feishu").mkdir(parents=True)
+        (root / "config.yaml").write_bytes((home / "config.yaml").read_bytes())
+    (incoming / "config.yaml.lock").touch()
+    journal = install_state_dir(repo) / "publication.json"
+    with ThreadPoolExecutor(max_workers=1) as pool, runtime_state.runtime_lock(repo):
+        entries = enabled_plugin_entries(skip_invalid_secondary=True)
+        change = PluginEviction(entries, {tree.resolve(): "cannot build" for _, _, tree in entries})
+        if recover:
+            change.publish(repo)
+        before = [path.read_bytes() for path in configs]
+        (incoming / "config.yaml").write_bytes((profiles / replaced / "config.yaml").read_bytes())
+        operation = runtime_state.recover_publication if recover else change.publish
+        with path_write_lock(configs[1], "config"):
+            future = pool.submit(operation, repo)
+            assert pm_waiting.wait(5)
+            retired = (profiles / replaced).rename(home / "retired")
+            incoming.rename(profiles / replaced)
+        with pytest.raises(RuntimeError if recover else OSError, match="config lock path changed"):
+            future.result(timeout=10)
+        assert [path.read_bytes() for path in configs] == before
+        assert (retired / "config.yaml").read_bytes() == (profiles / replaced / "config.yaml").read_bytes()
+        assert journal.exists() is recover
+
+        operation(repo)
+        if not recover:
+            runtime_state.finish_publication(repo)
+        assert not journal.exists()
+        for path in configs:
+            assert safe_load(path.read_bytes())["plugins"]["enabled"] == (["feishu"] if recover else [])
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("recover", [False, True], ids=["publish", "recover"])
+@pytest.mark.parametrize("target_in_batch", [False, True])
+def test_eviction_refuses_a_profile_redirected_while_waiting(prepared, pm_waiting, recover, target_in_batch):
     from hermes_cli import runtime_state
     from hermes_cli.config_backend import path_write_lock
     from hermes_yaml import safe_load
@@ -256,15 +387,6 @@ def test_eviction_refuses_a_profile_redirected_while_waiting(prepared, monkeypat
     profile.symlink_to(first, target_is_directory=True)
     config = profile / "config.yaml"
     journal = install_state_dir(repo) / "publication.json"
-    waiting = Event()
-    flock = fcntl.flock
-
-    def observe_wait(fd, flags):
-        try:
-            return flock(fd, flags)
-        except BlockingIOError:
-            waiting.set()
-            raise
 
     with ThreadPoolExecutor(max_workers=1) as pool, runtime_state.runtime_lock(repo):
         entries = enabled_plugin_entries(skip_invalid_secondary=True)
@@ -278,10 +400,9 @@ def test_eviction_refuses_a_profile_redirected_while_waiting(prepared, monkeypat
             other.write_bytes(before)
         assert other.read_bytes() == before
         operation = runtime_state.recover_publication if recover else change.publish
-        monkeypatch.setattr(fcntl, "flock", observe_wait)
         with path_write_lock(config, "config"):
             future = pool.submit(operation, repo)
-            assert waiting.wait(5)
+            assert pm_waiting.wait(5)
             incoming = home / "incoming"
             incoming.symlink_to(second, target_is_directory=True)
             incoming.replace(profile)
@@ -388,6 +509,63 @@ def test_a_writer_starting_during_replace_keeps_both_changes(prepared, monkeypat
         assert doc["telemetry"]["shared_metrics"]["enabled"] is False
     else:
         assert doc.get("model") == (None if writer == "unset" else {"default": "changed"})
+
+
+@pytest.mark.platforms("posix")
+def test_nested_config_write_cannot_reuse_a_displaced_lock(prepared):
+    from hermes_cli.config_backend import path_write_lock, write_config_key
+
+    home, _ = prepared
+    path = home / "config.yaml"
+    with path_write_lock(path, "config"):
+        home.rename(home.with_name("retired"))
+        home.mkdir()
+        path.write_bytes(b"model: replacement\n")
+        with pytest.raises(OSError, match="lock path"):
+            write_config_key(path, "model", "stale")
+    assert path.read_bytes() == b"model: replacement\n"
+
+
+@pytest.mark.platforms("posix")
+def test_waiting_config_writer_keeps_a_peer_edit_after_directory_replacement(prepared, monkeypatch):
+    from hermes_cli.config_backend import path_write_lock, write_config_key
+    from hermes_yaml import safe_load
+    from tests.lock_contention import watch_file_lock_contention
+    from tests.waiting import wait_until
+    from utils import files
+
+    home, _ = prepared
+    path = home / "profiles" / "work" / "config.yaml"
+    incoming = home / "incoming"
+    for root in (path.parent, incoming):
+        root.mkdir(parents=True)
+        (root / "config.yaml").write_bytes((home / "config.yaml").read_bytes())
+    waiting = watch_file_lock_contention(monkeypatch)
+    dump = files._roundtrip_dump
+    peer = None
+
+    def start_peer_after_read(*args, **kwargs):
+        nonlocal peer
+        monkeypatch.setattr(files, "_roundtrip_dump", dump)
+        waiting.clear()
+        future = pool.submit(write_config_key, path, "terminal.cwd", "work")
+        peer = future
+        wait_until(lambda: waiting.is_set() or future.done(), timeout=10)
+        dump(*args, **kwargs)
+
+    monkeypatch.setattr(files, "_roundtrip_dump", start_peer_after_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with path_write_lock(path, "config"):
+            writer = pool.submit(write_config_key, path, "model", "changed")
+            assert waiting.wait(5)
+            path.parent.rename(home / "retired")
+            incoming.rename(path.parent)
+        writer.result(timeout=10)
+        assert peer is not None
+        peer.result(timeout=10)
+    doc = safe_load(path.read_bytes())
+    assert doc["model"] == "changed"
+    assert doc.get("terminal", {}).get("cwd") == "work"
 
 
 @pytest.mark.platforms("posix")

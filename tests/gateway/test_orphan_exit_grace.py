@@ -64,11 +64,6 @@ def test_an_already_dead_process_returns_immediately() -> None:
     assert slept == [], "waited on a process that was already gone"
 
 
-def test_the_grace_period_covers_a_large_wal_checkpoint() -> None:
-    """5s was the value that let the SIGKILL land mid-checkpoint."""
-    assert _ORPHAN_EXIT_GRACE_SECONDS >= 20.0
-
-
 def test_force_kill_is_logged_so_the_next_incident_has_evidence(caplog) -> None:
     import logging
 

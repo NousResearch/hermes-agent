@@ -10,6 +10,7 @@ import base64
 import importlib
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -23,7 +24,9 @@ from urllib.parse import urlparse
 import httpx
 
 from agent.errors import EmptyStreamError
+from session_rules.tool_call_entries import is_no_arguments
 from agent.tool_history_as_text import tool_history_for_request
+from session_rules.replay_blocks import without_closed_summary_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -190,14 +193,18 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
     return client
 
 
-def _get_bedrock_runtime_client(region: str, model: Optional[str] = None):
+def _get_bedrock_runtime_client(region: str, model: Optional[str] = None, stream_stale: Optional[float] = None):
     """The ``bedrock-runtime`` client for *region* whose read timeout is *model*'s configured
     request timeout (``providers.bedrock.models.<model>.timeout_seconds`` over
     ``providers.bedrock.request_timeout_seconds``). Resolved per call, so a model switch or a
-    fallback to another Bedrock model gets that model's budget, not the one the session started with."""
-    from hermes_cli.timeouts import get_provider_request_timeout
-    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region,
-                          read_timeout=get_provider_request_timeout("bedrock", model))
+    fallback to another Bedrock model gets that model's budget, not the one the session started with.
+    A stream passes its stale deadline as *stream_stale*: a profile's default never ends it sooner."""
+    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
+    read = get_provider_request_timeout("bedrock", model)
+    if read is not None and stream_stale is not None and math.isfinite(stream_stale):
+        # Whole 5-minute steps: a run budget moves the deadline on every call, and each timeout is a cached client.
+        read = get_stream_read_timeout("bedrock", model, read, stale=math.ceil(stream_stale / 300) * 300.0, local=False)
+    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read)
 
 
 def _get_bedrock_control_client(region: str):
@@ -824,14 +831,17 @@ def _safe_text(text) -> str:
 def _image_block_from_data_url(url: str) -> dict:
     """``data:<mime>;base64,...`` → Converse image block with RAW bytes (boto3 base64-encodes on the
     wire; passing the string through double-encodes and Bedrock rejects it)."""
-    header, _, data = url.partition(",")
+    from agent.image_routing import data_url_labelled_by_bytes
+    header, _, data = data_url_labelled_by_bytes(url).partition(",")
     media_type = (header[5:].split(";")[0] if header.startswith("data:") else "") or "image/jpeg"
     try:
         # Ref: #33317.
         raw_bytes = base64.b64decode(data)
     except Exception:
         raw_bytes = data.encode("utf-8")
-    return {"image": {"format": media_type.split("/")[-1] if "/" in media_type else "jpeg", "source": {"bytes": raw_bytes}}}
+    fmt = media_type.split("/")[-1] if "/" in media_type else "jpeg"
+    # Converse's ImageFormat enum is png | jpeg | gif | webp: the common ``image/jpg`` alias is rejected.
+    return {"image": {"format": "jpeg" if fmt == "jpg" else fmt, "source": {"bytes": raw_bytes}}}
 
 
 def _convert_content_to_converse(content) -> list[dict]:
@@ -1102,6 +1112,8 @@ def convert_messages_to_converse(
     same-role neighbours merge, placeholder user turns pad the ends. ``model`` selects the reasoning
     replay policy for turns before the in-flight tool loop (None replays every carrier verbatim)."""
     policy = _converse_replay_policy(model)
+    if policy == "signed":  # a closed summary carrier's thinking reads as reasoning extraction to Claude (#152513)
+        messages = without_closed_summary_reasoning(messages)
     # Tool results are role "tool" here, so the last role "user" message opens the in-flight tool loop.
     loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), -1)
     system_blocks: list[dict] = []
@@ -1245,8 +1257,10 @@ def normalize_converse_response(response: dict) -> SimpleNamespace:
                 ordered_blocks.append({"reasoningContent": ordered_reasoning})
         elif "toolUse" in block:
             tu = block["toolUse"]
-            ordered_blocks.append(_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input", {})))
-            parts.tool_calls.append(_tool_call_ns(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input", {})))
+            # JSON null = no arguments (#159689); any other value passes through for the executor to judge.
+            input_dict = {} if is_no_arguments(tu.get("input")) else tu.get("input")
+            ordered_blocks.append(_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), input_dict))
+            parts.tool_calls.append(_tool_call_ns(tu.get("toolUseId", ""), tu.get("name", ""), input_dict))
     return parts.build(
         ordered_blocks, response.get("usage", {}), response.get("stopReason", "end_turn"), response.get("modelId", ""),
     )
@@ -1333,7 +1347,8 @@ def stream_converse_with_callbacks(
             idx = block_index(event["contentBlockStop"])
             current_block_index = None  # a following index-less delta opens a fresh slot, not this one
             if current_tool is not None:
-                input_dict = _parse_tool_args(current_tool["input_json"])  # "" → {} via the JSON-error path
+                raw_input = current_tool["input_json"]
+                input_dict = {} if is_no_arguments(raw_input) else _parse_tool_args(raw_input)  # "" / null → {}
                 parts.tool_calls.append(_tool_call_ns(current_tool["toolUseId"], current_tool["name"], input_dict))
                 if "toolUse" in stream_blocks.get(idx, {}):
                     stream_blocks[idx]["toolUse"]["input"] = input_dict

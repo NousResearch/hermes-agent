@@ -45,7 +45,7 @@ export async function requestSkillInstallFromDeepLink(identifier: string): Promi
         await installHubSkill(identifier, scope)
       } catch (error) {
         if (error instanceof HubInstallBlockedError) {
-          notifyHubActionFailed(error, translateNow('skills.hub.actionFailed'), name, scope)
+          notifyHubActionFailed(error, translateNow('skills.hub.actionFailed'), name)
         }
 
         throw error

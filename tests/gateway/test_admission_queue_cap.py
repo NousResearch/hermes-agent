@@ -81,7 +81,7 @@ async def test_prompt_submit_overflow_wakes_idle_full_local_fifo_and_drains(tmp_
         assert reply['error']['data']['reason'] == 'queue_full'
         assert authority.sessions['chat'].task is not None
         await asyncio.wait_for(authority.sessions['chat'].task, 5)
-        assert executed == [f'r{n}' for n in range(ADMISSION_QUEUE_MAX)]
+        assert executed == ['\n\n'.join(f'r{n}' for n in range(ADMISSION_QUEUE_MAX))]
         assert db.admissions.list(session_id='chat') == []
 
         after = await conn.dispatch({
@@ -161,7 +161,7 @@ async def test_submit_overflow_leaves_a_held_head_queued_but_wakes_past_a_stale_
         else:
             assert task is not None
             await asyncio.wait_for(task, 5)
-            assert executed == [f'r{n}' for n in range(ADMISSION_QUEUE_MAX)]
+            assert executed == ['\n\n'.join(f'r{n}' for n in range(ADMISSION_QUEUE_MAX))]
     finally:
         close_stores_under(tmp_path)
 

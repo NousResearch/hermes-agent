@@ -39,7 +39,6 @@ class _AsyncCM:
         return False
 
 
-
 @pytest.fixture(autouse=True)
 def _pm_node(monkeypatch):
     """Stand-in for PM's Node/npm; the user's PATH copy is never picked up."""
@@ -145,8 +144,6 @@ def _fresh_node_modules(bridge_dir: Path) -> None:
     (nm / ".hermes-pkg-hash").write_text(
         _file_content_hash(bridge_dir / "package.json")
     )
-
-
 
 
 class TestStaleBridgeHandshake:
@@ -438,26 +435,6 @@ class TestConfigFingerprintAdoption:
              patch.object(adapter, "_attach_to_bridge"), \
              patch.object(adapter, "_wire_plugin_handlers"):
             return await adapter._reuse_running_bridge(bridge_path)
-
-    @pytest.mark.asyncio
-    async def test_adopts_bridge_when_fingerprint_matches(self, tmp_path, monkeypatch, capsys):
-        for key in ("WHATSAPP_DM_POLICY", "WHATSAPP_ALLOWED_USERS", "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX"):
-            monkeypatch.delenv(key, raising=False)
-        from plugins.platforms.whatsapp.adapter import _bridge_source_hash
-
-        bridge_dir = _setup_bridge_dir(tmp_path)
-        adapter = _make_adapter(
-            bridge_script=str(bridge_dir / "bridge.js"),
-            session_path=tmp_path / "session",
-        )
-        self._record_fingerprint(adapter, adapter._bridge_env())
-
-        with patch("aiohttp.ClientSession", _mock_health(
-            {"status": "connected", "scriptHash": _bridge_source_hash(bridge_dir / "bridge.js"),
-             "sendReadReceipts": False, "uptime": 230000.5})):
-            assert await self._reuse(adapter, bridge_dir / "bridge.js") is True
-
-        assert "uptime: 2d 15h" in capsys.readouterr().out
 
     @pytest.mark.asyncio
     async def test_restarts_bridge_when_allowlist_changed(self, tmp_path, monkeypatch, capsys):

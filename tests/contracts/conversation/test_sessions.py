@@ -111,6 +111,38 @@ def test_touch_stamps_and_labels_then_reads_back(backend, scope_a):
     assert store_a.messages.read_transcript(SessionId("sf-act1"), TranscriptRead(view=TranscriptView.ALL)) == ()
 
 
+def test_read_watermark_tracks_messages_even_when_a_newer_heartbeat_controls_recency(backend, scope_a):
+    store = backend.open(scope_a)
+    sid = SessionId("sf-read-content")
+    store.sessions.create(_new(sid))
+    assert store.sessions.set_read(sid)
+    read_at = store.sessions.get(sid).last_read_at
+    assert read_at is not None
+    store.messages.append(sid, NewMessage(role="user", content="question", timestamp=read_at - 1))
+
+    def check(unread):
+        for compact in (False, True):
+            detail = store.sessions.summary(sid, compact_rows=compact)
+            page = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=10), compact_rows=compact)
+            listed = next(entry for entry in page if entry.session.session_id == sid)
+            for entry in (detail, listed):
+                assert entry.last_active == read_at + 60
+                assert entry.unread is unread
+
+    # Liveness can move the chat up the list, even after its terminal labels have been cleared.
+    store.sessions.touch_activity(sid, read_at + 60, provenance="agent.compression")
+    check(False)
+    store.sessions.clear_activity_labels(sid)
+    check(False)
+    assert store.sessions.set_read(sid, False)
+    check(True)
+    assert store.sessions.set_read(sid)
+    check(False)
+    # A reply during maintenance can be newer than the watermark but older than the heartbeat.
+    store.messages.append(sid, NewMessage(role="assistant", content="answer", timestamp=read_at + 30))
+    check(True)
+
+
 def test_touch_stores_the_stamp_as_sent(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("sf-act-exact"))

@@ -1,3 +1,5 @@
+import pytest
+
 from agent import skill_utils
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
@@ -55,4 +57,8 @@ def test_external_path_reference_refreshes(tmp_path, monkeypatch):
     monkeypatch.setenv("SKILL_ROOT", str(first))
     assert skill_utils.get_external_skills_dirs() == [first.resolve()]
     monkeypatch.setenv("SKILL_ROOT", str(second))
+    # The new value must apply from the cached entries, without another config read.
+    monkeypatch.setattr(skill_utils, "_skills_cfg", lambda: pytest.fail("config re-read on cache hit"))
     assert skill_utils.get_external_skills_dirs() == [second.resolve()]
+    monkeypatch.delenv("SKILL_ROOT")
+    assert skill_utils.get_external_skills_dirs() == []

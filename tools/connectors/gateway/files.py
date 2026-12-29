@@ -1,4 +1,5 @@
-"""Keep local file arguments with their call and send only staged descriptors to the gateway."""
+"""Keep local file arguments with their call and send only staged descriptors to the gateway. A tool the
+gateway no longer lists goes to execute unchanged, so the gateway's own refusal reaches the model."""
 from __future__ import annotations
 
 import copy
@@ -10,17 +11,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from tools.user_device.transfer import device_transfers_available
-from tools.user_device.transfer import device_transfer
+from tools.user_device.transfer import device_transfer, device_transfers_available
 from tools.connectors.gateway.client import agent_off, agent_off_result, return_to_args
 from agent.outbound_files import OutboundFileError, UploadScan
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.downloads import Destination, save_outputs
-from tools.connectors.gateway.errors import ToolGatewayError
+from tools.connectors.gateway.errors import ToolGatewayError, after_gateway_answer, carries_gateway_answer
 from tools.connectors.gateway.file_paths import Location, location, require_target
 from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
 from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
-from tools.connectors.gateway.merge import PlannedCall
+from tools.connectors.gateway.merge import UNANSWERED_SEND, CallTrace, PlannedCall
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.connectors.gateway.wire import CONNECTOR_FILE_MAX_BYTES
 from tools.user_device.routes import DeviceRequestError
@@ -74,22 +74,22 @@ def model_parameters(name: str, input_schema: Any, downloadable: bool | None = N
     return params
 
 
-def _schema(client, plan: PlannedCall) -> FileSchema:
+def _schema(client, plan: PlannedCall) -> FileSchema | None:
+    """The call's input schema, or None when the gateway does not list the tool for this account."""
     cached = _FILE_INPUTS.get(plan.name)
     if cached and cached.expires > time.monotonic() and not ("pull_to" in plan.arguments and cached.downloadable is None):
         return cached
     parsed = parse_connector_name(plan.name)
-    if parsed:
-        candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
-        try:
-            schemas = client.schemas(list(candidates))["schemas"]
-            for slug in candidates:
-                row = schemas.get(slug)
-                if row and isinstance(row.get("input_schema"), dict):
-                    return _remember(plan.name, row["input_schema"], row.get("file_downloadable"))
-        except (ToolGatewayError, KeyError, TypeError) as exc:
-            raise ToolGatewayError("Could not verify file inputs. Retry the call.", code="FILE_UPLOAD_FAILED") from exc
-    raise ToolGatewayError("Tool file schema unavailable. Describe the tool again.", code="FILE_UPLOAD_FAILED")
+    if parsed is None:
+        return None
+    candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
+    found = client.schemas(list(candidates))
+    if row := next((found["schemas"][slug] for slug in candidates if slug in found["schemas"]), None):
+        return _remember(plan.name, row["input_schema"], row.get("file_downloadable"))
+    if set(candidates).isdisjoint(found["not_found"]):
+        raise ToolGatewayError("The gateway did not say whether this account may use this tool. Retry the call "
+                               "once; if it repeats, access may have been removed.", code="POLICY_UNAVAILABLE")
+    return None
 
 
 @dataclass(frozen=True)
@@ -98,6 +98,8 @@ class PreparedCall:
     target: Destination | None = None
     device: Callable[[dict], dict] | None = None
     skipped: tuple[str, ...] = ()
+    # Whether the gateway answered a staging request for the call's files (CallTrace.staging_answered).
+    staged: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,19 +135,23 @@ def _request(plan: PlannedCall, source: Source) -> wire.ConnectorFileStageReques
 
 
 def _upload(client, request, source, device):
-    try:
-        staged = stage(client, request)
+    staged = stage(client, request)
+    # Checking and uploading the staging answer's manifest (its storage addresses and headers) follow
+    # that answer: a failure there carries it, even one coded like a local refusal.
+    with after_gateway_answer():
         if staged.uploads:
-            if source.local:
-                upload_files(client, source.local, staged.uploads)
-            else:
+            if not source.local:
                 device({"operation": "upload", "path": source.field.value, "mode": source.field.mode,
                         "uploads": [item.model_dump(by_alias=True) for item in staged.uploads]})
+            else:
+                try:
+                    upload_files(client, source.local, staged.uploads)
+                except ToolGatewayError as exc:
+                    if exc.code in wire.FILE_ERROR_FAMILIES:
+                        raise
+                    raise ToolGatewayError("Could not upload the file to storage. Retry the call.",
+                                           code="FILE_UPLOAD_FAILED") from exc
         return staged.model_dump(by_alias=True)["descriptor"]
-    except ToolGatewayError as exc:
-        if exc.code in wire.FILE_ERROR_FAMILIES or exc.code == "TOOL_NOT_ALLOWED":
-            raise
-        raise ToolGatewayError("Could not stage the file. Retry the call.", code="FILE_UPLOAD_FAILED") from exc
 
 
 def _parent(args: Any, field: FileInput) -> Any:
@@ -172,6 +178,11 @@ def prepare(client, plan: PlannedCall, task: str, stack: ExitStack) -> PreparedC
     if not plan.arguments.keys() - {"connector_alias"}:
         return PreparedCall(plan)
     spec = _schema(client, plan)
+    if spec is None:
+        if plan.arguments.keys() & {"pull_to", "device"}:
+            raise ToolGatewayError("The gateway does not list this tool for this account, so its files cannot be "
+                                   "transferred. Access may have been removed; tell the user.", code="TOOL_NOT_ALLOWED")
+        return PreparedCall(plan)
     args = copy.deepcopy(plan.arguments)
     device_name = args.pop("device", "agent") if "device" not in spec.properties else "agent"
     fields = walk_file_inputs(spec.schema, args)
@@ -195,9 +206,11 @@ def prepare(client, plan: PlannedCall, task: str, stack: ExitStack) -> PreparedC
         args["materialize"] = True
     sources = [_source(f, task, device) for f in fields if f.kind == "upload"]
     requests = [_request(plan, source) for source in sources]
-    for source, request in zip(sources, requests, strict=True):
-        _parent(args, source.field)[source.field.path[-1]] = _upload(client, request, source, device)
-    return PreparedCall(replace(plan, arguments=args), target, device, tuple(p for s in sources for p in s.skipped))
+    for index, (source, request) in enumerate(zip(sources, requests, strict=True)):
+        with after_gateway_answer(index > 0):  # an earlier input's staging was answered
+            _parent(args, source.field)[source.field.path[-1]] = _upload(client, request, source, device)
+    return PreparedCall(replace(plan, arguments=args), target, device, tuple(p for s in sources for p in s.skipped),
+                        staged=bool(sources))
 
 
 def _failure(exc: Exception, default: str) -> dict:
@@ -215,11 +228,51 @@ def _failure(exc: Exception, default: str) -> dict:
     return {"data": None, "error": error}
 
 
+_TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
+RAN_OUTPUT_NOT_SAVED_HINT = (
+    "The call already ran in the app; only saving its output here failed. Do not repeat the call.")
+
+
+def _prepare_failure(exc: Exception, trace: CallTrace) -> dict:
+    result = _failure(exc, "FILE_UPLOAD_FAILED")
+    if not carries_gateway_answer(exc):
+        # The call was not sent, and no gateway answer refused or preceded the failure: a check on this
+        # computer (a missing or refused file, a target, the device) failed before any staging answer,
+        # or a preparation request (a cold schema lookup, staging) got no response. Like an unanswered
+        # send, it says nothing about the account, so it leaves the record a sibling's pending card names alone.
+        trace.account_unreported = UNANSWERED_SEND
+    if not isinstance(exc, ToolGatewayError):
+        return result
+    transient = exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
+    if not transient and exc.status is None:
+        return result
+    error = result["error"]
+    if transient:
+        wait = getattr(exc, "retry_after", None)
+        error.setdefault("hint", f"Temporary failure. Retry the call once{f' after {wait:g} seconds' if wait else ''}.")
+    else:
+        error.setdefault("hint", "This file transfer failed. Do not retry it unchanged; tell the user the code, "
+                                 "message and request_id.")
+    if exc.request_id:
+        error.setdefault("details", {})["request_id"] = exc.request_id
+    return result
+
+
 _FAILURES = (ToolGatewayError, OutboundFileError, DeviceRequestError, OSError, ValueError, RecursionError)
 
 
-def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) -> list:
+def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, *,
+                       before_send: Callable[[], str | None] | None = None,
+                       traces: list[CallTrace] | None = None) -> list:
+    """``before_send`` goes to ``client.execute``, which runs it before every execute transmission,
+    after the files are staged. A refusal raises :class:`~tools.connectors.gateway.errors.SendRefused`
+    and unwinds the local staging; files already uploaded stay in gateway storage. A refused first
+    send means the call did not run; a refused retry stops only the replay, and the earlier
+    transmission may have run it (``SendRefused.after_uncertain_send``).
 
+    *traces* (one per planned call) record what each call's request proved; the client fills those of
+    the calls it sends."""
+    traces = traces if traces is not None else [CallTrace() for _ in planned]
     task = task_id or "default"
     results: list[dict | None] = [None] * len(planned)
     runnable = []
@@ -227,15 +280,19 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) 
     with ExitStack() as stack:
         for slot, plan in enumerate(planned):
             if plan.connector.lower() in off:
-                results[slot] = agent_off_result(plan)  # refused before any file is staged or the call is sent
+                # Refused here before any file is staged or the call is sent: it says nothing about the account.
+                results[slot], traces[slot].account_unreported = agent_off_result(plan), UNANSWERED_SEND
                 continue
             try:
                 runnable.append((slot, prepare(client, plan, task, stack)))
             except _FAILURES as exc:
-                results[slot] = _failure(exc, "FILE_UPLOAD_FAILED")
+                results[slot] = _prepare_failure(exc, traces[slot])
         if not runnable:
             return results
-        remote = client.execute([call.plan for _, call in runnable], **return_to_args())
+        for slot, call in runnable:
+            traces[slot].staging_answered = call.staged
+        remote = client.execute([call.plan for _, call in runnable], before_send=before_send,
+                                traces=[traces[slot] for slot, _ in runnable], **return_to_args())
         for (slot, call), result in zip(runnable, remote or ()):
             try:
                 saved = save_outputs(client, result, call.target, call.device, task)
@@ -243,5 +300,9 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) 
                     saved["data"] = {**saved["data"], "skipped": list(call.skipped[:50])}
                 results[slot] = saved
             except _FAILURES as exc:
-                results[slot] = _failure(exc, "DOWNLOAD_FAILED")
+                # The app already ran the call; only bringing its output here failed. Any repair the failure
+                # names (a pull_to, a permitted path) would mean running the call again.
+                failed = _failure(exc, "DOWNLOAD_FAILED")
+                failed["error"]["hint"] = RAN_OUTPUT_NOT_SAVED_HINT
+                results[slot] = failed
     return results

@@ -8,7 +8,7 @@ import { $freeTierStatus } from '@/store/free-tier'
 const TERMS_URL = 'https://portal.nousresearch.com/terms'
 const PRIVACY_URL = 'https://portal.nousresearch.com/privacy'
 
-function TermsNotice() {
+export function TermsNotice() {
   const copy = useI18n().t.butterbar.legal
 
   return (

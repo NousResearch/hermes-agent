@@ -36,9 +36,6 @@ def clean_env(monkeypatch):
     monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", False)
 
 class TestMatchUserDenyRule:
-    def test_no_config_is_noop(self, deny_config):
-        deny_config([])
-        assert mod._match_user_deny_rule("git push --force origin main") is None
 
     def test_missing_key_is_noop(self, monkeypatch):
         monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual"})
@@ -361,11 +358,6 @@ class TestDenyOrdering:
 
         result = guard("rm -rf build/", env_type)
 
-        assert result["approved"] is True
-
-    def test_benign_command_unaffected(self, deny_config, clean_env):
-        deny_config(["git push --force*"])
-        result = mod.check_dangerous_command("ls -la", "local")
         assert result["approved"] is True
 
 

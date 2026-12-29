@@ -130,6 +130,29 @@ def test_unsupported_inline_image_downgrades_to_text_in_message_and_tool_output(
     assert jpg == [{"type": "input_image", "image_url": "data:image/jpg;base64,/9j/4AAQ"}]
 
 
+def test_xai_gif_is_reencoded_to_png_and_other_backends_keep_it():
+    """xAI decodes only JPG/PNG/WebP/ICO: a GIF 400s ``invalid_image``, the corrupt-image recovery
+    strips it, and the model answers as if nothing was attached. On the xAI issuer every GIF carrier
+    (user turn, tool result) goes out as PNG; backends that decode GIF still receive the original."""
+    import base64, io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (0, 0, 255)).save(buf, format="GIF")
+    gif = "data:image/gif;base64," + base64.b64encode(buf.getvalue()).decode()
+    messages = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": gif}}]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_v1", "type": "function", "function": {"name": "vision_analyze", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_v1", "content": [{"type": "image_url", "image_url": {"url": gif}}]},
+    ]
+    xai = _chat_messages_to_responses_input(messages, current_issuer_kind="xai_responses")
+    sent = [xai[0]["content"][0]["image_url"], xai[-1]["output"][0]["image_url"]]
+    assert all(url.startswith("data:image/png;base64,") for url in sent), sent
+    assert Image.open(io.BytesIO(base64.b64decode(sent[0].partition(",")[2]))).convert("RGB").getpixel((0, 0)) == (0, 0, 255)
+    other = _chat_messages_to_responses_input(messages, current_issuer_kind="codex_backend")
+    assert other[0]["content"][0]["image_url"] == gif
+
+
 def test_inline_svg_is_rasterized_to_png_when_a_rasterizer_exists(monkeypatch):
     """#29711 follow-up: with a rasterizer installed the model still sees the drawing — the SVG part
     goes out as a PNG input_image instead of the text placeholder; the SVG itself is never sent."""
@@ -494,20 +517,6 @@ def test_normalize_codex_response_treats_summary_only_reasoning_as_incomplete():
 
 
 # ---------------------------------------------------------------------------
-# Server-side built-in tool calls (xAI native web_search, code interpreter,
-# etc.) come back as discrete ``*_call`` output items that xAI's
-# /v1/responses surface routinely leaves at ``status="in_progress"`` even
-# when the overall ``response.status == "completed"``.  These must NOT mark
-# the turn incomplete — otherwise grok-composer-2.5-fast research queries
-# (which invoke server-side web_search) get misclassified as
-# ``finish_reason="incomplete"`` and burn 3 fruitless continuation retries
-# before failing with "Codex response remained incomplete after 3
-# continuation attempts".  Observed live against grok-composer-2.5-fast on
-# SuperGrok OAuth (2026-06).
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # Replayed assistant message items with an oversized server-assigned ``id``
 # (Codex issues 400+ char base64 blobs) must never reach the API — the
 # Responses endpoint caps input[].id at 64 chars and rejects the whole
@@ -822,7 +831,7 @@ def test_chat_messages_to_responses_input_drops_foreign_id_for_codex_backend():
 
 @pytest.mark.parametrize("persisted_flag", [True, False], ids=["tagged", "content_only"])
 def test_responses_replays_merged_assistant_summary(persisted_flag):
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER,
         _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
     )
@@ -1012,17 +1021,6 @@ def test_preflight_passes_native_web_search_tool_through():
     assert any(t.get("type") == "function" and t.get("name") == "read_file" for t in tools)
 
 
-# ---------------------------------------------------------------------------
-# _format_responses_error — adapted from anomalyco/opencode#28757.
-# Provider failures should surface BOTH the code (rate_limit_exceeded /
-# context_length_exceeded / internal_error / server_error) and the message,
-# so consumers can tell rate limits apart from context-length failures and
-# both apart from generic stream drops.
-# ---------------------------------------------------------------------------
-
-
-
-
 def _final_text_response(text):
     return SimpleNamespace(
         status="completed", incomplete_details=None, output_text=text,
@@ -1089,31 +1087,6 @@ def test_normalize_codex_response_failed_includes_code_in_error():
     with pytest.raises(RuntimeError, match=r"^rate_limit_exceeded: Slow down$"):
         _normalize_codex_response(response)
 
-
-# ---------------------------------------------------------------------------
-# Reasoning-channel answer salvage (xAI grok) — grok-4.x on the xAI
-# /v1/responses surface sometimes emits its final answer inside the
-# reasoning item, delimited by grok's internal "<response>" tag, with no
-# ``message`` output item at all.  Because those reasoning items carry no
-# encrypted_content, the interim message replays as nothing and every
-# continuation request is byte-identical — the turn burns 3 retries and
-# fails even though the answer was produced.  Observed live with grok-4.20
-# on xai-oauth (2026-07-13).
-# ---------------------------------------------------------------------------
-
-
-def _xai_reasoning_only_response(reasoning_text):
-    return SimpleNamespace(
-        status="completed",
-        output=[
-            SimpleNamespace(
-                type="reasoning",
-                id="rs_1",
-                encrypted_content=None,
-                summary=[SimpleNamespace(text=reasoning_text)],
-            )
-        ],
-    )
 
 def test_codex_preflight_passes_text_verbosity_through():
     """The preflight whitelist must let the Responses ``text`` block reach the wire (#20203).

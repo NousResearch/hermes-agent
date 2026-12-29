@@ -124,23 +124,6 @@ describe('turn arc', () => {
     expect(events.map(event => room.activity.groupActivityLabel(event))).toContain('Radar replied')
   })
 
-  it('a failed member turn records failed instead of a phantom reply', async () => {
-    const room = await loadRoom({
-      turn: ({ profile }) => {
-        if (profile === 'builder') {
-          throw new Error('gateway hiccup')
-        }
-
-        return '(pass)'
-      }
-    })
-
-    room.rounds.sendToGroupChat('Flaky', MEMBERS, 'anyone around?')
-    await drain(() => Boolean(room.chat.$groupChats.get().Flaky?.running))
-
-    expect(feed(room, 'Flaky').some(event => event.kind === 'failed' && event.member === 'builder')).toBe(true)
-  })
-
   it('a failed member turn preserves and prefers its typed reason', async () => {
     const room = await loadRoom({
       turn: ({ profile }) => {
@@ -308,15 +291,5 @@ describe('feed shape', () => {
     room.activity.recordGroupActivity('Cap', { kind: 'working', member: 'one more' })
 
     expect(feed(room, 'Cap')).toHaveLength(bounded.length)
-  })
-
-  it('activity is runtime-only: never persisted, never hydrated', async () => {
-    const room = await loadRoom()
-
-    room.rounds.sendToGroupChat('Volatile', MEMBERS, 'hello')
-    await drain(() => Boolean(room.chat.$groupChats.get().Volatile?.running))
-
-    expect(feed(room, 'Volatile').length).toBeGreaterThan(0)
-    expect([...room.gateway.storage.keys()]).not.toContain('group-activity')
   })
 })

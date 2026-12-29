@@ -625,32 +625,6 @@ def is_project_env_basename(name: str) -> bool:
     return name.casefold() in _BLOCKED_PROJECT_ENV_BASENAMES
 
 
-# Endings the credential globs also catch although the file holds no secret: templates and public keys.
-_SECRET_FREE_SUFFIXES = (".example", ".sample", ".template", ".pub")
-
-
-def is_credential_file(path: str) -> bool:
-    """True when ``path``, or the file it links to, is named like a credential: ``CREDENTIAL_NAME_GLOBS`` or a
-    Hermes store such as ``auth.json``, wherever it sits. For callers that send single files off the machine."""
-    return any(_is_credential_basename(os.path.basename(p), path) for p in (path, os.path.realpath(path)))
-
-
-def _is_credential_basename(name: str, path: str) -> bool:
-    folded = name.casefold()
-    if folded.endswith(_SECRET_FREE_SUFFIXES):
-        return False
-    if folded.endswith(".key"):
-        # A Keynote deck shares the private-key extension; it is a zip archive.
-        with suppress(OSError), open(path, "rb") as fh:
-            if fh.read(4) == b"PK\x03\x04":
-                return False
-    # Kanban stores a second ``auth.json`` as ``auth_1.json``.
-    stem, ext = os.path.splitext(folded)
-    unnumbered = re.sub(r"_[0-9]+$", "", stem) + ext
-    stores = {os.path.basename(store) for store in _CREDENTIAL_FILE_NAMES}
-    return any(n in stores or is_credential_name(n) for n in (folded, unnumbered))
-
-
 def get_read_block_error(path: str) -> Optional[str]:
     """Return an error message when a read targets a denied Hermes path.
 

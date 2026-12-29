@@ -63,6 +63,8 @@ kanban_complete(
 
 通知器运行时磁盘上不存在的文件会被静默跳过。
 
+文件名表明是凭据的文件（例如 `auth.json`、`.env`、`*.pem`，以及 `id_ed25519` 或 `*.key` 等私钥）不会上传，gateway 日志会逐个列出。来自 scratch 工作区的文件仍会保存在任务的附件中。`.env.example` 等模板、`.pub` 公钥和 Keynote 演示文稿照常上传。
+
 ## 通过 MCP 连接更多服务
 
 除 artifact 发送管道外，agent 还可以通过 MCP（Model Context Protocol，模型上下文协议）接入其他服务。MCP 生态系统为大多数主流工具提供了社区服务器——按需安装：

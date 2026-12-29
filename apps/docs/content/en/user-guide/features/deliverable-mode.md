@@ -97,6 +97,12 @@ summary in one place.
 
 Files that don't exist on disk when the notifier runs are silently skipped.
 
+Files named like credentials (for example `auth.json`, `.env`, `*.pem`, or a
+private key such as `id_ed25519`) are not uploaded, and the gateway log names each
+one. A file from a scratch workspace is still saved in the task's attachments.
+Templates such as `.env.example`, `.pub` public keys and Keynote decks are
+uploaded as usual.
+
 ## Connecting more services with MCP
 
 Beyond the artifact-delivery pipeline, the agent can reach into other

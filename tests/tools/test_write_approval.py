@@ -9,9 +9,11 @@ subcommand dispatch.
 
 import json
 import os
+import stat
 import sys
 import tempfile
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -163,6 +165,40 @@ def test_load_on_disk_store_honors_configured_limits_and_permissions(hermes_home
     assert fallback.user_profile_enabled is True
 
 # ---------------------------------------------------------------------------
+# Pending store permissions
+# ---------------------------------------------------------------------------
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("subsystem", [wa.MEMORY, wa.SKILLS])
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("shared_mounts", [False, True])
+def test_pending_records_are_closed_to_other_accounts(hermes_home, monkeypatch, subsystem, existing, shared_mounts):
+    """Staged memory and skill text sits behind an owner-only folder, also when an older version already made the
+    folder 0755; containers (mounts shared across accounts) keep their modes."""
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: shared_mounts)
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    pending = Path(hermes_home) / "pending"
+    if existing:
+        (pending / subsystem).mkdir(parents=True)
+        pending.chmod(0o755)
+    previous = os.umask(0o022)
+    try:
+        record = wa.stage_write(subsystem, {"action": "add", "content": "x"}, summary="x", origin="foreground")
+    finally:
+        os.umask(previous)
+    assert wa.get_pending(subsystem, record["id"]) == record
+    assert stat.S_IMODE(pending.stat().st_mode) == (0o755 if shared_mounts else 0o700)
+
+
+def test_staging_does_not_recreate_a_deleted_profile(hermes_home, monkeypatch):
+    home = Path(hermes_home) / "profiles" / "gone"
+    home.parent.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    wa.stage_write(wa.MEMORY, {"action": "add", "content": "x"}, summary="x", origin="background_review")
+    assert not home.exists()
+
+
+# ---------------------------------------------------------------------------
 # Shared command handler
 # ---------------------------------------------------------------------------
 
@@ -193,8 +229,6 @@ def test_consolidation_waits_for_pending_destination(hermes_home, monkeypatch, a
 
 
 def test_pending_destination_names(hermes_home):
-    from pathlib import Path
-
     skill = Path(hermes_home) / "skills" / "personal" / "guide"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: handbook\n---\nBody", encoding="utf-8")

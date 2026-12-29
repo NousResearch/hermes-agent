@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from hermes_constants import get_hermes_home
+from hermes_constants import ensure_private_store, get_hermes_home, mkdir_under_hermes_home
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -92,7 +92,11 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
         "created_at": time.time(), "payload": payload,
     }
     try:
-        atomic_json_write(_pending_path(subsystem, pid), record)
+        path = _pending_path(subsystem, pid)
+        # Records hold memory and skill text. Closing the folder also covers records older versions wrote 0644.
+        mkdir_under_hermes_home(path.parent)  # first: a deleted profile's home must not come back
+        ensure_private_store(path.parent.parent)
+        atomic_json_write(path, record)
     except Exception as e:  # pragma: no cover - disk failure path
         logger.error("Failed to stage pending %s write: %s", subsystem, e, exc_info=True)
     return record

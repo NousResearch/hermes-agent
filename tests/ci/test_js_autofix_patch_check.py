@@ -15,9 +15,13 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/js-autofix.y
 BOT_BRANCH = "bot/js-autofix"
 
 # Files `pnpm run fix` never edits, each from a guarded directory or name.
-REVIEWED_OR_SIGNING = ("pm/pins.json", "nix/tool-package-lock.json", "apps/desktop/scripts/sign.mjs",
-                       "scripts/ci/policy.json", "scripts/code_health/units.mjs",
-                       "tests/fixtures/prompt_surface/tools.json")
+REVIEWED_OR_RELEASE = ("pm/pins.json", "nix/tool-package-lock.json", "apps/desktop/scripts/sign.mjs",
+                       "apps/desktop/electron-builder.config.cjs", "apps/desktop/product-identity.cjs",
+                       "apps/desktop/update-feed.cjs", "apps/bootstrap-installer/src-tauri/tauri.conf.json",
+                       "apps/bootstrap-installer/vite.config.ts", "apps/docs/scripts/deploy.cjs",
+                       "hermes_cli/data/feed.json", "scripts/bundle.mjs", "scripts/ci/policy.json",
+                       "tests/fixtures/prompt_surface/tools.json", "tests/install/e2e-assets/tracker.mjs",
+                       "website/static/api/catalog.json")
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -50,7 +54,7 @@ def repo(tmp_path, monkeypatch):
     _git(work, "config", "user.email", "t@example.invalid")
     _git(work, "remote", "add", "origin", str(origin))
     for rel in ("src/app.ts", "src/café menu.tsx", "src/data.json", "bin/run.mjs", "run.py", "package.json",
-                "apps/web/package.json", "oxlint.config.ts", ".github/hook.js", *REVIEWED_OR_SIGNING):
+                "apps/web/package.json", "oxlint.config.ts", ".github/hook.js", *REVIEWED_OR_RELEASE):
         path = work / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("old\n", encoding="utf-8")
@@ -116,10 +120,10 @@ def _symlink(repo: Path) -> None:
     _edit("package.json"), _edit("apps/web/package.json"), _edit("oxlint.config.ts"), _edit(".github/hook.js"),
     _edit("run.py"), _edit("src/new.ts"), _edit("src/app.ts", "package.json"), _edit("src/app.ts", "src/new.ts"),
     _edit("src/app.ts", "x\udcff.sh"), _delete, _rename, _make_executable, _symlink,
-    *(_edit("src/app.ts", path) for path in REVIEWED_OR_SIGNING),
+    *(_edit("src/app.ts", path) for path in REVIEWED_OR_RELEASE),
 ], ids=["root-manifest", "nested-manifest", "oxlint-config", "github-dir", "other-type", "new-file",
         "guarded-beside-source", "new-beside-source", "non-utf8-name", "delete", "rename", "mode", "symlink",
-        *REVIEWED_OR_SIGNING])
+        *REVIEWED_OR_RELEASE])
 def test_a_patch_that_does_more_than_edit_sources_is_not_pushed(repo, tmp_path, change):
     base = _git(repo, "rev-parse", "HEAD")
     result = _apply(repo, tmp_path, change)

@@ -55,11 +55,11 @@ permissions:
 # apply-patch checks it with them.
 env:
   # Every JS/TS/JSON file that the dep-version-gate ruleset or CODEOWNERS guards
-  # (package manifests, oxlint configs, workflow and CI files), plus the PM pins
-  # and the desktop scripts directory, which holds the signing code. A patch that
-  # contains a file with a required review makes the bot PR wait for it, and
-  # auto-merge then stops. The check step in js-tests.yml still reports their
-  # lint errors.
+  # (package manifests, oxlint configs, workflow and CI files), plus files and
+  # whole directories that `pnpm run fix` never writes to and that hold what
+  # release, signing and publishing jobs run or publish. A patch that contains a
+  # file with a required review makes the bot PR wait for it, and auto-merge then
+  # stops. The check step in js-tests.yml still reports their lint errors.
   # Both jobs add (glob) magic, which makes "**/" also match files at the repo
   # root; plain pathspec wildcards do not.
   GUARDED_GLOBS: |-
@@ -69,11 +69,19 @@ env:
     **/oxlint-plugins/**
     **/.oxfmtrc.json
     .github/**
+    apps/bootstrap-installer/src-tauri/**
+    apps/bootstrap-installer/vite.config.ts
+    apps/desktop/electron-builder.config.cjs
+    apps/desktop/product-identity.cjs
     apps/desktop/scripts/**
+    apps/desktop/update-feed.cjs
+    apps/docs/**
+    hermes_cli/data/**
     pm/**
-    scripts/ci/**
-    scripts/code_health/**
+    scripts/**
     tests/fixtures/prompt_surface/**
+    tests/install/e2e-assets/**
+    website/**
   SOURCE_FILE_RE: '\.(js|cjs|mjs|ts|tsx|json)$'
 
 concurrency:

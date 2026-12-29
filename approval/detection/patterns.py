@@ -1881,15 +1881,14 @@ def _execution_flag_findings_both_reads(command: str):
 
 
 def _powershell_deletes_split_list(command: str) -> bool:
-    """:func:`deletes_over_split_list` for each powershell/pwsh command on the line, also by a quoted or backslash path
-    and behind ``cmd /c``. Each is read to its own end: an ``rm`` or an awk list in a later command is not its script."""
+    """:func:`deletes_over_split_list` for each command on the line whose own command word is powershell/pwsh, also
+    by a quoted or backslash path. Each is read to its own end: an ``rm`` or an awk list in a later command is not its
+    script. One started by a launcher (``cmd /c``, ``ssh host``) is an argument there and keeps the general rules."""
     if not re.search(r"powershell|pwsh", command, re.IGNORECASE):
         return False
-    starts = [start for start, _, word, *_ in _iter_shell_command_word_spans(command) if re.search(
-        r"(?:powershell|pwsh)(?:\.exe)?$", _deobfuscate_shell_word_for_detection(word), re.IGNORECASE)]
-    if not starts and (launched := re.search(_PS_EXE_AT_COMMAND_POSITION, command, re.IGNORECASE)):
-        starts = [launched.end()]
-    return any(deletes_over_split_list(_shell_command_segment(command, start)) for start in dict.fromkeys(starts))
+    return any(deletes_over_split_list(_shell_command_segment(command, start))
+               for start, _, word in _iter_shell_command_word_spans(command) if re.search(
+                   r"(?:powershell|pwsh)(?:\.exe)?$", _deobfuscate_shell_word_for_detection(word), re.IGNORECASE))
 
 
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):

@@ -57,7 +57,8 @@ def smart_cli(monkeypatch):
     REPORTED.replace("foreach", 'Write-Host \\"cleaning\\"; foreach').replace("$", "\\$"),
     REPORTED.replace("powershell.exe", '"C:\\Program Files\\PowerShell\\7\\pwsh.exe"'),
     REPORTED.replace("powershell.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-    REPORTED.replace("powershell.exe", "cmd /c powershell"),
+    REPORTED.replace("powershell.exe", "sudo -u build pwsh"),
+    "POWERSHELL_TELEMETRY_OPTOUT=1 " + REPORTED,
     r"""pwsh -c "$p = 'C:\a', $env:APPDATA + '\npm-cache'; Remove-Item $p -Recurse" """,
     r"""powershell -Command "rm -Recurse -Force @('C:\a', $env:APPDATA + '\npm-cache')" """,
     r"""powershell -c "$p = 'C:\a', $env:APPDATA + '\npm-cache'; Get-ChildItem $p -Recurse -File | ri -Force" """,
@@ -78,6 +79,9 @@ def test_a_person_decides_even_when_the_reviewer_would_approve(smart_cli, comman
     r"""powershell -c "$d = $src.Replace('.zip', $tag + '.dir'); Remove-Item $d -Recurse -Force" """,
     "awk '{print $1, $2 + $3}' data.txt > sums.txt; rm -r build",
     """python3 -c "x = ('a', 'b' + 'c')"; rm -r build""",
+    # Started by a launcher, the script is that launcher's argument: the general delete rule, as before.
+    REPORTED.replace("powershell.exe", "cmd /c powershell"),
+    'ssh winhost "' + REPORTED.replace('"', '\\"').replace("$", "\\$") + '"',
 ])
 def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
     assert detect_dangerous_command(command)[0]
@@ -93,6 +97,18 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
 ])
 def test_a_list_without_a_delete_keeps_its_rule(command):
     assert detect_dangerous_command(command)[1] != PS_SPLIT_LIST_DELETE_DESCRIPTION
+
+
+@pytest.mark.parametrize("command", [
+    """cmd /c "powershell -File build.ps1" && awk '{print $1, $2 + $3}' r.txt > s.txt && rm r.txt""",
+    """cmd.exe /c "pwsh build.ps1"; awk '{print $1, $2 + $3}' r.txt > s.txt; rm r.txt""",
+    """ssh winhost "powershell -File build.ps1" && awk '{print $1, $2 + $3}' r.txt > s.txt && rm r.txt""",
+    """ssh winhost 'powershell Get-Process' | awk '{print $1, $2 + $3}' > s.txt; rm r.txt""",
+    """grep -n "cmd /c powershell build" notes.txt > r.txt; awk '{print $1, $2 + $3}' r.txt; rm r.txt""",
+])
+def test_a_quoted_launcher_before_an_awk_list_and_rm_runs_without_a_prompt(smart_cli, command):
+    assert not detect_dangerous_command(command)[0]
+    assert smart_cli(command) == (True, 0)
 
 
 def test_long_lists_are_read_quickly():

@@ -446,6 +446,7 @@ from hermes_cli.observability.shared_metrics_gateway import records_delivery, st
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
 from terminal_backends.environment import get_sandbox_dir
+from gateway.media_delivery.prose_paths import bare_path_withheld
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
@@ -3101,11 +3102,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     @staticmethod
     def extract_local_files(content: str) -> tuple[list[str], str]:
-        """Bare local file paths (absolute, ``~/`` or drive-letter) with deliverable extensions ->
-        ``(expanded_paths, cleaned_text)``. Candidates must exist on disk (URLs / hallucinated paths
-        ignored); paths inside fenced or inline code are skipped so code samples are never
-        mutilated. A credential-denylisted path is neither returned nor cut from the text, so the
-        reader keeps its name (#154893). Dispatch by type lives in ``gateway/run.py``."""
+        """Bare local file paths (absolute, ``~/`` or drive-letter) with deliverable extensions -> ``(expanded_paths, cleaned_text)``.
+        Candidates must exist on disk (URLs / hallucinated paths ignored); paths inside fenced or inline code are skipped so code
+        samples are never mutilated. A credential-denylisted path (#154893), or a Hermes home's own file (citing one is not asking to
+        send it), is neither returned nor cut from the text, so the reader keeps its name. Dispatch by type lives in ``gateway/run.py``."""
         ext_part = '|'.join(e.lstrip('.') for e in MEDIA_DELIVERY_EXTS)
         # (?<![/:\w.]) rejects URL/relative matches (https://…/img.png, ./foo.png); (?:~/|/) anchors
         # absolute or home-relative Unix paths, (?:[A-Za-z]:[/\\]) Windows drive-letter paths (#34632).
@@ -3122,8 +3122,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not os.path.isfile(expanded):
                 # Most common reason a promised file never arrives — log the gap.
                 logger.info("Skipping bare file path in reply (no file on disk): %s", _log_safe_path(raw))
-            elif (resolved := _resolve_path(Path(expanded), strict=True)) and _delivery_verdict(resolved) is False:
-                logger.warning("Not attaching credential path named in reply: %s", _log_safe_path(raw))
+            elif (resolved := _resolve_path(Path(expanded), strict=True)) and bare_path_withheld(_delivery_verdict(resolved), resolved, _credential_home_roots()):
+                logger.warning("Not attaching credential or Hermes-own path named in reply: %s", _log_safe_path(raw))
             else:
                 unique.setdefault(expanded, raw)
         if not unique:

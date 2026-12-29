@@ -46,6 +46,21 @@ def test_an_unrelated_edit_does_not_judge_the_stored_script_again(scripts):
     assert update_job(job["id"], {"script": ""})["prompt"] == "p"
 
 
+def test_an_edit_that_resends_unchanged_values_does_not_judge_them_again(scripts):
+    """Desktop, the dashboard and ``cron edit`` send fields the user did not change, trimmed."""
+    job = create_job(prompt="p", schedule="every 5m", script="ok.sh", monitor_script="ok.sh")
+    update_job(job["id"], {"prompt": "report\n"})
+    assert get_job(job["id"])["prompt"] == "report\n"
+    (scripts / "ok.sh").write_text(RESTART, encoding="utf-8")
+    same = {"prompt": "report", "script": "ok.sh", "monitor_script": "ok.sh"}
+    assert update_job(job["id"], {**same, "name": "renamed"})["name"] == "renamed"
+    assert update_job(job["id"], {**same, "schedule": "every 10m"})["schedule"]["minutes"] == 10
+    assert update_job(job["id"], {**same, "enabled": False})["enabled"] is False
+    for change in ({"prompt": "other"}, {"script": ""}, {"monitor_script": ""}):
+        with pytest.raises(GatewayLifecycleBlocked):
+            update_job(job["id"], {**same, **change})
+
+
 GREP = 'grep "systemctl --user restart hermes-gateway" steps.txt '
 
 

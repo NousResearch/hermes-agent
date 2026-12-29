@@ -2118,7 +2118,7 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         _validate_job_mode_invariants(
             updated.get("monitor_script") or None, updated.get("monitor_url") or None,
             bool(updated.get("no_agent")), _normalize_job_optional_text(updated.get("script")))
-    lifecycle_guard.check_job_edit(updated, updates)
+    lifecycle_guard.check_job_edit(job, updated)
     if any(k in updates for k in _PAYLOAD_FIELDS) and job_payload_is_empty(updated):
         raise ValueError(EMPTY_PAYLOAD_ERROR)
     if {"timezone", "grace_minutes"}.intersection(updates):

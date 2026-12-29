@@ -1744,12 +1744,15 @@ def contains_gateway_lifecycle_command_or_referenced_script(
     return scan_gateway_lifecycle(command, cwd=cwd, read_remote_script=read_remote_script)[0]
 
 
-def check_job_edit(job: dict[str, Any], updates: dict[str, Any]) -> None:
-    """``check_gateway_lifecycle`` for a stored *job* after *updates* were merged into it, when they
-    touch what it runs: renaming or rescheduling a job never re-judges its script."""
-    if {"prompt", "script", "monitor_script"}.intersection(updates):
-        prompt = job.get("prompt")
-        check_gateway_lifecycle(prompt if isinstance(prompt, str) else None, job.get("script"), job.get("monitor_script"))
+def check_job_edit(job: dict[str, Any], updated: dict[str, Any]) -> None:
+    """``check_gateway_lifecycle`` for *updated*, the stored *job* after an edit, when the edit changes
+    what it runs: renaming or rescheduling a job never re-judges its script. Values are compared, not the
+    fields sent: Desktop and the dashboard send the prompt with every save, trimmed."""
+    if any(str(job.get(key) or "").strip() != str(updated.get(key) or "").strip()
+           for key in ("prompt", "script", "monitor_script")):
+        prompt = updated.get("prompt")
+        check_gateway_lifecycle(
+            prompt if isinstance(prompt, str) else None, updated.get("script"), updated.get("monitor_script"))
 
 
 def check_gateway_lifecycle(

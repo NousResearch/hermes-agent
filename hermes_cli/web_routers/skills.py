@@ -610,21 +610,37 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
 
 
 @router.get("/api/skills/content")
-async def get_skill_content(name: str, profile: Optional[str] = None, path: Optional[str] = None):
-    """Raw SKILL.md text for the dashboard editor."""
+async def get_skill_content(name: str, profile: Optional[str] = None, path: Optional[str] = None,
+                            file: Optional[str] = None):
+    """Raw SKILL.md text for the editor, or with ``file`` one supporting file
+    (``references/…``, ``templates/…``, ``scripts/…``, ``assets/…``). Both carry ``files``,
+    the supporting files this route can open, for the Desktop detail pane to list. A supporting file's
+    text keeps its BOM and line endings, so saving it back changes only what was edited."""
+    from tools.skill_manager_tool import MAX_SKILL_FILE_BYTES, _resolve_supporting_file, editable_files
+
     def _read():
         with SAVE_GATE.read():  # not an edit (a rename included) its security scan is about to undo
             skill_dir = _resolve_managed_skill(name, path)
             if skill_dir is None:
                 raise HTTPException(status_code=404, detail=f"Skill '{name}' not found.")
-            skill_md = skill_dir / "SKILL.md"
-            if not skill_md.exists():
-                raise HTTPException(status_code=404, detail=f"Skill '{name}' has no SKILL.md.")
+            target = skill_dir / "SKILL.md"
+            if file:
+                target, err = _resolve_supporting_file(skill_dir, file, writing=False)
+                if err:
+                    raise HTTPException(status_code=400, detail=err["error"])
+            label = file or "SKILL.md"
+            if not target.is_file():
+                raise HTTPException(status_code=404, detail=f"Skill '{name}' has no {label}.")
             try:
-                content = read_regular_text(skill_md)
+                if file and target.stat().st_size > MAX_SKILL_FILE_BYTES:
+                    raise HTTPException(status_code=413, detail=f"{label} is larger than the 1 MiB editor limit.")
+                content = target.read_bytes().decode("utf-8") if file else read_regular_text(target)
+                files = editable_files(skill_dir)
+            except UnicodeDecodeError as exc:
+                raise HTTPException(status_code=415, detail=f"{label} is not a text file.") from exc
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {"name": name, "content": content, "path": str(skill_md)}
+        return {"name": name, "content": content, "path": str(target), "files": files}
 
     return await config_scoped_to_thread(profile, _read)
 
@@ -649,8 +665,9 @@ async def create_skill(body: SkillCreate, profile: Optional[str] = None):
 
 @router.put("/api/skills/content")
 async def update_skill_content(body: SkillContentUpdate, profile: Optional[str] = None):
-    """Replace the SKILL.md of an existing skill (full rewrite) from the editor."""
-    from tools.skill_manager_tool import _edit_skill
+    """Replace the SKILL.md (or, with ``file_path``, one supporting file) of an existing skill
+    from the editor — the agent's ``skill_manage`` write path minus the approval gate."""
+    from tools.skill_manager_tool import _edit_skill, _write_file
 
     def _write():
         if body.path is not None:
@@ -661,6 +678,8 @@ async def update_skill_content(body: SkillContentUpdate, profile: Optional[str] 
             _reject_ambiguous_skill(body.name)
             target = None
         with SAVE_GATE.save():  # the write, its security scan and the undo of a blocked one
+            if body.file_path:
+                return _write_file(body.name, body.file_path, body.content, skill_dir=target, user_edit=True)
             return _edit_skill(body.name, body.content, skill_dir=target)
 
     result = await scoped_to_thread(body.profile or profile, _write)

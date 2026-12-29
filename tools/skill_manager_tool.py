@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 from cron import jobs as cron_jobs
 
-from utils import atomic_write_text, is_truthy_value
+from utils import atomic_write_bytes, atomic_write_text, is_truthy_value
 from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
@@ -39,6 +39,7 @@ from agent.skill_utils import (
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools import skill_ledger, skill_provenance, skill_usage
+from tools.builtin.files.binary import has_binary_extension
 from tools.builtin.files.lint import LINTERS_INPROC
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
@@ -440,6 +441,22 @@ def _validate_file_path(file_path: str, *, writing: bool = True) -> Optional[str
     return None
 
 
+def supporting_files(skill_dir: Path) -> list[str]:
+    """Every file under the writable support dirs (``ALLOWED_SUBDIRS``), POSIX-relative and sorted:
+    the set ``write_file``/``remove_file`` accept, shared by the remove hint and the Desktop editor.
+    A name that is not valid UTF-8 is left out: no JSON answer can carry it."""
+    files = (f.relative_to(skill_dir).as_posix() for subdir in ALLOWED_SUBDIRS
+             if (skill_dir / subdir).is_dir() for f in (skill_dir / subdir).rglob("*") if f.is_file())
+    return sorted(f for f in files if f == f.encode("utf-8", "ignore").decode("utf-8"))
+
+
+def editable_files(skill_dir: Path) -> list[str]:
+    """The supporting files a text editor can open and save back, judged without reading any."""
+    return [f for f in supporting_files(skill_dir)
+            if not has_binary_extension(f) and _resolve_supporting_file(skill_dir, f)[1] is None
+            and (skill_dir / f).stat().st_size <= MAX_SKILL_FILE_BYTES]
+
+
 def _resolve_supporting_file(skill_dir: Path, file_path: str, *, writing: bool = True):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
@@ -461,15 +478,15 @@ def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
 
 
 def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label: str,
-                   content: str) -> Optional[dict[str, Any]]:
+                   content: str, *, newline: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Read-before-write guard (existing targets only), the description budget for the root SKILL.md
     (whichever action and file_path reach it), atomic write, then the security scan; a blocked scan
     restores the original (or unlinks a new file). Error dict or None."""
-    original = None
+    original = original_bytes = None
     if target.exists():
         if read_guard := _background_review_read_before_write_guard(name, target, action, label):
             return read_guard
-        original = target.read_text(encoding="utf-8-sig")
+        original_bytes, original = target.read_bytes(), target.read_text(encoding="utf-8-sig")
     if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
         return _err(err)
     scope, baseline, scan_error = _scan_baseline(skill_dir, target)
@@ -481,7 +498,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
             provenance.refuse(skill_dir, target, name=name if action == 'create' else None)
             mkdir_under_hermes_home(target.parent)
             claim = _provider_claim(skill_dir)
-            atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
+            atomic_write_text(target, content, preserve_mode=True, create_mode=0o644, newline=newline)
     except provenance.CatalogError as exc:
         return _err(str(exc))
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
@@ -493,8 +510,8 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
             if _provider_changed(claim, skill_dir):
                 return _err(f"{scan_error}\nSkipped restore: provider ownership changed during the scan.")
             provenance.refuse(skill_dir, target)
-            if original is not None:
-                atomic_write_text(target, original, preserve_mode=True)
+            if original_bytes is not None:
+                atomic_write_bytes(target, original_bytes, preserve_owner=True)
             else:  # a dangling symlink's write created its destination: remove that, keep the link
                 target.resolve().unlink(missing_ok=True)
     except provenance.CatalogError as exc:
@@ -726,8 +743,10 @@ def _rmdir_if_empty(parent: Path, stop: Path) -> None:
             parent.rmdir()
 
 
-def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
-    """Add or overwrite a supporting file within any skill directory."""
+def _write_file(name: str, file_path: str, file_content: str, *,
+                skill_dir: Optional[Path] = None, user_edit: bool = False) -> dict[str, Any]:
+    """Add or overwrite a supporting file within any skill directory. *user_edit*: a person saved it from an
+    editor, so the agent's character limit does not apply and the bytes land exactly as given."""
     if err := _validate_file_path(file_path):
         return _err(err)
     if not file_content and file_content != "":
@@ -735,20 +754,24 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     if (content_bytes := len(file_content.encode("utf-8"))) > MAX_SKILL_FILE_BYTES:
         return _err(f"File content is {content_bytes:,} bytes (limit: {MAX_SKILL_FILE_BYTES:,} "
                     f"bytes / 1 MiB). Consider splitting into smaller files.")
-    if err := _validate_content_size(file_content, label=file_path):
+    if not user_edit and (err := _validate_content_size(file_content, label=file_path)):
         return _err(err)
-    skill_dir, guard = _locate_for_write(name, "write_file", " Create it first with action='create'.")
-    if guard:
-        return guard
+    if skill_dir is None:
+        skill_dir, guard = _locate_for_write(name, "write_file", " Create it first with action='create'.")
+        if guard:
+            return guard
+        if skill_dir is None:
+            return _err(_skill_not_found_error(name))
     target, err = _resolve_supporting_file(skill_dir, file_path)
-    if guard := err or _guarded_write(name, skill_dir, target, "write_file", file_path, file_content):
+    if guard := err or _guarded_write(name, skill_dir, target, "write_file", file_path, file_content,
+                                      newline="" if user_edit else None):
         return guard
     result = {"success": True, "message": f"File '{file_path}' written to skill '{name}'.", "path": str(target)}
     # references/ is where per-session hoarding shows up; surface the sprawl finding on the write
     # that crosses the line so the review fork sees it in the same turn.
     if file_path.startswith("references/") and (skill_dir / "SKILL.md").exists():
         _attach_lint_findings(result, skill_dir / "SKILL.md")
-    _attach_syntax_error(result, file_path, file_content)
+    _attach_syntax_error(result, file_path, file_content.removeprefix("\ufeff"))
     return result
 
 
@@ -763,8 +786,7 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     if err:
         return err
     if not target.exists():  # list what IS there so the model can pick the right path
-        available = [str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
-                     if (skill_dir / subdir).exists() for f in (skill_dir / subdir).rglob("*") if f.is_file()]
+        available = supporting_files(skill_dir)
         return _err(f"File '{file_path}' not found in skill '{name}'.", available_files=available or None)
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard

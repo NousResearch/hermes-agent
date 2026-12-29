@@ -26,6 +26,7 @@ const setSkillLocked = vi.fn()
 const setSkillEnabled = vi.fn()
 const getLearningNode = vi.fn()
 const editLearningNode = vi.fn()
+const saveSkillFile = vi.fn()
 const getHermesConfigRecord = vi.fn()
 
 vi.mock('@/hermes', async importOriginal => ({
@@ -35,9 +36,11 @@ vi.mock('@/hermes', async importOriginal => ({
   getLearningNode: (id: string, profile?: unknown) => getLearningNode(id, profile),
   getOfficialSkills: (profile?: unknown) => getOfficialSkills(profile),
   getProfiles: () => getProfiles(),
-  getSkillContent: (name: string, profile?: unknown) => getSkillContent(name, profile),
+  getSkillContent: (name: string, profile?: unknown, file?: string) => getSkillContent(name, profile, file),
   getSkills: (profile?: unknown) => getSkills(profile),
   getToolsets: (profile?: unknown) => getToolsets(profile),
+  saveSkillFile: (name: string, file: string, content: string, profile?: unknown) =>
+    saveSkillFile(name, file, content, profile),
   setSkillEnabled: (name: string, enabled: boolean, profile?: unknown) => setSkillEnabled(name, enabled, profile),
   setSkillLocked: (name: string, locked: boolean, profile?: unknown) => setSkillLocked(name, locked, profile)
 }))
@@ -293,6 +296,80 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     expect(dialog.querySelector('.capability-markdown')).not.toBeNull()
   })
 
+  it('asks before opening another file over unsaved edits', async () => {
+    getSkillContent.mockImplementation(async (name: string, _profile: unknown, file?: string) => ({
+      content: file ? `text of ${file}` : LONG_SKILL_MD,
+      files: ['references/a.md', 'references/b.md'],
+      name,
+      path: ''
+    }))
+    await renderMarketSkills()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'path-simulation' }))
+    const dialog = await screen.findByRole('dialog', { name: 'path-simulation' })
+    const editor = () => within(dialog).findByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' })
+    const fileB = await within(dialog).findByText('references/b.md')
+
+    fireEvent.click(within(dialog).getByText('references/a.md'))
+    fireEvent.change(await editor(), { target: { value: 'my edit' } })
+
+    fireEvent.click(fileB)
+    const cancelled = await screen.findByRole('dialog', { name: TRANSLATIONS.en.previewDraft.discardTitle })
+    fireEvent.click(within(cancelled).getByRole('button', { name: TRANSLATIONS.en.common.cancel }))
+    await waitFor(() => expect(screen.queryByText(TRANSLATIONS.en.previewDraft.discardTitle)).toBeNull())
+    expect((await editor()).value).toBe('my edit')
+
+    fireEvent.click(fileB)
+    fireEvent.click(await screen.findByRole('button', { name: TRANSLATIONS.en.previewDraft.discardConfirm }))
+    await waitFor(async () => expect((await editor()).value).toBe('text of references/b.md'))
+  })
+
+  it('drops a file still loading when the open one is edited or saved', async () => {
+    let arriveB!: () => void
+    getSkillContent.mockImplementation(async (name: string, _profile: unknown, file?: string) => {
+      if (file === 'references/b.md') {
+        await new Promise<void>(resolve => (arriveB = resolve))
+      }
+
+      return {
+        content: file ? `text of ${file}` : LONG_SKILL_MD,
+        files: ['references/a.md', 'references/b.md'],
+        name,
+        path: ''
+      }
+    })
+    let finishSave!: () => void
+    saveSkillFile.mockImplementation(async () => {
+      await new Promise<void>(resolve => (finishSave = resolve))
+
+      return { success: true }
+    })
+    await renderMarketSkills()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'path-simulation' }))
+    const dialog = await screen.findByRole('dialog', { name: 'path-simulation' })
+    const editor = () => within(dialog).getByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' })
+    fireEvent.click(await within(dialog).findByText('references/a.md'))
+    await waitFor(() => expect(editor().value).toBe('text of references/a.md'))
+
+    // Typed after the click on b.md, before b.md arrives.
+    fireEvent.click(within(dialog).getByText('references/b.md'))
+    fireEvent.change(editor(), { target: { value: 'my edit' } })
+    await act(async () => arriveB())
+    expect(editor().value).toBe('my edit')
+    fireEvent.click(within(dialog).getByText('references/b.md'))
+    fireEvent.click(await screen.findByRole('button', { name: TRANSLATIONS.en.previewDraft.discardConfirm }))
+    await waitFor(() => expect(screen.queryByText(TRANSLATIONS.en.previewDraft.discardTitle)).toBeNull())
+
+    // b.md loads again; Save wins over it, writes a.md and closes a.md.
+    fireEvent.click(within(dialog).getByRole('button', { name: TRANSLATIONS.en.common.save }))
+    await act(async () => arriveB())
+    expect(editor().value).toBe('my edit')
+    await act(async () => finishSave())
+    expect(saveSkillFile).toHaveBeenCalledWith('path-simulation', 'references/a.md', 'my edit', expect.anything())
+    await waitFor(() => expect(within(dialog).queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull())
+  })
+
   it('keeps Agent → Skills enable switch + lock toggle without an inert header lock glyph', async () => {
     await renderMarketSkills({ embedded: true, fixedMode: 'skills', fixedProfile: 'default' })
 
@@ -357,6 +434,27 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     fireEvent.change(search, { target: { value: '' } })
     await screen.findByRole('heading', { name: 'path-simulation' })
     expect(screen.queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull()
+  })
+
+  it('takes the discard question down with the Classic editor it belongs to', async () => {
+    $shellChoice.set(false)
+    $catalogCardView.set(false)
+    getSkillContent.mockImplementation(async (name: string, _profile: unknown, file?: string) => ({
+      content: file ? `text of ${file}` : LONG_SKILL_MD,
+      files: ['references/a.md', 'references/b.md'],
+      name,
+      path: ''
+    }))
+    await renderMarketSkills({ surface: 'all' })
+
+    fireEvent.click(await screen.findByText('references/a.md'))
+    fireEvent.change(await screen.findByRole('textbox', { name: 'SKILL.md editor' }), { target: { value: 'my edit' } })
+    fireEvent.click(screen.getByText('references/b.md'))
+    await screen.findByText(TRANSLATIONS.en.previewDraft.discardTitle)
+
+    // The open skill leaves the list (deleted elsewhere): the selection moves on by itself.
+    act(() => void queryClient.setQueryData<SkillInfo[]>(skillsQueryKey('default'), [BUNDLED_SKILL]))
+    await waitFor(() => expect(screen.queryByText(TRANSLATIONS.en.previewDraft.discardTitle)).toBeNull())
   })
 
   it('closes the Classic skill editor on narrow viewports when a category filter closes detail even if the first entry stays selected', async () => {

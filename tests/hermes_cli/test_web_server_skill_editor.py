@@ -11,6 +11,10 @@ gap for headless/VPS users. These tests pin:
 - POST /api/cron/jobs accepts ``skills`` and persists it on the job;
   PUT /api/cron/jobs/{id} can update the list.
 """
+import os
+import sys
+from pathlib import Path
+
 import pytest
 
 
@@ -163,6 +167,73 @@ class TestSkillUpdate:
             json={"name": "dashboard-skill", "content": "broken"},
         )
         assert resp.status_code == 400
+
+
+class TestSkillSupportingFiles:
+    def test_list_read_and_write_a_reference_file(self, client, isolated_profiles):
+        skill_dir = isolated_profiles["default"] / "skills" / "dashboard-skill"
+        (skill_dir / "references").mkdir()
+        (skill_dir / "references" / "api.md").write_text("old detail\n", encoding="utf-8")
+
+        listed = client.get("/api/skills/content", params={"name": "dashboard-skill"}).json()
+        assert listed["files"] == ["references/api.md"]
+        got = client.get("/api/skills/content", params={"name": "dashboard-skill", "file": "references/api.md"})
+        assert got.status_code == 200 and got.json()["content"] == "old detail\n"
+
+        resp = client.put("/api/skills/content", json={
+            "name": "dashboard-skill", "file_path": "references/api.md", "content": "new detail\n"})
+        assert resp.status_code == 200
+        assert (skill_dir / "references" / "api.md").read_text(encoding="utf-8") == "new detail\n"
+        assert "Do the thing." in (skill_dir / "SKILL.md").read_text(encoding="utf-8")  # SKILL.md untouched
+
+    def test_paths_outside_the_support_dirs_are_refused(self, client, isolated_profiles):
+        (isolated_profiles["default"] / "config.yaml").write_text("secret: 1\n", encoding="utf-8")
+        for bad in ("../../config.yaml", "notes.txt"):
+            assert client.get("/api/skills/content", params={"name": "dashboard-skill", "file": bad}).status_code == 400
+            resp = client.put("/api/skills/content", json={"name": "dashboard-skill", "file_path": bad, "content": "x"})
+            assert resp.status_code == 400
+        assert (isolated_profiles["default"] / "config.yaml").read_text(encoding="utf-8") == "secret: 1\n"
+
+
+    def test_a_save_changes_only_what_was_edited(self, client, isolated_profiles, monkeypatch):
+        """BOM and mixed line endings survive open + save, and a save the security scan blocks."""
+        script = isolated_profiles["default"] / "skills" / "dashboard-skill" / "scripts" / "hi.ps1"
+        script.parent.mkdir()
+        original = b"\xef\xbb\xbfWrite-Host 'hi'\r\nWrite-Host 'bye'\r\nexit\n"
+        script.write_bytes(original)
+        where = {"name": "dashboard-skill"}
+
+        text = client.get("/api/skills/content", params={**where, "file": "scripts/hi.ps1"}).json()["content"]
+        edit = {**where, "file_path": "scripts/hi.ps1", "content": text.replace("bye", "later")}
+        assert client.put("/api/skills/content", json=edit).status_code == 200
+        assert script.read_bytes() == original.replace(b"bye", b"later")
+
+        script.write_bytes(original)
+        monkeypatch.setattr("tools.skill_manager_tool._security_scan_skill", lambda *_a, **_k: "blocked")
+        assert client.put("/api/skills/content", json=edit).status_code == 400
+        assert script.read_bytes() == original
+
+    def test_every_listed_file_opens_and_saves(self, client, isolated_profiles):
+        """A file the editor cannot open is not offered, and none of them breaks the skill's page."""
+        skill_dir = isolated_profiles["default"] / "skills" / "dashboard-skill"
+        for name, data in (("references/big.md", b"x" * 150_000), ("references/caf\u00e9.md", b"ok"),
+                           ("assets/logo.png", b"\x89PNG"), ("assets/huge.txt", b"x" * (1024 * 1024 + 1)),
+                           ("scripts/__pycache__/a.cpython-314.pyc", b"\xff")):
+            (skill_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (skill_dir / name).write_bytes(data)
+        if sys.platform == "linux":  # other systems refuse or re-encode such a name
+            Path(os.fsdecode(os.fsencode(skill_dir / "references") + b"/bad\xff.md")).write_text("x")
+        if os.name != "nt":
+            (skill_dir / "references" / "link.md").symlink_to(isolated_profiles["default"] / "config.yaml")
+
+        page = client.get("/api/skills/content", params={"name": "dashboard-skill"})
+        assert page.status_code == 200 and "Do the thing." in page.json()["content"]
+        assert page.json()["files"] == ["references/big.md", "references/caf\u00e9.md"]
+        for name in page.json()["files"]:
+            got = client.get("/api/skills/content", params={"name": "dashboard-skill", "file": name})
+            saved = client.put("/api/skills/content", json={
+                "name": "dashboard-skill", "file_path": name, "content": got.json()["content"] + "!"})
+            assert (got.status_code, saved.status_code) == (200, 200), saved.text
 
 
 class TestEditorEndpointsAuth:

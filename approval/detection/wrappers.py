@@ -115,7 +115,8 @@ _SCRIPT_VALUE_SHORT = frozenset("IOBTmEo")
 _SCRIPT_VALUE_LONG = frozenset({"--log-in", "--log-out", "--log-io", "--log-timing", "--logging-format", "--echo",
                                 "--output-limit"})
 
-_MAX_CARRIER_DEPTH = 3
+# Carriers nested deeper than this are not read: the scan reports them unread and the floors refuse.
+_MAX_CARRIER_DEPTH = 5
 
 # find's primaries that run a program on each match (findutils' insert_exec_ok). The program's argv
 # ends at a `;` word, or for -exec / -execdir at a `+` right after a `{}` word.
@@ -459,6 +460,8 @@ def carried_command_variants(command: str, capped: list[str] | None = None):
                     seen.add(peeled)
                     nested.append(peeled)
         frontier = nested
+    if capped is not None:  # a carrier past the limit was not read: the caller must refuse, not pass it
+        capped.extend(source for source in frontier if any(p not in seen for p in _carried_payloads(source)))
 
 
 def hardline_detection_variants(command: str, capped: list[str] | None = None):

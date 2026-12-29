@@ -4,9 +4,16 @@ reach the hardline floor (#58736). Command strings are only passed to the detect
 
 import pytest
 
-from approval.detection.patterns import detect_hardline_command
+from approval.detection.patterns import _PARSER_LIMIT_DESCRIPTION, detect_hardline_command
 
 _R = "r" + "m"
+
+
+def _nest(command: str, levels: int) -> str:
+    """*command* inside *levels* ``su -c`` carriers."""
+    for _ in range(levels):
+        command = "su -c \"" + command.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return command
 
 
 @pytest.mark.parametrize("command", [
@@ -59,3 +66,9 @@ def test_command_run_by_the_carrier_hits_the_floor(command):
 ])
 def test_option_values_and_arguments_stay_off_the_floor(command):
     assert detect_hardline_command(command) == (False, None), command
+
+
+def test_carriers_are_read_to_the_limit_and_refused_past_it():
+    assert detect_hardline_command(_nest("ls", 5)) == (False, None)
+    assert detect_hardline_command(_nest("reboot", 5)) == (True, "system shutdown/reboot")
+    assert detect_hardline_command(_nest("ls", 6)) == (True, _PARSER_LIMIT_DESCRIPTION)

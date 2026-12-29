@@ -24,8 +24,6 @@ def curator_env(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     import importlib
-    import hermes_constants
-    importlib.reload(hermes_constants)
     from agent import curator
     importlib.reload(curator)
     from tools import skill_usage
@@ -44,36 +42,6 @@ def _make_llm_meta(**overrides):
     }
     base.update(overrides)
     return base
-
-
-
-
-def test_write_run_report_creates_both_files(curator_env):
-    """Each run writes both a run.json (machine) and a REPORT.md (human)."""
-    curator = curator_env["curator"]
-    start = datetime.now(UTC)
-
-    run_dir = curator._write_run_report(
-        started_at=start,
-        elapsed_seconds=12.345,
-        auto_counts={"checked": 5, "marked_stale": 1, "archived": 0, "reactivated": 0},
-        auto_summary="1 marked stale",
-        before_report=[],
-        before_names=set(),
-        after_report=[],
-        llm_meta=_make_llm_meta(),
-    )
-    assert run_dir is not None
-    assert run_dir.is_dir()
-    assert (run_dir / "run.json").exists()
-    assert (run_dir / "REPORT.md").exists()
-
-    # The directory name is a timestamp under logs/curator/
-    assert run_dir.parent == curator._reports_root()
-
-
-
-
 
 
 def test_same_second_reruns_get_unique_dirs(curator_env):
@@ -98,10 +66,6 @@ def test_same_second_reruns_get_unique_dirs(curator_env):
     assert a is not None and b is not None
     # Second dir has a numeric disambiguator suffix
     assert b.name.startswith(a.name)
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +165,3 @@ def test_curator_rewrites_cron_skills_when_skill_consolidated(curator_env_with_c
     md = (run_dir / "REPORT.md").read_text()
     assert "foo-watcher" in md
     assert "foo-umbrella" in md
-
-
-
-

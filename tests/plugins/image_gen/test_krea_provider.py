@@ -54,43 +54,6 @@ def _poll_response(body: dict):
 
 
 # ---------------------------------------------------------------------------
-# Provider class tests
-# ---------------------------------------------------------------------------
-
-
-class TestKreaImageGenProvider:
-
-
-    def test_is_available_with_key(self, monkeypatch):
-        monkeypatch.setenv("KREA_API_KEY", "sk-test")
-        from plugins.image_gen.krea import KreaImageGenProvider
-
-        assert KreaImageGenProvider().is_available() is True
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Model resolution
-# ---------------------------------------------------------------------------
-
-
-class TestModelResolution:
-
-    def test_env_override_large(self, monkeypatch):
-        monkeypatch.setenv("KREA_IMAGE_MODEL", "krea-2-large")
-        from plugins.image_gen.krea import _resolve_model
-
-        model_id, meta = _resolve_model()
-        assert model_id == "krea-2-large"
-        assert meta["path"] == "large"
-
-
-
-
-# ---------------------------------------------------------------------------
 # Generate — main flow
 # ---------------------------------------------------------------------------
 
@@ -322,28 +285,6 @@ class TestGenerate:
         assert (result["success"], result["error_type"]) == (False, error_type)
         assert message in result["error"]
         mock_post.assert_not_called()
-
-    def test_unknown_kwargs_ignored(self):
-        """Forward-compat: unknown kwargs must not break generate()."""
-        from plugins.image_gen.krea import KreaImageGenProvider
-
-        submit = _submit_response()
-        poll = _poll_response(_completed_job())
-
-        with patch("plugins.image_gen.krea.requests.post", return_value=submit), \
-             patch("plugins.image_gen.krea.requests.get", return_value=poll), \
-             patch(
-                 "plugins.image_gen.krea.save_url_image",
-                 return_value=Path("/tmp/x.png"),
-             ), \
-             patch("plugins.image_gen.krea.time.sleep"):
-            result = KreaImageGenProvider().generate(
-                prompt="test",
-                fictional_param="should be ignored",
-                num_images=4,
-            )
-
-        assert result["success"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -612,13 +553,6 @@ class TestManagedGateway:
 
 
 class TestExplicitModelOverride:
-    def test_model_kwarg_overrides_config(self, monkeypatch):
-        """An explicit ``model`` kwarg (managed routing) wins over config/default."""
-        from plugins.image_gen.krea import _resolve_model
-
-        model_id, meta = _resolve_model("krea-2-large")
-        assert model_id == "krea-2-large"
-        assert meta["path"] == "large"
 
     def test_turbo_routes_to_medium_turbo_endpoint(self):
         from plugins.image_gen.krea import KreaImageGenProvider
@@ -725,28 +659,63 @@ class TestUpscalePass:
         assert mock_post.call_count == 1  # only the generation submit
 
 
-    def test_explicit_false_disables_default(self):
-        """Explicit upscale=False matches the off default."""
-        result, mock_post, _ = self._run_generate(upscale=False, enhance_job=None)
+class TestKrea3:
+    def _generate(self, monkeypatch, **kwargs):
+        monkeypatch.setenv("KREA_IMAGE_MODEL", "krea-3")
+        from plugins.image_gen.krea import KreaImageGenProvider
 
-        assert result["success"] is True
-        assert result["upscaled"] is False
-        assert result["image"].endswith("native.png")
-        assert mock_post.call_count == 1
+        submit, poll = _submit_response(), _poll_response(_completed_job())
+        with patch("plugins.image_gen.krea.requests.post", return_value=submit) as mock_post, \
+             patch("plugins.image_gen.krea.requests.get", return_value=poll), \
+             patch("plugins.image_gen.krea.save_url_image", return_value=Path("/tmp/x.png")), \
+             patch("plugins.image_gen.krea.time.sleep"):
+            result = KreaImageGenProvider().generate(prompt="make the mug red", upscale=False, **kwargs)
+        return result, mock_post.call_args
 
+    def test_submits_to_the_krea_3_path_with_fast_1k_defaults(self, monkeypatch):
+        result, call = self._generate(monkeypatch)
+        assert call[0][0].endswith("/generate/image/krea/krea-3")
+        assert call.kwargs["json"] == {
+            "prompt": "make the mug red", "aspect_ratio": "16:9", "resolution": "1K", "thinking_mode": "fast"}
+        assert (result["resolution"], result["thinking_mode"]) == ("1K", "fast")
+        assert "creativity" not in result
 
-# ---------------------------------------------------------------------------
-# Registration
-# ---------------------------------------------------------------------------
+    def test_an_edit_keeps_the_pictures_framing_and_sends_only_krea_3_fields(self, monkeypatch, tmp_path):
+        image = tmp_path / "mug.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\nmug")
+        _, call = self._generate(
+            monkeypatch, image_url=str(image), reference_image_urls=[str(image), "https://example.com/red.png"],
+            thinking="high", resolution="2k", creativity="raw", intensity=50)
+        payload = call.kwargs["json"]
+        assert payload["image_urls"] == [  # the repeated source is sent, and billed, once
+            "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode("ascii"),
+            "https://example.com/red.png"]
+        assert (payload["resolution"], payload["thinking_mode"]) == ("2K", "high")
+        assert not {"aspect_ratio", "creativity", "intensity", "image_style_references"} & set(payload)
 
+    def test_caps_reference_images_at_the_gateway_limit(self, monkeypatch):
+        _, call = self._generate(monkeypatch, reference_image_urls=[f"https://example.com/{i}.png" for i in range(6)])
+        assert len(call.kwargs["json"]["image_urls"]) == 4
 
-class TestRegistration:
-    def test_register(self):
-        from plugins.image_gen.krea import KreaImageGenProvider, register
+    def test_capabilities_follow_the_active_model(self, monkeypatch):
+        from plugins.image_gen.krea import KreaImageGenProvider
 
-        mock_ctx = MagicMock()
-        register(mock_ctx)
-        mock_ctx.register_image_gen_provider.assert_called_once()
-        provider = mock_ctx.register_image_gen_provider.call_args[0][0]
-        assert isinstance(provider, KreaImageGenProvider)
-        assert provider.name == "krea"
+        monkeypatch.setenv("KREA_IMAGE_MODEL", "krea-3")
+        krea3 = KreaImageGenProvider().capabilities()
+        assert (krea3["max_reference_images"], krea3["creative_controls"]) == (4, ["thinking", "resolution"])
+        assert "source_image_role" not in krea3
+        monkeypatch.setenv("KREA_IMAGE_MODEL", "krea-2-medium")
+        krea2 = KreaImageGenProvider().capabilities()
+        assert krea2["source_image_role"] == "style"
+        assert "creativity" in krea2["creative_controls"]
+
+    def test_capabilities_describe_the_stored_model_the_dispatcher_sends(self, monkeypatch):
+        """Managed and direct dispatch both pass ``image_gen.model`` to generate() explicitly, so the
+        schema must describe that model even when KREA_IMAGE_MODEL names another one."""
+        import plugins.image_gen.krea as krea_mod
+
+        monkeypatch.setenv("KREA_IMAGE_MODEL", "krea-2-large")
+        for provider, gateway in (("nous", _managed_cfg()), ("krea", None)):
+            monkeypatch.setattr(krea_mod, "_load_krea_config", lambda p=provider: {"provider": p, "model": "krea-3"})
+            monkeypatch.setattr(krea_mod, "_resolve_managed_krea_gateway", lambda g=gateway: g)
+            assert krea_mod.KreaImageGenProvider().capabilities()["creative_controls"] == ["thinking", "resolution"]

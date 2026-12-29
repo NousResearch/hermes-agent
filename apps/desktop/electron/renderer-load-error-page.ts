@@ -22,6 +22,8 @@
  * never itself fail on a torn install.
  */
 
+import { previousAppImage } from './previous-appimage'
+
 export interface RendererLoadErrorDetails {
   /** Chromium error code, e.g. -6 (ERR_FILE_NOT_FOUND) or its name. */
   errorCode?: number | string | undefined
@@ -42,6 +44,8 @@ export interface RendererLoadErrorDetails {
    * place (harmless: the caller's load-failure policy re-surfaces).
    */
   reloadUrl?: string
+  /** The AppImage this version replaced, while it has never opened. */
+  previousAppImage?: string | null
 }
 
 /**
@@ -60,9 +64,16 @@ function escapeInlineScriptJson(value: string): string {
     .replace(/\u2029/g, '\\u2029')
 }
 
+// Chromium refuses a data: document's navigation to a file: URL ("Not allowed to load local
+// resource"), so on a packaged install the page's own location.replace never leaves the error
+// page. Each click therefore also sets a title starting with this prefix (unique per click, so a
+// second click after a failed reload is seen too), and the main process, which may load any URL,
+// performs the reload when it sees one; see armMainProcessReload.
+export const RELOAD_REQUEST_TITLE = 'hermes-recovery:reload'
+
 function reloadButtonJs(details: RendererLoadErrorDetails): string {
   const target = details.reloadUrl
-    ? `location.replace(${escapeInlineScriptJson(JSON.stringify(details.reloadUrl))})`
+    ? `{ document.title = ${JSON.stringify(RELOAD_REQUEST_TITLE)} + Date.now(); location.replace(${escapeInlineScriptJson(JSON.stringify(details.reloadUrl))}) }`
     : 'location.reload()'
 
   return (
@@ -95,6 +106,14 @@ function missingAssetsList(missingAssets?: string[]): string {
   )
 }
 
+function previousAppImageHelp(file?: string | null): string {
+  return file
+    ? `<p>The version you had is still at <code>${escapeHtml(file)}</code>. To go back, quit Hermes and ` +
+        'open that file. To quit, choose <b>Quit Hermes</b> in its tray menu, or press Alt+F4 if it has no tray ' +
+        'icon. If it says a newer version is already installed, choose <b>Continue without changing links</b>.</p>'
+    : ''
+}
+
 /**
  * Build the self-contained error page. Deliberately dependency-free: no
  * stylesheets, no images, no fetch — a data: URL must render from a blank
@@ -107,7 +126,11 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
   const title = escapeHtml(details.title || 'Hermes couldn\u2019t start the desktop UI')
   const description = escapeHtml(details.errorDescription || 'The desktop renderer failed to load.')
   const url = details.url ? `<p><code>${escapeHtml(details.url)}</code></p>` : ''
-  const repair = details.repairHint ? `<p>Repair with: <code>hermes desktop --force-build</code></p>` : ''
+  const repair = details.repairHint ? `<p>Repair with: <code>${escapeHtml(details.repairHint)}</code></p>` : ''
+  // Only a broken install is repaired by rebuilding; a terminated UI process just needs a restart.
+  const retry = details.repairHint
+    ? `check <code>logs/desktop.log</code> and try\n  <code>${escapeHtml(details.repairHint)}</code>, then restart the app.`
+    : 'check <code>logs/desktop.log</code> and restart the app.'
 
   return `<!doctype html>
 <html lang="en">
@@ -165,8 +188,8 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
   ${url}
   ${missingAssetsList(details.missingAssets)}
   ${repair}
-  <p>If this keeps happening, check <code>logs/desktop.log</code> and try
-  <code>hermes desktop --force-build</code>, then restart the app.</p>
+  ${previousAppImageHelp(details.previousAppImage)}
+  <p>If this keeps happening, ${retry}</p>
   ${reloadButtonJs(details)}
 </main>
 </body>
@@ -176,6 +199,41 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
 /** Minimal structural surface of BrowserWindow used here. */
 export interface LoadErrorWindowLike {
   loadURL: (url: string) => Promise<unknown>
+  webContents?: {
+    on: (
+      event: 'page-title-updated',
+      listener: (event: { preventDefault: () => void }, title: string) => void
+    ) => unknown
+  }
+}
+
+// The URL each window's error page reloads to. One listener per window, installed on the first
+// error page; a later page replaces the target, so repeated failures never stack listeners.
+const reloadTargets = new WeakMap<object, string>()
+
+function armMainProcessReload(win: LoadErrorWindowLike, reloadUrl: string): void {
+  const contents = win.webContents
+
+  if (!contents) {
+    return
+  }
+
+  if (!reloadTargets.has(contents)) {
+    contents.on('page-title-updated', (event, title) => {
+      if (!title.startsWith(RELOAD_REQUEST_TITLE)) {
+        return
+      }
+
+      event.preventDefault()
+      const target = reloadTargets.get(contents)
+
+      if (target) {
+        void win.loadURL(target).catch(() => undefined)
+      }
+    })
+  }
+
+  reloadTargets.set(contents, reloadUrl)
 }
 
 const DATA_URL_PREFIX = 'data:text/html;charset=utf-8,'
@@ -189,7 +247,11 @@ export async function loadRendererLoadErrorPage(
   win: LoadErrorWindowLike,
   details: RendererLoadErrorDetails = {}
 ): Promise<void> {
-  const url = `${DATA_URL_PREFIX}${encodeURIComponent(buildRendererLoadErrorPage(details))}`
+  const url = `${DATA_URL_PREFIX}${encodeURIComponent(buildRendererLoadErrorPage({ previousAppImage: previousAppImage(), ...details }))}`
+
+  if (details.reloadUrl) {
+    armMainProcessReload(win, details.reloadUrl)
+  }
 
   try {
     await win.loadURL(url)

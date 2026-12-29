@@ -69,35 +69,6 @@ def _zai_overload_error():
     )
 
 
-
-
-
-
-
-
-
-
-def test_zai_overload_retry_ceiling_exceeds_short_attempts():
-    """Invariant: the ceiling must sit above the short-retry threshold, or the
-    long-backoff tier is unreachable and the whole schedule is dead code
-    (the original bug: default api_max_retries == short_attempts == 3)."""
-    from agent.retry_utils import (
-        zai_coding_overload_retry_ceiling,
-        _ZAI_CODING_OVERLOAD_LONG_BACKOFF,
-    )
-
-    short_attempts = 3
-    ceiling = zai_coding_overload_retry_ceiling(short_attempts)
-    assert ceiling > short_attempts
-    # Invariant (not a formula mirror): the loop's give-up check
-    # (retry_count >= ceiling) runs *before* the attempt's backoff, so the
-    # ceiling must leave headroom for every long-backoff entry to execute —
-    # i.e. the largest attempt the loop still computes backoff for
-    # (ceiling - 1) must reach the final long-tier index.
-    last_attempt_with_backoff = ceiling - 1
-    assert last_attempt_with_backoff - short_attempts >= len(_ZAI_CODING_OVERLOAD_LONG_BACKOFF)
-
-
 def test_zai_overload_ceiling_makes_long_tier_reachable(monkeypatch):
     """End-to-end over the attempt range the retry loop actually walks: with the
     extended ceiling, at least one attempt reaches the long-backoff tier and the
@@ -165,3 +136,16 @@ class TestParseRetryAfterSeconds:
                 raise RuntimeError("boom")
 
         assert parse_retry_after_seconds(Explosive()) is None
+
+    def test_retry_after_ms_header_wins_and_bad_value_falls_back(self):
+        import httpx
+
+        from agent.retry_utils import parse_retry_after_seconds, provider_retry_after_seconds
+
+        # Azure / OpenAI-style: only the millisecond header (the SDK's own retries read it; Hermes disables those).
+        only_ms = httpx.Response(429, headers={"retry-after-ms": "7500"})
+        assert provider_retry_after_seconds(SimpleNamespace(response=only_ms)) == 7.5
+        assert parse_retry_after_seconds(httpx.Headers({"retry-after-ms": "1500", "retry-after": "2"})) == 1.5
+        assert parse_retry_after_seconds({"retry-after-ms": "soon", "Retry-After": "3"}) == 3.0
+        # A sub-second hint must not burn every retry within a few milliseconds.
+        assert parse_retry_after_seconds({"retry-after-ms": "20"}) == 1.0

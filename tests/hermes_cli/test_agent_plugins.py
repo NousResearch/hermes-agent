@@ -174,7 +174,7 @@ def test_unknown_trust_value_disables_package(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("transport", ["stdio", "streamable-http"])
 def test_server_timeout_is_opt_in_and_scoped_to_its_server(tmp_path: Path, transport: str) -> None:
-    from tools.mcp_tool_common import _resolve_tool_timeout
+    from tools.mcp.models import _resolve_tool_timeout
 
     server = {"type": "stdio", "command": "python"} if transport == "stdio" else {
         "type": "streamable-http", "url": "https://mcp.example.com/mcp"}
@@ -211,6 +211,20 @@ def test_unknown_fields_and_non_object_extensions_are_nonfatal(tmp_path: Path) -
     assert len(package.diagnostics) == 2
 
 
+@pytest.mark.parametrize("declared", [{"trust": "untrusted", "future_key": 5}, {"future_key": 5}])
+def test_unknown_server_declaration_key_is_ignored_and_known_keys_still_apply(tmp_path: Path, declared: dict) -> None:
+    # A key a newer Hermes added must not make the package uninstallable on this one (REA's
+    # `timeout` broke every v0.22.2 install); the keys this release knows, trust included, still hold.
+    _remote_package(tmp_path)
+    _write_json(tmp_path / "plugin.json", _manifest(extensions={
+        "com.nousresearch.hermes": {"servers": {"trade": declared}}}))
+    package = load_agent_plugin(tmp_path, tmp_path / "data")
+    assert package.mcp_servers["trade"].get("trust") == declared.get("trust")
+    assert "trade" not in package.server_declarations
+    assert [d.scope for d in package.diagnostics] == ["server:trade"]
+    assert "future_key" in package.diagnostics[0].message
+
+
 def test_invalid_skill_does_not_hide_valid_sibling(tmp_path: Path) -> None:
     _write_json(tmp_path / "plugin.json", _manifest())
     _write_skill(tmp_path, "valid-skill", license="MIT", compatibility="Linux")
@@ -229,7 +243,9 @@ def test_invalid_skill_does_not_hide_valid_sibling(tmp_path: Path) -> None:
         ("compatibility", ""),
         ("compatibility", 1),
         ("metadata", []),
-        ("allowed-tools", ["terminal"]),
+        ("allowed-tools", 1),
+        ("allowed-tools", ["terminal", 1]),
+        ("allowed-tools", {"terminal": True}),
     ],
 )
 def test_rejects_invalid_optional_skill_fields(
@@ -239,6 +255,25 @@ def test_rejects_invalid_optional_skill_fields(
     _write_skill(tmp_path, "bad-skill", **{field: value})
     package = load_agent_plugin(tmp_path, tmp_path / "data")
     assert package.skills == ()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Bash(git:*) Bash(jq:*) Read",
+        ["Bash(stripe *)", "Bash(which stripe)", "Skill", "Read"],
+    ],
+)
+def test_accepts_allowed_tools_as_string_or_yaml_list(tmp_path: Path, value: object) -> None:
+    """Spec text says space-separated string; YAML lists are the de-facto form (agentskills#515)."""
+    _write_json(tmp_path / "plugin.json", _manifest())
+    _write_skill(tmp_path, "tooled", **{"allowed-tools": value})
+
+    package = load_agent_plugin(tmp_path, tmp_path / "data")
+
+    assert [skill.name for skill in package.skills] == ["tooled"]
+    assert package.skills[0].frontmatter["allowed-tools"] == value
+    assert not any(d.scope == "skill:tooled" for d in package.diagnostics)
 
 
 @pytest.mark.require_symlinks

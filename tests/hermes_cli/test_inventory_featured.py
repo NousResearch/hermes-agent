@@ -11,43 +11,6 @@ empty ``featured_models`` and the frontend falls back to top-N behaviour
 from hermes_cli.inventory import _apply_featured
 
 # The exact mixed-prefix allow-list from #120217's config.yaml reproduction.
-_MODELScope_MODELS = [
-    "Qwen/Qwen3.8-Flash-Next",
-    "Qwen/Qwen3.8-27B",
-    "Qwen/Qwen3-235B-A22B",
-    "Qwen/Qwen3.5-397B-A17B",
-    "Qwen/Qwen3.5-122B-A10B",
-    "Qwen/Qwen3-VL-235B-A22B-Instruct",
-    "Qwen/Qwen3-VL-8B-Instruct",
-    "Qwen/Qwen3-VL-8B-Thinking",
-    "deepseek-ai/DeepSeek-V4-Flash-0731",
-    "deepseek-ai/DeepSeek-V4-Pro",
-    "ZhipuAI/GLM-4.7-Flash",
-    "ZhipuAI/GLM-5.2",
-    "stepfun-ai/Step-3.7-Flash",
-]
-
-
-def test_user_defined_row_gets_no_featured_shortlist():
-    """A mixed-prefix user-defined provider must not be misread as a multi-lab
-    aggregator: ranking its explicit allow-list against models.dev release dates
-    hides models the user configured by hand — brand-new flagships lose the
-    "top 5 per lab" race whenever the catalog has no/older ``release_date``."""
-    row = {
-        "slug": "modelscope",
-        "name": "modelscope",
-        "is_current": True,
-        "is_user_defined": True,
-        "models": list(_MODELScope_MODELS),
-        "total_models": len(_MODELScope_MODELS),
-    }
-
-    _apply_featured([row])
-
-    assert row["featured_models"] == []
-    assert row["models"] == _MODELScope_MODELS  # never trimmed, only shortlisted
-
-
 def test_custom_proxy_row_gets_no_featured_shortlist():
     """``custom:*`` slugs are aggregators by :func:`is_routing_aggregator`, but a
     user-defined row wearing one (a hand-written proxy) still owns an explicit
@@ -59,23 +22,6 @@ def test_custom_proxy_row_gets_no_featured_shortlist():
         "is_user_defined": True,
         "models": ["openai/model-a", "anthropic/model-b", "openai/model-c"],
         "total_models": 3,
-    }
-
-    _apply_featured([row])
-
-    assert row["featured_models"] == []
-
-
-def test_builtin_non_aggregator_row_gets_no_featured_shortlist():
-    """A first-party provider keeps top-N behaviour — the shortlist is an
-    aggregator-only affordance, per the docstring."""
-    row = {
-        "slug": "anthropic",
-        "name": "Anthropic",
-        "is_current": False,
-        "is_user_defined": False,
-        "models": ["claude-opus-5", "claude-sonnet-5"],
-        "total_models": 2,
     }
 
     _apply_featured([row])

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tests.computer_use_fakes import NoopBackend, reset_backend
 from tools.computer_use import cua_backend as cb, cua_backend_driver as driver
 from tools.computer_use import tool
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
@@ -107,9 +108,9 @@ def interop(tmp_path, monkeypatch):
         discovery.cache_clear()
     monkeypatch.setattr('pm.installed_package', lambda name: SimpleNamespace(binary=guest))
     monkeypatch.setattr('pm.ensure', lambda *a, **kw: None)
-    tool.reset_backend_for_tests()
+    reset_backend()
     yield host, guest, calls
-    tool.reset_backend_for_tests()
+    reset_backend()
     if discovery := getattr(driver, '_wsl_windows_install_paths', None):
         discovery.cache_clear()
 
@@ -178,7 +179,7 @@ def test_discovery_failure_retries_and_selection_never_crosses_targets(interop, 
     args = daemon._serve_args()
     assert daemon.socket_path.startswith(r'\\.\pipe')
     assert args[args.index('--capability-manifest') + 1] == r'\\wsl.localhost\Ubuntu\manifest.yaml'
-    monkeypatch.setattr('tools.bot_desktop.runtime.published_env', lambda: {'DISPLAY': ':20'})
+    monkeypatch.setattr('bots.desktop.runtime.published_env', lambda: {'DISPLAY': ':20'})
     with pytest.raises(ValueError, match='active Linux Bot Screen'):
         driver.resolve_cua_driver_cmd()
 
@@ -244,21 +245,21 @@ def test_auto_windows_override_does_not_start_a_linux_screen(tmp_path, monkeypat
     save_config({"computer_use": {"target": "auto"}})
     monkeypatch.setattr("hermes_constants.is_wsl", lambda: True)
     monkeypatch.setenv("HERMES_CUA_DRIVER_CMD", str(host))
-    monkeypatch.setattr("tools.bot_desktop.runtime.ensure_started_for_tool", lambda: pytest.fail("Windows override started a Linux screen"))
-    monkeypatch.setattr(tool, "_new_backend", lambda mode: tool._NoopBackend())
-    tool.reset_backend_for_tests()
+    monkeypatch.setattr("bots.desktop.runtime.ensure_started_for_tool", lambda: pytest.fail("Windows override started a Linux screen"))
+    monkeypatch.setattr(tool, "_new_backend", lambda mode: NoopBackend())
+    reset_backend()
     try:
         result = json.loads(registry.dispatch("computer_use", {"action": "list_apps"}, session_id="auto-host"))
         assert "error" not in result, result
     finally:
-        tool.reset_backend_for_tests()
+        reset_backend()
 
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("target,override", [("windows", ""), ("auto", "cua-driver.exe")])
 def test_windows_host_refuses_terminal_placement_before_starting_a_screen(tmp_path, monkeypatch, target, override):
     from hermes_cli.config import save_config
-    from tools.bot_desktop import placement, runtime
+    from bots.desktop import placement, runtime
     from tools.computer_use import cua_backend
 
     save_config({"computer_use": {"target": target}})

@@ -13,6 +13,7 @@ import logging
 import re
 import ssl
 import time
+import uuid
 from typing import Any, Dict, List, Optional
 
 from gateway.platforms._shared import (
@@ -20,7 +21,8 @@ from gateway.platforms._shared import (
 )
 from agent.i18n import t
 from gateway.platforms.base import BasePlatformAdapter, SendResult
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import (
+    EMPHASIS_RULES, MD_LINK_LABEL, cancel_task, link_label_and_url, strip_prose_markdown)
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -30,14 +32,10 @@ logger = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes"}
 _EOF = object()  # _standalone_send: server closed the connection
 _MARKDOWN_RULES = (
-    (r"\*\*(.+?)\*\*", r"\1"),  # bold
-    (r"__(.+?)__", r"\1"),
-    (r"\*(.+?)\*", r"\1"),  # italic
-    (r"(?<!\w)_(.+?)_(?!\w)", r"\1"),
-    (r"`(.+?)`", r"\1"),  # inline code
-    (r"```\w*\n?", ""),  # code fences
+    *EMPHASIS_RULES,
+    (r"```\w*\n?", ""),  # stray code fences
     (r"!\[([^\]]*)\]\(([^)]+)\)", r"\2"),  # images → url (must precede links)
-    (r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)"),  # links → text (url)
+    (r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)", link_label_and_url),  # links → text (url)
 )
 
 
@@ -120,6 +118,8 @@ def _ssl_ctx(use_tls: bool) -> Optional[ssl.SSLContext]:
 
 class IRCAdapter(BasePlatformAdapter):
     """Async IRC adapter implementing the BasePlatformAdapter interface."""
+
+    serial_receive_loop = True  # the read loop awaits each PRIVMSG before reading the next line
 
     def __init__(self, config, **kwargs):
         super().__init__(config=config, platform=Platform("irc"))
@@ -212,6 +212,11 @@ class IRCAdapter(BasePlatformAdapter):
                    metadata: Optional[dict[str, Any]] = None):
         if not self._writer or self._writer.is_closing():
             return SendResult(success=False, error="Not connected")
+        # As in _standalone_send: a target is one word, so none of these may end or split the line.
+        # Outer spaces are dropped first: a saved home channel such as "#ops " has always been delivered.
+        chat_id = str(chat_id).strip(" ")
+        if not chat_id or any(ch in chat_id for ch in ("\r", "\n", "\x00", " ")):
+            return SendResult(success=False, error="chat_id contains illegal IRC characters")
         for line in self._split_message(content, chat_id):
             try:
                 await self._send_raw(f"PRIVMSG {chat_id} :{line}")
@@ -228,15 +233,20 @@ class IRCAdapter(BasePlatformAdapter):
 
     def _split_message(self, content: str, target: str) -> list[str]:
         """Split a long message into IRC-safe chunks (510-byte line limit minus PRIVMSG overhead)."""
-        paragraphs = [p for p in self._strip_markdown(content).split("\n") if p.strip()]
+        # Per-paragraph CR/NUL stripping, as in _standalone_send: a bare CR would end the line early.
+        paragraphs = [q for p in self._strip_markdown(content).split("\n") if (q := _strip_irc_control_chars(p)).strip()]
         return _split_lines(paragraphs, min(self.max_message_length, _privmsg_budget(target))) or [""]
 
     @staticmethod
     def _strip_markdown(text: str) -> str:
-        """Convert basic markdown to plain text for IRC."""
-        for pattern, repl in _MARKDOWN_RULES:
-            text = re.sub(pattern, repl, text)
-        return text
+        """Convert basic markdown to plain text for IRC; code stays as written."""
+
+        def strip(prose: str) -> str:
+            for pattern, repl in _MARKDOWN_RULES:
+                prose = re.sub(pattern, repl, prose)
+            return prose
+
+        return strip_prose_markdown(text, strip)
 
     async def _send_raw(self, line: str) -> None:
         """Send a raw IRC protocol line."""
@@ -320,8 +330,9 @@ class IRCAdapter(BasePlatformAdapter):
             return
         source = self.build_source(
             chat_id=chat_id, chat_name=chat_id, chat_type=chat_type, user_id=user_id, user_name=user_name)
+        # Native admission deduplicates by message ID; distinct lines can arrive in one millisecond.
         await self.handle_message(MessageEvent(text=text, message_type=MessageType.TEXT, source=source,
-                                               message_id=_ms_id(), timestamp=datetime.datetime.now()))
+                                               message_id=uuid.uuid4().hex, timestamp=datetime.datetime.now()))
 
 
 # ── Plugin registration ──────────────────────────────────────────────────────
@@ -586,6 +597,8 @@ def register(ctx):
     """Plugin entry point: called by the Hermes plugin system."""
     ctx.register_platform(
         name="irc",
+        dashboard_description="Relay messages between an IRC channel (or DMs) and Hermes.",
+        docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/irc",
         label="IRC",
         adapter_factory=IRCAdapter,
         check_fn=check_requirements,

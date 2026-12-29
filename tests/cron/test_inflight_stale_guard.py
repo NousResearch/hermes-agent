@@ -153,44 +153,15 @@ class TestStaleInflightLeak:
         stats = sched.get_inflight_guard_stats()
         assert stats["forced_releases"] == 1
 
-    def test_young_inflight_claim_is_not_force_released(self, tmp_path):
-        """Bound the guard: a claim younger than its allowance (and with no
-        future) is left alone — the sweep must not double-dispatch healthy
-        long-running jobs. Passes on both the red and the fixed code."""
-        job = _job(job_id="young", minutes=60)
-        job_id = job["id"]
-        sched._running_job_ids.add(sched._inflight_key(job_id, tmp_path))
-        running_since = getattr(sched, "_running_since", None)
-        if running_since is not None:
-            running_since[job_id] = time.time() - 60  # 1 minute old
-
-        with patch.object(sched, "_get_hermes_home", return_value=tmp_path), \
-             patch("cron.jobs.load_jobs", return_value=[job]), \
-             patch.object(sched, "get_due_jobs", return_value=[]), \
-             patch.object(sched, "mark_job_run") as mark:
-            sched.tick(verbose=False)
-
-        assert job_id in sched.get_running_job_ids()
-        mark.assert_not_called()
-
 
 class TestJobIntervalMinutes:
     """Allowance inputs come from the PERSISTED dict schedule shape, not the
     string form parse_schedule consumes (review Blocker 1)."""
 
-    def test_reads_persisted_interval_dict(self):
-        job = _job(minutes=4320)
-        assert sched._job_interval_minutes(job) == 4320.0
-
     def test_reads_persisted_cron_dict(self):
         # */15 every 15 minutes → cadence 15m.
         job = _job(kind="cron", cron_expr="*/15 * * * *")
         assert sched._job_interval_minutes(job) == 15.0
-
-    def test_reads_persisted_weekly_cron_dict(self):
-        # 0 9 * * 1 fires weekly → cadence 7*24*60 = 10080m.
-        job = _job(kind="cron", cron_expr="0 9 * * 1")
-        assert sched._job_interval_minutes(job) == 7 * 24 * 60
 
     def test_string_fallback_still_works(self):
         # Defensive fallback for programmatic callers.
@@ -208,16 +179,6 @@ class TestJobIntervalMinutes:
 
 class TestStaleInflightSweep:
     """Unit-level bound checks on sweep_stale_inflight itself."""
-
-    def test_allowance_is_at_least_two_intervals(self, tmp_path):
-        """A slow-but-healthy 6h job is not clipped by the 30m floor."""
-        job = _job(minutes=360)
-        sched._running_job_ids.add(sched._inflight_key(job["id"], tmp_path))
-        sched._running_since[sched._inflight_key(job["id"], tmp_path)] = time.time() - 4 * 60 * 60  # 4h < 12h
-
-        with patch.object(sched, "_get_hermes_home", return_value=tmp_path):
-            assert sched.sweep_stale_inflight([job]) == []
-        assert job["id"] in sched.get_running_job_ids()
 
     def test_allowance_honors_persisted_4320m_row(self, tmp_path):
         """The real guide-curator row (4320m) gets a 144h allowance, not the

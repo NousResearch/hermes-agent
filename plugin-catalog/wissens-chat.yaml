@@ -1,0 +1,15 @@
+name: wissens-chat
+repo: https://github.com/Goitonthefloor/hermes-wissens-chat.git
+sha: d4625d7f95653caf3db48a6c46d0b12614cbb861
+description: "Markdown knowledge base for Hermes Desktop — browse and search notes, open a chat on any note. Disclosure — reads the Markdown files in the notes folder you set (default `~/wissen`), read-only, and shows them in Desktop. \"Open chat on this topic\" immediately sends the note's title, path and up to 6,000 characters of its text to your chat model."
+maintainer: Rolf Greger
+tier: community
+category: desktop
+version: "1.1.1"
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/Goitonthefloor/hermes-wissens-chat#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

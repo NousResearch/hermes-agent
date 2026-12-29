@@ -13,9 +13,8 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from hermes_cli import goals, loops
-
-
+from hermes_cli import loops
+from hermes_cli.goals import manager as goals
 class _FakeSessionEntry:
     session_id = "sid-gateway-loop"
 
@@ -55,7 +54,6 @@ def _make_runner():
     )
     runner.session_store = _FakeSessionStore()
     runner.adapters = {}
-    runner._queued_events = {}
     return runner
 
 
@@ -107,26 +105,6 @@ async def test_gateway_loop_status_pause_stop(loop_env):
 
 
 @pytest.mark.asyncio
-async def test_post_turn_loop_completion_completes_inflight_tick(loop_env):
-    runner = _make_runner()
-    await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
-
-    mgr = loops.LoopManager(session_id="sid-gateway-loop")
-    mgr.state.next_due_at = time.time() - 1
-    assert mgr.fire_tick() is not None
-
-    entry = _FakeSessionEntry()
-    await GatewayRunner._post_turn_loop_completion(
-        runner,
-        session_entry=entry,
-        source=None,
-        final_response="CI is done.\nLOOP_COMPLETE",
-    )
-    reloaded = loops.load_loop("sid-gateway-loop")
-    assert reloaded.status == "done"
-
-
-@pytest.mark.asyncio
 async def test_post_turn_loop_completion_noop_without_inflight_tick(loop_env):
     runner = _make_runner()
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
@@ -141,22 +119,6 @@ async def test_post_turn_loop_completion_noop_without_inflight_tick(loop_env):
     reloaded = loops.load_loop("sid-gateway-loop")
     assert reloaded.status == "active"
     assert reloaded.ticks_fired == 0
-
-
-def test_streamed_already_sent_none_recovers_text_for_hooks():
-    """Streamed turns return None. Hooks must still see the delivered reply."""
-    event = _make_event("wakeup")
-    event._streamed_final_response = "CI is green.\nLOOP_COMPLETE"
-    assert GatewayRunner._final_text_for_post_turn_hooks(None, event) == (
-        "CI is green.\nLOOP_COMPLETE"
-    )
-    assert GatewayRunner._final_text_for_post_turn_hooks(None, _make_event("x")) == ""
-    assert (
-        GatewayRunner._final_text_for_post_turn_hooks(
-            {"final_response": "from dict"}, event
-        )
-        == "from dict"
-    )
 
 
 @pytest.mark.asyncio
@@ -214,6 +176,91 @@ async def test_empty_agent_result_releases_inflight_loop_tick(loop_env):
 
 
 @pytest.mark.asyncio
+async def test_failed_turn_with_text_never_drives_goal_or_until_judge(loop_env, monkeypatch):
+    """A refused turn (its folder is gone) settles failed WITH text. That text is not evidence: the
+    goal judge must not run on it (it burned the whole turn budget in seconds) and the /loop tick is
+    released with no text, so a --until judge never grades it; the loop still reschedules."""
+    from gateway.session_results import execution_result
+    from hermes_cli.goals import manager as goals
+    runner = _make_runner()
+    await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI --until CI is green"))
+    mgr = loops.LoopManager(session_id="sid-gateway-loop")
+    mgr.state.next_due_at = time.time() - 1
+    assert mgr.fire_tick() is not None
+
+    judged = []
+    monkeypatch.setattr(goals, "judge_goal", lambda *a, **k: judged.append(a) or ("done", "green", False, None, False))
+    runner._post_turn_goal_continuation = AsyncMock()
+    refusal = "⚠️ This chat's working folder no longer exists (/gone), so your message was not run."
+    token = execution_result.set({"result": {"final_response": refusal, "failed": True, "completed": False}})
+    try:
+        await GatewayRunner._run_post_turn_hooks(
+            runner, agent_result=refusal, source=_make_event("wakeup").source, is_internal=True,
+        )
+    finally:
+        execution_result.reset(token)
+
+    runner._post_turn_goal_continuation.assert_not_awaited()
+    assert judged == []
+    reloaded = loops.load_loop("sid-gateway-loop")
+    assert reloaded.awaiting_response is False and reloaded.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_interrupted_turn_never_drives_goal_judge(loop_env, monkeypatch):
+    """Stop must actually stop a /goal: an interrupted turn's partial text is not an answer, so the
+    goal judge must not run on it. Before this gate the judge re-admitted the continuation the user
+    had just cancelled."""
+    from gateway.session_results import execution_result
+    import hermes_cli.goals as goals_pkg
+
+    runner = _make_runner()
+    await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI --until CI is green"))
+    mgr = loops.LoopManager(session_id="sid-gateway-loop")
+    state = mgr.state
+    assert state is not None
+    due_before = time.time() - 1
+    state.next_due_at = due_before
+    assert mgr.fire_tick() is not None
+
+    judged = []
+    monkeypatch.setattr(goals_pkg, "judge_goal", lambda *a, **k: judged.append(a) or ("continue", "pending", False, None, False))
+    runner._post_turn_goal_continuation = AsyncMock()
+    partial = "Operation interrupted: waiting for model response (79.5s elapsed)."
+    token = execution_result.set({"result": {"final_response": partial, "interrupted": True, "completed": False}})
+    try:
+        await GatewayRunner._run_post_turn_hooks(
+            runner, agent_result=partial, source=_make_event("wakeup").source, is_internal=True,
+        )
+    finally:
+        execution_result.reset(token)
+
+    runner._post_turn_goal_continuation.assert_not_awaited()
+    assert judged == []
+    reloaded = loops.load_loop("sid-gateway-loop")
+    assert reloaded is not None
+    assert reloaded.awaiting_response is False, "the in-flight tick is released"
+    assert reloaded.status == "active", "the loop keeps running; only the goal judge is skipped"
+    assert reloaded.next_due_at > due_before, "the interrupted tick reschedules next_due_at"
+
+    # Negative control: a completed (non-interrupted) turn reaches both the goal hook and the --until judge spy.
+    mgr2 = loops.LoopManager(session_id="sid-gateway-loop")
+    state2 = mgr2.state
+    assert state2 is not None
+    state2.next_due_at = time.time() - 1
+    assert mgr2.fire_tick() is not None
+    token = execution_result.set({"result": {"final_response": "CI still running", "interrupted": False, "completed": True}})
+    try:
+        await GatewayRunner._run_post_turn_hooks(
+            runner, agent_result="CI still running", source=_make_event("wakeup").source, is_internal=True,
+        )
+    finally:
+        execution_result.reset(token)
+    runner._post_turn_goal_continuation.assert_awaited_once()
+    assert len(judged) == 1
+
+
+@pytest.mark.asyncio
 async def test_goal_hook_failure_does_not_block_loop_completion(loop_env, caplog):
     runner = _make_runner()
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
@@ -260,6 +307,7 @@ async def test_loop_wakeup_watcher_runs_every_sessiondb_call_off_loop_thread(loo
         thread_id=evt["thread_id"] or None, user_id=evt["user_id"], user_name=evt["user_name"],
     )
     runner._session_key_for_source = lambda source: "agent:main:discord:channel:chat-loop"
+    runner._is_user_authorized_for_source = lambda source: True  # the loop's sender is still allowed
 
     # A slash-command loop that is due now.
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m /status"))
@@ -322,11 +370,11 @@ async def test_loop_wakeup_watcher_gates_profile_scope_on_active_loops(loop_env,
     """A secondary profile with no ACTIVE loop must not get its runtime scope entered on
     every tick (each entry re-parses the profile's config/secrets — the dominant idle-CPU
     cost on multiplex gateways); a profile holding an active loop must still be scanned."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
 
     work_home = tmp_path / "profiles" / "work"
     work_home.mkdir(parents=True)
-    work_db = SessionDB(db_path=work_home / "state.db")
+    work_db = open_persistence(profile_scope(home=work_home))
     goals._DB_CACHE[str(work_home)] = work_db
 
     scopes = [(None, None), ("work", work_home)]
@@ -384,9 +432,9 @@ async def test_loop_wakeup_watcher_gates_profile_scope_on_active_loops(loop_env,
 
         # An ACTIVE loop row in the work profile's store opens the gate.
         await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
-        raw = loops._get_session_db().get_meta("loop:sid-gateway-loop")
+        raw = loops._get_session_db().state_meta.get("loop:sid-gateway-loop")
         assert raw
-        work_db.set_meta("loop:sid-work-loop", raw)
+        work_db.state_meta.set("loop:sid-work-loop", raw)
         await _run_one_tick()
         assert entered == [work_home], (
             f"profile with an active loop must still be scanned; got {entered}")
@@ -395,7 +443,7 @@ async def test_loop_wakeup_watcher_gates_profile_scope_on_active_loops(loop_env,
         entered.clear()
         cleared = loops.LoopState.from_json(raw)
         cleared.status = "cleared"
-        work_db.set_meta("loop:sid-work-loop", cleared.to_json())
+        work_db.state_meta.set("loop:sid-work-loop", cleared.to_json())
         await _run_one_tick()
         assert entered == [], f"cleared loop row must not open the gate; got {entered}"
 

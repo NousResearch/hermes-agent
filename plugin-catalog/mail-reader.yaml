@@ -1,0 +1,20 @@
+name: mail-reader
+repo: https://github.com/bit-RGB/hermes-mail-reader
+sha: 840c23bc207dab5227b25048a1710f3ac923448f
+version: "0.1.6"
+description: "163 / 126 multi-account INBOX reader embedded in Hermes Desktop — sidebar page plus dashboard backend API; entering the page or switching account fetches mail once, read-only (no send / delete / move / AI). UI is English by default (Chinese on zh-* locales, switchable in the plugin). Disclosure — IMAPS on 993 to NetEase imap.163.com / imap.126.com only, no telemetry; user-entered client auth codes are stored DPAPI-encrypted at <hermes-home>/mail-reader/credentials.bin (Windows only; the plugin refuses a cleartext fallback and cannot save credentials elsewhere); mail list and opened bodies are cached unencrypted in <hermes-home>/mail-reader/mail.sqlite3; read and star flags sync back to the mail server; attachments download to <hermes-home>/mail-reader/downloads/ on click and are pruned after 24 h; no agent tools, no hooks, no self-updating code."
+maintainer: bit-RGB
+tier: community
+category: desktop
+screenshots:
+  - https://raw.githubusercontent.com/bit-RGB/hermes-mail-reader/840c23bc207dab5227b25048a1710f3ac923448f/docs/mail-reader-0.1.4-account-menu.png
+  - https://raw.githubusercontent.com/bit-RGB/hermes-mail-reader/840c23bc207dab5227b25048a1710f3ac923448f/docs/mail-reader-0.1.4-inline-settings.png
+  - https://raw.githubusercontent.com/bit-RGB/hermes-mail-reader/840c23bc207dab5227b25048a1710f3ac923448f/docs/settings-dialog-0.1.5.png
+  - https://raw.githubusercontent.com/bit-RGB/hermes-mail-reader/840c23bc207dab5227b25048a1710f3ac923448f/docs/mail-reader-0.1.3-dark.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+platforms:
+  - windows

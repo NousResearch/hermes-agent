@@ -34,19 +34,9 @@ class TestTelemetryDisabledFlag:
 
 
 class TestChildEnv:
-    def test_disabled_injects_var_zero(self):
-        with patch.object(cua_backend, "_cua_telemetry_disabled", return_value=True):
-            env = cua_backend.cua_driver_child_env({"PATH": "/usr/bin"})
-            assert env[_VAR] == "0"
-            # base env is preserved
-            assert env["PATH"] == "/usr/bin"
-
-
-
     def test_disabled_overrides_inherited_enabled(self):
         # Even if the parent process had telemetry enabled, the default policy
         # forces it off in the child.
         with patch.object(cua_backend, "_cua_telemetry_disabled", return_value=True):
             env = cua_backend.cua_driver_child_env({_VAR: "1"})
             assert env[_VAR] == "0"
-

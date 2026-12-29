@@ -74,6 +74,13 @@ def is_windows_driver(command: Optional[str]) -> bool:
     return bool(command) and (sys.platform == "win32" or
         os.path.realpath(command if _has_path_separator(command) else shutil.which(command) or command).lower().endswith(".exe"))
 
+def targets_windows_host() -> bool:
+    """Check routing without probing PM or launching a process on each tool call."""
+    target = computer_use_target()
+    return sys.platform == "linux" and (target == "windows" or (
+        target == "auto" and is_windows_driver(os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip())))
+
+
 def _wsl_windows_path_to_posix(path: str) -> str:
     """Translate Windows manifest/install paths; wslpath respects custom automount roots."""
     from hermes_constants import is_wsl
@@ -140,7 +147,12 @@ def resolve_cua_driver_cmd(override: Optional[str] = None) -> Optional[str]:
                 candidates = ["cua-driver.exe"]
     else:
         installed = installed_package("cua-driver")
-        candidates = [str(installed.binary)] if installed and installed.binary else []
+        # PM already selected the native binary. Preserve its path for doctor
+        # even if the installation needs repair and PATH lookup would fail.
+        binary = str(installed.binary) if installed and installed.binary else None
+        if target != "auto" and binary and is_windows_driver(binary) != (target == "windows"):
+            return None
+        return binary
     for candidate in candidates:
         expanded = _wsl_windows_path_to_posix(os.path.expanduser(candidate))
         resolved = shutil.which(expanded)
@@ -150,7 +162,7 @@ def resolve_cua_driver_cmd(override: Optional[str] = None) -> Optional[str]:
         if target != "auto" and windows != (target == "windows"):
             continue
         if windows and sys.platform == "linux":
-            from tools.bot_desktop.runtime import published_env
+            from bots.desktop.runtime import published_env
             if published_env():
                 raise ValueError("This profile has an active Linux Bot Screen; stop it or use a separate "
                                  "profile for Windows-host Computer Use")

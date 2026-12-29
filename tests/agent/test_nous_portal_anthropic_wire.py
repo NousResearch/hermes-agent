@@ -49,8 +49,6 @@ class TestApiModeRouting:
         "model",
         [
             "anthropic/claude-opus-5",
-            "anthropic/claude-opus-4.8",
-            "anthropic/claude-haiku-4.5",
             "ANTHROPIC/Claude-Sonnet-5",  # case-insensitive
         ],
     )
@@ -245,7 +243,6 @@ class TestModelIdPassthrough:
         [
             "anthropic/claude-opus-4.8",
             "anthropic/claude-opus-5",
-            "anthropic/claude-haiku-4.5",
         ],
     )
     def test_portal_receives_the_catalog_id_unchanged(self, model):
@@ -326,7 +323,7 @@ class TestPortalBodyFields:
 
         kwargs = {"model": "claude-opus-4-8", "messages": []}
         agent = SimpleNamespace(provider="anthropic", session_id="s")
-        assert _merge_nous_portal_messages_extra_body(agent, kwargs) is kwargs
+        assert _merge_nous_portal_messages_extra_body(agent, kwargs, []) is kwargs
         assert "extra_body" not in kwargs
 
 

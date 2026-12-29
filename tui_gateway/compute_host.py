@@ -251,7 +251,7 @@ class ComputeHost:
                 if session.get("running"):
                     self._reply("turn.error", sid, request_id, message="session busy")
                     return
-                from agent.interrupt_control import InterruptScope
+                from agent.interrupt_scope import InterruptScope
                 session.update(
                     running=True,
                     _turn_cancel_requested=False,

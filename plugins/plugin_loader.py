@@ -419,5 +419,6 @@ def probe_availability(load: Callable[[], Optional[Any]]) -> bool:
     try:
         instance = load()
         return instance is not None and (instance.is_available() if hasattr(instance, "is_available") else True)
-    except Exception:
+    except Exception as exc:
+        _log.warning("Plugin availability probe failed: %s", exc)
         return False

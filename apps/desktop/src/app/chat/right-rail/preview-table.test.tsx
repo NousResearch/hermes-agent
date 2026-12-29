@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { performScopedFind, releaseFindScope } from '@/lib/find-in-page-scope'
 
 import { DelimitedTablePreview, TABLE_OVERSCAN_ROWS } from './preview-table'
 
@@ -74,6 +75,19 @@ describe('DelimitedTablePreview', () => {
       expect(container.querySelector('[data-table-range]')?.textContent).toMatch(/^Rows 1,1\d\d–1,200 of 1,200$/)
       expect(container.querySelectorAll('tbody tr[data-row-id]').length).toBeLessThanOrEqual(bound)
     })
+  })
+
+  it('finds and reveals a value in a row that is not mounted', () => {
+    const body = Array.from({ length: 1200 }, (_, index) => `${index + 1},${index === 899 ? 'needle' : 'x'}`).join('\n')
+    const { container } = renderTable(`n,label\n${body}\n`)
+
+    vi.spyOn(container.querySelector('[data-table-scroller]')!, 'scrollHeight', 'get').mockReturnValue(30 + 1200 * 25)
+
+    expect(container.textContent).not.toContain('needle')
+    expect(performScopedFind(container, 'needle', { findNext: false, forward: true })).toEqual({ activeOrdinal: 1, count: 1 })
+    expect(container.querySelector('mark[data-find-active]')?.closest('tr')?.getAttribute('data-row-id')).toBe('900')
+
+    releaseFindScope()
   })
 
   it('says the counts are partial when only the head of the file was read', () => {

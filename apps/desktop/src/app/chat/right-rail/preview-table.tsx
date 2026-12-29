@@ -1,5 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 
 import { useI18n } from '@/i18n'
 import {
@@ -11,7 +12,10 @@ import {
   type TableSort,
   UnterminatedQuoteError
 } from '@/lib/delimited-table'
+import { registerFindVirtualSource } from '@/lib/find-virtual-source'
 import { cn } from '@/lib/utils'
+
+import { usePreviewSelectAll } from './preview-select-all'
 
 // Every loaded record is reachable by scrolling; only the rows near the viewport
 // (plus overscan) are mounted, so the DOM stays bounded however long the file is.
@@ -30,24 +34,16 @@ function nextSort(current: null | TableSort, column: number): null | TableSort {
   return current.direction === 'asc' ? { column, direction: 'desc' } : null
 }
 
-function CellValue({ cell, emptyLabel, missingLabel }: { cell: TableCell; emptyLabel: string; missingLabel: string }) {
-  if (cell == null) {
-    return (
-      <span className="italic text-muted-foreground/70" data-cell="missing" title={missingLabel}>
-        {missingLabel}
-      </span>
-    )
-  }
-
-  if (cell === '') {
-    return (
-      <span className="font-mono text-muted-foreground/70" data-cell="empty" title={emptyLabel}>
-        &quot;&quot;
-      </span>
-    )
-  }
-
-  return <>{cell}</>
+function BlankCell({ cell, emptyLabel, missingLabel }: { cell: TableCell; emptyLabel: string; missingLabel: string }) {
+  return cell === null ? (
+    <span className="italic text-muted-foreground/70" data-cell="missing" title={missingLabel}>
+      {missingLabel}
+    </span>
+  ) : (
+    <span className="font-mono text-muted-foreground/70" data-cell="empty" title={emptyLabel}>
+      &quot;&quot;
+    </span>
+  )
 }
 
 export function DelimitedTablePreview({
@@ -80,7 +76,7 @@ export function DelimitedTablePreview({
 
   const table = 'table' in parsed ? parsed.table : null
   const sortedRows = useMemo(() => (table ? sortTableRows(table, sort) : []), [table, sort])
-  const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
 
   const virtualizer = useVirtualizer({
     count: sortedRows.length,
@@ -94,6 +90,49 @@ export function DelimitedTablePreview({
     paddingStart: HEADER_ESTIMATE_PX,
     scrollPaddingStart: HEADER_ESTIMATE_PX
   })
+
+  // Find-in-page counts every loaded row, mounted or not. Only the cells tagged
+  // `data-find-row` below are searched: no row numbers, no blank placeholders.
+  const findRows = useMemo(
+    () => sortedRows.map(row => row.cells.slice(0, MAX_COLUMNS).filter(Boolean).join('\n')),
+    [sortedRows]
+  )
+
+  useLayoutEffect(() => {
+    const node = scrollRef.current
+
+    if (!node) {
+      return
+    }
+
+    return registerFindVirtualSource(node, {
+      revealRow: index => {
+        const offset = virtualizer.getOffsetForIndex(index, 'center')?.[0]
+
+        if (offset === undefined || node.querySelector(`tr[data-index="${index}"]`)) {
+          return
+        }
+
+        node.scrollTop = offset
+        // The browser reports the scroll a frame later; the walker needs the row's DOM now.
+        flushSync(() => node.dispatchEvent(new Event('scroll')))
+      },
+      rows: findRows
+    })
+  }, [findRows, virtualizer])
+
+  const { onKeyDown: onSelectAllKey, ref: selectAllRef, ...selectAllProps } = usePreviewSelectAll(text)
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    onSelectAllKey(event)
+
+    // The browser's End stops at the estimated height, short of the last row when rows wrap;
+    // this one keeps correcting until the measured last row is in view.
+    if (event.key === 'End' && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault()
+      virtualizer.scrollToIndex(sortedRows.length - 1, { align: 'end' })
+    }
+  }
 
   if (!table) {
     return (
@@ -137,12 +176,18 @@ export function DelimitedTablePreview({
       {/* The scroller itself takes focus, so arrows, Page Up/Down, Home and End scroll every loaded row. */}
       <div
         aria-label={copy.regionLabel(label)}
-        className="min-h-0 flex-1 overflow-auto"
+        className="min-h-0 flex-1 scroll-pl-12 scroll-pt-8 overflow-auto"
         data-owns-page-keys=""
+        data-selectable-text="true"
         data-table-scroller=""
-        ref={scrollRef}
+        onKeyDown={onKeyDown}
+        ref={node => {
+          scrollRef.current = node
+
+          return selectAllRef(node)
+        }}
         role="region"
-        tabIndex={0}
+        {...selectAllProps}
       >
         <table aria-rowcount={totalRows + 1} className="w-full border-collapse text-xs">
           <thead className="sticky top-0 z-10 bg-muted">
@@ -210,21 +255,23 @@ export function DelimitedTablePreview({
                   >
                     {row.id}
                   </th>
-                  {columns.map(column => (
-                    <td
-                      className={cn(
-                        'whitespace-pre-wrap border-b border-border/40 px-3 py-1 align-top',
-                        column.kind === 'number' && 'text-right tabular-nums'
-                      )}
-                      key={column.index}
-                    >
-                      <CellValue
-                        cell={row.cells[column.index] ?? null}
-                        emptyLabel={copy.emptyText}
-                        missingLabel={copy.missing}
-                      />
-                    </td>
-                  ))}
+                  {columns.map(column => {
+                    const cell = row.cells[column.index] ?? null
+
+                    return (
+                      <td
+                        className={cn(
+                          'whitespace-pre-wrap border-b border-border/40 px-3 py-1 align-top',
+                          column.kind === 'number' && 'text-right tabular-nums'
+                        )}
+                        data-find-row={cell ? item.index : undefined}
+                        key={column.index}
+                      >
+                        {/* A bare string child, so React replaces find's marks when the file reloads. */}
+                        {cell || <BlankCell cell={cell} emptyLabel={copy.emptyText} missingLabel={copy.missing} />}
+                      </td>
+                    )
+                  })}
                 </tr>
               )
             })}

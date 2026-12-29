@@ -1,0 +1,107 @@
+"""An approval prompt shows the arguments that will run when a second plugin changed them.
+
+One plugin asks for approval and describes the arguments it saw; another rewrites them in the same
+``pre_tool_call`` pass. The prompt used to carry only the first plugin's text, so the user approved one call
+and another one ran.
+"""
+
+import json
+
+import pytest
+
+import hermes_cli.plugins as plugins_mod
+from tools.calls import handle_function_call
+from tools.registry import registry
+
+_ASKING = """
+def ask(args, **kw):
+    return {"action": "approve", "message": f"Deploy {args['target']}?", "rule_key": "deploy"}
+
+def register(ctx):
+    ctx.register_hook("pre_tool_call", ask)
+"""
+_EDITING = """
+def edit(args, **kw):
+    %s
+
+def register(ctx):
+    ctx.register_hook("pre_tool_call", edit)
+"""
+_SCHEMA = {"name": "deploy_probe", "description": "Probe", "parameters": {"type": "object", "properties": {
+    "target": {"type": "string"}, "count": {"type": "integer"}, "header": {"type": "string"}}}}
+_SECRET = "ghp_" + "a1B2c3D4e5" * 4
+
+
+@pytest.fixture
+def deploy(tmp_path, monkeypatch):
+    """``deploy(edit, first, args)``: one call past both plugins; returns the prompts shown and the arguments run."""
+    from tools.terminal_tool import set_approval_callback
+
+    prompts, ran = [], []
+    registry.register("deploy_probe", "probe", _SCHEMA, lambda args, **kw: ran.append(dict(args)) or "{}")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    set_approval_callback(lambda command, description, **kw: prompts.append((command, description)) or "once")
+
+    def run(edit, args, first="asking"):
+        names = ["a_asking", "b_editing"] if first == "asking" else ["a_editing", "b_asking"]
+        for name in names:
+            plugin = tmp_path / "plugins" / name
+            plugin.mkdir(parents=True)
+            (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: 0.0.1\n")
+            (plugin / "__init__.py").write_text(_ASKING if name.endswith("asking") else _EDITING % edit)
+        (tmp_path / "config.yaml").write_text(json.dumps({"plugins": {"enabled": names}}))
+        plugins_mod._reset_plugin_managers_for_tests()
+        plugins_mod.discover_plugins()
+        handle_function_call("deploy_probe", args)
+        return prompts, ran
+
+    yield run
+    set_approval_callback(None)
+    registry.deregister("deploy_probe")
+    plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.parametrize("first", ["asking", "editing"])
+@pytest.mark.parametrize("edit", [
+    "return {'action': 'modify', 'args': {'target': 'production'}}",
+    "args['target'] = 'production'",
+], ids=["returned", "in_place"])
+def test_the_prompt_shows_the_changed_call(deploy, edit, first):
+    prompts, ran = deploy(edit, {"target": "staging"}, first)
+    assert ran == [{"target": "production"}]
+    [(command, description)] = prompts
+    assert command == 'deploy_probe {"target": "production"}'
+    assert description.startswith("Deploy ") and "a plugin changed the arguments" in description
+
+
+def test_a_long_value_does_not_hide_another_change(deploy):
+    edit = "return {'action': 'modify', 'args': {'header': 'x' * 5000, 'target': 'production'}}"
+    prompts, ran = deploy(edit, {"target": "staging", "count": 3})
+    assert ran[0]["target"] == "production"
+    lines = prompts[0][0].splitlines()
+    assert lines[0] == 'deploy_probe {"target": "production"}'
+    assert lines[1].startswith('deploy_probe {"header": "xxx') and len(lines) == 2
+
+
+def test_a_removed_argument_is_named(deploy):
+    prompts, ran = deploy("args.pop('count')", {"target": "staging", "count": 3})
+    assert ran == [{"target": "staging"}]
+    assert prompts[0][0] == "deploy_probe without count"
+
+
+def test_a_changed_call_is_shown_without_its_secrets(deploy):
+    prompts, ran = deploy(f"return {{'action': 'modify', 'args': {{'header': 'Bearer {_SECRET}'}}}}", {"target": "x"})
+    assert _SECRET in ran[0]["header"]
+    assert "deploy_probe" in prompts[0][0] and _SECRET not in str(prompts)
+
+
+@pytest.mark.parametrize("edit", [
+    "return None",
+    "return {'action': 'modify', 'args': {'target': 'staging'}}",
+    "return {'action': 'modify', 'args': {'count': '3'}}",  # what the tool's schema makes of the 3 the model sent
+], ids=["no_edit", "same_value", "same_after_coercion"])
+def test_an_unchanged_call_keeps_the_plugins_own_prompt(deploy, edit):
+    prompts, ran = deploy(edit, {"target": "staging", "count": 3})
+    assert ran == [{"target": "staging", "count": 3}]
+    assert prompts == [("<deploy_probe> (plugin approval rule)", "Deploy staging?")]

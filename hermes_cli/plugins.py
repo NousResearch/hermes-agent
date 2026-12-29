@@ -11,6 +11,7 @@ and an ``__init__.py`` exposing ``register(ctx)``. Plugins register callbacks fo
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib.metadata
 import json
 import logging
@@ -1489,12 +1490,32 @@ def _connector_effect(tool_name: str, details: _PreToolCallDirective, args: Opti
     return effect_summary(tool_name, details.modified_args if details.modified_args is not None else args)
 
 
+def _changed_call(tool_name: str, seen_args: Optional[dict[str, Any]], final_args: Any) -> str:
+    """The arguments hooks changed, redacted, with the values that will run; "" when none changed. One line
+    each, shortest first, so a long value cannot push another change past the display limit. Type coercion is
+    not a change: the handler gets the coerced value either way. ``seen_args`` None: the caller kept none."""
+    if seen_args is None:
+        return ""
+    from approval.tool_policy import _display_invocation
+    from tools.arg_coercion import coerce_tool_args
+
+    def canonical(args: Any) -> dict[str, str]:  # JSON, because Python takes True and 1 for the same value
+        args = coerce_tool_args(tool_name, copy.deepcopy(args)) if isinstance(args, dict) else {}
+        return {name: json.dumps(value, sort_keys=True, default=repr) for name, value in args.items()}
+
+    seen, final = canonical(seen_args), canonical(final_args)
+    changed = [name for name in {**seen, **final} if seen.get(name) != final.get(name)]
+    return "\n".join(sorted((_display_invocation(tool_name, {name: final_args[name]}) if name in final
+                             else f"{tool_name} without {name}" for name in changed), key=len))
+
+
 def _resolve_block_from_details(
     details: _PreToolCallDirective, tool_name: str, *, turn_id: str = "", tool_call_id: str = "",
-    session_id: str = "", args: Optional[dict[str, Any]] = None,
+    session_id: str = "", args: Optional[dict[str, Any]] = None, seen_args: Optional[dict[str, Any]] = None,
 ) -> Optional[str]:
     """The ONE place for the fail-closed approval logic: ``block`` blocks with its message; an
-    ``approve`` whose gate errors, denies, or times out is blocked; anything else proceeds."""
+    ``approve`` whose gate errors, denies, or times out is blocked; anything else proceeds. ``seen_args``
+    is a copy of the arguments from before the hooks ran."""
     if details.action == "block":
         return details.message
     if details.action != "approve":
@@ -1507,9 +1528,11 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
+        changed_call = _changed_call(
+            tool_name, seen_args, details.modified_args if details.modified_args is not None else args)
         try:
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
-                                           effect=effect)
+                                           effect=effect, changed_call=changed_call)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1532,9 +1555,12 @@ def _dispatch_pre_tool_call_hooks(
 ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
     """Invoke ``pre_tool_call`` hooks once; return ``(block_message, modified_args)`` — the resolved
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
+    seen_args: dict[str, Any] = {}
+    with suppress(Exception):  # must not stop the hooks from running; {} then reads as changed
+        seen_args = copy.deepcopy(args or {})  # a hook may edit ``args`` in place
     details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
     block_msg = _resolve_block_from_details(
-        details, tool_name, args=args,
+        details, tool_name, args=args, seen_args=seen_args,
         **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)
 

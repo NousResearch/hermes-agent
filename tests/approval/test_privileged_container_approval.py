@@ -43,6 +43,8 @@ DESCRIPTION = "docker/podman run/create/exec --privileged (container with host-l
     # A start named in an earlier value does not hide the real one.
     "docker run --label note='docker run' --privileged alpine id",
     "docker run docker run --privileged",
+    "docker run --name mydocker run --privileged alpine id",
+    "docker --log-level warn compose --ansi never exec --privileged web sh",
     "bash -c 'docker run --privileged alpine id'",
     'ssh build-host "docker run --privileged alpine id"',
     # Values other than a plain false keep the option on.
@@ -61,7 +63,16 @@ def test_privileged_container_requires_approval(command):
     'docker run --privileged="false" alpine id',
     "docker run --privileged='0' alpine id",
     "docker run --name web --privileged=false; ls",
-    "(docker create --privileged=false alpine)",
+    "docker run --privileged=f alpine id",
+    "(docker run alpine --privileged=false)",
+    "docker run --name web --privileged=false&& ls",
+    "docker run --name web --privileged=false|cat",
+    "docker create alpine --privileged=false>id.txt",
+    "docker create alpine --privileged=false<in.txt",
+    'ssh build-host "docker run alpine --privileged=false"',
+    "ssh build-host 'docker run alpine --privileged=0'",
+    "ssh build-host 'docker run alpine --privileged=\"false\"'",
+    "echo `docker run alpine --privileged=false`",
     # The option of a later, unrelated command.
     "docker run --help | grep -- --privileged",
     "podman run --help | grep -- --privileged",
@@ -122,14 +133,19 @@ assert detect_dangerous_command(f"docker {flags}run {flags}alpine id")[0] is Fal
 many = "docker run --rm alpine true; " * 400
 assert detect_dangerous_command(many)[0] is False
 assert detect_dangerous_command(many + "docker run --privileged alpine id")[0] is True
-# A quoted text that names thousands of starts: each start must not re-read the rest of it. CPU time
-# of a four times longer text stays near four times (re-reading makes it about sixteen).
+# A quoted text that names thousands of starts, or option runs that look like one: no start may re-read
+# the rest of the text. CPU time of a four times longer text stays near four times (re-reading makes it
+# sixteen times or more).
 import time
-def spent(reps):
+def spent(line, reps):
     started = time.process_time()
-    assert detect_dangerous_command('echo "' + "docker run\\n" * reps + '"')[0] is False
+    assert detect_dangerous_command('echo "' + line * reps + '"')[0] is False
     return time.process_time() - started
-assert spent(8000) < 9 * spent(2000)
+for line, reps, limit in (("docker run\\n", 2000, 10), ("docker compose run web\\n", 1250, 10),
+                          ("podman --debug create x\\n", 1250, 10),
+                          # The older container rows re-read an option run once (about nine times here); twice is 40+.
+                          ("-a docker -b compose\\n", 285, 25)):
+    assert spent(line, 4 * reps) < limit * spent(line, reps), line
 '''
     env = {**os.environ, "PYTHONPATH": REPO_ROOT}
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60, cwd=REPO_ROOT, env=env)

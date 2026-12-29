@@ -673,6 +673,38 @@ class TestMediaDeliveryDefaultMode:
         assert [rel for rel in stores if delivered(rel)] == []
         assert [rel for rel in ordinary if not delivered(rel)] == []
 
+        # A folder listed for itself inside the home is the operator's choice, whatever the order.
+        for dirs in (["home", "home/.hermes/sessions"], ["home/.hermes/sessions", "home"]):
+            monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", os.pathsep.join(str(tmp_path / d) for d in dirs))
+            assert (delivered("sessions/a.json"), delivered("state.db")) == (True, False)
+        # A folder that holds only an agent's home, and a home that is a denied prefix itself.
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(hermes_dir / "profiles"))
+        assert (delivered("profiles/beta/state.db"), delivered("profiles/beta/notes.json")) == (False, True)
+        monkeypatch.setattr("gateway.platforms.base._MEDIA_DELIVERY_DENIED_PREFIXES", (str(hermes_dir),))
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
+        assert (delivered("state.db"), delivered("report.pdf")) == (False, True)
+
+    def test_an_allowed_folder_recognises_a_home_reached_through_a_link(self, tmp_path, monkeypatch):
+        """``HERMES_HOME`` is a link and the kanban home spells the same folder by its real path."""
+        self._patch_roots(monkeypatch)
+        real, link = tmp_path / "home" / "real", tmp_path / "link"
+        board = real / "kanban" / "boards" / "team-a" / "kanban.db"
+        board.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks not available here")
+        for path in (board, real / "state.db", real / "report.pdf"):
+            path.write_text("tok-TEST", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(link))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(real))
+        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", link)
+        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", link)
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
+        validate = BasePlatformAdapter.validate_media_delivery_path
+        assert [validate(str(p)) for p in (board, real / "state.db")] == [None, None]
+        assert validate(str(real / "report.pdf"))
+
     def test_denylist_blocks_google_token_default_mode(self, tmp_path, monkeypatch):
         """Integration credentials at the HERMES_HOME root (google_token.json)
         must never be deliverable, even though they aren't the historically

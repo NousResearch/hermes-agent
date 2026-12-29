@@ -138,3 +138,16 @@ def test_a_fallback_provider_keeps_its_own_billing_page():
     for result, surfaces in _terminal_results("openrouter", "https://openrouter.ai/api/v1", True, _CREDIT_BALANCE_400):
         assert "openrouter.ai" in result["billing_block"]["billing_url"]
         assert not any("claude.ai" in surface for surface in surfaces)
+
+
+@pytest.mark.parametrize("body,may_be_misread", [
+    pytest.param(_CREDIT_BALANCE_400, True, id="console-credit-error"),
+    pytest.param("You're out of extra usage. Add more at claude.ai/settings/usage and keep going.", False,
+                 id="subscription-wall"),
+])
+def test_console_credit_error_on_a_sign_in_names_the_possible_misread(body, may_be_misread):
+    """A Console key misread as OAuth gets Anthropic's Console credit error (#133856), which no top-up
+    fixes; a real subscription wall must not suggest a misread."""
+    for _, surfaces in _terminal_results("anthropic", "https://api.anthropic.com", True, body):
+        for surface in surfaces:
+            assert ("issues/133856" in surface) is may_be_misread

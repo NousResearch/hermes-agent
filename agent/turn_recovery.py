@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.billing_links import bills_claude_subscription
+from agent.billing_links import bills_claude_subscription, is_console_credit_wall
 from agent.compaction.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
 from agent.audio_eviction_policy import recover_audio_too_large
 from agent.image_replay import recover_replay_too_large
@@ -908,6 +908,7 @@ def _print_nonretryable_auth_guidance(
     if classified.reason == FailoverReason.billing and _print_billing_or_entitlement_guidance(
         agent, capability="model access", provider=provider, base_url=str(base_url),
         model=model, unverified=classified.billing_unverified,
+        console_credit_wall=is_console_credit_wall(classified),
     ):
         return
     if provider == "nous" and _print_nous_entitlement_guidance(agent, "Nous model access"):
@@ -1251,9 +1252,10 @@ def max_retries_exhausted_result(
             ))
         else:
             agent._emit_diagnostic_status(TerminalFailureText(f"❌ Billing or credits exhausted — {_final_summary}"))
-        _billing_kw = dict(
+        _billing_kw: dict[str, Any] = dict(
             capability="model access", provider=provider, base_url=str(base_url), model=model,
             unverified=classified.billing_unverified,
+            console_credit_wall=is_console_credit_wall(classified),
         )
         # A plan limit (usage-window 402) carries its own refusal line: no portal fetch, no second copy.
         if not (classified.error_context or {}).get("usage_window"):

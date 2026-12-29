@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.billing_links import (
-    bills_claude_subscription, is_claude_route,
+    ANTHROPIC_OAUTH_MISREAD_HINT, bills_claude_subscription, is_claude_route, is_console_credit_wall,
 )
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
@@ -527,7 +527,8 @@ def _is_nous_inference_route(provider: str, base_url: str) -> bool:
 
 
 def _billing_or_entitlement_message(
-    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False, oauth: bool = True
+    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False, oauth: bool = True,
+    console_credit_wall: bool = False,
 ) -> str:
     if _is_nous_inference_route(provider, base_url):
         return _nous_entitlement_message(capability, billing=True)
@@ -538,6 +539,8 @@ def _billing_or_entitlement_message(
     # Anthropic Pro/Max OAuth surfaces "extra usage" exhaustion as a hard 400 — "add credits"
     # does not apply. ``unverified`` (#82154): the same 400 is returned for a server-side
     # content-filter rejection, so hedge and name the other cause. An API key (not ``oauth``) has no subscription.
+    # ``console_credit_wall`` (#133856): the Console credit error on a sign-in may be a Console key misread
+    # as OAuth, so say so before anyone tops up. Conditional: a genuine OAuth login can get the same body.
     if oauth and is_claude_route(provider, base_url):
         switch = (
             "You can also switch to an Anthropic API key or another provider with "
@@ -562,6 +565,7 @@ def _billing_or_entitlement_message(
         return "\n".join([
             f"{provider_label} reported that your Claude subscription usage is exhausted for "
             f"{model_label} (included quota + extra-usage credits).",
+            *([ANTHROPIC_OAUTH_MISREAD_HINT] if console_credit_wall else []),
             "Options: wait for the billing cycle to reset, or add extra usage at https://claude.ai/settings/usage",
             switch,
         ])
@@ -660,7 +664,8 @@ def _billing_failure_result(
     if guidance is None and not (tuple(usage_window) + ("",))[0]:  # a window refusal is its own message: no portal fetch
         guidance = _billing_or_entitlement_message(
             capability="model access", provider=provider, base_url=str(base_url), model=model,
-            unverified=unverified, oauth=oauth)
+            unverified=unverified, oauth=oauth,
+            console_credit_wall=is_console_credit_wall(classified))
     usage_window_message, usage_window_resets_at, usage_limit = (tuple(usage_window) + (None, None, None))[:3]
     final = usage_window_message or (
         _billing_terminal_label(summary, unverified) + (f"\n\n{guidance}" if guidance else ""))
@@ -686,11 +691,13 @@ def _billing_failure_result(
 
 
 def _print_billing_or_entitlement_guidance(
-    agent, *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False
+    agent, *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False,
+    console_credit_wall: bool = False,
 ) -> bool:
     return _print_guidance(agent, _billing_or_entitlement_message(
         capability=capability, provider=provider, base_url=base_url, model=model,
         unverified=unverified, oauth=bills_claude_subscription(agent, base_url),
+        console_credit_wall=console_credit_wall,
     ))
 
 

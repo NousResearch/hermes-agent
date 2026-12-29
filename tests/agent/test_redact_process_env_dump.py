@@ -63,12 +63,41 @@ def test_process_env_lines_mask_secret_named_values(command):
     "if ! ps eww -p 34048; then ls; fi",
     "X='a b' ps eww -p 34048",
     "X=$(pgrep app) ps eww -p 34048",
+    # Redirections after a group, a label of ``case``.
+    "(ps eww) 2>&1",
+    "(sudo ps eww) 2>&1",
+    "((ps eww) 2>/dev/null) >&2",
+    "case $1 in\n  env) ps eww -p 34048 ;;\nesac",
+    # A here-document that feeds a shell is a script, also through a pipe, behind sudo or in another script.
+    "ssh host <<'EOF'\nps eww -p 1\nEOF",
+    "bash <<EOF\nsudo ps eww -p 1\nEOF",
+    "sudo /bin/sh -s 2>&1 <<EOF\nps eww -p 1\nEOF",
+    "sudo -i <<EOF\nps eww -p 1\nEOF",
+    "sudo -u app -s <<EOF\nps eww -p 1\nEOF",
+    'echo \\"start\\"; ps eww -p 1; echo "done"',
+    "cat <<EOF | ssh host bash\nps eww -p 1\nEOF",
+    "ssh host <<'EOF'\nsudo bash <<'IN'\nps eww -p 1\nIN\nEOF",
+    "bash <<A\nbash <<B\nbash <<C\nbash <<D\nbash <<E\nps eww\nE\nD\nC\nB\nA",
+    "bash <<EOF\necho it's\nEOF\nps eww -p 1",
+    "cat <<A > a.txt; bash <<B\nit's\nA\nps eww -p 1\nB",
+    # ``<<word`` in a comment, in arithmetic or in quotes opens no here-document.
+    "ls # feeds it via <<EOF\nps eww -p 1\nEOF",
+    "echo $((1<<n))\nps eww -p 1\nn",
+    "let x=1<<n\nps eww -p 1\nn",
+    "echo '<<EOF'\nps eww -p 1\nEOF",
+    "cat <<EOF > a.txt\nx\nEOF\nls\nps eww -p 1\nEOF",
 ])
 def test_one_line_ps_environment_masks_secret_named_values(command):
     line = f"/usr/bin/python3 -m app serve HOME=/srv/app APP_BASIC_AUTH_PASSWORD={PASSWORD} APP_BASIC_AUTH_SECRET={SECRET} XPC_SERVICE_NAME=0\n"
     out = redact_terminal_output(line, command)
     assert PASSWORD not in out
     assert SECRET not in out
+
+
+def test_deeply_nested_shell_scripts_are_still_read():
+    depth = range(1500)
+    command = "\n".join([*(f"bash <<E{n}" for n in depth), "ps eww -p 1", *(f"E{n}" for n in reversed(depth))])
+    assert PASSWORD not in redact_terminal_output(f"app serve APP_BASIC_AUTH_PASSWORD={PASSWORD} XPC_SERVICE_NAME=0\n", command)
 
 
 def test_combined_macos_flags_print_the_environment():
@@ -96,6 +125,8 @@ def test_combined_macos_flags_print_the_environment():
     "echo done # note; env",
     "env&>snapshot.txt; cat snapshot.txt",
     "sudo grep -a PASSWORD /proc/1234/environ",
+    "sudo sh <<EOF\ncat /proc/1/environ | tr '\\0' '\\n'\nEOF",
+    "cat <(cat /proc/self/environ)",
     # The shell's own process, its last background job, every process, a thread, other lookups of the id.
     "cat /proc/$$/environ | tr '\\0' '\\n'",
     "cat /proc/$!/environ",
@@ -125,6 +156,12 @@ def test_process_environment_is_redacted_exactly_like_env(command):
     "cat ${ROOT}/proc/1/environ",
     # The name of a looked-up process is no flag letter.
     "ps -o pid,args -p $(pgrep node)",
+    'ps -u"$USER" -o pid,args && cat app.py', "ps -oUSER,PID && cat app.py",
+    # A here-document that feeds no shell is text, whatever it mentions.
+    "cat <<EOF > notes.md\nCheck /proc/1/environ\nEOF\ncat app.py",
+    "cat <<EOF > notes.md; bash run.sh; cat app.py\nCheck /proc/1/environ\nEOF",
+    "bash run.sh; cat <<EOF > notes.md; cat app.py\nCheck /proc/1/environ\nEOF",
+    "tee notes$((1+1)).md <<EOF > log.txt; cat app.py\nCheck /proc/1/environ\nEOF",
     # A search for the path, however the filter is invoked.
     "grep -rn /proc/self/environ", "grep -rn -A 3 /proc/self/environ", "git grep -n /proc/self/environ",
     "LANG=C grep -rn /proc/self/environ", "cd src\ngrep -rn /proc/self/environ",

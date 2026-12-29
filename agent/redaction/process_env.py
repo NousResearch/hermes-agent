@@ -17,6 +17,8 @@ _PROC_ENVIRON_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\d+|(?:thread-)?self|\$(?
 _WRAPPER_VALUE_OPTIONS = {"sudo": "ughpCDRTUrt", "doas": "uC"}
 # ``ps`` options that take a value: a column or user name (``-o user``) is no BSD flag letter.
 _PS_VALUE_OPTIONS = "opuUCgGtOkq"
+# Those that take one on Linux and macOS alike: the rest of ``-u"$USER"`` is a name (macOS ``-C`` takes none).
+_PS_ATTACHED_VALUE_RE = re.compile("[opuUgGtO]")
 # ``/proc/$(pgrep -f app | head -1)/environ``: the pipe splits the path over two pipeline segments.
 _PIPED_LOOKUP_RE = re.compile(r"(?<![\w./~}-])/proc/(?:\$\([^()]*[|;&][^()]*\)|`[^`]*[|;&][^`]*`)/environ(?![\w./-])")
 
@@ -38,7 +40,7 @@ def _ps_prints_environment(args: list[str]) -> bool:
         if value_next or arg.startswith("--"):
             value_next = False
         elif arg.startswith("-"):
-            if "E" in arg:
+            if "E" in _PS_ATTACHED_VALUE_RE.split(arg)[0]:
                 return True
             value_next = _value_is_next_word(arg, _PS_VALUE_OPTIONS)
         elif arg.isalpha() and "e" in arg:

@@ -124,6 +124,14 @@ def test_whole_line_pass_preserves_non_secret_and_code(line):
         "./run.sh |\n  rg PASSWORD",
         "./run.sh \\\n  | rg PASSWORD",
         "./run.sh | rg PASSWORD",
+        # A group's redirection, a label of ``case``, a here-document script: judged like the same command outside.
+        "(cat notes.txt) > copy.txt && sudo env",
+        "((cat notes.txt)) > copy.txt && sudo env",
+        "case $1 in\n  cat) sudo env ;;\nesac",
+        "ssh host <<'EOF'\ngrep -q root /etc/passwd\nsudo env\nEOF",
+        "cat <(env) notes.txt",
+        "tail -f <(env)",
+        "grep -vFf <(cut -d= -f1 .env.example | sort) .env",
         None,
     ],
 )
@@ -205,6 +213,24 @@ def test_program_output_masks_whole_line_secret(command):
         "egrep 'AUTH|TOKEN' scripts/publish.sh",
         "fgrep AUTH_ scripts/publish.sh",
         "mawk '/AUTH/' scripts/publish.sh",
+        "(cat .env.example) 2>&1",
+        "((cat demo.sh) 2>/dev/null) >&2",
+        "case $1 in\n  show) cat demo.sh ;;\nesac",
+        "ssh host <<'EOF'\ncat demo.sh\nEOF",
+        # An escaped quote ends no quote, unless none is left to close it (a Windows directory).
+        'grep -A2 "\\"a > b\\"" demo.sh',
+        'grep "a\\" | b" demo.sh',
+        'grep "a\\\\\\" | b" demo.sh',
+        'grep \\"version\\" demo.sh; echo "x"',
+        "grep it\\'s demo.sh; echo 'x'",
+        "sed s/\\)//g demo.sh",
+        "grep foo\\( demo.sh; (cat demo.sh) 2>&1",
+        'echo "a\\\\"; cat "demo.sh"',
+        'cd "C:\\srv\\" && cat demo.sh',
+        # The patterns or the program come from ``<(...)``, the text from the file.
+        "grep -f <(cut -d= -f1 names) demo.sh",
+        "grep --file <(cut -d= -f1 names) demo.sh",
+        "awk -f <(printf '{print}') demo.sh",
     ],
 )
 def test_file_a_reader_prints_stays_readable(command):
@@ -264,6 +290,28 @@ def test_shell_source_a_reader_prints_is_not_rewritten():
         "type README.md\npwsh -Command Get-Content -Path:.env",
         "cat README.md\n# the user's settings\ncat .env",
         "ssh host <<'EOF'\ncd /srv/app && cat .env\nEOF",
+        # Redirections after a group, however nested.
+        "(cat .env) 2>&1",
+        "(cd /srv/app && cat .env) 2>/dev/null",
+        "(cat .env) >&2",
+        "((cat .env) 2>&1)",
+        "((cat .env) 2>/dev/null) >&2",
+        "(cat .env) <> scratch.txt",
+        "(cat .env) <<< x",
+        "( (cat .env) 2>&1 ) | cat -n",
+        '(grep "(" .env) 2>&1',
+        "(cat $(ls -d app.py) .env) 2>&1",
+        "echo $(cd /srv/app; cat .env) done",
+        # A script fed to a shell, by the readers the loose reading does not know.
+        "ssh host <<'EOF'\nrg PASSWORD .env\nEOF",
+        "bash <<EOF\ngit show HEAD:.env\nEOF",
+        "rg x <(sort .env)",
+        # An escaped quote or parenthesis is an ordinary character.
+        'rg \\"KEY\\" .env; echo "ok"',
+        'echo \\"a\\"; git show HEAD:.env; echo "ok"',
+        "rg main\\) .env",
+        "echo it\\'s; git show HEAD:.env; echo 'ok'",
+        'rg \\" .env \\"',
     ],
 )
 def test_secret_file_read_by_any_reader_is_masked(command):

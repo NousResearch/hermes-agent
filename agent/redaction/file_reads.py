@@ -52,10 +52,11 @@ _GIT_READ_COMMANDS = {"show": _Reader(rev_paths=True), "grep": replace(_GREP, tr
 _PS_COLON_PARAM_RE = re.compile(r"-[A-Za-z]+:(.+)")
 # Not shlex: it mangles Windows paths (``C:\Users\...\.env``). Quotes, ``$(...)`` and backticks keep a word together; a
 # redirection operator is a token of its own wherever it stands (``cat a.txt>b.txt``, ``2>/dev/null cat a.txt``).
-# A quote that never closes (``sed "s/\"//g" .env``: backslash is no escape here) is dropped, not the words after it.
+# ``\"`` ends a double-quoted word only when no later quote can (``"C:\dir\"``). A quote that never closes is dropped, not
+# the words after it.
 _TOKEN_RE = re.compile(
     r"""(?P<fd>\d+|&)?(?P<op>>>?|<<<|<<-?|<(?!\())(?P<dup>&[\d-]*)?"""
-    r"""|(?:\$\(\([^()]*\)\)|\$\([^()]*\)|`[^`]*`|[<>]\(|[^\s'"<>&]|'[^']*'|"[^"]*")+""")
+    r"""|(?:\$\(\([^()]*\)\)|[$<>]\([^()]*\)|`[^`]*`|[<>]\(|\\[\\'"()]|[^\s'"<>&]|'[^']*'|"(?:[^"\\]|\\\\|\\"(?=[^"]*")|\\(?!\\|"(?=[^"]*")))*")+""")
 # ``--regexp`` / ``--expression`` / ``--file`` and their abbreviations give the pattern or program.
 _PROGRAM_LONG_RE = re.compile(r"--(?:reg\w*|exp\w*|file?)")
 
@@ -79,6 +80,13 @@ def _spec(words: list[str]) -> tuple[_Reader | None, list[str]]:
     return _GIT_READ_COMMANDS.get(words[at] if at < len(words) else ""), words[at + 1:]
 
 
+def _takes_program_file(words: list[str]) -> bool:
+    """``grep -f <(program) app.py``: the patterns come from ``<(...)``, the text still from the file. (Not asked
+    for ``<(a | b)``: the splitter cuts it at the pipe, so the file is not among these words.)"""
+    spec = _spec(words)[0]
+    return spec is not None and "f" in spec.program and bool(re.fullmatch(r"-\w*f|--file", words[-1]))
+
+
 def _redirections(segment: str) -> tuple[list[str], list[tuple[str, str]]]:
     """The words of ``segment`` without its redirections, and those as (kind, target): ``in`` a file read
     through stdin, ``err`` a file stderr is written to, and ``off`` when no file text can reach stdout: stdout
@@ -87,8 +95,8 @@ def _redirections(segment: str) -> tuple[list[str], list[tuple[str, str]]]:
     tokens = _TOKEN_RE.finditer(segment)
     for token in tokens:
         if token["op"] is None:
-            if token[0].startswith("<("):
-                moved.append(("off", token[0]))
+            if token[0].startswith("<(") and not (token[0].endswith(")") and _takes_program_file(words)):
+                moved += [("off", word) for word in (token[0], *token[0][2:].rstrip(")").split())]
             else:
                 words.append(token[0])
         elif token["dup"] in (None, "&"):  # not ``2>&1`` / ``>&-``: those move a stream, they name no file

@@ -106,6 +106,14 @@ def test_member_count_is_bounded_and_normal_bundles_extract_intact(monkeypatch):
     assert _extract(monkeypatch, list(normal.items())) == normal
 
 
+def test_archive_over_a_bound_is_refused_whole_and_one_at_the_bound_is_kept(monkeypatch):
+    cap = clawhub.ClawHubSource.ZIP_EXTRACT_MAX_MEMBERS
+    tiny = [(f"references/r{i}.md", "x") for i in range(cap)]
+    assert _extract(monkeypatch, [("SKILL.md", "# s")] + tiny) == {}
+    assert len(_extract(monkeypatch, tiny)) == cap
+    assert _extract(monkeypatch, [("SKILL.md", "# s")] + _inflating(clawhub.ClawHubSource.ZIP_DOWNLOAD_MAX_BYTES)) == {}
+
+
 def test_repeated_name_yields_the_entry_that_was_measured(monkeypatch):
     members = [("SKILL.md", "# s"), ("references/a.md", "x"), ("references/a.md", "a" * 600_000)]
     assert _extract(monkeypatch, members) == {"SKILL.md": "# s", "references/a.md": "x"}

@@ -29,7 +29,12 @@ def ask_spend(*, display_target: str, description: str) -> dict | None:
     if _bypass_honoured(approval_context._get_approval_mode()) or _nobody_to_ask():
         return None
     approval_callback, is_cli, is_gateway, is_ask = _presence()
-    return _human_decision(
+    result = _human_decision(
         _ACTION_GATE, command=display_target, description=description, pattern_key=SPEND_PATTERN_KEY,
         pattern_keys=[SPEND_PATTERN_KEY], session_key=get_current_session_key(), approval_callback=approval_callback,
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, kind="spend", once_only=True)
+    from agent.managed_worker import UNWATCHED_CAUSE  # health: allow PLC0415 -- agent imports the gate
+    # A chat's worker cannot see who is watching: its owner withdraws the card when nobody could answer it.
+    if result.get("outcome") == "cancelled" and UNWATCHED_CAUSE in str(result.get("message") or ""):
+        return None
+    return result

@@ -146,7 +146,15 @@ _NOT_STARTED = {
 
 def authorize(endpoint: str, arguments: dict[str, Any], gateway: Any, *, name: str, is_upscale: bool) -> None:
     """Price this submit and, when it is expensive or unpriced, ask the person. Raises ``Declined`` on anything but
-    a yes. Called once per job, ahead of the submit and its retries."""
+    a yes, and when the call was stopped meanwhile. Called once per job, ahead of the submit and its retries."""
+    _price_and_ask(endpoint, arguments, gateway, name=name, is_upscale=is_upscale)
+    from tools.context import call_abandoned, is_interrupted  # health: allow PLC0415 -- keeps plugin discovery light
+    abandoned = call_abandoned.get()
+    if is_interrupted() or (abandoned is not None and abandoned.is_set()):
+        raise Declined("Stopped before the video started, so nothing was charged. Do not retry it unless the user asks.", {})
+
+
+def _price_and_ask(endpoint: str, arguments: dict[str, Any], gateway: Any, *, name: str, is_upscale: bool) -> None:
     price = quote(endpoint, arguments, gateway)
     if price is None:
         return
@@ -169,6 +177,7 @@ def decline_upscale(exc: Declined) -> None:
     """Keep the finished clip and remember, for the result, that its upscale was turned down."""
     if (job := _job.get()) is not None:
         job.upscale_declined = str(exc)
+        job.prices.pop("upscale_price", None)  # never submitted, so it cost nothing
 
 
 def priced(generate: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:

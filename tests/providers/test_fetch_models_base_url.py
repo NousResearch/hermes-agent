@@ -1,10 +1,12 @@
 """Tests for ProviderProfile.fetch_models base_url override (issue #47009)."""
 
 import json
+from dataclasses import replace
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Thread
 from unittest.mock import patch, MagicMock
 
+from providers import get_provider_profile
 from providers.base import ProviderProfile
 
 
@@ -92,11 +94,10 @@ class TestCustomProviderBaseUrlPassthrough:
         """CustomProfile.fetch_models passes base_url to super()."""
         server, port = _start_server([{"id": "ollama-model"}])
         try:
-            from plugins.model_providers.custom import CustomProfile
-            profile = CustomProfile(
-                name="custom",
-                base_url="http://127.0.0.1:1",  # wrong port
-            )
+            # Discover the plugin on demand and leave the shared profile untouched.
+            custom = get_provider_profile("custom")
+            assert custom is not None
+            profile = replace(custom, base_url="http://127.0.0.1:1")  # wrong port
             result = profile.fetch_models(
                 api_key="",
                 base_url=f"http://127.0.0.1:{port}",

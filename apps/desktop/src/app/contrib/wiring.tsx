@@ -40,7 +40,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
-import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, pinSession, restoreWorktree } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
 import { $previewTarget } from '@/store/preview'
@@ -78,7 +78,10 @@ import {
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
-import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
+import { unpinSessionDurable } from '@/store/session-pin-sync'
+import type { SessionOwnerScope } from '@/store/session-request-router'
+import { sessionRowForOwner } from '@/store/session-row-owner'
+import { $sessionTiles, knownOwnerForSession, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -216,6 +219,7 @@ import {
   useOpenKeybindsListener,
   usePublishRestartPreviewServer
 } from './wiring-effects'
+import { resolveTogglePinRow } from './wiring-routing'
 
 // Surfaces (the four wired panes), the render context + WiredPane, and the
 // WiringActions/WiringApi contracts all live in sibling modules — this file is
@@ -1059,16 +1063,19 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   // Pin/unpin a session (keybind: the chat in front; chat header: main's own) —
   // pinned on the durable lineage-root id so it survives auto-compression.
-  const togglePin = useCallback((sessionId: null | string) => {
+  const togglePin = useCallback((sessionId: null | string, row?: SessionInfo, owner?: SessionOwnerScope) => {
     if (!sessionId) {
       return
     }
 
-    const session = ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))
+    // The clicked chat's own row: session ids are only unique per connection and profile, so an
+    // id-only lookup can act on a same-id copy listed from another owner (#92454). An owner the
+    // caller resolved that no loaded row carries stays a strict miss, never that copy (#148392).
+    const session = resolveTogglePinRow({ owner, row, sessionId, sessionRowForOwner })
     const pinId = session ? sessionPinId(session) : sessionId
 
-    if ($pinnedSessionIds.get().includes(pinId)) {
-      unpinSession(pinId)
+    if (session?.pinned === true || $pinnedSessionIds.get().includes(pinId)) {
+      unpinSessionDurable(pinId, session)
     } else {
       pinSession(pinId)
     }
@@ -1085,7 +1092,17 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     requestGateway,
     startFreshSession: startFreshSessionDraft,
     toggleCommandCenter,
-    toggleSelectedPin: () => togglePin($focusedStoredSessionId.get())
+    toggleSelectedPin: () => {
+      const focusedId = $focusedStoredSessionId.get()
+      // A tile's own route, else the chat's recorded owner: the focused chat decides between
+      // same-id rows, not whichever copy the merged list happens to hold first.
+      const owner = knownOwnerForSession(focusedId)
+      const focusedRow = focusedId
+        ? sessionRowForOwner(focusedId, typeof owner === 'string' ? { profile: owner } : owner)
+        : undefined
+
+      togglePin(focusedId, focusedRow, owner)
+    }
   })
 
   // Register the tab-strip "+" action (the generic renderer stays
@@ -1190,7 +1207,13 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     onSteerHidden: injectHiddenPrompt,
     onSubmit: submitText,
     onThreadMessagesChange: handleThreadMessagesChange,
-    onToggleSelectedPin: () => togglePin($selectedStoredSessionId.get()),
+    onToggleSelectedPin: session => {
+      const id = $selectedStoredSessionId.get()
+
+      // The open chat's recorded owner decides between same-id rows, exactly as the keybind does:
+      // without it the toggle's id-only lookup could unpin another owner's copy (#148392).
+      togglePin(id, session, knownOwnerForSession(id))
+    },
     onTranscribeAudio: transcribeVoiceAudio,
     onTriggerCronJob: jobId =>
       triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope)

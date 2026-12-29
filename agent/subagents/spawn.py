@@ -62,6 +62,7 @@ from agent.subagents.resumable import refused_start
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
     DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, child_role,
+    profile_tool_limits,
 )
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
@@ -276,6 +277,14 @@ def _build_child_agent(
     # route_cap_error judges a cap with the same rule (agent/subagents/toolsets.py::child_role).
     effective_role = child_role(toolsets or route_toolsets, orchestrator_enabled=_get_orchestrator_enabled(),
                                 child_depth=child_depth, max_spawn=max_spawn)
+    # A profile route: the child gets only what both the parent and that profile have. Read at every build, so a
+    # continued child follows the profile's current config.
+    limits = None
+    if profile_home is not None:
+        with delegated_profile_scope(profile_home):
+            limits = profile_tool_limits()
+        if not limits.may_delegate:
+            effective_role = "leaf"
 
     # One subagent_id shared by the progress callback, spawn_requested event and
     # the live registry; parent_id is set when THIS parent is itself a subagent.
@@ -289,7 +298,7 @@ def _build_child_agent(
     # A route's cap applies to a fresh spawn; a continued child keeps its own resolved toolsets. An empty cap was
     # already refused per task in resolve_task_routes (route_cap_error).
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(
-        parent_agent, toolsets or route_toolsets, effective_role)
+        parent_agent, toolsets or route_toolsets, effective_role, limits)
     child_prompt = _base_system_prompt(
         base_prompts, workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,

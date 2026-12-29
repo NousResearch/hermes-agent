@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import socket
 import threading
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -35,9 +37,11 @@ from tools.mcp.auth import (
 from tools.mcp.auth.flows import (
     _is_valid_cimd_url,
     _make_callback_handler,
+    _paste_callback_reader,
     _parse_redirect_query,
+    force_interactive_oauth,
 )
-from tools.mcp.auth.coordinator import get_manager
+from tools.mcp.auth.coordinator import build_provider_kwargs, get_manager
 from tools.mcp.connection import sdk_httpx
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
@@ -180,6 +184,75 @@ def test_oauth_callback_server_and_query_parsing() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _callback_status(port: int, query: str) -> int:
+    """Send *query* to the login's callback listener, waiting for the listener to come up."""
+    answers: list[int] = []
+
+    def answered() -> bool:
+        try:
+            answers.append(httpx.get(f"http://127.0.0.1:{port}/callback?{query}", timeout=5.0).status_code)
+        except httpx.ConnectError:
+            return False
+        return True
+
+    wait_until(answered, timeout=10.0, what="the callback listener")
+    return answers[-1]
+
+
+@pytest.mark.parametrize("forged", ["error=access_denied&state=forged", "code=evil&state=forged",
+                                    "error=access_denied", "code=evil&state=caf%C3%A9"])
+def test_cli_login_listener_ignores_foreign_state_until_real_redirect(hermes_home, monkeypatch, forged) -> None:
+    """Through the handlers a real login wires up: a redirect carrying another state (stray page, another
+    login, missing or non-ASCII value) gets 400 and does not end the flow; its own redirect completes it."""
+    monkeypatch.setattr("webbrowser.open", lambda *a, **k: False)
+    cfg: dict = {"cimd": False}
+    kwargs = build_provider_kwargs(cfg, HermesTokenStorage("probe", hermes_home=hermes_home.path), ssh_proxy_hint=False)
+
+    async def _login():
+        with force_interactive_oauth():
+            await kwargs["redirect_handler"]("http://as.example/authorize?response_type=code&state=st-real")
+            waiter = asyncio.ensure_future(kwargs["callback_handler"]())
+            assert await asyncio.to_thread(_callback_status, cfg["_resolved_port"], forged) == 400
+            assert not waiter.done()
+            assert await asyncio.to_thread(_callback_status, cfg["_resolved_port"], "code=good&state=st-real") == 200
+            return await asyncio.wait_for(waiter, timeout=10.0)
+
+    outcome = asyncio.run(_login())
+    assert (outcome.code, outcome.state) == ("good", "st-real")
+
+
+def test_card_sign_in_on_a_pinned_port_ignores_a_foreign_callback(hermes_home) -> None:
+    """A Desktop, TUI or chat-card sign-in with ``client_id`` and ``redirect_port`` uses the same listener."""
+    port = _pick_free_port()
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv:
+        oauth_srv.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = oauth_srv.config.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+        started = start_flow(str(hermes_home.path), "pinned", {
+            "url": mcp_srv.url, "auth": "oauth",
+            "oauth": {"client_id": oauth_srv.config.client_id, "redirect_port": port}},
+            reconnect_live=False, persist_config=False, url_timeout=15.0)
+        assert _callback_status(port, "error=access_denied&state=forged") == 400
+        _drive_browser_authorize(started["auth_url"])
+        status = lambda: poll_flow(started["session_id"], "pinned")["status"]
+        wait_until(lambda: status() in ("approved", "error"), timeout=15.0, what="the sign-in's outcome")
+        assert status() == "approved"
+
+
+def _pick_free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_paste_reader_skips_foreign_state_and_takes_matching_line(monkeypatch) -> None:
+    lines = "?error=access_denied&state=other\n?code=c-other&state=other\n?code=c-mine&state=mine\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO(lines))
+    result = {"auth_code": None, "state": None, "error": None, "iss": None}
+    _paste_callback_reader(result, threading.Lock(), expected_state="mine")
+    assert (result["auth_code"], result["state"], result["error"]) == ("c-mine", "mine", None)
 
 
 def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> None:

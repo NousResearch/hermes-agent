@@ -206,6 +206,12 @@ def env_uses_host_filesystem(env: object) -> bool:
     return getattr(env, "uses_host_filesystem", False) is True
 
 
+def env_device_home(env: object) -> str | None:
+    """The user's home when *env* is their own computer (``BaseEnvironment.device_home``), else None."""
+    home = getattr(env, "device_home", None)
+    return home if isinstance(home, str) else None
+
+
 # ---------------------------------------------------------------------------
 # BaseEnvironment
 # ---------------------------------------------------------------------------

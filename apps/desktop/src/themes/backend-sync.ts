@@ -9,7 +9,7 @@
  *      built-in does — Appearance, Cmd-K, `/skin` — with no per-surface wiring
  *      (`listAllThemes` merges this store).
  *   2. When asked to apply (an explicit change), requests the switch via
- *      `$pendingSkinApply`, which the ThemeProvider drains through `setTheme`.
+ *      `$pendingSkinApply`, which the ThemeProvider applies to that agent alone.
  *
  * `gateway.ready` seeds the baseline WITHOUT applying, so a fresh connect never
  * stomps the user's persisted desktop theme; only a genuine name change (Hermes

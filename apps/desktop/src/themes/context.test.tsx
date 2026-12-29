@@ -2,6 +2,9 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { $backendThemes, __resetBackendSkinSync, ingestBackendSkin } from './backend-sync'
@@ -61,10 +64,13 @@ describe('ThemeProvider ← backend skin sync', () => {
 
     act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true }))
 
-    // A different skin registered without apply (e.g. seeded on reconnect)
+    // Another agent's skin registered without apply (e.g. seeded on reconnect)
     // must not touch the painted theme.
     act(() =>
-      ingestBackendSkin({ name: 'forest', colors: { background: '#001100', ui_text: '#66ff66' } }, { apply: false })
+      ingestBackendSkin(
+        { name: 'forest', colors: { background: '#001100', ui_text: '#66ff66' } },
+        { apply: false, background: true, profile: 'work' }
+      )
     )
     expect(cssVar('--theme-foreground')).toBe('#ff9f0a')
   })
@@ -90,6 +96,75 @@ describe('ThemeProvider ← backend skin sync', () => {
 
     expect(cssVar('--theme-background-seed')).toBe('#000000')
     expect(skinPref.resolve('default')).toBe('bloomberg')
+  })
+})
+
+describe("an agent's own backend skin versus the window-wide pick", () => {
+  const forest = { name: 'forest', colors: { background: '#001100', ui_text: '#66ff66' } }
+  const painted = () => window.document.documentElement.dataset.hermesTheme
+
+  const show = (profile: string) => act(() => $activeGatewayProfile.set(profile))
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    __resetBackendSkinSync()
+    // A connected window follows the focused agent; without one it keeps the boot paint.
+    $connection.set({ mode: 'local', sharedPrimary: true } as HermesConnection)
+    $activeGatewayProfile.set('default')
+    ingestBackendSkin(forest, { apply: false, background: true, profile: 'work' })
+  })
+
+  afterEach(() => {
+    cleanup()
+    $activeGatewayProfile.set('default')
+    $connection.set(null)
+  })
+
+  const mount = () =>
+    render(
+      <ThemeProvider>
+        <div />
+      </ThemeProvider>
+    )
+
+  it('never turns a skin the gateway switched one agent to into a pick for the others', () => {
+    mount()
+
+    act(() => ingestBackendSkin({ name: 'default' }, { apply: true, profile: 'default' }))
+    show('work')
+    expect(painted()).toBe('forest')
+
+    act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true, profile: 'work' }))
+    expect(painted()).toBe('bloomberg')
+
+    show('default')
+    expect(painted()).toBe('nous')
+    expect(skinPref.stored('default')).toBeNull()
+  })
+
+  it('replaces a saved pick for the switched agent alone', () => {
+    skinPref.assign('default', 'everforest')
+    mount()
+    show('work')
+    expect(painted()).toBe('everforest')
+
+    act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true, profile: 'work' }))
+    expect(painted()).toBe('bloomberg')
+
+    show('default')
+    expect(painted()).toBe('everforest')
+  })
+
+  it('paints the agent skin over an inherited stock theme, never over its own pick', () => {
+    skinPref.assign('default', 'nous')
+    mount()
+    show('work')
+    expect(painted()).toBe('forest')
+
+    show('default')
+    skinPref.assign('work', 'nous')
+    show('work')
+    expect(painted()).toBe('nous')
   })
 })
 
@@ -512,7 +587,12 @@ it('repaints for a contributed theme, and hands readers nothing new when a tab r
   act(() => void stops.push(registry.register({ area: 'panes', id: 'session-tile:a', render: () => null })))
   expect(seen).toHaveLength(settled)
 
-  act(() => void stops.push(registry.register({ area: 'themes', data: { ...everforestTheme, name: 'plugin-skin' }, id: 'plugin-skin' })))
+  act(
+    () =>
+      void stops.push(
+        registry.register({ area: 'themes', data: { ...everforestTheme, name: 'plugin-skin' }, id: 'plugin-skin' })
+      )
+  )
   stops.forEach(stop => stop())
   expect((seen.at(-1) as ReturnType<typeof useTheme>).availableThemes.map(theme => theme.name)).toContain('plugin-skin')
 })

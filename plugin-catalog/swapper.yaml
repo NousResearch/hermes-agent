@@ -1,0 +1,18 @@
+name: swapper
+title: Swapper Finance
+repo: https://github.com/swapperfinance/swapper-toolkit
+sha: 9ddc087f4319bffb0589c7d01077e5c2be7b9070
+version: "0.1.0"
+description: "Fund a crypto wallet from Hermes, or add a deposit widget to your app, with Swapper Finance. Two skills: swapper-deposit builds a link to deposit.swapper.finance for the network, token and wallet you name, where you pay by card, crypto transfer or connected wallet; swapper-deposit-sdk helps developers add the Swapper deposit widget to a web app. Portable Agent Plugins v1 package (plugin.json + skills/), skills only: no plugin code, no MCP server, no hooks. Disclosure — the plugin never moves funds or asks for private keys: it shows the full link and you confirm the payment on the Swapper page. The agent opens the link in your browser with a shell command (open, xdg-open or start). The link gives Swapper the receiving wallet address, network and token, and carries Swapper's own integrator ID and utm_source=swapper-deposit, which show that the deposit came from this skill. The agent may read public network and token lists from swapper.finance. The developer skill installs @swapper-finance/deposit-sdk from npm in your project."
+maintainer: Swapper Finance
+tier: community
+category: tools
+docs_url: https://docs.swapper.finance
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -20,6 +20,7 @@ import shutil
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -310,6 +311,28 @@ class TestExposeCli:
         assert wrapper.read_bytes() == body.encode("utf-8")
         assert link.readlink() == root / "venv/bin/hermes-acp"
         assert not (directory / "hermes-agent").exists()
+
+    @posix_only
+    @pytest.mark.parametrize("create", [True, False])
+    def test_repairs_a_launcher_sudo_left_in_the_users_own_directory(self, fake_install, monkeypatch, create):
+        home, root = fake_install
+        wrapper = home / ".local/bin/hermes"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text(f'#!/bin/sh\nexec "{root}/venv/bin/hermes" "$@"\n', encoding="utf-8")
+        lstat = Path.lstat
+
+        def other_owner(path):
+            info = lstat(path)
+            if path != wrapper:
+                return info
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1, st_mtime_ns=info.st_mtime_ns)
+
+        monkeypatch.setattr(Path, "lstat", other_owner)
+
+        result = _launchers.expose_cli(create=create)
+
+        assert result["ok"] and "hermes" in result["written"], result
+        assert str(root / ".hermes/bin/hermes") in wrapper.read_text(encoding="utf-8")
 
     @posix_only
     @pytest.mark.parametrize("hermes", ["missing", "foreign"])

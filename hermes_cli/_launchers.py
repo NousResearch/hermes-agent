@@ -797,8 +797,9 @@ def _owns_launcher(target: Path, root: Path) -> bool:
     """Recognize our old source/venv launchers, never a mere mention in a comment."""
     try:
         # A system wrapper can dispatch to this install without being ours to replace.
+        # In a directory we own (~/.local/bin after one `sudo` run) every entry is.
         info = target.lstat()
-        if hasattr(os, "geteuid") and os.geteuid() not in (0, info.st_uid):
+        if hasattr(os, "geteuid") and os.geteuid() not in (0, info.st_uid, target.parent.stat().st_uid):
             return False
         if stat.S_ISLNK(info.st_mode):
             return target.resolve().is_relative_to(root)

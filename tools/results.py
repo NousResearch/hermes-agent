@@ -476,6 +476,12 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
                 if exclusive:
                     raise
                 if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    if mode == 0o600 and (current := path.stat().st_mode) & 0o077:
+                        # Saved before files were owner-only, or on Docker. Only ever tightened here.
+                        try:
+                            os.chmod(path, current & mode)
+                        except OSError as exc:  # a filesystem without modes: the saved result still counts
+                            logger.debug("Could not make %s owner-only: %s", path, exc)
                     # Renew before cleanup: this turn has not recorded its reference yet.
                     os.utime(path, None)
                     _prune_spillover_once()

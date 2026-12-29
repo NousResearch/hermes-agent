@@ -43,7 +43,6 @@ from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES, stalled_error_text
 from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import redact_child_result, redact_child_value, redact_completion_event
-from agent.subagents.steer_notice import MISSED_STEER_BESIDE
 
 logger = logging.getLogger(__name__)
 
@@ -1494,8 +1493,8 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
             **({"api_calls": result["api_calls"]} if result.get("api_calls") is not None else {}),
             "duration_seconds": result.get("duration_seconds", round(completed_at - dispatched_at, 2)),
             **{k: result[k] for k in _SCHEMA_KEYS if k in result},
-            # A schema-valid summary stays exact, so a late steer rides beside it (see ``_missed_steer_lines``).
-            **{k: result[k] for k in ("missed_steer", MISSED_STEER_BESIDE) if result.get(k)}}
+            # The late steer is a typed field beside the summary (see ``_missed_steer_lines``).
+            **({"missed_steer": result["missed_steer"]} if result.get("missed_steer") else {})}
     evt = {
         "type": "async_delegation", "delegation_id": record.get("delegation_id"),
         # session_key routes back to the originating gateway session; "" => CLI.

@@ -109,7 +109,6 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     light ? LIGHT_USER_DEVICE_SETTINGS_FILE : USER_DEVICE_SETTINGS_FILE
   )
   const settings = readUserDeviceSettings(settingsFile, defaultMode)
-  let mayAsk = settings.mayAsk !== false
   let facts: DeviceFacts | null = null
   const isWindows = process.platform === 'win32'
   const downloaded = lightToolsDir()
@@ -139,7 +138,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     }),
     agents: settings.agents,
     defaultMode,
-    mayAsk,
+    mayAsk: settings.mayAsk,
     run: runDeviceExec,
     shell: () => currentFacts().shellExecutable
   })
@@ -150,7 +149,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     agents: authority.agents,
     defaultMode,
     descriptor: currentFacts().descriptor,
-    ...(light ? {} : { mayAsk })
+    ...(light ? {} : { mayAsk: authority.mayAsk })
   })
 
   const broadcast = () => {
@@ -177,7 +176,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     }
   })
 
-  const save = (agents: Record<string, UserDeviceMode>, apply: () => void) => {
+  const save = (agents: Record<string, UserDeviceMode>, apply: () => void, mayAsk = authority.mayAsk) => {
     try {
       writeUserDeviceSettings(settingsFile, {
         deviceId: settings.deviceId,
@@ -318,16 +317,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
 
   // Desktop's one switch for all agents; Light never asks. A save that fails leaves it where it was.
   ipcMain.handle('hermes:user-device:set-may-ask', (_event, value: unknown) => {
-    if (!light && typeof value === 'boolean' && value !== mayAsk) {
-      mayAsk = value
-
-      try {
-        save(authority.agents, () => authority.setMayAsk(value))
-      } catch (error) {
-        mayAsk = !value
-        throw error
-      }
-
+    if (!light && typeof value === 'boolean' && value !== authority.mayAsk) {
+      save(authority.agents, () => authority.setMayAsk(value), value)
       rememberLog(`[user-device] remote agents may ask to use this computer: ${value}`)
     }
 

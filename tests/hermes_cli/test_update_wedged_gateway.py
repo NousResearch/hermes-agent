@@ -885,3 +885,30 @@ class TestLoopTickTcpWitness:
             gateway_cli.probe_gateway_loop_liveness(4346, home=tmp_path)
             == gateway_cli.GATEWAY_LOOP_UNKNOWN
         )
+
+    def test_infinite_tcp_port_falls_back_to_socket_contract(self, tmp_path):
+        """A JSON ``Infinity`` port raises OverflowError from ``int()`` and must not escape."""
+        write_loop_heartbeat(
+            pid=4347,
+            home=tmp_path,
+            extra={"loop_tick_socket": False, "loop_tick_tcp_port": float("inf")},
+        )
+        path = get_loop_heartbeat_path(tmp_path)
+        stamp = time.time() - 600.0
+        os.utime(path, (stamp, stamp))
+        assert (
+            gateway_cli.probe_gateway_loop_liveness(4347, home=tmp_path)
+            == gateway_cli.GATEWAY_LOOP_UNKNOWN
+        )
+
+
+class TestPidCoercion:
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf")])
+    def test_nonfinite_pid_is_rejected(self, value):
+        assert gateway_cli._positive_pid(value) is None
+
+    def test_runtime_state_nonfinite_pid_is_zero(self):
+        assert gateway_cli._runtime_state_pid({"pid": float("inf")}) == 0
+
+    def test_nonfinite_tcp_port_is_rejected(self):
+        assert gateway_cli._probe_loop_tick_tcp(float("inf")) is None

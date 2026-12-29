@@ -397,7 +397,7 @@ def _probe_loop_tick_tcp(port: int, timeout: float = 1.0) -> bool | None:
         port_num = int(port)
         if port_num <= 0 or port_num > 65535:
             return None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return _ping_loop_tick_witness(socket.AF_INET, ("127.0.0.1", port_num), timeout)
 
@@ -468,7 +468,7 @@ def probe_gateway_loop_liveness(
     tcp_port = payload.get("loop_tick_tcp_port")
     try:
         tcp_port_int = int(tcp_port) if tcp_port is not None else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         tcp_port_int = None
 
     if tcp_port_int is not None and tcp_port_int > 0:
@@ -1157,7 +1157,7 @@ def _positive_pid(value) -> int | None:
     """``int(value)`` when it parses and is > 0, else None."""
     try:
         pid = int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return pid if pid > 0 else None
 

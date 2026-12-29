@@ -157,8 +157,7 @@ class TestArmDisarm:
         monkeypatch.setenv(sw.ENV_STARTUP_WATCHDOG_TIMEOUT_S, "nan")
         handle = arm_startup_watchdog()
         assert handle is not None
-        time.sleep(1.0)
-        assert not exit_capture.fired.is_set()
+        assert not exit_capture.fired.wait(timeout=1.0)
         disarm_startup_watchdog()
 
     def test_disarm_prevents_fire(self, exit_capture):

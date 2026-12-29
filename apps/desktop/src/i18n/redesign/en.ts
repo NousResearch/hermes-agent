@@ -307,7 +307,7 @@ export const enRedesign: RedesignOverlay = {
       urlTitle: 'Machine URL',
       headersTitle: 'Extra connection headers',
       headersDesc:
-        'Sent with every HTTP and WebSocket request to this machine — for access proxies such as Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Values are stored as plain text in a file only your user account can read. Headers Hermes manages (Authorization, Cookie, Host…) are ignored.',
+        'Sent with every HTTP and WebSocket request to this machine — for access proxies such as Cloudflare Access (CF-Access-Client-Id / CF-Access-Client-Secret). Values are stored as plain text. Headers Hermes manages (Authorization, Cookie, Host…) are ignored.',
       duplicateUrl: (label: string) => `A connection to this machine URL already exists (“${label}”).`
     },
     managedUpdates: {

@@ -13,11 +13,15 @@ archive, a rotation publish — drops that entry and keeps the store live; the r
 refused (owner-side refusal, worker-side log line, and the exception a compaction attempt logs); and a
 refused APPEND stays sticky, because a lost append is lost transcript.
 """
+import errno
 import logging
+import time
+from types import SimpleNamespace
 
 import pytest
 
-from agent.runtime_session_store import WorkerPersistenceError
+from agent.runtime_session_store import WorkerPersistenceError, WorkerReceiptTimeout, WorkerStoreContention
+from agent.turn_facade_lease import LEASE_TTL_SECONDS, DurableTurnLease
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.workers import _compression, _context, _receipt
 from tests.persistence_sqlite.workers._runtime_worker import worker as worker  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
@@ -119,3 +123,189 @@ def test_the_payload_guard_names_the_unexpected_key(worker):
         store._apply('compression.lock.acquire', {'holder': 'h', 'ttl_seconds': 300.0, 'bogus_key': 1})
     assert refusal.value.reason == 'invalid_params'
     assert 'bogus_key' in (refusal.value.field or '') + (refusal.value.detail or '')
+
+
+def _busy_once(store, operation):
+    """The owner answers *operation*'s next send with the wire's busy-writer refusal, then serves normally.
+    Returns every ``(operation, sequence)`` sent from here on."""
+    owner, sent, busy = store.rpc, [], [True]
+
+    def rpc(method, **params):
+        sent.append((params['operation'], params['sequence']))
+        if busy and params['operation'] == operation:
+            busy.clear()
+            raise WorkerStoreContention('storage_unavailable')
+        return owner(method, **params)
+
+    store.rpc = rpc
+    return sent
+
+
+def _leave_a_stale_sidecar_pending(store, monkeypatch):
+    """A best-effort sidecar write meets a busy writer (entry kept) at an owner that will refuse its key."""
+    monkeypatch.setattr(_context, 'SIDECAR_KEYS', _STALE_SIDECAR_KEYS)
+    sent = _busy_once(store, 'session.sidecars')
+    with pytest.raises(WorkerStoreContention):
+        store.patch_session_model_config('owned', {'_fallback_probe_at': 1798040281.05})
+    assert [entry['operation'] for entry in store.journal['pending']] == ['session.sidecars']
+    return sent
+
+
+def test_a_released_sidecar_does_not_cost_the_next_lease_renewal(worker, monkeypatch):
+    """Busy, then refused: the refusal belongs to the sidecar, so the lease tick that replays it still renews."""
+    _, store = worker
+    assert store.try_acquire_session_turn_lease('owned', 'holder')
+    interrupts = []
+    agent = SimpleNamespace(session_id='owned', interrupt=lambda message, **kwargs: interrupts.append(message))
+    lease = DurableTurnLease(agent, store, 'owned', 'holder', expires_at=time.time() + LEASE_TTL_SECONDS)
+    lease.turn_active = True
+    sent = _leave_a_stale_sidecar_pending(store, monkeypatch)
+    before = lease._authority_deadline
+    assert lease.refresh_tick() is None
+    assert sent == [('session.sidecars', 2), ('session.sidecars', 2), ('turn.renew', 2)]
+    assert lease._authority_deadline > before and interrupts == []
+    store.append_messages_batch('owned', [{'role': 'assistant', 'content': 'final'}])
+    assert store.get_messages_as_conversation('owned')[-1]['content'] == 'final'
+
+
+def test_a_released_sidecar_does_not_cost_the_next_append(worker, monkeypatch):
+    """The required row reaches the owner at the sequence the refused sidecar gave back."""
+    _, store = worker
+    sent = _leave_a_stale_sidecar_pending(store, monkeypatch)
+    assert store.append_messages_batch('owned', [{'role': 'user', 'content': 'required'}]) == 1
+    assert sent == [('session.sidecars', 1), ('session.sidecars', 1), ('transcript.append', 1)]
+    assert [m['content'] for m in store.get_messages_as_conversation('owned')] == ['required']
+
+
+def test_a_released_sidecar_does_not_fail_the_end_of_turn_flush(worker, monkeypatch):
+    _, store = worker
+    _leave_a_stale_sidecar_pending(store, monkeypatch)
+    assert store.flush_token_counts() is True
+    assert store.failure is None and store.journal['pending'] == []
+
+
+def test_a_successor_starts_past_a_pending_sidecar_its_owner_refuses(worker, monkeypatch):
+    """Startup replay: the retired entry must not stop the store that inherits the outbox from opening."""
+    from agent.runtime_session_store import RuntimeSessionStore
+
+    _, store = worker
+    _leave_a_stale_sidecar_pending(store, monkeypatch)
+    store._outbox_owner.close()  # the first process died with the entry still journaled
+    successor = RuntimeSessionStore(store.rpc, store.scope, store.path.parent, {'compaction_prompt': True})
+    try:
+        assert successor.failure is None and successor.journal['pending'] == []
+        assert successor.append_messages_batch('owned', [{'role': 'user', 'content': 'resumed'}]) == 1
+        assert [m['content'] for m in successor.get_messages_as_conversation('owned')] == ['resumed']
+    finally:
+        successor.close()
+
+
+def test_a_replayed_append_the_owner_refuses_still_stops_the_next_write(worker, monkeypatch):
+    """The negative: a required entry refused on replay is lost transcript, so nothing may overtake it."""
+    _, store = worker
+    sent = _busy_once(store, 'transcript.append')
+    with pytest.raises(WorkerStoreContention):
+        store.append_messages_batch('owned', [{'role': 'user', 'content': 'first'}])
+
+    def refuse(holder, conn, sid, payload):
+        raise AuthorityRefusal('invalid_params', field='messages[0].content', detail='this owner refuses the shape')
+
+    monkeypatch.setattr(_receipt, '_worker_append', refuse)
+    for _ in range(2):
+        with pytest.raises(Exception, match='invalid_params'):
+            store.refresh_session_turn_lease('owned', 'holder')
+    assert sent == [('transcript.append', 1), ('transcript.append', 1)]  # the renewal was never sent
+    assert [entry['operation'] for entry in store.journal['pending']] == ['transcript.append']
+
+
+@pytest.mark.parametrize('failing_save', [1, 2], ids=['before-journaling', 'after-the-owner-committed'])
+def test_a_local_journal_error_that_reads_like_contention_stays_sticky(worker, monkeypatch, failing_save):
+    """An EIO whose pathname says ``busy`` is a local disk failure, not the owner's typed busy answer: the next
+    append must not run past the first."""
+    import utils
+
+    _, store = worker
+    real, saves = utils.atomic_write_bytes, []
+
+    def write(path, *args, **kwargs):
+        saves.append(path)
+        if len(saves) == failing_save:
+            raise OSError(errno.EIO, 'Input/output error', '/srv/busy-locked-host/pending.json')
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(utils, 'atomic_write_bytes', write)
+    with pytest.raises(OSError, match='busy-locked-host'):
+        store.append_messages_batch('owned', [{'role': 'user', 'content': 'first'}])
+    with pytest.raises(WorkerPersistenceError, match='busy-locked-host'):
+        store.append_messages_batch('owned', [{'role': 'assistant', 'content': 'second'}])
+    assert len(saves) == failing_save  # the second append touched neither the journal nor the owner
+    # An explicit recovery replays exactly what was journaled, and only then do later writes land.
+    assert len(store.retry_pending()) == failing_save - 1
+    store.append_messages_batch('owned', [{'role': 'assistant', 'content': 'third'}])
+    assert [m['content'] for m in store.get_messages_as_conversation('owned')] == ['first', 'third'][2 - failing_save:]
+
+
+def _compact(store, operation):
+    if operation == 'compression.archive':
+        return store.archive_and_compact('owned', [{'role': 'user', 'content': 'summary'}])
+    return store.publish_compression_child(parent_session_id='owned', child_session_id='child', source='cli',
+                                           compression_lock_holder='lease-1',
+                                           messages=[{'role': 'user', 'content': 'summary'}])
+
+
+@pytest.mark.parametrize('operation', ['compression.archive', 'compression.publish'])
+def test_a_compaction_refused_by_a_busy_owner_never_commits_after_its_caller_rolled_back(worker, operation):
+    """The caller restores the live transcript on this error. Replaying the entry later would replace that
+    transcript, or move the worker to a child session the agent does not know it is in."""
+    _, store = worker
+    store.append_messages_batch('owned', [{'role': 'user', 'content': 'history'}])
+    assert store.try_acquire_compression_lock('owned', 'lease-1')
+    sent = _busy_once(store, operation)
+    with pytest.raises(WorkerStoreContention):
+        _compact(store, operation)
+    assert store.failure is None and store.journal['pending'] == []
+    for text in ('kept', 'working'):
+        store.append_messages_batch('owned', [{'role': 'assistant', 'content': text}])
+    assert store.scope['session_id'] == 'owned'
+    assert [m['content'] for m in store.get_messages_as_conversation('owned')] == ['history', 'kept', 'working']
+    assert [op for op, _ in sent].count(operation) == 1
+
+
+@pytest.mark.parametrize('operation', ['compression.archive', 'compression.publish'])
+def test_a_busy_answer_after_an_unanswered_compaction_stays_sticky(worker, operation):
+    """The unanswered attempt may still commit, so neither dropping the entry nor writing past it is safe."""
+    _, store = worker
+    store.append_messages_batch('owned', [{'role': 'user', 'content': 'history'}])
+    owner, answers = store.rpc, [WorkerReceiptTimeout('no answer'), WorkerStoreContention('storage_unavailable')]
+
+    def rpc(method, **params):
+        if params['operation'] == operation and answers:
+            raise answers.pop(0)
+        return owner(method, **params)
+
+    store.rpc = rpc
+    with pytest.raises(WorkerStoreContention):
+        _compact(store, operation)
+    assert answers == [] and [entry['operation'] for entry in store.journal['pending']] == [operation]
+    with pytest.raises(WorkerPersistenceError, match='storage_unavailable'):
+        store.append_messages_batch('owned', [{'role': 'assistant', 'content': 'later'}])
+    assert [entry['operation'] for entry in store.journal['pending']] == [operation]
+
+
+def test_a_release_that_cannot_be_journaled_stops_later_writes(worker, monkeypatch):
+    """The sequence is only given back once the journal says so."""
+    import utils
+
+    _, store = worker
+    _leave_a_stale_sidecar_pending(store, monkeypatch)
+
+    def fail(path, *args, **kwargs):
+        raise OSError(errno.EIO, 'Input/output error', '/srv/busy-locked-host/pending.json')
+
+    with monkeypatch.context() as broken:
+        broken.setattr(utils, 'atomic_write_bytes', fail)
+        with pytest.raises(OSError, match='busy-locked-host'):
+            store.append_messages_batch('owned', [{'role': 'user', 'content': 'required'}])
+    with pytest.raises(WorkerPersistenceError, match='busy-locked-host'):
+        store.append_messages_batch('owned', [{'role': 'user', 'content': 'required'}])
+    assert [entry['operation'] for entry in store.journal['pending']] == ['session.sidecars']

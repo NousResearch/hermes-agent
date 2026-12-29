@@ -138,10 +138,11 @@ def test_failed_row_stamps_do_not_undo_the_compaction(start):
 
 def test_a_refused_archive_is_not_resent_or_followed_by_a_prompt(start):
     db, owner, store = start(CURRENT, legacy=True)  # an owner that breaks its own advertisement
-    with pytest.raises(AuthorityRefusal, match='invalid_params'):
+    with pytest.raises(WorkerPersistenceError, match='invalid_params'):
         _compact(store)
     assert owner.sent == ATOMIC
     assert _stored(db) == (['question'], 'OLD')
+    assert store.journal['pending'] == [] and store.failure is None  # released: the worker keeps saving
 
 
 def test_a_lost_reply_replays_the_same_entry_on_an_older_successor(start):

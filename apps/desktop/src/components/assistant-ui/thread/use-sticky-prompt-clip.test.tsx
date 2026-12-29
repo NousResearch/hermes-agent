@@ -576,7 +576,7 @@ it('suppresses the edge fade when the unobscured transcript space above the dock
   }
 })
 
-it('tracks inset shell origins, position-only pane moves, and Glass sash-drag freezes on the edge', () => {
+it('tracks inset shell origins, position-only pane moves, and Glass sash-drag freezes on the edge', async () => {
   const shell = window.document.createElement('div')
   shell.dataset.contribShell = ''
   const viewport = window.document.createElement('div')
@@ -603,13 +603,22 @@ it('tracks inset shell origins, position-only pane moves, and Glass sash-drag fr
 
   const frames = new Map<number, FrameRequestCallback>()
   let nextFrameId = 1
-  const Observer = class {
+  const resizeCallbacks: ResizeObserverCallback[] = []
+  const IntersectionStub = class {
     observe() {}
     unobserve() {}
     disconnect() {}
   }
-  vi.stubGlobal('IntersectionObserver', Observer)
-  vi.stubGlobal('ResizeObserver', Observer)
+  const ResizeStub = class {
+    constructor(callback: ResizeObserverCallback) {
+      resizeCallbacks.push(callback)
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', IntersectionStub)
+  vi.stubGlobal('ResizeObserver', ResizeStub)
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     const id = nextFrameId++
     frames.set(id, callback)
@@ -738,6 +747,28 @@ it('tracks inset shell origins, position-only pane moves, and Glass sash-drag fr
     endSashDrag()
     flushFrames()
     expect(glassEdge.style.getPropertyValue('--artwork-origin-x')).toBe('340px')
+
+    // Global navigation rail resize moves group + viewport together via ResizeObserver alone:
+    // stageOffsetX must stay 0px (no stale groupLeft drift) and the edge tracks the new origin.
+    treeGroup.style.setProperty('--artwork-origin-x', '320px')
+    treeGroupRect.mockReturnValue(rect(55, 600, 320))
+    glassViewportRect.mockReturnValue(rect(75, 500, 320))
+    glassPromptRect.mockReturnValue(rect(75, 90, 320))
+    void act(() => {
+      resizeCallbacks.forEach(cb => cb([{ target: glassViewport } as unknown as ResizeObserverEntry], {} as ResizeObserver))
+    })
+    flushFrames()
+    expect(glassEdge.style.getPropertyValue('--artwork-stage-offset-x')).toBe('0px')
+    expect(glassEdge.style.getPropertyValue('--artwork-origin-x')).toBe('320px')
+
+    // Switching Glass off switches immediately from window coords to inset-shell coords (320 - 12 = 308px).
+    window.document.documentElement.removeAttribute('data-hermes-glass')
+    window.document.documentElement.removeAttribute('data-hermes-glass-scope')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    flushFrames()
+    expect(glassEdge.style.getPropertyValue('--artwork-origin-x')).toBe('308px')
   } finally {
     window.document.documentElement.removeAttribute('data-hermes-glass')
     window.document.documentElement.removeAttribute('data-hermes-glass-scope')

@@ -441,7 +441,18 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     requestScrollFrame(viewport)
   }
 
-  const sizes = new ResizeObserver(schedule)
+  const scheduleWithShellOrigin = () => {
+    shellOriginDirty = true
+    schedule()
+  }
+
+  const sizes = new ResizeObserver(entries => {
+    if (entries.length === 0 || entries.some(entry => entry.target === viewport)) {
+      shellOriginDirty = true
+    }
+
+    schedule()
+  })
 
   const intersections = new IntersectionObserver(
     entries => {
@@ -464,21 +475,22 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
   sizes.observe(viewport)
   sizes.observe(content)
-  const scheduleWithShellOrigin = () => {
-    shellOriginDirty = true
-    schedule()
-  }
-
   viewport.addEventListener('scroll', schedule, { passive: true })
   window.addEventListener('resize', scheduleWithShellOrigin)
   window.visualViewport?.addEventListener('resize', scheduleWithShellOrigin)
   window.visualViewport?.addEventListener('scroll', scheduleWithShellOrigin)
+  const glassObserver = new MutationObserver(scheduleWithShellOrigin)
+  glassObserver.observe(document.documentElement, {
+    attributeFilter: ['data-hermes-glass', 'data-hermes-glass-scope'],
+    attributes: true
+  })
   const paneLayout = subscribePaneLayoutFrame(scheduleWithShellOrigin)
   const unsubscribeZoom = onBrowserZoomSettled(scheduleWithShellOrigin)
 
   const dispose = () => {
     intersections.disconnect()
     sizes.disconnect()
+    glassObserver.disconnect()
     viewport.removeEventListener('scroll', schedule)
     window.removeEventListener('resize', scheduleWithShellOrigin)
     window.visualViewport?.removeEventListener('resize', scheduleWithShellOrigin)

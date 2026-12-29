@@ -289,12 +289,13 @@ class VoiceMixer(discord.AudioSource):
 def decode_to_pcm(path: str, *, timeout: float = 30.0) -> Optional[bytes]:
     """Decode any audio file to 48 kHz / stereo / s16le PCM via ffmpeg; None on failure."""
     import subprocess
+    from speech.helper_env import media_helper_env
     try:
         proc = subprocess.run(
             [resolve_ffmpeg_executable(), "-y", "-loglevel", "error", "-i", path, "-f", "s16le",
              "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "pipe:1"],
             capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
-            check=False,
+            check=False, env=media_helper_env(),
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
         logger.warning("decode_to_pcm failed for %s: %s", path, e)

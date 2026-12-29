@@ -95,8 +95,10 @@ _MATRIX_VOICE_WAVEFORM_BINS = 30
 
 
 def _run_media_tool(cmd: list, *, timeout: int, text: bool = False):
-    """Run ffmpeg/ffprobe with captured output and no stdin."""
-    return subprocess.run(cmd, capture_output=True, text=text, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
+    """Run ffmpeg/ffprobe with captured output, no stdin and no Hermes credentials."""
+    from speech.helper_env import media_helper_env
+    return subprocess.run(cmd, capture_output=True, text=text, timeout=timeout, stdin=subprocess.DEVNULL, check=False,
+                          env=media_helper_env())
 
 
 def _matrix_voice_metadata_for_file(path: Path) -> dict[str, Any]:
@@ -105,9 +107,8 @@ def _matrix_voice_metadata_for_file(path: Path) -> dict[str, Any]:
     ffprobe = shutil.which("ffprobe")
     if ffprobe:
         try:
-            result = _run_media_tool(
-                [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of",
-                 "default=noprint_wrappers=1:nokey=1", str(path)], timeout=10, text=True)
+            result = _run_media_tool([ffprobe, "-v", "error", "-show_entries", "format=duration", "-of",
+                                      "default=noprint_wrappers=1:nokey=1", str(path)], timeout=10, text=True)
             if result.returncode == 0:
                 duration = float((result.stdout or "").strip() or 0)
                 if duration > 0:
@@ -117,8 +118,7 @@ def _matrix_voice_metadata_for_file(path: Path) -> dict[str, Any]:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
         try:
-            result = _run_media_tool(
-                [ffmpeg, "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], timeout=15)
+            result = _run_media_tool([ffmpeg, "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], timeout=15)
             if result.returncode == 0 and result.stdout:
                 samples = array.array("h")
                 samples.frombytes(result.stdout)

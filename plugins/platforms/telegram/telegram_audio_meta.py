@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 from typing import Any, Optional
 
+from speech.helper_env import media_helper_env
+
 logger = logging.getLogger(__name__)
 
 
@@ -49,7 +51,8 @@ def _probe_voice_duration_seconds(path: str) -> Optional[int]:
         if shutil.which("ffprobe"):
             proc = subprocess.run(
                 ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False)
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False,
+                env=media_helper_env())
             if proc.returncode == 0:
                 return _coerce_duration_seconds(proc.stdout.strip())
     except Exception:
@@ -69,7 +72,7 @@ def audio_player_fields(path: str) -> dict[str, str]:
             ["ffprobe", "-v", "error", "-show_entries", "format_tags=artist,title:stream=codec_type",
              "-of", "json", path],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=10, check=False)
+            timeout=10, check=False, env=media_helper_env())
         blob = json.loads(proc.stdout or "{}") if proc.returncode == 0 else {}
     except (OSError, subprocess.SubprocessError, ValueError):
         logger.debug("[Telegram] audio tag probe failed for %s", path, exc_info=True)
@@ -108,7 +111,8 @@ def fit_thumbnail_jpeg(path: str, *, seek: Optional[int] = None, prefix: str = "
         ok = subprocess.run(
             ["ffmpeg", "-y", *seek_args, "-i", path, "-an", "-frames:v", "1",
              "-vf", "scale=320:320:force_original_aspect_ratio=decrease", "-q:v", "6", out],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False).returncode == 0
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False,
+            env=media_helper_env()).returncode == 0
         if ok and os.path.getsize(out):
             return out
     except (OSError, subprocess.SubprocessError):
@@ -135,7 +139,8 @@ def _probe_video_geometry(path: str) -> dict[str, int]:
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
              "-show_entries", "stream=width,height", "-show_entries", "format=duration",
              "-of", "json", path],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, check=False)
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, check=False,
+            env=media_helper_env())
         if proc.returncode != 0:
             return {}
         blob = json.loads(proc.stdout or "{}")

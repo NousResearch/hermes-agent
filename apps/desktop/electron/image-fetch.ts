@@ -1,24 +1,27 @@
-import http from "node:http";
-import https from "node:https";
+import http from 'node:http'
+import https from 'node:https'
+
+import { ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES, DEFAULT_FETCH_TIMEOUT_MS } from './hardening'
 
 /**
  * Upper bound on an image fetched from a remote URL in the desktop main process.
- * A chat image is normally a few hundred kilobytes; 32 MiB leaves room for large
- * screenshots and generated images without letting a URL exhaust main-process memory.
+ * The same limit as an attachment, so an upscaled or print-size image still saves.
  */
-export const IMAGE_FETCH_MAX_BYTES = 32 * 1024 * 1024;
+export const IMAGE_FETCH_MAX_BYTES = ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES
 
-/** How long the main process waits for headers and the full body. */
-export const IMAGE_FETCH_TIMEOUT_MS = 30_000;
+/** The whole download. Long, because a big image on a slow line is not a fault. */
+export const IMAGE_FETCH_TIMEOUT_MS = 10 * 60_000
 
 export interface ImageFetchOptions {
-  maxBytes?: number;
-  timeoutMs?: number;
+  maxBytes?: number
+  timeoutMs?: number
+  /** No data for this long ends the download early. */
+  idleTimeoutMs?: number
 }
 
 export interface FetchedImage {
-  buffer: Buffer;
-  mimeType: string;
+  buffer: Buffer
+  mimeType: string
 }
 
 /**
@@ -29,87 +32,83 @@ export interface FetchedImage {
  * wait forever. Content-Length is checked before the body is read when present;
  * the streaming counter covers chunked responses and lying headers.
  */
-export function fetchImageUrl(
-  rawUrl: string,
-  options: ImageFetchOptions = {},
-): Promise<FetchedImage> {
-  const maxBytes = options.maxBytes ?? IMAGE_FETCH_MAX_BYTES;
-  const timeoutMs = options.timeoutMs ?? IMAGE_FETCH_TIMEOUT_MS;
+export function fetchImageUrl(rawUrl: string, options: ImageFetchOptions = {}): Promise<FetchedImage> {
+  const maxBytes = options.maxBytes ?? IMAGE_FETCH_MAX_BYTES
+  const timeoutMs = options.timeoutMs ?? IMAGE_FETCH_TIMEOUT_MS
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
 
-  let parsed: URL;
+  let parsed: URL
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(rawUrl)
   } catch {
-    return Promise.reject(new Error("Invalid image URL: " + rawUrl));
+    return Promise.reject(new Error('Invalid image URL: ' + rawUrl))
   }
 
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return Promise.reject(
-      new Error("Unsupported image URL scheme: " + parsed.protocol),
-    );
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return Promise.reject(new Error('Unsupported image URL scheme: ' + parsed.protocol))
   }
 
-  const client = parsed.protocol === "https:" ? https : http;
+  const client = parsed.protocol === 'https:' ? https : http
 
   return new Promise((resolve, reject) => {
-    let settled = false;
+    let settled = false
     const fail = (error: Error) => {
       if (settled) {
-        return;
+        return
       }
-      settled = true;
-      clearTimeout(deadline);
-      reject(error);
-    };
+      settled = true
+      clearTimeout(deadline)
+      reject(error)
+    }
 
-    const req = client.get(parsed, (res) => {
-      const status = res.statusCode || 500;
+    const req = client.get(parsed, res => {
+      const status = res.statusCode || 500
       if (status >= 400) {
-        fail(new Error("Failed to fetch " + rawUrl + ": " + status));
-        req.destroy();
-        return;
+        fail(new Error('Failed to fetch ' + rawUrl + ': ' + status))
+        req.destroy()
+        return
       }
 
-      const declared = Number(res.headers["content-length"] || 0);
+      const declared = Number(res.headers['content-length'] || 0)
       if (Number.isFinite(declared) && declared > maxBytes) {
-        fail(new Error("Image is larger than " + maxBytes + " bytes"));
-        req.destroy();
-        return;
+        fail(new Error('Image is larger than ' + maxBytes + ' bytes'))
+        req.destroy()
+        return
       }
 
-      const chunks: Buffer[] = [];
-      let total = 0;
-      res.on("error", fail);
-      res.on("data", (chunk: Buffer) => {
-        total += chunk.length;
+      const chunks: Buffer[] = []
+      let total = 0
+      res.on('error', fail)
+      res.on('data', (chunk: Buffer) => {
+        total += chunk.length
         if (total > maxBytes) {
-          fail(new Error("Image is larger than " + maxBytes + " bytes"));
-          res.destroy();
-          req.destroy();
-          return;
+          fail(new Error('Image is larger than ' + maxBytes + ' bytes'))
+          res.destroy()
+          req.destroy()
+          return
         }
-        chunks.push(chunk);
-      });
-      res.on("end", () => {
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
         if (settled) {
-          return;
+          return
         }
-        settled = true;
-        clearTimeout(deadline);
+        settled = true
+        clearTimeout(deadline)
         resolve({
           buffer: Buffer.concat(chunks),
-          mimeType: String(
-            res.headers["content-type"] || "application/octet-stream",
-          ),
-        });
-      });
-    });
+          mimeType: String(res.headers['content-type'] || 'application/octet-stream')
+        })
+      })
+    })
 
+    const timeOut = (ms: number) => {
+      fail(new Error('Image fetch timed out after ' + ms + 'ms'))
+      req.destroy()
+    }
     // Socket inactivity resets with every chunk. Bound the entire transfer.
-    const deadline = setTimeout(() => {
-      fail(new Error("Image fetch timed out after " + timeoutMs + "ms"));
-      req.destroy();
-    }, timeoutMs);
-    req.on("error", fail);
-  });
+    const deadline = setTimeout(() => timeOut(timeoutMs), timeoutMs)
+    req.setTimeout(idleTimeoutMs, () => timeOut(idleTimeoutMs))
+    req.on('error', fail)
+  })
 }

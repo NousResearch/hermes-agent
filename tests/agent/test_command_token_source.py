@@ -8,8 +8,9 @@ behaviours that make the feature work:
   string, so a long session never sends a stale token;
 * the token is cached until shortly before expiry, so the command is not run
   once per request;
-* a failure never leaks the helper's output or the command string, either of
-  which can contain a credential.
+* a failure never leaks the helper's stdout or the command string, either of
+  which can contain a credential; the helper's stderr (its own reason) is shown,
+  redacted and bounded.
 """
 
 from __future__ import annotations
@@ -93,15 +94,60 @@ class TestMinting:
 
 
 class TestNoCredentialLeak:
-    def test_failure_message_excludes_command_output(self):
-        """A failing auth helper may print a token — it must not be surfaced."""
+    def test_failure_message_excludes_stdout(self):
+        """stdout is where a helper prints the token: a failure must never surface it."""
         source = CommandTokenSource(
-            "printf 'SENTINEL-SECRET'; printf 'stderr-SENTINEL' >&2; exit 1",
+            "printf 'SENTINEL-SECRET'; printf 'stderr reason' >&2; exit 1",
             "dbx",
         )
         with pytest.raises(CommandTokenError) as excinfo:
             source()
-        assert "SENTINEL" not in str(excinfo.value)
+        assert "SENTINEL-SECRET" not in str(excinfo.value)
+
+    def test_credential_shapes_on_stderr_are_redacted(self):
+        """stderr is shown, but a helper that logs a bearer there must not leak it."""
+        leaked = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
+        source = CommandTokenSource(f"echo 'Authorization: Bearer {leaked}' >&2; exit 1", "dbx")
+        with pytest.raises(CommandTokenError) as excinfo:
+            source()
+        assert leaked not in str(excinfo.value)
+
+
+class TestFailureReason:
+    """A failed helper's stderr says why (expired session, unreachable IdP); the error must carry it
+    rather than a generic "run it manually", which a desktop or gateway user cannot act on."""
+
+    def test_stderr_is_surfaced(self):
+        source = CommandTokenSource(
+            "echo 'auth-cli: refresh token expired, run auth-cli login' >&2; exit 1", "gateway",
+        )
+        with pytest.raises(CommandTokenError) as excinfo:
+            source()
+        message = str(excinfo.value)
+        assert message == "key_cmd for provider 'gateway' exited 1: auth-cli: refresh token expired, run auth-cli login"
+
+    def test_silent_failure_keeps_the_generic_hint(self):
+        with pytest.raises(CommandTokenError, match="manually to see why"):
+            CommandTokenSource("exit 2", "dbx")()
+
+    def test_long_stderr_keeps_the_last_lines_and_is_bounded(self):
+        source = CommandTokenSource(
+            "for i in $(seq 1 400); do echo \"progress line $i\" >&2; done; "
+            "echo 'final verdict: refresh token expired' >&2; exit 1",
+            "dbx",
+        )
+        with pytest.raises(CommandTokenError) as excinfo:
+            source()
+        message = str(excinfo.value)
+        assert message.endswith("final verdict: refresh token expired")
+        assert "progress line 1\n" not in message
+        assert len(message) < 600
+
+    def test_ansi_escapes_are_stripped(self):
+        source = CommandTokenSource("printf '\\033[31mboom\\033[0m\\n' >&2; exit 1", "dbx")
+        with pytest.raises(CommandTokenError) as excinfo:
+            source()
+        assert str(excinfo.value).endswith(": boom")
 
 
 class TestCaching:

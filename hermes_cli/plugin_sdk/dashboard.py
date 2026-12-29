@@ -170,7 +170,9 @@ class _Activation:
     def context(self) -> "_ScopedContext":
         from hermes_cli.plugins_context import PluginContext
 
-        return _ScopedContext(PluginContext(_with_declared_env(self.manifest), self.manager), self.entered)
+        ctx = PluginContext(_with_declared_env(self.manifest), self.manager)
+        ctx.policy.serves_dashboard = True
+        return _ScopedContext(ctx, self.entered)
 
     def reconcile_platforms(self, *, wait: bool) -> None:
         """Have the gateway serving this profile apply this plugin's platform changes; no gateway, no-op."""

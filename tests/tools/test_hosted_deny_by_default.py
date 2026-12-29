@@ -156,6 +156,7 @@ def test_every_agent_loop_route_is_refused_before_its_executor(tmp_path, monkeyp
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
+    agent._memory_provider_tool_names = {"provider_recall"}
     agent._todo_store = MagicMock()
     reached = []
     monkeypatch.setattr(catalog, "search", lambda *a, **k: reached.append("catalog") or {})
@@ -178,6 +179,7 @@ def test_a_local_agent_loop_still_reaches_every_executor(tmp_path):
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
+    agent._memory_provider_tool_names = {"provider_recall"}
     messages: list[dict] = []
     with bind_state(_local_scope()):
         te.execute_tool_calls_sequential(agent, SimpleNamespace(tool_calls=[_call("c1", "provider_recall")]),
@@ -186,23 +188,29 @@ def test_a_local_agent_loop_still_reaches_every_executor(tmp_path):
     assert "HOST-PROVIDER-PRIVATE" in messages[0]["content"]
 
 
-def test_the_inline_executor_table_refuses_on_its_own(monkeypatch):
-    """Callers that use the inline table directly (outside the loop) meet the same allowlist."""
+@pytest.mark.parametrize("path", ["sequential", "concurrent"])
+def test_inline_connection_tools_are_refused_at_the_one_chokepoint(tmp_path, monkeypatch, path):
+    """The inline table holds no second allowlist: the connection tools reach it only through
+    ``_dispatch_authorized_once``, which refuses them on both execution paths before the host."""
     import tools.connectors.catalog_tool as catalog
     import tools.connectors.tool as connector
-    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+    from agent import tool_executor as te
 
     reached = []
     monkeypatch.setattr(catalog, "search", lambda *a, **k: reached.append("host catalog") or {})
     monkeypatch.setattr(connector, "run_mcp_operation", lambda *a, **k: reached.append(a) or "{}")
-    agent = SimpleNamespace(session_id="s", platform="desktop", connection_callback=lambda x: None,
-                            enabled_toolsets=None, _memory_store=None, _memory_manager=None)
+    agent = _make_agent(tmp_path)
+    agent.connection_callback = lambda x: reached.append("callback")
+    calls = [_call("c1", "manage_catalog", {"action": "search"}),
+             _call("c2", "manage_connections", {"action": "install", "connectors": [{"name": "linear", "mcp": True}]}),
+             _call("c3", "setup_mcp", {"server": "linear"})]
+    messages: list[dict] = []
+    run = te.execute_tool_calls_sequential if path == "sequential" else te.execute_tool_calls_concurrent
     with bind_state(A):
-        for name, args in (("manage_catalog", {"action": "search"}),
-                           ("manage_connections", {"action": "install", "connectors": [{"name": "linear", "mcp": True}]}),
-                           ("setup_mcp", {"server": "linear"})):
-            result = INLINE_TOOL_EXECUTORS[name](agent, args, InlineToolContext("t"))
-            assert "not available to a hosted agent" in result, (name, result)
+        run(agent, SimpleNamespace(tool_calls=calls), messages, "task")
+    assert [m["tool_call_id"] for m in messages] == ["c1", "c2", "c3"]
+    for message in messages:
+        assert "not available to a hosted agent" in message["content"], message
     assert not reached, f"an inline executor reached the host: {reached}"
 
 

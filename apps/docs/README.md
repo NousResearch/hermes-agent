@@ -143,6 +143,10 @@ uv run --no-project --with ruamel.yaml node scripts/prepare-catalogs.mjs --input
 ```
 
 It writes `.cache/catalogs` only when all nine feeds pass `scripts/validate-feeds.mjs`.
+The index builder, deploy gate, feed check and freshness watchdog share
+`scripts/ci/skills-index-policy.json`. Hermes refuses skills.sh and ClawHub completely, so the
+index builder does not crawl them, and publication removes their rows from a reused snapshot
+before generating any feeds, including the `skills-index.json` mirrored for clients.
 
 `public/api` also contains machine-consumed catalogs. The repository retains
 `website/static/api/model-catalog.json` for released clients whose fallback URL

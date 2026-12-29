@@ -62,6 +62,7 @@ class QueuedEvent:
     route_name: str
     event_type: str
     prompt: str
+    render: Optional[Callable[[int], str]] = None  # the same prompt held to a character limit
 
 
 @dataclass
@@ -173,6 +174,17 @@ class CronEventBatcher:
             self._settle(key, batch)
 
 
+def _share_one_limit(events: list[QueuedEvent]) -> list[str]:
+    """The events' prompts, together near ONE tool-result limit: each may be whole alone, but twenty whole
+    events are a first message no compaction can shrink. Room small events leave goes to the large ones."""
+    from tools.results import DEFAULT_RESULT_SIZE_CHARS  # health: allow PLC0415 -- only a started batch needs it
+    left = share = DEFAULT_RESULT_SIZE_CHARS
+    for done, size in enumerate(sorted(len(e.prompt) for e in events)):
+        share = max(0, left) // (len(events) - done)
+        left -= min(size, share)
+    return [e.render(max(1, share)) if e.render and len(e.prompt) > share else e.prompt for e in events]
+
+
 def batch_context(events: list[QueuedEvent]) -> str:
     """Per-run context listing every queued event, oldest first."""
     if len(events) == 1:
@@ -181,9 +193,9 @@ def batch_context(events: list[QueuedEvent]) -> str:
                 f"(not the schedule).\n\n{e.prompt}")
     parts = [f"This run was triggered by {len(events)} webhook events (not the schedule), queued together "
              f"for one run. Handle every one of them."]
-    for i, e in enumerate(events, 1):
+    for i, (e, prompt) in enumerate(zip(events, _share_one_limit(events), strict=True), 1):
         parts.append(f"### Event {i} of {len(events)}: '{e.event_type}' on route '{e.route_name}' "
-                     f"(delivery {e.delivery_id})\n{e.prompt}")
+                     f"(delivery {e.delivery_id})\n{prompt}")
     return "\n\n".join(parts)
 
 
@@ -191,7 +203,9 @@ async def run_cron_batch(adapter, key: tuple[str, str], events: list[QueuedEvent
     """Fire the job once for the batch; when the run is not claimed (job busy, paused, missing) give
     the delivery ids back so the provider's retries are accepted instead of dropped as duplicates."""
     profile = key[0] or None
-    result = await adapter._fire_cron_job(key[1], batch_context(events), events[0].route_name, profile)
+    with adapter._profile_scope(profile):  # a trimmed event is saved in the routed profile's home
+        context = batch_context(events)
+    result = await adapter._fire_cron_job(key[1], context, events[0].route_name, profile)
     if not (result or {}).get("claimed"):
         by_route: dict[str, list[str]] = {}
         for e in events:
@@ -201,11 +215,12 @@ async def run_cron_batch(adapter, key: tuple[str, str], events: list[QueuedEvent
 
 
 async def queue_cron_event(adapter, route_config: dict, route_name: str, event_type: str, delivery_id: str,
-                           profile: Optional[str], prompt: str):
+                           profile: Optional[str], prompt: str,
+                           render: Optional[Callable[[int], str]] = None):
     from aiohttp import web  # lazy: the adapter is only constructed when aiohttp is installed
     job_ref = str(route_config["cron_job"])
     state = adapter._batcher.add(batch_key(profile, job_ref),
-                                 QueuedEvent(delivery_id, route_name, event_type, prompt), route_config["batch"])
+                                 QueuedEvent(delivery_id, route_name, event_type, prompt, render), route_config["batch"])
     body = {"route": route_name, "cron_job": job_ref, "event": event_type, "delivery_id": delivery_id,
             "pending": state["pending"], "running": state["running"]}
     if state.get("full"):

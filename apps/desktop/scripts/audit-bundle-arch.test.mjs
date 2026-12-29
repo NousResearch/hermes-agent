@@ -206,3 +206,10 @@ test('an IL-only AnyCPU .NET assembly passes every Windows arch; 32-bit-bound IL
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test("Light's packed Git is exempt only as the one file Light ships", () => {
+  for (const rel of ['resources/portable-git.sfx', 'resources\\portable-git.sfx']) assert.equal(isExemptPath(rel), true, rel)
+  for (const rel of ['portable-git.sfx', 'resources/other.sfx', 'resources/portable-git.sfx.exe', 'resources/app/portable-git.sfx', 'myresources/portable-git.sfx']) {
+    assert.equal(isExemptPath(rel), false, rel)
+  }
+})

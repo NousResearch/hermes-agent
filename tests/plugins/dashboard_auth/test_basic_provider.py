@@ -60,6 +60,28 @@ class TestPasswordHashing:
         # Distinct random salts → distinct encoded hashes.
         assert basic.hash_password("pw") != basic.hash_password("pw")
 
+    def test_loading_hashes_nothing_and_an_unknown_user_still_costs_one_equal_derivation(self, basic, monkeypatch):
+        """Every served profile imports this module at gateway start, whether or not a login is configured."""
+        import hashlib
+        import importlib.util
+
+        costs = []
+        real = hashlib.scrypt
+        monkeypatch.setattr(hashlib, "scrypt", lambda pw, **kw: costs.append(
+            (kw["n"], kw["r"], kw["p"], len(kw["salt"]), kw["dklen"])) or real(pw, **kw))
+        spec = importlib.util.spec_from_file_location("basic_auth_fresh_copy", basic.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        assert costs == []
+
+        provider = fresh.BasicAuthProvider(
+            username="admin", password_hash=fresh.hash_password("hunter2"), secret=secrets.token_bytes(32))
+        costs.clear()
+        for username in ("admin", "nobody"):
+            with pytest.raises(InvalidCredentialsError):
+                provider.complete_password_login(username=username, password="wrong")
+        assert len(costs) == 2 and costs[0] == costs[1]
+
 
 # ---------------------------------------------------------------------------
 # Provider behaviour
@@ -315,6 +337,20 @@ class TestRegister:
                 assert p3.verify_session(access_token=kept.access_token) is None
         finally:
             clear_providers()
+
+    def test_a_sign_in_outlives_the_process_when_no_secret_is_configured(self, basic, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        before = basic.BasicAuthProvider(username="admin", password_hash=(kept := basic.hash_password("pw")),
+                                         secret=basic._resolve_secret({}))
+        session = before.complete_password_login(username="admin", password="pw")
+        monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_FALLBACK_SECRETS", {})  # a new process
+        after = basic.BasicAuthProvider(username="admin", password_hash=kept, secret=basic._resolve_secret({}))
+        assert after.verify_session(access_token=session.access_token) is not None
+        assert after.refresh_session(refresh_token=session.refresh_token) is not None
+        # A changed password still ends it.
+        changed = basic.BasicAuthProvider(username="admin", password_hash=basic.hash_password("new"),
+                                          secret=basic._resolve_secret({}))
+        assert changed.verify_session(access_token=session.access_token) is None
 
     def test_fallback_key_is_per_home(self, basic, monkeypatch, tmp_path):
         keys = {}

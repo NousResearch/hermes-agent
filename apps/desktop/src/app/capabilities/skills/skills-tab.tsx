@@ -112,9 +112,11 @@ function ScopedSkillsTab({
         }
 
         const previous =
-          queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(profile))?.find(skill => skill.name === row.name) ?? row
+          queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(profile))?.find(skill => skill.name === row.name && !skill.revoked) ?? row
 
-        setSkills(current => current?.map(skill => (skill.name === row.name ? { ...skill, enabled } : skill)))
+        setSkills(current =>
+          current?.map(skill => (skill.name === row.name && !skill.revoked ? { ...skill, enabled } : skill))
+        )
 
         try {
           await setSkillEnabled(row.name, enabled, profile)
@@ -123,7 +125,9 @@ function ScopedSkillsTab({
           if (mounted.current) {
             setSkills(current =>
               current?.map(skill =>
-                skill.name === row.name && skill.enabled === enabled ? { ...skill, enabled: previous.enabled } : skill
+                skill.name === row.name && !skill.revoked && skill.enabled === enabled
+                  ? { ...skill, enabled: previous.enabled }
+                  : skill
               )
             )
           }

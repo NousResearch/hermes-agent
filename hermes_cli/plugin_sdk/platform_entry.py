@@ -1,15 +1,28 @@
 """Turn an SDK platform declaration into the fields of the gateway's ``PlatformEntry``."""
 
-from collections.abc import Callable, Mapping
+import logging
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from gateway.platform_adapter import AdapterFactory, PlatformSettings, PolicyEnv, Receipt, platform_settings
 from hermes_cli.plugin_host_wire import restore
-from hermes_sdk.platform import PlatformTraits, SendPolicy
+from hermes_cli.plugins_manifest import require_declared_env
+from hermes_sdk.platform import PlatformDashboard, PlatformTraits, SendPolicy
 
 if TYPE_CHECKING:
     from gateway.config import PlatformConfig
     from gateway.platform_adapter import Outbound, PlatformAdapter
+    from hermes_cli.plugins_manifest import PluginManifest
+
+logger = logging.getLogger("hermes_cli.plugins")
+
+
+def required_env_names(manifest: "PluginManifest", declared: Sequence[str]) -> list[str]:
+    """``PlatformEntry.required_env``: the names the platform declares, each also declared in the manifest. The
+    manifest's ``requires_env`` is never copied: it covers the whole plugin, so a name may be a tool's key."""
+    for name in declared:
+        require_declared_env(manifest, name)
+    return list(declared)
 
 
 def _seed(home_env: str, read: Callable[[], Mapping[str, object]] | None) -> dict[str, object] | None:
@@ -26,7 +39,7 @@ def _seed(home_env: str, read: Callable[[], Mapping[str, object]] | None) -> dic
     return seed or None
 
 
-def _standalone(send: Callable[..., Any]) -> Callable[..., Any]:
+def _standalone(send: Callable[..., Any], opus_voice: bool) -> Callable[..., Any]:
     from gateway.platforms.plugin_send import StandaloneSender
 
     async def deliver(message: "Outbound", settings: PlatformSettings) -> Receipt:
@@ -35,7 +48,7 @@ def _standalone(send: Callable[..., Any]) -> Callable[..., Any]:
             raise TypeError("standalone_send must return a Receipt")
         return receipt
 
-    return StandaloneSender(deliver)
+    return StandaloneSender(deliver, opus_voice=opus_voice)
 
 
 def _target(parse: Callable[[str], object], ref: str) -> object:
@@ -43,15 +56,34 @@ def _target(parse: Callable[[str], object], ref: str) -> object:
     return tuple(parsed) if isinstance(parsed, list) else parsed  # a pair that crossed the plugin host
 
 
-def _send_fields(label: str, send: Callable[..., Any], policy: SendPolicy | None) -> dict[str, Any]:
+def _config_connected(check: Callable[..., bool], platform: str) -> Callable[["PlatformConfig"], bool]:
+    """``PlatformEntry.config_connected_fn``. Core calls it for every platform at once, without a guard."""
+    def connected(config: "PlatformConfig") -> bool:
+        try:
+            return check(platform_settings(config)) is True
+        except Exception:  # health: allow BLE001 -- plugin code; the other platforms must still be listed
+            logger.warning("config_connected for %s raised; treating it as not connected", platform, exc_info=True)
+            return False
+
+    return connected
+
+
+def _dashboard_fields(dashboard: PlatformDashboard | None) -> dict[str, Any]:
+    if dashboard is None:
+        return {}
+    return {"dashboard_label": dashboard.label, "dashboard_description": dashboard.description,
+            "docs_url": dashboard.docs_url, "dashboard_env_vars": tuple(dashboard.env_vars)}
+
+
+def _send_fields(label: str, send: Callable[..., Any], policy: SendPolicy | None, opus_voice: bool) -> dict[str, Any]:
     from gateway.platforms.send_targets import StandaloneSendPolicy
 
-    fields: dict[str, Any] = {"standalone_sender_fn": _standalone(send)}
+    fields: dict[str, Any] = {"standalone_sender_fn": _standalone(send, opus_voice)}
     if policy is not None:
         fields["standalone_max_message_length"] = policy.max_length
         fields["standalone_send"] = StandaloneSendPolicy(
             label=label, media=policy.media, all_sends=policy.all_sends, captionable=policy.captionable,
-            sends_while_disabled=policy.while_disabled, forward_force_document=True,
+            sends_while_disabled=policy.while_disabled, forward_force_document=True, text_direct=policy.text_direct,
         )
     return fields
 
@@ -73,6 +105,10 @@ def _trait_fields(traits: PlatformTraits) -> tuple[dict[str, Any], dict[str, obj
         "splits_long_messages": traits.splits_long_messages,
         "SUPPORTS_MESSAGE_EDITING": traits.supports_message_editing,
         "typed_command_prefix": traits.command_prefix,
+        "supports_code_blocks": traits.supports_code_blocks,
+        "serial_receive_loop": traits.serial_receive_loop,
+        "serves_profile_prefix": traits.serves_profile_prefix,
+        "opus_voice": traits.opus_voice,
     }
     if traits.max_message_length:
         adapter["MAX_MESSAGE_LENGTH"] = traits.max_message_length
@@ -83,9 +119,12 @@ def platform_entry(
     name: str, label: str, create: Callable[[PlatformSettings], "PlatformAdapter"], *, cards: bool,
     access_policy: bool, streaming_voice: bool, callbacks: Mapping[str, Callable[..., Any]],
     env: Mapping[str, str], allowlist_suppresses_pairing: bool, send_policy: object, traits: object,
+    install_hint: str, dashboard: object, env_value_rules: Mapping[str, Sequence[Any]],
+    env_enable_credentials: Sequence[str], shared_env_prefixes: Sequence[str], policy_matching: Mapping[str, bool],
 ) -> tuple[AdapterFactory, dict[str, Any]]:
     """The adapter factory and the remaining entry fields. ``callbacks`` holds only what the plugin declared;
-    in ``plugins.isolation: host`` each one runs beside the plugin and the two records arrive as mappings."""
+    in ``plugins.isolation: host`` each one runs beside the plugin, the records arrive as mappings and the tuples
+    as lists."""
     from gateway.platforms.plugin import allow_all_env, credential_digest
 
     fields, attributes = _trait_fields(restore(traits, PlatformTraits))
@@ -93,13 +132,16 @@ def platform_entry(
         allowed_users_env=env["allowed_users_env"], allow_all_env=env["allow_all_env"],
         allow_bots_env=env["allow_bots_env"], group_allowed_chats_env=env["group_allowed_chats_env"],
         cron_deliver_env_var=env["home_channel_env"], allowlist_suppresses_pairing=allowlist_suppresses_pairing,
+        install_hint=install_hint, env_value_rules={key: tuple(rule) for key, rule in env_value_rules.items()},
+        env_enable_credentials=tuple(env_enable_credentials), shared_env_prefixes=tuple(shared_env_prefixes),
+        **_dashboard_fields(restore(dashboard, PlatformDashboard)),
     )
     policy_env = PolicyEnv()
     if access_policy:
         fields["allow_all_env"] = env["allow_all_env"] or allow_all_env(name)
         fields["own_policy_env"] = (env["dm_policy_env"], env["group_policy_env"])
         policy_env = PolicyEnv(*fields["own_policy_env"], env["allowed_users_env"], env["group_allowed_chats_env"],
-                               fields["allow_all_env"])
+                               fields["allow_all_env"], **policy_matching)
     if (configured := callbacks.get("configured")) is not None:
         fields["is_connected"] = lambda config: configured(platform_settings(config)) is True
         fields["is_connected_reads_config"] = True
@@ -107,9 +149,15 @@ def platform_entry(
     if seed is not None or env["home_channel_env"]:
         fields["env_enablement_fn"] = lambda: _seed(env["home_channel_env"], seed)
     if (send := callbacks.get("standalone_send")) is not None:
-        fields.update(_send_fields(label, send, restore(send_policy, SendPolicy)))
+        fields.update(_send_fields(label, send, restore(send_policy, SendPolicy), fields["opus_voice"]))
     if (parse := callbacks.get("parse_target")) is not None:
         fields["parse_target_ref_fn"] = lambda ref: _target(parse, ref)
+    if (syntax := callbacks.get("target_ref_syntax")) is not None:
+        fields["target_ref_syntax_fn"] = lambda ref: _target(syntax, ref)
+    if (binds := callbacks.get("binds_port")) is not None:
+        fields["binds_port_fn"] = lambda extra: binds(PlatformSettings(extra=extra)) is True
+    if (connected := callbacks.get("config_connected")) is not None:
+        fields["config_connected_fn"] = _config_connected(connected, name)
     if (setup := callbacks.get("setup")) is not None:
         from hermes_cli.plugin_sdk.cli import run_setup
 

@@ -32,17 +32,17 @@ from typing import Callable, Dict, Optional, Any, List, Tuple, cast
 
 from agent.async_utils import safe_schedule_threadsafe
 from agent.i18n import t
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     COMPACTION_DONE_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_STATUS, COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE,
     COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
     PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 import gateway.profile_scope_prefetch as _prefetch
-from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
+from session_rules.turns import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
-from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
+from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replayed_display_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
@@ -183,9 +183,8 @@ def hygiene_compaction_recovered(
     :func:`compression_made_progress` (a bare ``<`` misses row-count wins and counts estimate noise).
 
     * the compressor did not abort (no summary produced at all); * the transcript was actually rewritten —
-    either rotated into a new session or compacted in place. The degenerate "did not rotate or compact in
-    place" path (#21301) reuses the pre-compression counts, so relying on the numbers alone would read a
-    no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
+    compacted in place, or moved to a continuation an older build published (``rotated``). The path that
+    did neither (#21301) reuses the pre-compression counts, so the numbers alone read a no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
     (#39548) — a row-count drop counts even when the summary keeps the token estimate flat, and a sub-5%
     token wobble does not count at all.
     """
@@ -221,19 +220,16 @@ def _cached_agent_for_hygiene(gateway, session_key: str):
 
 async def run_codex_hygiene_compaction(
     gateway, session_key: str, session_id: str, *, auto_mode: str, history: list,
-    approx_tokens: int, timeout_seconds: float, failure_cooldown_seconds: float = 300.0) -> str:
-    """Session hygiene for ``codex_app_server`` sessions.
+    approx_tokens: int, timeout_seconds: float, failure_cooldown_seconds: float = 300.0,
+    hard_limit_reached: bool = False) -> str:
+    """Session hygiene for ``codex_app_server`` sessions (#73503).
 
     The real context is the server-side thread; the local transcript is a never-replayed mirror, so rewriting
-    it shrinks nothing and evicting the live agent starts the next turn on an EMPTY thread. So: compact the LIVE
-    agent via ``thread/compact/start``, keep it cached, never build a detached compressor. ``native``/``off``
-    skip without local fallback. Returns ``compacted``, ``skipped:<reason>`` or ``failed:<reason>``.
-
-    See #73503.
-    * Evicting the cached live agent afterwards destroys the only real context: the next turn spawns an
-    EMPTY thread and the model starts blank while Hermes still mirrors a full history (abrupt amnesia — the
-    user-facing damage documented on #73503).
-    """
+    it shrinks nothing, and evicting the live agent starts the next turn on an EMPTY thread (abrupt amnesia).
+    So: compact the LIVE agent via ``thread/compact/start``, keep it cached, never build a detached compressor.
+    ``native``/``off`` skip without local fallback. After a compaction the live compressor's verdict waits for
+    the thread's next real usage (``skipped:awaiting-usage``); only the hard message-count valve overrides it.
+    Returns ``compacted``, ``skipped:<reason>`` or ``failed:<reason>``."""
     mode = str(auto_mode or "native").lower()
     if mode not in {"native", "hermes", "off"}:
         mode = "native"
@@ -248,8 +244,10 @@ async def run_codex_hygiene_compaction(
     if getattr(agent, "_codex_session", None) is None:
         return "skipped:no-live-thread"
 
-    compressor = getattr(agent, "context_compressor", None)
-    count_before = getattr(compressor, "compression_count", 0)
+    from agent.compaction.ui.display import context_snapshot
+    if (snapshot := context_snapshot(agent)) is not None and snapshot.awaiting_real_usage and not hard_limit_reached:
+        return "skipped:awaiting-usage"
+    count_before = snapshot.compression_count if snapshot is not None else 0
     # copy_context carries profile secret scope / HERMES_HOME override (executors don't propagate ContextVars).
     worker_future = asyncio.get_running_loop().run_in_executor(
         None, copy_context().run,
@@ -275,7 +273,7 @@ async def run_codex_hygiene_compaction(
             "Session hygiene: codex app-server thread compaction for session %s failed: %s", session_id, exc)
         return f"failed:{exc}"
 
-    count_after = getattr(compressor, "compression_count", 0)
+    count_after = snapshot.compression_count if (snapshot := context_snapshot(agent)) is not None else 0
     if count_after > count_before:
         # Native boundary recorded: compacted server-side; mirror NOT rewritten, agent stays cached.
         _reset_hygiene_failure_streak(gateway, session_key)
@@ -302,7 +300,7 @@ def _record_hygiene_cooldown(
     ``error`` must be forwarded: the recorder writes compression_failure_error UNCONDITIONALLY (NULL clobber).
 
     Records the same compression-failure cooldown the in-conversation compression path
-    (``agent/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
+    (``agent/compaction/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
     """
     store = getattr(gateway, "persistence", None)
     if store is None:
@@ -1143,7 +1141,7 @@ def _build_replay_entry(
             entry[_rkey] = _rval
     if preserve_timestamp and msg.get("timestamp"):
         entry["timestamp"] = msg["timestamp"]
-    entry.update(replay_metadata_fields(msg))  # a proactive prune re-persists this view: keep flags and stamp
+    entry.update(replayed_display_fields(msg))  # a prune or compaction re-persists this view: keep flags and stamp
     # Replay rebuilds the SAME conversation: every role keeps its uid and merge witness, so a context engine sees the
     # uids the store holds. Tool-call uid maps stay on rows that still carry their calls (those pass through whole).
     copy_identity_fields({key: msg[key] for key in (MESSAGE_UID, ABSORBED_MESSAGE_UIDS) if key in msg}, entry)
@@ -1282,7 +1280,7 @@ def _build_gateway_agent_history(
                             replay_timestamp = embedded_timestamp
                 if not content:
                     continue
-            # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/replay_cleanup.py.
+            # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/compaction/assembly.py.
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
@@ -1370,9 +1368,9 @@ def _last_transcript_timestamp(history: Optional[list[dict[str, Any]]]) -> Any:
     return None
 
 
-# Replay-history canonicalization lives in agent/replay_cleanup.py so every resume
+# Replay-history canonicalization lives in agent/compaction/assembly.py so every resume
 # surface and the send path share one implementation.
-from agent.replay_cleanup import canonicalize_replay_history
+from agent.compaction.assembly import canonicalize_replay_history
 
 
 _AUTO_CONTINUE_NOTE_PREFIX = "[System note: Your previous turn"
@@ -1721,34 +1719,6 @@ def load_gateway_config_for_runner() -> "GatewayConfig":
     return scoped
 
 
-async def _discover_gateway_mcp_tools(config: object) -> None:
-    """Run startup MCP discovery with interactive OAuth suppressed (unattended gateways cannot
-    complete browser OAuth). Single-profile gateways keep the unscoped call; under multiplex, run
-    once per served profile in its ``_profile_runtime_scope`` (#95518), renewing a startup-watchdog
-    progress lease and logging start/end per profile (#160479)."""
-    from hermes_startup_watchdog import report_startup_progress
-    from tools.mcp.auth import suppress_interactive_oauth
-    from tools.mcp.manager import discover_mcp_tools
-    from tools.mcp.runtime import discovery_pass_lease_seconds
-    loop = asyncio.get_running_loop()
-    with suppress_interactive_oauth():
-        if not getattr(config, "multiplex_profiles", False):
-            await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            return
-        lease_s = discovery_pass_lease_seconds()
-        for profile_name, profile_home in _multiplex_profile_homes(config):
-            report_startup_progress(lease_s, phase=f"mcp_discovery:{profile_name}")
-            started = time.monotonic()
-            logger.info("MCP tool discovery starting for profile '%s'", profile_name)
-            try:
-                async with _async_profile_runtime_scope(Path(profile_home)):  # also leaves each scope prepared (#152902)
-                    await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            except Exception:
-                logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", profile_name, time.monotonic() - started, exc_info=True)
-            else:
-                logger.info("MCP tool discovery finished for profile '%s' in %.2fs", profile_name, time.monotonic() - started)
-
-
 def _platform_has_bot_credential(platform: "Platform", platform_config: "PlatformConfig") -> bool:
     """Return True when a token-authenticated platform has a usable bot credential; platforms not using
     ``PlatformConfig.token`` (Signal session paths, port-binding HTTP adapters) always return True."""
@@ -1987,6 +1957,7 @@ from gateway.run_inbound import GatewayInboundMixin
 from gateway.run_inbound_media import observed_media_text
 from gateway.run_goals import GatewayGoalsMixin
 from gateway.run_agent_cache import GatewayAgentCacheMixin
+from gateway.run_mcp_startup import _discover_gateway_mcp_tools
 from gateway.run_profile_reconcile import GatewayProfileReconcileMixin
 from gateway.run_plugin_rewire import GatewayPluginRewireMixin
 from gateway.platforms.base import (
@@ -1995,6 +1966,7 @@ from gateway.platforms.base import (
     _terminal_sentinel_start,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.plugin import letting_go
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT,
     DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT,
@@ -2148,7 +2120,7 @@ def _resolve_gateway_model_context(
     ``context_source`` is ``"default"`` only for a model no source knows that fell through to a resolver
     default (Bedrock's static 128K, or ``DEFAULT_FALLBACK_CONTEXT``) — a catalog-listed model is ``"detected"``.
     """
-    from agent.context_pin import is_fallback_context_length
+    from agent.compaction.context_accounting import is_fallback_context_length
     from agent.model_metadata import get_model_context_length
     resolved_model = model or _resolve_gateway_model()
     config_context_length = provider = base_url = api_key = custom_providers = None
@@ -2329,7 +2301,7 @@ def _build_document_context_note(
         f"[The user sent a document: '{display_name}'. It is saved at: {agent_path}. "
         f"Its text is not inlined here (it's a binary format such as PDF or DOCX). "
         f"To read it, extract the document's text yourself — for example with the "
-        f"terminal tool or the ocr-and-documents skill — before answering, instead "
+        f"terminal tool or the pdf skill's OCR support — before answering, instead "
         f"of asking the user to paste the contents.]")
 
 
@@ -2597,15 +2569,13 @@ def _check_unavailable_skill(command_name: str) -> str | None:
     normalized = command_name.lower().replace("_", "-")
     try:
         from tools.skills_tool import _get_disabled_skill_names
-        from agent.skill_utils import get_all_skills_dirs, is_excluded_skill_path
+        from agent.skill_utils import get_all_skills_dirs, is_excluded_skill_path, iter_installed_skill_mds
         disabled = _get_disabled_skill_names()
 
         for skills_dir in get_all_skills_dirs():
             if not skills_dir.exists():
                 continue
-            for skill_md in skills_dir.rglob("SKILL.md"):
-                if is_excluded_skill_path(skill_md):
-                    continue
+            for skill_md in iter_installed_skill_mds(skills_dir):
                 slug, declared_name = _skill_slug_from_frontmatter(skill_md)
                 if not slug or not declared_name:
                     continue
@@ -2761,28 +2731,13 @@ def _format_concise_process_notification(
 def _format_gateway_process_notification(evt: dict) -> str | None:
     """Format a watch pattern event from completion_queue into a [IMPORTANT:] message."""
     evt_type = evt.get("type", "completion")
-    _sid = evt.get("session_id", "unknown")
-    _cmd = evt.get("command", "unknown")
 
     # watch_disabled / overflow events carry their summary in `message` (process_registry formatter).
     if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released"):
         return f"[IMPORTANT: {evt.get('message', '')}]"
 
-    if evt_type == "watch_match":
-        _pat = evt.get("pattern", "?")
-        _out = evt.get("output", "")
-        _sup = evt.get("suppressed", 0)
-        text = (
-            f"[IMPORTANT: Background process {_sid} matched "
-            f"watch pattern \"{_pat}\".\n"
-            f"Command: {_cmd}\nMatched output:\n{_out}")
-        if _sup:
-            text += f"\n({_sup} earlier matches were suppressed by rate limit)"
-        text += "]"
-        return text
-
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS, format_process_notification
-    if evt_type in ("async_delegation", "heartbeat", *WAKE_NOTICE_KINDS):
+    if evt_type in ("async_delegation", "heartbeat", "watch_match", *WAKE_NOTICE_KINDS):
         return format_process_notification(evt)
 
     return None
@@ -2946,23 +2901,22 @@ async def _dispose_unused_adapter(adapter: BasePlatformAdapter | None) -> None:
 
     Bounded like shutdown teardown: the reconnect watcher awaits this for EVERY queued platform, so one
     adapter whose ``disconnect()`` hangs (a client task that swallows cancellation) would otherwise stop
-    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached.
-    """
+    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached."""
     if adapter is None:
         return
     lifecycle = GatewayAdapterLifecycleMixin
     try:
-        timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
-        if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
-            logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
-                           getattr(adapter, "name", type(adapter).__name__))
-            return
-        await task
+        with letting_go(adapter):
+            timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
+            if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
+                logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
+                               getattr(adapter, "name", type(adapter).__name__))
+                return
+            await task
     except Exception:
         # Half-constructed adapters may raise; must not abort the watcher (CancelledError propagates).
-        logger.debug(
-            "Adapter dispose raised on unowned adapter %r",
-            getattr(adapter, "name", type(adapter).__name__), exc_info=True)
+        logger.debug("Adapter dispose raised on unowned adapter %r",
+                     getattr(adapter, "name", type(adapter).__name__), exc_info=True)
 
 
 # Max seconds between platform reconnect retries (primary watcher and secondary profiles share it).
@@ -3106,7 +3060,6 @@ class GatewayRunner(
     _profile_failed_platforms: Optional[dict[str, dict[Platform, asyncio.Task]]] = None
     _systemd_watchdog: Optional[Any] = None
     _startup_restore_in_progress: bool = False
-    _startup_warmup_task: Optional[asyncio.Task] = None
 
     # Legacy per-session dict attrs as LIVE views over ``self._sessions``; new code: _session_state(key)
     _running_agents = legacy_dict_property("_running_agents")
@@ -3760,10 +3713,8 @@ class GatewayRunner(
         ("compression", "model_thresholds"), ("compression", "threshold_tokens"),
         ("compression", "codex_gpt55_autoraise"), ("compression", "codex_app_server_auto"),
         ("compression", "codex_responses_native"),
-        ("compression", "codex_responses_compact_threshold"), ("compression", "in_place"),
-        ("compression", "checkpoint_required"), ("compression", "micro_compact"),
-        ("compression", "micro_compact_every_n_turns"),
-        ("compression", "micro_compact_defrag_threshold_tokens"), ("compression", "target_ratio"),
+        ("compression", "codex_responses_compact_threshold"),
+        ("compression", "checkpoint_required"), ("compression", "target_ratio"),
         ("compression", "tail_mode"), ("compression", "protect_last_n"),
         ("compression", "proactive_prune_tokens"),
         ("compression", "proactive_prune_min_result_chars"),
@@ -4220,7 +4171,7 @@ async def _shutdown_mcp_servers_nonblocking(timeout: float = 5.0, config: Any = 
     On timeout shutdown proceeds and the daemon thread is left to finish or die.
 
     Teardown is per served profile, under that profile's runtime scope — the mirror of startup
-    discovery (``_discover_mcp_tools_for_profiles``) and of the periodic reconcile chore. A
+    discovery (``_discover_gateway_mcp_tools``) and of the periodic reconcile chore. A
     server's close path reads its own config/credentials at call time, so an unscoped shutdown on
     a bare thread resolved every served profile's teardown against the LAUNCH home. The trailing
     wildcard call (under the launch profile's own scope) stops the shared loop and reaps anything

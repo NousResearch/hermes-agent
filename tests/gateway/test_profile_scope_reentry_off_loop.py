@@ -204,3 +204,41 @@ async def test_fresh_prefetch_observes_external_env_edit_off_loop(profile_home):
 
     assert value == "externally-revoked"
     assert opens == [], f"the event loop read profile files during fresh prefetch reentry: {opens}"
+
+
+@pytest.mark.asyncio
+async def test_line_button_tap_reads_no_profile_file_on_the_loop(profile_home, monkeypatch):
+    """LINE answers a "Get answer" tap in its webhook, outside the message task that prepares scopes, so
+    the tap's own access check must prepare the launch profile's scope off the loop."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from agent import secret_scope
+    from gateway.config import GatewayConfig, PlatformConfig
+    from gateway.pairing import PairingStore
+    from gateway.run import GatewayRunner
+    from plugins.platforms.line.adapter import LineAdapter
+
+    (profile_home / ".env").write_text("LINE_ALLOWED_USERS=Uchat\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(profile_home))
+    monkeypatch.setenv("GATEWAY_ALLOWED_USERS", "Uother")
+    bot = LineAdapter(PlatformConfig(enabled=True, extra={"allowed_users": ["Uchat"]}))
+    bot._client = MagicMock(reply=AsyncMock(), push=AsyncMock())
+    runner = bot.gateway_runner = object.__new__(GatewayRunner)
+    runner.config, runner.adapters, runner.pairing_store = GatewayConfig(), {bot.platform: bot}, PairingStore()
+    rid = bot._cache.register_pending("Uchat")
+    bot._cache.set_ready(rid, "answer")
+    was = secret_scope.is_multiplex_active()
+    secret_scope.set_multiplex_active(True)
+    try:
+        with runner._standalone_launch_scope():  # a booted gateway has discovered its plugins already
+            runner._is_user_authorized_for_source(bot.build_source(chat_id="Uchat", chat_type="dm", user_id="Uchat"))
+        _WATCH.update(thread=threading.get_ident(), opens=[])
+        await bot._dispatch_event({
+            "type": "postback", "source": {"type": "user", "userId": "Uchat"}, "replyToken": "t",
+            "postback": {"data": f'{{"action": "show_response", "request_id": "{rid}"}}'}})
+    finally:
+        opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+        secret_scope.set_multiplex_active(was)
+
+    bot._client.reply.assert_awaited_once()
+    assert opens == [], f"the event loop read the profile's files: {opens}"

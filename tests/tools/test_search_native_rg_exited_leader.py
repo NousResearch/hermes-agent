@@ -73,9 +73,9 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_already_exiting(tmp_p
     real_kill = search_mod._kill_process_group_posix
     teardown_done = threading.Event()
 
-    def kill_then_release(proc):
+    def kill_then_release(proc, *, fast_poll=False):
         try:
-            real_kill(proc)
+            real_kill(proc, fast_poll=fast_poll)
         finally:
             teardown_done.set()
 

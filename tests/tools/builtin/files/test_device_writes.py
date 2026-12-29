@@ -9,7 +9,7 @@ import pytest
 from agent.file_safety import get_write_denied_error, write_approval_key
 from terminal_backends.device import DeviceEnvironment
 from tools.builtin.files.operations import ShellFileOperations
-from tools.builtin.files.tool import patch_tool, write_file_tool
+from tools.builtin.files.tool import _write_file_preview, patch_tool, write_file_tool
 from tools.terminal_tool import record_session_cwd, register_task_env_overrides
 from tools.user_device.binding import register_env_route
 
@@ -131,3 +131,15 @@ def test_device_startup_file_is_refused_without_a_person(safe_root, monkeypatch)
     register_task_env_overrides(task, {"env_type": "device"})
     assert "shell startup" in json.loads(write_file_tool("~/.zshrc", "x", task_id=task))["error"]
     route.request.assert_not_called()
+
+
+def test_device_startup_file_prompt_shows_only_the_changed_lines(safe_root, tmp_path, monkeypatch):
+    """The prompt reads the file on the user's computer, and never shows a neighbour that may hold a password."""
+    rc, task = tmp_path / ".zshrc", f"user-device:mac:{tmp_path}"
+    rc.write_text("alias db='mysql -phunter2'\nalias a=1\n")
+    register_env_route(task, _device_route(monkeypatch, str(tmp_path)))
+    register_task_env_overrides(task, {"env_type": "device"})
+    text, _ = _write_file_preview(str(rc), rc.read_text().replace("a=1", "a=2"), task)()
+    assert "-alias a=1" in text
+    assert "+alias a=2" in text
+    assert "hunter2" not in text

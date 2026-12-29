@@ -788,6 +788,28 @@ describe('discarding a dead transport', () => {
     expect(order).toEqual(['close', 'keepalive box'])
     expect(states.size).toBe(0)
   })
+
+  test('does not stop keepalive or delete a replacement entry installed while close() is in flight', async () => {
+    let finishClose: () => void = () => undefined
+    const stale = { ssh: { close: () => new Promise<void>(resolve => { finishClose = resolve }) } }
+    const replacementClose = vi.fn(async () => undefined)
+    const replacement = { ssh: { close: replacementClose } }
+    const stopKeepalive = vi.fn()
+    const states = new Map<string, any>([['box', stale]])
+
+    const pending = discardDeadSshState(states, 'box', stopKeepalive, stale)
+    states.set('box', replacement)
+    finishClose()
+    await pending
+
+    expect(states.get('box')).toBe(replacement)
+    expect(stopKeepalive).not.toHaveBeenCalled()
+
+    // Calling discard again with the stale reference is a complete no-op.
+    await discardDeadSshState(states, 'box', stopKeepalive, stale)
+    expect(replacementClose).not.toHaveBeenCalled()
+    expect(states.get('box')).toBe(replacement)
+  })
 })
 
 describe('the connection IPC handlers', () => {

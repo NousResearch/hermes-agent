@@ -43,6 +43,10 @@ import { createChildLineStream, type RemoteLineStream } from './ssh-line-channel
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_EXEC_TIMEOUT_MS = 20_000
 const DEFAULT_FORWARD_TIMEOUT_MS = 15_000
+// Bounded channel check against an already-established ControlMaster (#178393).
+// A live mux answers `exit 0` in tens of milliseconds; a half-open master after
+// sleep/wake must fail fast instead of stalling for connect/exec timeouts.
+const DEFAULT_MUX_VERIFY_TIMEOUT_MS = 4_000
 // Ceiling for configured budgets, matching backend-probes.ts: a typo can't
 // hang boot for minutes, and 120s absorbs even lossy cold links.
 const MAX_SSH_BUDGET_TIMEOUT_MS = 120_000
@@ -755,6 +759,18 @@ function stopTunnelChild(child, timeoutMs = 5_000) {
   })
 }
 
+function resolveMuxTimeouts(connectTimeoutMs: number, opts: any): { controlSocketTimeoutMs: number; muxVerifyTimeoutMs: number } {
+  const muxVerifyTimeoutMs =
+    opts.muxVerifyTimeoutMs ??
+    (opts.connectTimeoutMs !== undefined && opts.connectTimeoutMs > DEFAULT_CONNECT_TIMEOUT_MS
+      ? opts.connectTimeoutMs
+      : DEFAULT_MUX_VERIFY_TIMEOUT_MS)
+  return {
+    controlSocketTimeoutMs: Math.min(connectTimeoutMs, opts.muxVerifyTimeoutMs ?? DEFAULT_MUX_VERIFY_TIMEOUT_MS),
+    muxVerifyTimeoutMs
+  }
+}
+
 // SshConnection — the public manager
 
 class SshConnection {
@@ -771,6 +787,8 @@ class SshConnection {
   _connectTimeoutMs: number
   _execTimeoutMs: number
   _forwardTimeoutMs: number
+  _muxVerifyTimeoutMs: number
+  _controlSocketTimeoutMs: number
   _tunnelRestartLimit: number
   _tunnelRestartDelayMs: number
   _opened: boolean
@@ -824,6 +842,8 @@ class SshConnection {
     this._connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     this._execTimeoutMs = opts.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS
     this._forwardTimeoutMs = opts.forwardTimeoutMs ?? DEFAULT_FORWARD_TIMEOUT_MS
+    ;({ controlSocketTimeoutMs: this._controlSocketTimeoutMs, muxVerifyTimeoutMs: this._muxVerifyTimeoutMs } =
+      resolveMuxTimeouts(this._connectTimeoutMs, opts))
     this._tunnelRestartLimit = opts.tunnelRestartLimit ?? DEFAULT_TUNNEL_RESTART_LIMIT
     this._tunnelRestartDelayMs = opts.tunnelRestartDelayMs ?? DEFAULT_TUNNEL_RESTART_DELAY_MS
     this._controlKeepaliveTimer = null
@@ -1004,9 +1024,12 @@ class SshConnection {
     this._logLine('control master established')
   }
 
-  // Liveness. Mux: `-O check` against the master socket. No-mux: a cheap
-  // one-shot exec — "alive" means "we can still authenticate and run".
-  async isAlive({ signal }: any = {}) {
+  // Liveness. Mux: `-O check` against the master socket; pass `verifyMux: true`
+  // before reusing a cached master (e.g. after sleep/wake) so a half-open
+  // ControlMaster that still answers `-O check` locally is caught by a bounded
+  // remote exec instead of stalling the caller's first real command (#178393).
+  // No-mux: a cheap one-shot exec — "alive" means "we can still authenticate and run".
+  async isAlive({ signal, verifyMux = false }: any = {}) {
     if ([...this._tunnels.values()].some(tunnel => tunnel.alive === false)) {
       return false
     }
@@ -1023,7 +1046,11 @@ class SshConnection {
         signal
       })
 
-      return sshCloseOk(result)
+      if (!sshCloseOk(result)) {
+        return false
+      }
+
+      return verifyMux && this._mux ? this._verifyMuxChannel({ signal }) : true
     } catch (error: any) {
       if (error?.kind === 'superseded') {
         throw error
@@ -1060,11 +1087,11 @@ class SshConnection {
   }
 
   // A real exec through the master (`exit 0` works under POSIX shells and
-  // cmd.exe); a wedged mux hangs to the timeout.
+  // cmd.exe); a wedged or half-open mux hangs to the bounded verify timeout.
   async _verifyMuxChannel({ signal }: any = {}) {
     try {
       const result: any = await runSsh(buildExecArgs(this, 'exit 0', this._connectTimeoutMs), {
-        timeoutMs: this._connectTimeoutMs,
+        timeoutMs: Math.min(this._connectTimeoutMs, this._muxVerifyTimeoutMs),
         spawnFn: this._spawnFn,
         command: this.sshBinary,
         signal
@@ -1087,7 +1114,7 @@ class SshConnection {
   async _evictStaleMaster() {
     try {
       await runSsh(buildControlArgs(this, 'exit', [], this._connectTimeoutMs), {
-        timeoutMs: this._connectTimeoutMs,
+        timeoutMs: this._controlSocketTimeoutMs,
         spawnFn: this._spawnFn,
         command: this.sshBinary
       })
@@ -1465,7 +1492,7 @@ class SshConnection {
 
     try {
       const result: any = await runSsh(args, {
-        timeoutMs: this._connectTimeoutMs,
+        timeoutMs: this._controlSocketTimeoutMs,
         spawnFn: this._spawnFn,
         command: this.sshBinary
       })
@@ -1538,6 +1565,7 @@ export {
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_EXEC_TIMEOUT_MS,
   DEFAULT_FORWARD_TIMEOUT_MS,
+  DEFAULT_MUX_VERIFY_TIMEOUT_MS,
   EXEC_OUT_BEGIN,
   forwardSpec,
   hostArgs,

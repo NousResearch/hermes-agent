@@ -32,7 +32,9 @@ _AUDIO_PROBES = {
 }
 # Where a backend's own endpoint override lives besides ``<tts|stt>.<provider>.base_url``.
 _KEYED_URL_ENV = {"Firecrawl": "FIRECRAWL_API_URL"}
-_AUDIO_URL_ENV = {("stt", "openai"): "STT_OPENAI_BASE_URL", ("stt", "groq"): "GROQ_BASE_URL",
+# (OPENAI_BASE_URL: streamed speech only, but OPENAI_API_KEY belongs to that server.)
+_AUDIO_URL_ENV = {("tts", "openai"): "OPENAI_BASE_URL",
+                  ("stt", "openai"): "STT_OPENAI_BASE_URL", ("stt", "groq"): "GROQ_BASE_URL",
                   ("stt", "elevenlabs"): "ELEVENLABS_STT_BASE_URL"}
 
 

@@ -54,7 +54,7 @@ def _clean_env(monkeypatch):
     """Strip backend credentials so each test opts in explicitly."""
     for var in ("FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "FAL_KEY", "OPENAI_API_KEY",
                 "ELEVENLABS_API_KEY", "GROQ_API_KEY", "STT_OPENAI_BASE_URL", "GROQ_BASE_URL",
-                "ELEVENLABS_STT_BASE_URL"):
+                "ELEVENLABS_STT_BASE_URL", "OPENAI_BASE_URL"):
         monkeypatch.delenv(var, raising=False)
     # Default: empty config, no MCP servers, local tts/stt.
     monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
@@ -139,7 +139,7 @@ class TestConfiguredOnlySelection:
         assert {r.name: r.status for r in run_live_checks([])}["Firecrawl"] == "pass"
 
     @pytest.mark.parametrize("kind, provider, key_env, url_env", [
-        ("tts", "openai", "OPENAI_API_KEY", None),
+        ("tts", "openai", "OPENAI_API_KEY", "OPENAI_BASE_URL"),
         ("tts", "elevenlabs", "ELEVENLABS_API_KEY", None),
         ("stt", "openai", "OPENAI_API_KEY", "STT_OPENAI_BASE_URL"),
         ("stt", "groq", "GROQ_API_KEY", "GROQ_BASE_URL"),

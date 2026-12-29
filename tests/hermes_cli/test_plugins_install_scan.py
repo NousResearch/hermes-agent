@@ -226,6 +226,18 @@ class TestMaliciousPlugin:
         assert result.verdict == "dangerous"
 
     @pytest.mark.require_symlinks
+    def test_a_dangling_symlink_pointing_outside_is_still_an_escape(self, tmp_path):
+        """A relative link whose target does not exist yet is still an escape, not just broken:
+        ``../outside.env`` is dangling while a staged update is scanned and resolves next to the
+        plugin directory once published."""
+        plugin = _mk_plugin(tmp_path, BASE_FILES)
+        (plugin / "link.txt").symlink_to("../outside.env")
+        result = scan_plugin(plugin)
+        escape = [f for f in result.findings if f.pattern_id == "symlink_escape"]
+        assert escape and escape[0].severity == "critical"
+        assert result.verdict == "dangerous"
+
+    @pytest.mark.require_symlinks
     @pytest.mark.parametrize("kind", ["dangling", "circular"])
     def test_a_broken_or_circular_symlink_is_reported_not_raised(self, tmp_path, kind):
         """A dangling or self-referential symlink is a structural finding, never a scan crash:

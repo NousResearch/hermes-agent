@@ -28,6 +28,25 @@ afterEach(() => {
 })
 
 describe('ExpandableBlock', () => {
+  it('follows the default as a fence settles until the reader takes over', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const block = (expanded: boolean) => (
+      <ExpandableBlock defaultExpanded={expanded}>
+        <pre>{'line\n'.repeat(20)}</pre>
+      </ExpandableBlock>
+    )
+    const { rerender } = render(block(false))
+
+    expect(screen.getByRole('button', { name: 'Expand' })).toBeTruthy()
+    rerender(block(true))
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    rerender(block(false))
+    rerender(block(true))
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }))
+    rerender(block(false))
+    expect(screen.getByRole('button', { name: 'Collapse' })).toBeTruthy()
+  })
+
   it('shows a non-blocking horizontal cue until a wide block reaches its end', () => {
     window.document.documentElement.dataset.hermesDesktopHost = 'browser'
     vi.stubGlobal('ResizeObserver', TestResizeObserver)

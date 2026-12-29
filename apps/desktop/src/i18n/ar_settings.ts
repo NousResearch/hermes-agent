@@ -389,6 +389,8 @@ export const arSettings = {
       hideCodeDiffsDesc: 'عرض تعديلات الملفات كسطور أدوات مضمّنة مع عدد الأسطر المضافة والمحذوفة، دون عرض الكود.',
       hideThreadTimelineTitle: 'إخفاء أشرطة المخطط الزمني للمحادثة',
       hideThreadTimelineDesc: 'إخفاء أشرطة التنقل على الحافة اليمنى لكل محادثة.',
+      expandTextDiagramsTitle: 'توسيع المخططات النصية افتراضيًا',
+      expandTextDiagramsDesc: 'عرض الرسوم والأشجار والمخططات المرسومة بالأحرف كاملة. يمكنك طي كل منها على حدة.',
       reasoningCollapsedTitle: 'طي التفكير افتراضيًا',
       reasoningCollapsedDesc: 'أبقِ التفكير المتدفق متاحًا دون توسيعه حتى تفتحه.',
       translucencyTitle: 'شفافية النافذة',

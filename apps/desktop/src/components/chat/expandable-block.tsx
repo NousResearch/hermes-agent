@@ -10,11 +10,14 @@ import { cn } from '@/lib/utils'
 interface ExpandableBlockProps {
   children: ReactNode
   className?: string
+  defaultExpanded?: boolean
 }
 
-export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
+export function ExpandableBlock({ children, className, defaultExpanded = false }: ExpandableBlockProps) {
   const innerRef = useRef<HTMLDivElement>(null)
-  const [expanded, setExpanded] = useState(false)
+  // A streaming fence can become a diagram when it closes. A manual choice wins even then.
+  const [override, setOverride] = useState<boolean>()
+  const expanded = override ?? defaultExpanded
   const [overflowing, setOverflowing] = useState(false)
   const [verticalAtEnd, setVerticalAtEnd] = useState(false)
   const [horizontalOverflowing, setHorizontalOverflowing] = useState(false)
@@ -109,7 +112,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
               aria-expanded={expanded}
               aria-label={toggleLabel}
               className="pointer-events-auto flex h-7 w-9 cursor-pointer items-end justify-center pb-1 text-muted-foreground/70 transition-colors hover:text-foreground"
-              onClick={() => setExpanded(v => !v)}
+              onClick={() => setOverride(!expanded)}
               type="button"
             >
               <ChevronDown className="size-3.5 transition-transform" />
@@ -126,7 +129,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
             aria-expanded={expanded}
             aria-label={toggleLabel}
             className="flex h-7 w-9 cursor-pointer items-center justify-center text-muted-foreground/70 transition-colors hover:text-foreground"
-            onClick={() => setExpanded(v => !v)}
+            onClick={() => setOverride(!expanded)}
             type="button"
           >
             <ChevronDown className="size-3.5 rotate-180 transition-transform" />

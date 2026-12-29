@@ -654,6 +654,8 @@ export const jaOverrides = {
       hideCodeDiffsDesc: 'ファイル編集は追加・削除行数付きのインラインツール行で表示し、コードは表示しません。',
       hideThreadTimelineTitle: 'スレッドのタイムラインバーを非表示',
       hideThreadTimelineDesc: '各会話の右端にあるナビゲーションバーを非表示にします。',
+      expandTextDiagramsTitle: 'テキスト図を既定で展開',
+      expandTextDiagramsDesc: '文字で描いたグラフ、ツリー、フロー図を全体表示します。図ごとに折りたためます。',
       reasoningCollapsedTitle: '思考ブロックをデフォルトで折りたたむ',
       reasoningCollapsedDesc: 'ストリーミング中の推論を、開くまで折りたたんだまま利用できるようにします。',
       uiScaleTitle: 'UI スケール',

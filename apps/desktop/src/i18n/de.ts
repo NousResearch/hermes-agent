@@ -1125,6 +1125,9 @@ export const deOverrides = {
         'Dateiänderungen als Tool-Zeilen mit Anzahl hinzugefügter/entfernter Zeilen anzeigen, ohne den Code.',
       hideThreadTimelineTitle: 'Zeitleistenbalken ausblenden',
       hideThreadTimelineDesc: 'Blendet die Navigationsbalken am rechten Rand jeder Unterhaltung aus.',
+      expandTextDiagramsTitle: 'Textdiagramme standardmäßig ausklappen',
+      expandTextDiagramsDesc:
+        'Diagramme und Baumstrukturen aus Text vollständig anzeigen. Sie können jedes einzeln einklappen.',
       reasoningCollapsedTitle: 'Gedanken standardmäßig einklappen',
       reasoningCollapsedDesc: 'Gestreamte Gedankengänge verfügbar halten, ohne sie aufzuklappen, bis Sie sie öffnen.',
       uiScaleTitle: 'UI-Skalierung',

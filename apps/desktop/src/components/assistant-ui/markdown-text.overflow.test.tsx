@@ -1,5 +1,7 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { $expandTextDiagrams } from '@/store/text-diagrams'
 
 import { MarkdownTextContent } from './markdown-text'
 
@@ -77,6 +79,28 @@ describe('markdown surface survives stack-overflow content', () => {
 })
 
 describe('MarkdownTextContent overflow containment', () => {
+  afterEach(() => $expandTextDiagrams.set(false))
+
+  it.each(['', 'text', 'txt', 'console'])('expands only the settled diagram in a "%s" fence', language => {
+    const open = ['```' + language, '周一 ███ 3', '周二 █████ 5', '周三 ████ 4'].join('\n')
+    const code = '```js\nconst x = 1\n```'
+    const log = '```console\n  INFO ready\n  INFO done\n```'
+    const answer = [open + '\n```', code, log].join('\n\n')
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={open} />)
+    const expanded = () =>
+      Array.from(container.querySelectorAll('[data-slot="code-card"] .scrollbar-overlay'), node =>
+        node.classList.contains('max-h-none')
+      )
+
+    act(() => $expandTextDiagrams.set(true))
+    // Streamdown may withhold an unfinished untagged block altogether.
+    expect(expanded()).not.toContain(true)
+    rerender(<MarkdownTextContent isRunning={false} text={answer} />)
+    expect(expanded()).toEqual([true, false, false])
+    act(() => $expandTextDiagrams.set(false))
+    expect(expanded()).toEqual([false, false, false])
+  })
+
   // #70451: wide content must never push a horizontal scrollbar onto the
   // transcript. Prose wraps; tables and fenced code keep content-sized layout
   // and scroll inside their own cards, so the thread itself stays one column

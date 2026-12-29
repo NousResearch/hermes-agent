@@ -1,6 +1,7 @@
 'use client'
 
 import type { SyntaxHighlighterProps } from '@assistant-ui/react-streamdown'
+import { useStore } from '@nanostores/react'
 import { type FC, lazy, Suspense, useMemo, useRef, useState } from 'react'
 
 import { hasHttpUrlHost } from '@/app/chat/composer/url-refs'
@@ -17,9 +18,10 @@ import { SEEN_ROOT_SELECTOR, useSeenOnce } from '@/hooks/use-seen-once'
 import { useI18n } from '@/i18n'
 import { isChunkLoadError } from '@/lib/chunk-load-error'
 import { hostHas } from '@/lib/host-capabilities'
-import { isLikelyProseCodeBlock } from '@/lib/markdown-code'
+import { isLikelyProseCodeBlock, isTextDiagram } from '@/lib/markdown-code'
 import { isWebKitEngine } from '@/lib/platform'
 import { cn } from '@/lib/utils'
+import { $expandTextDiagrams } from '@/store/text-diagrams'
 
 import type { CachedShikiBlockProps } from './shiki-block'
 import { ShikiChunkBoundary } from './shiki-chunk-boundary'
@@ -235,6 +237,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   streaming = defer
 }) => {
   const { t } = useI18n()
+  const expandDiagrams = useStore($expandTextDiagrams)
   // Preserve the parser payload for both display and copy, including whitespace.
   const content = code ?? ''
 
@@ -249,6 +252,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   }
 
   const plain = defer || exceedsHighlightBudget(content)
+  const defaultExpanded = expandDiagrams && !streaming && !plain && isTextDiagram(language, content)
 
   return (
     <CodeCard data-streaming={streaming ? 'true' : undefined} dir="ltr">
@@ -261,7 +265,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
         text={() => copyableCodeText(content)}
       />
       <CodeCardBody className="[&_pre]:px-3 [&_pre]:py-2.5">
-        <ExpandableBlock>
+        <ExpandableBlock defaultExpanded={defaultExpanded}>
           {/* In the browser host the fence is sized to its longest line, so
               ExpandableBlock scrolls it sideways in place and draws its fade.
               Native Desktop keeps main's fence, whose <pre> scrolls itself. */}

@@ -869,6 +869,8 @@ export const zhOverrides = {
       hideCodeDiffsDesc: '将文件编辑显示为带有新增和删除行数的内联工具行，不显示代码。',
       hideThreadTimelineTitle: '隐藏对话时间线条',
       hideThreadTimelineDesc: '隐藏每个对话右侧边缘的导航条。',
+      expandTextDiagramsTitle: '默认展开文字图表',
+      expandTextDiagramsDesc: '完整显示用字符绘制的条形图、树状图和流程图。你仍可单独收起每张图。',
       reasoningCollapsedTitle: '默认折叠推理过程',
       reasoningCollapsedDesc: '保留流式推理内容，但在您打开前保持折叠。',
       uiScaleTitle: '界面缩放',

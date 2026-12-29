@@ -210,6 +210,8 @@ def test_dm_origin_delivering_to_supergroup_seeds_group_key():
          "telegram", "1234567", True),                           # same id, other platform
         ({"platform": "telegram", "chat_id": "1234567", "chat_type": "dm", "thread_id": "5"},
          "telegram", "1234567", True),                           # another thread keeps the origin's type
+        ({"platform": "telegram", "chat_id": "1234567", "user_id": "1234567"},
+         "telegram", "1234567", True),                           # as the cron tool records it: no type
         ({}, "slack", "D0BJTDCSR7C", True),                      # Slack DM id
         ({}, "slack", "C0AAAAAAAA", False),
         ({}, "telegram", "1234567", True),                        # Telegram private chat

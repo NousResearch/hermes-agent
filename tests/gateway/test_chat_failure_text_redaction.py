@@ -8,8 +8,10 @@ import pytest
 
 from agent.compaction.context_compressor import ContextCompressor
 from gateway.config import Platform
+from gateway.platforms.base import BasePlatformAdapter
 from gateway.session import SessionSource
 from gateway.slash_commands_session import _manual_compression_reply_lines
+from hermes_constants import get_hermes_home
 from tests.gateway.test_background_command import _make_event, _make_runner
 
 KEY = "sk-" + "proj-" + "Ab3dE6fG9h" * 4
@@ -21,10 +23,10 @@ def _redaction_switched_off(monkeypatch):
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
 
 
-async def _bg_text(result: dict, platform=Platform.TELEGRAM) -> str:
+async def _bg_adapter(result: dict, platform=Platform.TELEGRAM):
     runner, adapter = _make_runner(), AsyncMock()
-    adapter.extract_media = lambda text: ([], text)
-    adapter.extract_images = lambda text: ([], text)
+    adapter.extract_media = BasePlatformAdapter.extract_media
+    adapter.extract_images = BasePlatformAdapter.extract_images
     runner.adapters[platform] = adapter
     runner._delivery_adapter_for = lambda _source: adapter
     source = SessionSource(platform=platform, user_id="12345", chat_id="67890")
@@ -33,6 +35,11 @@ async def _bg_text(result: dict, platform=Platform.TELEGRAM) -> str:
     with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
             patch("gateway.run._load_gateway_config", return_value={}), patch("run_agent.AIAgent", return_value=agent):
         await runner._run_background_task("say hello", source, "bg_test")
+    return adapter
+
+
+async def _bg_text(result: dict, platform=Platform.TELEGRAM) -> str:
+    adapter = await _bg_adapter(result, platform)
     adapter.send.assert_called_once()
     return adapter.send.call_args.kwargs["content"]
 
@@ -51,6 +58,24 @@ async def test_background_result_is_scrubbed(result, visible):
 async def test_background_provider_error_becomes_the_category_reply():
     text = await _bg_text({"final_response": "", "error": f"HTTP 401: Incorrect API key provided: {KEY} (host llm.internal.test)"})
     assert "llm.internal.test" not in text and "HTTP 401" not in text and KEY not in text, text
+
+
+@pytest.mark.asyncio
+async def test_background_attachments_survive_a_replaced_text():
+    file = get_hermes_home() / "cache" / "documents" / "page.pdf"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"%PDF-1.4 page")
+    adapter = await _bg_adapter({
+        "final_response": f"HTTP 404 page saved ![shot {KEY}](https://example.test/a.png)\nMEDIA:{file}"})
+    assert adapter.send_document.call_args.kwargs["file_path"] == str(file)
+    image = adapter.send_image.call_args.kwargs
+    assert image["image_url"] == "https://example.test/a.png" and "shot" in image["caption"] and KEY not in image["caption"]
+
+
+@pytest.mark.asyncio
+async def test_background_result_for_a_program_stays_raw():
+    text = await _bg_text({"final_response": f"The key is {KEY}."}, Platform.WEBHOOK)
+    assert KEY in text
 
 
 @pytest.mark.asyncio

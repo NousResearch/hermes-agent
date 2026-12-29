@@ -122,9 +122,7 @@ class GatewayBackgroundMixin:
 
             result = await self._run_in_executor_with_context(run_sync)
 
-            # The scrub a chat turn's reply gets: this one does not pass through the turn's delivery path.
-            response = _sanitize_gateway_final_response(
-                source.platform, result.get("final_response", "") if result else "")
+            response = result.get("final_response", "") if result else ""
             if not response and result and result.get("error"):
                 response = t("gateway.shared.error_prefix",
                              error=_sanitize_gateway_final_response(source.platform, str(result["error"])))
@@ -141,6 +139,9 @@ class GatewayBackgroundMixin:
                 from gateway.platforms.docker_media_paths import stage_docker_media
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)
                 images, text_content = adapter.extract_images(response)
+                # The scrub a chat turn's reply gets: this one does not pass through the turn's delivery
+                # path. After the extraction, so a replaced text cannot take its attachments with it.
+                text_content = _sanitize_gateway_final_response(source.platform, text_content)
             if text_content:
                 await adapter.send(chat_id=source.chat_id, content=header + text_content, metadata=_thread_metadata)
             elif not images and not media_files:
@@ -150,7 +151,8 @@ class GatewayBackgroundMixin:
             for image_url, alt_text in (images or []):
                 with suppress(Exception):
                     await adapter.send_image(
-                        chat_id=source.chat_id, image_url=image_url, caption=alt_text, metadata=_thread_metadata,
+                        chat_id=source.chat_id, image_url=image_url, metadata=_thread_metadata,
+                        caption=_sanitize_gateway_final_response(source.platform, alt_text),
                     )
             # Route each media file by type (voice bubble / video / image / document), as the
             # streaming + kanban paths do.

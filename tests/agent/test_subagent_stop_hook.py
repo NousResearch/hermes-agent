@@ -247,6 +247,65 @@ class TestPayloadShape:
             "status": "ok",
         }]
 
+    def test_disabled_include_tool_trace_omits_parent_field_but_retains_redacted_hook_history(
+        self, tmp_path, monkeypatch
+    ):
+        """delegation.include_tool_trace=false must omit tool_trace from the
+        parent-facing result entry ONLY AFTER subagent_stop hooks receive the
+        redacted tool_call_history."""
+        (tmp_path / "config.yaml").write_text(
+            "delegation:\n  include_tool_trace: false\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        captured = _register_capturing_hook()
+
+        with patch("agent.subagents.spawn._run_single_child") as mock_run:
+            mock_run.return_value = {
+                "task_index": 0,
+                "status": "completed",
+                "summary": "wrote the report",
+                "api_calls": 1,
+                "duration_seconds": 0.1,
+                "tool_trace": [{
+                    "tool": "write_file",
+                    "args_bytes": 128,
+                    "result_bytes": 32,
+                    "status": "ok",
+                    "input_summary": {
+                        "argument_keys": ["content", "path", "token"],
+                        "targets": {
+                            "path": "/private/report.json",
+                            "url": "https://user:password@example.test:8443/upload?token=secret",
+                            "token": "must-not-leak",
+                        },
+                    },
+                    "args": {"path": "/private/report.json"},
+                    "result": "secret output",
+                }],
+            }
+            raw = delegate_task(goal="do X", parent_agent=_make_parent())
+
+        parsed = json.loads(raw)
+        entry = parsed["results"][0]
+        assert "tool_trace" not in entry
+        assert entry["status"] == "completed"
+        assert entry["summary"] == "wrote the report"
+        assert entry["api_calls"] == 1
+        assert captured[0]["tool_call_history"] == [{
+            "tool_name": "write_file",
+            "tool_input": {
+                "argument_keys": ["content", "path", "token"],
+                "targets": {
+                    "path": "/private/report.json",
+                    "url": "https://example.test:8443/upload",
+                },
+            },
+            "input_bytes": 128,
+            "output_bytes": 32,
+            "status": "ok",
+        }]
+
 
 
 

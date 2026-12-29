@@ -229,6 +229,17 @@ def _get_inherit_mcp_toolsets() -> bool:
     """Whether narrowed child toolsets should keep the parent's MCP toolsets."""
     return is_truthy_value(_load_config().get("inherit_mcp_toolsets"), default=True)
 
+
+def _get_include_tool_trace() -> bool:
+    """Whether finalized ``delegate_task`` result entries retain the parent-facing ``tool_trace`` field.
+
+    Config key: ``delegation.include_tool_trace`` (bool, default ``True``). Projected after
+    ``_fire_subagent_stop_hooks`` in ``agent/subagents/results.py`` so lifecycle hooks keep
+    their redacted ``tool_call_history`` and only the parent-facing ``tool_trace`` field is
+    omitted.
+    """
+    return is_truthy_value(_load_config().get("include_tool_trace"), default=True)
+
 def _normalized_runtime_url(value: Any) -> str:
     return str(value or "").strip().rstrip("/")
 

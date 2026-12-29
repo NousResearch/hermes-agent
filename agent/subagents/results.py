@@ -479,6 +479,20 @@ def _rollup_children_cost(parent_agent, children_cost_total: float, *, epoch: Op
     except Exception:
         logger.debug("Subagent cost rollup failed", exc_info=True)
 
+def _project_result_entry(entry: Any, include_tool_trace: bool) -> None:
+    """Apply the parent-facing ``delegation.include_tool_trace`` projection to one entry.
+
+    Called from ``_finalize_child_results`` strictly AFTER ``_apply_summary_budget``,
+    ``_notify_memory_manager``, and ``_fire_subagent_stop_hooks`` so summary-budget
+    recovery fields (``summary_truncated`` / ``summary_full_path``) and the redacted
+    ``subagent_stop.tool_call_history`` hook payload are already settled. Drops ONLY
+    ``tool_trace`` when the setting is false.
+    """
+    if not isinstance(entry, dict) or include_tool_trace:
+        return
+    entry.pop("tool_trace", None)
+
+
 def _finalize_child_results(
     results: list[dict[str, Any]], task_list: list[dict[str, Any]], children: list[tuple[int, dict[str, Any], Any]],
     parent_agent,
@@ -500,6 +514,9 @@ def _finalize_child_results(
         _apply_summary_budget(results, parent_agent)
         _notify_memory_manager(results, task_list, child_by_index, parent_agent)
         _fire_subagent_stop_hooks(results, child_by_index, parent_agent)
+        include_tool_trace = delegate_tool_config._get_include_tool_trace()
+        for entry in results:
+            _project_result_entry(entry, include_tool_trace)
 
 def _run_child_lifecycle(task_index: int, goal: str, child=None, parent_agent=None) -> dict[str, Any]:
     """Run one child and apply the same host lifecycle used by delegate_task."""

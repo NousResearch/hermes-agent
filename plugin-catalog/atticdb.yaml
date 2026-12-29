@@ -1,0 +1,18 @@
+name: atticdb
+repo: https://github.com/Clawdlinux/atticdb
+sha: 1c5bd437343fd17a3b0516064d7abc605f1aed82
+subdir: clients/hermes
+version: "0.1.0"
+title: "AtticDB"
+description: "One local memory for Hermes, Claude Code, Codex, Copilot and your other agents. Loads your rules and this repo's facts at chat start, and adds 9 tools to search and save. Disclosure: runs the separately installed atticdb binary, which keeps a local server running and asks GitHub for new releases once a day (can be turned off). Every Hermes profile shares the same store."
+maintainer: shreyanshjain7174
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+platforms: [linux, macos]
+docs_url: https://github.com/Clawdlinux/atticdb/blob/main/clients/hermes/README.md
+capabilities:
+  provides_tools: [fact_get, fact_history, fact_list, fact_set, file_get, file_ref, memory_append, memory_recent, memory_search]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

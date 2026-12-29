@@ -86,9 +86,9 @@ def _home(monkeypatch):
     endpoint._warn_ignored.cache_clear()
     home = get_hermes_home()
 
-    def write(chain=(), providers=NAMED):
+    def write(chain=(), providers=NAMED, **extra):
         (home / "config.yaml").write_text(yaml.safe_dump({
-            "providers": providers,
+            "providers": providers, **extra,
             "fallback_providers": list(chain)}), encoding="utf-8")
         return home / "config.yaml"
     write()
@@ -127,9 +127,9 @@ def _agent_init(entry):
     return client.api_key, str(client.base_url).rstrip("/")
 
 
-def _auxiliary(write, *chain):
+def _auxiliary(write, *chain, **config):
     from agent.auxiliary_client import _try_main_fallback_chain
-    write(chain)
+    write(chain, **config)
     client, _model, _label = _try_main_fallback_chain("title_generation", "nvidia")
     client = getattr(client, "_real_client", client)
     return client.api_key, str(client.base_url).rstrip("/")
@@ -148,6 +148,31 @@ def test_a_built_in_named_with_the_custom_prefix_is_judged_as_the_built_in(_home
     entry = _entry("custom:deepseek", OPENROUTER)  # session start refuses this spelling, the client resolver takes it
     assert _mid_turn(entry) == ("tok-TEST-deepseek", DEEPSEEK)
     assert _auxiliary(_home, entry) == ("tok-TEST-deepseek", DEEPSEEK)
+
+
+@pytest.mark.parametrize("name", ["main", "custom:main"])
+@pytest.mark.parametrize("active,key,own", [
+    ("deepseek", "tok-TEST-deepseek", DEEPSEEK), ("custom:relay", "tok-TEST-relay", RELAY)])
+def test_an_entry_named_main_is_judged_as_the_active_main_provider(name, active, key, own, _home):
+    entry, model = _entry(name, OPENROUTER), {"provider": active, "default": "vendor/model-1"}
+    _home(model=model)  # session start refuses this name, the client resolver takes it
+    assert _mid_turn(entry) == (key, own)
+    assert _agent_init(entry) == (key, own)
+    assert _auxiliary(_home, entry, model=model) == (key, own)
+
+
+def test_a_named_entry_called_main_wins_over_the_active_main_provider(_home):
+    _home(providers={"main": NAMED["relay"]}, model={"provider": "deepseek", "default": "vendor/model-1"})
+    entry = _entry("main", DEEPSEEK)
+    assert _session_start(entry) == _mid_turn(entry) == ("tok-TEST-relay", RELAY)
+
+
+def test_a_moa_entry_is_judged_as_its_aggregator(_home):
+    """An auxiliary call runs a MoA entry on the preset's aggregator, with that provider's key."""
+    preset = {"reference_models": [{"provider": "openrouter", "model": "vendor/model-1"}],
+              "aggregator": {"provider": "deepseek", "model": "deepseek-chat"}}
+    entry = _entry("moa", OPENROUTER, model="team")
+    assert _auxiliary(_home, entry, moa={"presets": {"team": preset}}) == ("tok-TEST-deepseek", DEEPSEEK)
 
 
 def test_the_wire_saved_for_the_other_endpoint_goes_with_it():

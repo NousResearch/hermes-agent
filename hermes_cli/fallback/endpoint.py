@@ -6,6 +6,7 @@ import functools
 import logging
 from typing import Any
 
+from agent.auxiliary_client import _read_main_provider, _resolve_moa_aggregator
 from agent.model_metadata import _infer_provider_from_url
 from hermes_cli.auth import PROVIDER_REGISTRY, _plugin_aliases
 from hermes_cli.fallback_config import get_fallback_chain, resolve_entry_api_key
@@ -49,10 +50,22 @@ def _same_vendor(names: set[str], hosts: set[str], owners: set[str], host: str) 
                 or host.split(".")[-2:] in [own.split(".")[-2:] for own in hosts if own])
 
 
+def _provider_name(entry: dict[str, Any]) -> str:
+    """The provider whose key the client resolver uses for the entry: ``main`` is the active main provider (unless a
+    ``providers:`` entry has that name), and a MoA preset is its aggregator."""
+    provider = str(entry.get("provider") or "").strip().lower()
+    if provider.removeprefix("custom:") == "main" and not _get_named_custom_provider(provider, resolve_credentials=False):
+        provider = _read_main_provider()
+    if provider == "moa":
+        provider = (_resolve_moa_aggregator(entry.get("model"))[0] or "").lower()
+    return provider
+
+
 def _judge(entry: dict[str, Any]) -> str:
-    provider, url = str(entry.get("provider") or "").strip().lower(), str(entry.get("base_url") or "").strip()
+    url = str(entry.get("base_url") or "").strip()
     stock, aliases = _stock_hosts(), _plugin_aliases()
     owners = _serving(url, stock)
+    provider = _provider_name(entry) if owners else ""
     bare = provider.removeprefix("custom:")  # as the client resolver reads it when no named entry matches
     name = aliases.get(bare, bare)
     if not owners or name == "custom":

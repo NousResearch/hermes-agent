@@ -20,7 +20,8 @@ def format_probe_error(error: Exception, *secrets: str | None) -> str:
         return "Invalid HTTP header value; check configured credentials for line breaks or other invalid characters"
     # Exceptions may interpolate the value or its repr. Replace longer forms first
     # so an overlapping credential cannot leave a suffix of another one visible.
-    values = {value for secret in secrets if secret for value in (secret, repr(secret)[1:-1])}
+    # Shorter values are placeholders ("none", "x"): replacing them would only garble the message.
+    values = {value for secret in secrets if secret and len(secret) >= 8 for value in (secret, repr(secret)[1:-1])}
     for value in sorted(values, key=len, reverse=True):
         message = message.replace(value, "[REDACTED]")
     return redact_debug_support_text(message) or type(error).__name__

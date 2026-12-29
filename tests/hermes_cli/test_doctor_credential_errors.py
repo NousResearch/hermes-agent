@@ -155,3 +155,17 @@ def test_anthropic_gateway_errors_do_not_echo_the_routes_own_key(monkeypatch):
 
     assert secret not in detail
     assert "connection failed" in detail
+
+
+@pytest.mark.parametrize("error, expected", [
+    (RuntimeError("connection refused"), "(connection refused)"),
+    (RuntimeError("read timed out"), "(timed out: read timed out)"),
+    (httpx.ReadTimeout(""), "(timed out: ReadTimeout)"),
+])
+def test_a_placeholder_key_does_not_garble_the_message(error, expected, monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", "e")
+
+    def fail():
+        raise error
+
+    assert live._run_one("Browser", fail, []).detail == expected

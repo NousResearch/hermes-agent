@@ -458,12 +458,11 @@ def _probe_github_token() -> ProbeResult:
     """
     name = "GitHub token"
     from hermes_cli.config import get_env_value, load_env
-    var = next((v for v in ("GITHUB_TOKEN", "GH_TOKEN") if get_env_value(v)), None)
+    var, key = next(((v, value) for v in ("GITHUB_TOKEN", "GH_TOKEN") if (value := get_env_value(v))), (None, None))
     if var is None:
         return _skip(name)  # the Skills Hub section already reports gh-CLI / no-token state
     from hermes_cli.doctor import _DHH
     where = f"{_DHH}/.env" if var in load_env() else "the environment"
-    key = get_env_value(var)
     try:
         import httpx
         r = httpx.get(GITHUB_API_PROBE_URL, timeout=10, headers={

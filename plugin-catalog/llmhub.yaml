@@ -1,0 +1,25 @@
+name: llmhub
+title: LLM Hub
+repo: https://github.com/wans10/hermes-provider-llmhub
+sha: bf6cfe9f65495fdce8e71405552b0fbcb5ee9b94
+version: "1.0.0"
+maintainer: wans10
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/wans10/hermes-provider-llmhub#readme
+description: >-
+  Use LLM Hub as a Chat Completions provider. The model picker filters the
+  current key's catalog for chat-compatible IDs. Disclosure: the plugin uses
+  the Hermes SDK and sends the key to https://api.llmhub.com.cn/v1/models
+  for discovery. When selected, Hermes sends prompts, conversation history,
+  attachments and tool definitions/results to the LLM Hub gateway with the
+  user's key. Inference is routed to upstream providers and may incur charges,
+  including auxiliary requests. No tools, file access, telemetry, background
+  tasks, credential storage or self-updates. Submitted on behalf of LLM Hub.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LLMHUB_API_KEY

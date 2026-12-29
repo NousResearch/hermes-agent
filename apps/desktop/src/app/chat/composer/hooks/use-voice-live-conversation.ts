@@ -51,6 +51,7 @@ import {
 } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
+import { useQuietHangUp } from './wake-call-quiet'
 
 /** How long an accepted delegation may sit before the gateway shows the turn running. */
 const SUBMIT_SETTLE_GRACE_MS = 15_000
@@ -101,6 +102,10 @@ interface VoiceLiveConversationOptions {
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
   onStopWord?: () => void
+  /** End the call once nobody has spoken for this long (wake-call-quiet.ts); null: never. */
+  quietLimitMs?: null | number
+  /** The quiet limit was reached: the call is over. */
+  onQuietEnd?: () => void
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model. */
   onSubmit: (text: string, voiceContext: string) => LiveAdmission | Promise<LiveAdmission | void> | void
@@ -209,6 +214,8 @@ export function useVoiceLiveConversation({
   onStartFailed,
   onSteer,
   onStopWord,
+  quietLimitMs = null,
+  onQuietEnd,
   onSubmit,
   beginSpokenLine,
   pendingResponse,
@@ -1628,6 +1635,13 @@ export function useVoiceLiveConversation({
     stillOwns,
     status
   ])
+
+  // Only the user's turn counts toward the call's quiet limit (wake-call-quiet.ts).
+  const userTurn = enabled && !muted && !busy && status === 'listening'
+  useQuietHangUp(userTurn ? quietLimitMs : null, floorRef, () => {
+    void end()
+    onQuietEnd?.()
+  })
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

@@ -4,12 +4,13 @@ Covers the fallback logic in ``browser_session.get_session_info()`` when a cloud
 is configured but fails at runtime (issue #10883).
 """
 import json
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from bots.desktop import placement
+from bots.desktop import lease, placement, runtime
 from browser import launcher as browser_launcher
 from browser import session as bs
 from browser import session_cloud as bs_cloud
@@ -117,3 +118,31 @@ def test_browser_exec_reports_the_fallback(monkeypatch, tmp_path, times_out):
         assert "a1B2a1B2a1B2" not in note and len(note) < 600
         assert "/v1/sessions" in note and "abc123def456" not in note and "opaquevalue123" not in note
     assert provider.create_session.call_count == 1
+
+
+@pytest.mark.parametrize("taken_over", ["while the script runs", "before the call"])
+def test_a_human_takeover_keeps_the_fallback_note_of_a_script_that_ran(monkeypatch, taken_over):
+    """The takeover discards the script's result, not what it did: pages may have loaded from the local network. A
+    call refused before its script started did nothing there, so it carries no note."""
+    _cloud_provider_fails(monkeypatch, "429 rate limited")
+    monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":99"})
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: ["browser-use"])
+    ran = []
+
+    def run_cli(*_args):
+        ran.append(True)
+        lease.acquire("human-viewer")
+        return subprocess.CompletedProcess([], 0, "what the human typed", "")
+
+    monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", run_cli)
+    if taken_over == "before the call":
+        lease.acquire("human-viewer")
+    try:
+        result = json.loads(bu_cli.browser_exec("print(1)", task_id="task-takeover"))
+    finally:
+        lease.release("human-viewer")
+
+    assert result["code"] == "human_has_control" and "what the human typed" not in json.dumps(result)
+    assert bool(ran) == (taken_over == "while the script runs")
+    assert ("cloud_fallback" in result) == bool(ran)
+    assert not ran or "429" in result["cloud_fallback"]

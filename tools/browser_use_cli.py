@@ -1189,6 +1189,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     timeout = _clamp_timeout(timeout_s)
     started = time.time()
+    voided: dict[str, Any] = {}  # added to a takeover's result, which replaces this call's own
 
     def dispatch() -> dict[str, Any]:
         if bot_desktop_browser and _real_profile_consented():
@@ -1216,6 +1217,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 # Browser setup can take seconds, and the CLI never polls the interrupt once started.
                 if hard_stop_pending():
                     return {"error_result": tool_error(_STOPPED_BEFORE_START)}
+                voided.update(cloud_fallback)  # from here on the script may act in that browser
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
@@ -1251,7 +1253,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if "proc" not in dispatched:
         if "error_result" in dispatched:
             return dispatched["error_result"]
-        return tool_result(dispatched)
+        return tool_result({**dispatched, **voided})
     proc = dispatched["proc"]
 
     # browser_vault fill registers injected values with this forced model-egress

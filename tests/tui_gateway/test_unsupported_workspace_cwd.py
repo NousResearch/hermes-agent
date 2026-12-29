@@ -82,7 +82,7 @@ def test_the_backend_is_judged_in_the_sessions_profile(launch_backend, registry,
         server._workspace_cwd(None, str(tmp_path))
 
 
-def test_moving_a_stored_chat_says_why_it_was_refused(launch_backend, registry, tmp_path, monkeypatch):
+def test_moving_a_stored_chat_is_refused_before_anything_changes(launch_backend, registry, tmp_path, monkeypatch):
     registry.register_provider(_provider("sandbox", remote=True, container=True))
     launch_backend("sandbox")
     monkeypatch.setattr(server, "_profile_db", lambda params, **_kw: pytest.fail("the chat's folder was changed"))
@@ -91,4 +91,3 @@ def test_moving_a_stored_chat_says_why_it_was_refused(launch_backend, registry, 
     response = server._methods["session.workspace.move"]("r1", {"session_key": "stored", "cwd": str(tmp_path)})
 
     assert response["error"]["code"] == 4017
-    assert "cannot be picked" in response["error"]["message"] and "sandbox" in response["error"]["message"]

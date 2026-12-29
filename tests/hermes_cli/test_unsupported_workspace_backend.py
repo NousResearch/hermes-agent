@@ -157,6 +157,19 @@ def test_folder_questions_about_this_machine_are_still_answered(desk, monkeypatc
     assert (work / "notes.txt").exists()
 
 
+def test_exporting_a_report_from_this_machine_still_works(desk, monkeypatch, registry):
+    """The Desktop app opens a file from its own disk and asks the gateway beside it to export the preview."""
+    _home, work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    (work / "report.md").write_text("# Report\n", encoding="utf-8")
+
+    preflight = client.get("/api/fs/export-report/preflight", params={"path": str(work / "report.md")})
+
+    assert preflight.status_code == 200, preflight.text
+    assert preflight.json()["formats"]["md"]["available"] is True
+
+
 def test_the_backend_is_judged_in_the_requested_profile(desk, registry):
     """Each profile loads its own plugins: one that declares its backend local is served, while the same
     backend name in a profile that has not loaded it is refused."""

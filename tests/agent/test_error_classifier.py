@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.auxiliary_error_policy import benches_provider, same_key_retry
 from agent.error_classifier import (
     ClassifiedError,
     FailoverReason,
@@ -392,6 +393,8 @@ class TestClassifyApiError:
             (FailoverReason.rate_limit, True) if waits else (FailoverReason.billing, False))
         if waits:  # the key pool sizes its bench from the same wording: seconds, not the hour of a spent plan
             assert not names_quota_exhaustion(str(error))
+        # Background calls (titles, summaries) read it as a rate limit, not as a spent account that benches the provider.
+        assert (same_key_retry(result), benches_provider(result)) == (waits, not waits)
 
     def test_alibaba_rate_increased_too_quickly(self):
         """Alibaba/DashScope returns a unique throttling message.

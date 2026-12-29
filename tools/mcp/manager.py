@@ -925,6 +925,14 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
                 # Offered by the server but discarded because their definition fails the SDK's wire
                 # schema (see tools/mcp/listing_guard.py); agent.log has the reasons.
                 entry["dropped_tools"] = sorted(server._dropped_tools)
+            init_result = getattr(server, "initialize_result", None)
+            if init_result is not None:
+                from tools.mcp.server_icons import extract_server_icons  # health: allow PLC0415 -- leaf helper
+                icon_url, icon_url_dark = extract_server_icons(init_result, cfg.get("url"))
+                if icon_url:
+                    entry["icon_url"] = icon_url
+                if icon_url_dark:
+                    entry["icon_url_dark"] = icon_url_dark
         elif status == "failed" and name in connect_errors:
             entry["error"] = connect_errors[name]
         elif status == "lazy":

@@ -436,6 +436,9 @@ class McpServerRuntimeRow(Result):
     plugin: str | None = None
     # Parked on a rejected OAuth credential (older backends omit it).
     needs_auth: bool = False
+    # Sanitized MCP serverInfo.icons advertised on initialize (inline data:image/ or same-origin HTTPS).
+    icon_url: str | None = None
+    icon_url_dark: str | None = None
 
 
 class McpServersStatusResult(Result):

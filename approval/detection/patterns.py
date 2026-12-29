@@ -1882,6 +1882,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
     gateway-splice checks, which no content rule is."""
+    from approval.detection.instruction_files import instruction_file_write_findings  # health: allow PLC0415 -- that module builds on this module's shell parser
     if _command_parser_limit_exceeded(command):
         if only is None:
             yield _PARSER_LIMIT_DESCRIPTION
@@ -1919,6 +1920,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                 yield description
         if only is None:
             yield from _output_option_write_findings(command_variant)
+            yield from instruction_file_write_findings(command_variant)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:

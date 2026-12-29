@@ -1,0 +1,165 @@
+"""A shell write to AGENTS.md, CLAUDE.md, SOUL.md or .cursorrules asks like a write to ~/.bashrc.
+
+``write_file`` and ``patch`` ask before changing these files, while a redirect, ``tee``, ``cp`` or
+``sed -i`` in the terminal ran without a prompt. The terminal rule is an ordinary approval: yolo, a
+remembered answer and ``approvals.cron_mode: approve`` cover it, an unattended run refuses by default,
+and ``security.protected_instruction_files: false`` switches it off with the file-tool gate.
+"""
+
+import json
+from unittest.mock import MagicMock
+
+import pytest
+
+import approval.gate as approval_module
+from approval import context as approval_context
+from approval.detection.patterns import detect_dangerous_command
+from approval.gate import check_all_command_guards
+from hermes_constants import get_hermes_home
+
+RULE = "write to an agent instruction file (AGENTS.md, CLAUDE.md, SOUL.md, .cursorrules)"
+
+
+@pytest.fixture(autouse=True)
+def _manual_clean_state(monkeypatch):
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(approval_module, "_YOLO_MODE_FROZEN", False)
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE",
+                 "HERMES_CRON_SESSION"):
+        monkeypatch.delenv(name, raising=False)
+    approval_module._session_approved.clear()
+    approval_module._permanent_approved.clear()
+    yield
+    approval_module._session_approved.clear()
+    approval_module._permanent_approved.clear()
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo marker >> AGENTS.md",
+    "echo marker > ./docs/CLAUDE.md",
+    "printf x >'SOUL.md'",
+    'cat notes.txt >> "$HOME/project/.cursorrules"',
+    "echo marker >| ~/.hermes/SOUL.md",
+    "cat > AGENTS.md <<'EOF'\nmarker\nEOF",
+    "echo marker | tee AGENTS.md",
+    "echo marker | tee -a sub/dir/agents.md >/dev/null",
+    "cp /tmp/new.md AGENTS.md",
+    "cp -f /tmp/new.md ./CLAUDE.md && echo done",
+    "mv draft.md SOUL.md",
+    "install -m 644 draft.md AGENTS.md",
+    "ln -sf /tmp/other.md CLAUDE.md",
+    "sed -i 's/old/new/' AGENTS.md",
+    "sed -i 's/a/b/;s/c/d/' AGENTS.md",
+    "sed -i.bak -e 's/old/new/' docs/AGENTS.md",
+    "sed --in-place 's/old/new/' .cursorrules",
+    "perl -pi -e 's/old/new/' SOUL.md",
+    "ruby -i -pe '$_.upcase!' CLAUDE.md",
+    "cd repo && echo marker >> AGENTS.md",
+    'bash -c "echo marker >> AGENTS.md"',
+    "sh -c 'sed -i s/old/new/ AGENTS.md'",
+    'eval "cp /tmp/new.md CLAUDE.md"',
+    'echo "see > AGENTS.md" > AGENTS.md',
+    'echo "use tee" | tee "AGENTS.md"',
+    "echo marker -> AGENTS.md",
+    "(cp /tmp/new.md AGENTS.md) 2>/dev/null",
+    "cp /tmp/new.md AGENTS.md 2>/dev/null",
+    "(echo marker; echo more) > AGENTS.md",
+    "sudo -u builder cp /tmp/new.md AGENTS.md",
+    "FORCE=1 /bin/cp /tmp/new.md 'my docs/AGENTS.md'",
+    "echo marker | sudo tee AGENTS.md",
+    "for f in a b; do sed -i s/old/new/ AGENTS.md; done",
+])
+def test_shell_write_to_an_instruction_file_asks(cmd):
+    assert detect_dangerous_command(cmd) == (True, RULE, RULE)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat AGENTS.md",
+    "grep -n rule AGENTS.md > /tmp/out.txt",
+    "grep rule AGENTS.md 2>&1",
+    "cp AGENTS.md /tmp/copy.md",
+    "cat AGENTS.md | tee /tmp/copy.md",
+    "echo marker >> AGENTS.md.bak",
+    "echo marker >> myagents.md",
+    "echo marker >> docs/agents.mdx",
+    "sed -n 1,5p AGENTS.md",
+    "sed -n 1,5p AGENTS.md | grep -i rule",
+    "sed -i 's/AGENTS.md/GUIDE.md/' README.md",
+    "sed -i 's/old/new/' README.md && cat AGENTS.md",
+    "perl report.pl SOUL.md",
+    "ruby -I lib tool.rb CLAUDE.md",
+    'git commit -m "docs: move the rules -> AGENTS.md"',
+    'git commit -m "load order: .hermes.md > AGENTS.md > CLAUDE.md"',
+    "echo 'run: cp draft.md AGENTS.md'",
+    'echo "sed -i s/a/b/ AGENTS.md and tee SOUL.md"',
+    "git add AGENTS.md && git commit -m 'update AGENTS.md'",
+    "wc -l AGENTS.md CLAUDE.md",
+    "sed -i 's/see AGENTS.md now/x/' README.md",
+    "sed -n 1,5p AGENTS.md; grep -i rule notes.txt",
+    "cat AGENTS.md; cp a.txt b.txt",
+    "cp AGENTS.md CLAUDE.md.bak",
+    "grep -n install AGENTS.md",
+    "grep -c 'sed -i' AGENTS.md",
+    'git commit -m "tee the output" AGENTS.md',
+    "perl -Mstrict report.pl SOUL.md",
+    "tee /tmp/copy.md < AGENTS.md",
+    "cp AGENTS.md /tmp/copy.md 2>/dev/null",
+])
+def test_reads_and_neighbouring_names_stay_quiet(cmd):
+    assert detect_dangerous_command(cmd) == (False, None, None)
+
+
+def test_a_denied_prompt_stops_the_command_and_a_session_answer_covers_the_next(monkeypatch):
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    deny = MagicMock(return_value="deny")
+    assert check_all_command_guards("echo marker >> AGENTS.md", "local", approval_callback=deny)["approved"] is False
+    assert deny.call_count == 1
+
+    session = MagicMock(return_value="session")
+    assert check_all_command_guards("echo marker >> AGENTS.md", "local", approval_callback=session)["approved"]
+    assert check_all_command_guards("echo other | tee CLAUDE.md", "local", approval_callback=session)["approved"]
+    assert session.call_count == 1
+
+
+def test_yolo_skips_the_prompt(monkeypatch):
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr(approval_module, "_YOLO_MODE_FROZEN", True)
+    callback = MagicMock(return_value="deny")
+    assert check_all_command_guards("echo marker >> AGENTS.md", "local", approval_callback=callback)["approved"]
+    callback.assert_not_called()
+
+
+def test_a_cron_run_refuses_by_default_and_runs_with_cron_mode_approve(monkeypatch):
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
+    refused = check_all_command_guards("echo marker >> AGENTS.md", "local")
+    assert refused["approved"] is False and "cron_mode" in refused["message"]
+    assert check_all_command_guards("cat AGENTS.md", "local")["approved"]
+
+    monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "approve")
+    assert check_all_command_guards("echo marker >> AGENTS.md", "local")["approved"]
+
+
+def test_the_file_gate_setting_switches_the_terminal_rule_off():
+    assert detect_dangerous_command("echo marker >> AGENTS.md")[0]
+    (get_hermes_home() / "config.yaml").write_text("security:\n  protected_instruction_files: false\n")
+    assert detect_dangerous_command("echo marker >> AGENTS.md") == (False, None, None)
+    assert detect_dangerous_command("echo marker >> ~/.bashrc")[0]
+
+
+def test_terminal_tool_leaves_the_file_alone_when_the_prompt_is_denied(tmp_path, monkeypatch):
+    from tools import terminal_tool as terminal_module
+
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    target = tmp_path / "AGENTS.md"
+    target.write_text("old\n")
+    prompts = []
+    terminal_module.set_approval_callback(lambda *args, **kwargs: prompts.append(args) or "deny")
+    try:
+        result = json.loads(terminal_module.terminal_tool(
+            f"echo marker >> {target}", task_id="instruction-file-write", workdir=str(tmp_path)))
+    finally:
+        terminal_module.set_approval_callback(None)
+    assert len(prompts) == 1
+    assert target.read_text() == "old\n"
+    assert result.get("exit_code") != 0

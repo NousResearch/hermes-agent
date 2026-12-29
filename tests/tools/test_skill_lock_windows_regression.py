@@ -91,6 +91,10 @@ def test_windows_write_verbs_refused(locked_home, command):
     # a directory change in that shell's own spelling
     'cmd /c "cd /d {skill} && del SKILL.md"',
     'cmd //c "chdir //d {skill} && del SKILL.md"',
+    'cmd /c "CD {skill} && del SKILL.md"',
+    'cmd /c "chdir {skill} && del SKILL.md"',
+    'cmd /c "pushd {skill} && del SKILL.md"',
+    'powershell -Command "cd -Path {skill}; Remove-Item SKILL.md"',
     'powershell -Command "Set-Location {skill}; Remove-Item SKILL.md"',
     'powershell -Command "Push-Location -Path {skill}; Remove-Item SKILL.md"',
 ])
@@ -115,15 +119,18 @@ def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None
 
 
-@pytest.mark.parametrize(('command', 'refused'), [
-    ('cd {skill} && rm SKILL.md', True),
-    ('pushd {skill}; touch new.md', True),
-    # as before: `cd -` and `cd /d` (a folder named /d) do not move the tracked directory above the skill
-    ('cd {skills} && ls && cd - && git pull', False),
-    ('cd /d && touch x', False),
+@pytest.mark.parametrize(('command', 'start', 'refused'), [
+    ('cd {skill} && rm SKILL.md', 'outside', True),
+    ('pushd {skill}; touch new.md', 'outside', True),
+    # as before: `cd -` does not move the tracked directory to a folder above the skill ...
+    ('cd {skills} && ls && cd - && git pull', 'outside', False),
+    # ... and on the bash line `/d` is a folder, with or without a redirection after it
+    ('cd /d && touch x', 'skill', False),
+    ('cd /d 2>/dev/null && touch x', 'skill', False),
 ])
-def test_posix_directory_changes_read_as_before(locked_home, command, refused):
-    assert bool(_refusal(command, locked_home, cwd=locked_home.parent)) is refused
+def test_directory_changes_on_the_command_line_read_as_before(locked_home, command, start, refused):
+    cwd = locked_home / 'skills' / 'locked' if start == 'skill' else locked_home.parent
+    assert bool(_refusal(command, locked_home, cwd=cwd)) is refused
 
 
 def test_separately_quoted_operand_with_a_space_stays_one_word(tmp_path, monkeypatch):

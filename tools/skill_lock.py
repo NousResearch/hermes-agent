@@ -549,17 +549,15 @@ def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
-def _cd_target(argv: list[str]) -> str | None:
-    """Where a directory change goes: ``cd DIR`` / ``pushd DIR`` as before, plus cmd's ``cd /d DIR`` and
-    PowerShell's ``Set-Location [-Path] DIR`` / ``Push-Location DIR``."""
-    verb, rest = argv[0].lower(), argv[1:]
-    if verb in ("cd", "pushd", "chdir") and len(rest) > 1 and rest[0].lower() in ("/d", "//d"):
-        return rest[1]
-    if argv[0] in ("cd", "pushd"):
-        return rest[0] if rest else None
-    if verb in ("chdir", "set-location", "push-location"):
-        return next((a for a in rest if not a.startswith("-")), None)
-    return None
+def _cd_target(argv: list[str], native: bool) -> str | None:
+    """Where a directory change goes. On the bash command line ``cd DIR`` / ``pushd DIR``: the first
+    word, as ever. In text for cmd / PowerShell the verb is any letter case, also ``chdir`` /
+    ``Set-Location`` / ``Push-Location``, and ``/d`` and dash parameters are not the directory."""
+    if not native:
+        return argv[1] if argv[0] in ("cd", "pushd") and len(argv) > 1 else None
+    if argv[0].lower() not in ("cd", "pushd", "chdir", "set-location", "push-location"):
+        return None
+    return next((a for a in argv[1:] if not a.startswith("-") and a.lower() not in ("/d", "//d")), None)
 
 
 def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, native: bool = False) -> str | None:
@@ -582,7 +580,7 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, nat
                                if (r := _hit(path, locked, record))), None):
                 return reason
         argv = _strip_wrappers(argv)
-        if argv and (directory := _cd_target(argv)) is not None:
+        if argv and (directory := _cd_target(argv, native)) is not None:
             cwd = _expand(directory, cwd, env)[0]
         elif argv and (reason := _argv_refusal(argv, cwd, locked, record, depth, env)):
             return reason

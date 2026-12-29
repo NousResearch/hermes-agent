@@ -40,26 +40,34 @@ _SUBSYSTEMS = (MEMORY, SKILLS)
 # state — to disable a subsystem use its own enable flag (e.g. ``memory.memory_enabled``).
 CONFIG_KEY = "write_approval"
 _TRUTHY_STRINGS = frozenset({"on", "true", "yes", "1", "approve", "enabled"})
+# The key in raw YAML with any value but a plain "off" one, for a config.yaml that does not parse.
+_MAYBE_ON_RE = re.compile(CONFIG_KEY + r"""["']?\s*+:\s*+(?!["']?(?:false|off|no|0)\b)""", re.IGNORECASE)
 
 
 # --- Config resolution ---
 
 def write_approval_enabled(subsystem: str) -> bool:
-    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off."""
+    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off. A config.yaml that
+    cannot be read, and may turn the gate on, means gate on: the staged write can still be approved,
+    an unreviewed one is already saved."""
     if subsystem not in _SUBSYSTEMS:
         return False
     try:
+        from approval.context import setting_unverifiable  # health: allow PLC0415 -- deferred like the config loader below
         from hermes_cli.config import load_config, cfg_get
-        return _normalize_enabled(cfg_get(load_config(), subsystem, CONFIG_KEY, default=False))
+        config = load_config()
+        return (_normalize_enabled(cfg_get(config, subsystem, CONFIG_KEY, default=False))
+                or setting_unverifiable(config, _MAYBE_ON_RE))
     except Exception:
-        return False
+        logger.warning("%s.%s could not be read; holding the write for approval", subsystem, CONFIG_KEY, exc_info=True)
+        return True
 
 
 def _normalize_enabled(value: Any) -> bool:
     """Coerce a config value to bool; unknown → False (gate off). The string branch
-    covers hand-edited configs (YAML already parses bare on/off/yes/no)."""
-    if isinstance(value, bool):
-        return value
+    covers hand-edited configs (YAML already parses bare on/off/yes/no, but 1 stays a number)."""
+    if isinstance(value, (bool, int)):
+        return value == 1
     return isinstance(value, str) and value.strip().lower() in _TRUTHY_STRINGS
 
 

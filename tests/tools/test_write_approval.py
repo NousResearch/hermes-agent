@@ -61,6 +61,46 @@ def test_normalize_enabled_coerces_values():
     assert wa._normalize_enabled("off") is False
     assert wa._normalize_enabled("garbage") is False
     assert wa._normalize_enabled(None) is False
+    # YAML reads a bare 1 / 0 as a number, not as the string.
+    assert wa._normalize_enabled(1) is True
+    assert wa._normalize_enabled(0) is False
+    assert wa._normalize_enabled(2) is False
+
+
+_BROKEN_YAML = "\nmodel: [unclosed\n"
+
+
+@pytest.mark.parametrize("config, held", [
+    ("skills:\n  write_approval: true" + _BROKEN_YAML, True),
+    ("skills: {'write_approval': on}" + _BROKEN_YAML, True),
+    ("skills:\n  write_approval: true\n", True),
+    # A file that cannot turn the gate on keeps skill writes working while it is broken.
+    ("skills:\n  write_approval:   false" + _BROKEN_YAML, False),
+    ("skills:\n  creation_nudge_interval: 15" + _BROKEN_YAML, False),
+])
+def test_unparseable_config_that_may_turn_the_gate_on_holds_the_write(hermes_home, config, held):
+    from tools.skill_manager_tool import skill_manage
+    with open(os.path.join(hermes_home, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write(config)
+    content = "---\nname: gate-probe\ndescription: Use when probing. Probe.\n---\n# Probe\n"
+    r = json.loads(skill_manage(action="create", name="gate-probe", content=content))
+    assert r["success"] is True
+    assert bool(r.get("staged")) is held
+    assert wa.pending_count("skills") == int(held)
+    saved = [n for _, _, names in os.walk(os.path.join(hermes_home, "skills")) for n in names if n == "SKILL.md"]
+    assert bool(saved) is not held
+
+
+def test_config_loader_error_holds_the_memory_write(hermes_home, monkeypatch):
+    from tools.memory_tool import memory_tool, MemoryStore
+    store = MemoryStore(); store.load_from_disk()
+
+    def boom():
+        raise OSError("config unreadable")
+    monkeypatch.setattr("hermes_cli.config.load_config", boom)
+    r = json.loads(memory_tool("add", "memory", "hold me", store=store))
+    assert r.get("staged") is True
+    assert "hold me" not in json.dumps(store._entries_for("memory"))
 
 # ---------------------------------------------------------------------------
 # Memory gate

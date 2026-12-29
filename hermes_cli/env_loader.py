@@ -7,6 +7,7 @@ import hashlib
 import io
 import itertools
 import logging
+import mmap
 import os
 import sys
 import threading
@@ -818,18 +819,29 @@ def _warn_launch_only_key(source: str, name: str) -> None:
                        source, name)
 
 
+# Linux refuses to start any program while one ``NAME=value`` (with its NUL) is longer than 32 memory
+# pages (MAX_ARG_STRLEN): 128 KiB on most machines, more on ARM hosts with larger pages.
+_MAX_ENV_ENTRY_BYTES = 32 * mmap.PAGESIZE
+
+
 def bridge_config_scalars(cfg: dict, target) -> None:
     """Copy top-level ``config.yaml`` scalars into ``target`` (env or scope mapping) where unset.
 
     Launch-only keys are refused like a ``.env`` entry: config.yaml is user-writable, so a
-    ``HERMES_MANAGED_DIR:`` line there must not repoint the managed scope (#135200, #144685)."""
+    ``HERMES_MANAGED_DIR:`` line there must not repoint the managed scope (#135200, #144685).
+    A value too long for an environment variable is left out: with it, every terminal command, shell
+    hook and MCP server fails to start (#161342)."""
     for name, value in cfg.items():
         if not isinstance(value, (str, int, float, bool)) or name in target:
             continue
         if is_launch_only_env_key(name):
             _warn_launch_only_key("config.yaml", name)
             continue
-        target[name] = str(value)
+        text = str(value)
+        if len(f"{name}={text}".encode("utf-8", "replace")) >= _MAX_ENV_ENTRY_BYTES:
+            logger.warning("config.yaml: %s is too long for an environment variable; not exported", name)
+            continue
+        target[name] = text
 
 
 def _dotenv_assignments(path: Path) -> list:

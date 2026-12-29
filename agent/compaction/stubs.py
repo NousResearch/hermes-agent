@@ -608,6 +608,12 @@ class ProactivePruneMixin:
         context_length: int
         max_tokens: Optional[int]
         _known_context_length: Any
+        protect_last_n: int
+        tail_token_budget: int
+        proactive_prune_tokens: int
+        proactive_prune_min_reclaim_tokens: int
+        _warn_reclamation_no_op: Any
+        _store_interface: Any
 
     def would_proactively_prune(self, current_tokens: int | None = None) -> bool:
         """Configured on AND above its trigger: the two state-free preconditions
@@ -717,10 +723,61 @@ class ProactivePruneMixin:
         if before - sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs) < min_reclaim:
             self._warn_reclamation_no_op("prune:reclaim_below_minimum", current_tokens, before=before)
             return messages, 0
+        return self._commit_prune(
+            messages, pruned_msgs, pruned_count, before=before, min_reclaim=min_reclaim, current_tokens=current_tokens,
+            accept=accept, account_as_cold=cold_cache if account_as_cold is None else account_as_cold,
+        )
+
+    def prune_for_overflow(
+        self, messages: list[dict[str, Any]], *, accept: Callable[[list[dict[str, Any]]], bool],
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Provider overflow (#170560): commit, on its own, the tool-result prune ``compress()`` makes before it
+        summarizes, when ``accept`` says the pruned request fits. Returns the INPUT object as ``(messages, 0)``
+        when nothing was committed, so the caller falls back to the summary pass.
+
+        The plan is ``compress()``'s own (``_plan_compaction_window``: token-budget tail, every deterministic
+        pass, the protected head kept whole), so the committed rows are a subset of what that pass would have
+        rewritten. Unlike the proactive prune it reaches into the running turn: the provider already refused it
+        whole. Two kinds of row stay as they are: signed-reasoning replay rows (the model saw them so), and the
+        pending tool round, which the model has not read yet. ``compress()`` may excerpt an oversized pending round
+        because its summary reads the originals; a resend with no summary would leave the model to ask for the same
+        output again, and the next round would overflow the same way. Every shortened original is archived first
+        (``_commit_prune``). A transcript already pruned this way plans nothing new, so a second rejection of the
+        same request reaches the summary pass."""
+        if self._session_db is None or not self._session_id:  # the originals would live nowhere else
+            return messages, 0
+        pruned_msgs, pruned_count = self._prune_outside_protected_head(
+            messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
+            allow_oversized_head=False,
+        )
+        frozen = {*signed_replay_span(messages), *_cc()._pending_tool_round(messages)}
+        pruned_msgs, restored = keep_frozen_rows(messages, pruned_msgs, frozen)
+        pruned_count = max(0, pruned_count - restored)
+        if not pruned_count:
+            return messages, 0
+        _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens
+        before = sum(_estimate_msg_budget_tokens(m) for m in messages)
+        # A cache-breaking rewrite like a warm prune: the next warm prune waits for a full regrowth.
+        return self._commit_prune(
+            messages, pruned_msgs, pruned_count, before=before, min_reclaim=1, current_tokens=None, accept=accept,
+            account_as_cold=False,
+        )
+
+    def _commit_prune(
+        self, messages: list[dict[str, Any]], pruned_msgs: list[dict[str, Any]], pruned_count: int, *, before: int,
+        min_reclaim: int, current_tokens: int | None, accept: Optional[Callable[[list[dict[str, Any]]], bool]],
+        account_as_cold: bool,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Archive every shortened original, re-check the reclaim and ``accept`` on what is left, then commit the
+        rows durably (in place, else through the fenced compaction commit). The INPUT object as ``(messages, 0)``
+        whenever nothing was written."""
         # No information loss: every shortened result's original goes to disk first and its stub names the
         # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
         from tools.results import archive_pruned_originals, discard_archives
         from agent.compaction.attempt import with_pruned_row_skill_safety_rule
+        _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens
+        session_db, session_id = self._session_db, self._session_id
+        gate = self.proactive_prune_min_reclaim_tokens
         pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, session_id)
         pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
         pruned_count -= unarchived
@@ -739,7 +796,7 @@ class ProactivePruneMixin:
             if not accepted:
                 discard_archives(archives)
                 return messages, 0
-        if cold_cache if account_as_cold is None else account_as_cold:
+        if account_as_cold:
             # Nothing to protect: keep the warm runway and credit the reclaim to the next warm gate.
             next_rearm_tokens, cold_credit = self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit + reclaimed
         else:  # Require a full trigger-sized regrowth before the next cache-breaking rewrite.

@@ -25,9 +25,9 @@ async def _cloud_photo(home, monkeypatch):
     adapter._api_version = 'v1'
     adapter._auth_headers = lambda **kw: {}
     adapter._should_process_message = MagicMock(return_value=True)
-    adapter._graph_get = AsyncMock(side_effect=[
-        SimpleNamespace(json=lambda: {'url': 'https://example.org', 'mime_type': 'image/png'}),
-        SimpleNamespace(content=media._PNG)])
+    adapter._graph_get = AsyncMock(return_value=SimpleNamespace(
+        json=lambda: {'url': 'https://example.org', 'mime_type': 'image/png'}))
+    adapter._fetch_media_bytes = AsyncMock(return_value=media._PNG)
     adapter.build_source = MagicMock(side_effect=lambda **kw: SessionSource(platform=Platform.WHATSAPP_CLOUD, **kw))
     event = await adapter._build_message_event_from_cloud({'type': 'image', 'from': '42', 'image': {
         'id': '1234', 'mime_type': 'image/png', 'caption': 'summary'}}, {}, {})

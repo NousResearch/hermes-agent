@@ -498,10 +498,13 @@ cron:
 ```
 
 With it off, creating a job with a `monitor_url` or setting one on an existing job is refused
-(from the `cronjob_manage` tool, `hermes cron`, the dashboard and plugins alike), and a job that
-already has one fails its run without a request being made, with an alert that names the setting.
-Other fields of such a job can still be edited, and clearing its `monitor_url` makes it an
-ordinary job again. `monitor_script` and every other kind of job are not affected.
+(the `cronjob_manage` tool, `hermes cron create` and `hermes cron edit`, an edit from the
+dashboard), and a job that already has one fails its run without a request being made, with an
+alert that names the setting. That also holds for a job that arrives with its URL another way: one
+installed by a profile distribution, restored from a backup, or saved by a chat that was already
+open and still had the old setting. Other fields of such a job can still be edited, and clearing
+its `monitor_url` makes it an ordinary job again.
+`monitor_script` and every other kind of job are not affected.
 
 ## Agent-managed scheduling (cron jobs that manage cron jobs)
 

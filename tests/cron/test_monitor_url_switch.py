@@ -161,3 +161,18 @@ def test_stored_url_monitor_can_still_be_edited_and_cleared_when_off(cron_store,
     assert cron_store.update_job(job["id"], {"script": None, "name": "renamed"})["name"] == "renamed"
     cleared = cron_store.update_job(job["id"], {"monitor_url": None})
     assert not cleared.get("monitor_url")
+
+
+def test_a_url_that_reached_the_store_another_way_is_not_fetched_when_off(cron_store, receiver):
+    """A distribution install or a restored backup writes job records without the create/update
+    checks; the run still makes no request."""
+    from cron.monitor import check_monitor
+
+    url, hits = receiver
+    _configure(False)
+    job = cron_store.create_job(prompt="Say what changed.", schedule="every 1h", name="imported", deliver="local")
+    jobs = cron_store.load_jobs()
+    jobs[0]["monitor_url"] = url
+    cron_store.save_jobs(jobs)
+    outcome = check_monitor(cron_store.get_job(job["id"]), commit=False)
+    assert not outcome.ok and "cron.monitor_url_enabled" in outcome.error and hits == []

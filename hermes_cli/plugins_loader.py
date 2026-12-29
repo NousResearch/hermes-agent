@@ -19,6 +19,7 @@ import sys
 import threading
 import types
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
@@ -51,8 +52,17 @@ _ABANDONED_LOADERS: list[threading.Thread] = []
 _ABANDONED_LOADERS_LOCK = threading.Lock()
 # Guards creating a manager's plugin host, so concurrent first callers share one host process.
 _PLUGIN_HOST_CREATE_LOCK = threading.Lock()
-# PluginContexts of the outermost deadline-bounded load; set only inside its worker.
-_IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[list[PluginContext]]] = contextvars.ContextVar(
+
+
+@dataclass
+class _PluginLoadScope:
+    """Copied contexts share the deadline only for the lifetime of the outer load."""
+
+    contexts: list[PluginContext]
+    active: bool = True
+
+
+_IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[_PluginLoadScope]] = contextvars.ContextVar(
     "hermes_plugin_load_scope", default=None,
 )
 
@@ -61,9 +71,20 @@ class PluginLoadTimeout(Exception):
     """Raised on the loading thread when a plugin's import + ``register()`` overran its deadline."""
 
 
+def _active_load() -> Optional[_PluginLoadScope]:
+    scope = _IN_PLUGIN_LOAD.get()
+    return scope if scope is not None and scope.active else None
+
+
 def in_plugin_load_worker() -> bool:
     """True on a deadline worker thread; re-entrant discovery from there must not block on its own parent."""
-    return _IN_PLUGIN_LOAD.get() is not None
+    return _active_load() is not None
+
+
+def plugin_load_parent_holds(lock: object) -> bool:
+    """Nested loads run inline, so only the outer worker's parent is waiting in join()."""
+    scope = _active_load()
+    return scope is not None and scope.contexts[0]._manager._discovery_lock is lock
 
 
 def _resolve_plugin_load_timeout() -> float:
@@ -114,13 +135,13 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     reason and disposes whatever was registered before the hang.
     """
     # Re-entrant load on our own deadline worker: run inline; the outer deadline covers it.
-    outer_scope = _IN_PLUGIN_LOAD.get()
+    outer_scope = _active_load()
     if outer_scope is not None:
-        outer_scope.append(ctx)
+        outer_scope.contexts.append(ctx)
         try:
             return fn()
         finally:
-            outer_scope.remove(ctx)
+            outer_scope.contexts.remove(ctx)
     timeout = _resolve_plugin_load_timeout()
     if timeout <= 0:
         return fn()
@@ -128,7 +149,7 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     outcome: list[Any] = []
     failure: list[BaseException] = []
 
-    scope = [ctx]
+    scope = _PluginLoadScope([ctx])
 
     def _worker() -> None:
         token = _IN_PLUGIN_LOAD.set(scope)
@@ -137,6 +158,8 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
         except BaseException as exc:  # re-raised on the loading thread, KeyboardInterrupt included
             failure.append(exc)
         finally:
+            # reset() alone cannot invalidate a context copied by register() for later use.
+            scope.active = False
             _IN_PLUGIN_LOAD.reset(token)
 
     worker = threading.Thread(
@@ -145,7 +168,7 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     worker.start()
     worker.join(timeout)
     if worker.is_alive():
-        for loaded_ctx in scope:
+        for loaded_ctx in scope.contexts:
             loaded_ctx._abandon_load()
         with _ABANDONED_LOADERS_LOCK:
             _ABANDONED_LOADERS.append(worker)

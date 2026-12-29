@@ -395,7 +395,14 @@ class PlatformRegistry:
                 event = self._inflight.get(global_key)
                 if event is None:
                     loader = deferred.get(name)
-            runs_under: Any = getattr(loader, "runs_under", None)
+            owner = self._inflight_loaders.get(load_key) if event is not None else loader
+            runs_under: Any = getattr(owner, "runs_under", None)
+            if runs_under is not None:
+                from hermes_cli.plugins_loader import plugin_load_parent_holds
+                if plugin_load_parent_holds(runs_under):
+                    # Even an ordinary plugin's register() can walk the registry. Its parent
+                    # cannot release discovery or finish a deferred load until this worker exits.
+                    return False
             if held is not None and (event is not None or runs_under is not held):
                 # The registration changed while we waited. Never wait for an event or
                 # acquire a replacement manager's lock while holding the original one.
@@ -491,6 +498,8 @@ class PlatformRegistry:
             entries = list({**self._entries, **self._scoped_entries.get(scope, {})}.values())
             unresolved = {name for (owner, name) in self._consumed_loaders if owner in (None, scope)}
             unresolved.update(name for (owner, name) in self._failed_loads if owner in (None, scope))
+            # A worker may have left a wanted adapter for its parent. Keep its YAML settings.
+            unresolved.update(self._pending_names(scope))
             unresolved.difference_update(entry.name for entry in entries)
         return entries, any(wanted(name) for name in unresolved)
 

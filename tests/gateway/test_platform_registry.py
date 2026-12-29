@@ -1,5 +1,6 @@
 """Tests for the platform adapter registry and dynamic Platform enum."""
 
+import contextvars
 import threading
 from unittest.mock import MagicMock
 
@@ -109,6 +110,36 @@ class TestPlatformRegistry:
         assert reg.get("beta") is None
         assert reg.unregister("beta") is False  # already gone
 
+
+    @pytest.mark.parametrize("timeout", [2, 0])
+    def test_ordinary_plugin_can_query_its_managers_deferred_platform(self, monkeypatch, timeout):
+        """Only the owning thread can re-enter the discovery lock during register()."""
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        monkeypatch.setattr(plugins_loader, "_resolve_plugin_load_timeout", lambda: timeout)
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="ordinary"), manager)
+        reg = PlatformRegistry()
+        entry, _ = self._make_entry("pending")
+        loads = []
+
+        def load():
+            loads.append(entry.name)
+            reg.register(entry)
+
+        def register():
+            assert reg.configured_load(lambda name: name == "unrelated") == ([], False)
+            return reg.configured_load(lambda name: name == entry.name), contextvars.copy_context()
+
+        load.runs_under = manager._discovery_lock
+        reg.register_deferred(entry.name, load)
+        with manager._discovery_lock:
+            result, saved = plugins_loader.run_with_load_deadline("ordinary", ctx, register)
+            assert result == (([], True) if timeout else ([entry], False))
+        # A callback saved by register() no longer has a waiting parent.
+        assert saved.run(reg.get, entry.name) is entry
+        assert reg.configured_load(lambda name: name == entry.name) == ([entry], False)
+        assert loads == [entry.name]
 
     def test_replaced_loader_releases_previous_manager_before_acquiring_next(self):
         reg = PlatformRegistry()

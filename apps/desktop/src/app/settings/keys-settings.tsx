@@ -1,431 +1,304 @@
+import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
+import { EmptyState } from '@/components/ui/empty-state'
+import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { deleteEnvVar, getEnvVars, revealEnvVar, setEnvVar } from '@/hermes'
-import { Check, Eye, EyeOff, Save, Settings2, Trash2, Zap } from '@/lib/icons'
+import { useI18n } from '@/i18n'
+import { KeyRound, Plus } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
-import { notify, notifyError } from '@/store/notifications'
+import { $settingsRequestProfile } from '@/store/settings-scope'
+import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo } from '@/types/hermes'
 
-import { CONTROL_TEXT } from './constants'
 import {
-  asText,
-  includesQuery,
-  prettyName,
-  providerGroup,
-  providerPriority,
-  redactedValue,
-  withoutKey
-} from './helpers'
-import { LoadingState, Pill, SectionHeading, SettingsContent } from './primitives'
-import type { EnvPatch, EnvRowProps, ProviderGroup, SearchProps } from './types'
+  CREDENTIAL_CONTROL_CLASS,
+  CredentialKeyCard,
+  credentialPlaceholder,
+  credentialRowLabel
+} from './credential-key-ui'
+import { useEnvCredentials } from './env-credentials'
+import { asText } from './helpers'
+import { SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
+import { SettingsProfileScope } from './profile-scope'
+import { SettingsCard } from './settings-card'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
+import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
-interface EnvActionsProps {
-  varKey: string
-  info: EnvVarInfo
-  saving: string | null
-  onEdit: () => void
-  onClear: (key: string) => void
-  onReveal: (key: string) => void
-  isRevealed: boolean
-  showReveal?: boolean
+// Sub-views surfaced as sidebar subnav under Tools & Keys (see settings/index.tsx).
+export const KEYS_VIEWS = ['tools', 'settings', 'custom'] as const
+
+export type KeysView = (typeof KEYS_VIEWS)[number]
+
+// Providers live on their own page; messaging-platform credentials live on the
+// dedicated Messaging page (and are hidden here via `channel_managed`). This
+// view covers tool API keys plus server/setting env vars (API server, webhook,
+// gateway), which fold into the Settings subnav.
+
+// Backend categories that surface under each subnav. Platform credentials use the
+// `messaging` category but are flagged ``channel_managed`` and configured on
+// the Messaging page; only gateway-wide ``messaging`` rows (e.g. GATEWAY_PROXY)
+// appear here alongside ``setting``. ``custom`` rows are arbitrary on-disk .env
+// keys the backend synthesises (GET /api/env emits them with no catalog entry).
+const VIEW_CATEGORIES: Record<KeysView, readonly string[]> = {
+  custom: ['custom'],
+  settings: ['setting', 'messaging'],
+  tools: ['tool']
 }
 
-function EnvActions({
-  varKey,
-  info,
-  saving,
-  onEdit,
-  onClear,
-  onReveal,
-  isRevealed,
-  showReveal = true
-}: EnvActionsProps) {
-  return (
-    <div className="flex shrink-0 items-center gap-1.5">
-      {info.url && (
-        <Button asChild size="xs" title="Open provider docs" variant="ghost">
-          <a href={info.url} rel="noreferrer" target="_blank">
-            Docs
-          </a>
-        </Button>
-      )}
-      {info.is_set && showReveal && (
-        <Button
-          onClick={() => onReveal(varKey)}
-          size="icon-xs"
-          title={isRevealed ? 'Hide value' : 'Reveal value'}
-          variant="ghost"
-        >
-          {isRevealed ? <EyeOff /> : <Eye />}
-        </Button>
-      )}
-      <Button onClick={onEdit} size="xs" variant="outline">
-        {info.is_set ? 'Replace' : 'Set'}
-      </Button>
-      {info.is_set && (
-        <Button
-          disabled={saving === varKey}
-          onClick={() => onClear(varKey)}
-          size="icon-xs"
-          title="Clear value"
-          variant="ghost"
-        >
-          <Trash2 />
-        </Button>
-      )}
-    </div>
-  )
-}
+const credentialElementId = (key: string) => `credential-key-${key}`
 
-function EnvVarRow({
-  varKey,
-  info,
-  edits,
-  revealed,
-  saving,
-  setEdits,
-  onSave,
-  onClear,
-  onReveal,
-  compact = false
-}: EnvRowProps) {
-  const isEditing = edits[varKey] !== undefined
-  const isRevealed = revealed[varKey] !== undefined
-  const value = isRevealed ? revealed[varKey] : info.redacted_value
-  const startEdit = () => setEdits(c => ({ ...c, [varKey]: '' }))
+const customKeyInputId = 'settings-custom-key-name'
+const customKeyFeedbackId = 'settings-custom-key-feedback'
 
-  if (compact && !isEditing) {
-    return (
-      <div className="flex items-center justify-between gap-3 py-1.5">
-        <div className="min-w-0">
-          <div className="truncate font-mono text-[0.72rem] text-muted-foreground">{varKey}</div>
-          <div className="truncate text-[0.68rem] text-muted-foreground/70">{info.description}</div>
-        </div>
-        <EnvActions
-          info={info}
-          isRevealed={isRevealed}
-          onClear={onClear}
-          onEdit={startEdit}
-          onReveal={onReveal}
-          saving={saving}
-          showReveal={false}
-          varKey={varKey}
-        />
-      </div>
-    )
+// Mirror of the backend env-name guard (hermes_cli/config.py `_ENV_VAR_NAME_RE`).
+// The server also keeps a name denylist; the client validates the shape only —
+// a denylisted name simply surfaces the server's rejection on save.
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+// Add-a-key row for the Custom sub-view: register an arbitrary env-var name,
+// which drops a pending row into the list (via addKey) ready for its value to
+// be typed and saved through the normal credential save path. It renders even
+// with zero custom entries — it is the only way to create the first one.
+function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void; existing: Set<string> }) {
+  const { t } = useI18n()
+  const copy = t.settings.keys
+  const [newKey, setNewKey] = useState('')
+  // Spelled exactly as typed: env names are case-sensitive on POSIX, so a tool
+  // reading `serviceToken` gets nothing from `SERVICETOKEN`.
+  const trimmed = newKey.trim()
+  const nameValid = ENV_VAR_NAME_RE.test(trimmed)
+  const showInvalid = trimmed.length > 0 && !nameValid
+  // A name that already exists (in this or any other category) can't be added,
+  // nor one differing only in case: Windows folds env names to one variable.
+  // Without a reason on screen the disabled Add button is a dead end, so this
+  // state gets its own message. Mutually exclusive with `showInvalid`.
+  const folded = trimmed.toUpperCase()
+  const showConflict = nameValid && [...existing].some(key => key.toUpperCase() === folded)
+  const feedback = showInvalid ? copy.invalidKeyName : showConflict ? copy.customKeyExists : null
+  const canAdd = nameValid && !showConflict
+
+  const handleAdd = () => {
+    if (!canAdd) {
+      return
+    }
+
+    addKey(trimmed)
+    setNewKey('')
   }
 
   return (
-    <div className="grid gap-2 rounded-xl bg-background/55 p-3">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-xs font-medium">{varKey}</span>
-            <Pill tone={info.is_set ? 'primary' : 'muted'}>
-              {info.is_set && <Check className="size-3" />}
-              {info.is_set ? 'Set' : 'Not set'}
-            </Pill>
+    <div className="mt-3 rounded-lg border border-dashed border-(--ui-stroke-tertiary) p-4">
+      <p className="mb-2 text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
+        {copy.addCustomKey}
+      </p>
+      {/* The label names the FIELD and is the accessible name too — the action
+          lives in the caption above, so visible text and accessible name agree
+          (WCAG 2.5.3 Label in Name) instead of an aria-label overriding it. */}
+      <Field htmlFor={customKeyInputId} label={copy.customKeyName}>
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <Input
+              aria-describedby={feedback ? customKeyFeedbackId : undefined}
+              aria-invalid={feedback ? true : undefined}
+              autoCapitalize="off"
+              autoComplete="off"
+              className={CREDENTIAL_CONTROL_CLASS}
+              id={customKeyInputId}
+              onChange={e => setNewKey(e.target.value)}
+              onKeyDown={e => {
+                // Ignore the Enter that confirms an IME composition candidate.
+                if (isSubmitEnter(e)) {
+                  e.preventDefault()
+                  handleAdd()
+                }
+              }}
+              placeholder={copy.customKeyNamePlaceholder}
+              spellCheck={false}
+              value={newKey}
+            />
+            {feedback && (
+              <div id={customKeyFeedbackId}>
+                <FieldHint error>{feedback}</FieldHint>
+              </div>
+            )}
           </div>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">{info.description}</p>
-        </div>
-        <EnvActions
-          info={info}
-          isRevealed={isRevealed}
-          onClear={onClear}
-          onEdit={startEdit}
-          onReveal={onReveal}
-          saving={saving}
-          varKey={varKey}
-        />
-      </div>
-
-      {!isEditing && info.is_set && (
-        <div
-          className={cn(
-            'rounded-md px-3 py-2 font-mono text-xs',
-            isRevealed ? 'bg-background text-foreground' : 'bg-muted/30 text-muted-foreground'
-          )}
-        >
-          {value || '---'}
-        </div>
-      )}
-
-      {isEditing && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            autoFocus
-            className={cn('min-w-56 flex-1 font-mono', CONTROL_TEXT)}
-            onChange={e => setEdits(c => ({ ...c, [varKey]: e.target.value }))}
-            placeholder={info.is_set ? 'Replace current value' : 'Enter value'}
-            type={info.is_password ? 'password' : 'text'}
-            value={edits[varKey]}
-          />
-          <Button disabled={saving === varKey || !edits[varKey]} onClick={() => onSave(varKey)} size="sm">
-            <Save />
-            {saving === varKey ? 'Saving' : 'Save'}
-          </Button>
-          <Button onClick={() => setEdits(c => withoutKey(c, varKey))} size="sm" variant="outline">
-            <Codicon name="close" />
-            Cancel
+          <Button className="h-8" disabled={!canAdd} onClick={handleAdd} size="sm">
+            <Plus />
+            {copy.add}
           </Button>
         </div>
-      )}
+      </Field>
     </div>
   )
 }
 
-function EnvProviderGroup({
-  group,
-  rowProps
-}: {
-  group: ProviderGroup
-  rowProps: Omit<EnvRowProps, 'varKey' | 'info'>
-}) {
-  const setCount = group.entries.filter(([, info]) => info.is_set).length
-  // Default-expand providers that already have at least one key set; the
-  // user is much more likely to be coming back to edit those than to start
-  // configuring a fresh provider from scratch.
-  const [expanded, setExpanded] = useState(setCount > 0)
+export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps) {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
+  // Shared settings "Applies to" scope: fetch + edit the selected profile's
+  // env store instead of the active one (undefined → active, the default
+  // path — request-shaped so the API helpers never see a primary-targeting
+  // null).
+  const scopeProfile = useStore($settingsRequestProfile)
+  const { addKey, isListed, isStored, rowProps, vars } = useEnvCredentials(scopeProfile)
+  const [openKey, setOpenKey] = useState<null | string>(null)
 
-  return (
-    <div className="overflow-hidden rounded-xl bg-background/60">
-      <button
-        className="flex w-full items-center justify-between gap-3 bg-transparent px-3 py-2.5 text-left hover:bg-accent/50"
-        onClick={() => setExpanded(e => !e)}
-        type="button"
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <Zap className="size-4 shrink-0 text-muted-foreground" />
-          <span className="truncate text-sm font-medium">
-            {group.name === 'Other' ? 'Other providers' : group.name}
-          </span>
-          {setCount > 0 && <Pill tone="primary">{setCount} set</Pill>}
-        </span>
-        <span className="text-xs text-muted-foreground">{group.entries.length} keys</span>
-      </button>
-      {expanded && (
-        <div className="grid gap-2 bg-muted/20 p-3">
-          {group.entries.map(([key, info]) => (
-            <EnvVarRow compact={!info.is_set} info={info} key={key} varKey={key} {...rowProps} />
-          ))}
-        </div>
-      )}
-    </div>
+  useEffect(() => {
+    setOpenKey(null)
+  }, [scopeProfile, view])
+
+  const entries = useMemo(() => {
+    if (!vars) {
+      return []
+    }
+
+    const cats = VIEW_CATEGORIES[view]
+
+    return Object.entries(vars)
+      .filter(
+        ([key, info]) =>
+          !info.channel_managed &&
+          cats.includes(asText(info.category)) &&
+          isListed(key)
+      )
+      .sort(([a], [b]) => a.localeCompare(b))
+  }, [isListed, vars, view])
+
+  const renderableKeys = useMemo(() => new Set(entries.map(([key]) => key)), [entries])
+
+  // Names the add-key form must refuse: anything currently in the list,
+  // including pending rows added this session (they live in `vars`).
+  const existingKeys = useMemo(
+    () =>
+      new Set(
+        Object.keys(vars ?? {}).filter(isListed)
+      ),
+    [isListed, vars]
   )
-}
 
-export function KeysSettings({ query }: SearchProps) {
-  const [vars, setVars] = useState<Record<string, EnvVarInfo> | null>(null)
-  const [edits, setEdits] = useState<Record<string, string>>({})
-  const [revealed, setRevealed] = useState<Record<string, string>>({})
-  const [saving, setSaving] = useState<string | null>(null)
-
-  // We used to hide ~80% of rows behind a global "Show advanced" toggle, but
-  // everything in this view is configuration-level — "advanced" was a poor
-  // distinction. The full list is rendered now and provider groups
-  // default-collapsed-unless-set keep the surface manageable.
-  useEffect(() => {
-    try {
-      window.localStorage.removeItem('desktop.settings.keys.show_advanced')
-    } catch {
-      // Ignore — old key cleanup is best-effort.
-    }
+  const resolveDeepLink = useCallback((key: string) => {
+    setOpenKey(key)
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
+  const deepLinkReady = useCallback((key: string) => renderableKeys.has(key), [renderableKeys])
 
-    void (async () => {
-      try {
-        const next = await getEnvVars()
-
-        if (!cancelled) {
-          setVars(next)
-        }
-      } catch (err) {
-        notifyError(err, 'API keys failed to load')
-      }
-    })()
-
-    return () => void (cancelled = true)
-  }, [])
-
-  const filterEnv = useCallback((info: EnvVarInfo, key: string, q: string, cat: string, extra?: string) => {
-    if (asText(info.category) !== cat) {
-      return false
-    }
-
-    if (!q) {
-      return true
-    }
-
-    return (
-      key.toLowerCase().includes(q) ||
-      includesQuery(info.description, q) ||
-      Boolean(extra && extra.toLowerCase().includes(q))
-    )
-  }, [])
-
-  const providerGroups = useMemo<ProviderGroup[]>(() => {
-    if (!vars) {
-      return []
-    }
-
-    const q = query.trim().toLowerCase()
-
-    const entries = Object.entries(vars).filter(([key, info]) =>
-      filterEnv(info, key, q, 'provider', providerGroup(key))
-    )
-
-    const groups = new Map<string, [string, EnvVarInfo][]>()
-
-    for (const entry of entries) {
-      const name = providerGroup(entry[0])
-      groups.set(name, [...(groups.get(name) ?? []), entry])
-    }
-
-    return Array.from(groups, ([name, entries]) => ({
-      name,
-      priority: providerPriority(name),
-      entries: entries.sort(([a], [b]) => a.localeCompare(b)),
-      hasAnySet: entries.some(([, info]) => info.is_set)
-    })).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name))
-  }, [filterEnv, query, vars])
-
-  const otherGroups = useMemo(() => {
-    if (!vars) {
-      return []
-    }
-
-    const q = query.trim().toLowerCase()
-
-    const labels: Record<string, string> = {
-      tool: 'Tools',
-      messaging: 'Messaging',
-      setting: 'Settings'
-    }
-
-    return ['tool', 'messaging', 'setting'].flatMap(cat => {
-      const entries = Object.entries(vars)
-        .filter(([key, info]) => filterEnv(info, key, q, cat))
-        .sort(([a], [b]) => a.localeCompare(b))
-
-      return entries.length === 0 ? [] : [{ category: cat, label: labels[cat] ?? prettyName(cat), entries }]
-    })
-  }, [filterEnv, query, vars])
-
-  function patchVar(key: string, patch: EnvPatch) {
-    setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
-  }
-
-  function clearLocalState(key: string) {
-    setEdits(c => withoutKey(c, key))
-    setRevealed(c => withoutKey(c, key))
-  }
-
-  async function handleSave(key: string) {
-    const value = edits[key]
-
-    if (!value) {
-      return
-    }
-
-    setSaving(key)
-
-    try {
-      await setEnvVar(key, value)
-      patchVar(key, { is_set: true, redacted_value: redactedValue(value) })
-      clearLocalState(key)
-      notify({ kind: 'success', title: 'Credential saved', message: `${key} updated.` })
-    } catch (err) {
-      notifyError(err, `Failed to save ${key}`)
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  async function handleClear(key: string) {
-    if (!window.confirm(`Remove ${key} from .env?`)) {
-      return
-    }
-
-    setSaving(key)
-
-    try {
-      await deleteEnvVar(key)
-      patchVar(key, { is_set: false, redacted_value: null })
-      clearLocalState(key)
-      notify({ kind: 'success', title: 'Credential removed', message: `${key} removed.` })
-    } catch (err) {
-      notifyError(err, `Failed to remove ${key}`)
-    } finally {
-      setSaving(null)
-    }
-  }
-
-  async function handleReveal(key: string) {
-    if (revealed[key]) {
-      setRevealed(c => withoutKey(c, key))
-
-      return
-    }
-
-    try {
-      const result = await revealEnvVar(key)
-      setRevealed(c => ({ ...c, [key]: result.value }))
-    } catch (err) {
-      notifyError(err, `Failed to reveal ${key}`)
-    }
-  }
+  // Deep link from ⌘K / Capabilities env-var rows (?tab=keys&key=<ENV_KEY>):
+  // scroll the credential card into view, flash it, and expand it. Only
+  // consume keys rendered by this sub-view so a stale Tools/Settings pairing
+  // cannot keep trying to mount a target this pane never shows.
+  useDeepLinkHighlight({
+    elementId: credentialElementId,
+    onResolve: resolveDeepLink,
+    param: 'key',
+    ready: deepLinkReady
+  })
 
   if (!vars) {
-    return <LoadingState label="Loading API keys and credentials..." />
+    return <SettingsSkeleton sections={[{ rows: 5 }]} />
   }
 
-  const rowProps = {
-    edits,
-    revealed,
-    saving,
-    setEdits,
-    onSave: handleSave,
-    onClear: handleClear,
-    onReveal: handleReveal
-  }
+  const renderCard = (rows: [string, EnvVarInfo][]) => (
+    <SettingsCard classicClassName="grid gap-2" className="credential-keys-card">
+      {rows.map(([key, info]) => {
+        const label = credentialRowLabel(key, info)
 
-  const configuredCount = providerGroups.filter(g => g.hasAnySet).length
+        return (
+          <div
+            className={cn('scroll-mt-6', !redesign && 'rounded-[6px]')}
+            id={credentialElementId(key)}
+            key={key}
+          >
+            <CredentialKeyCard
+              expanded={openKey === key}
+              info={info}
+              label={label}
+              onExpand={() => setOpenKey(key)}
+              onToggle={() => setOpenKey(prev => (prev === key ? null : key))}
+              placeholder={credentialPlaceholder(key, info, label)}
+              rowProps={rowProps}
+              stored={isStored(key)}
+              varKey={key}
+            />
+          </div>
+        )
+      })}
+    </SettingsCard>
+  )
 
   return (
     <SettingsContent>
-      <div className="mb-6">
-        <SectionHeading
-          icon={Zap}
-          meta={`${configuredCount} of ${providerGroups.length} configured`}
-          title="LLM providers"
+      <SettingsProfileScope className="mb-5" />
+      {onViewChange && (
+        // The redesign hides the sidebar sub-nav, so the page carries its own sub-view switcher
+        // (renders nothing in classic, whose sidebar lists Tools / Settings / Custom).
+        <SettingsSubviewTabs
+          className="mb-4"
+          label={t.settings.nav.apiKeys}
+          onChange={onViewChange}
+          tabs={[
+            { id: 'tools', label: t.settings.nav.keysTools },
+            { id: 'settings', label: t.settings.nav.keysSettings },
+            { id: 'custom', label: t.settings.nav.keysCustom }
+          ]}
+          value={view}
         />
-        <div className="grid gap-2">
-          {providerGroups.map(group => (
-            <EnvProviderGroup group={group} key={group.name} rowProps={rowProps} />
-          ))}
+      )}
+      {view === 'custom' && (
+        <>
+          <SectionHeading icon={KeyRound} title={t.settings.keys.customTitle} />
+          <p className="-mt-1 mb-3 text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
+            {t.settings.keys.customHint}
+          </p>
+        </>
+      )}
+      {entries.length > 0 ? (
+        groupBy ? (
+          groupEntries(entries, groupBy).map(([group, rows]) => (
+            <section className="credential-keys-group" key={group}>
+              <h4>{group}</h4>
+              {renderCard(rows)}
+            </section>
+          ))
+        ) : (
+          renderCard(entries)
+        )
+      ) : redesign ? (
+        <EmptyState title={t.settings.keys.empty} />
+      ) : (
+        <div className="rounded-lg border border-dashed border-(--ui-stroke-tertiary) px-4 py-8 text-center text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
+          {t.settings.keys.empty}
         </div>
-      </div>
-
-      {otherGroups.map(group => (
-        <div className="mb-6" key={group.category}>
-          <SectionHeading
-            icon={Settings2}
-            meta={`${group.entries.filter(([, i]) => i.is_set).length} of ${group.entries.length} set`}
-            title={group.label}
-          />
-          <div className="grid gap-2">
-            {group.entries.map(([key, info]) => (
-              <EnvVarRow info={info} key={key} varKey={key} {...rowProps} />
-            ))}
-          </div>
-        </div>
-      ))}
+      )}
+      {view === 'custom' && <CustomKeyAddForm addKey={addKey} existing={existingKeys} />}
     </SettingsContent>
   )
+}
+
+interface KeysSettingsProps {
+  view: KeysView
+  /** Switches the sub-view from the page itself (the redesign's in-page tabs). */
+  onViewChange?: (view: KeysView) => void
+  /** Group the keys under labelled cards, lowest `order` first (Tools › Advanced, 895:23456). */
+  groupBy?: (info: EnvVarInfo) => KeyGroup
+}
+
+export interface KeyGroup {
+  label: string
+  order: number
+}
+
+function groupEntries(entries: [string, EnvVarInfo][], groupBy: (info: EnvVarInfo) => KeyGroup) {
+  const groups = new Map<string, { order: number; rows: [string, EnvVarInfo][] }>()
+
+  for (const entry of entries) {
+    const { label, order } = groupBy(entry[1])
+    const group = groups.get(label) ?? { order, rows: [] }
+    group.rows.push(entry)
+    groups.set(label, group)
+  }
+
+  return [...groups].sort(([, a], [, b]) => a.order - b.order).map(([label, { rows }]) => [label, rows] as const)
 }

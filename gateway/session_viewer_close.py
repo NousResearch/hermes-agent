@@ -114,7 +114,16 @@ async def close_viewer_session(authority, session_id, reason, *, reset_to=None):
     for parent in parents:
         interrupt_for_session(session_key=route, parent_session_id=parent, reason=f'viewer_close:{reason}')
     authority.pending_closes[session_id] = close = _PendingClose(reason, reset_to=reset_to)
+    await asyncio.to_thread(_cancel_wakes, authority, parents)  # now: a resume before it is due reopens the chat
     await _store_and_settle(authority, session_id, live, close)
+
+
+def _cancel_wakes(authority, session_ids):
+    from gateway.session_authorities import owner_scope
+    from hermes_cli.wake import cancel_wake
+    with owner_scope(authority):
+        for session_id in session_ids:
+            cancel_wake(session_id)
 
 
 async def _store_and_settle(authority, session_id, live, close):

@@ -230,7 +230,7 @@ def archive_on_connection(holder, conn, session_id: str, compacted_messages: lis
 
 def publish_on_connection(holder, conn, *, parent_session_id: str, child_session_id: str, source: str, messages: list[dict[str, Any]], model: str | None=None, model_config: dict[str, Any] | None=None, system_prompt: str | None=None, cwd: str | None=None, profile_name: str | None=None, compression_lock_holder: str | None=None, require_compression_lease: bool=True, require_lease_refresh: bool=False, lease_ttl_seconds: float=300.0, watermark: Optional[int]=None, watermark_ceiling: Optional[int]=None, excluded_tail_ids: Optional[list[int]]=None, excluded_tail_uids: Optional[list[str]]=None):
     # The owner's rotation body (lease, closure, child row, timestamps, tail clone, local target,
-    # auto-archive lift, goal/loop/heartbeat carry) on this receipt's connection, so the worker
+    # auto-archive lift, goal/loop/heartbeat/wake carry) on this receipt's connection, so the worker
     # publication and the owner's manual compress cannot drift.
     from ..conversation._store.compression import _publish_compression_child_on_conn
     _publish_compression_child_on_conn(holder, conn, parent_session_id=parent_session_id,
@@ -320,11 +320,11 @@ def _automation_status(raw):
 
 
 def _migrate_rotation_automation(holder, conn, parent, child):
-    """Move the parent's goal/heartbeat/loop rows to the child byte for byte and archive the parent's as
+    """Move the parent's goal/heartbeat/loop/wake rows to the child byte for byte and archive the parent's as
     ``cleared``. The stored payload is the command-side model's (blocker sequence, evidence, criteria, a
     loop's tick claim, fields a newer release adds), so it is never re-encoded through a narrower model;
     an in-flight claimed write recognises its row on the child by that identical payload."""
-    for family in ('goal', 'heartbeat', 'loop'):
+    for family in ('goal', 'heartbeat', 'loop', 'wake'):
         old_key, new_key = f'{family}:{parent}', f'{family}:{child}'
         row = conn.execute('SELECT value FROM state_meta WHERE key=?', (old_key,)).fetchone()
         if row is None:

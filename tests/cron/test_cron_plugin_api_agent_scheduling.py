@@ -176,6 +176,7 @@ def test_managed_toolsets_and_scheduling_agree_with_cron(tmp_path, monkeypatch, 
         "cron": {"allow_agent_scheduling": True},
         "agent": {"disabled_toolsets": ["memory"]},
         "platform_toolsets": {"cron": ["file", "cronjob"]},
+        "known_builtin_toolsets": {"cron": ["wake"]},  # offered and declined: no back-fill
     }
     (managed / "config.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))

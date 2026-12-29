@@ -3866,6 +3866,7 @@
                 "video",
                 "video_gen",
                 "vision",
+                "wake",
                 "web",
                 "x_search",
                 "yuanbao"
@@ -5871,6 +5872,7 @@
                 "read_file",
                 "read_terminal",
                 "read_window_below",
+                "schedule_wake",
                 "search_files",
                 "session_search",
                 "set_theme",

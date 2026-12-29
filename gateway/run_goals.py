@@ -879,8 +879,116 @@ class GatewayGoalsMixin:
         # Viewers swap the countdown for "running now" (or re-anchor it after a slash tick settled).
         await self._publish_local_control(source)
 
+    async def _wake_fire_one(self, sid: str, state: Any, profile: Optional[str] = None) -> None:
+        """Queue one due ``schedule_wake`` as a turn of its chat once that chat is idle, whatever surface it
+        is open on. It is admitted before the row is marked done, under an identity naming this arming: a
+        crash in between replays the same admission instead of running the wake twice. A wake whose chat
+        was closed, deleted or moved on (/new) is dropped, so a later resume never gets a stale one; one armed
+        in the conversation a chat moved past, still open in an app, runs there."""
+        from agent.estop import check_paused
+        from gateway.session_authorities import active_authority
+        from gateway.session_automation import admit_route_wake
+        from gateway.session_completion_notes import _closed_by_user
+        from gateway.session_detached import detached_route_of
+        from gateway.session_local_recovery import restore_completion_route
+        from hermes_cli.loops import goal_blocks_loop_tick
+        from hermes_cli.wake import settle_wake
+
+        runner = cast("GatewayRunner", self)
+        authority = active_authority(self)
+        if authority is None or check_paused("wake", logger):
+            return
+
+        async def settle(fired: bool) -> None:
+            await runner._run_in_executor_with_context(functools.partial(settle_wake, sid, state, fired=fired))
+
+        restore_completion_route(self, state.session_key)  # a chat no viewer reopened since a restart
+        try:
+            closed = await runner._run_in_executor_with_context(
+                lambda: _closed_by_user(authority, authority.logical_owner(sid)))
+            entry = None if closed else self._wake_entry(authority, sid)
+            if entry is None or entry.suspended:
+                logger.info("Dropping the self-wake of %s: its chat is closed", sid)
+                return await settle(False)
+            source = runner._restored_source(entry)
+            if source is None or entry.session_key in runner._running_agents:
+                return  # stays armed; the next scan retries
+            if await runner._run_in_executor_with_context(goal_blocks_loop_tick, sid):
+                return  # the goal owns the idle boundary, as for /loop
+            if profile and not getattr(source, "profile", None):
+                source.profile = profile
+            adapter = runner._delivery_adapter_for(source)
+            if adapter is None:
+                return
+            if source.platform != Platform.LOCAL and not detached_route_of(source):
+                sender = self._wake_sender(authority, entry, source)
+                allowed = await runner._authorize_source_prepared(
+                    sender, lambda: self._revived_sender_authorized(sender, "wake", sid))
+                if allowed is None:
+                    return  # the allowlist could not be read; the next scan retries
+                if not allowed:
+                    return await settle(False)
+            self._prime_revived_route(adapter, source)
+            text, metadata = state.render_prompt(), {
+                "display_kind": "internal_notification", "display_text": f"⏰ Scheduled wake: {state.prompt[:200]}"}
+            if not await admit_route_wake(self, adapter, source, text, "wake", request_id=repr(state.created_at),
+                                          metadata=metadata):
+                if source.platform == Platform.LOCAL or detached_route_of(source):
+                    return
+                # No committed message to borrow a sender from (only commands so far): /loop's adapter path.
+                event = self._synthetic_prompt_event(source, text, internal=True)
+                event.metadata = {**(event.metadata or {}), **metadata}
+                await adapter.handle_message(event)
+        except AuthorityRefusal as exc:
+            logger.warning("Self-wake of %s not queued yet: %s", sid, exc)
+            return
+        logger.info("Self-wake queued for %s", sid)
+        await settle(True)
+
+    @staticmethod
+    def _wake_entry(authority: Any, sid: str) -> Any:
+        """The routing entry of *sid*'s chat, or of the conversation its chat moved past (no route names it;
+        mounted first after a restart). None once neither exists."""
+        from gateway.session_detached import route_entry
+        from gateway.session_route_recovery import restore_routed_session
+        if (entry := authority.runner.session_store.lookup_by_session_id(sid)) is not None:
+            return entry
+        owner = authority.logical_owner(sid)
+        if owner not in authority.sessions:
+            restore_routed_session(authority, owner)
+        live = authority.sessions.get(owner)
+        return route_entry(authority, live.route) if live is not None and live.detached else None
+
+    def _wake_sender(self, authority: Any, entry: Any, source: Any) -> Any:
+        """Who the wake's turn runs as: the chat's last committed speaker (``admit_route_wake`` borrows it),
+        else whoever opened it."""
+        from gateway.session_automation import committed_route_envelope
+        from gateway.session_envelope import restore_native
+        envelope = committed_route_envelope(authority, entry)
+        return source if envelope is None else restore_native({"text": "", "native_text_v1": {
+            key: value for key, value in envelope.items() if key != "media"}}, self).source
+
+    async def _fire_due_wakes(self, now: float, profile: Optional[str]) -> None:
+        """One store's due wakes. A failing read or wake is logged and retried next scan, never the end of it."""
+        from hermes_cli.goals.manager import _get_session_db
+        from hermes_cli.wake import store_active_wakes
+        if (db := _get_session_db()) is None:
+            return
+        try:
+            wakes = await cast("GatewayRunner", self)._run_in_executor_with_context(store_active_wakes, db)
+        except Exception:
+            logger.warning("Could not read the armed self-wakes", exc_info=True)
+            return
+        for sid, wake in wakes:
+            if now < wake.fires_at:
+                continue
+            try:
+                await self._wake_fire_one(sid, wake, profile)
+            except Exception:
+                logger.warning("Self-wake of %s failed, will retry", sid, exc_info=True)
+
     async def _loop_wakeup_watcher(self, interval: float = 5.0) -> None:
-        """Fire due /loop wakeups for idle gateway sessions: a coarse ticker scans persisted loops
+        """Fire due /loop wakeups and self-wakes for idle gateway sessions: a coarse ticker scans persisted loops
         (SessionDB ``loop:*`` rows) and injects each due prompt via the synthetic-message path.
         Deferrals: session running a turn (FIFO would race the live turn); active non-parked /goal
         (goal owns the idle boundary); no routing metadata (one-time warning).
@@ -890,7 +998,7 @@ class GatewayGoalsMixin:
         profile's store is scanned under its own runtime scope (same shape as ``_handoff_watcher``),
         and each hit is fired against that profile's adapters."""
         from gateway.run import _async_profile_runtime_scope, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import profile_has_active_loop, scopes_with_work
+        from gateway.run_idle_gates import profile_has_wakeup, scopes_with_work
         await asyncio.sleep(5)  # let platforms finish connecting
         warned_no_route: set = set()
 
@@ -913,15 +1021,16 @@ class GatewayGoalsMixin:
             now = time.time()
             for sid, state in active_loops:
                 await self._loop_wakeup_fire_one(sid, state, now, warned_no_route, profile_name)
+            await self._fire_due_wakes(now, profile_name)
 
         while self._running:
             try:
                 # Multiplex resolution walks the filesystem off-loop; a stalled walk on the loop
                 # trips the loop-liveness watchdog (exit 75).
                 # Idle gate (run_idle_gates): skip the scope entry when the profile's store holds
-                # no active loop. The root scan (None) is unscoped and stays cheap.
+                # no active loop or armed self-wake. The root scan (None) is unscoped and stays cheap.
                 for profile_name, profile_home in await scopes_with_work(
-                        self, await _resolve_handoff_watch_scopes(self), profile_has_active_loop):
+                        self, await _resolve_handoff_watch_scopes(self), profile_has_wakeup):
                     async with _scope(profile_home):
                         await _scan_one_store(profile_name)
             except Exception as exc:

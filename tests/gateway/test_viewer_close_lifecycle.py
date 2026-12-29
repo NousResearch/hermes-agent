@@ -585,3 +585,18 @@ async def test_attaching_a_session_restored_on_demand_cancels_its_stored_close(t
     assert restarted.pending_closes == {} and db2.runtime.viewer_close('chat') is not None
     await _call(_viewer(restarted, tmp_path), 'session.resume', session_id='chat')
     assert db2.runtime.viewer_close('chat') is None and calls2 == []
+
+
+@pytest.mark.asyncio
+async def test_a_chat_closed_and_resumed_before_its_self_wake_is_due_does_not_wake(tmp_path, monkeypatch):
+    from hermes_cli import wake
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    viewer, subscription = await _open(db, authority, tmp_path)
+    wake.schedule_wake('chat', 'check the deploy', 4e9)
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription)
+    assert wake.load_wake('chat').status == 'active'  # a viewer leaving is not a close
+    again = await _call(viewer, 'session.resume', session_id='chat')
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=again['subscription_id'],
+                end_reason='cli_close')
+    await _call(viewer, 'session.resume', session_id='chat')
+    assert wake.load_wake('chat').status == 'done'

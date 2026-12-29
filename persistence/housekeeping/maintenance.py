@@ -516,5 +516,5 @@ class SessionMaintenance(Protocol):
         ...
 
     def tree_served_sessions(self, worktree_path: str) -> TreeServeFacts:
-        """Whether a session inside the tree is open or has an active ``loop:``, ``heartbeat:`` or ``goal:`` state row (a row that is not JSON, or has no status, counts as active); when not served, the chat ids of the sessions inside it (hermes_cli/worktree_ops.py:804-835)."""
+        """Whether a session inside the tree is open or has an active ``loop:``, ``heartbeat:``, ``goal:`` or ``wake:`` state row (a row that is not JSON, or has no status, counts as active); when not served, the chat ids of the sessions inside it (hermes_cli/worktree_ops.py:804-835)."""
         ...

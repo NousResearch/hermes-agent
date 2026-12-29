@@ -382,6 +382,9 @@ class GatewaySessionCommandsMixin:
 
         _old_sid = old_entry.session_id if old_entry else None
         from gateway.session_automation import move_route_wakes, route_owner_lock
+        from hermes_cli.wake import cancel_wake
+        if _old_sid:
+            await asyncio.to_thread(cancel_wake, _old_sid)
         # Telegram DM topic lane: the binding follows the route at once, inside the publication, so a message
         # arriving meanwhile does not switch the topic back. The guarded bind is serialized with a handoff's:
         # one that checked its route before this switch cannot write after it (#156538).

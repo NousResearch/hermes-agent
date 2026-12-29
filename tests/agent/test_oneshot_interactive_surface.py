@@ -56,7 +56,8 @@ def test_oneshot_resume_keeps_the_pinned_interactive_tool_bytes(monkeypatch, con
     # `hermes -z --resume <interactive session>`: the same-code pin's bytes head every request (prompt cache), so
     # neither the one-shot delegate_task variant nor the one-shot clarify gate may rewrite or drop a pinned tool;
     # a clarify the user's config disables since the pin still drops, as it would for an interactive resume. That
-    # drop already moved tools[], so delegate_task, whose text names clarify, takes this build's definition there.
+    # drop already moved tools[], so delegate_task, whose text names clarify, and tool_search, whose catalog names the
+    # one-shot-gated schedule_wake, take this build's definition there.
     from agent.tool_snapshot import restore_agent_tool_prefix, tool_pin_version
 
     interactive = _built_agent(monkeypatch, oneshot=False)
@@ -64,7 +65,8 @@ def test_oneshot_resume_keeps_the_pinned_interactive_tool_bytes(monkeypatch, con
     built_here = {t["function"]["name"]: t for t in oneshot.tools}
     restore_agent_tool_prefix(oneshot, {"version": tool_pin_version(), "tools": interactive.tools})
 
-    expected = [built_here["delegate_task"] if config_disables_clarify and t["function"]["name"] == "delegate_task"
+    expected = [built_here[t["function"]["name"]]
+                if config_disables_clarify and t["function"]["name"] in ("delegate_task", "tool_search")
                 else t for t in interactive.tools
                 if not (config_disables_clarify and t["function"]["name"] == "clarify")]
     assert oneshot.tools == expected

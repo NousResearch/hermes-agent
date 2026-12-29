@@ -115,10 +115,10 @@ class HostedRoomAuthorityRPC:
         config = _load_gateway_config()
         # A room has no clarification reply (group controls expose approvals only), so a member
         # turn that called clarify would block for clarify_timeout with its question unseen. As
-        # for cron, freeze it out; the member asks its question in the room reply instead.
+        # for cron, freeze it out (and self-wakes: a room's turns are its scheduler's); the member asks its question in the room reply instead.
         agent = dict(config.get('agent') or {})
         agent['disabled_toolsets'] = sorted(
-            set(parse_config_string_list(agent.get('disabled_toolsets'))) | {'clarify'})
+            set(parse_config_string_list(agent.get('disabled_toolsets'))) | {'clarify', 'wake'})
         policy = build_policy({'source': 'gui'}, {**config, 'agent': agent}, private_secrets=private)
         policy = replace(policy, source='bot_room', platform='bot_room',
                          model=policy.model or _resolve_gateway_model(policy.config()),

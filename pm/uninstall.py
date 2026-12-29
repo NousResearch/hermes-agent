@@ -29,7 +29,6 @@ from pm.filesystem import is_junction, lock_path, long_root, remove_tree
 from pm.install_states import _install_lock, _is_orphan, _remove_contents, _unlink_locks
 from pm.operations import _reclaim, _selection
 from pm.package import InstallError, StatePackage
-from pm.packages import TermuxDocker
 from pm.registry import all_packages, get_package
 from pm.store import ALL_TARGETS
 
@@ -98,9 +97,11 @@ class _Folder:
         """A link the folder is behind, or one in place of a lock, lease or selection PM would open."""
         if behind := _behind_link(self.path, root):
             return behind
-        return next((child for child in sorted(self.path.iterdir()) if _is_link(child)
-                     and self.owned.fullmatch(child.name)
-                     and child.name.endswith((".lock", ".lease", "active.json"))), None)
+        # The paths PM opens, not a scan for their names: a volume may ignore case.
+        opened = [".install.lock", "active.json", *(f"{child.name}.lease" for child in sorted(self.path.iterdir())
+                                                    if _GENERATION.fullmatch(child.name))]
+        return next((self.path / name for name in opened
+                     if self.owned.fullmatch(name) and _is_link(self.path / name)), None)
 
 
 def _is_link(path: Path) -> bool:
@@ -121,7 +122,8 @@ def _spelling(name: str, target: str) -> str:
 
 
 def _store_entries() -> re.Pattern[str]:
-    names = [name for name in all_packages() if not isinstance(get_package(name), (StatePackage, TermuxDocker))]
+    names = [name for name in all_packages()
+             if not isinstance(get_package(name), StatePackage) and not getattr(get_package(name), "pin_only", False)]
     entry = "|".join(sorted({_spelling(name, target) for name in (*names, *_RETIRED) for target in ALL_TARGETS})
                      + [r"chromium_headless_shell-\d+", r"agent-browser-\d+(\.\d+)*"])
     return re.compile(rf"{_STORE_SCRATCH}|(\.previous-(stage-)?)?({entry})")
@@ -217,10 +219,10 @@ def plan_removal(project_root: Path, home: Path) -> RuntimeRemoval:
         for folder in _shared_folders(root):
             if not folder.path.is_dir():
                 continue
-            if link := folder.link(root):
-                keep.append(f"{folder.path}: {link} is a link")
-            elif reason := _why_shared(others, unclear):
+            if reason := _why_shared(others, unclear):
                 keep.append(f"{folder.path}: {reason}")
+            elif link := folder.link(root):
+                keep.append(f"{folder.path}: {link} is a link")
             else:
                 ours, rest = folder.entries()
                 shared += [folder.path] if ours else []

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Literal, NamedTuple, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
 from agent.stream_max_lifetime import StreamLifetimeExceeded
@@ -207,6 +207,28 @@ def is_max_iteration_handoff(result: Any) -> bool:
     if not (isinstance(reason, str) and reason.startswith("max_iterations_reached(")):
         return False
     return bool(str(result.get("final_response") or "").strip())
+
+
+TurnOutcome = Literal["interrupted", "budget_handoff", "unfinished", "complete"]
+
+
+def classify_turn_outcome(result: Any) -> TurnOutcome:
+    """How a ``run_conversation`` result ended. ``unfinished`` covers failed turns and cut-off ones, which
+    carry ``partial``/``error`` but no ``failed`` key (``partial_result``); no result at all is unfinished."""
+    if not isinstance(result, dict):
+        return "unfinished"
+    if result.get("interrupted"):
+        return "interrupted"
+    if is_max_iteration_handoff(result):
+        return "budget_handoff"
+    if result.get("failed") or result.get("error") or result.get("partial") or result.get("completed") is False:
+        return "unfinished"
+    return "complete"
+
+
+def is_goal_evidence_turn(result: Any) -> bool:
+    """Whether the turn's reply is an answer the ``/goal`` and ``/loop --until`` judges may grade."""
+    return classify_turn_outcome(result) in ("complete", "budget_handoff")
 
 
 # ---- chat copy tables -----------------------------------------------------------------------

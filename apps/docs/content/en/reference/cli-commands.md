@@ -79,6 +79,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes verify` | Detect a project's build/test/start recipe and smoke-test it. See [`hermes verify`](#hermes-verify). |
 | `hermes worktree` | Audit and reclaim accumulated git worktrees and merged branches (`list`, `prune`, `restore`). |
 | `hermes security audit` | On-demand supply-chain audit (OSV.dev) for the venv, plugin requirements, and pinned MCP servers. |
+| `hermes security scan-model` | Static checks on local model files (chat templates, GGUF structure, pickle code, custom Python). Never loads a model. |
 | `hermes approvals` | Approval-prompt tools — mine approval history into allowlist proposals. |
 | `hermes dump` | Copy-pasteable setup summary for support/debugging. |
 | `hermes prompt-size` | Show a byte breakdown of the system prompt + tool schemas (skills index, memory, profile). Runs offline. |
@@ -699,11 +700,12 @@ Run a local OpenAI-compatible HTTP server that forwards requests to an OAuth-aut
 hermes security <subcommand>
 ```
 
-On-demand vulnerability scan against [OSV.dev](https://osv.dev). Covers the Hermes venv (installed PyPI distributions), Python dependencies declared by plugins under `~/.hermes/plugins/`, and pinned `npx`/`uvx` MCP servers in `config.yaml`. Does NOT scan globally-installed packages or editor/browser extensions.
+`audit` is an on-demand vulnerability scan against [OSV.dev](https://osv.dev). It covers the Hermes venv (installed PyPI distributions), Python dependencies declared by plugins under `~/.hermes/plugins/`, and pinned `npx`/`uvx` MCP servers in `config.yaml`. It does NOT scan globally-installed packages or editor/browser extensions. `scan-model` checks model files on this computer without loading them; see [Local model file checks](../user-guide/security.md#local-model-file-checks).
 
 | Subcommand | Description |
 |------------|-------------|
 | `audit` | Run a one-shot supply-chain audit. |
+| `scan-model [PATH ...]` | Check local model files or folders. Without a path: LM Studio's and Hermes' model folders. |
 
 `audit` flags:
 
@@ -714,6 +716,15 @@ On-demand vulnerability scan against [OSV.dev](https://osv.dev). Covers the Herm
 | `--skip-venv` | off | Skip scanning the Hermes Python venv. |
 | `--skip-plugins` | off | Skip scanning plugin requirements files. |
 | `--skip-mcp` | off | Skip scanning pinned MCP servers in `config.yaml`. |
+
+`scan-model` flags:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--official <source>` | none | Compare chat templates with the official one: a `.jinja`, `.json` or `.gguf` file, or the publisher's Hugging Face `org/name`. The only option that uses the network. Needs a path. |
+| `--no-hash` | off | Skip SHA-256, which has to read every byte of every file. |
+| `--fail-on <level>` | `danger` | Exit 1 when any finding meets this severity (`note`, `warning`, `danger`). Exit 2 means the scan could not be made. |
+| `--json` | off | Emit machine-readable JSON instead of human-readable text. |
 
 
 ## `hermes login` / `hermes logout` *(Deprecated)*

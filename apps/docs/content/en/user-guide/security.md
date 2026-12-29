@@ -1283,6 +1283,37 @@ Most third-party code Hermes can run is gated by an explicit allow-list: general
 
 The gateway imports every valid hook directory in-process, with the gateway's own privileges. This is the documented contract (since `3988c3c245f`), not an oversight: the agent home is operator-owned configuration, and anyone who can write into it can already run code as you through `config.yaml` shell hooks or by editing `plugins.enabled`, so a separate consent gate for `hooks/` would add friction without moving the trust boundary. Treat the contents of `~/.hermes/hooks/` like the contents of `config.yaml` — review a `handler.py` before you place it, and include `ls ~/.hermes/hooks/` whenever you audit the rest of the agent home (the directory is not on the [protected-paths denylist](#file-write-safety), so it is ordinary writable state). Full details: [gateway hook trust model](./features/hooks.md#gateway-hook-trust).
 
+## Local model file checks [#local-model-file-checks]
+
+A downloaded model is more than weights. The chat template inside a GGUF file is wrapped around every message, so instructions hidden in it reach the agent as if you had written them. A pickle checkpoint (`.bin`, `.pt`, `.ckpt`) runs code when it is loaded. `hermes security scan-model` reads these files without loading or running them:
+
+```bash
+hermes security scan-model                                   # LM Studio's and Hermes' model folders
+hermes security scan-model ~/models/some-model               # one file or folder
+hermes security scan-model model.gguf --official org/name    # compare the template with the publisher's
+```
+
+:::warning
+A scan with no warnings does not prove a model is safe. The scan cannot tell whether the weights themselves were trained or altered to misbehave, and patterns can be evaded. Download from publishers you trust, and keep [command approval](#dangerous-command-approval) on.
+:::
+
+| Check | What is reported |
+|-------|------------------|
+| Chat templates (GGUF, `tokenizer_config.json`, `chat_template.jinja`, Ollama `Modelfile`) | Commands that download or run something, Python internals, a template that starts a tool call itself, long encoded blocks, hidden characters |
+| Official template (`--official`) | Any change, shown as a diff. Only line endings and trailing spaces are ignored |
+| GGUF structure | Malformed headers, truncated files, bytes between or after the tensors |
+| Pickle checkpoints | Imports that run code, and imports ordinary checkpoints do not need |
+| Files beside the weights | Python files, programs and scripts, `auto_map` and `trust_remote_code` in configs |
+| Origin | SHA-256, the publisher and repository named by the folders, and what the file says about itself. Folder names and file claims are not verified; compare the hash with the one on the publisher's page |
+
+Anything the scan could not check is listed as **not checked**, never counted as passed. Other weight formats, such as `.safetensors`, are hashed but their contents are not checked.
+
+**Before a model is used**, Hermes runs the same checks (without hashing) on the files of the selected model and shows a warning if any are suspicious. It warns and never blocks. This covers LM Studio and Hermes' own [Local Models](./local-models.md) when the server is on this computer. It does not cover Ollama, other custom endpoints, or models LM Studio serves from another computer. To turn it off:
+
+```bash
+hermes config set security.local_model_check false
+```
+
 ## Supply-chain advisory checking
 
 Hermes ships with a built-in advisory scanner that flags Python packages in the active venv that match a curated catalog of known-compromised versions (supply-chain worms like the May 2026 `mistralai 2.4.6` poisoning). Implementation lives in `hermes_cli/security_advisories.py`.

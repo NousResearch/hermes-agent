@@ -94,6 +94,17 @@ def list_repo_tree(repo: str) -> list[dict]:
     return [f for f in files if isinstance(f, dict)] if isinstance(files, list) else []
 
 
+def fetch_text(repo: str, path: str, max_bytes: int) -> str:
+    """One text file from a repo's main branch; ValueError when it is larger than ``max_bytes``."""
+    url = f"{_HF}/{urllib.parse.quote(repo)}/resolve/main/{urllib.parse.quote(path)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "hermes-local-models"})
+    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as r:
+        data = r.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"{path} in {repo} is larger than {max_bytes:,} bytes")
+    return data.decode("utf-8", errors="replace")
+
+
 def repo_files(repo: str) -> list[HFFileGroup]:
     """The servable GGUFs in a repo, grouped: split parts collapse into one entry (first part is
     what llama.cpp loads); mmproj/draft/MTP-head companions are excluded. Largest quant first."""

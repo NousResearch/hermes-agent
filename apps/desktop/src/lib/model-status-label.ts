@@ -342,14 +342,22 @@ export function formatModelPillLabel(model: string, options?: PillLabelOptions):
 }
 
 const FAST_TIERS = new Set(['fast', 'priority', 'on'])
+const NORMAL_TIERS = new Set(['normal', 'standard', 'default', 'off', 'none'])
 
 /** `agent.service_tier` is whatever the user wrote (`flex`, `scale`, `auto`, …);
- *  the composer only speaks the three exact tiers `session.create` accepts.
- *  Unset stays unset (the profile default rides). */
+ *  the composer only speaks Normal, Fast (Priority) and Ultrafast. A tier it
+ *  cannot render stays unset, like no tier at all, so session.create sends no
+ *  speed and the profile's own tier rides. Seeding it as Normal pinned every new
+ *  chat to Standard; sending the raw word fails create on a backend that does
+ *  not know it. */
 export function composerServiceTier(value: unknown): string {
   const tier = String(value ?? '')
     .trim()
     .toLowerCase()
 
-  return !tier ? '' : tier === 'ultrafast' ? 'ultrafast' : FAST_TIERS.has(tier) ? 'priority' : 'normal'
+  if (tier === 'ultrafast') {
+    return 'ultrafast'
+  }
+
+  return FAST_TIERS.has(tier) ? 'priority' : NORMAL_TIERS.has(tier) ? 'normal' : ''
 }

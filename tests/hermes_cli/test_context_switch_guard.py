@@ -28,10 +28,10 @@ def _compressor(
     context_length: int = 200_000,
     threshold_tokens_cap: int | None = None,
 ):
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     monkeypatch.setattr(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         lambda *a, **k: context_length,
     )
     return ContextCompressor(

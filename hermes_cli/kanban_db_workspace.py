@@ -14,7 +14,7 @@ import subprocess
 import time
 import unicodedata
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from typing import TYPE_CHECKING
 import contextlib
 
@@ -343,6 +343,62 @@ def _scratch_workspace(conn: sqlite3.Connection, task_id: str) -> Optional[Path]
     if not row or row["workspace_kind"] != "scratch" or not row["workspace_path"]:
         return None
     return Path(row["workspace_path"]).expanduser()
+
+
+def _anchor_relative_artifacts(
+    conn: sqlite3.Connection, task_id: str, metadata: Optional[dict], caller_cwd: Optional[str] = None,
+) -> Optional[dict]:
+    """``metadata`` with relative ``artifacts`` made absolute under the task's own workspace, whatever
+    directory the completing process runs in. An entry that leaves the workspace (``..``, a symlink)
+    stays as declared, so staging and the notifier refuse it; URLs are not paths.
+
+    ``caller_cwd`` is the folder the worker stands in, when the entry point knows it. Inside the
+    workspace, a file that exists only relative to it is the one meant. If the workspace root holds a
+    different file of that name, raise: cleanup deletes whichever one is not picked."""
+    if not isinstance(metadata, dict):
+        return metadata
+    declared = metadata.get("artifacts")
+    row = conn.execute("SELECT workspace_path FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if not isinstance(declared, (list, tuple)) or not row or not row["workspace_path"]:
+        return metadata
+    workspace = Path(row["workspace_path"]).expanduser()
+    root = workspace.resolve()
+    stands_in = Path(caller_cwd).expanduser().resolve() if caller_cwd else root
+    bases = [workspace]
+    if stands_in != root and stands_in.is_relative_to(root):
+        bases.append(workspace / stands_in.relative_to(root))
+    anchored: dict[Any, Any] = {}  # resolved file -> entry: one file listed under two names is sent once
+    for item in declared:
+        key: Any = str(item)
+        if isinstance(item, str) and item.strip() and "://" not in item:
+            path = Path(item.strip()).expanduser()
+            inside = [p for p in (base / path for base in bases) if p.resolve().is_relative_to(root)]
+            files = {p.resolve(): p for p in inside if p.is_file()}
+            if len(files) > 1:
+                raise _kb.ArtifactPreservationError(
+                    f"{item!r} could be either of two files: {' or '.join(map(str, files.values()))}. "
+                    "List the full path of the one you mean")
+            if inside:
+                chosen = next(iter(files.values()), inside[0])
+                item, key = str(chosen), chosen.resolve()
+        anchored.setdefault(key, item)
+    return {**metadata, "artifacts": list(anchored.values())}
+
+
+def _artifact_event_fields(metadata: Any, deliver_files: bool = True) -> dict[str, Any]:
+    """Handoff event fields for the declared files; ``missing_artifacts`` names those that cannot be
+    delivered because no such file was found, so the notifier and ``kanban show`` can say so.
+    ``deliver_files=False`` (a chat member who may not name host files wrote the handoff) declares none
+    and marks the event, so the notifier attaches nothing its text names either."""
+    if not deliver_files:
+        return {"deliver_files": False}
+    declared = _kb._cleaned_artifact_paths(metadata)
+    missing = [
+        item for item in declared
+        if "://" not in item and not (Path(item).expanduser().is_absolute() and Path(item).expanduser().is_file())
+    ]
+    fields = {"artifacts": declared, "missing_artifacts": missing}
+    return {key: paths for key, paths in fields.items() if paths}
 
 
 def _is_managed_scratch_path(p: Path) -> bool:
@@ -684,6 +740,16 @@ def _nearest_existing_path(path: Path) -> Path:
 
 
 def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
+    """The repo owning a worktree under *path*: the nearest ancestor, as written, that is a
+    repo root. Read lexically so a symlinked ``.worktrees`` (worktrees kept on another volume)
+    never moves the anchor to wherever the link points; the resolved walk is kept for a path
+    that reaches its repo only through a link (``~/wt -> <repo>/.worktrees``)."""
+    for candidate in (path, *path.parents):
+        if candidate.is_symlink() or not (candidate / ".git").exists():
+            continue
+        root = _git_toplevel(candidate)
+        if root is not None and _path_key(root) == _path_key(candidate.resolve(strict=False)):
+            return root
     current = _nearest_existing_path(path).resolve(strict=False)
     while True:
         repo_root = _git_toplevel(current)
@@ -700,6 +766,15 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
         return
+    # A parent redirected into another checkout (``.worktrees`` linked into a second repo) would
+    # plant this worktree inside that repo; a link to storage outside any repo is fine (#67609).
+    owner = _git_toplevel(_nearest_existing_path(target.parent))
+    if owner is not None and _path_key(owner) != _path_key(repo_root):
+        raise ValueError(
+            f"worktree target {target} lands in a different git repo ({owner}) than {repo_root}: "
+            "its parent is redirected there (a symlinked .worktrees?). Point it at a folder "
+            "outside any git repo, or inside this one."
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
@@ -761,8 +836,10 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
 
     if requested.exists() and _is_linked_worktree_checkout(requested):
         actual_branch = _git_current_branch(requested)
+        # Hand back the path as written: a symlinked ``.worktrees`` must not swap the card's
+        # ``<repo>/.worktrees/<id>`` for its link target (dispatch persists what we return).
         if actual_branch == branch_name:
-            return requested_resolved, actual_branch
+            return requested, actual_branch
         # The requested path is an existing checkout of a DIFFERENT task's
         # branch (decompose children inherit the root's workspace_path
         # verbatim, so siblings all point here). Reusing it would run this task
@@ -773,10 +850,10 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
             fallback = fallback_root / ".worktrees" / task.id
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
                 _ensure_git_worktree(fallback_root, fallback, branch_name)
-                return fallback.resolve(strict=False), branch_name
+                return fallback, branch_name
         # No repo to anchor a fallback on (or the occupied path IS this task's
         # own canonical worktree): keep the legacy reuse rather than fail dispatch.
-        return requested_resolved, actual_branch or branch_name
+        return requested, actual_branch or branch_name
 
     repo_root = _git_toplevel(requested)
     if repo_root is not None and _path_key(requested_resolved) == _path_key(repo_root):

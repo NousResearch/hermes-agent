@@ -100,8 +100,8 @@ def available(extra: str) -> bool:
     return all(_importable(a) for a in _anchors(extra))
 
 
-def _platform_gates() -> dict[str, str]:
-    """The [tool.hermes.extras-platforms] table from pyproject.toml:
+def _platform_gates(root: Path | None = None) -> dict[str, str]:
+    """The [tool.hermes.extras-platforms] table from ``root``'s pyproject.toml (default: this checkout):
     extra -> PEP 508 marker string. Cached per tree: a lookup made while
     ``repo_root`` names another tree (a builder staging one, a test fixture)
     must never answer for this checkout later in the process.
@@ -111,7 +111,7 @@ def _platform_gates() -> dict[str, str]:
         return override
     from pm.paths import repo_root
 
-    root = repo_root()
+    root = root or repo_root()
     cached = _GATES_BY_ROOT.get(root)
     if cached is not None:
         return cached
@@ -135,7 +135,7 @@ _GATES_BY_ROOT: dict[Path, dict[str, str]] = {}
 
 
 def extra_supported(extra: str, *, environment: dict[str, str] | None = None,
-                    importable: Callable[[str], bool] | None = None) -> bool:
+                    importable: Callable[[str], bool] | None = None, root: Path | None = None) -> bool:
     """Is this extra installable on THIS platform? True when the extra
     carries no gate, or its marker matches the running platform. An
     extra that IS present on this machine (anchors importable) is always
@@ -143,7 +143,7 @@ def extra_supported(extra: str, *, environment: dict[str, str] | None = None,
     hand-synced venvs)."""
     if all((importable or _importable)(a) for a in _anchors(extra)):
         return True
-    marker = _platform_gates().get(extra)
+    marker = _platform_gates(root).get(extra)
     if marker is None:
         return True
     import os

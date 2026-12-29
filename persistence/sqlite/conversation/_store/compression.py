@@ -9,6 +9,7 @@ import time
 from collections.abc import Collection
 from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
@@ -17,7 +18,7 @@ from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, 
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
-    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active,
+    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
@@ -584,11 +585,12 @@ def clear_compression_failure_cooldown(holder: StoreHolder, session_id: str) -> 
 
 def _read_session_number(holder: StoreHolder, column: str, session_id: str, cast: type, zero: Any) -> Any:
     """Read one numeric ``sessions`` column clamped at ``zero``; a missing session,
-    NULL, or unparsable value also reads as ``zero``."""
+    NULL, or unparsable value also reads as ``zero``, and so does an infinite one on an integer column
+    (SQLite keeps ``1e999`` as ``Inf``), which ``int()`` refuses with ``OverflowError``."""
     row = holder._read_one(f"SELECT {column} FROM sessions WHERE id = ?", (session_id,)) if session_id else None
     try:
         return zero if row is None else max(zero, cast(row[0] or zero))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return zero
 
 
@@ -651,6 +653,21 @@ def set_compression_overload_streak(holder: StoreHolder, session_id: str, streak
     """Persist the sustained-overload abort streak for one session."""
     if session_id:
         _write_session_column(holder, "compression_overload_streak", session_id, max(0, int(streak)))
+
+
+def get_compression_count(holder: StoreHolder, session_id: str) -> int:
+    """Persisted count of committed compactions (#146153), so a compressor bound to a resumed session continues
+    its count instead of restarting at 0. A read-only store its gateway has not reconciled yet lacks the column
+    (``READER_OPTIONAL_COLUMNS``) and reads 0."""
+    if session_id and "compression_count" in absent_optional_columns(holder, "sessions"):
+        return 0
+    return _read_session_number(holder, "compression_count", session_id, int, 0)
+
+
+def set_compression_count(holder: StoreHolder, session_id: str, count: int) -> None:
+    """Persist the committed-compaction count for one session, clamped at 0."""
+    if session_id:
+        _write_session_column(holder, "compression_count", session_id, max(0, int(count)))
 
 
 def increment_compression_overload_streak(holder: StoreHolder, session_id: str) -> Optional[int]:
@@ -755,11 +772,11 @@ def get_compression_chains(holder: ReadHolder, session_ids: Collection[str]) -> 
     ids = (json.dumps(list(session_ids)),)
     with holder._read_ctx() as conn:
         try:
-            steps = conn.execute(_CHAIN_STEPS_SQL, ids).fetchall()
+            steps = fetch_rows(conn, _CHAIN_STEPS_SQL, ids)
         except sqlite3.OperationalError as exc:
             if "created_source" not in str(exc):
                 raise
-            steps = conn.execute(_CHAIN_STEPS_SQL_WITHOUT_CREATED, ids).fetchall()
+            steps = fetch_rows(conn, _CHAIN_STEPS_SQL_WITHOUT_CREATED, ids)
     step_from = {row["parent"]: row for row in steps}
     return {session_id: _walk_compression_chain(session_id, step_from.get) for session_id in session_ids}
 

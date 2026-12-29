@@ -577,11 +577,15 @@ export function removeExitedTerminal(id: string): void {
 
 /** Close the read-only agent tab mirroring a background process. The agent
  *  drives this via the desktop-gated `close_terminal` tool → `terminal.close`.
- *  The process is NOT killed — only the view is dropped; `surfacedProcs` keeps
- *  it from auto-resurfacing, and the status-stack row can reopen it on demand.
- *  No-op when no such tab exists. */
+ *  The process is NOT killed — only the view is dropped. The close is recorded
+ *  BEFORE the lookup so it also sticks for a process that had no tab yet (a job
+ *  that started while the pane was hidden): otherwise the next reveal would
+ *  create the tab the agent already asked to close. `surfacedProcs` holds that
+ *  drop until the status-stack row explicitly reopens the process on demand. */
 export function closeAgentTerminalByProc(procId: string): boolean {
-  const term = $terminals.get().find(t => t.kind === 'agent' && t.procId === procId)
+  // Remember the close even when no tab exists (returns false below).
+  surfacedProcs.add(procId)
+  const term = findByProc(procId)
 
   if (!term) {
     return false

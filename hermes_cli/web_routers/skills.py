@@ -28,6 +28,7 @@ from hermes_cli.web_routers._common import (
 
 from hermes_cli.web_routers.save_gate import SAVE_GATE
 from hermes_cli.skill_catalog.http import CatalogRoute, missing_extension
+from utils.files import read_regular_text
 
 hub_router = APIRouter(route_class=CatalogRoute)
 hub_router.add_api_route('/api/skills/hub/review', missing_extension, methods=['POST'])
@@ -620,7 +621,7 @@ async def get_skill_content(name: str, profile: Optional[str] = None, path: Opti
             if not skill_md.exists():
                 raise HTTPException(status_code=404, detail=f"Skill '{name}' has no SKILL.md.")
             try:
-                content = skill_md.read_text(encoding="utf-8-sig")
+                content = read_regular_text(skill_md)
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
         return {"name": name, "content": content, "path": str(skill_md)}

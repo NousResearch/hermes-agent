@@ -7,9 +7,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.stubs import _COLD_CACHE_MIN_RECLAIM_TOKENS
-from agent.compaction.turn.context_compaction import CompactionOutcome, run_turn_start_compaction
+from agent.compaction.turn.preflight_flow import CompactionOutcome, run_turn_start_compaction
 from agent.compaction.stubs import run_proactive_prune, turn_start_cold_prune
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
@@ -20,8 +20,8 @@ _WITH_ROW_IDS = ConversationRequest(include_row_ids=True)
 
 
 def _shipped(**kw):
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
-        return ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=4, **kw)
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
+        return ContextCompressor(model="test", quiet_mode=True, protect_first_n=0, protect_last_n=4, **kw)
 
 
 def _warm_on():
@@ -219,7 +219,7 @@ def test_turn_start_prunes_only_the_prefix_on_a_cold_cache():
         return [dict(m, content="x") if m.get("role") == "tool" else m for m in messages], 2
     out = _outcome(msgs, idx)
     with patch("agent.turn_context._preflight_request_tokens", return_value=100_000), \
-         patch("agent.compaction.compaction_events.publish_prune"):
+         patch("agent.compaction.ui.display.publish_prune"):
         turn_start_cold_prune(_site_agent(prune, cold=True), out, "t")
     assert out.messages is not msgs and len(out.messages) == len(msgs)
     assert out.messages[idx] is msgs[idx] and out.messages[idx]["role"] == "user"
@@ -230,7 +230,7 @@ def test_turn_start_prunes_only_the_prefix_on_a_cold_cache():
 def test_turn_start_stands_down(case):
     """``row_saved``/``row_marked``: TUI/Desktop wrote this turn's user row at submit; archiving only the prefix
     would clone it under a new id while the live dict keeps the old ``_row_id`` (later api_content stamps miss)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     prune, calls = _recording_prune(lambda m, cold: (m[:1], 1))
     agent = _site_agent(prune, cold=case != "warm")
     agent.compression_enabled = case != "disabled"
@@ -277,7 +277,7 @@ def test_unflushed_tool_results_keep_their_original_on_disk(tmp_path, monkeypatc
     """A result the store has not seen yet can still be shortened only because its original went to disk
     first: the stub names a file holding the exact body (kvnloo's #136488 finding: before, the next flush
     stored only the stub and the original was gone)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     db = open_persistence(profile_scope(home=tmp_path), eager=True)
@@ -300,7 +300,7 @@ def test_unflushed_tool_results_keep_their_original_on_disk(tmp_path, monkeypatc
 def test_cold_credit_survives_a_rebuilt_compressor(tmp_path):
     """api_server builds an agent per request and resumes rebuild the compressor: the credit is persisted with
     the runway in the same commit, and restored on bind."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     db = open_persistence(profile_scope(home=tmp_path), eager=True)
     seed_session(db, "s1", "cli", model="m")
     seed_messages(db, "s1", *_small_batch()[1:])
@@ -318,7 +318,7 @@ def test_cold_credit_survives_a_rebuilt_compressor(tmp_path):
 
 
 def test_attempt_restore_keeps_the_cold_credit():
-    from agent.conversation_compression import _restore_prune_rearm_tokens
+    from agent.compaction.conversation_compression import _restore_prune_rearm_tokens
     c = _shipped()
     _restore_prune_rearm_tokens(c, {"_proactive_prune_rearm_tokens": 90_000, "_proactive_prune_cold_credit": 20_000})
     assert (c._proactive_prune_rearm_tokens, c._proactive_prune_cold_credit) == (90_000, 20_000)

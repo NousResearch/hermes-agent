@@ -16,6 +16,18 @@ afterEach(() => {
 })
 
 describe('planned backend transitions', () => {
+  // #170894: the inherited Object function read as a switch in progress and held every send back.
+  it('reads none for an agent named after an Object.prototype property, before and after another agent switches', async () => {
+    expect($backendTransitions.get()['constructor']).toBeUndefined()
+
+    beginBackendTransition('work', 'restarting', { source: 'launcher' })
+    expect($backendTransitions.get()['constructor']).toBeUndefined()
+    endBackendTransition('work', { source: 'launcher' })
+
+    expect($backendTransitions.get()['constructor']).toBeUndefined()
+    await expect(waitForBackendTransitionEnd('constructor', 10)).resolves.toBe(true)
+  })
+
   it('a waiter resolves true when the transition ends as planned and false when it fails', async () => {
     beginBackendTransition('work', 'restarting', { source: 'launcher' })
     const planned = waitForBackendTransitionEnd('work', 10_000)

@@ -96,8 +96,8 @@ describe('remote-launch single picture', () => {
       { id: 'm3', role: 'assistant', parts: [{ type: 'text', text: 'hello' }], pending: true }
     ])
 
-    expect(localStorage.length).toBe(1)
-    expect(localStorage.key(0)).toBe(KEY)
+    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+    expect(keys.filter(key => key?.includes('remote-launch'))).toEqual([KEY])
     const saved = JSON.parse(localStorage.getItem(KEY)!)
     expect(saved.sessions.map((s: { id: string }) => s.id)).toEqual(['s1'])
     expect(saved.lastSessionId).toBe('s1')

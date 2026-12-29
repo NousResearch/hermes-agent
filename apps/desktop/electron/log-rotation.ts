@@ -28,18 +28,18 @@ export const ACTIVE_LOG_POLL_MS = 5 * 60 * 1000
 
 export interface ActiveLogIo {
   /** Live size, or null when the file does not exist yet. */
-  size(file: string): number | null
-  truncate(file: string): void
+  size(file: string): Promise<number | null>
+  truncate(file: string): Promise<void>
 }
 
-export function reclaimActiveLogIfOversized(file: string, io: ActiveLogIo): boolean {
-  const size = io.size(file)
+export async function reclaimActiveLogIfOversized(file: string, io: ActiveLogIo): Promise<boolean> {
+  const size = await io.size(file)
 
   if (size === null || size < LOG_MAX_BYTES) {
     return false
   }
 
-  io.truncate(file)
+  await io.truncate(file)
 
   return true
 }

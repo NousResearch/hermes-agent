@@ -55,7 +55,7 @@ def _agent_with_db(db, session_id: str):
 
 def _mid_compression_durable_stamp(agent, db, session_id: str) -> None:
     """Drive one heartbeat tick through the real durable path, as a long compression does."""
-    from agent.conversation_compression import _CompressionActivityHeartbeat
+    from agent.compaction.conversation_compression import _CompressionActivityHeartbeat
 
     heartbeat = _CompressionActivityHeartbeat(agent, interval_seconds=3600.0)
     # Open the persist window so the tick writes through, exactly like a >60s compression.
@@ -79,7 +79,7 @@ def session(tmp_path):
 
 def test_host_timeout_stamp_is_durable_inside_persist_window(session):
     """Host compression timeout must not leave 'in progress' in the durable projection."""
-    from agent.compaction.turn.facade import _report_compression_timeout
+    from agent.compaction.turn.runtime_bridge import _report_compression_timeout
 
     _mid_compression_durable_stamp(session.agent, session.db, session.session_id)
 
@@ -118,6 +118,7 @@ def test_gateway_hygiene_terminal_stamps_are_durable(session, provenance_name, d
     """Every gateway-hygiene terminal transition must converge the durable row too."""
     from gateway.run import _stamp_hygiene_compression_provenance
 
+    assert session.db.sessions.set_read(session.session_id)
     _mid_compression_durable_stamp(session.agent, session.db, session.session_id)
 
     _stamp_hygiene_compression_provenance(
@@ -127,6 +128,7 @@ def test_gateway_hygiene_terminal_stamps_are_durable(session, provenance_name, d
     row = session_row(session.db, session.session_id)
     assert row["last_activity_description"] == desc
     assert row["last_activity_provenance"] == getattr(ActivityProvenance, provenance_name).value
+    assert not session.db.sessions.summary(session.session_id).unread
 
 
 def _seed_aged_conversation(db, session_id: str, *, base_ts: float, read_at: float, turns: int = 8) -> list[dict]:
@@ -150,9 +152,9 @@ def _seed_aged_conversation(db, session_id: str, *, base_ts: float, read_at: flo
 
 def _attach_real_compressor(agent, monkeypatch):
     """Real ``ContextCompressor`` with a fast stubbed summary (no network) and in-place compaction."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(
             model="test/model", provider="test", threshold_percent=0.50, protect_first_n=3, protect_last_n=4,
             quiet_mode=True, config_context_length=100_000,
@@ -166,12 +168,42 @@ def _attach_real_compressor(agent, monkeypatch):
     return compressor
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+def test_hygiene_heartbeat_does_not_badge_a_read_chat(tmp_path, monkeypatch, cancel):
+    from agent.compaction.conversation_compression import CompressionCommitFence, compress_context
+
+    db = storage_handle(tmp_path)
+    sid = "HYGIENE_CHAT"
+    now = time.time()
+    history = _seed_aged_conversation(db, sid, base_ts=now - 3650, read_at=now - 3600)
+    agent = _agent_with_db(db, sid)
+    agent._active_session_turn_lease_holder = None
+    compressor = _attach_real_compressor(agent, monkeypatch)
+    fence = CompressionCommitFence()
+    if cancel:
+        def cancel_summary(*args, **kwargs):
+            fence.cancel_before_commit()
+            return "Summary of earlier turns."
+        monkeypatch.setattr(compressor, "_generate_summary", cancel_summary)
+
+    assert not db.sessions.summary(sid).unread
+    result, _ = compress_context(agent, history, "system prompt", approx_tokens=60_000,
+                                 trigger="gateway_hygiene", commit_fence=fence)
+    assert fence.is_cancelled is cancel
+    assert (len(result) == len(history)) is cancel
+    row = db.sessions.summary(sid)
+    assert row.last_active >= now
+    assert agent._last_activity_ts >= now
+    assert row.session.last_read_at == now - 3600
+    assert not row.unread
+
+
 @pytest.mark.parametrize("trigger", ["cache_expiry", "idle"])
 def test_background_compaction_preserves_idle_recency_ordering_and_read_state(tmp_path, monkeypatch, trigger):
     """Regression for #166359: background cache_expiry / idle compaction keeps the in-memory
     liveness heartbeat alive, but must not bump durable ``last_activity_at``, ``last_active``,
     ``unread``, or sidebar ordering above an actively used conversation."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
     from persistence.sqlite.conversation._store.sessions import list_sessions_rich, session_unread
 
     db = storage_handle(tmp_path)
@@ -212,7 +244,7 @@ def test_background_compaction_preserves_idle_recency_ordering_and_read_state(tm
 )
 def test_foreground_and_in_turn_idle_compaction_still_persist_activity(tmp_path, monkeypatch, trigger, force, turn_lease):
     """User-initiated ``/compress`` and in-turn ``idle`` compaction still persist durable activity."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     db = storage_handle(tmp_path)
     now = time.time()
@@ -244,8 +276,8 @@ def test_background_compaction_timeout_does_not_bump_last_activity_at(tmp_path, 
         on_timeout(30.0, 30.0, 30.0)
         return messages, system_prompt_fallback()
 
-    monkeypatch.setattr("agent.conversation_compression.resolve_context_compression_timeouts", lambda: (30.0, 60.0))
-    monkeypatch.setattr("agent.conversation_compression.run_compress_context_with_progress_timeout", _fake_timeout_runner)
+    monkeypatch.setattr("agent.compaction.conversation_compression.resolve_context_compression_timeouts", lambda: (30.0, 60.0))
+    monkeypatch.setattr("agent.compaction.conversation_compression.run_compress_context_with_progress_timeout", _fake_timeout_runner)
 
     agent._compress_context(history, "system prompt", approx_tokens=60_000, trigger="cache_expiry")
 

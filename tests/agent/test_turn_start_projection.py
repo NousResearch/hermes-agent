@@ -16,8 +16,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent import turn_context as tc
-from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
-from agent.compaction.turn.context_compaction import run_turn_start_compaction
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+from agent.compaction.turn.preflight_flow import run_turn_start_compaction
 from agent.compaction.context_accounting import capture_usage_anchor
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
@@ -67,7 +67,7 @@ def _turn_start(ask: str, *, gap: int = 0, provider: str = "openrouter", memory_
         db.messages.append_batch("s", [NewMessage.from_live(m) for m in _rows(ask)])
         before = _stored(db)
         idx = len(before) - 1
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = THRESHOLD
@@ -84,6 +84,7 @@ def _turn_start(ask: str, *, gap: int = 0, provider: str = "openrouter", memory_
             context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", api_mode="chat_completions", tools=None,
             _compression_feasibility_checked=True, _emit_status=lambda _m: None, _compress_context=_summary,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             session_id="s", _interrupt_requested=False, compression_checkpoint_required=False,
             _emit_warning=lambda _m: None, _warn_context_overflow_blocked=lambda *_a, **_k: None,
             max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None, _session_db=db, persistence=db,

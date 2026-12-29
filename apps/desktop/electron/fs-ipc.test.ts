@@ -37,6 +37,7 @@ vi.mock('./desktop-plugins-root', () => ({
 }))
 
 import { registerFsIpc } from './fs-ipc'
+import { setSensitiveHermesHome } from './hardening'
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fs-ipc-'))
 
@@ -346,5 +347,77 @@ describe('hermes:fs:rename', () => {
 
     await expect(rename(path.join(dir, 'a.txt'), 'A.txt')).rejects.toThrow('already exists')
     expect(fs.readdirSync(dir).sort()).toEqual(['A.txt', 'a.txt'])
+  })
+
+  // File reads refuse these by name, so another name would make them readable.
+  it.each([
+    ['.env', 'notes.txt'],
+    ['.env', '.env.example'],
+    ['id_ed25519', 'key.txt'],
+    ['server.pem', 'server.txt']
+  ])('refuses to rename %s to %s', async (name, renamed) => {
+    const dir = folder(name)
+
+    await expect(rename(path.join(dir, name), renamed)).rejects.toMatchObject({ code: 'sensitive-file' })
+    expect(fs.readdirSync(dir)).toEqual([name])
+  })
+
+  it.each(['.ssh', '.gnupg', '.aws'])('refuses to rename the key folder %s', async name => {
+    const dir = folder()
+    fs.mkdirSync(path.join(dir, name))
+
+    await expect(rename(path.join(dir, name), 'plain')).rejects.toMatchObject({ code: 'sensitive-file' })
+    expect(fs.readdirSync(dir)).toEqual([name])
+  })
+
+  it('judges the item under its real parent folder', async () => {
+    const dir = folder()
+    fs.mkdirSync(path.join(dir, '.aws'))
+    fs.writeFileSync(path.join(dir, '.aws', 'credentials'), 'x')
+    fs.symlinkSync(path.join(dir, '.aws'), path.join(dir, 'cloud'), 'junction')
+
+    await expect(rename(path.join(dir, 'cloud', 'credentials'), 'notes')).rejects.toMatchObject({
+      code: 'sensitive-file'
+    })
+    expect(fs.readdirSync(path.join(dir, '.aws'))).toEqual(['credentials'])
+  })
+
+  it('still renames within the listed names, to a listed name, and inside a key folder', async () => {
+    const dir = folder('.env', '.env.example', 'notes.txt')
+    fs.mkdirSync(path.join(dir, '.ssh'))
+    fs.writeFileSync(path.join(dir, '.ssh', 'config'), 'x')
+
+    await rename(path.join(dir, '.env'), '.env.local')
+    await rename(path.join(dir, '.env.example'), '.env')
+    await rename(path.join(dir, 'notes.txt'), 'todo.txt')
+    await rename(path.join(dir, '.ssh', 'config'), 'config.bak')
+
+    expect(fs.readdirSync(dir).sort()).toEqual(['.env', '.env.local', '.ssh', 'todo.txt'])
+    expect(fs.readdirSync(path.join(dir, '.ssh'))).toEqual(['config.bak'])
+  })
+
+  it('refuses a new name for a Hermes folder that would uncover a credential store, and no other', async () => {
+    const home = folder('config.yaml')
+    fs.mkdirSync(path.join(home, 'auth'))
+    fs.writeFileSync(path.join(home, 'auth', 'google_oauth.json'), '{}')
+    fs.mkdirSync(path.join(home, 'profiles', 'work'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'profiles', 'work', 'auth.json'), '{}')
+    fs.mkdirSync(path.join(home, 'logs'))
+    setSensitiveHermesHome(home)
+
+    try {
+      for (const target of [path.join(home, 'auth'), path.join(home, 'profiles'), home]) {
+        await expect(rename(target, 'old')).rejects.toMatchObject({ code: 'sensitive-file' })
+      }
+
+      // Still a profile, so its store keeps the rule.
+      await rename(path.join(home, 'profiles', 'work'), 'play')
+      await rename(path.join(home, 'logs'), 'old-logs')
+    } finally {
+      setSensitiveHermesHome(null)
+    }
+
+    expect(fs.readdirSync(home).sort()).toEqual(['auth', 'config.yaml', 'old-logs', 'profiles'])
+    expect(fs.readdirSync(path.join(home, 'profiles'))).toEqual(['play'])
   })
 })

@@ -627,6 +627,15 @@ function relocatedCredentialStores(): string[] {
   return stores
 }
 
+/** The Hermes credential stores that exist now under `dir`, as paths inside it. */
+function hermesStoresUnder(dir: string): string[] {
+  const root = normalizeSensitivePath(dir).replace(/\/+$/, '')
+
+  return relocatedCredentialStores()
+    .filter(store => store.startsWith(`${root}/`))
+    .map(store => store.slice(root.length + 1))
+}
+
 function hermesCredentialStoreReason(normalized: string): null | string {
   const reason = 'Hermes credential stores are blocked.'
 
@@ -1257,6 +1266,7 @@ export {
   encryptDesktopSecret,
   errorCode,
   errorMessage,
+  hermesStoresUnder,
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,

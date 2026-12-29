@@ -23,9 +23,9 @@ import {
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
-import { sensitiveFileBlockReason } from './hardening'
+import { hermesStoresUnder, sensitiveFileBlockReason } from './hardening'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
-import { renameTargetTaken } from './plugin-files-ops'
+import { renameTargetTaken, sensitiveReason } from './plugin-files-ops'
 
 export interface FsIpcDeps {
   hermesHome: string
@@ -38,6 +38,25 @@ export interface FsIpcDeps {
   resolveGitBinary: () => Promise<string | null>
   /** Ready the Git this build carries, if any; false when there is none to run. */
   unpackGit?: () => Promise<boolean>
+}
+
+// File reads refuse key files and secret stores by name, so a rename must not take one out of those
+// rules: `.env` renamed to `notes.txt` would open. The item is judged under its real parent folder, as
+// reads judge it, and a folder also by the Hermes stores inside it. A new name still listed is fine.
+async function renameUnlistsReason(src: string, name: string): Promise<null | string> {
+  const parent = path.dirname(path.resolve(src))
+  const dir = await fs.promises.realpath(parent).catch(() => parent)
+  const from = path.join(dir, path.basename(src))
+
+  for (const inside of ['', ...hermesStoresUnder(from)]) {
+    const reason = sensitiveReason(path.join(from, inside))
+
+    if (reason && !sensitiveReason(path.join(dir, name, inside))) {
+      return reason
+    }
+  }
+
+  return null
 }
 
 export function registerFsIpc({
@@ -282,6 +301,12 @@ export function registerFsIpc({
 
     if (dst === src) {
       return { path: dst }
+    }
+
+    const blocked = await renameUnlistsReason(src, name)
+
+    if (blocked) {
+      throw Object.assign(new Error(`Rename blocked for sensitive file: ${blocked}`), { code: 'sensitive-file' })
     }
 
     if (await renameTargetTaken(src, dst)) {

@@ -95,6 +95,21 @@ def test_a_first_socket_scoped_to_a_profile_does_not_announce_the_launch_skin(ho
     assert _skins(tab) == ["slate"]
 
 
+def test_a_launch_switch_between_a_profile_tabs_ready_and_the_watcher_start_is_sent(homes, monkeypatch):
+    server, default, work = homes
+    monkeypatch.setattr(server, "_skin_watcher_started", False)
+    monkeypatch.setattr(server, "_served_skin_roots", lambda: [default, work])
+    monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})())
+    _under(work, server.resolve_served_profile_skins)  # the ready, in the ticket's scope
+    _write_skin(default, "slate")
+    tab = _Peer(host_scoped=True)
+    server.register_live_transport(tab)
+    _under(work, server._ensure_skin_watcher)
+
+    server._broadcast_skin_if_changed()
+    assert _skins(tab) == ["slate"]
+
+
 def test_profile_skin_switch_repaints_only_that_profiles_tui(homes):
     server, default, work = homes
     work_peer, default_peer = _Peer(skin_home=str(work)), _Peer()

@@ -72,7 +72,8 @@ def _repair_schema(node: Any) -> Any:
         repaired = _fill_missing_type(repaired)
 
     # Rule 3: drop null/"" enum values under scalar types; drop an emptied enum.
-    if isinstance(repaired.get("enum"), list) and repaired.get("type") in _SCALAR_TYPES:
+    node_type = repaired.get("type")
+    if isinstance(repaired.get("enum"), list) and isinstance(node_type, str) and node_type in _SCALAR_TYPES:
         cleaned = [v for v in repaired["enum"] if v is not None and v != ""]
         if cleaned:
             repaired["enum"] = cleaned

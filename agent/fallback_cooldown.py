@@ -17,12 +17,42 @@ _RATE_LIMIT_FAILOVER_REASONS = frozenset({FailoverReason.rate_limit, FailoverRea
 # provider again (memory/swap exhaustion on constrained hosts). Rate-limit /
 # billing reasons keep their own longer cooldown.
 _FALLBACK_EXHAUSTED_COOLDOWN_S = 5.0
+_EMPTY_PRIMARY_COOLDOWN_S = 60.0
+
+
+def confirm_empty_response_fallback(agent, turn_id: str, completed: bool, reason, response) -> None:
+    """Switching clients isn't recovery. Only hold a backup that answered on this turn."""
+    pending = getattr(agent, "_empty_primary_turn", None)
+    if not pending or pending != turn_id or pending != getattr(agent, "_current_turn_id", None):
+        return
+    agent._empty_primary_turn = None
+    if not completed or not str(reason).startswith("text_response(") or not str(response or "").strip():
+        return
+    if getattr(agent, "_provider_fallback_active", False) and not _on_primary_route(agent):
+        # Rate-limit holds intentionally freeze config refresh. An empty reply must not.
+        agent._empty_primary_until = hermes_time.deadline_clock() + _EMPTY_PRIMARY_COOLDOWN_S
+
+
+def primary_cooldown_active(agent) -> bool:
+    """Restoration and gateway retention must agree; empty holds require a still-configured route."""
+    now = hermes_time.deadline_clock()
+    if (getattr(agent, "_rate_limited_until", 0) or 0) > now:
+        return True
+    if getattr(agent, "_provider_fallback_active", False) is not True:
+        return False
+    if (getattr(agent, "_empty_primary_until", 0) or 0) <= now:
+        return False
+    index = getattr(agent, "_fallback_index", 0)
+    chain = getattr(agent, "_fallback_chain", None) or []
+    return 0 < index <= len(chain) and chain[index - 1] == getattr(agent, "_explicit_route_entry", None)
 
 
 def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
     """Chain exhausted (always False). A non-empty chain walked on a non-rate-limit failure arms a
     short cooldown so next turn's restore_primary_runtime stays gated instead of replaying the whole
     context across every provider again."""
+    # The previously working backup failed too. Keep the ordinary exhaustion delay.
+    agent._empty_primary_until = 0
     if agent._fallback_chain and reason not in _RATE_LIMIT_FAILOVER_REASONS:
         agent._rate_limited_until = max(
             getattr(agent, "_rate_limited_until", 0) or 0, hermes_time.deadline_clock() + _FALLBACK_EXHAUSTED_COOLDOWN_S)
@@ -160,7 +190,7 @@ def primary_still_benched(agent) -> bool:
     rt = getattr(agent, "_primary_runtime", None)
     if getattr(agent, "_fallback_activated", False) is not True or not isinstance(rt, dict):
         return False
-    if (getattr(agent, "_rate_limited_until", 0) or 0) > hermes_time.deadline_clock():
+    if primary_cooldown_active(agent):
         return True
     provider, model = str(rt.get("provider") or "").strip().lower(), str(rt.get("model") or "").strip()
     from hermes_cli.chat_catalog import is_known_non_chat_model

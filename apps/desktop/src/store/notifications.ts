@@ -26,6 +26,10 @@ export interface NotificationAction {
   onClick: () => void
 }
 
+/** Why a toast left. `user`: closed by hand (×, swipe, Clear all). `action`: one of its buttons ran.
+ *  `timeout`: its own duration ended. `programmatic`: the app withdrew it. */
+export type NotificationDismissReason = 'action' | 'programmatic' | 'timeout' | 'user'
+
 export type NotificationPlacement = 'default' | 'bottom-right'
 
 export interface AppNotification {
@@ -45,7 +49,7 @@ export interface AppNotification {
   action?: NotificationAction
   /** Second, quieter button beside `action` (e.g. "Disable" next to "Sign in"). */
   secondaryAction?: NotificationAction
-  onDismiss?: () => void
+  onDismiss?: (reason: NotificationDismissReason) => void
   createdAt: number
   placement?: NotificationPlacement
   /** Survives clearNotifications: a standing offer, not feedback on the last turn. */
@@ -64,7 +68,7 @@ export interface NotificationInput {
   detailOpen?: boolean
   action?: NotificationAction
   secondaryAction?: NotificationAction
-  onDismiss?: () => void
+  onDismiss?: (reason: NotificationDismissReason) => void
   durationMs?: number
   placement?: NotificationPlacement
   persistent?: boolean
@@ -579,7 +583,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
   if (duration > 0) {
     timers.set(
       id,
-      globalThis.setTimeout(() => dismissNotification(id), duration)
+      globalThis.setTimeout(() => dismissNotification(id, 'timeout'), duration)
     )
   }
 
@@ -638,15 +642,15 @@ export function notifyError(
   )
 }
 
-export function dismissNotification(id: string) {
+export function dismissNotification(id: string, reason: NotificationDismissReason = 'programmatic') {
   globalThis.clearTimeout(timers.get(id))
   timers.delete(id)
   const dismissed = $notifications.get().find(item => item.id === id)
   $notifications.set($notifications.get().filter(item => item.id !== id))
-  dismissed?.onDismiss?.()
+  dismissed?.onDismiss?.(reason)
 }
 
-export function clearNotifications() {
+export function clearNotifications(reason: NotificationDismissReason = 'programmatic') {
   const all = $notifications.get()
   const cleared = all.filter(item => !item.persistent)
   $notifications.set(all.filter(item => item.persistent))
@@ -654,6 +658,6 @@ export function clearNotifications() {
   for (const item of cleared) {
     globalThis.clearTimeout(timers.get(item.id))
     timers.delete(item.id)
-    item.onDismiss?.()
+    item.onDismiss?.(reason)
   }
 }

@@ -2,6 +2,7 @@ import { agentPageHref } from '@/app/agent-settings/agent-page-route'
 import { translateNow } from '@/i18n'
 import type { NativeNotificationInput } from '@/store/native-notifications'
 import { dismissNotification, type NotificationInput, type NotificationKind, notify } from '@/store/notifications'
+import { markPluginReviewsStale, pluginReviewBackendKey, pluginReviewListed } from '@/store/plugin-update-reviews'
 import { requestRoute } from '@/store/recovery-requests'
 
 /**
@@ -247,11 +248,47 @@ export function splitMeta(text: string): [primary: string, meta: string | undefi
   return [text.slice(0, at), text.slice(at + 3) || undefined]
 }
 
+// The gateway's one-time lines about an update left to a person (`plugins_cadence._TOLD_ONCE`). The name is read
+// only to tell the same news apart from the structured reminder (plugin-update-review-toast.ts), never to act on.
+const PLUGIN_UPDATE_NOTICE = /^Plugin update for (\S+) (?:needs your review;|could not be applied automatically\.)/
+
+const pluginUpdateNotices = new Map<string, { key: string; name: string; owner: NoticeOwner }>()
+
+/** The structured reminder covers these plugins of the agent `ownerKey`: withdraw the plain-text toasts it raised for them. */
+export function withdrawPluginUpdateNotices(ownerKey: string, names: readonly string[]): void {
+  for (const [id, { key, name, owner }] of pluginUpdateNotices) {
+    if (pluginReviewBackendKey(owner.backend) === ownerKey && names.includes(name)) {
+      pluginUpdateNotices.delete(id)
+      clearAgentNotice(key, { owner, scope: 'account' })
+    }
+  }
+}
+
+/** True when the reminder already covers this notice; otherwise the notice is remembered so it can take over. */
+function coveredByPluginReviews(payload: AgentNoticePayload | undefined, owner: NoticeOwner | undefined): boolean {
+  const key = payload?.key
+  const name = key?.startsWith('startup-warning.') ? PLUGIN_UPDATE_NOTICE.exec(payload?.text?.trim() ?? '')?.[1] : null
+
+  if (!key || !name || !owner) {
+    return false
+  }
+
+  markPluginReviewsStale()
+
+  if (pluginReviewListed(owner.backend, name)) {
+    return true
+  }
+
+  pluginUpdateNotices.set(JSON.stringify([key, owner.backend]), { key, name, owner })
+
+  return false
+}
+
 /** Render a `notification.show` notice as a toast (no-op when it has no text); `owner` is the raising session. */
 export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?: NoticeOwner): void {
   const toast = noticeToToast(payload, owner?.agent)
 
-  if (!toast) {
+  if (!toast || coveredByPluginReviews(payload, owner)) {
     return
   }
 

@@ -6,13 +6,21 @@ import {
   $pluginUpdateAllRunning,
   isPluginUpdateAllRunning,
   loadPluginAutoUpdate,
+  setPluginAutoUpdate,
   updateAllAgentPlugins
 } from './plugin-update-all'
+import { $pluginReviewsStale } from './plugin-update-reviews'
 
 describe('plugin update-all running state', () => {
   afterEach(() => {
     $pluginUpdateAllRunning.set(new Set())
     $pluginAutoUpdate.set(null)
+  })
+
+  it('asks for the waiting reviews again once automatic updates were switched', async () => {
+    const before = $pluginReviewsStale.get()
+    await setPluginAutoUpdate(vi.fn(async () => ({ auto_apply: false, check_hours: 24 })) as never, 'work', false)
+    expect($pluginReviewsStale.get()).toBe(before + 1)
   })
 
   it('marks only the profile whose run is in flight', async () => {

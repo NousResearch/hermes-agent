@@ -41,13 +41,16 @@ import {
 } from '@/store/mobile-app-notice'
 import { $newVersionReady } from '@/store/new-version'
 import { createNotificationTray, type TrayItemSource, type TrayItemState } from '@/store/notification-tray'
+import { $activePluginReviews, pluginReviewOwnerKey } from '@/store/plugin-update-reviews'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
 import { $connection, $gatewayState } from '@/store/session'
+import { $portalShell } from '@/store/shell-variant'
 import { $updateSignal } from '@/store/update-signal'
 import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
 import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
+import { agentPluginUpdatesHref } from '../agent-settings/agent-page-route'
 import { machinesLabel, openMachinesSettings } from '../redesign/portal-update-row'
 import { CRON_ROUTE, NEW_CHAT_ROUTE } from '../routes'
 import { latestRoutineResult, routineTitle } from '../routines/routine-model'
@@ -389,6 +392,46 @@ function BackendUpdateWaitCard({ close, unseen }: TrayCardProps) {
         },
         headline: t.updates.wait.waitingTitle,
         summary: t.updates.wait.pillTooltip(Math.max(1, count))
+      }}
+      unseen={unseen}
+    />
+  )
+}
+
+/** Plugin updates of the active agent that wait for a person. News per plugin and target, so the bell's dot
+ *  returns for a new one; it stays listed, without a ×, until each is resolved. */
+const $pluginReviewsItem = computed($activePluginReviews, active =>
+  active ? { news: JSON.stringify([pluginReviewOwnerKey(active.owner), ...active.announced]) } : null
+)
+
+function PluginReviewsCard({ close, unseen }: TrayCardProps) {
+  const active = useStore($activePluginReviews)
+  const agentLabel = useAgentLabel()
+  const navigate = useNavigate()
+  const { t } = useI18n()
+
+  if (!active) {
+    return null
+  }
+
+  const { owner, reviews } = active
+  const names = reviews.map(review => review.name).join(', ')
+
+  return (
+    <TrayCard
+      data={{
+        category: 'update',
+        cta: {
+          label: t.skills.plugins.reviewUpdates,
+          run: () => {
+            close()
+            void navigate(agentPluginUpdatesHref(owner, $portalShell.get()))
+          }
+        },
+        dismissible: false,
+        headline: t.skills.plugins.reviewTitle(reviews.length),
+        strongWhenRead: true,
+        summary: [names, agentLabel(owner.profile)].filter(Boolean).join(' · ')
       }}
       unseen={unseen}
     />
@@ -767,6 +810,13 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { Card: RoutineResultCard, $state: $routineResultItem, id: 'routine-result', section: 'from-hermes' },
   { Card: AppUpdateCard, $state: $pendingUpdate, id: 'app-update', section: 'app-updates' },
   { Card: BackendUpdateWaitCard, $state: $backendUpdateWaitItem, id: 'backend-update-wait', section: 'app-updates' },
+  {
+    Card: PluginReviewsCard,
+    $state: $pluginReviewsItem,
+    id: 'plugin-update-reviews',
+    keepWhileAbsent: true,
+    section: 'app-updates'
+  },
   { Card: UsageStatsCard, $state: $usageStatsItem, id: 'usage-stats', section: 'from-hermes' },
   { Card: FreePlanNoticeCard, $state: $freeTierNoticeItem, id: 'free-tier-notice', section: 'from-hermes' },
   {

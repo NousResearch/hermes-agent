@@ -35,11 +35,6 @@ def _marker_path() -> Path:
     return get_hermes_home() / _MARKERS_DIR / "last-run"
 
 
-def _results_path() -> Path:
-    """The last check's per-plugin results, next to the marker (derivation only)."""
-    return _marker_path().parent / "results.json"
-
-
 def snapshot_installs(plugins_dir: Path) -> dict:
     """The install records an update check is about to compare against. Take it BEFORE the check runs:
     a record read afterwards may already include an update that finished during the check."""
@@ -74,25 +69,98 @@ def _install_fingerprint(record) -> dict | None:
     return {"source": record.get("source"), "revision": record.get("revision"), "pinned": record.get("pinned") is True}
 
 
+def _read_state(filename: str):
+    """One file of the markers dir, parsed; ``None`` when absent or unreadable."""
+    import json
+
+    try:
+        return json.loads((_marker_path().parent / filename).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def _checked_rows() -> list[dict]:
+    """The last check's rows; one without a usable name (a damaged file) is skipped, never raised on."""
+    rows = _read_state("results.json")
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("name"), str)] if isinstance(rows, list) else []
+
+
 def cached_git_updates(install_metadata: dict) -> dict[str, str]:
     """``{plugin name: what the update moves to}`` (a commit or a feed version) for git installs the last
     check found behind. A result is dropped once the install it was checked against changed (updated,
     reinstalled from another source, or pinned with ``--ref``), so Desktop never offers an update that
     already landed or one ``update`` would refuse."""
+    out: dict[str, str] = {}
+    for row in _checked_rows():
+        if row.get("class") != "git" or row.get("update_available") is not True:
+            continue
+        current = _install_fingerprint(install_metadata.get(row["name"]))
+        if current and not current["pinned"] and current == row.get("checked_install") and row.get("latest"):
+            out[row["name"]] = str(row["latest"])
+    return out
+
+
+def record_apply_outcomes(outcomes: list[dict], checked_installs: dict) -> None:
+    """Persist what the last auto-apply pass could not move and why, each with the install it was about,
+    for :func:`with_update_review`. Unlike ``auto-apply.json`` (which notices were already delivered) this
+    holds only that pass, whether or not anyone was told. Never raises."""
     import json
 
+    from utils import atomic_write_text
+
     try:
-        rows = json.loads(_results_path().read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    out: dict[str, str] = {}
-    for row in rows if isinstance(rows, list) else ():
-        if not isinstance(row, dict) or row.get("class") != "git" or row.get("update_available") is not True:
+        rows = {o["name"]: {"status": o["status"], "detail": _clip(o["detail"], 500), "latest": o["latest"],
+                            "checked_install": _install_fingerprint(checked_installs.get(o["name"]))}
+                for o in outcomes if o["status"] in ("needs_review", "failed")}
+        atomic_write_text(_markers_dir() / "outcomes.json", json.dumps(rows, indent=2) + "\n")
+    except (OSError, TypeError, ValueError):
+        logging.getLogger(__name__).debug("plugin auto-apply outcomes not kept", exc_info=True)
+
+
+def _listed_requirements() -> dict[tuple[str, str], str]:
+    """``{(catalog name, pinned sha): requires_hermes}`` from the catalog read this listing already made (its
+    ``same_source_snapshot``), so a pin newer than the last check is judged at once; ``{}`` outside a listing."""
+    from hermes_cli.plugins_cmd_catalog import _same_source_scope
+
+    entries = (_same_source_scope.get() or {}).get("entries") or ()
+    return {(e.name, e.sha.lower()): e.requires_hermes for e in entries}
+
+
+def with_update_review(plugins: list[dict], install_metadata: dict) -> list[dict]:
+    """Say on every ``plugins.manage list`` row with an update why it has not landed: ``update_review_status``
+    is ``held`` (``--ref``), ``needs_hermes``, ``needs_review`` / ``failed`` (the last auto-apply pass refused
+    exactly this update of exactly this install) or ``available`` (nothing refuses it: what an earlier pass
+    refused stops counting while auto-apply is off). Local files only. A record about another install or another target says nothing about this row, so
+    an update, a reinstall, a hold or a newer target clears it without anyone pruning the files."""
+    from hermes_cli.plugins_auto_update import HELD_WITH_REF, held_with_ref
+    from hermes_cli.plugins_updates import CheckResult, held_for_newer_hermes
+
+    checks, requirements = {r["name"]: r for r in _checked_rows()}, _listed_requirements()
+    outcomes = _read_state("outcomes.json")
+    outcomes = outcomes if isinstance(outcomes, dict) and outcomes and auto_apply_enabled() else {}
+    for plugin in plugins:
+        if plugin.get("update_available") is not True:
             continue
-        current = _install_fingerprint(install_metadata.get(row.get("name")))
-        if current and not current["pinned"] and current == row.get("checked_install") and row.get("latest"):
-            out[str(row["name"])] = str(row["latest"])
-    return out
+        name = Path(plugin["install_dir"]).name  # install records and checks are keyed by folder
+        record = install_metadata.get(name)
+        target = str(plugin.get("update_target") or plugin.get("catalog_sha") or "").lower()
+        current = _install_fingerprint(record)
+        check, outcome = (
+            row if isinstance(row, dict) and current is not None and row.get("checked_install") == current
+            and str(row.get("latest") or "").lower() == target else {}
+            for row in (checks.get(name), outcomes.get(name)))
+        min_hermes = requirements.get((str(plugin.get("catalog_name")), target), check.get("min_hermes"))
+        status, detail = "available", ""
+        if held_with_ref(record):
+            status, detail = "held", HELD_WITH_REF.format(name=name)
+        # asked again of the running Hermes: `hermes update` resolves this one without another check
+        elif isinstance(min_hermes, str) and (too_new := held_for_newer_hermes(
+                CheckResult(name=name, klass=str(check.get("class")), min_hermes=min_hermes))):
+            status, detail = "needs_hermes", too_new
+        elif outcome.get("status") in ("needs_review", "failed"):
+            status, detail = outcome["status"], str(outcome.get("detail") or "")
+        plugin.update({"update_review_status": status, **({"update_review_detail": detail} if detail else {})})
+    return plugins
 
 
 def _markers_dir() -> Path:
@@ -252,6 +320,7 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
         except (Exception, SystemExit) as exc:
             log.warning("auto-apply of %s failed", r.name, exc_info=True)
             outcomes.append({**row, "status": "failed", "detail": f"{type(exc).__name__}: {exc}"})
+    record_apply_outcomes(outcomes, checked_installs)
     return outcomes
 
 

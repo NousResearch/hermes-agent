@@ -46,6 +46,7 @@ import {
 } from '../capabilities/plugins/plugin-uninstall'
 import { runPluginUpdate, updateTargetLabel } from '../capabilities/plugins/plugin-update'
 import { PluginUpdateAllActions } from '../capabilities/plugins/plugin-update-all'
+import { offersUpdate, updateAttention, usePluginReviewToken } from '../capabilities/plugins/plugin-update-review'
 import { skillsQueryKey, useSkillsQuery } from '../capabilities/skills/skills-data'
 import { ToolsetDetail } from '../capabilities/toolsets/toolset-detail'
 import { toolsetsQueryKey, useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
@@ -104,6 +105,8 @@ export interface CollectionItem {
   settings?: boolean
   /** The Update button's label, present only when an update is available. */
   update?: string
+  /** Why this row's update waits for the person: the row moves to the top section and says so. */
+  attention?: string
   /** A line under the row's text that states something the switch cannot (a desktop-half mismatch). */
   notice?: ReactNode
 }
@@ -171,8 +174,10 @@ export function SwitchCollection({
     `${item.name}\n${item.description ?? ''}`.toLocaleLowerCase().includes(needle)
   const visible = needle ? items.filter(matches) : items
   const appVisible = needle ? appItems.filter(matches) : appItems
-  const on = visible.filter(item => item.enabled && !item.needsSetup)
-  const off = visible.filter(item => !item.enabled || item.needsSetup)
+  const attention = visible.filter(item => item.attention)
+  const settled = visible.filter(item => !item.attention)
+  const on = settled.filter(item => item.enabled && !item.needsSetup)
+  const off = settled.filter(item => !item.enabled || item.needsSetup)
 
   /** One in-flight write per row: the row's controls are disabled until it settles. */
   async function withPending(item: CollectionItem, run: () => Promise<void>) {
@@ -240,6 +245,7 @@ export function SwitchCollection({
         ) : (
           item.description && <span className="agent-collection-row-description">{item.description}</span>
         )}
+        {item.attention && <span className="agent-collection-row-reason">{item.attention}</span>}
         {item.notice}
       </span>
       {item.needsSetup ? (
@@ -387,6 +393,11 @@ export function SwitchCollection({
           </Button>
         )}
       </div>
+      {attention.length > 0 && (
+        <PageSection heading="h3" title={t.skills.plugins.reviewSection}>
+          <PageCard className="agent-overview-card">{attention.map(item => row(item, onToggle, onRemove))}</PageCard>
+        </PageSection>
+      )}
       {on.length > 0 && (
         <PageSection heading="h3" title={copy.on}>
           <PageCard className="agent-overview-card">{on.map(item => row(item, onToggle, onRemove))}</PageCard>
@@ -672,6 +683,14 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   const profiles = useQuery(agentProfilesQuery(owner), sharedQueryClient).data?.profiles
   const agentLabel = profileLabel(profiles?.find(row => row.name === owner.profile) ?? { name: owner.profile })
 
+  const reviews = usePluginReviewToken(owner, owner.profile)
+
+  // The list outlives this page: read it again on every visit, and when a review of this agent's comes or goes.
+  useEffect(() => {
+    void loadAgentPlugins(request, owner.profile)
+  }, [request, owner.profile, reviews])
+
+  // Another page took the shared list over (concurrent loads of one agent's list share a request).
   useEffect(() => {
     if (!owned) {
       void loadAgentPlugins(request, owner.profile)
@@ -683,6 +702,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   const desktopHalfOf = (row: AgentPluginRow) =>
     Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
   const items: CollectionItem[] = installed.map(row => ({
+    attention: updateAttention(row, p),
     description: row.description,
     enabled: row.status === 'enabled',
     id: row.key ?? row.name,
@@ -699,7 +719,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     settings: Boolean(row.key && row.settings_schema?.length),
     // Catalog installs record the reviewed SHA as `pinned_sha`, so every catalog row carries one.
     // `update_available` is the real signal that the catalog pin moved past the installed SHA.
-    update: row.update_available ? p.updateToPin(updateTargetLabel(row)) : undefined
+    update: offersUpdate(row) ? p.updateToPin(updateTargetLabel(row)) : undefined
   }))
   const desktopPlugins = new Map(Object.values(desktopRecords).map(record => [`desktop:${record.id}`, record]))
   const appWideItems: CollectionItem[] = [...desktopPlugins].map(([id, record]) => ({

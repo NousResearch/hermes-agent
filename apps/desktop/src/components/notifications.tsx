@@ -31,7 +31,7 @@ function noteUserDismissed(id: string) {
 
 function userDismiss(id: string) {
   noteUserDismissed(id)
-  dismissNotification(id)
+  dismissNotification(id, 'user')
 }
 
 const tone: Record<NotificationKind, { icon: IconComponent; iconClass: string; variant: ToneVariant }> = {
@@ -157,8 +157,8 @@ function TopCenterStack({
               notifications.forEach(notification => noteUserDismissed(notification.id))
               // Clears every transient toast, as before; persistent cards in
               // this stack go too, since Clear all is the explicit dismissal.
-              clearNotifications()
-              notifications.filter(notification => notification.persistent).forEach(notification => dismissNotification(notification.id))
+              clearNotifications('user')
+              notifications.filter(notification => notification.persistent).forEach(notification => dismissNotification(notification.id, 'user'))
             }}
             size="xs"
             type="button"
@@ -321,7 +321,7 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
                   onClick={() => {
                     void stack.depart(() => {
                       notification.action?.onClick()
-                      dismissNotification(notification.id)
+                      dismissNotification(notification.id, 'action')
                     })
                   }}
                   size="sm"
@@ -337,7 +337,7 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
                   onClick={() => {
                     void stack.depart(() => {
                       notification.secondaryAction?.onClick()
-                      dismissNotification(notification.id)
+                      dismissNotification(notification.id, 'action')
                     })
                   }}
                   size="sm"

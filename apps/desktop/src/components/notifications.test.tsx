@@ -46,4 +46,37 @@ describe('toast titles', () => {
     await waitFor(() => expect(screen.queryByText('It failed')).toBeNull())
     expect(onClick).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    ['Dismiss notification', 'user'],
+    ['Go', 'action'],
+    ['Later', 'action']
+  ])('tells the toast’s owner how it left: %s is %s', async (button, reason) => {
+    const onDismiss = vi.fn()
+    notify({
+      action: { label: 'Go', onClick: () => {} },
+      durationMs: 0,
+      message: 'Reminder',
+      onDismiss,
+      secondaryAction: { label: 'Later', onClick: () => {} }
+    })
+    render(<NotificationStack />)
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(onDismiss.mock.calls).toEqual([[reason]]))
+  })
+
+  it('tells an expiry and a clear by the app apart from a person closing it', () => {
+    vi.useFakeTimers()
+
+    try {
+      const [expired, cleared] = [vi.fn(), vi.fn()]
+      notify({ durationMs: 10, message: 'a', onDismiss: expired })
+      notify({ durationMs: 0, message: 'b', onDismiss: cleared })
+      vi.advanceTimersByTime(10)
+      clearNotifications()
+      expect([expired.mock.calls, cleared.mock.calls]).toEqual([[['timeout']], [['programmatic']]])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

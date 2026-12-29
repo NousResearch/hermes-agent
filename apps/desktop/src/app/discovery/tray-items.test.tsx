@@ -13,7 +13,9 @@ import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } fro
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
 import { _resetMobileAppPaidPlanForTests, forgetMobileAppPlan } from '@/store/mobile-app-notice'
 import { $trayCleared, $traySeen } from '@/store/notification-tray'
+import { $pluginReviewOwner, $pluginUpdateReviews, setPluginReviews } from '@/store/plugin-update-reviews'
 import { $connection, $gatewayState } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { $backendUpdateApply, $updateOverlayOpen, $updateOverlayTarget, resetUpdateApplyState } from '@/store/updates'
 import type { CronJob } from '@/types/cron'
 
@@ -572,5 +574,81 @@ describe('an editorial card with a broken sent date', () => {
 
     const card = screen.getByText('Undated note').closest('article')!
     expect(card.querySelector('time')).toBeNull()
+  })
+})
+
+describe('plugin updates waiting for a review in the notifications tray', () => {
+  const owner = { connectionId: 'homelab', profile: 'work' }
+  const review = (name: string, sha: string) => ({ aliases: [name], name, revision: `${name}@${sha}` })
+  const unseen = () => notificationTray.$unseen.get().has('plugin-update-reviews')
+  const listed = () => notificationTray.$listed.get().some(item => item.id === 'plugin-update-reviews')
+
+  afterEach(() => {
+    $pluginReviewOwner.set(null)
+    $pluginUpdateReviews.set({})
+  })
+
+  it('has no dismiss, and Review updates opens that agent’s Plugins page', () => {
+    $pluginReviewOwner.set(owner)
+    setPluginReviews(owner, [review('notes', 'a'), review('maps', 'a')])
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <NotificationBell />
+        <Routes>
+          <Route element={<SettingsAt />} path="/settings" />
+          <Route element={null} path="*" />
+        </Routes>
+      </MemoryRouter>
+    )
+    fireEvent.click(bell())
+    const card = within(tray()).getByText('2 plugin updates need your review').closest('article')!
+
+    expect(within(card).getByText('notes, maps · work')).toBeTruthy()
+    expect(within(card).getAllByRole('button')).toHaveLength(1)
+    fireEvent.click(within(card).getByRole('button', { name: 'Review updates' }))
+    expect(
+      screen.getByText('Settings page ?agentProfile=work&connection=homelab&panel=capabilities&tab=plugins')
+    ).toBeTruthy()
+    expect(screen.queryByText('2 plugin updates need your review')).toBeNull()
+  })
+
+  it('opens Capabilities > Plugins for that agent in the classic shell', () => {
+    $shellChoice.set(false)
+    $pluginReviewOwner.set(owner)
+    setPluginReviews(owner, [review('notes', 'a')])
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <NotificationBell />
+        <Routes>
+          <Route element={<SettingsAt />} path="/capabilities" />
+          <Route element={null} path="*" />
+        </Routes>
+      </MemoryRouter>
+    )
+    fireEvent.click(bell())
+    fireEvent.click(within(tray()).getByRole('button', { name: 'Review updates' }))
+    $shellChoice.set(null)
+    expect(screen.getByText('Settings page ?tab=plugins&agentProfile=work&connection=homelab')).toBeTruthy()
+  })
+
+  it('is news again for a new plugin or commit, not when one of several is resolved', () => {
+    $pluginReviewOwner.set(owner)
+    setPluginReviews(owner, [review('notes', 'a'), review('maps', 'a')])
+    notificationTray.markItemSeen('plugin-update-reviews')
+    setPluginReviews(owner, [review('maps', 'a')])
+    expect([listed(), unseen()]).toEqual([true, false])
+    setPluginReviews(owner, [review('maps', 'b')])
+    expect(unseen()).toBe(true)
+    setPluginReviews(owner, [])
+    expect([listed(), unseen()]).toEqual([false, false])
+  })
+
+  it('lists only the active agent’s, and none while disconnected', () => {
+    setPluginReviews(owner, [review('notes', 'a')])
+    expect(listed()).toBe(false)
+    $pluginReviewOwner.set({ ...owner, profile: 'default' })
+    expect(listed()).toBe(false)
+    $pluginReviewOwner.set(owner)
+    expect(listed()).toBe(true)
   })
 })

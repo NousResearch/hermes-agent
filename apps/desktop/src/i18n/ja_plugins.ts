@@ -59,6 +59,13 @@ export const jaPluginsTab = {
   capabilitiesTitle: 'ホストの権限',
   pinInspectionFailed: (pin, reason) => `コミット ${pin} を検査できませんでした: ${reason}`,
   pinInspectionMismatch: pin => `コミット ${pin} は未検査です。インストール前に再確認してください。`,
+  reviewTitle: (count: number) => `${count} 件のプラグイン更新に確認が必要です`,
+  reviewUpdates: '更新を確認',
+  reviewLater: '後で',
+  reviewSection: '確認待ちの更新',
+  reviewNeeded: 'この更新には確認が必要です。',
+  reviewFailed: 'この更新を自動で適用できませんでした。',
+  reviewNeedsHermes: 'この更新には新しいバージョンの Hermes が必要です。',
   pageBlurb:
     'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
   restartRequired: '再起動が必要',

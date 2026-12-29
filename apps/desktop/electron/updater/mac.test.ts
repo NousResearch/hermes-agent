@@ -207,6 +207,67 @@ describe('macOS strategy', () => {
     expect(emitter.listenerCount('download-progress')).toBe(0)
   })
 
+  describe('installing before the quit', () => {
+    function swapping(commit: () => Promise<boolean>) {
+      const { deps, events } = fixture()
+      const prepareSwap = vi.fn(async () => {
+        events.push('prepare swap')
+
+        return {
+          commit: () => {
+            events.push('commit')
+
+            return commit()
+          }
+        }
+      })
+
+      return { deps, events, prepareSwap, strategy: new MacStrategy({ ...deps, prepareSwap }) }
+    }
+
+    it('swaps after the backend stops and before Hermes quits', async () => {
+      const { events, strategy } = swapping(async () => true)
+      await expect(strategy.apply()).resolves.toMatchObject({ handedOff: true })
+      expect(events).toEqual(['check', 'download', 'verify', 'prepare swap', 'stop', 'commit', 'install'])
+    })
+
+    it('hands over to ShipIt when the exchange is refused', async () => {
+      const { events, strategy } = swapping(async () => false)
+      await expect(strategy.apply()).resolves.toMatchObject({ handedOff: true })
+      expect(events.slice(-2)).toEqual(['commit', 'install'])
+    })
+
+    it('keeps the backend running and stages again after a rejected update', async () => {
+      const { events, prepareSwap, strategy } = swapping(async () => true)
+      prepareSwap.mockRejectedValueOnce(new Error('bad signature'))
+      await expect(strategy.apply()).rejects.toThrow('bad signature')
+      expect(events).toEqual(['check', 'download', 'verify'])
+      expect(strategy.preparedVersion()).toBeUndefined()
+      events.length = 0
+      await strategy.apply()
+      expect(events).toEqual(['check', 'download', 'verify', 'prepare swap', 'stop', 'commit', 'install'])
+    })
+
+    it('restores the backend and stages again after a failed swap', async () => {
+      const commit = vi.fn(async () => true).mockRejectedValueOnce(new Error('disk full'))
+      const { events, strategy } = swapping(commit)
+      await expect(strategy.apply()).rejects.toThrow('disk full')
+      expect(events.slice(-3)).toEqual(['stop', 'commit', 'restore'])
+      events.length = 0
+      await strategy.apply()
+      expect(events).toEqual(['check', 'download', 'verify', 'prepare swap', 'stop', 'commit', 'install'])
+    })
+
+    it('says the update is installed when only the restart fails', async () => {
+      const { deps, events, strategy } = swapping(async () => true)
+      vi.mocked(deps.updater.quitAndInstall).mockImplementationOnce(() => {
+        throw new Error('no restart')
+      })
+      await expect(strategy.apply()).rejects.toThrow('Hermes 0.29.0 is installed. Quit and reopen Hermes')
+      expect(events.at(-1)).toBe('restore')
+    })
+  })
+
   it('rejects simultaneous apply calls', async () => {
     const { deps, strategy } = fixture()
     let release!: () => void

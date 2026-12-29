@@ -198,6 +198,16 @@ export class MacStrategy implements UpdaterStrategy {
     }
   }
 
+  private async commitSwap(swap: MacBundleSwap | null | undefined): Promise<boolean> {
+    try {
+      return (await swap?.commit()) ?? false
+    } catch (error) {
+      // The staged copy may have been set aside. The next try has to stage the update again.
+      this.prepared = null
+      throw error
+    }
+  }
+
   async apply(): Promise<UpdaterApplyResultWire> {
     if (this.applying) {
       throw new Error('An update is already in progress.')
@@ -298,7 +308,9 @@ export class MacStrategy implements UpdaterStrategy {
           }
 
           await stop()
-          await swap?.commit()
+
+          const installed = await this.commitSwap(swap)
+
           this.deps.emitProgress({
             stage: 'restart',
             message: 'Restarting Hermes to install the update.',
@@ -313,6 +325,12 @@ export class MacStrategy implements UpdaterStrategy {
           } catch (error) {
             if (relaunchApp && marked) {
               consumePendingRelaunch(relaunchApp, appVersion)
+            }
+
+            if (installed) {
+              throw new Error(`Hermes ${outcome.version} is installed. Quit and reopen Hermes to start using it.`, {
+                cause: error
+              })
             }
 
             throw error

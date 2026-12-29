@@ -48,6 +48,7 @@ def test_local_environment_returns_while_background_grandchild_holds_pipe(tmp_pa
 
     env = LocalEnvironment(cwd=str(tmp_path))
     try:
+        env.execute("true")  # deferred Git Bash startup is not what this times
         marker = "windows_drain_e2e_marker"
         cmd = f'python -c "import time; time.sleep(30)" & echo {marker}'
         t0 = time.monotonic()

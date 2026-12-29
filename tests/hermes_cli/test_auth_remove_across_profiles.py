@@ -102,6 +102,61 @@ def test_removing_a_key_leaves_a_borrowed_login_of_the_same_provider_alone(homes
     assert get_provider_auth_state("nous")["access_token"] == "tok-TEST"
 
 
+@pytest.mark.parametrize("provider, other_login_source", [("nous", "oauth"), ("minimax-oauth", "device_code")])
+def test_a_marker_for_another_kind_of_login_does_not_stop_the_borrowed_one(homes, provider, other_login_source):
+    from hermes_cli.auth import get_provider_auth_state
+
+    _store(homes.root, providers={provider: {"access_token": "tok-TEST"}})
+    _store(homes.profile, removed={provider: [other_login_source]})
+
+    assert get_provider_auth_state(provider)["access_token"] == "tok-TEST"
+
+
+def test_a_default_profile_row_with_an_unusable_source_does_not_break_a_named_profiles_reads(homes):
+    from hermes_cli.auth import read_credential_pool
+
+    odd = _row("odd", "manual")
+    odd["source"] = ["manual"]
+    _store(homes.root, pool={"openrouter": [odd]})
+    _store(homes.profile, removed={"openrouter": ["env:OPENROUTER_API_KEY"]})
+
+    assert [row["id"] for row in read_credential_pool("openrouter")] == ["odd"]
+    assert [row["id"] for row in read_credential_pool()["openrouter"]] == ["odd"]
+
+
+_XAI_PAIR = {"access_token": "tok-TEST-xai", "refresh_token": "tok-TEST-xai-r"}
+_XAI_ROOT_LAYOUTS = {
+    "state": {"providers": {"xai-oauth": {"tokens": _XAI_PAIR}}},
+    "pool": {"pool": {"xai-oauth": [_row("x1", "device_code", auth_type="oauth", **_XAI_PAIR)]}},
+}
+
+
+@pytest.mark.parametrize("layout", sorted(_XAI_ROOT_LAYOUTS))
+def test_xai_runtime_does_not_use_a_login_the_named_profile_removed(homes, layout):
+    from hermes_cli.auth import AuthError, resolve_xai_oauth_runtime_credentials
+
+    _store(homes.root, **_XAI_ROOT_LAYOUTS[layout])
+    _store(homes.profile)
+    borrowed = resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False)
+    assert borrowed["api_key"] == "tok-TEST-xai"  # read through until it is removed here
+
+    _store(homes.profile, removed={"xai-oauth": ["device_code"]})
+
+    with pytest.raises(AuthError):
+        resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False)
+
+
+def test_xai_runtime_still_borrows_a_default_profile_row_of_a_source_the_profile_kept(homes):
+    from hermes_cli.auth import resolve_xai_oauth_runtime_credentials
+
+    _store(homes.root, pool={"xai-oauth": [
+        _row("x1", "device_code", auth_type="oauth", access_token="tok-TEST-gone", refresh_token="tok-TEST-r"),
+        _row("x2", "manual:device_code", auth_type="oauth", **_XAI_PAIR)]})
+    _store(homes.profile, removed={"xai-oauth": ["device_code"]})
+
+    assert resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False)["api_key"] == "tok-TEST-xai"
+
+
 def test_a_profile_keeps_its_own_login_next_to_an_old_marker(homes):
     from hermes_cli.auth import get_provider_auth_state
 

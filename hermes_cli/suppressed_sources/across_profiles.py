@@ -11,8 +11,9 @@ from typing import Any
 # reads the same file, so removing one in the default profile holds in named profiles too. Keys are
 # deliberately not here: a profile with its own key keeps it whatever the default profile removed.
 MACHINE_LOGIN_SOURCES = frozenset({"claude_code", "gh_cli", "qwen-cli"})
-# The pool sources seeded from ``providers.<id>`` (Nous, Codex, xAI: device_code; MiniMax: oauth).
-_STATE_SOURCES = frozenset({"device_code", "oauth"})
+# The pool source each ``providers.<id>`` login is seeded as; a provider not listed is always borrowed.
+_STATE_SOURCE = {"nous": "device_code", "openai-codex": "device_code", "xai-oauth": "device_code",
+                 "minimax-oauth": "oauth"}
 
 
 def _listed(store: dict[str, Any], provider_id: str) -> frozenset[str]:
@@ -30,9 +31,22 @@ def in_force(profile_store: dict[str, Any], root_store: dict[str, Any], provider
 def borrowable_rows(profile_store: dict[str, Any], provider_id: str, root_rows: list[Any]) -> list[Any]:
     """The default profile's pool rows minus the sources this profile removed."""
     removed = _listed(profile_store, provider_id)
-    return [row for row in root_rows if not (isinstance(row, dict) and row.get("source") in removed)]
+    return [row for row in root_rows
+            if not (isinstance(row, dict) and isinstance(row.get("source"), str) and row["source"] in removed)]
 
 
 def may_borrow_state(profile_store: dict[str, Any], provider_id: str) -> bool:
     """False once this profile removed the login that ``providers.<provider_id>`` holds."""
-    return not _listed(profile_store, provider_id) & _STATE_SOURCES
+    return _STATE_SOURCE.get(provider_id) not in _listed(profile_store, provider_id)
+
+
+def borrowable_store(profile_store: dict[str, Any], root_store: dict[str, Any], provider_id: str) -> dict[str, Any]:
+    """*root_store* cut down to what this profile may still read of *provider_id*, for a reader that
+    takes a whole store. It carries the profile's markers, so a nested read-through honours them too."""
+    pool = root_store.get("credential_pool")
+    rows = pool.get(provider_id) if isinstance(pool, dict) else None
+    return {
+        "providers": root_store.get("providers") if may_borrow_state(profile_store, provider_id) else {},
+        "credential_pool": {provider_id: borrowable_rows(profile_store, provider_id, rows if isinstance(rows, list) else [])},
+        "suppressed_sources": profile_store.get("suppressed_sources"),
+    }

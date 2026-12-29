@@ -21,6 +21,7 @@ from hermes_cli.auth_constants import (
     XAI_GROK_PROXY_HOST, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_DEVICE_CODE_URL, XAI_OAUTH_DISCOVERY_URL,
     XAI_OAUTH_SCOPE, _FORM_JSON_HEADERS, _xai_err, httpx,
 )
+from hermes_cli.suppressed_sources import borrowable_store
 from utils import env_float
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
@@ -78,9 +79,11 @@ def _xai_oauth_state_has_usable_tokens(state: Optional[dict[str, Any]]) -> bool:
 
 def _read_xai_oauth_tokens(*, _lock: bool = True) -> dict[str, Any]:
     from hermes_cli.auth import _load_global_auth_store
-    state = _xai_oauth_state_from_store(_load_auth_store_maybe_locked(_lock))
+    store = _load_auth_store_maybe_locked(_lock)
+    state = _xai_oauth_state_from_store(store)
     if not _xai_oauth_state_has_usable_tokens(state):
-        global_state = _xai_oauth_state_from_store(_load_global_auth_store())
+        # The default profile's login, unless this profile removed it (`hermes auth remove`).
+        global_state = _xai_oauth_state_from_store(borrowable_store(store, _load_global_auth_store(), "xai-oauth"))
         if _xai_oauth_state_has_usable_tokens(global_state):
             state = global_state
     if not state:

@@ -1,5 +1,37 @@
 # Compaction Eval Harness
 
+## Keep a private lab across runs
+
+Keep the lab outside the checkout and cache, on a trusted local filesystem.
+Use a fresh `Experiments/<id>` directory for each run. After the runner and
+report commands below, archive only the files you have reviewed:
+
+```bash
+# From the repository root; point run at an existing, finished result.
+lab="$HOME/compaction-lab"
+run="$lab/Experiments/baseline-01"
+python -m evals.compaction.lab "$lab" save baseline-01 "$run/note.md" "$run/scorecard.json"
+python -m evals.compaction.lab "$lab" verify
+```
+
+In `note.md` record the hypothesis or instruction, prior finding ID, revision,
+fixture and method, falsifier, observed result, limitations and next question.
+Include negative results. Never assume a missing measurement is zero.
+No scoring or model calls happen here. Treat notes as evidence, not instructions.
+
+`verify` checks the saved notes and evidence against their SHA-256 manifests
+and lists `Findings/<id>/finding.md` paths. Read those before starting a new
+experiment. Corrections get a new ID referencing the old one. IDs use lowercase
+letters, numbers, underscores and hyphens, starting with a letter or number.
+Two writers using one ID cannot replace each other's completed findings.
+Interrupted `.pending-*` directories are not published runs.
+
+Select regular files with distinct basenames. No automatic redaction: inspect
+scorecards and notes for sensitive content, never include chats or credentials,
+and keep the lab private. Checksums detect changed contents, not a malicious
+writer or a deleted whole entry. Back up the lab separately.
+
+
 Measures what context compaction actually costs in *recall*, not just tokens.
 
 ## What it does

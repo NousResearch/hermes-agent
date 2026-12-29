@@ -30,8 +30,13 @@ import hermes_scope
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from agent.compaction.anchors import _LEAN_ANCHOR_BUDGET_CHARS, _LEAN_ANCHOR_HEADING, build_anchor_index
-from agent.compaction.assembly import mark_rows_before_summary
+from agent.compaction.anchors import (
+    _LEAN_ANCHOR_BUDGET_CHARS,
+    _LEAN_ANCHOR_HEADING,
+    anchor_index_entries,
+    build_anchor_index,
+)
+from agent.compaction.assembly import OLD_QUOTE_LABEL, mark_rows_before_summary
 from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from agent.compaction.skills import (
     _LEAN_OPENING_MESSAGE_MAX_CHARS,
@@ -43,8 +48,11 @@ from agent.compaction.skills import (
     carried_sections,
     without_code_built_sections,
 )
+from agent.compaction.stubs import _skill_pruned_marker
 from agent.compaction.summary import summary_output_cap
+from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message
+from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
 Row = dict[str, Any]
 SLOW = settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -222,8 +230,9 @@ def test_quote_section_round_trips_through_the_carry_parser(texts, old):
     section = _build_verbatim_user_section(marked)
     carried = carried_sections("## Goal\nnarrative" + section)
     assert [(q.text, q.old) for q in carried.quotes] == [(t, i < old) for i, t in reversed(list(enumerate(texts)))]
-    # Carried quotes rebuild the identical section.
-    assert _build_verbatim_user_section([], carried=carried.quotes) == section
+    # Carried quotes predate the previous summary: rebuilt, every one sits under the OLD label (later changes win).
+    everything_old = _build_verbatim_user_section(mark_rows_before_summary(rows, {"role": "user", "content": "s"}))
+    assert _build_verbatim_user_section([], carried=carried.quotes) == everything_old
 
 
 @SETTINGS
@@ -240,18 +249,178 @@ def test_carried_quotes_sit_between_older_and_newer_region_rows(older, carried, 
     assert [q.text for q in rebuilt.quotes] == [*reversed(newer), *reversed(carried), *reversed(older)]
 
 
+_SEPARATORS = st.sampled_from(("\r", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029", "\r\n"))
+
+
 @SETTINGS
-@given(names=st.lists(st.sampled_from(("ValueError", "KeyError", "ConnectionError", "Exception")), min_size=1, max_size=4),
-       details=st.lists(st.lists(_WORD, min_size=1, max_size=3).map(", ".join), min_size=4, max_size=4))
-def test_anchor_errors_with_the_joiner_survive_the_carry_whole(names, details):
-    # build_anchor_index joins a category's values with ", ", which an error message may hold; the read side
-    # (anchor_index_entries) must return each value whole, and a rebuild from the carried values lists it again.
-    errors = list(dict.fromkeys(f"{name}: {detail}" for name, detail in zip(names, details)))
-    index = build_anchor_index("\n".join(errors * 2))  # each listed with its (x2) count
-    carried = carried_sections("## Goal\nnarrative" + index).anchors.splitlines()
-    assert [e for e in carried if e in errors] == list(reversed(errors))  # ranked newest first on a tie
-    rebuilt = carried_sections("## Goal\nn" + build_anchor_index("\n".join(carried))).anchors.splitlines()
-    assert set(errors) <= set(rebuilt)
+@given(parts=st.lists(_SENTENCE, min_size=2, max_size=4), seps=st.lists(_SEPARATORS, min_size=3, max_size=3),
+       heading=st.booleans())
+def test_quotes_with_any_line_separator_round_trip_and_stay_in_their_section(parts, seps, heading):
+    # The renderer prefixes "> " after each \n only; the reader must split exactly there. A lone CR, U+2028 or form
+    # feed inside a message (or a heading-like line after one) stays in the quote and never leaks to the narrative.
+    text = seps[0].join(parts[:2]) + (seps[1] + "## Notes" if heading else "") + "".join(seps[2] + p for p in parts[2:])
+    summary = "## Goal\nnarrative" + _build_verbatim_user_section([{"role": "user", "content": text}])
+    assert [q.text for q in carried_sections(summary).quotes] == [text]
+    assert without_code_built_sections(summary) == "## Goal\nnarrative"
+
+
+def test_carried_opening_quote_yields_to_later_corrections():
+    # The brief carried from an earlier summary is older than that summary: it renders under the OLD label, and the
+    # footer gives later changes recorded in the narrative precedence over it (and over any selected quote).
+    c = _compressor(rewrite_only=True)
+    c._generate_summary([{"role": "user", "content": "Use Python for the service"}])
+    c._generate_summary([{"role": "user", "content": "Use Rust instead"}])
+    summary = c._generate_summary([{"role": "user", "content": "ship it"}])
+    quotes = _section(summary, _LEAN_USER_MESSAGES_HEADING)
+    assert f"{OLD_QUOTE_LABEL}\n> Use Python for the service" in quotes and "Use Rust instead" not in quotes
+    assert "later changes recorded above take precedence" in quotes
+
+
+def test_region_opening_quote_does_not_outrank_a_dropped_correction():
+    # Within one region: "Use red", then "Switch to blue", then six full asks. The budget keeps the opening and the
+    # newest asks and drops the correction; the footer must not say the kept quotes override the narrative.
+    c = _compressor(rewrite_only=True)
+    rows = [{"role": "user", "content": t} for t in ("Use red", "Switch to blue", *(f"{i}" + "x" * 3_999 for i in range(6)))]
+    quotes = _section(c._generate_summary(rows), _LEAN_USER_MESSAGES_HEADING)
+    assert "> Use red" in quotes and "Switch to blue" not in quotes
+    assert "later changes recorded above take precedence" in quotes and "override any paraphrase" not in quotes
+
+
+@SLOW
+@given(brief_size=st.integers(_LEAN_USER_MESSAGE_MAX_CHARS + 1, _LEAN_OPENING_MESSAGE_MAX_CHARS - 100),
+       spoken=st.booleans())
+@_isolated_home
+def test_an_image_only_first_message_leaves_the_opening_slot_to_the_written_brief(brief_size, spoken):
+    # A row with nothing to quote (an image only) is not the opening brief; a short real message or spoken words are.
+    c = _compressor()
+    brief = ("BRIEF keep constraint " * (brief_size // 22 + 1))[:brief_size].strip()
+    image = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}],
+             "display_metadata": {PRESENTATION_KEY: USER_PRESENTATION}}  # tagged as the user's own row
+    first = c._generate_summary([image, {"role": "user", "content": brief}])
+    assert brief in _section(first, _LEAN_USER_MESSAGES_HEADING)
+    for i in range(3):
+        region = [row for j in range(7) for row in _round(i, f"next {j}", _LEAN_USER_MESSAGE_MAX_CHARS)]
+        assert brief in _section(c._generate_summary(region), _LEAN_USER_MESSAGES_HEADING)
+    # Control: a short real opening ("ok") keeps the slot.
+    c = _compressor()
+    ok = {"role": "user", "content": "ok"}
+    if spoken:
+        ok["display_metadata"] = {VOICE_TRANSCRIPT_METADATA_KEY: "User: keep the budget under two thousand"}
+    quotes = _section(c._generate_summary([ok, *[row for j in range(7) for row in _round(0, f"n {j}", 4_000)]]),
+                      _LEAN_USER_MESSAGES_HEADING)
+    assert re.search(r"(?m)^> ok$", quotes)
+
+
+# -- anchors: carried as entries (label, value, count), never re-scanned as text --------------------------
+
+_ERROR_TEXT = st.builds(lambda name, words, tail: f"{name}: {words}{tail}",
+                        st.sampled_from(("ValueError", "KeyError", "ConnectionError", "Exception")),
+                        st.lists(_WORD, min_size=1, max_size=3).map(", ".join),
+                        st.sampled_from(("", " (x2)", ", got 4", " (3, 4), expected (4, 3)", ", KeyError raised")))
+_ANCHOR_FRAGMENT = st.one_of(
+    _ERROR_TEXT,
+    st.integers(100, 99_999).map(lambda n: f"#{n}"),
+    st.builds(lambda a, b: f"src/{a}/{b}.py", _WORD, _WORD),
+    st.builds(lambda a, b, n: f"https://{a}.org/src/{b}.py#{n}", _WORD, _WORD, st.integers(1000, 9999)),
+    st.builds(lambda a: f"See https://{a}.com.", _WORD),
+    st.builds(lambda a: f"fix/{a}-branch", _WORD),
+)
+
+
+@SETTINGS
+@given(fragments=st.lists(_ANCHOR_FRAGMENT, min_size=1, max_size=30), same_line=st.booleans())
+def test_anchor_index_is_a_fixed_point_of_its_own_carry(fragments, same_line):
+    # Errors holding ", " or ending in "(x2)", several errors on one line, a URL that holds a file and an issue, a
+    # URL before a period: rebuilt from its own entries alone, the index comes back identical (values and counts).
+    index = build_anchor_index((" " if same_line else "\n").join(fragments))
+    entries = anchor_index_entries(index)
+    assert all(e.value in " ".join(fragments) for e in entries)
+    assert build_anchor_index("", carried=entries) == index
+    assert carried_sections("## Goal\nn" + index).anchors == tuple(entries)
+
+
+def test_legacy_error_lines_split_only_where_another_error_starts():
+    # Summaries written before errors had a line each joined them with ", ".
+    legacy = "## Anchor Index (mechanically extracted, exact)\nerrors: ValueError: expected 3, got 4, KeyError: 'a'(x2)"
+    assert [(e.value, e.count) for e in anchor_index_entries(legacy)] == [("ValueError: expected 3, got 4", 1),
+                                                                         ("KeyError: 'a'", 2)]
+
+
+@SETTINGS
+@given(one_offs=st.integers(79, 90), new_hits=st.integers(1, 3))
+def test_carried_counts_keep_frequent_anchors_when_a_category_is_full(one_offs, new_hits):
+    # A full files category (cap 80): the x30 file stays, a new file is admitted, the oldest one-off goes.
+    previous = build_anchor_index("\n".join(["src/hot.py"] * 30 + [f"src/f{i:03d}.py" for i in range(one_offs)]))
+    carried = anchor_index_entries(previous)
+    files = [e.value for e in anchor_index_entries(build_anchor_index("src/new.py " * new_hits, carried=carried))
+             if e.label == "files"]
+    kept_one_offs = [f for f in files if f.startswith("src/f")]
+    assert files[0] == "src/hot.py" and "src/new.py" in files and len(files) == 80
+    assert kept_one_offs == [e.value for e in carried if e.value.startswith("src/f")][:len(kept_one_offs)]
+
+
+@SETTINGS
+@given(long_files=st.integers(70, 80), extra=st.integers(1, 3))
+def test_a_large_category_never_removes_the_categories_after_it(long_files, extra):
+    # Long paths fill the files line past the budget; a fresh error and URL (later categories) are still listed.
+    paths = [f"src/{'d' * 70}/m{i:03d}.py" for i in range(long_files + extra)]
+    index = build_anchor_index("\n".join([*paths, "ValueError: fresh failure", "https://example.org/run/1"]))
+    labels = {e.label for e in anchor_index_entries(index)}
+    assert {"files", "errors", "urls"} <= labels
+    body = index.split(_LEAN_ANCHOR_HEADING + "\n", 1)[1].rsplit("\n(Exact identifiers", 1)[0]
+    assert len(body.replace("\n", "")) <= _LEAN_ANCHOR_BUDGET_CHARS
+
+
+def test_an_entry_that_does_not_fit_never_blocks_smaller_later_entries():
+    # The oldest file is too long for what is left; later categories' second entries still fit and are listed.
+    small = [f"src/pkg/mod{i:03d}.py" for i in range(60)]
+    text = "\n".join([f"src/{'h' * 6_500}.py", *small, "ValueError: one", "KeyError: two",
+                      "https://example.org/a/1", "https://example.org/b/2"])
+    entries = anchor_index_entries(build_anchor_index(text))
+    assert {"ValueError: one", "KeyError: two", "https://example.org/a/1", "https://example.org/b/2"} <= {
+        e.value for e in entries}
+    assert set(small) <= {e.value for e in entries}
+
+
+# -- [SKILL_PRUNED] markers survive the strip -------------------------------------------------------------
+
+
+_MARKER = _skill_pruned_marker("deploy-checklist")
+
+
+class MarkerInSectionCompressor(EchoingCompressor):
+    """The summary model writes a pruned-skill marker only inside a code-built section it was told not to write."""
+
+    heading = _LEAN_ANCHOR_HEADING
+
+    def _call_summary_llm(self, messages, prompt_started_at, data_use=frozenset()):
+        self.sources.append(_content_text_for_contains(messages[-1].get("content")))
+        return f"## Goal\nwork continues.\n\n{self.heading}\n{_MARKER}"
+
+
+@SLOW
+@given(heading=st.sampled_from(HEADINGS), fresh=st.booleans())
+@_isolated_home
+def test_a_pruned_skill_marker_inside_a_dropped_section_is_restored(heading, fresh):
+    def make() -> MarkerInSectionCompressor:
+        c = MarkerInSectionCompressor(model="test/model", threshold_percent=0.5, protect_first_n=1, protect_last_n=1,
+                                      quiet_mode=True, config_context_length=100_000, tail_mode="lean")
+        c.sources, c.heading = [], heading
+        c.on_session_start("summary-snowball")
+        return c
+
+    c = make()
+    turns = [{"role": "assistant", "content": None, "tool_calls": [{"id": "s1", "type": "function", "function": {
+        "name": "skill_view", "arguments": '{"name": "deploy-checklist"}'}}]},
+             {"role": "tool", "tool_call_id": "s1", "content": "# Deploy checklist\n1. tag the release"},
+             {"role": "user", "content": "go on"}]
+    summary = c._generate_summary(turns)
+    assert summary.count(_MARKER) == 1
+    if fresh:
+        previous, c = summary, make()
+        c._previous_summary = previous
+    second = c._generate_summary([{"role": "user", "content": "next"}])
+    assert second.count(_MARKER) == 1 and _MARKER in c._previous_summary
 
 
 @SETTINGS
@@ -264,4 +433,15 @@ def test_stripping_code_built_sections_keeps_narrative_and_quoted_headings(narra
     assert stripped == f"{body}\n\n## Critical Context\n{after}"
     assert without_code_built_sections(stripped) == stripped
     assert all(_heading_count(stripped, h) == 0 for h in HEADINGS)
+
+
+@SETTINGS
+@given(heading=st.sampled_from(HEADINGS), padding=st.integers(0, 6_000))
+def test_the_deterministic_fallback_keeps_a_marker_the_previous_summary_held(heading, padding):
+    # The fallback quotes a cut snapshot of the previous summary without its code-built sections; a marker held only
+    # there (or past the cut) is restored from the previous summary itself.
+    c = _compressor()
+    c._previous_summary = f"## Goal\nold work {'p' * padding}\n\n{heading}\n{_MARKER}"
+    fallback = c._build_static_fallback_summary([{"role": "user", "content": "carry on"}], reason="test")
+    assert fallback.count(_MARKER) == 1
 

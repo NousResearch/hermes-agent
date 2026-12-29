@@ -326,8 +326,6 @@ VOICE_ASIDE_DISPLAY_METADATA_KEY = "voice_aside"
 # that; transcript views render this key instead.
 WITHHELD_PROMPT = "withheld_prompt"
 PRE_LLM_BLOCK_WITHHELD_PROMPT = "[Message withheld: a pre_llm_call policy hook blocked it.]"
-# Stands in for the typed text everywhere after a veto that returned ``store_prompt: false``.
-PRE_LLM_BLOCK_UNSTORED_PROMPT = "[redacted: the vetoing hook asked not to retain this payload]"
 # The ask of a multimodal turn, kept inside ``display_metadata`` when the turn's injected context is appended
 # to ``content`` as a text part: the stored content is one flattened string, so nothing else can tell the ask
 # from the injection.

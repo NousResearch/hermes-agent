@@ -276,7 +276,8 @@ def _vetoed_turn_copies(provider_url, tmp_path, monkeypatch, caplog, verdict):
     try:
         with caplog.at_level("DEBUG"), patch("hermes_cli.plugins.invoke_hook", side_effect=hooks):
             result = _agent(provider_url, store, save_trajectories=True).run_conversation(
-                f"look up {SECRET}", conversation_history=[], task_id="t")
+                f"look up {SECRET}", conversation_history=[], task_id="t",
+                persist_user_display_metadata={"title_preview": f"paste {SECRET}", "reply_to": "m1"})
         assert result["turn_exit_reason"] == PRE_LLM_BLOCK_EXIT_REASON and _Provider.chat_requests == []
         history = conversation(store, "s-block")
         rewound = store.messages.rewind_user_turn("s-block", -1, warm_history=history, require_retryable=True)
@@ -291,13 +292,15 @@ def _vetoed_turn_copies(provider_url, tmp_path, monkeypatch, caplog, verdict):
 def test_store_prompt_false_veto_leaves_no_copy_of_the_typed_text(provider_url, tmp_path, monkeypatch, caplog):
     """A veto that returns ``store_prompt: false`` (a login check that was handed a password): the row keeps
     the placeholder, and the display metadata, the trajectory, the log, later hooks and /retry get a marker."""
-    from session_rules.turns import PRE_LLM_BLOCK_UNSTORED_PROMPT, withheld_prompt_text
+    from session_rules.turns import WITHHELD_PROMPT
+    from session_rules.withheld_prompts import UNSTORED_PROMPT
 
     row, files, logs, later_hook, retried = _vetoed_turn_copies(
         provider_url, tmp_path, monkeypatch, caplog, {"action": "block", "message": BLOCK_MSG, "store_prompt": False})
-    assert row["content"] == PRE_LLM_BLOCK_WITHHELD_PROMPT
-    assert withheld_prompt_text(row) == later_hook == retried == PRE_LLM_BLOCK_UNSTORED_PROMPT
-    assert SECRET.encode() not in files and PRE_LLM_BLOCK_UNSTORED_PROMPT.encode() in files
+    assert row["content"] == PRE_LLM_BLOCK_WITHHELD_PROMPT and later_hook == retried == UNSTORED_PROMPT
+    # The titler's preview of a large paste is a second copy of the typed text; what is not one stays.
+    assert row["display_metadata"] == {WITHHELD_PROMPT: UNSTORED_PROMPT, "reply_to": "m1", "presentation": "user"}
+    assert SECRET.encode() not in files and UNSTORED_PROMPT.encode() in files
     assert SECRET not in logs
 
 
@@ -311,7 +314,7 @@ def test_only_an_explicit_false_refuses_retention(provider_url, tmp_path, monkey
         del verdict["store_prompt"]
     row, files, _, later_hook, retried = _vetoed_turn_copies(provider_url, tmp_path, monkeypatch, caplog, verdict)
     assert withheld_prompt_text(row) == later_hook == retried == f"look up {SECRET}"
-    assert SECRET.encode() in files
+    assert SECRET.encode() in files and "title_preview" not in row["display_metadata"]
 
 
 def test_the_first_veto_decides_retention(provider_url, tmp_path, monkeypatch):

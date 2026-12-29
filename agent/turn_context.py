@@ -24,9 +24,10 @@ from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
-    stamp_message_uid, PRE_LLM_BLOCK_UNSTORED_PROMPT,
+    stamp_message_uid,
 )
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
+from session_rules.withheld_prompts import DROPPED_COPIES, UNSTORED_PROMPT, vetoed_display_metadata
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.memory_delta import stage_memory_note, wire_content, without_memory_note
@@ -37,7 +38,7 @@ from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, begin_turn_token, stamp_message_timestamp,
-    TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
+    stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
     data_use_requirement, MERGED_TURN_PREFIX,
 )
 from agent.model_metadata import (
@@ -1068,7 +1069,6 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
     row keeps its text; only this turn's ask becomes the placeholder."""
     from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
     from session_rules.turns import _handoff_only_content, _durable_content
-    from agent.message_metadata import WITHHELD_PROMPT
     from agent.session_persistence import _content_with_turn_override, _persist_lock, _turn_override
     from session_rules.turns import MERGED_TURN_SPANS
 
@@ -1080,11 +1080,7 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
         turn_uid = agent._current_turn_message_uid
         typed = _content_with_turn_override(turn_user_msg, content, typed, turn_uid)
         withheld, spans = _turn_override(turn_user_msg, content, PRE_LLM_BLOCK_WITHHELD_PROMPT, turn_uid)
-    metadata = turn_user_msg.get("display_metadata")
-    metadata = {**(metadata if isinstance(metadata, dict) else {}), WITHHELD_PROMPT: str(_durable_content(typed) or "")}
-    # The vetoed text never reaches providers: the typed-ask stamp goes from the dict and (a null merges
-    # as a delete) from the row.
-    metadata.pop(TYPED_ASK, None)
+    metadata = vetoed_display_metadata(turn_user_msg.get("display_metadata"), str(_durable_content(typed) or ""))
     agent._persist_user_message_override = PRE_LLM_BLOCK_WITHHELD_PROMPT
     with _persist_lock(agent):
         turn_user_msg["content"] = withheld
@@ -1105,9 +1101,9 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
         try:
             if _store is not None:
                 _store.messages.set_user_message_content(_row_session_id, _row_id, withheld,
-                                                         display_metadata={**metadata, TYPED_ASK: None})
+                                                         display_metadata={**metadata, **DROPPED_COPIES})
             else:
-                _db.set_user_message_content(_row_session_id, _row_id, withheld, {**metadata, TYPED_ASK: None})
+                _db.set_user_message_content(_row_session_id, _row_id, withheld, {**metadata, **DROPPED_COPIES})
         except Exception:
             logger.warning("withheld-prompt rewrite failed for session=%s", agent.session_id or "none", exc_info=True)
 
@@ -1740,7 +1736,7 @@ def build_turn_context(
     )
     plugin_block_message = _blocks[0]["message"] if _blocks else ""  # first veto wins
     if _blocks and _blocks[0].get("store_prompt") is False:  # nothing below may keep or log the typed text
-        user_message = original_user_message = _msg_preview = PRE_LLM_BLOCK_UNSTORED_PROMPT
+        user_message = original_user_message = _msg_preview = UNSTORED_PROMPT
     # INFO+ lines reach `hermes debug share` uploads, so what the user wrote stays at DEBUG.
     logger.debug("conversation turn text: session=%s msg=%r", agent.session_id or "none", _msg_preview)
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it

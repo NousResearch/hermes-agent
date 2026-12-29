@@ -1,10 +1,19 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import type { OpenNewChatTab } from '@/app/chat/new-session-drag'
+import { openNewChatTab } from '@/app/chat/new-session-tab'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
-import { $sessions, setActiveSessionId, setSessions } from '@/store/session'
+import {
+  $sessions,
+  setActiveSessionId,
+  setSelectedStoredSessionId,
+  setSessionOwnerHint,
+  setSessions
+} from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 
 import { useSlashCommand } from './use-prompt-actions/slash'
 import { useSessionActions } from './use-session-actions'
@@ -47,12 +56,16 @@ function mount() {
     })
   )
 
+  const startFreshSessionDraft = vi.fn(actions.result.current.startFreshSessionDraft)
+
   const slash = renderHook(() =>
     useSlashCommand({
       activeSessionIdRef: { current: 'old-runtime' },
       busyRef: { current: false },
       selectedStoredSessionIdRef: { current: null },
-      startFreshSessionDraft: actions.result.current.startFreshSessionDraft,
+      startFreshSessionDraft,
+      openNewChatTab: (target: Parameters<OpenNewChatTab>[0]) =>
+        openNewChatTab(actions.result.current.openNewSessionTile, target),
       requestGateway: vi.fn(async () => ({})),
       copy: {},
       getRoutedStoredSessionId: () => null,
@@ -60,7 +73,7 @@ function mount() {
     } as never)
   )
 
-  return { actions: actions.result, slash: slash.result }
+  return { actions: actions.result, slash: slash.result, startFreshSessionDraft }
 }
 
 const sessionCalls = () => vi.mocked(requestGatewayForAgent).mock.calls.filter(call => call[2].startsWith('session.'))
@@ -89,7 +102,9 @@ afterEach(() => {
   $newChatProfile.set(null)
   $newChatConnectionId.set(null)
   setActiveSessionId(null)
+  setSelectedStoredSessionId(null)
   setSessions([])
+  $sessionTiles.set([])
   vi.clearAllMocks()
 })
 
@@ -121,4 +136,43 @@ it.each([
   await act(() => actions.current.createBackendSessionForSend('hello'))
 
   expect(methods()).toEqual(['session.create'])
+})
+
+// #163276: a tab or split passes its own session; the fresh draft lives in the first tab.
+it.each([
+  { command: '/new', named: [] },
+  { command: '/new Quarterly planning', named: ['session.title'] }
+])(
+  'opens $command typed in another tab beside it, with its agent, and leaves the first tab alone',
+  async ({ command, named }) => {
+    const { slash, startFreshSessionDraft } = mount()
+    setSessionOwnerHint('tab-stored', { connectionId: 'local', profile: 'research' })
+
+    await act(() => slash.current(command, { sessionId: 'tab-runtime', storedSessionId: 'tab-stored' }))
+    await act(async () => vi.waitFor(() => expect($sessionTiles.get()).toHaveLength(1)))
+
+    expect(startFreshSessionDraft).not.toHaveBeenCalled()
+    expect($sessionTiles.get()[0]).toMatchObject({ runtimeId: 'created', storedSessionId: 'created-stored' })
+    expect(methods()).toEqual(['session.create', ...named])
+    expect(sessionCalls()[0].slice(0, 2)).toEqual(['local', 'research'])
+  }
+)
+
+it('moves /new typed in another tab to the first tab when that one is blank', async () => {
+  setActiveSessionId(null)
+  const { slash, startFreshSessionDraft } = mount()
+
+  await act(() => slash.current('/new', { sessionId: 'tab-runtime', storedSessionId: 'tab-stored' }))
+
+  expect(startFreshSessionDraft).toHaveBeenCalledOnce()
+  expect($sessionTiles.get()).toEqual([])
+})
+
+it('keeps /new in the first tab when it carries the session of that tab, as a queue drain does', async () => {
+  const { slash, startFreshSessionDraft } = mount()
+
+  await act(() => slash.current('/new', { sessionId: 'old-runtime', storedSessionId: 'old-stored' }))
+
+  expect(startFreshSessionDraft).toHaveBeenCalledOnce()
+  expect($sessionTiles.get()).toEqual([])
 })

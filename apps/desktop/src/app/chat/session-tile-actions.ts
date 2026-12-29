@@ -357,8 +357,6 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       const visibleText = rawText.trim()
       const attachments = options?.attachments ?? scope.attachments.$attachments.get()
 
-      listTileSession(visibleText)
-
       if (options?.displayKind !== 'hidden' && isSlashCommandText(visibleText)) {
         if (attachments.length && rejectsSlashAttachments(visibleText)) {
           notify({
@@ -381,12 +379,18 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           ...options,
           attachments,
           storedSessionId: storedIdRef.current,
-          submitSlashPrompt: submitPromptText,
+          submitSlashPrompt: (text, promptOptions) => {
+            listTileSession(visibleText)
+
+            return submitPromptText(text, promptOptions)
+          },
           syncSlashAttachments: syncAttachmentsForSubmit
         })
 
         return accepted !== false
       }
+
+      listTileSession(visibleText)
 
       return await submitPromptText(rawText, options)
     },

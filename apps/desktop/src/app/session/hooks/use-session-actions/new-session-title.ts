@@ -38,10 +38,9 @@ export async function applyNewSessionTitle(
   storedSessionId: string | null,
   route: AgentProfileRoute | null,
   requestGateway: RequestGateway,
-  voiceSaid?: string
+  voiceSaid?: string,
+  { title: chosen }: { title?: null | string } = { title: takeNewSessionTitle() }
 ): Promise<void> {
-  const chosen = takeNewSessionTitle()
-
   const write = async (params: { session_id: string; title: string; voice_chat?: true }): Promise<boolean> => {
     try {
       const result = await (route

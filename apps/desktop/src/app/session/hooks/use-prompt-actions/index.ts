@@ -5,6 +5,7 @@ import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { transcribeVoiceClip } from '@/app/chat/composer/transcribe-voice-clip'
+import type { OpenNewChatTab } from '@/app/chat/new-session-drag'
 import { libraryChipSource } from '@/app/library/library-attach'
 import type { ResolvedOwner } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -383,6 +384,7 @@ interface PromptActionsOptions {
   getRouteToken: () => string
   handleSkinCommand: (arg: string) => string
   openMemoryGraph: () => void
+  openNewChatTab?: OpenNewChatTab
   openPickedSession: (storedSessionId: string, session?: SessionInfo) => void
   refreshSessions: () => Promise<void>
   requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
@@ -436,6 +438,7 @@ export function usePromptActions({
   getRouteToken,
   handleSkinCommand,
   openMemoryGraph,
+  openNewChatTab,
   openPickedSession,
   refreshSessions,
   requestGateway,
@@ -837,6 +840,7 @@ export function usePromptActions({
     handleSkinCommand,
     handoffSession,
     openMemoryGraph,
+    openNewChatTab,
     openPickedSession,
     refreshSessions,
     requestGateway,

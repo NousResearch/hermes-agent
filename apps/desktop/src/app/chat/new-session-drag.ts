@@ -53,8 +53,13 @@ export type NewSessionSplitHandler = (
     route?: AgentProfileRoute | null
     /** Bind the create to the project row's armed New chat (`$pendingPortalProjectForNewChat`). */
     claimPendingProject?: boolean
+    /** `/new <name>` typed in a tab: the name of the chat it opens. */
+    title?: string
   }
 ) => void
+
+/** Opens a new chat as its own tab, as Cmd+T does. False when the first tab is blank and can hold it. */
+export type OpenNewChatTab = (target: Parameters<NewSessionSplitHandler>[1]) => boolean
 
 /** Where a dragged new session lands. `center` stacks a fresh tab into the
  *  anchor's zone (optionally at a strip slot via `before`); an edge dir splits

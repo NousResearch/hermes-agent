@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { USER_STOP } from '@/api/pending-stops'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import type { SessionTileDelegate } from '@/store/session-states'
 
 import { MAIN_COMPOSER_SCOPE } from './composer/scope'
 
@@ -16,8 +17,14 @@ const { $activeSessionId, $sessions, setSessions } = await import('@/store/sessi
 const { $confirmRequest, settleConfirm } = await import('@/store/confirm')
 const { $notifications, clearNotifications } = await import('@/store/notifications')
 
-const { $sessionStates, $sessionTiles, clearAllSessionStates, publishSessionState, setSessionTileDelegate } =
-  await import('@/store/session-states')
+const {
+  $sessionStates,
+  $sessionTiles,
+  clearAllSessionStates,
+  publishSessionState,
+  sessionTileDelegate,
+  setSessionTileDelegate
+} = await import('@/store/session-states')
 
 const { listTileSessionRow, useSessionTileActions } = await import('./session-tile-actions')
 
@@ -240,6 +247,23 @@ describe('useSessionTileActions sleep/wake session recovery', () => {
       expect.objectContaining({ session_id: RUNTIME_SESSION_ID, display_kind: 'hidden', text: '/status' }),
       expect.anything()
     )
+  })
+
+  it('lists a blank tab when a prompt is sent, not when a command runs', async () => {
+    const executeSlash = vi.fn<SessionTileDelegate['executeSlash']>(async () => undefined)
+    setSessionTileDelegate({ ...sessionTileDelegate()!, executeSlash })
+    requestGatewayMock.mockResolvedValue({})
+    const { result } = renderTileActions()
+
+    await act(() => result.current.submitText('/new'))
+    expect($sessions.get()).toEqual([])
+
+    // A skill command ends in a prompt.
+    executeSlash.mockImplementation(async (_command, _sessionId, options) => {
+      await options?.submitSlashPrompt?.('the skill text')
+    })
+    await act(() => result.current.submitText('/my-skill watch Acme'))
+    expect($sessions.get().map(session => session.id)).toEqual([STORED_SESSION_ID])
   })
 
   it('rebinds prompt.submit recovery to the tile without changing the foreground session', async () => {

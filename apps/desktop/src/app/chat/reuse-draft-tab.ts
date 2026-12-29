@@ -174,7 +174,7 @@ export function isUntouchedDraftTile(tile: SessionTile, target: DraftTabTarget =
 }
 
 /** Main holds a blank new chat in the new-chat project: no session yet, no page over it, nothing typed. */
-function mainIsUntouchedDraft(): boolean {
+export function mainIsUntouchedDraft(): boolean {
   const owner = resolveNewChatOwnerRoute()
 
   return (

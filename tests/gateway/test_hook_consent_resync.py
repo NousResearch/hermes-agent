@@ -12,13 +12,14 @@ from gateway.run import GatewayRunner
 from tests.waiting import async_wait_until
 
 
-def _hooks_in(home: Path) -> list:
+def _hooks_in(home: Path) -> list[str]:
+    """``guard`` for the approved hook, ``stand-in`` for the block an unapproved fail_closed guard leaves."""
     from hermes_cli.plugins import get_plugin_manager
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     token = set_hermes_home_override(str(home))
     try:
-        return [cb for cb in get_plugin_manager()._hooks.get("pre_tool_call", [])
-                if getattr(cb, "shell_hook_key", None)]
+        return ["stand-in" if cb.__name__.startswith("shell_hook_unapproved[") else "guard"
+                for cb in get_plugin_manager()._hooks.get("pre_tool_call", []) if getattr(cb, "shell_hook_key", None)]
     finally:
         reset_hermes_home_override(token)
 
@@ -66,16 +67,16 @@ async def test_consent_change_registers_and_revokes_hook_without_restart(tmp_pat
     try:
         if multiplex:
             await _passes(2)
-        assert _hooks_in(target) == []  # no consent yet: skipped
+        assert _hooks_in(target) == (["stand-in"] if multiplex else [])  # no consent yet: never run, its tools blocked
 
         _approve(target, command, True)
-        await async_wait_until(lambda: len(_hooks_in(target)) == 1, timeout=10, what="hook registered")
+        await async_wait_until(lambda: _hooks_in(target) == ["guard"], timeout=10, what="hook registered")
         if multiplex:
             await _passes(3)  # later passes with unchanged consent never double-register
-        assert len(_hooks_in(target)) == 1
+        assert _hooks_in(target) == ["guard"]
 
         _approve(target, command, False)
-        await async_wait_until(lambda: _hooks_in(target) == [], timeout=10, what="hook unregistered")
+        await async_wait_until(lambda: _hooks_in(target) == ["stand-in"], timeout=10, what="hook unregistered")
         assert bool(passes) == multiplex
 
         # Consent landing while config.yaml is unreadable applies nothing; its recovery alone,
@@ -84,9 +85,9 @@ async def test_consent_change_registers_and_revokes_hook_without_restart(tmp_pat
         _approve(target, command, True)
         if multiplex:
             await _passes(2)
-        assert _hooks_in(target) == []
+        assert _hooks_in(target) == ["stand-in"]
         (target / "config.yaml.bak").rename(target / "config.yaml")
-        await async_wait_until(lambda: len(_hooks_in(target)) == 1, timeout=10, what="hook after config recovery")
+        await async_wait_until(lambda: _hooks_in(target) == ["guard"], timeout=10, what="hook after config recovery")
     finally:
         runner._running = False
         watcher.cancel()

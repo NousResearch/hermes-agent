@@ -21,14 +21,14 @@ from agent.shell_hooks.consent import (
     _accept_in_force, _approved_pairs, _consented, _read_allowlist, _resolve_effective_accept, allowlist_path,
     allowlisted_pairs,
 )
-from agent.shell_hooks.runner import _make_callback
+from agent.shell_hooks.runner import _make_callback, _make_unapproved_callback
 from agent.shell_hooks.spec import ShellHookSpec, _parse_hooks
 
 logger = logging.getLogger(__name__)
 
 # (home, event, matcher, command) wired in this process: matcher in the key (one script may register
 # per-tool under one event), home so multiplexed-gateway profiles can register identical triples.
-_registered: set[tuple[str, str, Optional[str], str, bool]] = set()
+_registered: set[tuple[str, str, Optional[str], str, Optional[bool]]] = set()
 
 _registered_lock = threading.Lock()
 
@@ -60,7 +60,8 @@ def _forget_home_registrations(registry: set[tuple], lock: threading.Lock) -> No
 def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = False,
                          interactive: bool = False, serves_home: bool = True) -> list[ShellHookSpec]:
     """Register every configured shell hook (idempotent); returns the newly wired specs. Skipped
-    entries (unknown, malformed, not allowlisted, already registered) are logged only.
+    entries (unknown, malformed, not allowlisted, already registered) are logged only; a ``fail_closed``
+    guard that is not allowlisted is not run either, but its tool calls are blocked until it is.
 
     ``interactive=True`` lets a hook that is not yet allowlisted ask at the terminal; only a
     foreground CLI command passes it. Every other caller (gateway startup and profile loads, cron
@@ -81,15 +82,17 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
         specs = [spec for spec in specs if _key(home_key, spec) not in _registered]
     accept, allowed = accept_hooks or _accept_in_force(cfg or {}), allowlisted_pairs()
     # TTY prompt outside the lock; _wire takes the lock and re-checks.
-    consented = []
+    consented, unapproved = [], []
     for spec in specs:
         if _consented(spec, accept, allowed, prompt=interactive):
             consented.append(spec)
         else:
-            logger.warning("shell hook for %s (%s) not allowlisted in %s — skipped. Use --accept-hooks / "
+            unapproved.append(spec)
+            logger.warning("shell hook for %s (%s) not allowlisted in %s — %s. Use --accept-hooks / "
                            "HERMES_ACCEPT_HOOKS=1 / hooks_auto_accept: true, or approve it at a CLI prompt "
-                           "for this profile.", spec.event, spec.command, allowlist_path())
+                           "for this profile.", spec.event, spec.command, allowlist_path(), _unapproved_effect(spec))
     with _registered_lock:
+        _wire(manager, home_key, unapproved, approved=False)
         return _wire(manager, home_key, consented)
 
 
@@ -120,19 +123,26 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
         _launch_consent.difference_update({(home_key, *pair) for pair in allowed})
         allowed |= {(event, command) for home, event, command in _launch_consent if home == home_key}
         accept = _accept_in_force(cfg)
-        wanted = []
+        wanted, unapproved = [], []
         for spec in specs:
             if accept or (spec.event, spec.command) in allowed:
                 wanted.append(spec)
-            elif (home_key, spec.event, spec.command) not in _skip_logged:  # once per process, not per open
+                continue
+            unapproved.append(spec)
+            if (home_key, spec.event, spec.command) not in _skip_logged:  # once per process, not per open
                 _skip_logged.add((home_key, spec.event, spec.command))
-                logger.warning("shell hook for %s (%s) not allowlisted in %s — skipped. Approve it at a CLI "
+                logger.warning("shell hook for %s (%s) not allowlisted in %s — %s. Approve it at a CLI "
                                "prompt for this profile, or use --accept-hooks / HERMES_ACCEPT_HOOKS=1 / "
-                               "hooks_auto_accept: true.", spec.event, spec.command, allowlist_path())
+                               "hooks_auto_accept: true.", spec.event, spec.command, allowlist_path(),
+                               _unapproved_effect(spec))
         manager = get_plugin_manager()
         with _registered_lock:
             _wire(manager, home_key, wanted)
+            _wire(manager, home_key, unapproved, approved=False)
+            standins = {_key(home_key, spec, False) for spec in unapproved}
             if not remove:
+                if complete:  # a stand-in holds no approval: it goes with its config entry even where nothing else does
+                    _unwire(manager, {k for k in _registered if k[0] == home_key and k[4] is None and k not in standins})
                 return readable
             if not (readable and complete):
                 suspended = (home_key, "", "removal")
@@ -145,16 +155,13 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
             # In-memory consent ends with the hook's config entry, so a removed-and-re-added hook asks again.
             configured = {(home_key, spec.event, spec.command) for spec in specs}
             _launch_consent.difference_update({c for c in _launch_consent if c[0] == home_key and c not in configured})
-            keep = {_key(home_key, spec) for spec in wanted}
+            keep = {_key(home_key, spec) for spec in wanted} | standins
             stale = {k for k in _registered if k[0] == home_key and k not in keep}
-            _registered.difference_update(stale)
-            for event in {k[1] for k in stale}:
-                # Replaced, never edited in place: a concurrent invoke_hook keeps iterating the old list.
-                manager._hooks[event] = [cb for cb in manager._hooks.get(event, [])
-                                         if getattr(cb, "shell_hook_key", None) not in stale]
+            _unwire(manager, stale)
     rewake.cancel_hooks(stale)  # a revoked or removed async_rewake hook stops waiting now, not at its timeout
-    for _home, event, _matcher, command, _mode in stale:
-        logger.info("shell hook unregistered (removed from config or allowlist): %s -> %s", event, command)
+    for _home, event, _matcher, command, mode in stale:
+        if mode is not None:  # a stand-in leaves quietly: its hook was approved, or went with its config entry
+            logger.info("shell hook unregistered (removed from config or allowlist): %s -> %s", event, command)
     return True
 
 
@@ -251,28 +258,45 @@ def _hook_specs(cfg: Optional[dict[str, Any]]) -> tuple[Optional[list[ShellHookS
     return _parse_hooks(cfg.get("hooks"))
 
 
-def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Optional[str], str, bool]:
+def _unapproved_effect(spec: ShellHookSpec) -> str:
+    return "its tool calls are blocked until it is approved (fail_closed)" if spec.fail_closed else "skipped"
+
+
+def _key(home_key: str, spec: ShellHookSpec, approved: bool = True) -> tuple[str, str, Optional[str], str, Optional[bool]]:
     # The mode is part of the identity: switching async_rewake re-registers the hook at the next sync.
-    return (home_key, spec.event, spec.matcher, spec.command, spec.async_rewake)
+    # ``None`` is the stand-in of a fail_closed guard that is not approved.
+    return (home_key, spec.event, spec.matcher, spec.command, spec.async_rewake if approved else None)
 
 
-def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[ShellHookSpec]:
-    """Register ``specs`` not yet wired for this home; caller holds ``_registered_lock``."""
+def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec], *, approved: bool = True) -> list[ShellHookSpec]:
+    """Register ``specs`` not yet wired for this home; caller holds ``_registered_lock``. ``approved=False``
+    wires, for each ``fail_closed`` guard among them, the stand-in that blocks instead of running it."""
     registered = []
     for spec in specs:
-        key = _key(home_key, spec)
-        if key in _registered:
+        key = _key(home_key, spec, approved)
+        if key in _registered or not (approved or spec.fail_closed):
             continue
-        callback = _make_callback(spec)
+        callback = (_make_callback(spec) if approved else
+                    _make_unapproved_callback(spec, lambda real=_key(home_key, spec): real in _registered))
         callback.shell_hook_key = key  # type: ignore[attr-defined]  # identifies it for sync_from_config
         manager._hooks.setdefault(spec.event, []).append(callback)
         _registered.add(key)
         registered.append(spec)
-        logger.info("shell hook registered: %s -> %s (matcher=%s, timeout=%ds, fail_closed=%s, async_rewake=%s)",
-                    spec.event, spec.command, spec.matcher, spec.timeout, spec.fail_closed, spec.async_rewake)
+        if approved:
+            logger.info("shell hook registered: %s -> %s (matcher=%s, timeout=%ds, fail_closed=%s, async_rewake=%s)",
+                        spec.event, spec.command, spec.matcher, spec.timeout, spec.fail_closed, spec.async_rewake)
     if any(spec.async_rewake for spec in registered):
         rewake.install_housekeeping(manager)
     return registered
+
+
+def _unwire(manager: Any, stale: set[tuple]) -> None:
+    """Unregister the hooks with these keys; caller holds ``_registered_lock``."""
+    _registered.difference_update(stale)
+    for event in {k[1] for k in stale}:
+        # Replaced, never edited in place: a concurrent invoke_hook keeps iterating the old list.
+        manager._hooks[event] = [cb for cb in manager._hooks.get(event, [])
+                                 if getattr(cb, "shell_hook_key", None) not in stale]
 
 
 def re_register_config_hooks() -> None:

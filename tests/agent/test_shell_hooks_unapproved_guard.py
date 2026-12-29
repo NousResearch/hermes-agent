@@ -1,0 +1,145 @@
+"""A ``fail_closed`` guard means "block the tool call when the guard cannot run". A guard nobody approved
+for the profile cannot run, so its tool calls are blocked until it is approved, without running it."""
+
+from __future__ import annotations
+
+import json
+import stat
+
+import pytest
+
+from agent import shell_hooks
+from agent.shell_hooks import registry
+from hermes_cli import plugins
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+pytestmark = pytest.mark.platforms("posix")  # the guard is a /bin/sh script
+
+
+def _guard(home, name="guard.sh"):
+    """A guard that leaves a marker when it runs and blocks with ``guard ran``."""
+    script = home / name
+    script.write_text(f'#!/bin/sh\ncat >/dev/null\ntouch "{home / "ran"}"\n'
+                      'echo "{\\"decision\\":\\"block\\",\\"reason\\":\\"guard ran\\"}"\n', encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return str(script)
+
+
+def _cfg(command, *, fail_closed=True, matcher="terminal"):
+    return {"hooks": {"pre_tool_call": [{"matcher": matcher, "command": command, "fail_closed": fail_closed}]}}
+
+
+def _approve(home, *commands):
+    approvals = {"approvals": [{"event": "pre_tool_call", "command": c} for c in commands]}
+    (home / "shell-hooks-allowlist.json").write_text(json.dumps(approvals), encoding="utf-8")
+
+
+def _blocks(tool_name="terminal"):
+    results = plugins.invoke_hook("pre_tool_call", tool_name=tool_name, args={"command": "ls"}, session_id="s")
+    return [r["message"] for r in results if isinstance(r, dict) and r.get("action") == "block"]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """The process's own profile home, no approvals yet."""
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(h))
+    for name in ("HERMES_ACCEPT_HOOKS", "HERMES_SAFE_MODE", "HERMES_IGNORE_USER_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(plugins.get_plugin_manager(), "_hooks", {})
+    shell_hooks.reset_for_tests()
+    yield h
+    shell_hooks.reset_for_tests()
+
+
+def test_a_process_that_cannot_ask_blocks_the_guards_tools_without_running_it(home, caplog):
+    command = _guard(home)
+    assert registry.register_from_config(_cfg(command)) == []
+    [message] = _blocks()
+    assert command in message and "not approved for this profile" in message and "--accept-hooks" in message
+    assert _blocks("web_search") == []  # the matcher still decides what the guard judges
+    assert not (home / "ran").exists()
+    assert "blocked until it is approved" in caplog.text
+
+
+def test_a_hook_that_is_not_fail_closed_is_still_only_skipped(home):
+    registry.register_from_config(_cfg(_guard(home), fail_closed=False))
+    assert _blocks() == []
+    assert not (home / "ran").exists()
+
+
+def test_the_gateway_blocks_until_the_guard_is_approved_then_runs_it(home):
+    command = _guard(home)
+    cfg = _cfg(command)
+    registry.sync_from_config(lambda: cfg)
+    registry.sync_from_config(lambda: cfg)  # idempotent
+    [message] = _blocks()
+    assert "not approved for this profile" in message
+    assert not (home / "ran").exists()
+    _approve(home, command)
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+    assert (home / "ran").exists()
+
+
+def test_a_revoked_guard_blocks_again(home):
+    command = _guard(home)
+    cfg = _cfg(command)
+    _approve(home, command)
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+    _approve(home)
+    registry.sync_from_config(lambda: cfg)
+    [message] = _blocks()
+    assert "not approved for this profile" in message
+
+
+def test_removing_the_unapproved_guard_from_the_config_frees_its_tools(home):
+    cfg = _cfg(_guard(home))
+    registry.sync_from_config(lambda: cfg)
+    assert len(_blocks()) == 1
+    registry.sync_from_config(lambda: {"hooks": {}, "model": "kept"})
+    assert _blocks() == []
+
+
+def test_an_approved_guard_keeps_running_while_the_allowlist_cannot_be_read(home):
+    command = _guard(home)
+    cfg = _cfg(command)
+    _approve(home, command)
+    registry.sync_from_config(lambda: cfg)
+    (home / "shell-hooks-allowlist.json").write_text("{half a file", encoding="utf-8")
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+
+
+@pytest.fixture
+def routed(tmp_path):
+    """Another profile's home, served by this process, with one unapproved fail-closed guard."""
+    h = tmp_path / "profiles" / "worker"
+    h.mkdir(parents=True)
+    entry = f"hooks:\n  pre_tool_call:\n    - matcher: terminal\n      command: {_guard(h)}\n      fail_closed: true\n"
+    (h / "config.yaml").write_text(entry, encoding="utf-8")
+    token = set_hermes_home_override(str(h))
+    try:
+        yield h
+    finally:
+        reset_hermes_home_override(token)
+        registry.reset_for_tests()
+
+
+def test_a_routed_profiles_unapproved_guard_blocks_and_gives_way_once_approved(routed):
+    [message] = _blocks()
+    assert "not approved for this profile" in message
+    assert not (routed / "ran").exists()
+    _approve(routed, str(routed / "guard.sh"))
+    assert _blocks() == ["guard ran"]
+
+
+def test_a_routed_profiles_block_outlives_an_entry_that_no_longer_parses(routed):
+    assert len(_blocks()) == 1
+    config = routed / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace("command: ", "comand: "), encoding="utf-8")
+    assert len(_blocks()) == 1
+    config.write_text("model: kept\n", encoding="utf-8")
+    assert _blocks() == []

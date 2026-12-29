@@ -6,8 +6,11 @@ name: jarvis
 x-app: &app
   build: .
   env_file: [{path: .env, required: false}]
-  environment: &env
+  environment:
     DATABASE_URL: postgres://jarvis:${POSTGRES_PASSWORD:-jarvis}@db:5432/jarvis?sslmode=disable
+    # The API and the worker both execute runs, so they need the same tools and files.
+    JARVIS_WORKSPACE: /workspace
+  volumes: ["${JARVIS_HOST_WORKSPACE:-workspace}:/workspace"]
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
@@ -42,11 +45,9 @@ services:
   worker:
     <<: *app
     entrypoint: ["/usr/local/bin/worker"]
-    environment:
-      <<: *env
-      JARVIS_WORKSPACE: ${JARVIS_CONTAINER_WORKSPACE:-}
     depends_on: {migrate: {condition: service_completed_successfully}}
     restart: unless-stopped
 
 volumes:
+  workspace:
   db:

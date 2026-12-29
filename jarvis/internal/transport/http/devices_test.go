@@ -54,11 +54,13 @@ func start(t *testing.T, c client, base, token string, drivers ...gateway.Driver
 	}()
 	stop = func() { cancel(); <-done }
 	t.Cleanup(stop)
-	name := drivers[0].Device().Name
+	want := drivers[0].Device()
 	until(t, "the gateway", func() bool {
 		var all struct{ Data []devices.Device }
 		c.do("GET", "/v1/devices", nil, 200, &all)
-		return slices.ContainsFunc(all.Data, func(d devices.Device) bool { return d.Name == name && d.SeenAt != nil })
+		return slices.ContainsFunc(all.Data, func(d devices.Device) bool {
+			return d.Name == want.Name && slices.Equal(d.Actions, want.Actions) && d.SeenAt != nil
+		})
 	})
 	return stop
 }

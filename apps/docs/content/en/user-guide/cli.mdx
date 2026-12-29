@@ -129,9 +129,12 @@ Safety guarantees (all modes, any age):
   live process whose working directory (or, on Linux, an open file) is inside
   the tree. Each tree is checked again right before it is archived or removed,
   and again after its archive is built; a tree that changed meanwhile is kept.
-- **Untracked-only scratch** (PR body drafts, notes) is archived to
-  `~/.hermes/archive/worktree-prune/` before its tree is removed — never
-  destroyed.
+- **Recover untracked scratch files** (PR drafts, notes). The default sweep
+  saves non-ignored files in the repository under `refs/hermes/archive/<tree>`.
+  From that repository, run `hermes worktree list` to find the archive name,
+  then `hermes worktree restore <name> --path <new-directory>` to recover the files.
+  If `hermes worktree prune` printed a directory under `archive/worktree-prune/`
+  in your profile instead, copy the files directly from that directory.
 - **Nothing irreproducible is deleted unarchived**: a tree is kept when it holds
   an embedded repository (even a gitignored one), a commit only a per-worktree
   ref (`refs/worktree/*`, `refs/bisect/*`) reaches, an untracked file over the

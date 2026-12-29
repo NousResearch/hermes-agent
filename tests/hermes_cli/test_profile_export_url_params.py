@@ -104,6 +104,12 @@ def test_text_file_url_loses_its_credential(export):
     'url = "https://api.example.test/v1?api_key=%{api_key}" % { api_key: key }',
     'curl "https://api.example.test/v1?access_token=1234567890%7C${APP_SECRET}&auth=admin%3A${API_PASSWORD}"',
     'url = f"https://api.example.test/v1?auth=Bearer%20{token}&signature=sha256%3D{digest}&token=Bearer%20%s" % value',
+    'url = (\n    "https://api.example.test/v1?api_key=application-" +\n    secret_value\n)',
+    'url = (\r\n    "https://api.example.test/v1?api_key=application-"\r\n    + secret_value\r\n)',
+    '$url = "https://api.example.test/v1?api_key=application-" .\n    $secret_value;',
+    "$url = 'https://api.example.test/v1?api_key=application-'.\n    $secret_value;",
+    "$url = 'https://api.example.test/v1?api_key=application-'\n    . $secret_value;",
+    'local url = "https://api.example.test/v1?api_key=application-" ..\n  secret_value',
 ])
 def test_templates_and_public_parameters_stay_as_written(export, line):
     assert export({"scripts/run.txt": line + "\n"})["scripts/run.txt"] == line + "\n"
@@ -178,6 +184,11 @@ def test_what_surrounds_a_credential_stays(export, line):
     ("flow: {url: https://a.example.test/?password=P4ss{word}12}", "P4ss{word}12"),
     ('curl "https://a.example.test/?api_key=abc-defghij-" "$next"', "abc-defghij-"),
     ('url = "https://a.example.test/?api_key=abc-defghij-"\n+ other', "abc-defghij-"),
+    ('open "https://a.example.test/?api_key=abc-defghij-".\nThen sign in', "abc-defghij-"),
+    ('pip install --index-url "https://a.example.test/?token=abc-defghij-" .\npytest -q', "abc-defghij-"),
+    ('open "https://a.example.test/?token=abc-defghij-".\n\n$ npm install', "abc-defghij-"),
+    ('  curl "https://a.example.test/?token=abc-defghij-"\n  . venv/bin/activate', "abc-defghij-"),
+    ('url = ("https://a.example.test/?api_key=abc-defghij-" +\n       "&page=2")', "abc-defghij-"),
 ])
 def test_text_behind_a_value_makes_it_no_template(export, line, value):
     assert export({"notes.txt": line + "\n"})["notes.txt"] == line.replace(value, "***") + "\n"

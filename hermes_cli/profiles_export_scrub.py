@@ -105,7 +105,10 @@ _PLACEHOLDER_RE = re.compile(
     r"|YOUR(?:[_-][A-Z0-9]+)+[_-](?:KEY|TOKEN|SECRET|PASSWORD)"
     r"|(?i:(?:your|the|api|app|access|auth|client|bearer|secret|token|key|password|here|replace|insert|me|v\d)[_-]?)+")
 _JOINED_PREFIX_RE = re.compile(r"[A-Za-z]+\d{0,2}(?:[-_.:][A-Za-z]+\d{0,2})*(?:[-_.:]|%20)")
-_JOIN_RE = re.compile(r"[\"'`](?:[ \t]*(?:\+|\.\.?)[ \t]*[A-Za-z_$(]|[\"']?\$)")  # ``"…?api_key=application-" + key``
+# ``"…?api_key=application-" + key``, also with the line broken behind the operator or, indented, before it. Across a
+# line a ``.`` joins only a ``$variable``: it also ends a sentence, and ``pip install … .`` names a directory.
+_JOIN_RE = re.compile(r"[\"'`](?:[ \t]*(?:\+|\.\.?)[ \t]*[A-Za-z_$(]|[\"']?\$"
+                      r"|[ \t]*(?:\n[ \t]+)?(?:(?:\+|\.\.)\s*[A-Za-z_$(]|\.\s*\$\S))")
 _REPLACED_WORD_RE = re.compile(r"\.replace(?:All)?\(\s*([\"'`])([^\"'`\n]+)\1\s*,(?!\s*[\"'])")  # by a variable
 _PAGE_PARAM_RE = re.compile(r"(?:next|prev|previous)?[_-]?page[_-]?token|continuation[_-]?token", re.IGNORECASE)
 

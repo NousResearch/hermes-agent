@@ -387,7 +387,7 @@ class TestSyncBackSecurity:
                 {
                     "host_path": str(skill),
                     "container_path": f"{container_base}/skills/skill.py",
-                    "skill_path": "skill.py",
+                    "skill_path": "skill.py", "upload_only": False,
                 }
             ],
         )

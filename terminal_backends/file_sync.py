@@ -62,11 +62,13 @@ class SyncEntry:
     """One file to sync: *host_path* uploads to *remote_path*. *skill_path* is the file's POSIX path
     inside its skill root for a skills-upload entry and None for credential and cache files: recorded
     at enumeration so sync-back never re-derives provenance from path shapes or from skill roots
-    re-read after the snapshot. Transports still receive plain ``(host_path, remote_path)`` pairs."""
+    re-read after the snapshot. *upload_only* marks a file of an external or project skill: sync-back
+    never writes there. Transports still receive plain ``(host_path, remote_path)`` pairs."""
 
     host_path: str
     remote_path: str
     skill_path: str | None = None
+    upload_only: bool = False
 
 
 GetFilesFn = Callable[[], list[SyncEntry]]
@@ -178,7 +180,9 @@ def iter_sync_files(container_base: str = "/root/.hermes") -> list[SyncEntry]:
         SyncEntry(entry["host_path"], entry["container_path"].replace("/root/.hermes", container_base, 1))
         for entry in get_credential_file_mounts()]
     files += [
-        SyncEntry(entry["host_path"], entry["container_path"], entry["skill_path"])
+        SyncEntry(entry["host_path"], entry["container_path"], entry["skill_path"],
+                  # Absent while a process still holds the credential_files module of the release it started with.
+                  entry.get("upload_only", False))
         for entry in iter_skills_files(container_base=container_base)]
     files += [
         SyncEntry(entry["host_path"], entry["container_path"])
@@ -553,6 +557,11 @@ class FileSyncManager:
             return 0
         host_path = destination.host_path
 
+        if destination.upload_only:
+            logger.warning("sync_back: the remote copy of %s differs and is not copied back: %s is in an external "
+                           "or project skill directory", remote_path, host_path)
+            return 0
+
         if _is_pruned_skill_path(destination.skill_path):
             logger.debug("sync_back: skipping %s (a skill tree the upload prunes)", remote_path)
             return 0
@@ -598,7 +607,7 @@ class FileSyncManager:
                 relative = remote_path[len(remote_dir) + 1:]
                 skill_path = (None if entry.skill_path is None
                               else posixpath.join(posixpath.dirname(entry.skill_path), relative))
-                return SyncEntry(str(Path(entry.host_path).parent / relative), remote_path, skill_path)
+                return SyncEntry(str(Path(entry.host_path).parent / relative), remote_path, skill_path, entry.upload_only)
         return None
 
     @staticmethod

@@ -33,6 +33,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.compaction.stubs import _unwrapped
 from persistence.conversation.messages import ConversationRequest
 from persistence.core.errors import TurnLeaseLost
 from session_rules.tool_result_order import order_tool_results_by_call
@@ -53,19 +54,20 @@ def _calls(*names):
             for n in names]
 
 
-def _fresh_tool_rows(home: Path, session_id: str) -> list[tuple[str, str]]:
-    """Raw stored tool rows: a fresh read-only connection, id (write) order."""
+def _fresh_tool_rows(home: Path, session_id: str, show=_unwrapped) -> list[tuple[str, str]]:
+    """Stored tool rows: a fresh read-only connection, id (write) order. *show* reads the tool's own text out of
+    the untrusted-data block these web results sit in; ``str`` keeps the row as stored."""
     conn = sqlite3.connect(f"file:{home / 'state.db'}?mode=ro", uri=True)
     try:
-        return [tuple(row) for row in conn.execute(
+        return [(call_id, show(content)) for call_id, content in conn.execute(
             "SELECT tool_call_id, content FROM messages WHERE session_id = ? AND role = 'tool' AND active = 1 "
             "ORDER BY id", (session_id,))]
     finally:
         conn.close()
 
 
-def _live_tool_rows(messages) -> list[tuple[str, str]]:
-    return [(m["tool_call_id"], m["content"]) for m in messages if m.get("role") == "tool"]
+def _live_tool_rows(messages, show=_unwrapped) -> list[tuple[str, str]]:
+    return [(m["tool_call_id"], show(m["content"])) for m in messages if m.get("role") == "tool"]
 
 
 class _Batch:
@@ -216,7 +218,7 @@ def _identical_batch(tmp_path, name, *, parked, spill=lambda **kw: kw["content"]
     with _Batch(agent, messages, calls=calls, parked=parked, result=lambda _cid: _SAME, spill=spill) as batch:
         wait_until(lambda: _fresh_tool_rows(home, name), what="the first result durable")
         batch.finish()
-    return _live_tool_rows(messages), sorted(_fresh_tool_rows(home, name))
+    return _live_tool_rows(messages, show=str), sorted(_fresh_tool_rows(home, name, show=str))
 
 
 def test_a_duplicate_that_finished_ahead_reads_as_it_would_in_call_order(tmp_path):
@@ -333,13 +335,13 @@ def test_a_connector_batch_rebuilt_after_finishing_ahead_keeps_its_untrusted_dat
         wait_until(lambda: _fresh_tool_rows(tmp_path, "connector-ahead"), what="C durable")
         batch.finish()
 
-    live = _live_tool_rows(messages)
+    live = _live_tool_rows(messages, show=str)
     assert [call_id for call_id, _ in live] == ["call_A", "call_B", "call_C"]
     assert live[2][1] != live[0][1], "the guardrail never changed C's row"
     for _call_id, content in live:
         assert content.startswith('<untrusted_tool_result source="connectors__artifacts__READ">')
         assert content.count("</untrusted_tool_result>") == 1 and content.endswith("</untrusted_tool_result>")
-    assert sorted(_fresh_tool_rows(tmp_path, "connector-ahead")) == sorted(live)
+    assert sorted(_fresh_tool_rows(tmp_path, "connector-ahead", show=str)) == sorted(live)
 
 
 def test_a_session_row_lost_mid_batch_is_recreated_with_the_result_that_finished_ahead(tmp_path):

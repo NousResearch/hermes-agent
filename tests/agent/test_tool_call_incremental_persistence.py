@@ -37,6 +37,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.compaction.stubs import _unwrapped
 from agent.tool_dispatch_helpers import make_tool_result_message
 from agent.agent_runtime_helpers import sanitize_api_messages
 from agent.tool_executor import execute_tool_calls_segmented
@@ -927,7 +928,7 @@ def test_tool_result_is_durable_before_ui_completion_on_abnormal_exit(
     durable = _durable_messages(db_path, session_id)
     assert [message["role"] for message in durable] == expected_roles
     assert durable[2]["tool_call_id"] == "visible-call"
-    assert durable[2]["content"] == "repository result"
+    assert _unwrapped(durable[2]["content"]) == "repository result"
 
 
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.compaction.stubs import _unwrapped
 from run_agent import AIAgent
 
 
@@ -94,4 +95,4 @@ def test_malformed_arguments_are_rejected_without_blocking_valid_sibling(
 
     assert '"error": "Invalid tool arguments"' in messages[0]["content"]
     assert "JSON object" in messages[0]["content"]
-    assert json.loads(messages[1]["content"]) == {"ok": "valid"}
+    assert json.loads(_unwrapped(messages[1]["content"])) == {"ok": "valid"}

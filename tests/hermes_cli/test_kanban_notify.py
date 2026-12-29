@@ -875,10 +875,14 @@ async def test_credential_named_artifacts_stay_on_the_board(kanban_home, tmp_pat
     assert len(stored) == len(withheld) + len(ordinary)
     assert "auth_1.json" in stored
 
-    adapter = MagicMock(extract_local_files=BasePlatformAdapter.extract_local_files, send_document=AsyncMock())
+    adapter = MagicMock(extract_local_files=BasePlatformAdapter.extract_local_files, send_document=AsyncMock(),
+                        send=AsyncMock(side_effect=RuntimeError("chat is busy")))  # must not stop the uploads
     await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
-        None, adapter=adapter, chat_id="chat1", metadata={}, event_payload=event.payload, task=None)
+        None, adapter=adapter, chat_id="chat1", metadata={"thread_id": "7"}, event_payload=event.payload, task=None)
 
+    adapter.send.assert_awaited_once()  # one notice, in the card's thread, that names no file
+    assert adapter.send.await_args.args[0] == "chat1" and adapter.send.await_args.kwargs == {"metadata": {"thread_id": "7"}}
+    assert not any(Path(name).name in adapter.send.await_args.args[1] for name in withheld)
     uploaded = {Path(call.kwargs["file_path"]).name for call in adapter.send_document.await_args_list}
     assert uploaded == set(ordinary)
     skipped = [r.getMessage() for r in caplog.records if "not uploading" in r.getMessage()]
@@ -920,6 +924,11 @@ async def test_attached_dotfiles_are_judged_by_their_dotted_name(kanban_home, tm
     uploaded = [Path(call.kwargs["file_path"]) for call in adapter.send_document.await_args_list]
     sent = sorted([*elsewhere, *(Path(attached[0]).parent / name.lstrip(".") for name in ordinary)])
     assert sorted(uploaded) == sent
+    adapter.send.assert_awaited_once()
+
+    adapter.send.reset_mock()  # nothing withheld, no notice
+    await deliver(None, adapter=adapter, chat_id="chat1", metadata={}, event_payload={"artifacts": [*map(str, sent)]}, task=None)
+    adapter.send.assert_not_awaited()
 
     adapter.send_document.reset_mock()  # without the filter nothing is sent
     monkeypatch.setitem(sys.modules, "gateway.kanban.artifacts", None)

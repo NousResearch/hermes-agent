@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.i18n import t
 from gateway.kanban_watchers_common import (
     _acquire_singleton_lock,
     _kanban_dispatch_allowed,
@@ -154,7 +155,8 @@ class GatewayKanbanWatchersMixin:
         ``event_payload['summary']``, then ``task.result`` (legacy). Paths are
         deduplicated, missing files are skipped (may be mentioned for
         reference only), and upload errors are logged, never raised. Files named
-        like credentials are logged and not sent: the chat may have other readers.
+        like credentials are logged and not sent: the chat may have other readers. It
+        is told that files are missing, not which.
         """
         raw_paths: list[str] = []
         prose_paths: list[str] = []
@@ -184,8 +186,13 @@ class GatewayKanbanWatchersMixin:
         # import here sends nothing.
         from gateway.kanban.artifacts import without_credential_files
         from gateway.platforms.base import BasePlatformAdapter
-        candidates = await asyncio.to_thread(without_credential_files, candidates)
-        candidates = BasePlatformAdapter.filter_local_delivery_paths(candidates)
+        allowed = await asyncio.to_thread(without_credential_files, candidates)
+        if len(allowed) < len(candidates):
+            try:
+                await adapter.send(chat_id, t("gateway.kanban.ping.withheld_files"), metadata=metadata)
+            except Exception:  # health: allow BLE001 -- adapters raise their own errors; the other files must still go out
+                logger.warning("kanban notifier: withheld-files notice failed", exc_info=True)
+        candidates = BasePlatformAdapter.filter_local_delivery_paths(allowed)
         if not candidates:
             return
 

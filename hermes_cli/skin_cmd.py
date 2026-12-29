@@ -9,12 +9,11 @@ from __future__ import annotations
 from typing import Any
 
 import argparse
-import os
 import re
 import sys
 from pathlib import Path
 
-from hermes_constants import display_hermes_home, get_hermes_home
+from hermes_constants import display_hermes_home, get_hermes_home, mkdir_under_hermes_home
 
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -35,6 +34,21 @@ def _use(name: str) -> None:
     config_command(argparse.Namespace(config_command="set", key="display.skin", value=name, force=True))
 
 
+def _claim_fork(name: str) -> tuple[str, Path]:
+    """Create the first free ``<name>-custom[-N].yaml``, empty, and return its skin name and path. A fork saved
+    earlier is kept. ``x`` makes check and creation one step, so two runs never share a name, and it refuses a
+    broken link (the write would follow it)."""
+    target, number = f"{name}-custom", 2
+    mkdir_under_hermes_home((_skins_dir() / target).parent)
+    while True:
+        path = _skins_dir() / f"{target}.yaml"
+        try:
+            path.open("x").close()
+            return target, path
+        except FileExistsError:
+            target, number = f"{name}-custom-{number}", number + 1
+
+
 def _skin_set(key: str, value: str, skin: str | None) -> int:
     import hermes_yaml as yaml
     if not _HEX_RE.match(value):
@@ -49,14 +63,14 @@ def _skin_set(key: str, value: str, skin: str | None) -> int:
         target = name
     else:
         # Built-in (or missing): fork into an editable copy that keeps its full palette, under a
-        # fresh name so the built-in stays intact for revert. A fork saved earlier is kept too: take the
-        # next free name (lexists: the write would follow a broken link).
+        # fresh name so the built-in stays intact for revert.
+        from hermes_cli.config import is_managed, managed_error
         from hermes_cli.skin_engine import load_skin
+        if is_managed():  # _use would only print this and return, leaving an unused fork per run
+            managed_error("set configuration values")
+            return 1
         resolved = load_skin(name)
-        target, number = f"{name}-custom", 2
-        while os.path.lexists(_skins_dir() / f"{target}.yaml"):
-            target, number = f"{name}-custom-{number}", number + 1
-        path = _skins_dir() / f"{target}.yaml"
+        target, path = _claim_fork(name)
         data: dict[str, Any] = {"name": target, "description": f"{name} + custom {key}",
                                 "colors": dict(resolved.colors), "branding": dict(resolved.branding),
                                 "tool_prefix": resolved.tool_prefix}
@@ -68,9 +82,14 @@ def _skin_set(key: str, value: str, skin: str | None) -> int:
     # permanently lose the palette on the next set.
     # See #51356.
     from utils import atomic_yaml_write
-    atomic_yaml_write(path, data, sort_keys=False)
-    if target != name:
-        _use(target)
+    try:
+        atomic_yaml_write(path, data, sort_keys=False)
+        if target != name:
+            _use(target)
+    except BaseException:  # config_command exits when display.skin is pinned or the write is refused
+        if target != name and _active_skin() != target:
+            path.unlink(missing_ok=True)
+        raise
     print(f"✓ {key} = {value} in {display_hermes_home()}/skins/{target}.yaml (live within ~1s)")
     return 0
 

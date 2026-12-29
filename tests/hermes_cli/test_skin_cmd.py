@@ -5,11 +5,16 @@ The whole point is that changing one token never disturbs the rest of the look
 """
 
 import os
+from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 import hermes_yaml as yaml
+import utils
 
-from hermes_cli import skin_cmd
+from hermes_cli import managed_scope, skin_cmd
+from hermes_cli.config import ConfigWriteError, ensure_hermes_home
 from hermes_constants import get_hermes_home
 
 
@@ -87,6 +92,82 @@ def test_set_does_not_fork_through_a_broken_link():
 
     assert not missing.exists()
     assert skin_cmd._active_skin() == "default-custom-3"
+
+
+def _refuse_package_managed(monkeypatch, tmp_path):
+    ensure_hermes_home()  # a package-managed install finds its folders ready-made
+    monkeypatch.setenv("HERMES_MANAGED", "nixos")
+
+
+def _refuse_pinned(monkeypatch, tmp_path):
+    (tmp_path / "pinned").mkdir()
+    (tmp_path / "pinned" / "config.yaml").write_text("display:\n  skin: mono\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path / "pinned"))
+    managed_scope.invalidate_managed_cache()
+
+
+def _refuse_write(monkeypatch, tmp_path):
+    def _raise(*_args, **_kwargs):
+        raise ConfigWriteError("refused")
+    monkeypatch.setattr("hermes_cli.config._write_user_config", _raise)
+
+
+@pytest.mark.parametrize("refuse", [_refuse_package_managed, _refuse_pinned, _refuse_write])
+def test_set_leaves_no_fork_when_the_skin_cannot_be_activated(refuse, monkeypatch, tmp_path, capsys):
+    saved = _skins() / "default-custom.yaml"
+    saved.write_text("name: default-custom\n", encoding="utf-8")
+    _activate("default")
+    refuse(monkeypatch, tmp_path)
+
+    for _run in range(2):
+        with pytest.raises(SystemExit) as stopped:
+            skin_cmd.skin_command(Namespace(skin_command="set", key="ui_tool", value="#00FFFF", skin=None))
+        assert stopped.value.code == 1
+
+    out = capsys.readouterr()
+    assert out.err and "✓" not in out.out
+    assert [p.name for p in _skins().iterdir()] == ["default-custom.yaml"]
+    assert saved.read_text(encoding="utf-8") == "name: default-custom\n"
+
+
+def test_set_keeps_a_fork_that_became_active_before_the_failure(monkeypatch):
+    """Output into a closed pipe fails after display.skin was saved: removing the file would lose the colour."""
+    _activate("default")
+    use = skin_cmd._use
+
+    def _use_then_fail(name):
+        use(name)
+        raise BrokenPipeError
+    monkeypatch.setattr(skin_cmd, "_use", _use_then_fail)
+
+    with pytest.raises(BrokenPipeError):
+        skin_cmd._skin_set("ui_tool", "#00FFFF", None)
+
+    assert skin_cmd._active_skin() == "default-custom"
+    data = yaml.safe_load((_skins() / "default-custom.yaml").read_text(encoding="utf-8"))
+    assert data["colors"]["ui_tool"] == "#00FFFF"
+
+
+def test_simultaneous_sets_keep_both_forks(monkeypatch):
+    """Both runs have picked their name before either writes its palette."""
+    _activate("default")
+    picked = Barrier(2, timeout=30)
+    write = utils.atomic_yaml_write
+
+    def _write_once_both_picked(path, data, **kwargs):
+        picked.wait()
+        write(path, data, **kwargs)
+    monkeypatch.setattr(utils, "atomic_yaml_write", _write_once_both_picked)
+    monkeypatch.setattr(skin_cmd, "_use", lambda _name: None)
+
+    colors = ["#010203", "#040506"]
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(lambda c: skin_cmd._skin_set("ui_tool", c, "default"), colors)) == [0, 0]
+
+    forks = {p.stem: yaml.safe_load(p.read_text(encoding="utf-8")) for p in _skins().iterdir()}
+    assert sorted(forks) == ["default-custom", "default-custom-2"]
+    assert all(data["name"] == stem for stem, data in forks.items())
+    assert sorted(data["colors"]["ui_tool"] for data in forks.values()) == colors
 
 
 def test_set_rejects_non_hex():

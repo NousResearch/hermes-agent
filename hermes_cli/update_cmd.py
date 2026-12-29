@@ -1929,14 +1929,8 @@ def _cmd_update_impl(args, gateway_mode: bool):
             fetch_args = ["fetch", "--no-tags", "origin", target_ref]
         else:
             fetch_args = ["fetch", "origin", _check.tracking_refspec("origin", branch)]
-        from hermes_cli.gitlock import fetch_with_partial_clone_recovery, is_partial_clone_pack_objects_crash
-        # Marking the unmarked packs clears the git 2.53+ partial-clone pack-objects crash (#124272).
-        if fetch_args is None:
-            fetch_result = subprocess.CompletedProcess([], 0)
-        else:
-            print("→ Fetching updates...")
-            fetch_result = fetch_with_partial_clone_recovery(
-                lambda gc, a: _git_run(gc, a, network=True), git_cmd, fetch_args, _m().PROJECT_ROOT)
+        from hermes_cli.gitlock import is_partial_clone_pack_objects_crash
+        fetch_result = _check.fetch_apply_target(git_cmd, _m().PROJECT_ROOT, fetch_args, completion_request)
         if fetch_result.returncode != 0:
             if is_partial_clone_pack_objects_crash(fetch_result.stderr or ""):
                 print("✗ git still crashed after marking this checkout's packs. See 'Fetch fails with"
@@ -1947,7 +1941,6 @@ def _cmd_update_impl(args, gateway_mode: bool):
             _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
             sys.exit(1)
 
-        _check.fetch_release_tag(git_cmd, _m().PROJECT_ROOT, completion_request)
         current_branch = _current_branch_name(git_cmd, check=True)
         _commit.record_run_start(git_cmd, _m().PROJECT_ROOT)
         held_message = None

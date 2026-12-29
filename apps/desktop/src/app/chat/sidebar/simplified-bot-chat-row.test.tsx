@@ -9,6 +9,7 @@ import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
+import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { $sessionTiles } from '@/store/session-states'
 
 import { SimplifiedBotChatRow } from './simplified-bot-chat-row'
@@ -28,7 +29,10 @@ const agent = {
 const botMode = (status: PluginStatus) =>
   $pluginRecords.set({ 'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status } })
 
-beforeEach(() => botMode('loaded'))
+beforeEach(() => {
+  botMode('loaded')
+  _resetUserSessionOpenForTests()
+})
 
 afterEach(() => {
   cleanup()
@@ -57,6 +61,18 @@ it('only opens on click and preserves the exact gateway and target profile', () 
     // A failed open's toast names the agent as this row does.
     { label: 'Alpha' }
   )
+})
+
+it('records an agent tap as an explicit open so the narrow Chats drawer can dismiss', () => {
+  render(<SimplifiedBotChatRow agent={agent} />)
+  const before = $userSessionOpenRevision.get()
+  fireEvent.click(screen.getByRole('button', { name: 'Alpha' }))
+
+  // A Bot Chat that is already open is fronted inside Bot Mode, never through
+  // openSession, so the row itself has to record the user's open: the shell
+  // folds the narrow drawer on this revision.
+  expect($userSessionOpenRevision.get()).toBeGreaterThan(before)
+  expect(openRosterBot).toHaveBeenCalledTimes(1)
 })
 
 it('shows progress and selection only on the matching owner and focused canonical chat', () => {

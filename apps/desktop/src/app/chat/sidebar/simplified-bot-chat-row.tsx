@@ -17,6 +17,7 @@ import { ID as BOT_MODE_ID } from '@/plugins/hermes-bots/shared'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $sessionTiles } from '@/store/session-states'
 
 import { startSimplifiedAgentSession } from './simplified-new-session-model'
@@ -133,6 +134,10 @@ export function SimplifiedBotChatRow({
           if (onOpen) {
             onOpen()
           } else if (botMode) {
+            // A bot row opens its chat the way a session row does, but through
+            // Bot Mode's own door. Record the explicit open so the narrow Chats
+            // drawer dismisses even when that chat is already on screen.
+            noteUserSessionOpen()
             // The toast names the agent as this row does, never by another name the roster holds.
             void openRosterBot(bot, { label: agent.label })
           } else {

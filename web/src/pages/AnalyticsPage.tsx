@@ -24,6 +24,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@nous-research/ui/ui/c
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { useI18n } from "@/i18n";
 import { PluginSlot } from "@/plugins";
+import { errorMessage } from "@/lib/api-error";
 
 const PERIODS = [
   { label: "7d", days: 7 },
@@ -433,7 +434,7 @@ export default function AnalyticsPage() {
     api
       .getAnalytics(days)
       .then(setData)
-      .catch((err) => setError(String(err)))
+      .catch((err) => setError(errorMessage(err)))
       .finally(() => setLoading(false));
   }, [days, showTokens]);
 
@@ -493,7 +494,7 @@ export default function AnalyticsPage() {
                 Token analytics hidden
               </h2>
               <p>
-                The token, cost, and per-day analytics on this page are a
+                The token and per-day analytics on this page are a
                 local debug estimate. They only count successful main-agent
                 responses with a usable <span className="font-mono">usage</span>{" "}
                 block, and silently exclude auxiliary calls (context

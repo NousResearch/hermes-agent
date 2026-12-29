@@ -4864,6 +4864,7 @@ export const zhOverrides = {
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在分析工具输出',
       continuingWithModel: model => `正在使用 ${model} 继续`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '后台任务完成后将自动继续' : `${count} 个后台任务完成后将自动继续`,
       thinking: '思考中',

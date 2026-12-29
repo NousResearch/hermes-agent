@@ -5473,6 +5473,7 @@ export const frOverrides = {
       stillThinking: 'Toujours en réflexion',
       reviewingToolOutput: 'Analyse de la sortie de l’outil',
       continuingWithModel: model => `Reprise avec ${model}`,
+      finishingUp: 'Finalisation',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Reprendra une fois la tâche en arrière-plan terminée'

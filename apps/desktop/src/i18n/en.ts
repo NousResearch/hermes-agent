@@ -4959,6 +4959,7 @@ export const en: Translations = {
       stillThinking: 'Still thinking',
       reviewingToolOutput: 'Reviewing tool output',
       continuingWithModel: model => `Continuing with ${model}`,
+      finishingUp: 'Finishing up',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Will resume when the background task finishes'

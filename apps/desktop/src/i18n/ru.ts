@@ -4154,6 +4154,7 @@ export const ruOverrides = {
       stillThinking: 'Всё ещё думает',
       reviewingToolOutput: 'Обработка вывода инструмента',
       continuingWithModel: model => `Продолжение с ${model}`,
+      finishingUp: 'Завершение',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Продолжится, когда фоновая задача завершится'

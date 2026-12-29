@@ -4412,6 +4412,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stillThinking: string
       reviewingToolOutput: string
       continuingWithModel: (model: string) => string
+      finishingUp: string
       resumeWhenBackgroundDone: (count: number) => string
       thinking: string
       thought: string

@@ -143,10 +143,11 @@ export const SUSTAINED_WAIT_S = 25
 /** Seconds before any unnamed wait acknowledges that the model is taking longer than usual. */
 export const LONG_WAIT_S = 45
 
-export type WaitPhaseKind = 'after-tool' | 'gap' | 'hidden-thinking' | 'ttft'
+export type WaitPhaseKind = 'after-tool' | 'finishing' | 'gap' | 'hidden-thinking' | 'ttft'
 
 export interface WaitStatusCopy {
   continuingWithModel: (model: string) => string
+  finishingUp: string
   responseContinuing: string
   reviewingToolOutput: string
   stillThinking: string
@@ -190,6 +191,11 @@ export function resolveWaitStatus(opts: {
 }): { label: string; prolonged: boolean } {
   const { copy, elapsed, kind, modelName } = opts
   const prolonged = elapsed >= LONG_WAIT_S
+
+  // The answer is on screen, so the model is not what is slow, however long this takes.
+  if (kind === 'finishing') {
+    return { label: copy.finishingUp, prolonged: false }
+  }
 
   if (kind === 'hidden-thinking') {
     return {

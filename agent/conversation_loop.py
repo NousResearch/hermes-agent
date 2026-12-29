@@ -1579,6 +1579,9 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
 
 def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
     """Post-loop finalization (agent/turn_finalizer.finalize_turn) fed from the loop state."""
+    # Without an answer the finalizer may still ask the model for a summary, so nothing is announced.
+    if s.final_response and not s.interrupted:
+        agent._fire_turn_finishing()
     return finalize_turn(agent, **{
         name: getattr(s, name)
         for name in inspect.signature(finalize_turn).parameters if name != "agent"

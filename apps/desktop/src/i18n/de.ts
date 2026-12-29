@@ -5462,6 +5462,7 @@ export const deOverrides = {
       stillThinking: 'Denkt weiter nach',
       reviewingToolOutput: 'Tool-Ausgabe wird geprüft',
       continuingWithModel: model => `Weiter mit ${model}`,
+      finishingUp: 'Wird abgeschlossen',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Wird fortgesetzt, wenn die Hintergrundaufgabe endet'

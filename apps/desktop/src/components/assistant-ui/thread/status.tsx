@@ -31,7 +31,7 @@ import { sessionCompacting } from '@/store/compaction'
 import { $hudMode } from '@/store/hud'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput, sessionComputerUseApprovalPending } from '@/store/prompts'
-import { parseModelLoadWait, sessionModelThinking, sessionProviderWait } from '@/store/provider-wait'
+import { parseModelLoadWait, sessionFinishing, sessionModelThinking, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -206,6 +206,7 @@ function useThreadSessionStatus() {
   const drafting = useStore(useMemo(() => sessionDraftingTool(sessionId), [sessionId]))
   const providerWait = useStore(useMemo(() => sessionProviderWait(sessionId), [sessionId]))
   const modelThinking = useStore(useMemo(() => sessionModelThinking(sessionId), [sessionId]))
+  const finishing = useStore(useMemo(() => sessionFinishing(sessionId), [sessionId]))
   // A pending clarify / approval / sudo / secret means the turn is paused on the
   // user, not working — so don't resurrect the "thinking" timer while they
   // decide (matches the pet's awaitingInput pose taking priority over busy).
@@ -216,6 +217,7 @@ function useThreadSessionStatus() {
     busy,
     compacting,
     drafting,
+    finishing,
     modelThinking,
     providerWait,
     // Epoch ms this surface's turn began, or undefined between turns. The
@@ -477,8 +479,8 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
   )
 }
 
-const gapKind = (modelThinking: boolean, afterTool: boolean): WaitPhaseKind =>
-  modelThinking ? 'hidden-thinking' : afterTool ? 'after-tool' : 'gap'
+const gapKind = (finishing: boolean, modelThinking: boolean, afterTool: boolean): WaitPhaseKind =>
+  finishing ? 'finishing' : modelThinking ? 'hidden-thinking' : afterTool ? 'after-tool' : 'gap'
 
 // Tail activity row. The pre-first-token spinner goes away once content flows,
 // but a turn keeps working through gaps it produces nothing during — between
@@ -506,7 +508,7 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // timer read "quiet for 12s" rather than the age of this component, which is
   // the whole turn so far.
   const [quietSince, setQuietSince] = useState<number | undefined>(undefined)
-  const { awaitingInput, busy, compacting, drafting, modelThinking, providerWait, turnStartedAt } =
+  const { awaitingInput, busy, compacting, drafting, finishing, modelThinking, providerWait, turnStartedAt } =
     useThreadSessionStatus()
 
   const hint = useStatusHint(compacting, drafting, providerWait)
@@ -590,7 +592,7 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
       hint={hint}
       localLoad={localLoad}
       modelName={modelName}
-      waitKind={gapKind(modelThinking, afterTool)}
+      waitKind={gapKind(finishing, modelThinking, afterTool)}
     />
   )
 }

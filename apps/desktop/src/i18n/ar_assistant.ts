@@ -54,6 +54,7 @@ export const arAssistant = {
       stillThinking: 'ما زال يفكّر',
       reviewingToolOutput: 'مراجعة مخرجات الأداة',
       continuingWithModel: model => `المتابعة مع ${model}`,
+      finishingUp: 'جارٍ الإنهاء',
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
       thinking: 'يفكر...',

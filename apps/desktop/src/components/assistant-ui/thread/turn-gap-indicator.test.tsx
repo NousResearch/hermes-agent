@@ -10,6 +10,7 @@ import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
+import { $finishingSessions, setSessionFinishing } from '@/store/provider-wait'
 import { $activeSessionId, $busy, $messages, $turnStartedAt } from '@/store/session'
 import { $draftingToolSessions, setSessionDraftingTool } from '@/store/tool-drafting'
 
@@ -79,6 +80,7 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
     $turnStartedAt.set(null)
     $busy.set(false)
     $draftingToolSessions.set({})
+    $finishingSessions.set({})
     __resetElapsedTimerRegistryForTests()
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -189,6 +191,28 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
 
     void act(() => vi.advanceTimersByTime(200))
     expect(container.querySelector('[data-slot="aui_turn-activity"]')).not.toBeNull()
+  })
+
+  it('says it is finishing up, not continuing, once the model has answered', () => {
+    const answered = [userMessage('u1', 'hi'), assistant('a1', [{ type: 'text', text: 'Done.' }], true)]
+    const { container } = render(<Harness messages={answered} />)
+    const status = () => container.querySelector('[data-slot="aui_turn-activity"]')
+
+    // An older gateway never says so: its wait reads as it always has.
+    void act(() => vi.advanceTimersByTime(2_100))
+    const row = status()
+    expect(row?.getAttribute('aria-label')).toBe('Continuing…')
+
+    act(() => setSessionFinishing(sessionId, true))
+    expect(row?.getAttribute('aria-label')).toBe('Finishing up')
+    expect(status()).toBe(row)
+    // Only the words change: the session still counts as working.
+    expect($busy.get()).toBe(true)
+
+    // However long a hook takes, the wait is not the model's.
+    void act(() => vi.advanceTimersByTime(60_000))
+    expect(row?.getAttribute('aria-label')).toBe('Finishing up')
+    expect(row?.hasAttribute('data-prolonged')).toBe(false)
   })
 
   it('seats the live row as the tool card’s direct next sibling', async () => {

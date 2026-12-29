@@ -54,6 +54,7 @@ export const zhHantAssistant = {
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在檢視工具輸出',
       continuingWithModel: model => `正在使用 ${model} 繼續`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '背景工作完成後將自動繼續' : `${count} 個背景工作完成後將自動繼續`,
       thinking: '思考中',

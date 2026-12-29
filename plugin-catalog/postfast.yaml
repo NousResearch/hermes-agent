@@ -1,0 +1,19 @@
+name: postfast
+title: PostFast
+repo: https://github.com/peturgeorgievv-factory/postfast-mcp
+sha: 4d8a7f270ef1426814bce4b9684d6074502cc124
+subdir: plugins/hermes
+version: "1.0.0"
+description: "Plan, schedule and approve social media posts on Instagram, TikTok, Facebook, YouTube, LinkedIn, X, Threads, Pinterest, Bluesky, Telegram and Google Business Profile, answer comments on Instagram, Facebook, TikTok and Threads, and report how posts perform, through PostFast's hosted MCP server (Streamable HTTP at https://mcp.postfa.st/mcp, OAuth sign-in, no API key). Bundles five skills: get-started, schedule-posts, manage-comments, repurpose-content and performance-report. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to PostFast's server (mcp.postfa.st) and acts on the user's own PostFast account; that server sends the tool list at runtime, so the tools are not covered by the pinned sha. Posts are created on hold, and approve_posts lets them go out in public on the connected social accounts at their scheduled time. Other tools send public comment replies and Instagram private replies, hide or delete comments, edit and delete posts, email links that connect a social account, and add or change webhook endpoints, which send post and account events to an outside address. PostFast's server downloads media from the links it is given. Hermes stores the OAuth token. The package marks the server untrusted, so Hermes asks before every tool call and refuses the call when nobody can answer."
+maintainer: peturgeorgievv
+tier: community
+category: tools
+docs_url: https://postfa.st/api-integrations/mcp
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

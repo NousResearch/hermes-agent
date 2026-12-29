@@ -93,7 +93,7 @@ def test_registered_value_with_spaces_is_replaced_as_a_whole():
 
 def test_other_commands_keep_their_assignments():
     text = 'DESCRIPTION_AUTH_NOTE="see the docs for more"'
-    assert redact_terminal_output(text, "python app.py", force=True) == text
+    assert redact_terminal_output(text, "cat notes.txt", force=True) == text
 
 
 def test_lower_case_authorization_setting_is_not_a_credential_name():

@@ -2,8 +2,10 @@
 over same-identity entries the new profile already has."""
 
 from hermes_cli.config import _expand_env_vars
+from hermes_cli.config_providers import ENDPOINT_ADDRESS_FIELDS
 from hermes_cli.providers import custom_provider_aliases
 from hermes_cli.runtime_provider_custom import (
+    _compatible_entry_path,
     _get_named_custom_provider,
     _normalize_custom_provider_name,
     _shadowed_by_builtin,
@@ -55,6 +57,33 @@ def launch_model_seed(source_cfg: dict) -> dict:
     return _selected_model_seed(source_cfg)[0]
 
 
+def _runs_as_custom(requested: str) -> bool:
+    """Bare ``custom``, or a local-server alias (``ollama``, ``vllm``) the runtime routes the same way."""
+    from hermes_cli.runtime_provider import _resolves_to_custom
+    return requested == "custom" or (requested not in {"", "auto"} and _resolves_to_custom(requested))
+
+
+def _url_owner_path(source_cfg: dict) -> tuple | None:
+    """The config path of the entry a bare ``custom`` route takes from its URL. A same-URL entry
+    holding another account's key is no owner, so this compares keys the way the runtime does: on
+    the expanded config, in the launch profile's own secret scope."""
+    from contextlib import nullcontext
+
+    from agent.custom_entry_pool import bare_custom_owner
+    from agent.runtime_scope import bind_profile_scope
+    from agent.secret_scope import current_secret_scope
+    from hermes_constants import get_hermes_home
+
+    if not source_cfg["model"].get("base_url"):
+        return None
+    scoped = current_secret_scope() is not None
+    with nullcontext() if scoped else bind_profile_scope(get_hermes_home(), hydrate_secrets=False):
+        cfg = _expand_env_vars({k: source_cfg[k] for k in ("model", "providers", "custom_providers")
+                                if k in source_cfg})
+        owner = bare_custom_owner(cfg["model"]["base_url"], cfg)
+        return _compatible_entry_path(cfg, owner[1]) if owner else None
+
+
 def _selected_model_seed(source_cfg: dict) -> tuple[dict, bool]:
     model_cfg = source_cfg.get("model")
     if not model_cfg:
@@ -76,13 +105,14 @@ def _selected_model_seed(source_cfg: dict) -> tuple[dict, bool]:
             and (requested == "custom" or _shadowed_by_builtin(requested))
         ):
             seed["providers"] = {provider: exact}
-        return seed, False
+        found = _url_owner_path(source_cfg) if _runs_as_custom(requested) else None
+        if found is None:
+            return seed, False
     section, where = found
-    seed[section] = (
-        {where: providers[where]}
-        if section == "providers"
-        else [source_cfg["custom_providers"][where]]
-    )
+    if section == "providers":
+        seed["providers"] = {**seed.get("providers", {}), where: providers[where]}
+    else:
+        seed["custom_providers"] = [source_cfg["custom_providers"][where]]
     return seed, True
 
 
@@ -115,8 +145,10 @@ def merge_endpoint_seed(dst_cfg: dict, seed: dict, *, claimed: frozenset[str] | 
 
 
 def _claimed_aliases(seed: dict) -> frozenset[str]:
+    # ``providers.custom`` tuning can travel beside a URL-matched endpoint and claims nothing.
     return frozenset().union(
-        *(_aliases(e, str(k)) for k, e in (seed.get("providers") or {}).items()),
+        *(_aliases(e, str(k)) for k, e in (seed.get("providers") or {}).items()
+          if any(e.get(f) for f in ENDPOINT_ADDRESS_FIELDS)),
         *(_aliases(e) for e in seed.get("custom_providers") or []),
     )
 

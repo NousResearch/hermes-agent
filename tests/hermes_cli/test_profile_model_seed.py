@@ -11,7 +11,7 @@ from hermes_cli.config import (
     read_user_config_raw,
 )
 from hermes_cli.profiles import create_profile
-from hermes_cli.profile_model_seed import launch_model_seed, merge_endpoint_seed
+from hermes_cli.profile_model_seed import launch_model_seed, merge_endpoint_seed, prepare_inherited_endpoint_seed
 from hermes_cli import runtime_provider
 
 
@@ -203,6 +203,42 @@ def test_model_seed_uses_supplied_config_without_reading_credentials(monkeypatch
     seed = launch_model_seed(source)
 
     assert seed == source
+
+
+@pytest.mark.parametrize("section", ["providers", "custom_providers"])
+@pytest.mark.parametrize("provider", ["custom", "vllm"])
+def test_model_seed_carries_the_entry_a_bare_custom_url_matches(section, provider, monkeypatch):
+    monkeypatch.setenv("LAB_URL", URL)
+    entry = {"name": "Lab", "base_url": "${LAB_URL}", "key_env": "LAB_TOKEN"}
+    other = {"name": "Other", "base_url": URL + "x"}
+    model = {"provider": provider, "default": "synthetic-model", "base_url": URL + "/"}
+    source = {"model": model, section: {"other": other, "lab": entry} if section == "providers" else [other, entry]}
+
+    seed = launch_model_seed(source)
+
+    assert seed == {"model": model, section: {"lab": entry} if section == "providers" else [entry]}
+
+
+def test_model_seed_carries_bare_custom_tuning_beside_the_matched_entry():
+    tuning, entry = {"request_timeout_seconds": 150}, {"base_url": URL, "key_env": "LAB_TOKEN"}
+    model = {"provider": "custom", "default": "synthetic-model", "base_url": URL}
+    source = {"model": model, "providers": {"custom": tuning, "lab": entry}}
+
+    seed, claimed = prepare_inherited_endpoint_seed(source)
+
+    assert seed == source and claimed and "custom" not in claimed
+
+
+@pytest.mark.parametrize("own, carried", [(None, None), ("OWN_TOKEN", "own")])
+def test_model_seed_never_carries_another_accounts_entry(own, carried):
+    providers = {"second": {"base_url": URL, "key_env": "SECOND_TOKEN"}}
+    if own:
+        providers["own"] = {"base_url": URL, "key_env": own}
+    model = {"provider": "custom", "default": "synthetic-model", "base_url": URL, "key_env": "OWN_TOKEN"}
+
+    seed = launch_model_seed({"model": model, "providers": providers})
+
+    assert list(seed.get("providers", {})) == ([carried] if carried else [])
 
 
 URL = "http://127.0.0.1:11434/v1"

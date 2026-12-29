@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
+from terminal_backends.environment_session_env import apply_tool_call_id_env
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
 from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
@@ -722,8 +723,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Sanitized child env from the served profile's base, as foreground commands; PYTHONUNBUFFERED."""
         from agent.session_client_env import toolchain_environ
         env = _terminal_env(_sanitize_subprocess_env(toolchain_environ(routed_terminal_base()), env_vars))
-        env["PYTHONUNBUFFERED"] = "1"
-        return env
+        return apply_tool_call_id_env(env | {"PYTHONUNBUFFERED": "1"})
 
     def _track_started(self, session: ProcessSession, reader_target, reader_name: str, extra_args=()) -> None:
         """Register before the reader can publish completion, even for an exited child."""

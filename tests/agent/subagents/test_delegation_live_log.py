@@ -16,8 +16,11 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from agent.subagents import live_log as dll
 from agent.subagents.live_log import (
+    _STREAM_BUFFER_FLUSH_CHARS,
     LiveTranscriptWriter,
     create_live_transcripts,
     live_transcript_root,
@@ -412,6 +415,48 @@ def test_redaction_covers_every_helper_via_the_event_chokepoint():
     w.finalize({"status": "error", "error": f"f {_ENV_KEY}"})
     body = w.path.read_text(encoding="utf-8")
     assert _ENV_KEY not in body, "a write path escaped the redactor"
+
+
+_PEM_LINE = "QUFBQUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtFRkFLRUZBS0VGQUtF"
+_PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + "\n".join([_PEM_LINE] * 20) + "\n-----END " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(("secret", "part"), [(_ENV_KEY, _ENV_KEY[-16:]), (_PEM, _PEM_LINE)], ids=["key", "pem"])
+@pytest.mark.parametrize("tail", ["", " and that is all " + "word " * 3000], ids=["reply-ends", "reply-goes-on"])
+def test_a_streamed_secret_straddling_the_flush_cap_is_redacted(secret, part, tail):
+    """The reply is written in capped lines: the half after the cut has nothing in front of it to match on."""
+    w = LiveTranscriptWriter("deleg_redact_split", 0, "g")
+    text = "word " * (_STREAM_BUFFER_FLUSH_CHARS // 5 - 4) + "the key is " + secret + tail
+    for i in range(0, len(text), 3):
+        w.add_stream_delta(text[i:i + 3])
+    w.flush_stream()
+    assert part not in w.path.read_text(encoding="utf-8")
+
+
+def test_a_streamed_secret_longer_than_the_cap_is_written_as_one_line():
+    """No cut in front of it is possible, so the writer must neither split it nor wait forever for one."""
+    w = LiveTranscriptWriter("deleg_redact_long", 0, "g")
+    text = _PEM.replace(_PEM_LINE, "\n".join([_PEM_LINE] * 4)) + "\n" + "word " * 3000
+    for i in range(0, len(text), 50):
+        w.add_stream_delta(text[i:i + 50])
+    w.flush_stream()
+    body = w.path.read_text(encoding="utf-8")
+    assert _PEM_LINE not in body
+    assert "word word" in body
+
+
+def test_a_long_streamed_reply_is_written_in_order_and_before_it_ends():
+    w = LiveTranscriptWriter("deleg_stream_long", 0, "g")
+    text = "".join(f"n{i:05d} " for i in range(4000))
+    for i in range(0, len(text), 50):
+        w.add_stream_delta(text[i:i + 50])
+        assert w._stream_len < 4 * _STREAM_BUFFER_FLUSH_CHARS, "the buffer must stay bounded"
+    assert "n00000" in w.path.read_text(encoding="utf-8"), "a long reply must show up while it streams"
+    w.flush_stream()
+    lines = [ln.split("| ", 1)[1] for ln in w.path.read_text(encoding="utf-8").splitlines() if "assistant" in ln]
+    starts = [text[at:at + 40].strip() for at in range(0, len(text), _STREAM_BUFFER_FLUSH_CHARS)]
+    assert len(lines) == len(starts)
+    assert all(line.startswith(start) for line, start in zip(lines, starts, strict=True))
 
 
 def test_benign_transcript_content_is_untouched():

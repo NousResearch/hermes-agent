@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agent.redaction.cut import clean_cut, hidden_head
+from agent.redaction.cut import CONTEXT_CHARS, clean_cut, hidden_head
 
 logger = logging.getLogger(__name__)
 
@@ -178,13 +178,22 @@ class LiveTranscriptWriter:
             return
         self._stream_buf.append(delta)
         self._stream_len += len(delta)
-        if self._stream_len >= _STREAM_BUFFER_FLUSH_CHARS:
-            self.flush_stream()
+        # Text past the cap stays buffered, so a secret at the cut is seen whole before either half is written.
+        if self._stream_len >= _STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS:
+            self._write_stream(keep=_STREAM_BUFFER_FLUSH_CHARS + CONTEXT_CHARS - 1)
 
     def flush_stream(self) -> None:
-        if self._stream_buf:
-            text, self._stream_buf, self._stream_len = "".join(self._stream_buf), [], 0
-            self.assistant_text(text)
+        self._write_stream(keep=0)
+
+    def _write_stream(self, keep: int) -> None:
+        """Write buffered reply text, one line per cap, until at most *keep* chars are left. A cut that would go
+        through a secret moves back; with nothing left to write in front of it, the whole buffer is one line."""
+        text = "".join(self._stream_buf)
+        while len(text) > keep:
+            cut = clean_cut(text, _STREAM_BUFFER_FLUSH_CHARS, _redact, keep="head") or len(text)
+            self.assistant_text(text[:cut])
+            text = text[cut:]
+        self._stream_buf, self._stream_len = [text] if text else [], len(text)
 
     def _on_complete(self, tool_name, preview, args, kwargs):
         dur = kwargs.get("duration_seconds")

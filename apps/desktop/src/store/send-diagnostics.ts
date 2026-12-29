@@ -21,7 +21,8 @@
 import { atom } from 'nanostores'
 
 import { isBrowserHostedDesktop } from '@/lib/platform'
-import { activeGatewayConnectionId, activeGatewayProfileKey, requestGatewayForAgent } from '@/store/gateway'
+import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
+import { $activeGatewayProfile } from '@/store/profile'
 
 export interface SendDiagnosticsResult {
   expiresAt?: string
@@ -80,7 +81,9 @@ export function requestSendDiagnostics(
     errorContext,
     phase: 'consent',
     ...options,
-    owner: owner ?? { connectionId: activeGatewayConnectionId(), profile: activeGatewayProfileKey() }
+    // The profile on screen, not the socket's: a shared backend's socket keeps
+    // its launch profile while the window shows another one.
+    owner: owner ?? { connectionId: activeGatewayConnectionId(), profile: $activeGatewayProfile.get() }
   })
 }
 

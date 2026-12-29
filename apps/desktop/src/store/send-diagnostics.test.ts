@@ -14,7 +14,6 @@ const routing = vi.hoisted(() => ({
 // profiles on one socket, so the route (connection, profile) must be explicit.
 vi.mock('@/store/gateway', () => ({
   activeGatewayConnectionId: () => routing.activeConnectionId,
-  activeGatewayProfileKey: () => routing.activeProfile,
   requestGatewayForAgent: (
     connectionId: null | string,
     profile: string,
@@ -31,6 +30,8 @@ vi.mock('@/store/gateway', () => ({
     return routing.request(method, params, timeout)
   }
 }))
+
+vi.mock('@/store/profile', () => ({ $activeGatewayProfile: { get: () => routing.activeProfile } }))
 
 const { $sendDiagnostics, confirmSendDiagnostics, dismissSendDiagnostics, requestSendDiagnostics } =
   await import('@/store/send-diagnostics')

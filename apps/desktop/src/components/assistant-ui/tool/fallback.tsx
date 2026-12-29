@@ -49,7 +49,7 @@ import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
-import { toolResultRecord } from '@/lib/tool-result-metadata'
+import { toolResultRecord, type ToolResultSource } from '@/lib/tool-result-metadata'
 import { type EnterAnimationRef, useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { recordPreviewArtifact } from '@/store/preview-status'
@@ -1496,15 +1496,15 @@ function ToolRunFrame({
 // not the receipt text, in the selector key.
 const KEEP_KEY_SUFFIX = '\u0001keep'
 
-function toolGroupKey(part: { args: ToolCallMessagePartProps['args']; result?: ToolCallMessagePartProps['result']; toolName: string }): string {
-  const { args, result, toolName } = part
+function toolGroupKey(part: Pick<ToolCallMessagePartProps, 'args' | 'toolName'> & ToolResultSource): string {
+  const { args, result, toolName, toolResultMetadata } = part
   const card = connectorCalls(toolName, args).length || mcpTargets(toolName, args).length
     ? CONNECTION_CARD_KEY
     : setThemeCall(toolName, args)
       ? SET_THEME_TOOL
       : toolName
 
-  return keepsWhenWorkFolded({ result, toolName: card }) ? `${card}${KEEP_KEY_SUFFIX}` : card
+  return keepsWhenWorkFolded({ result, toolName: card, toolResultMetadata }) ? `${card}${KEEP_KEY_SUFFIX}` : card
 }
 
 function toolGroupPart(key: string): { keep: boolean; toolName: string } {

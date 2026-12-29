@@ -147,6 +147,71 @@ def test_line_postback_on_a_routed_secondary_bot_uses_the_pairing_its_messages_u
     assert bot._client.reply.await_count == int(answered)
 
 
+def _photon_file_on_routed_team_b_bot(mux, monkeypatch, route_to, paired_in):
+    """team_b's Photon bot receives a file in a chat routed to *route_to* from a sender paired with
+    *paired_in*: ``(the dispatched event, whether its bytes are on disk)``."""
+    import base64
+    from unittest.mock import AsyncMock
+
+    from plugins.platforms.photon.adapter import PhotonAdapter
+
+    photon, user = Platform("photon"), "+15550001111"
+    monkeypatch.setenv("PHOTON_PROJECT_ID", "p")
+    monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
+    (mux.home / "profiles" / "team_b" / ".env").write_text("GATEWAY_ALLOWED_USERS=+15550009999\n")
+    mux.runner.config.profile_routes = parse_profile_routes(
+        [{"name": "r", "platform": "photon", "profile": route_to, "chat_id": user, "bot_profile": "team_b"}])
+    mux.runner.pairing_stores = {name: PairingStore(profile=name) for name in ("ops", "team_b")}
+    store = mux.runner.pairing_stores[paired_in]
+    assert store.approve_code("photon", store.generate_code("photon", user))
+    bot = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={}))
+    bot.gateway_runner, bot.handle_message = mux.runner, AsyncMock()
+    bot.set_owner_profile("team_b")
+    bot.set_authorization_check(mux.runner._make_adapter_auth_check(photon, profile_name="team_b"))
+    mux.runner._profile_adapters["team_b"][photon] = bot
+    # The check prepares the receiving bot's profile itself: no scope of the routed runtime around it.
+    monkeypatch.setattr(mux.runner, "_async_profile_scope_for_source", None, raising=False)
+
+    asyncio.run(bot._dispatch_inbound({
+        "messageId": "m1", "space": {"id": user, "type": "dm", "phone": user}, "sender": {"id": user},
+        "content": {"type": "attachment", "name": "notes.pdf", "mimeType": "application/pdf",
+                    "data": base64.b64encode(b"routed file").decode("ascii")}}))
+
+    (event,) = (call.args[0] for call in bot.handle_message.await_args_list)
+    on_disk = bool([f for f in mux.home.rglob("*") if f.is_file() and f.read_bytes() == b"routed file"])
+    assert bool(event.media_urls) is on_disk
+    return event, on_disk
+
+
+@pytest.mark.parametrize("route_to, paired_in, saved", [
+    ("ops", "ops", True), ("ops", "team_b", False), ("unserved", "team_b", False)])
+def test_photon_file_on_a_routed_secondary_bot_is_saved_for_the_pairing_its_messages_use(
+        mux, monkeypatch, caplog, route_to, paired_in, saved):
+    """team_b's Photon bot routes this chat elsewhere: its file reaches the media cache exactly when
+    the gateway admits the message, which follows the routed profile's pairings, not team_b's. A
+    route to a profile that is not served is a refusal, not a check that failed."""
+    event, on_disk = _photon_file_on_routed_team_b_bot(mux, monkeypatch, route_to, paired_in)
+    assert "Cannot check a sender's access" not in caplog.text
+    mux.team_b._canonicalize(event.source)
+    admitted = not event.source.profile_route_rejected and mux.runner._is_user_authorized_for_source(event.source)
+    assert admitted is saved
+    assert on_disk is saved
+
+
+def test_photon_file_is_not_saved_when_the_receiving_bots_policy_cannot_be_loaded(mux, monkeypatch, caplog):
+    """A failed load is not a refusal: the file of a sender the loaded policy would admit is still not
+    saved, and a warning says access could not be checked."""
+    from gateway import run_profile_scope
+
+    def unavailable(*_args):
+        raise OSError("secret source down")
+
+    monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", unavailable)
+    _event, on_disk = _photon_file_on_routed_team_b_bot(mux, monkeypatch, "ops", "ops")
+    assert on_disk is False
+    assert [r.levelname for r in caplog.records if "Cannot check a sender's access" in r.getMessage()] == ["WARNING"]
+
+
 def test_mid_turn_authorization_reads_admitting_transport_allowlist(mux):
     """Inside a routed satellite's turn (its scope has no allowlist) ``_is_user_authorized_for_source``
     must admit the shared bot's owner without an ingress stamp — the seam /topic, sibling /stop, plugin

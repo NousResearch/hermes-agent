@@ -80,7 +80,8 @@ def _decode(text):
         payload = json.loads(text)
     except (TypeError, ValueError):
         raise _Refusal(5034, "MCP request failed") from None
-    if isinstance(payload, dict) and isinstance(payload.get("error"), str) and len(payload) <= 2:
+    if (isinstance(payload, dict) and isinstance(payload.get("error"), str)
+            and not isinstance(payload.get("contents"), list)):
         raise _Refusal(5034, payload["error"])
     return payload
 

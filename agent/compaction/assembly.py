@@ -43,6 +43,7 @@ from agent.compaction.cut_plan import (
     sanitize_tool_pairs as _cut_sanitize_tool_pairs,
 )
 from session_rules import turns as _turns
+from session_rules.summary_markers import after_marker, before_marker, live_text_start
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
     HISTORICAL_TASK_HEADING,
@@ -203,20 +204,21 @@ def _insert_after_end_marker(content: Any, restated: str) -> Any:
     from agent.compaction.attempt import _request_text_as_typed
 
     def joined(text: str) -> Optional[str]:
-        head, marker, rest = text.rpartition(_SUMMARY_END_MARKER)
-        if not marker:
+        live_at = live_text_start(text)
+        if live_at is None:
             return None
-        rest = _request_text_as_typed(rest).strip()
-        return head + marker + "\n\n" + restated + (f"\n\n{rest}" if rest else "")
+        rest = _request_text_as_typed(text[live_at:]).strip()
+        return text[:live_at] + "\n\n" + restated + (f"\n\n{rest}" if rest else "")
 
     if isinstance(content, str):
         return joined(content)
     if isinstance(content, list):
-        for i in range(len(content) - 1, -1, -1):
-            part = content[i]
-            if isinstance(part, dict) and isinstance(part.get("text"), str) and _SUMMARY_END_MARKER in part["text"]:
-                text = joined(part["text"])
-                return None if text is None else [*content[:i], {**part, "text": text}, *content[i + 1:]]
+        # From the summary's own part on: a request in a later part can quote the marker.
+        texts = [part["text"] if isinstance(part, dict) and isinstance(part.get("text"), str) else "" for part in content]
+        own = max((i for i, text in enumerate(texts) if after_marker(text, _MERGED_SUMMARY_DELIMITER) is not None), default=0)
+        for i in range(own, len(content)):
+            if (text := joined(texts[i])) is not None:
+                return [*content[:i], {**content[i], "text": text}, *content[i + 1:]]
     return None
 
 
@@ -265,6 +267,13 @@ class HandoffAndInflightMixin:
 
     if TYPE_CHECKING:
         quiet_mode: bool
+        api_mode: str
+        provider: str
+        model: str
+        base_url: str
+        tail_mode: str
+        min_tail_user_messages: int
+        _summary_has_user_turn: Optional[bool]
         protect_last_n: int
         tail_token_budget: int
         threshold_tokens: int
@@ -278,18 +287,17 @@ class HandoffAndInflightMixin:
         """Return the summary body without the current, legacy, or any historical prefix."""
         text = (summary or "").strip()
         # Drop merged prior-tail content up to the delimiter so it never leaks into the next prompt.
-        if _MERGED_SUMMARY_DELIMITER in text:
-            text = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].strip()
+        if (after_delimiter := after_marker(text, _MERGED_SUMMARY_DELIMITER)) is not None:
+            text = after_delimiter.strip()
         # Exact prefixes first; the bare marker last catches an adopted paraphrased echo (#132934).
         for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, _HANDOFF_MARKER_PREFIX):
             if text.startswith(prefix):
                 text = text[len(prefix):].lstrip()
                 break
         # Strip the end marker (re-appended on insertion); forced merged summaries may keep
-        # live tail content after it, so truncate at the marker wherever it sits.
-        marker_idx = text.find(_SUMMARY_END_MARKER)
-        if marker_idx >= 0:
-            text = text[:marker_idx].rstrip()
+        # live tail content after it, so truncate at the marker's own line (a mid-line quote stays data, #165277).
+        if (body := before_marker(text, _SUMMARY_END_MARKER)) is not None:
+            text = body.rstrip()
         return text
 
     @classmethod
@@ -704,11 +712,9 @@ class HandoffAndInflightMixin:
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))
-        if _SUMMARY_END_MARKER not in carrier_text:
-            return compressed
-        if carrier_text.split(_SUMMARY_END_MARKER, 1)[1].strip():
-            # The _force_user_leading layout keeps the live request on the
-            # carrier itself, after the marker. Already actionable.
+        live_at = live_text_start(carrier_text)
+        if live_at is None or carrier_text[live_at:].strip():
+            # No boundary, or the _force_user_leading layout keeps the live request after it.
             return compressed
 
         from agent.compaction.attempt import (
@@ -835,12 +841,13 @@ class HandoffAndInflightMixin:
     @classmethod
     def _turn_request_text(cls, message: dict[str, Any]) -> str:
         """The user words a row carries as a request, read from the text the model gets (``_row_model_text``):
-        for a carrier only what follows its last end marker; for any row what follows its last replay frame."""
+        for a carrier only what follows its own summary; for any row what follows its last replay frame."""
         from agent.compaction.attempt import _request_text_as_typed
 
         text = cls._row_model_text(message)
         if cls._is_context_summary_message(message):
-            text = text.rpartition(_SUMMARY_END_MARKER)[2] if _SUMMARY_END_MARKER in text else ""
+            live_at = live_text_start(text)
+            text = "" if live_at is None else text[live_at:]
         return _request_text_as_typed(text).strip()
 
     @classmethod
@@ -1103,7 +1110,7 @@ class HandoffAndInflightMixin:
         try:
             from agent.message_sanitization import stale_thinking_reaches_wire
             return stale_thinking_reaches_wire(
-                *(getattr(self, attr, "") or "" for attr in ("api_mode", "provider", "model", "base_url"))
+                self.api_mode or "", self.provider or "", self.model or "", self.base_url or "",
             )
         except Exception:
             return False
@@ -1124,7 +1131,7 @@ class HandoffAndInflightMixin:
         progress; pass False to consume complete exchanges only."""
         from agent.compaction.attempt import _estimate_msg_budget_tokens, _is_text_only_content
 
-        use_lean_share = token_budget is None and getattr(self, "tail_mode", "lean") == "lean"
+        use_lean_share = token_budget is None and self.tail_mode == "lean"
         if token_budget is None:
             token_budget = self.tail_token_budget
         n = len(messages)
@@ -1211,8 +1218,8 @@ class HandoffAndInflightMixin:
         # the assistant anchor could re-trigger its forward turn-pair push. Runs even under the split: the
         # N-user promise (#70250) is a user-facing setting and must outrank the budget, so it pulls the cut
         # back to the Nth user turn — which is why the split only ever relaxes the single-user anchor.
-        # getattr: plugin engines and __new__ doubles skip __init__.
-        _min_tail_users = getattr(self, "min_tail_user_messages", 1)
+        # Declared on ContextCompressor with its construction default, so __new__ doubles read 1.
+        _min_tail_users = self.min_tail_user_messages
         if isinstance(_min_tail_users, int) and not isinstance(_min_tail_users, bool) and _min_tail_users > 1:
             cut_idx = self._ensure_last_n_user_messages_in_tail(messages, cut_idx, head_end, _min_tail_users)
 
@@ -1238,7 +1245,7 @@ class HandoffAndInflightMixin:
             turns_to_summarize=turns_to_summarize, summary_indices=set(), tail_start=compress_end,
             # Snapshot so an aborted attempt can roll back the self-heal mutation (#57835).
             previous_summary_before=self._previous_summary,
-            has_user_turn_before=getattr(self, "_summary_has_user_turn", None),
+            has_user_turn_before=self._summary_has_user_turn,
         )
         # Always scan the full transcript for handoffs: a narrow scan could hide a same-session
         # handoff and wrongly trigger the cross-session discard (#57835, #83248).

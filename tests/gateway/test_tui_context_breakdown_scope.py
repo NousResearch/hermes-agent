@@ -283,7 +283,9 @@ async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_a
                        '_issuer_model': 'gpt-5.6'}]},
                   {'role': 'user', 'content': 'next'})
     agent = SimpleNamespace(model='gpt-5.6', provider='openai-codex', api_mode='codex_responses', tools=[],
-                            base_url='https://chatgpt.com/backend-api/codex', codex_responses_native_compaction=True)
+                            base_url='https://chatgpt.com/backend-api/codex', codex_responses_native_compaction=True,
+                            # Always set on a real AIAgent (agent_init / CompactionHostDefaults).
+                            runtime_capabilities=None, capabilities={}, _native_compaction_rejected=False)
     owner.authority.runner._cached_agent_for = lambda route: agent
     monkeypatch.setattr(system_prompt, 'build_system_prompt_parts', lambda a: {'stable': 'frozen identity'})
     comp = agent.context_compressor = ContextCompressor(model='fixture', config_context_length=32000, quiet_mode=True)

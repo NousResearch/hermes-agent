@@ -49,6 +49,7 @@ def _agent(labels: list) -> SimpleNamespace:
     return SimpleNamespace(
         context_compressor=compressor, compression_enabled=True, model="m", session_id="s1",
         max_compression_attempts=3, _compression_feasibility_checked=True,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
         _emit_status=lambda _msg: None, _safe_print=lambda *_a: None,
         _compress_context=_record_and_stop,
     )

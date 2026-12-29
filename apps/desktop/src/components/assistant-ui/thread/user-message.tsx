@@ -372,6 +372,7 @@ interface TouchUserBubbleProps {
   expanded: boolean
   onToggleExpanded: () => void
   pinnable: boolean
+  showReply: boolean
   showRestore: boolean
   showStop: boolean
 }
@@ -379,8 +380,8 @@ interface TouchUserBubbleProps {
 /** Touch bubble: the prose stays plain selectable text, so a long press keeps
  *  the platform's selection handles and Copy, and editing is an explicit button
  *  below it instead of a tap on the bubble. A clamped prompt gets an explicit
- *  expand toggle in the same row. The row leaves room for the Stop/Restore
- *  cluster pinned over its end. */
+ *  expand toggle in the same row. The row leaves room for the Reply and
+ *  Stop/Restore cluster pinned over its end, so no button covers another. */
 function TouchUserBubble({
   children,
   className,
@@ -389,17 +390,21 @@ function TouchUserBubble({
   expanded,
   onToggleExpanded,
   pinnable,
+  showReply,
   showRestore,
   showStop
 }: TouchUserBubbleProps) {
   const copy = useI18n().t.assistant.thread
+  const trailing = showStop || showRestore
+  // Stop/Restore is 44 px (11); Reply is 32 px plus the cluster's 4 px gap (9).
+  const reserved = showReply ? (trailing ? 'pr-20' : 'pr-9') : trailing && 'pr-11'
 
   return (
     <>
       <div className={cn(className, 'cursor-text')} data-selectable-text="true">
         {children}
       </div>
-      <div className={cn('flex justify-end', (showStop || showRestore) && 'pr-11')}>
+      <div className={cn('flex justify-end', reserved)}>
         {pinnable && <PromptPinButton touch />}
         {expandable && (
           <Button
@@ -808,6 +813,7 @@ export const UserMessage: FC<{
                     expanded={expanded}
                     onToggleExpanded={() => setExpanded(value => !value)}
                     pinnable={pinnable}
+                    showReply={canReply}
                     showRestore={showRestore}
                     showStop={showStop}
                   >

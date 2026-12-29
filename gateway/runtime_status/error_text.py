@@ -14,3 +14,16 @@ def masked_error_text(value: Any) -> Any:
         return value
     from agent.redact import redact_for_egress  # lazy: CLI commands that only read the status skip the redactor
     return redact_for_egress(value, urls=True, keep_phone_numbers=True)
+
+
+def mask_saved_errors(record: Any) -> Any:
+    """A status record read back from disk with its error texts masked: an older version wrote them raw,
+    and entries of platforms that do not report again are carried over into every later write."""
+    if not isinstance(record, dict):
+        return record
+    platforms = record.get("platforms")
+    entries = platforms.values() if isinstance(platforms, dict) else ()
+    for entry, key in ((record, "exit_reason"), *((entry, "error_message") for entry in entries)):
+        if isinstance(entry, dict) and entry.get(key):
+            entry[key] = masked_error_text(entry[key])
+    return record

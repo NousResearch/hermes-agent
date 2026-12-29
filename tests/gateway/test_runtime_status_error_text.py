@@ -1,5 +1,7 @@
 """Failure text in ``gateway_state.json`` carries no credential, whichever path records it."""
 
+import json
+
 import pytest
 
 from gateway.config import Platform, PlatformConfig
@@ -46,6 +48,16 @@ async def test_startup_failure_and_exit_reason_are_recorded_without_the_credenti
         [(Platform.TELEGRAM, StubAdapter(), config, "exception", OSError(ERROR))], retryable, [])
     runner._update_runtime_status("startup_failed", retryable[0])
     write_runtime_status()
+    status = read_runtime_status()
+    _assert_masked(status["platforms"]["telegram"]["error_message"])
+    _assert_masked(status["exit_reason"])
+
+
+def test_errors_an_older_version_saved_are_masked_on_the_next_start(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "gateway_state.json").write_text(json.dumps({
+        "exit_reason": ERROR, "platforms": {"telegram": {"state": "retrying", "error_message": ERROR}, "odd": None}}))
+    write_runtime_status(gateway_state="starting", reload_existing=True)
     status = read_runtime_status()
     _assert_masked(status["platforms"]["telegram"]["error_message"])
     _assert_masked(status["exit_reason"])

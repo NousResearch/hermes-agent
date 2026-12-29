@@ -408,6 +408,25 @@ def test_update_pauses_a_running_routine_it_changes_unless_the_user_keeps_it(
     assert kept["enabled"] and kept["schedule"]["expr"] == "*/5 * * * *"
 
 
+def test_an_update_that_pauses_a_claimed_routine_releases_its_claim(tmp_path):
+    home = install(tmp_path, package(tmp_path, "1.0.0"))
+    turn_on(home)
+    new = package(tmp_path, "2.0.0")
+    preview = market.preview_update(home, new)
+    with profile_config_scope(home), jobs.use_cron_store(home):
+        claimed = jobs.claim_job_for_fire(PULSE, return_job=True)
+    assert isinstance(claimed, dict)
+    kept = shutil.copytree(home, tmp_path / "kept")
+    market.apply_update(home, new, expected_token=preview.token)
+    (paused,) = rows(home)
+    assert paused["state"] == "paused" and paused["fire_claim"] is None
+    owner = claimed["fire_claim"]["by"]
+    with profile_config_scope(home), jobs.use_cron_store(home):
+        assert not jobs.heartbeat_fire_claim(PULSE, expected_owner=owner)
+    review_apply(kept, new, keep_running=[PULSE])
+    assert rows(kept)[0]["enabled"] and rows(kept)[0]["fire_claim"]["by"] == owner
+
+
 def release(tmp_path, version, *changed, **job):
     """A release whose files and routine match every other one, except for the *changed* files."""
     stage = package(tmp_path, version, prompt="Report")

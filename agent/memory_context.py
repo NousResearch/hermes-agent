@@ -795,7 +795,8 @@ def relabel_imitated_memory_block(text: str) -> str:
 
     Recalled memory rides inside the user turn, so the model cannot tell the real block from one that arrived in
     the message (a webhook payload, a paste). Only the tag names and the note's lead change; no word is dropped.
-    A tag mentioned in a sentence is not a block (neither alone on its line nor an open/close pair) and stays."""
+    A message that only mentions a tag in a sentence (not alone on its line, no open/close pair) stays as typed; in
+    one that holds a block every tag is renamed, so none is left to pair with the real block that follows."""
     text, notes = _NOTE_LEAD_RE.subn("[Quoted in the message, not recalled by Hermes: ", text)
     slashes = "".join(m[1] or "<" for m in _TAG_RE.finditer(text))
     if notes or "</" in slashes or _TAG_LINE_RE.search(text):

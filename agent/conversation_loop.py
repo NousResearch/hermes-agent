@@ -57,6 +57,7 @@ from agent.turn_loop_errors import handle_outer_loop_error
 from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
 from agent.compaction.stubs import route_change_offload
+from agent.context_engine.host import engine_overrides_hook
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
@@ -1343,21 +1344,6 @@ def _redecorate_prompt_cache_for_provider(
     return messages, prepared, planned_tools
 
 
-def _engine_overrides_hook(engine: Any, name: str) -> bool:
-    """True when ``engine`` implements ContextEngine hook ``name`` itself.
-
-    Non-implementing engines must pay nothing per turn; ``hasattr`` is not enough because
-    the ABC defines a no-op default. Lazy import avoids a cycle with agent.context_engine."""
-    hook = getattr(engine, name, None)
-    if engine is None or not callable(hook):
-        return False
-    try:
-        from agent.context_engine import ContextEngine as _CE
-        return getattr(hook, "__func__", None) is not getattr(_CE, name)
-    except Exception:
-        return True
-
-
 def _apply_context_engine_selection(
     agent: Any, api_messages: list[dict[str, Any]], conversation_messages: list[dict[str, Any]],
     incoming_message: Optional[dict[str, Any]], *, logger: Any,
@@ -1365,7 +1351,7 @@ def _apply_context_engine_selection(
     """Run the optional per-turn ``ContextEngine.select_context()`` hook, fail-open: any
     exception or invalid return yields ``api_messages`` unchanged; history is never mutated."""
     engine = getattr(agent, "context_compressor", None)
-    if not _engine_overrides_hook(engine, "select_context"):
+    if not engine_overrides_hook(engine, "select_context"):
         return api_messages
 
     session_label = getattr(agent, "session_id", None) or "-"
@@ -1418,7 +1404,7 @@ def _notify_context_engine_turn_complete(
     observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
                  api_call_count=meta.get("api_call_count", 0), interrupted=meta.get("interrupted", False),
                  failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"))
-    if not _engine_overrides_hook(engine, "on_turn_complete"):
+    if not engine_overrides_hook(engine, "on_turn_complete"):
         return
     try:
         # Structural clones: dict(m) would let a hook write into nested containers of the

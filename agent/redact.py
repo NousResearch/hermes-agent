@@ -1771,6 +1771,17 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
         return output
     secret_file = _command_reads_secret_file(command)
     code_file = not (secret_file or is_env_dump_command(command))
+    file_text = code_file and prints_a_file(command)
+    # ``/proc/<pid>/environ`` and ``printenv -0`` end each record with NUL, not a newline: a masked value ends there
+    # too. (UTF-16 text has a NUL after every character and is read as a whole.)
+    records = output.split("\0") if _NUL_RECORD_RE.search(output) else [output]
+    return "\0".join(_redact_terminal_text(record, force, code_file, secret_file, file_text) for record in records)
+
+
+_NUL_RECORD_RE = re.compile(r"(?:^|\0)[A-Za-z_]\w+=[^\0]*\0(?:[A-Za-z_]\w*=|\0|$)")
+
+
+def _redact_terminal_text(output: str, force: bool, code_file: bool, secret_file: bool, file_text: bool) -> str:
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
@@ -1779,7 +1790,7 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
         redacted = _redact_python_diagnostic_repr_fields(redacted)
     # Whole-line NAME=value is the env-dump shape whatever program printed it (#163227). A file a reader
     # prints is judged by its name above, so ``cat .env.example`` and source reads stay readable.
-    if code_file and "=" in redacted and (force or _redact_enabled()) and not prints_a_file(command):
+    if code_file and "=" in redacted and (force or _redact_enabled()) and not file_text:
         redacted = _redact_env_dump_lines(redacted)
     return redacted
 

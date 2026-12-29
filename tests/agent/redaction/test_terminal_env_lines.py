@@ -319,6 +319,26 @@ def test_secret_file_read_by_any_reader_is_masked(command):
     assert FAKE not in red
 
 
+@pytest.mark.parametrize("command", ["cat /proc/$$/environ", "/usr/bin/printenv -0", "head -c 4096 /proc/$(echo $$ | head -1)/environ"])
+def test_masked_value_ends_at_its_nul_record(command):
+    records = f"HOME=/srv\nMY_DB_PASSWORD={FAKE}\nLANG=C\n"
+    red = redact_terminal_output(records.replace("\n", "\0"), command, force=True)
+    assert FAKE not in red
+    assert red.replace("\0", "\n") == redact_terminal_output(records, command, force=True)
+    empty = "HOME=/srv\0API_KEY=\0DB_PASSWORD=\0LANG=C\0API_KEY=\0"
+    assert redact_terminal_output(empty, command, force=True) == empty
+
+
+@pytest.mark.parametrize("command, before, text", [
+    ("cat .env", "", f"MY_DB_PASSWORD={FAKE}\n"),
+    ("cat a.env .env", "HOME=/srv\n", f"MY_DB_PASSWORD={FAKE}\n"),
+    ("./run.sh", "", f"postgresql://u:{FAKE}@h/db\n"),
+])
+def test_utf16_output_is_not_read_as_nul_records(command, before, text):
+    output = before + text.encode("utf-16-le").decode()
+    assert FAKE not in redact_terminal_output(output, command, force=True).replace("\0", "")
+
+
 def test_whole_line_pass_follows_the_redaction_preference(monkeypatch):
     line = f"MY_DB_PASSWORD={FAKE}"
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)

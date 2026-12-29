@@ -480,3 +480,79 @@ def test_sweep_preserves_tree_when_repo_has_no_comparison_trunk(tmp_path, dirty)
     worktree_sweep.run_sweep(str(repo), 24, worktree_sweep.sweep_settings())
     assert wt.exists()
     assert _git(["rev-parse", "--verify", "-q", "refs/heads/hermes/hermes-notrunk"], repo)
+
+
+@pytest.mark.parametrize("edit", ["delete", "rewind"])
+def test_sweep_rechecks_comparison_at_clean_reap(tmp_path, edit):
+    """A clean reap must re-prove its comparison at execution time: deleting or
+    rewinding the trunk after planning must keep the tree and its branch instead
+    of deleting the only ref holding the unique commit (no archive on this path)."""
+    from hermes_cli import worktree_sweep
+
+    repo = tmp_path / "local"
+    _git(["init", "-q", "-b", "main", str(repo)], tmp_path)
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+    (repo / "a.txt").write_text("initial\n", encoding="utf-8")
+    _git(["add", "-A"], repo)
+    _git(["commit", "-qm", "initial"], repo)
+    initial = _git(["rev-parse", "HEAD"], repo)
+    wt = repo / ".worktrees" / "hermes-witness"
+    branch = "hermes/hermes-witness"
+    _git(["worktree", "add", "-q", "-b", branch, str(wt), "HEAD"], repo)
+    (wt / "unique.txt").write_text("unique committed work\n", encoding="utf-8")
+    _git(["add", "unique.txt"], wt)
+    _git(["commit", "-qm", "unique"], wt)
+    unique = _git(["rev-parse", "HEAD"], wt)
+    _git(["checkout", "-q", "--detach", initial], repo)
+    _git(["branch", "-f", "main", unique], repo)
+    _idle(wt, 100)
+    settings = worktree_sweep.sweep_settings()
+    plan = worktree_sweep.plan_sweep(str(repo), settings=settings)
+    assert plan[0].action == "remove"
+    if edit == "delete":
+        _git(["branch", "-D", "main"], repo)
+    else:
+        _git(["branch", "-f", "main", initial], repo)
+    worktree_sweep.execute_plan(str(repo), plan, settings)
+    assert wt.exists()
+    assert _git(["rev-parse", branch], repo) == unique
+
+
+def test_sweep_preserves_tree_when_comparison_reads_fail(tmp_path, monkeypatch):
+    """Failed reachability reads are unknown, not confirmed-unpushed: with a real
+    local trunk present, failing the log/rev-list comparisons must preserve the
+    tree instead of archive-removing it on a guessed verdict."""
+    from hermes_cli import worktree_sweep
+
+    repo = tmp_path / "local"
+    _git(["init", "-q", "-b", "main", str(repo)], tmp_path)
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    _git(["add", "-A"], repo)
+    _git(["commit", "-qm", "init"], repo)
+    wt = repo / ".worktrees" / "hermes-unknown"
+    _git(["worktree", "add", "-q", "-b", "hermes/hermes-unknown", str(wt), "HEAD"], repo)
+    (wt / "feature.py").write_text("unique\n", encoding="utf-8")
+    _git(["add", "feature.py"], wt)
+    _git(["commit", "-qm", "wip"], wt)
+    _idle(wt, 100)
+
+    real_git_out = worktree_ops._git_out
+
+    def failing_git_out(args, cwd, timeout=10, **kwargs):
+        if args[:2] == ["log", "--no-show-signature"] or args[:1] == ["rev-list"]:
+            return None
+        return real_git_out(args, cwd, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(worktree_ops, "_git_out", failing_git_out)
+
+    settings = worktree_sweep.sweep_settings()
+    decisions = {
+        d.name: d
+        for d in worktree_sweep.plan_sweep(str(repo), settings=settings)
+    }
+    assert decisions["hermes-unknown"].action.startswith("keep-")
+
+    worktree_sweep.run_sweep(str(repo), 24, settings)
+    assert wt.exists()
+    assert _git(["rev-parse", "--verify", "-q", "refs/heads/hermes/hermes-unknown"], repo)

@@ -207,9 +207,9 @@ def _normalize_repo(url: str) -> str:
 
 
 def _blocked(removed_list: dict | str | None) -> set[str]:
-    """What ``removed.yaml`` refuses in every Hermes version that reads it: names exactly (older releases do not
-    fold case, so a respelled name counts as taken off), repos in any spelling. A missing or broken list
-    refuses nothing."""
+    """What ``removed.yaml`` refuses: names exactly (older releases read the same list and do not fold case, so a
+    respelled name counts as taken off), repos as this version matches them. A missing or broken list refuses
+    nothing."""
     listed = removed_list.get("removed") if isinstance(removed_list, dict) else None
     rows = [row for row in (listed if isinstance(listed, list) else []) if isinstance(row, dict) and row.get("name")]
     return ({f"name {row['name']}" for row in rows}

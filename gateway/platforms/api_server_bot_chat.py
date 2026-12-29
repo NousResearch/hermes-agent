@@ -39,7 +39,7 @@ async def create_peer_bot_chat(adapter, body):
     answers: no authority, another title, an explicit id, or the chat exists (its title conflict).
     The owner mints on the profile's own policy, so a create carrying anything else (a model
     lock, route, options, system prompt) is refused by name before anything is written."""
-    from tools.bot_mode_probe import BOT_CHAT_TITLE
+    from bots.roster_probe import BOT_CHAT_TITLE
     authority = _authority(adapter.gateway_runner)
     if (authority is None or str(body.get('title') or '').strip() != BOT_CHAT_TITLE
             or body.get('id') or body.get('session_id')):
@@ -98,7 +98,11 @@ async def reset_local_title_owner(store, title, include_hidden, source=None):
     It applies the listing's own filters: hidden only with ``include_hidden``, never an archived
     row (a deliberate archive stays put; the reaper-archive resurrection is the caller's), and
     ``source`` when one is given."""
-    return await asyncio.to_thread(_reset_local_title_owner, store, title, include_hidden, source) if title else []
+    if not title:
+        return []
+    gate = getattr(store, '_gate', None)
+    runner = gate.to_thread if gate is not None else asyncio.to_thread
+    return await runner(_reset_local_title_owner, store, title, include_hidden, source)
 
 
 def _reset_local_title_owner(store, title, include_hidden, source=None):
@@ -121,10 +125,11 @@ def bot_chat_tip(authority, session_id):
     row = store.sessions.get_by_title('Bot Chat')
     if row is None:
         return None
-    tip = store.lineage.tip(row.session_id)
-    if not tip or store.lineage.tip(session_id) != tip:
+    from bots.live_delivery import bot_chat_target
+    head = bot_chat_target(store, row.session_id, member=session_id)
+    if head is None:
         return None
-    record = store.sessions.get(tip)
+    record = store.sessions.get(head.tip)
     return None if record is None else record.as_session_row()
 
 
@@ -153,7 +158,7 @@ async def admit_peer_turn(runner, session_id, message, author):
         actor = SessionActor(tip['user_id'], authority.profile_id,
                           frozenset({'session:submit', 'session:read'}), 'api-peer-dm')
     key = uuid.uuid4().hex
-    params = dict(id=key, profile=served_profile_name(home), message=message)
+    params = dict(id=key, profile=served_profile_name(home), message=message, session_id=tip['id'])
     if author is not None:
         params['author'] = dict(author)
     try:
@@ -170,7 +175,7 @@ async def await_live_delivery(adapter, home, record, timeout, *, should_stop=Non
     authority = _authority(adapter.gateway_runner)
     if authority is not None and record.get('admission_id'):
         return await await_peer_receipt(authority, record, timeout, should_stop=should_stop)
-    from tools.bot_live_delivery import await_delivery_async
+    from bots.live_delivery import await_delivery_async
     return await await_delivery_async(home, record['delivery_id'], timeout, should_stop=should_stop) or record
 
 

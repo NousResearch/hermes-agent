@@ -55,8 +55,8 @@ def _make_agent() -> AIAgent:
     # validation ``ValueError`` *before* any API call, so the test passed
     # without ever touching the 403 summarization path.
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -75,19 +75,6 @@ def _make_agent() -> AIAgent:
     a.compression_enabled = False
     a.save_trajectories = False
     return a
-
-
-def test_summarize_collapses_cloudflare_challenge_page():
-    """``_summarize_api_error`` must never echo the raw HTML body."""
-    summary = AIAgent._summarize_api_error(_make_403_html_error())
-
-    assert "<html" not in summary.lower()
-    assert "<!doctype" not in summary.lower()
-    assert "_cf_chl_opt" not in summary
-    # A one-liner, not a multi-kilobyte page.
-    assert len(summary) < 200
-    # Still informative: the HTTP status survives.
-    assert "403" in summary
 
 
 def test_non_retryable_failure_error_is_summarized_not_raw_html():

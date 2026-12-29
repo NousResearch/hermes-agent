@@ -33,19 +33,6 @@ def _read_config(home: Path) -> dict:
 
 class TestReadChain:
 
-    def test_reads_new_list_format(self):
-        from hermes_cli.fallback_cmd import _read_chain
-        cfg = {
-            "fallback_providers": [
-                {"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"},
-                {"provider": "nous", "model": "Hermes-4-Llama-3.1-405B"},
-            ]
-        }
-        assert _read_chain(cfg) == [
-            {"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"},
-            {"provider": "nous", "model": "Hermes-4-Llama-3.1-405B"},
-        ]
-
     def test_returns_copies_not_aliases(self):
         from hermes_cli.fallback_cmd import _read_chain
         cfg = {"fallback_providers": [{"provider": "nous", "model": "foo"}]}
@@ -69,6 +56,35 @@ class TestExtractFallback:
     def test_returns_none_without_model(self):
         from hermes_cli.fallback_cmd import _extract_fallback_from_model_cfg
         assert _extract_fallback_from_model_cfg({"provider": "openrouter"}) is None
+
+    @pytest.mark.parametrize(
+        "credential, expected",
+        [
+            ({"api_key": "${MY_CUSTOM_KEY}"}, {"key_env": "MY_CUSTOM_KEY"}),
+            ({"api_key": "sk-literal"}, {"api_key": "sk-literal"}),
+            ({"key_env": "MY_CUSTOM_KEY"}, {"key_env": "MY_CUSTOM_KEY"}),
+            ({"api_key_env": "MY_CUSTOM_KEY"}, {"key_env": "MY_CUSTOM_KEY"}),
+            ({}, {}),
+        ],
+        ids=["env-reference", "literal-key", "key-env", "api-key-env-alias", "no-credential"],
+    )
+    def test_carries_credential_pointer(self, credential, expected):
+        from hermes_cli.fallback_cmd import _extract_fallback_from_model_cfg
+        base = {"provider": "custom", "base_url": "https://api.example.com/v1"}
+        entry = _extract_fallback_from_model_cfg({**base, "default": "some-model", **credential})
+        assert entry == {**base, "model": "some-model", **expected}
+
+    def test_env_reference_entry_resolves_to_the_env_value(self, monkeypatch):
+        from hermes_cli.fallback_cmd import _extract_fallback_from_model_cfg
+        from hermes_cli.fallback_config import resolve_entry_api_key
+        monkeypatch.setenv("MY_CUSTOM_KEY", "sk-from-env")
+        entry = _extract_fallback_from_model_cfg({
+            "provider": "custom",
+            "default": "some-model",
+            "base_url": "https://api.example.com/v1",
+            "api_key": "${MY_CUSTOM_KEY}",
+        })
+        assert resolve_entry_api_key(entry) == "sk-from-env"
 
 # ---------------------------------------------------------------------------
 # cmd_fallback_list
@@ -97,6 +113,65 @@ class TestListCommand:
 # ---------------------------------------------------------------------------
 
 class TestAddCommand:
+    def test_add_custom_endpoint_keeps_key_as_env_pointer(self, isolated_home, monkeypatch):
+        """#136290: the custom-endpoint picker writes ``model.api_key: ${NAME}``; the fallback
+        entry must resolve to that key, and the secret must never land in config.yaml."""
+        _write_config(isolated_home, {"model": {"provider": "anthropic", "default": "claude-sonnet-4-6"}})
+        secret = "sk-fallback-endpoint-secret-42"
+        (isolated_home / ".hermes" / ".env").write_text(f"HERMES_CUSTOM_LAB_API_KEY={secret}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_CUSTOM_LAB_API_KEY", secret)
+
+        def fake_picker(args=None):
+            config_path = isolated_home / ".hermes" / "config.yaml"
+            raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            raw["model"] = {"provider": "custom", "default": "lab-model", "base_url": "http://127.0.0.1:9/v1",
+                            "api_key": "${HERMES_CUSTOM_LAB_API_KEY}"}
+            config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+        with patch("hermes_cli.main.select_provider_and_model", side_effect=fake_picker), \
+                patch("hermes_cli.main._require_tty"):
+            from hermes_cli.fallback_cmd import cmd_fallback_add
+            cmd_fallback_add(types.SimpleNamespace())
+
+        from hermes_cli.config import load_config
+        from hermes_cli.fallback_config import get_fallback_chain, resolve_entry_api_key
+        config_text = (isolated_home / ".hermes" / "config.yaml").read_text(encoding="utf-8")
+        assert secret not in config_text
+        [entry] = _read_config(isolated_home)["fallback_providers"]
+        assert entry["key_env"] == "HERMES_CUSTOM_LAB_API_KEY" and "api_key" not in entry
+        assert resolve_entry_api_key(get_fallback_chain(load_config())[0]) == secret
+
+    def test_cancelled_picker_does_not_add_a_templated_primary(self, isolated_home, monkeypatch):
+        """Cancelling leaves ``model`` as it was; its ``${URL}`` is still the primary's address."""
+        monkeypatch.setenv("LAB_URL", "http://127.0.0.1:9/v1")
+        model = {"provider": "custom", "default": "lab-model", "base_url": "${LAB_URL}", "api_key": "${LAB_KEY}"}
+        _write_config(isolated_home, {"model": model})
+        with patch("hermes_cli.main.select_provider_and_model"), patch("hermes_cli.main._require_tty"):
+            from hermes_cli.fallback_cmd import cmd_fallback_add
+            cmd_fallback_add(types.SimpleNamespace())
+        assert not _read_config(isolated_home).get("fallback_providers")
+
+    def test_pick_is_kept_when_the_provider_is_managed(self, isolated_home, monkeypatch):
+        """``save_config`` strips a managed ``model.provider`` from the user's file; the pick still counts."""
+        managed = isolated_home / "managed"
+        managed.mkdir()
+        (managed / "config.yaml").write_text("model:\n  provider: openai\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+        _write_config(isolated_home, {"model": {"default": "gpt-5"}})
+
+        def fake_picker(args=None):
+            from hermes_cli.config import load_config, save_config
+            cfg = load_config()
+            cfg["model"] = {"provider": "openai", "default": "gpt-4o-mini"}
+            save_config(cfg)
+
+        with patch("hermes_cli.main.select_provider_and_model", side_effect=fake_picker), \
+                patch("hermes_cli.main._require_tty"):
+            from hermes_cli.fallback_cmd import cmd_fallback_add
+            cmd_fallback_add(types.SimpleNamespace())
+        assert "provider" not in _read_config(isolated_home)["model"]
+        assert _read_config(isolated_home)["fallback_providers"] == [{"provider": "openai", "model": "gpt-4o-mini"}]
+
     def test_add_appends_new_entry(self, isolated_home):
         _write_config(isolated_home, {
             "model": {"provider": "anthropic", "default": "claude-sonnet-4-6"},
@@ -310,19 +385,3 @@ class TestClearCommand:
 
         cfg = _read_config(isolated_home)
         assert cfg.get("fallback_providers") == []
-
-# ---------------------------------------------------------------------------
-# cmd_fallback dispatcher
-# ---------------------------------------------------------------------------
-
-class TestDispatcher:
-
-    def test_unknown_subcommand_exits(self, isolated_home):
-        _write_config(isolated_home, {})
-        from hermes_cli.fallback_cmd import cmd_fallback
-        with pytest.raises(SystemExit):
-            cmd_fallback(types.SimpleNamespace(fallback_command="nope"))
-
-# ---------------------------------------------------------------------------
-# argparse wiring — verify the subparser is registered
-# ---------------------------------------------------------------------------

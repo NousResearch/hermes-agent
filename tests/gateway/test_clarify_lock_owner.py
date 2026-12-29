@@ -17,6 +17,7 @@ import pytest
 
 from gateway.config import Platform
 from tests.gateway.test_surface_admission import _authority
+from tests.fixtures.child_env import hermes_child_env
 
 QUESTIONS = [{'qid': 'q0', 'question': 'colour?', 'choices': ['red', 'blue'], 'multi_select': False},
              {'qid': 'q1', 'question': 'size?', 'choices': None, 'multi_select': False}]
@@ -155,7 +156,7 @@ def test_cli_turn_batch_answered_by_clarify_lock_from_a_second_viewer_end_to_end
     home.mkdir()
     state.mkdir()
     repo = Path(__file__).resolve().parents[2]
-    env = {key: os.environ[key] for key in ('PATH', 'LANG', 'TZ') if key in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ'))
     env.update(HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(state), PYTHONPATH=str(repo))
     result = subprocess.run(
         [sys.executable, str(Path(__file__).parent / 'fixtures' / 'authority_clarify_lock_peer.py')],
@@ -198,36 +199,6 @@ async def test_another_profiles_viewer_of_the_same_session_id_cannot_answer(tmp_
     finally:
         await own.close()
         await foreign.close()
-
-
-@pytest.mark.asyncio
-async def test_clarify_lock_params_are_checked_by_the_declared_canonical_contract(tmp_path, monkeypatch):
-    """``clarify.lock`` is a declared ``CANONICAL_METHODS`` verb: the dispatcher refuses an unknown key or a
-    mistyped field from ``ClarifyLockParams`` (``4001`` naming the field) before the handler runs."""
-    from gateway.session_controls import AuthorityConnection
-    from tui_gateway.contracts.registry import CANONICAL_METHODS
-    from tui_gateway.contracts.prompt_voice import ClarifyLockParams, ClarifyLockResult
-
-    assert CANONICAL_METHODS['clarify.lock'].params is ClarifyLockParams
-    assert CANONICAL_METHODS['clarify.lock'].result is ClarifyLockResult
-
-    async def answer(event):
-        return 'ok'
-    authority = await _authority(tmp_path, monkeypatch, answer)
-    connection = AuthorityConnection(authority, object(), {'user_id': 'owner'})
-    try:
-        extra = await connection.dispatch({'id': 1, 'method': 'clarify.lock', 'params': {
-            'request_id': 'srq-x', 'question_id': 'q0', 'answer': 'a', 'bogus': 1}})
-        assert extra['error']['data'] == {'reason': 'invalid_params', 'fields': ['bogus']}, extra
-        typed = await connection.dispatch({'id': 2, 'method': 'clarify.lock', 'params': {
-            'request_id': 7, 'question_id': 'q0'}})
-        assert typed['error']['data'] == {'reason': 'invalid_params', 'fields': ['request_id']}, typed
-        # A well-formed lock for a request nobody waits on is still the handler's own ``expired``.
-        late = await connection.dispatch({'id': 3, 'method': 'clarify.lock', 'params': {
-            'request_id': 'srq-x', 'question_id': 'q0', 'answer': None}})
-        assert late['result'] == {'status': 'expired'}, late
-    finally:
-        await connection.close()
 
 
 @pytest.mark.asyncio

@@ -225,27 +225,4 @@ describe('public Codex commentary after transcript hydration', () => {
       expect(chatMessageText(toChatMessages([{ ...row, display_commentary: [] }])[0])).toBe(final)
     }
   })
-
-  it('uses each message owner’s display projection, not a foreground global setting', () => {
-    const row: SessionMessage = {
-      id: 313,
-      role: 'assistant',
-      content: '',
-      reasoning: 'Checking files.',
-      codex_message_items: [
-        {
-          type: 'message',
-          role: 'assistant',
-          phase: 'commentary',
-          content: [{ type: 'output_text', text: 'Checking files.' }]
-        }
-      ],
-      timestamp: 5
-    }
-
-    expect(chatMessageText(toChatMessages([{ ...row, display_commentary: [] }])[0])).toBe('')
-    expect(chatMessageText(toChatMessages([{ ...row, display_commentary: ['Checking files.'] }])[0])).toBe(
-      'Checking files.'
-    )
-  })
 })

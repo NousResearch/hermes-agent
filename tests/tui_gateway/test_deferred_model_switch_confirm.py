@@ -21,6 +21,7 @@ import types
 
 import pytest
 
+from agent.compaction.context_compressor import ContextCompressor
 from tui_gateway import server
 
 # A vendor-documented data-training tier. The data-policy guard keys on the
@@ -157,8 +158,9 @@ def threshold():
     return _context_cache_threshold()
 
 def _live_agent(session, tokens, model="deepseek/deepseek-v4.1-flash"):
-    session["agent"] = types.SimpleNamespace(
-        model=model, context_compressor=types.SimpleNamespace(last_prompt_tokens=tokens))
+    compressor = ContextCompressor(model=model, config_context_length=1_000_000, quiet_mode=True)
+    compressor.last_prompt_tokens = tokens
+    session["agent"] = types.SimpleNamespace(model=model, context_compressor=compressor)
 
 class TestLargeContextPickAsksBeforeStashing:
     def test_session_at_the_threshold_is_asked_at_pick_time(self, running_session, threshold):

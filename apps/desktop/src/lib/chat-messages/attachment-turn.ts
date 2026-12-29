@@ -22,10 +22,14 @@ import { chatMessageText } from '@/lib/chat-messages/parts'
 
 // Rewrite markers the backend stamps onto the durable prompt of a pasted
 // attachment turn. Kept in one pattern so a new marker shape lands here once.
-const ATTACHMENT_REWRITE_MARKER_RE = /\[Image attached at:[^\]]*\]|\[(?:screenshot|image|attachment|file)\]/i
+const ATTACHMENT_REWRITE_MARKER_RE =
+  /\[(?:Image|Audio|Video) attached at:[^\]]*\]|\[The user (?:attached|sent) (?:an audio file|a video)|\[(?:screenshot|image|attachment|file)\]/i
 
 const MEMORY_CONTEXT_RE = /<memory-context>[\s\S]*?(?:<\/memory-context>|$)/gi
-const IMAGE_ATTACHED_RE = /\[Image attached at:[^\]]*\]/gi
+// Clip hints, a video's frame-group label and an audio part's durable marker are
+// rewrite scaffolding too (agent/media_input.py), never the caption.
+const IMAGE_ATTACHED_RE =
+  /\[(?:Image|Audio|Video) attached at:[^\]]*\]|\[Video frames from [^\]\n]*\]|\[audio omitted: not kept in saved history\]|\[The user (?:attached (?:an audio file|a video) at|sent (?:an audio file|a video) attachment): [^\n]*\]/gi
 const SHORT_MARKER_RE = /\[(?:screenshot|image|attachment|file)\]/gi
 
 /** The stored row carries backend rewrite markers for a pasted attachment. */

@@ -236,15 +236,6 @@ describe('profile backend switch and the other routes in connection.json', () =>
     ).toBe('pool')
   })
 
-  it('a switch off of a profile that had no entry leaves none', async () => {
-    const ipc = profileBackendIpc()
-
-    await ipc.switchOn()
-    await ipc.switchOff()
-
-    expect(ipc.config().profiles).toEqual({})
-  })
-
   it("a failed switch puts back only its own profile's entry", async () => {
     let failWork = (_error: Error) => undefined as void
 

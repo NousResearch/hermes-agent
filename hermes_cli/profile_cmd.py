@@ -695,6 +695,7 @@ def _review_market_update(name: str, home: Path) -> None:
 def _profile_market_update(args, name: str, home: Path) -> None:
     from hermes_cli.marketplace.lifecycle import RecoveryRequired, StalePreview
     from hermes_cli.profile_distribution import DistributionError
+    from tools.skill_revocation import SkillRevoked
 
     if getattr(args, "force_config", False):
         _die("Agents Marketplace preserves your config. Remove --force-config to review this update.")
@@ -704,6 +705,8 @@ def _profile_market_update(args, name: str, home: Path) -> None:
         _review_market_update(name, home)
     except StalePreview:
         _die(f"The agent or update changed. Review again with 'hermes profile update {name}'.")
+    except SkillRevoked:
+        _die("This release contains a revoked skill or source. The update was refused.")
     except RecoveryRequired:
         _die("An earlier update may be incomplete. Review recovery in Agents Marketplace before retrying.")
     except (DistributionError, ValueError, OSError):

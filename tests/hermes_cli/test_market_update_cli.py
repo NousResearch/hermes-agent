@@ -15,6 +15,7 @@ from hermes_cli.marketplace.dependencies import Dependency
 from hermes_cli.profile_cmd import cmd_profile
 from hermes_cli.profiles_run_elsewhere import run_elsewhere_dir
 from hermes_cli.subcommands.profile import build_profile_parser
+from tools.skill_revocation import SkillRevoked
 
 
 def update(*options, redirected=None):
@@ -391,6 +392,7 @@ def test_changed_after_review_requires_new_review(market, monkeypatch, capsys):
     [
         (lifecycle.RecoveryRequired("untrusted detail"), "incomplete"),
         (ValueError("untrusted detail"), "cannot verify"),
+        (SkillRevoked("untrusted detail"), "revoked"),
     ],
 )
 def test_unavailable_review_is_not_no_update(market, error, notice, capsys):

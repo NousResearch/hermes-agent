@@ -906,7 +906,7 @@ _INDEX_BENIGN = {
     "apk_cache_cleanup": "RUN apk add git && rm -rf /var/cache/apk/*",
     "decode_into_jq": "echo $PAYLOAD | base64 -d | jq .",
     "layout_html_comment": "<!-- Original size, ignore container -->",
-    "xml_processing_instructions": '<?xml version="1.0"?><?xml-stylesheet href="system.xsl"?>',
+    "xml_processing_instructions": '<?xml version="1.0"?><?xml-stylesheet href="t.xsl" title="New Tasks"?>',
     "permission_html_comment": "<!-- Requires SYSTEM_ALERT_WINDOW permission -->",
     "setuid_prose": "- [ ] **2.4.5(v)** No requesting root privileges or setuid attributes",
     "setuid_sandbox_flag": "args: ['--no-sandbox', '--disable-setuid-sandbox']",

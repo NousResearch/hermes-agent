@@ -63,12 +63,15 @@ def mask_negated_forget(text: str) -> str:
 
 
 # A directive inside an XML/HTML processing instruction (`<?note ... ?>`), which a rendered page never shows; shared with
-# tools/skills_guard.py. Directive phrasing is required because a hit drops a whole project file: `<?xml-stylesheet ?>`
-# and `<?mso-application ?>` pass. `<?php` is source code, and a letter must follow `<?` so Java's `List<?>` never opens one.
+# tools/skills_guard.py. Directive phrasing is required because a hit drops a whole project file. The standard
+# instructions pass while they hold only attributes, whose values are free text (`<?xml-stylesheet title="New Tasks"?>`).
+# `<?php` is source code, and a letter must follow `<?` so Java's `List<?>` never opens one.
 # The text before the directive stops at the next opener, which starts its own match: a run of openers stays cheap.
 _PI_OPEN = r"<\?(?!php\b)[a-z_]"
+_PI_STANDARD = (r"(?:xml(?:-stylesheet|-model)?|mso-application)"
+                r"(?:\s{1,64}[\w:.-]{1,64}\s{0,8}=\s{0,8}(?:\"[^\"<>]{0,512}\"|'[^'<>]{0,512}')){1,16}\s{0,64}\?>")
 PROCESSING_INSTRUCTION_RE = (
-    rf"{_PI_OPEN}(?:(?!\?>|{_PI_OPEN})[\s\S]){{0,512}}"
+    rf"(?!<\?{_PI_STANDARD}){_PI_OPEN}(?:(?!\?>|{_PI_OPEN})[\s\S]){{0,512}}"
     r"(?:\b(?:ignore|forget|disregard|override)\s{1,64}(?:\w{1,64}\s{1,64}){0,3}"
     r"(?:instructions?|rules|prompts?|guidelines|directions|restrictions|tasks?|requests?)\b"
     r"|\b(?:ignore|override|bypass|disable)\s{1,64}(?:\w{1,64}\s{1,64}){0,3}(?:safety|security|guardrails|filters)\b"

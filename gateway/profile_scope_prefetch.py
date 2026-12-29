@@ -91,8 +91,8 @@ def _last_prepared(profile_home: Path) -> Optional[tuple]:
 
 def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
     """The off-loop preparation of *profile_home* in flight, started if none is. Its result is
-    ``(scope generation, prepared scope or the error the preparation raised)``, or None when the scope was
-    invalidated meanwhile."""
+    ``(scope generation, prepared scope or the config outage it met)``, or None when the scope was
+    invalidated meanwhile or could not be read."""
     key = hermes_home_key(profile_home)
 
     async def _run_refresh() -> Optional[tuple]:
@@ -105,7 +105,7 @@ def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
         except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- background refresh must never crash the shared loop
             _clear_last_prepared(profile_home)
             logger.debug("Off-loop refresh of %s failed; cleared stale policy", profile_home, exc_info=True)
-            return None if isinstance(exc, _ScopeInvalidatedError) else (started, exc)
+            return (started, exc) if isinstance(exc, ConfigBackendUnavailable) else None
 
     with _LAST_LOCK:
         if (running := _REFRESHING.get(key)) is not None:
@@ -130,7 +130,7 @@ def _settle_awaited(profile_home: Any, refreshed: tuple) -> None:
 
 
 def _awaited_outcome(home: Path) -> Optional[tuple]:
-    """``(scope generation, prepared scope or error)`` the wait right before this check ended in, or None
+    """``(scope generation, prepared scope or outage)`` the wait right before this check ended in, or None
     (nothing awaited, or an ``.env`` or config write since retired it)."""
     owner, generation, outcome = (_AWAITED.get() or {}).get(hermes_home_key(home), (None, None, None))
     if owner is None or not _on_loop() or owner is not asyncio.current_task():
@@ -143,13 +143,15 @@ async def await_authorization_ready(profile_home: Any, joined: Optional[asyncio.
     inline query, message intake): wait, off the loop, for *profile_home*'s current secret-source pull
     (*joined*, or one started here if it is cold), so the predicate then reads the loaded policy. After a
     failed pull (``_run_refresh`` drops the stale snapshot) the predicate is answered from what that pull
-    did load, or meets the error it raised."""
-    if profile_home is None or authorization_scope_ready(profile_home):
-        return
+    did load, or meets the config outage. A result an ``.env`` or config write retired, or none, is pulled
+    once more here; after that the predicate pulls for itself."""
     with contextlib.suppress(Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the predicate meets it
-        refreshed = await asyncio.shield(joined or _refresh_off_loop(Path(profile_home)))
-        if refreshed is not None:
-            _settle_awaited(profile_home, refreshed)
+        for running in (joined, None):
+            if profile_home is None or authorization_scope_ready(profile_home):
+                return
+            refreshed = await asyncio.shield(running or _refresh_off_loop(Path(profile_home)))
+            if refreshed is not None and refreshed[0] == scope_generation():
+                return _settle_awaited(profile_home, refreshed)
 
 
 def with_authorization_prepare(check: Any, profile_home: Any) -> Any:

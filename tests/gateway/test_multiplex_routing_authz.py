@@ -618,8 +618,8 @@ def test_an_awaited_sender_check_does_not_pull_a_failed_source_on_the_loop(mux, 
     asyncio.run(_run())
 
 
-def test_an_awaited_policy_that_cannot_be_prepared_leaves_the_sender_unknown(mux, monkeypatch):
-    """A refused config is not loaded a second time on the loop: the check reports the wait's error, until a
+def test_an_awaited_config_outage_is_not_met_again_on_the_loop(mux, monkeypatch):
+    """A refused config is not loaded a second time on the loop: the check meets the wait's error, until a
     write retires it. A task the waiting one starts is not answered from that wait."""
     from gateway import profile_scope_prefetch as prefetch
     from gateway.platforms.helpers import authorization_ready
@@ -627,8 +627,8 @@ def test_an_awaited_policy_that_cannot_be_prepared_leaves_the_sender_unknown(mux
     from hermes_cli.profile_env import invalidate_env_file_cache
 
     _failing_vault(mux, monkeypatch, mux.home / "profiles" / "team_b")
-    mux.team_b.set_authorization_check(
-        mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
+    check = mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b")
+    mux.team_b.set_authorization_check(check)
 
     async def _refused(_home, *, fresh=False):
         raise ConfigBackendUnavailable("refused")
@@ -636,21 +636,70 @@ def test_an_awaited_policy_that_cannot_be_prepared_leaves_the_sender_unknown(mux
     monkeypatch.setattr(prefetch, "prepare_profile_scope", _refused)
 
     def _verdict():
-        return mux.team_b._is_sender_authorized("5", "dm", "5")
+        try:
+            return check("5", "dm", "5")
+        except ConfigBackendUnavailable:
+            return "outage"
 
     async def _child():
         return _verdict()
 
     async def _run():
         await authorization_ready(mux.team_b)
-        assert _verdict() is None
+        assert _verdict() == "outage"
         child = asyncio.Task(_child(), loop=asyncio.get_running_loop(), **_EAGER)
-        assert _verdict() is None
+        assert _verdict() == "outage"
         invalidate_env_file_cache()
         assert _verdict() is False
         assert await child is False
 
     asyncio.run(_run())
+
+
+def test_a_passing_error_while_preparing_the_policy_is_not_the_verdict(mux, monkeypatch):
+    """Only a config outage is replayed to the check. After any other failed preparation the check reads
+    the policy itself, so an allowed sender is not refused for a read that would now succeed."""
+    from gateway import profile_scope_prefetch as prefetch
+    from gateway.platforms.helpers import authorization_ready
+
+    _failing_vault(mux, monkeypatch, mux.home / "profiles" / "team_b")
+    (mux.home / "profiles" / "team_b" / ".env").write_text("TELEGRAM_ALLOWED_USERS=5\n")
+    mux.team_b.set_authorization_check(
+        mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
+
+    async def _read_error(_home, *, fresh=False):
+        raise OSError("passing")
+
+    monkeypatch.setattr(prefetch, "prepare_profile_scope", _read_error)
+
+    async def _run():
+        await authorization_ready(mux.team_b)
+        assert mux.team_b._is_sender_authorized("5", "dm", "5") is True
+
+    asyncio.run(_run())
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+def test_a_joined_pull_retired_by_a_write_is_repeated_off_the_loop(mux, monkeypatch):
+    """A message can queue behind others with a pull it joined earlier. When an ``.env`` or config write
+    retires that result meanwhile, the wait pulls once more in a worker, not the check on the loop."""
+    from gateway.platforms.helpers import authorization_ready, join_authorization
+    from hermes_cli.profile_env import invalidate_env_file_cache
+
+    pulls = _failing_vault(mux, monkeypatch, mux.home / "profiles" / "team_b")
+    mux.team_b.set_authorization_check(
+        mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
+
+    async def _run():
+        joined = join_authorization(mux.team_b)
+        await asyncio.wait([joined])
+        invalidate_env_file_cache()
+        await authorization_ready(mux.team_b, joined)
+        assert mux.team_b._is_sender_authorized("5", "dm", "5") is False
+        return threading.current_thread()
+
+    loop_thread = asyncio.run(_run())
+    assert len(pulls) == 2 and loop_thread not in pulls
 
 
 _EAGER = {"eager_start": True} if sys.version_info >= (3, 12) else {}

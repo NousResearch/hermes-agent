@@ -1,0 +1,22 @@
+name: taskade
+title: Taskade
+repo: https://github.com/taskade/integrations
+sha: c8a854c63832f7474d356738bc06d569bcb44d30
+subdir: packages/hermes-plugin-taskade
+version: "0.1.0"
+description: "Taskade is an AI-native workspace where Taskade Genesis turns one prompt into a live, hosted app with AI agents and automations. This plugin connects Hermes to the hosted Taskade MCP server (Streamable HTTP at https://www.taskade.com/mcp). The agent can read workspaces, projects and tasks, create, update, complete and move tasks, create projects and custom fields, create, update and prompt AI agents, create, run and edit automations, and edit Taskade Genesis app files or ask Taskade EVE to build an app. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Sign-in is a personal access token in TASKADE_API_KEY, a config_schema secret that Hermes keeps, or OAuth through an mcp_servers.taskade entry with auth: oauth. Disclosure — hosted-only connector with no local code: every tool call goes to www.taskade.com and acts on the signed-in account's workspaces, and tool results reach your model provider; write tools create, change and delete projects, tasks, AI agents, automations and app files, and prompt_agent, run_flow and build_app spend the workspace plan's AI credits or automation runs; the token is sent only in the Authorization header to www.taskade.com; the server is marked untrusted so Hermes asks before each call; the tool list comes from the server at run time and is not covered by the pinned commit."
+maintainer: Taskade
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://www.taskade.com/docs/mcp/hosted-mcp
+readme: true
+platforms: []
+known_issues:
+  - "MCP works on every Taskade plan, Free included. The plan of the workspace sets a daily limit of MCP calls for each person."
+  - "Set the token with hermes plugins config taskade. To sign in with OAuth instead, add mcp_servers.taskade with url https://www.taskade.com/mcp, auth: oauth and trust: untrusted to config.yaml, then run hermes mcp login taskade."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -255,3 +255,19 @@ class TestStaleRowPruning:
             sym_files = conn.execute("SELECT DISTINCT file_path FROM symbols").fetchall()
             conn.close()
             assert not any("delete_me.py" in r[0] for r in sym_files)
+
+
+class TestToolsetScope:
+    """Re-scoped per review: opt-in `code_search` toolset, never in the core schema."""
+
+    def test_code_search_tools_are_opt_in_not_core_and_not_in_web_search(self):
+        import tools.code_index  # noqa: F401  (registers code_index)
+        import tools.symbol_search  # noqa: F401  (registers symbol_search)
+        from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
+
+        for tool in ("code_index", "symbol_search"):
+            assert tool not in _HERMES_CORE_TOOLS
+            assert tool in TOOLSETS["code_search"]["tools"]
+            assert tool in resolve_toolset("code_search")
+            assert tool not in resolve_toolset("search")
+            assert tool not in resolve_toolset("hermes-cli")

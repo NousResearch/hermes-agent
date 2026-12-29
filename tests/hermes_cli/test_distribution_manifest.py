@@ -111,7 +111,7 @@ def test_round_trip_dependencies_and_marketplace(package):
     "bad",
     [
         {"plugins": {"studio": PIN}},
-        {"plugins": ["studio"]},
+        {"plugins": ["studio"], "marketplace": {}},
         {"plugins": [{"name": "studio"}]},
         {"plugins": [{**PLUGIN, "ref": "main"}]},
         {"plugins": [{**PLUGIN, "ref": " " + PIN}]},

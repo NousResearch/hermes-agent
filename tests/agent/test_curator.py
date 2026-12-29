@@ -300,6 +300,154 @@ def test_unresolvable_reference_is_kept_verbatim(curator_env, tmp_path, monkeypa
     }
 
 
+def test_local_workorder_freeze_protects_skill_until_window_closes(curator_env, monkeypatch):
+    import json
+
+    curator = curator_env["curator"]
+    usage = curator_env["usage"]
+    home = curator_env["home"]
+    skill = _write_skill(home / "skills", "workorder-report")
+    sibling = _write_skill(home / "skills", "workorder-report-other")
+    _backdate(usage, skill.name, 200)
+    _backdate(usage, sibling.name, 200)
+
+    registry = home / "dispatch" / "verify_windows.json"
+    registry.parent.mkdir()
+    window = {
+        "id": "test-window",
+        "closed_at": "NULL",
+        "objects": {str(skill / "references" / "report.md"): {}},
+    }
+    registry.write_text(json.dumps({"windows": [window]}), encoding="utf-8")
+
+    listing = curator._render_candidate_list()
+    assert "- workorder-report  " not in listing
+    assert "- workorder-report-other  " in listing
+    prompts = []
+    monkeypatch.setattr(curator, "_run_llm_review", lambda prompt: prompts.append(prompt) or {})
+    for dry_run in (True, False):
+        curator._consolidation_pass("", "", dry_run, {skill.name, sibling.name})
+    assert len(prompts) == 2
+    for prompt in prompts:
+        assert "FROZEN WORKORDER WINDOWS" in prompt
+        assert "\n- workorder-report\n" in prompt
+        assert "test-window" not in prompt
+        assert str(home) not in prompt
+        assert "report.md" not in prompt
+    counts = curator.apply_automatic_transitions()
+    assert counts["skipped_frozen_window"] == 1
+    assert usage.load_usage()[skill.name]["state"] == usage.STATE_ACTIVE
+    assert usage.load_usage()[sibling.name]["state"] == usage.STATE_ARCHIVED
+    audit = (registry.parent / "curator_frozen_skips.jsonl").read_text(encoding="utf-8")
+    assert "state_transition_skipped" in audit
+
+    window["closed_at"] = "2026-11-25T10:00:00+08:00"
+    registry.write_text(json.dumps({"windows": [window]}), encoding="utf-8")
+    counts = curator.apply_automatic_transitions()
+    assert counts["archived"] == 1
+    assert usage.load_usage()[skill.name]["state"] == usage.STATE_ARCHIVED
+
+
+def test_local_curator_waits_when_freeze_registry_is_unreadable(curator_env, monkeypatch):
+    curator = curator_env["curator"]
+    usage = curator_env["usage"]
+    home = curator_env["home"]
+    skill = _write_skill(home / "skills", "workorder-report")
+    _backdate(usage, skill.name, 200)
+    registry = home / "dispatch" / "verify_windows.json"
+    registry.parent.mkdir()
+    registry.write_text('{"windows": [', encoding="utf-8")
+
+    assert curator.apply_automatic_transitions()["archived"] == 0
+    assert usage.load_usage()[skill.name]["state"] == usage.STATE_ACTIVE
+    prompts = []
+    monkeypatch.setattr(curator, "_run_llm_review", lambda prompt: prompts.append(prompt) or {})
+    _, review = curator._consolidation_pass("", "", False, {skill.name})
+    assert not prompts
+    assert "freeze registry" in review["summary"]
+    assert (registry.parent / "frozen_guard_warnings.jsonl").is_file()
+
+
+def test_local_workorder_freeze_matches_a_parent_directory_entry(curator_env):
+    """A window registered on a parent directory protects the skills below it."""
+    curator = curator_env["curator"]
+    usage = curator_env["usage"]
+    home = curator_env["home"]
+    group = home / "skills" / "research"
+    skill = _write_skill(group, "workorder-report")
+    sibling = _write_skill(home / "skills", "workorder-report-other")
+    _backdate(usage, skill.name, 200)
+    _backdate(usage, sibling.name, 200)
+
+    registry = home / "dispatch" / "verify_windows.json"
+    registry.parent.mkdir()
+    window = {"id": "group-window", "closed_at": None, "objects": {str(group): {}}}
+    registry.write_text(json.dumps({"windows": [window]}), encoding="utf-8")
+
+    counts = curator.apply_automatic_transitions()
+    assert counts["skipped_frozen_window"] == 1
+    assert usage.load_usage()[skill.name]["state"] == usage.STATE_ACTIVE
+    assert usage.load_usage()[sibling.name]["state"] == usage.STATE_ARCHIVED
+    audit = (registry.parent / "curator_frozen_skips.jsonl").read_text(encoding="utf-8")
+    assert "workorder-report" in audit
+
+
+def test_local_curator_deferral_does_not_advance_the_interval_clock(curator_env):
+    curator = curator_env["curator"]
+    usage = curator_env["usage"]
+    home = curator_env["home"]
+    skill = _write_skill(home / "skills", "workorder-report")
+    _backdate(usage, skill.name, 200)
+    registry = home / "dispatch" / "verify_windows.json"
+    registry.parent.mkdir()
+    registry.write_text('{"windows": [', encoding="utf-8")
+
+    result = curator.run_curator_review(synchronous=True, consolidate=False)
+    state = curator.load_state()
+    assert state.get("last_run_at") is None
+    assert state.get("run_count", 0) == 0
+    assert "deferred" in state["last_run_summary"]
+    assert "workorder freeze registry unavailable" in state["last_run_summary"]
+    assert "deferred" in result["summary_so_far"]
+    assert usage.load_usage()[skill.name]["state"] == usage.STATE_ACTIVE
+
+    registry.write_text(json.dumps({"windows": []}), encoding="utf-8")
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    state = curator.load_state()
+    assert state.get("last_run_at") is not None
+    assert state.get("run_count", 0) == 1
+
+
+def test_local_skill_manage_refuses_writes_while_a_workorder_window_is_open(curator_env):
+    """The freeze is enforced on the skill_manage write path, not only hidden from candidates."""
+    from unittest.mock import patch
+    from tools.skill_manager_tool import skill_manage
+
+    home = curator_env["home"]
+    skills = home / "skills"
+    d = _write_skill(skills, "workorder-report")
+    before = (d / "SKILL.md").read_text(encoding="utf-8")
+    registry = home / "dispatch" / "verify_windows.json"
+    registry.parent.mkdir()
+    registry.write_text(json.dumps({"windows": [
+        {"id": "test-window", "closed_at": None, "objects": {str(d): {}}},
+    ]}), encoding="utf-8")
+
+    with patch("tools.skills_tool.SKILLS_DIR", skills), \
+         patch("agent.skill_utils.get_all_skills_dirs", return_value=[skills]):
+        patched = json.loads(skill_manage(action="patch", name="workorder-report",
+                                          old_string="description: x", new_string="description: y"))
+        deleted = json.loads(skill_manage(action="delete", name="workorder-report",
+                                          absorbed_into="umbrella"))
+
+    assert patched["success"] is False
+    assert "verification window" in patched["error"]
+    assert deleted["success"] is False
+    assert "verification window" in deleted["error"]
+    assert (d / "SKILL.md").read_text(encoding="utf-8") == before
+    assert d.is_dir()
+
+
 def test_unreferenced_skill_is_still_archived(curator_env, monkeypatch):
     """Guard against over-protecting: a skill no job mentions still ages out."""
     c = curator_env["curator"]

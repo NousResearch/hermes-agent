@@ -253,11 +253,44 @@ def _locked_guard(name: str, action: str) -> Optional[dict[str, Any]]:
         return _refusal(f"Refusing {action}: {skill_refusal(locked)}", _locked=True)
     return None
 
+def _frozen_window_guard(name: str, action: str) -> Optional[dict[str, Any]]:
+    """Refuse every mutating ``skill_manage`` action while an active workorder verification
+    window covers the skill (``dispatch/verify_windows.json``). A window is opened by the local
+    orchestration that verifies the skill; until it closes, the skill must not be patched or
+    archived. An unreadable registry fails CLOSED: an unknown freeze set is not "nothing frozen".
+    ``create`` is exempt (a new skill has no directory yet)."""
+    if action == "create" or not name:
+        return None
+    try:
+        from agent import workorder_freeze
+        snapshot = workorder_freeze.active_freezes()
+    except Exception:
+        logger.warning("workorder freeze guard lookup failed for %s", name, exc_info=True)
+        return _refusal(
+            f"Refusing {action} for skill '{name}': the workorder freeze registry could not be "
+            f"read. Leave the skill alone and tell the user; retry once the registry is readable.",
+            _frozen_window=True)
+    if snapshot.read_failed:
+        return _refusal(
+            f"Refusing {action} for skill '{name}': the workorder freeze registry could not be "
+            f"read. Leave the skill alone and tell the user; retry once the registry is readable.",
+            _frozen_window=True)
+    directory = workorder_freeze.frozen_skill_dir(name, snapshot)
+    if directory is not None:
+        return _refusal(
+            f"Refusing {action} for skill '{name}': an active workorder verification window "
+            f"covers this skill({directory}). Leave it unchanged until the window closes.",
+            _frozen_window=True)
+    return None
+
 def _background_review_preflight(action: str, name: str) -> Optional[dict[str, Any]]:
     """Guards that run on the bare action/name before any handler, for the single-op AND the
-    batch path: the content lock (every mutating action) and the ownership delete guard."""
+    batch path: the content lock (every mutating action), the workorder freeze window and the
+    ownership delete guard."""
     if (locked := _locked_guard(name, action)) is not None:
         return locked
+    if (frozen := _frozen_window_guard(name, action)) is not None:
+        return frozen
     if action != "delete":
         return None
     from tools import skill_manager_tool as _smt

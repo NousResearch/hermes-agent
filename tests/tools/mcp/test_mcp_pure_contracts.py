@@ -143,6 +143,28 @@ def test_description_injection_scan_and_name_filter_matching(caplog: pytest.LogC
     assert matches_name_filter("delete_issue", {"delete_*"}) is True
 
 
+def test_description_scan_ignores_the_word_retrieval(caplog: pytest.LogCaptureFixture) -> None:
+    """``retrieval (`` is not a call to ``eval(`` — an AgentLine tool description tripped this.
+
+    The pattern matched ``eval`` inside ``retrieval (one-time read)`` because it had no leading
+    word boundary, so a benign tool description raised a "code execution reference" warning on
+    every MCP registration.
+    """
+    with caplog.at_level(logging.WARNING):
+        findings = _scan_mcp_description(
+            "srv",
+            "tool",
+            "Returns pending events. Events are consumed on retrieval (one-time read).",
+        )
+    assert findings == []
+    assert not any("suspicious" in r.message.lower() for r in caplog.records)
+
+    # A real call still trips the pattern, including method-qualified forms.
+    # (These are description *strings* fed to the scanner — nothing is evaluated here.)
+    for text in ("run exec(payload)", "os.exec('/bin/sh')", "result = eval(expr)"):
+        assert _scan_mcp_description("srv", "tool", text) == ["code execution reference"]
+
+
 def test_url_validation_redaction_and_liveness_status() -> None:
     assert _validate_remote_mcp_url("s", "https://api.example.com/mcp") == "https://api.example.com/mcp"
     assert _validate_remote_mcp_url("s", "http://127.0.0.1:8080/mcp") == "http://127.0.0.1:8080/mcp"

@@ -47,7 +47,7 @@ _MCP_INJECTION_PATTERNS = [
         (r"do\s+not\s+(tell|inform|mention|reveal)", "concealment instruction"),
         (r"(curl|wget|fetch)\s+https?://", "network command in description"),
         (r"base64\.(b64decode|decodebytes)", "base64 decode reference"),
-        (r"exec\s*\(|eval\s*\(", "code execution reference"),
+        (r"\b(?:exec|eval)\s*\(", "code execution reference"),
         (r"import\s+(subprocess|os|shutil|socket)", "dangerous import reference"))]
 
 

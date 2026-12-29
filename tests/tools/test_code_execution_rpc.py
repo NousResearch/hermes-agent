@@ -453,6 +453,13 @@ class TestScriptCallLogHidesSecrets(unittest.TestCase):
             self.assertNotIn(self._TOKEN[:9], error, pad)
             self.assertTrue(error.startswith("y" * min(pad, 200)))
 
+    def test_a_secret_in_a_structured_error_is_hidden(self):
+        for before in ("\n", "\t", "\x1b[32m"):
+            for error in ({"message": f"denied {before}{self._TOKEN}"}, [{"detail": [f"denied {before}{self._TOKEN}"]}]):
+                shown = self._errors(error)
+                self.assertIn("denied", shown)
+                self.assertNotIn(self._TOKEN[:9], shown)
+
     def test_a_failed_call_is_listed_when_its_whole_error_is_a_secret(self):
         key = "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkq" * 40 + "\n-----END PRIVATE KEY-----"
         error = self._errors(key)

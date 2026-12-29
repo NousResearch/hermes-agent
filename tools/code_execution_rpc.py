@@ -16,7 +16,7 @@ import socket
 import threading
 import time
 
-from agent.redaction.cut import CONTEXT_CHARS, hidden_head
+from agent.redaction.cut import CONTEXT_CHARS, hidden_head, hidden_strings
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
@@ -193,8 +193,9 @@ def _result_error(result):
 def _shown_error(error) -> str:
     """*error* hidden like the script's own output: ``tool_errors`` stands beside it in the same result."""
     from agent.redact import redact_code_output  # health: allow PLC0415 -- not loaded with this module
+    text = str(hidden_strings(error, _ERROR_CHARS, redact_code_output) if isinstance(error, (dict, list)) else error)
     # Never empty: the call did fail, also when its error is one long secret.
-    return hidden_head(str(error), _ERROR_CHARS, redact_code_output) or "(error text hidden: it is a secret)"
+    return hidden_head(text, _ERROR_CHARS, redact_code_output) or "(error text hidden: it is a secret)"
 
 
 def tool_errors_since(tool_call_log: list, start: int = 0) -> list:

@@ -696,9 +696,9 @@ _UPSTREAM_ELISION_PATTERNS = (
     re.compile(r"saved to sandbox", re.IGNORECASE),
     re.compile(r"data_preview", re.IGNORECASE),
 )
-# Hermes builds these results itself and states what it cut in their own fields: a marker in one is page text, a match
-# or the echoed query.
-_NO_ELISION_NOTICE_TOOLS = frozenset({"read_file", "search_files", "x_search"})
+# Hermes builds these results itself and states what it cut in their own fields: a marker in one is page text, a match,
+# the echoed query or a command's output (a note after that JSON envelope would also stop it from parsing).
+_NO_ELISION_NOTICE_TOOLS = frozenset({"read_file", "search_files", "x_search", "terminal", "execute_code"})
 # Tiny results can't hide an elided enumeration; markers for the sizes that matter sit in the first 64KB.
 _ELISION_SCAN_MIN_CHARS = 1_000
 _ELISION_SCAN_MAX_CHARS = 65_536

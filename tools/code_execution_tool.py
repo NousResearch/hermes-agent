@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.context import hard_stop_pending, propagate_context_to_thread, script_stop_scope
+from tools.outside_output import note_code_cell
 from tools.registry import registry, tool_error
 from tools.results import POLICY_STOP_KEY
 
@@ -974,6 +975,7 @@ def _execute_code_handler(args: dict, **kwargs) -> str:
     if code is not None and not isinstance(code, str):
         return tool_error(f"execute_code received a {type(code).__name__} in 'code', but it "
                           "requires Python source as a string. Retry as execute_code(code=\"...\").")
+    note_code_cell(code)
     return execute_code(code=code or "", task_id=kwargs.get("task_id"),
                         enabled_tools=kwargs.get("enabled_tools"), reset=bool(args.get("reset", False)),
                         session_id=kwargs.get("session_id"), turn_id=kwargs.get("turn_id"),

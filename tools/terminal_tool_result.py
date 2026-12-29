@@ -18,6 +18,7 @@ from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import SPILL_CAP_NOTICE
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.clean_truncation import capped_spill, truncate_middle
+from tools.outside_output import note_shell_command
 from tools.user_device.routes import current_machine_shell
 from utils.text import strip_ansi
 
@@ -261,6 +262,7 @@ def model_facing_output(command: str, output: str, returncode: Optional[int], ef
     reason to cut again.
     """
     from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    note_shell_command(command)  # here, so only a command that ran and printed is marked, never a refusal
     hide = partial(redact_terminal_output, command=command)
     output = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
     output = _truncate_head_tail(output, hide, at_least)

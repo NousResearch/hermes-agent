@@ -536,8 +536,10 @@ def tool_output_text(tool_name: str, content: str) -> str:
 
     A terminal/execute_code result is a JSON envelope (``{"output": "...\\n...", "exit_code": 0}``) whose
     newlines are escaped, so counting on the envelope reports 1 line for a 2,000-line output (#137105). Other
-    results carry their payload bare. Unparseable content is its own text.
+    results carry their payload bare. Unparseable content is its own text. A fetching command's envelope sits
+    inside the untrusted-data block.
     """
+    content = _unwrapped(content) if tool_name in _JSON_ENVELOPE_TOOLS else content
     if tool_name not in _JSON_ENVELOPE_TOOLS or not content.lstrip().startswith("{"):
         return content
     try:

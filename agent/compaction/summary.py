@@ -1114,11 +1114,13 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
         # Lean: the code-built sections are rebuilt every time. A copy in *summary* (a summarizer echo, a fallback
-        # snapshot) is dropped; the previous summary's quotes and anchors are carried by code under the same budgets.
+        # snapshot) is dropped. From the previous summary, code carries the anchors and only the oldest quote (the
+        # opening brief): the narrative carries the earlier regions' other asks, so the quotes stay as large as the
+        # region's own and a small region's summary does not fill the whole quote budget with old asks every time.
         carried = carried_sections(self._previous_summary or "")
         return without_code_built_sections(summary).rstrip() + "".join((
             _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
-            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes)),
+            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes[-1:])),
             _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
         ))
 

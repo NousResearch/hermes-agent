@@ -729,9 +729,11 @@ In `lean` tail mode the summary's three code-built sections (the anchor index, t
 verbatim user messages and the Context Recovery note) stay with code. The previous
 summary reaches the summarizer without them, a copy the summarizer writes anyway is
 dropped, and every compaction rebuilds all three: from the region it compacts plus
-the previous summary's anchors and quotes, under the same budgets. So none of them
-grows with the number of compactions, and the region's own user messages are
-always quoted. The oldest quoted message (the task brief, once carried) has its room
+the previous summary's anchors and its oldest quote (the opening brief), under the
+same budgets. Other earlier asks are carried by the narrative, so the quotes stay
+as large as the region's own. None of the sections grows with the number of
+compactions, and the region's own user messages are always quoted. The oldest
+quoted message has its room
 reserved first and may use up to half of the 24,000-character quote budget instead
 of the 4,000-character per-message cap. The update prompt asks the summarizer to
 condense older detail toward the same target a fresh summary has; the model-written

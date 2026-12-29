@@ -14,7 +14,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index, gate_anchor_trailer
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, anchor_index_entries, build_anchor_index, gate_anchor_trailer
 from agent.compaction.attempt import _redact_compaction_text, _tc_get, is_demoted_stub
 from agent.compaction.assembly import (
     _ACTIVE_TASK_MAX_CHARS,
@@ -225,13 +225,9 @@ def _build_verbatim_user_section(
 # ---- The code-built sections inside a summary text -------------------------------------------------------
 # A lean summary is the summarizer's narrative followed by the sections code builds. They belong to code: the
 # previous summary reaches the summarizer without them, a copy the summarizer writes anyway is dropped, and every
-# compaction rebuilds all three, carrying the previous summary's quotes and anchors by code under the same
+# compaction rebuilds all three, carrying the previous summary's anchors and opening brief by code under the same
 # budgets. Handed back to the summarizer ("PRESERVE all"), they returned as model text, the "append only when the
 # heading is missing" guard kept that copy instead of the region's own, and the copy grew every compaction.
-
-_ANCHOR_LINE_RE = re.compile(r"^[A-Za-z][^:\n]{0,39}: (?P<body>.+)$")  # ``label: v1, v2(x3)``
-_ANCHOR_COUNT_SUFFIX_RE = re.compile(r"\(x\d+\)$")
-
 
 @dataclass(frozen=True, slots=True)
 class CarriedSections:
@@ -297,10 +293,8 @@ def carried_sections(summary: str) -> CarriedSections:
             for carried in _parse_quotes(section):
                 quotes.setdefault(carried.text, carried)
         elif heading == _LEAN_ANCHOR_HEADING:
-            for line in section.splitlines()[1:]:
-                if (match := _ANCHOR_LINE_RE.match(line)) is not None:
-                    anchors += [_ANCHOR_COUNT_SUFFIX_RE.sub("", item.strip()) for item in match.group("body").split(", ")]
-    return CarriedSections(tuple(quotes.values()), "\n".join(dict.fromkeys(a for a in anchors if a)))
+            anchors += anchor_index_entries(section)
+    return CarriedSections(tuple(quotes.values()), "\n".join(dict.fromkeys(anchors)))
 
 
 def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:

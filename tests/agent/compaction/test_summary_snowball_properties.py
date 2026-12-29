@@ -11,10 +11,11 @@ missing" guard then committed the copy instead of the region's own sections, and
    summary holds each code-built section exactly once, built by code: it quotes the region's newest ask and no
    fabricated quote, and its size has a ceiling that does not depend on how many compactions ran. Holds for a
    reused compressor and for a fresh one per round that rehydrates the previous summary from the transcript.
-3. The previous summary's quotes and anchors are carried by code, so a summarizer that rewrites and drops them
-   loses nothing; the opening brief (longer than the per-message cap) survives every compaction whole.
-4. A rendered quote section parses back to the quotes it holds (round trip), and stripping code-built sections
-   keeps narrative and quoted headings.
+3. The previous summary's anchors and opening brief are carried by code, so a summarizer that rewrites and drops
+   them loses neither; the brief (longer than the per-message cap) survives every compaction whole. No other
+   earlier quote is carried: the quotes stay as large as the region's own.
+4. A rendered quote section parses back to the quotes it holds (round trip); an error anchor that holds the
+   index's joiner comes back whole; stripping code-built sections keeps narrative and quoted headings.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import hermes_scope
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from agent.compaction.anchors import _LEAN_ANCHOR_BUDGET_CHARS, _LEAN_ANCHOR_HEADING
+from agent.compaction.anchors import _LEAN_ANCHOR_BUDGET_CHARS, _LEAN_ANCHOR_HEADING, build_anchor_index
 from agent.compaction.assembly import mark_rows_before_summary
 from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from agent.compaction.skills import (
@@ -150,6 +151,8 @@ def test_iterative_compactions_keep_sections_code_owned_and_bounded(asks, size, 
         assert [_heading_count(summary, h) for h in HEADINGS] == [1, 1, 1]
         quotes = _section(summary, _LEAN_USER_MESSAGES_HEADING)
         assert f"ask {i}: {ask}" in quotes
+        # Carried: only the opening brief (round 0's ask); the earlier regions' other asks live in the narrative.
+        assert re.findall(r"(?m)^> ask (\d+):", quotes) == [str(i), *(["0"] if i else [])]
         assert "STALE" not in summary and "stale/never_seen.py" not in summary
         assert "The 999 compacted message(s)" not in summary
         assert len(summary) <= _ceiling(c)
@@ -193,7 +196,7 @@ def test_compress_rounds_commit_one_bounded_copy_of_each_section(rounds, fresh, 
 
 @SLOW
 @given(brief_size=st.integers(_LEAN_USER_MESSAGE_MAX_CHARS + 1, _LEAN_OPENING_MESSAGE_MAX_CHARS - 100),
-       newer=st.integers(2, 9), rewrite_only=st.booleans())
+       newer=st.integers(2, 5), rewrite_only=st.booleans())
 @_isolated_home
 def test_opening_brief_and_previous_anchors_survive_every_compaction(brief_size, newer, rewrite_only):
     # Newer asks of the per-message cap each fill the 24K quote budget; the brief is longer than that cap.
@@ -201,7 +204,9 @@ def test_opening_brief_and_previous_anchors_survive_every_compaction(brief_size,
     brief = ("BRIEF must keep constraint alpha " * (brief_size // 33 + 1))[:brief_size].strip()
     c._generate_summary([{"role": "user", "content": brief}, {"role": "assistant", "content": "on it; see #77701"}])
     for i in range(newer):
-        summary = c._generate_summary(_round(i, "next step", _LEAN_USER_MESSAGE_MAX_CHARS))
+        # Seven newer asks at the per-message cap overfill the quote budget: the brief keeps its reserved room.
+        region = [row for j in range(7) for row in _round(i, f"next step {j}", _LEAN_USER_MESSAGE_MAX_CHARS)]
+        summary = c._generate_summary(region)
         assert brief in _section(summary, _LEAN_USER_MESSAGES_HEADING)
         anchors = _section(summary, _LEAN_ANCHOR_HEADING)
         assert "#77701" in anchors and f"#9{i:03d}1" in anchors
@@ -233,6 +238,20 @@ def test_carried_quotes_sit_between_older_and_newer_region_rows(older, carried, 
     region += [{"role": "user", "content": t} for t in newer]
     rebuilt = carried_sections(_build_verbatim_user_section(region, carried=previous.quotes))
     assert [q.text for q in rebuilt.quotes] == [*reversed(newer), *reversed(carried), *reversed(older)]
+
+
+@SETTINGS
+@given(names=st.lists(st.sampled_from(("ValueError", "KeyError", "ConnectionError", "Exception")), min_size=1, max_size=4),
+       details=st.lists(st.lists(_WORD, min_size=1, max_size=3).map(", ".join), min_size=4, max_size=4))
+def test_anchor_errors_with_the_joiner_survive_the_carry_whole(names, details):
+    # build_anchor_index joins a category's values with ", ", which an error message may hold; the read side
+    # (anchor_index_entries) must return each value whole, and a rebuild from the carried values lists it again.
+    errors = list(dict.fromkeys(f"{name}: {detail}" for name, detail in zip(names, details)))
+    index = build_anchor_index("\n".join(errors * 2))  # each listed with its (x2) count
+    carried = carried_sections("## Goal\nnarrative" + index).anchors.splitlines()
+    assert [e for e in carried if e in errors] == list(reversed(errors))  # ranked newest first on a tie
+    rebuilt = carried_sections("## Goal\nn" + build_anchor_index("\n".join(carried))).anchors.splitlines()
+    assert set(errors) <= set(rebuilt)
 
 
 @SETTINGS

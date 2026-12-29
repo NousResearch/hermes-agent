@@ -194,18 +194,21 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
 
 
 def _get_bedrock_runtime_client(region: str, model: Optional[str] = None, stream_stale: Optional[float] = None, *,
-                                read_timeout: Optional[float] = None):
+                                read_timeout: Optional[float] = None, read_timeout_floor: Optional[float] = None):
     """The ``bedrock-runtime`` client for *region* whose read timeout is *model*'s configured
     request timeout (``providers.bedrock.models.<model>.timeout_seconds`` over
     ``providers.bedrock.request_timeout_seconds``). Resolved per call, so a model switch or a
     fallback to another Bedrock model gets that model's budget, not the one the session started with.
     A stream passes its stale deadline as *stream_stale*: a profile's default never ends it sooner.
-    A task with its own idle budget (compression) passes *read_timeout*: it is part of the cache key,
-    so the shared chat client is never mutated and no timeout is sent in the request body."""
-    if read_timeout is not None:
-        return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read_timeout)
+    A task with its own idle budget (compression) passes it as *read_timeout* (exact) or, when only an
+    implicit floor set it, as *read_timeout_floor* (a longer model/provider timeout still wins). Either
+    is part of the cache key, so the shared chat client is never mutated and nothing enters the body."""
     from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
     read = get_provider_request_timeout("bedrock", model)
+    if read_timeout is None and read_timeout_floor is not None:
+        read_timeout = max(read_timeout_floor, read or 0.0)
+    if read_timeout is not None:
+        return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read_timeout)
     if read is not None and stream_stale is not None and math.isfinite(stream_stale):
         # Whole 5-minute steps: a run budget moves the deadline on every call, and each timeout is a cached client.
         read = get_stream_read_timeout("bedrock", model, read, stale=math.ceil(stream_stale / 300) * 300.0, local=False)
@@ -454,6 +457,20 @@ def is_streaming_access_denied_error(exc: BaseException) -> bool:
             code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code", "")
             return code in ("AccessDeniedException", "UnauthorizedException")
     return "not authorized" in msg or "accessdenied" in msg
+
+
+def is_streaming_unsupported_error(exc: BaseException) -> bool:
+    """True when Bedrock refused ``ConverseStream`` because the model or profile cannot stream that request
+    ("The model is unsupported for streaming", "This model doesn't support the ConverseStream operation"): a
+    ``ValidationException`` that ``Converse`` still serves. Reads the service message only: ``str(exc)`` names
+    the ConverseStream operation, so every unrelated rejection of a stream would say "stream" too."""
+    with suppress(ImportError):  # pragma: no cover — botocore always present with boto3
+        from botocore.exceptions import ClientError
+        error = exc.response.get("Error", {}) if isinstance(exc, ClientError) else {}
+        msg = str(error.get("Message") or "").lower()
+        return (error.get("Code") == "ValidationException" and "stream" in msg
+                and any(p in msg for p in ("unsupported", "not support", "doesn't support")))
+    return False
 
 
 # --- AWS credential detection ---
@@ -1487,15 +1504,18 @@ def call_converse(
     region: str, model: str, messages: list[dict], tools: Optional[list[dict]] = None,
     max_tokens: Optional[int] = 4096, temperature: Optional[float] = None, top_p: Optional[float] = None,
     stop_sequences: Optional[list[str]] = None, guardrail_config: Optional[dict] = None,
-    *, read_timeout: Optional[float] = None, on_progress: Optional[Callable[[bool], None]] = None,
+    *, read_timeout: Optional[float] = None, read_timeout_floor: Optional[float] = None,
+    on_progress: Optional[Callable[[bool], None]] = None,
 ) -> SimpleNamespace:
     """Auxiliary Converse call → OpenAI-compatible response. With *on_progress* it aggregates
-    ``ConverseStream`` and reports each frame (``True`` for a nonempty delta); an IAM denial of the
-    streaming action at dispatch falls back to ``Converse`` on the same client. *read_timeout* selects
-    the client's idle budget (else the model/provider setting). Retries once without a rejected
-    cachePoint placement; evicts the cached client on stale-connection errors."""
+    ``ConverseStream`` and reports each frame (``True`` for a nonempty delta); a dispatch-time refusal of
+    the stream itself (IAM denial, a model that cannot stream) falls back to ``Converse`` on the same
+    client, after one more ``on_progress(False)`` so a host that stopped waiting starts no new request.
+    *read_timeout* / *read_timeout_floor* select the client's idle budget (see
+    ``_get_bedrock_runtime_client``). Retries once without a rejected cachePoint placement; evicts the
+    cached client on stale-connection errors."""
     from agent.prompt_caching import is_one_shot_request
-    client = _get_bedrock_runtime_client(region, model, read_timeout=read_timeout)
+    client = _get_bedrock_runtime_client(region, model, read_timeout=read_timeout, read_timeout_floor=read_timeout_floor)
     # Auxiliary-only entry point: a one-shot's cachePoint is a write no later call reads.
     # Converse rejects toolUse/toolResult without toolConfig: a tools-free aux request sends that history as text.
     messages = tool_history_for_request(messages, bool(tools) and _model_supports_tool_use(model))
@@ -1507,12 +1527,14 @@ def call_converse(
             try:
                 response = client.converse_stream(**body)
             except Exception as exc:
-                # Only a dispatch-time denial of the streaming action may downgrade: never replay a
-                # partially consumed stream or turn a missing messageStop into a summary.
-                if not is_streaming_access_denied_error(exc):
+                # Only a dispatch-time refusal of streaming may downgrade: never replay a partially
+                # consumed stream or turn a missing messageStop into a summary.
+                if not (is_streaming_access_denied_error(exc) or is_streaming_unsupported_error(exc)):
                     raise
             else:
                 return _consume_aux_stream(response["stream"], on_progress)
+            # Outside ``except``: a stop raised here must not chain the refusal (with its HTTP 400) as context.
+            on_progress(False)  # the refusal is a provider answer; raises if the host cancelled or expired
         return normalize_converse_response(client.converse(**body))
 
     try:

@@ -422,6 +422,11 @@ def _current_aux_stream_deadline() -> Optional[float]:
     return value() if callable(value) else value
 
 
+def _host_deadline_passed() -> bool:
+    """The waiting host stopped waiting: no retry, repair or fallback may start another billable request."""
+    return (deadline := _current_aux_stream_deadline()) is not None and time.monotonic() >= deadline
+
+
 @contextlib.contextmanager
 def aux_stream_deadline(deadline: float | Callable[[], float | None] | None):
     """Publish the host's absolute ``time.monotonic()`` deadline to the stream consumer.
@@ -1565,11 +1570,7 @@ class _AsyncAuxiliaryClientBase:
         self.api_key = sync_wrapper.api_key
         self.base_url = sync_wrapper.base_url
         if hasattr(sync_wrapper, "_real_client"):
-            # Mirror the sync wrapper's _real_client so cache eviction by leaf OpenAI client (e.g.
-            # _close_client_on_timeout in #23482) drops this async entry too. Without this, sync and async
-            # cache entries diverge on poisoning: the sync entry is evicted but the async entry keeps
-            # reusing the closed transport, failing every subsequent async aux call with 'Connection error'
-            # until the gateway restarts.
+            # Mirrored so evicting a poisoned sync entry also drops this async one, never reused closed (#23482).
             self._real_client = sync_wrapper._real_client
 
 
@@ -1748,7 +1749,7 @@ def _bedrock_aux_progress(has_content: bool) -> None:
     then tick progress only for a nonempty delta; framing counts toward timing only."""
     if _aux_interrupt_cancel_requested():
         raise AuxiliaryExplicitCancellation()
-    if (deadline := _current_aux_stream_deadline()) is not None and time.monotonic() >= deadline:
+    if _host_deadline_passed():
         raise TimeoutError("Bedrock auxiliary stream timed out at the host compression deadline")
     (_notify_aux_provider_response if has_content else _notify_aux_timing_response)()
 
@@ -1772,14 +1773,18 @@ class _BedrockCompletionsAdapter:
             logger.debug("BedrockAuxiliaryClient: tool_choice=%r not supported by the Converse shim — ignored.",
                          kwargs.get("tool_choice"))
         # The summary's own idle budget (compression timeout, floored) replaces chat's 60 s SDK default; it streams.
+        # A budget only the floor chose (no config or caller set it) still yields to a longer providers.bedrock one.
         summary = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task") == "compression"
+        budget = _coerce_positive_timeout(kwargs.get("timeout")) if summary else None
+        floor = budget if budget == _effective_aux_timeout("compression", None) != _get_task_timeout(
+            "compression") else None
         response = call_converse(
             region=self._region, model=model, messages=kwargs.get("messages", []), tools=kwargs.get("tools"),
             # None lets build_converse_kwargs send Claude's ceiling (Bedrock's own default is 4096).
             # Truthiness mirrors the Anthropic shim: explicit 0 means omit.
             max_tokens=int(max_tokens) if max_tokens else None, temperature=kwargs.get("temperature"),
-            top_p=kwargs.get("top_p"), stop_sequences=stop,
-            read_timeout=_coerce_positive_timeout(kwargs.get("timeout")) if summary else None,
+            top_p=kwargs.get("top_p"), stop_sequences=stop, read_timeout=None if floor else budget,
+            read_timeout_floor=floor,
             on_progress=_bedrock_aux_progress if summary or _aux_progress_active() else None,
         )
         # A non-streamed Converse reports progress only on return, so TTFP reflects real Bedrock latency.
@@ -5927,14 +5932,9 @@ def _resolve_task_provider_model(
 
 _DEFAULT_AUX_TIMEOUT = 30.0
 
-# Reasoning compression models can exceed the default 120 s config timeout, falling back to the
-# deterministic marker. Bounded *floor* for config-derived compression timeouts only; never
-# overrides an explicit per-call timeout.
-# Compression summarises large conversation histories; a reasoning auxiliary model (e.g. Codex / GPT-5.5)
-# can legitimately take longer than the default ``auxiliary.compression.timeout`` (120 s), causing the
-# stream to time out and the compressor to fall back to the deterministic context marker (#54915). A floor
-# is harmless for fast compression models (they finish before the deadline) and is a minimum, so a higher
-# config value is kept unchanged.
+# A reasoning summary model can outlast the default 120 s ``auxiliary.compression.timeout`` and drop to the
+# deterministic marker (#54915). A *floor* for config-derived compression timeouts only: a higher config value
+# or an explicit per-call timeout is kept, and Bedrock still honors a longer providers.bedrock timeout.
 _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 
 
@@ -7160,14 +7160,15 @@ def _prepare_aux_request(
         resolved_base_url=resolved_base_url, resolved_api_key=resolved_api_key,
         resolved_api_mode=resolved_api_mode, main_runtime=main_runtime, async_mode=async_mode,
     )
-    effective_timeout = _effective_aux_timeout(task, timeout)
+    request_provider = effective_provider or resolved_provider
+    # A configured fallback entry standing in for a credential-less primary keeps its own ``timeout`` (#62452).
+    effective_timeout = _fallback_entry_timeout(task, request_provider) or _effective_aux_timeout(task, timeout)
     # Codex-Responses-only: real SDK clients reject an unrecognized ``no_progress_timeout``
     # kwarg, so only resolve/forward it when the route is actually a Codex stream (#108104).
     no_progress_timeout = (
         _get_task_no_progress_timeout(task)
         if isinstance(client, (CodexAuxiliaryClient, AsyncCodexAuxiliaryClient)) else None
     )
-    request_provider = effective_provider or resolved_provider
     if not async_mode:
         compression_config = _get_auxiliary_task_config(task) if task == "compression" else {}  # authoritative: no aux route
         _, effective_extra_body = _compression_fast_lane_controls(
@@ -7640,8 +7641,11 @@ def _aux_recovery_ladder(
         client, task, tag, async_mode, base_info, resolved_provider, resolved_model,
         resolved_base_url, resolved_api_key, resolved_api_mode, final_model, main_runtime, route_info,
         kwargs.get("timeout"))
-    resp, first_err, kwargs, repairs = yield from _ladder_parameter_rungs(
-        _failure(route, first_err), route, kwargs, max_tokens)
+    failure = _failure(route, first_err)
+    if _host_deadline_passed():  # e.g. a summary stream stopped at the host deadline: surface it, send nothing
+        _note_relay_auxiliary_error(failure.error, failure)
+        raise failure.error
+    resp, first_err, kwargs, repairs = yield from _ladder_parameter_rungs(failure, route, kwargs, max_tokens)
     if first_err is None:
         return resp
     client_is_nous = (resolved_provider == "nous"
@@ -7661,13 +7665,8 @@ def _aux_recovery_ladder(
     resp = yield from _ladder_provider_fallback(first_err, route, rung_spent=bool(repairs))
     if resp is not None:
         return resp
-    # Connection/timeout errors poison the cached client (closed transport, half-read
-    # stream); evict so the next aux call rebuilds a fresh one.
-    # Reached only when no fallback answered, so the next auxiliary call rebuilds a fresh
-    # client instead of reusing the dead one. ``first_err`` is the narrowed error from the
-    # rungs above, not necessarily the original one. See issue #23432.
-    # Mirror the sync path: drop poisoned clients on connection/timeout so the next aux call rebuilds. See
-    # issue #23432.
+    # Reached only when no fallback answered. Connection/timeout errors poison the cached client (closed
+    # transport, half-read stream): evict it so the next aux call rebuilds a fresh one (#23432).
     if first_err.verdict.error_context.get("transport"):
         try:
             _evict_cached_client_instance(client)
@@ -7818,7 +7817,7 @@ def _should_retry_same_provider(task: Optional[str], failure: aux_errors.Failure
     """True when ``failure`` is a transient blip worth a same-provider retry; critical-path
     tasks skip it on a full-budget timeout (``_should_skip_same_provider_retry``) and go straight
     to fallback."""
-    if not aux_errors.same_provider_retry(failure.verdict):
+    if not aux_errors.same_provider_retry(failure.verdict) or _host_deadline_passed():
         return False
     if _should_skip_same_provider_retry(task, failure):
         logger.info("Auxiliary %s%s: timeout on the critical path; "
@@ -7892,17 +7891,9 @@ def _call_llm_impl(
         return open_stream_with_pool_recovery(req, retry_kwargs, task=task)
 
     def _primary() -> Any:
-        # Retry on the same provider for a transient transport blip (connection reset / streaming-close /
-        # incomplete chunked read / 5xx / 408) before the except-chain below escalates to provider/model
-        # fallback. A dropped connection shouldn't abandon an otherwise-healthy provider — this especially
-        # matters for pinned auxiliary calls like MoA reference advisors, where "fallback to another
-        # provider" is not a meaningful recovery (the advisor is a specific model), so a transient blip that
-        # isn't retried simply loses that advisor for the turn (root of the run2 double-advisor "Connection
-        # error" collapse — a genuine upstream blip hitting both parallel advisors at once). Attempts are
-        # bounded and use exponential backoff. Count is configurable via auxiliary.transient_retries
-        # (default 2 retries → 3 total attempts); a second/third failure or any non-transient error falls
-        # through to ``first_err`` and the existing fallback handling unchanged. Unified home for the
-        # transient retry every auxiliary task shares. (PR #16587)
+        # Retried on the same provider below for a transient transport blip (reset, incomplete read, 5xx, 408)
+        # before fallback: a pinned call such as a MoA advisor has no meaningful fallback, so an unretried blip
+        # loses it for the turn. Bounded backoff, ``auxiliary.transient_retries`` (default 2). (PR #16587)
         return _validate_llm_response(
             _relay_sync_completion(
                 client, kwargs, provider=request_provider, api_mode=req.resolved_api_mode,
@@ -7927,6 +7918,8 @@ def _call_llm_impl(
                         "retrying same provider after %.1fs before fallback: %s",
                         task or "call", _attempt, _max_transient_retries, _backoff, failure.error)
             time.sleep(_backoff)
+            if _host_deadline_passed():  # the host stopped waiting during the backoff: the ladder surfaces it
+                break
             resp, exc = _outcome(_primary)
             if exc is None:
                 return resp

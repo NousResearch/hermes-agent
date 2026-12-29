@@ -397,17 +397,20 @@ export function probe(video) {
   const out = execFileSync('ffprobe', [
     '-v', 'error', '-print_format', 'json',
     '-show_entries', 'format=duration',
-    '-show_entries', 'stream=codec_type,width,height,r_frame_rate',
+    '-show_entries', 'stream=codec_type,width,height,r_frame_rate:stream_side_data=rotation',
     video,
   ], { encoding: 'utf8' });
   const j = JSON.parse(out);
   const v = (j.streams ?? []).find((s) => s.codec_type === 'video');
   if (!v) throw new Error(`${video} 里没有视频流`);
   const [num, den] = String(v.r_frame_rate ?? '0/1').split('/').map(Number);
+  // 手机竖拍常存成横向像素 + 旋转标记；ffmpeg 解码时会转正，所以这里也要按转正后的宽高算
+  const rotation = Number((v.side_data_list ?? []).find((d) => d.rotation != null)?.rotation) || 0;
+  const turned = Math.abs(rotation) % 180 === 90;
   return {
     durationSeconds: r2(Number(j.format?.duration ?? 0)),
-    width: v.width ?? 0,
-    height: v.height ?? 0,
+    width: (turned ? v.height : v.width) ?? 0,
+    height: (turned ? v.width : v.height) ?? 0,
     fps: den ? r2(num / den) : 0,
     hasAudio: (j.streams ?? []).some((s) => s.codec_type === 'audio'),
   };
@@ -508,7 +511,7 @@ export function composeArgs({
     ...bands.map((h, i) => `[lit${i}]crop@band${i}=w=${view.width}:h=${h}:x=${view.x}:y=${initial.top}[band${i}]`),
     `[base][win]overlay@win=x=${view.x}:y=${view.y}[p0]`,
     ...bands.map((h, i) => `[p${i}][band${i}]overlay@band${i}=x=${view.x}:y=${i === initial.band ? initial.screenY : parkY}[p${i + 1}]`),
-    `[v][p${bands.length}]${layout.stack}=inputs=2[out]`,
+    `[v][p${bands.length}]${layout.stack}=inputs=2:shortest=1[out]`,
   ];
   const filter = chain.join(';');
 

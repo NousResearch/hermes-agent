@@ -266,6 +266,7 @@ const doc = () => ({
   eq(args[args.indexOf('-i') + 1], 'in.mp4', '原片是 0 号输入——换了顺序就成了面板在上');
   ok(args.includes('-map') && args.includes('0:a'), '有声就把原片音轨接过来');
   ok(args.includes('-shortest'), '静态图是无限长的，按原片收');
+  ok(filter.includes('stack=inputs=2:shortest=1'), '无声片也要在原片结束时收住');
   ok(args.includes('yuv420p'), '像素格式按通用播放器来');
   eq(args[args.length - 1], 'out.mp4', '输出文件在最后');
 

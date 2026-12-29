@@ -62,6 +62,17 @@ the profiles; upstream's tree resolves that same name, so upstream's entry
 stays. "The local copy is empty" is not evidence the repo entry is wrong —
 the two trees have different inventories.
 
+**Byte-identity across the profiles proves the estate is CONSISTENT, not
+COMPLETE.** A reconciliation that compares every installed copy against its
+peers passes while the branch has never received a section all of them
+carry — the section was written in the profiles and ported to nobody, and
+no cross-profile digest check can see it because those checks compare
+profiles to each other. Compare the branch's package against the INSTALLED
+estate's CONTENT, not only against the branch's own history: content present
+in every installed copy and absent from the branch is content the port still
+owes, and it is invisible to every check that only compares the profiles
+with one another.
+
 **Re-filter any adopted frontmatter against the repo's own inventory.** An
 entry upstream added may not ship; an entry upstream dropped may still be
 present locally. Re-run the resolution against the tree you are committing
@@ -89,6 +100,12 @@ package can already emit warnings, so only NEW warnings are yours.
   the tree does NOT ship is a hard fail. Every skill name your new reference
   files mention must be checked against the shipped set, because a locally
   known name that upstream never shipped is a dangling instruction.
+
+- **The repo's aggregate gate runner** — the repo ships one command that runs
+  every local gate in sequence (lint, types, path literals, line endings,
+  shebangs, code-health ratchet). Run it once before pushing rather than
+  discovering the type or path gate one hook at a time; each hook reports
+  its own slice, and a slice that passes says nothing about the next one.
 
 ## The repo has THREE gate layers, and passing one proves nothing about the next
 
@@ -124,6 +141,23 @@ the repository, not with the skill) runs all of them locally.
 **Waiving a health finding has its own syntax, and `# noqa` is not it.** The
 ratchet ignores `# noqa`; the waiver is an inline comment naming the rule
 and a reason: `# health: allow BLE001 -- <why>`.
+
+**The ratchet also carries a file-length cap and a type check, and the type
+check's remedy is to NARROW the optional, not to cast it.** `FILE_LINES`
+caps a file at 2000 lines, and an over-cap file has to become a `<stem>/`
+package. `ty` fails on a NEW type error, and its most common finding is an
+attribute accessed on a value that may be `None` — `re.match(...)` returns
+`Match | None`, so `.group(1)` on the result is a type error even where the
+code path is safe. Fix it by checking the match result explicitly before
+the access; a `cast` silences the checker without narrowing the value.
+
+**A literal-path scan reads your PROSE as well as your code.** `no-tmp`
+flags a scratch path anywhere in the tree, so a reference file that
+DOCUMENTS such a path trips it exactly like a script that uses one.
+Rephrase the prose ("a literal scratch path") rather than littering the
+sentence with a waiver marker — a waiver sitting in running text reads as
+noise to the next editor, and a fixture that genuinely needs the literal
+keeps its marker.
 
 **Activate the dev environment before committing or pushing.** The hooks
 refuse to run without it and say so themselves; source the checkout's
@@ -206,6 +240,53 @@ the branch to it, and open the PR against the UPSTREAM repo with
   message, so the next editor does not "repair" it back);
 - each gate run and its result, advisory warnings labelled as advisory;
 - the access fact (push permission, fork state) if a PR could not be opened.
+
+## The PR BODY is part of the deliverable, and it describes the FINAL state
+
+When the port modifies the very guide or reference the PR body summarises,
+the body is describing itself — and it goes stale the moment the guide
+changes again. The refresh order is commit → push → body, because a body
+edited before the last commit describes the previous generation.
+
+**Refresh the body from the BRANCH, not from the worktree.** A body that
+describes uncommitted bytes is worse than a stale one: it reads as accurate
+and points at content the reviewer cannot fetch. Confirm the change is on
+the branch (`git log --oneline HEAD..@{u}`; compare the branch SHA to
+`gh pr view --json headRefOid`) before rewriting the body, and read the
+BRANCH's copy of the guide — not the one still sitting in your worktree.
+
+**Write the body to a file and apply it with `--body-file`, then read it
+back.** A long body inlined in a shell string is mangled by shell quoting,
+and the mangling is invisible until a reviewer sees it. The edit reports
+success whether or not the text arrived intact, so verify with
+`gh pr view --json body --jq '.body'`.
+
+Mechanics for the body edit, the review-comment formats and the
+verification checklist live in the `github` skill's
+`references/pr-workflow.md`.
+
+## A fork PR's CI sits at `action_required`, and YOU cannot clear it
+
+A PR opened from a fork creates the upstream's workflow runs but does not
+execute them until a maintainer approves. Read the run list in the UPSTREAM
+repo (a `pull_request` workflow executes in the base repository, so the
+fork's own run list looks empty).
+
+**Establish that the approval is not yours to give before reporting the
+wait.** Approval needs write access upstream:
+
+```bash
+gh api repos/<upstream-repo> --jq '.permissions'    # push:false => cannot approve
+```
+
+With `push`, `admin` and `maintain` all false, the approve endpoint is a
+404 for your token and retrying it cannot succeed. The honest report is
+"CI awaits maintainer approval" — not "green" (nothing ran) and not
+"failing" (nothing failed). Make the report useful rather than a dead end:
+name the pending runs and their head SHA, and offer the fork-side
+`workflow_dispatch` against that same SHA, which runs the same checks
+without the upstream's approval gate. State plainly that it is the same
+workflow on the same commit and not the upstream's verdict.
 
 ## Pitfalls
 

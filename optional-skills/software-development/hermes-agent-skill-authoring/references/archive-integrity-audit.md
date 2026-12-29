@@ -466,6 +466,8 @@ alone), and a package held by one profile — and assert each expected
 verdict, including the cases that must NOT be reported. A control that only
 plants the positive case passes a checker that reports everything.
 
+**The control's TARGET must DECLARE the field under test.** `scripts/negative-control-frontmatter.py --root DIR --package REL/SKILL.md` plants a dead `related_skills` entry, so the target package must actually CARRY a `related_skills` list — a package with no such list yields a "no related_skills list found" result, plants nothing, and verifies nothing while still reading as a clean run. Choose a sibling that declares the field, and treat a target with nothing to plant as a MIS-CHOSEN TARGET rather than a pass.
+
 The packaged frontmatter checker is where this scope is implemented: its
 `--root` list names the PROFILES, and each package's target set is derived
 from which of those profiles actually hold it — never from the list as a

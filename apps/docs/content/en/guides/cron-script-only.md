@@ -47,6 +47,8 @@ Use a normal (LLM-driven) cron job when you need the agent to **decide** what to
 
 The real win of no-agent mode is that the agent itself can set up the watchdog for you — no editor, no shell, no remembering CLI flags. You describe what you want, Hermes writes the script, schedules it, and tells you when it'll fire.
 
+This example requires a session with `terminal` or `execute_code` to write the script.
+
 ### Example transcript
 
 > **You:** ping me on telegram if RAM is over 85% every 5 minutes

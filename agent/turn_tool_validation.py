@@ -27,7 +27,9 @@ from agent.message_sanitization import (
 from tools.results import tool_may_have_side_effect
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_failure_copy import site_copy, stamp_failure
+from agent.turn_surface_tools import request_tool_names
 from hermes_constants import FINISH_REASON_LENGTH
+from session_rules.tool_call_entries import is_no_arguments
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -80,10 +82,10 @@ def _route_deferred_call(agent, tc) -> bool:
     name = _canonical_tool_name(tc.function.name)
     if TOOL_CALL_NAME not in agent.valid_tool_names or name not in _tool_search_scoped_names(agent):
         return False
-    args = tc.function.arguments or "{}"
+    args = "{}" if is_no_arguments(tc.function.arguments) else tc.function.arguments
     if isinstance(args, str):
         try:
-            args = json.loads(args.strip() or "{}")
+            args = json.loads(args)
         except json.JSONDecodeError:
             return False
     if not isinstance(args, dict):
@@ -119,13 +121,12 @@ def _partial_exit(agent, messages, conversation_history, api_call_count, final_r
 
 
 def _normalize_tool_args(raw_args: Any) -> str:
-    """Normalize tool-call arguments to a non-empty JSON string; blank/None becomes ``"{}"``."""
+    """Normalize tool-call arguments to a non-empty JSON string; blank, None and JSON null become ``"{}"``."""
     if isinstance(raw_args, (dict, list)):
         return json.dumps(raw_args)
-    if raw_args is None:
+    if is_no_arguments(raw_args):
         return "{}"
-    text = raw_args if isinstance(raw_args, str) else str(raw_args)
-    return text if text.strip() else "{}"
+    return raw_args if isinstance(raw_args, str) else str(raw_args)
 
 
 def _fill_missing_call_ids(tool_calls: Any) -> None:
@@ -326,7 +327,7 @@ def validate_tool_calls(
     turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.REPAIRED)
     # The reserved client video_read tool is never offered as a function; only its Responses items produce it.
     from agent.transports.video_read import VIDEO_READ_TOOL
-    valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}
+    valid_names = {*request_tool_names(agent, agent.valid_tool_names), VIDEO_READ_TOOL}
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolValidationVerdict:
         return ToolValidationVerdict(action=action, result=result, mixed_invalid_batch=_mixed_invalid_batch)

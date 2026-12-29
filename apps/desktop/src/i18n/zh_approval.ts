@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const zhApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes 网关未连接',
   sendFailed: '无法发送审批响应',
+  alreadyAnswered: '此请求已有答复，无法确认本次选择是否生效。',
+  permanentUnconfirmed: '此请求已有答复，无法确认永久授权是否生效。',
   run: '运行',
   command: '命令',
   moreOptions: '更多审批选项',

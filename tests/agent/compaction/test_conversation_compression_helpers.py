@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agent.compaction.conversation_compression_anchors import (
+from agent.compaction.transcript_anchors import (
     _ensure_compressed_has_user_turn,
     _is_real_user_message,
     _pruned_skill_reload_notice,
@@ -15,14 +15,9 @@ from agent.compaction.conversation_compression_anchors import (
     conversation_history_after_compression,
 )
 from agent.compaction.attempt import (
-    _claim_compressor_attempt,
-    _compressor_attempt_is_current,
-    _snapshot_compressor_attempt_state,
+    _claim_compressor_attempt, _compressor_attempt_is_current, _snapshot_compressor_attempt_state,
 )
-from agent.compaction.conversation_compression_feasibility import (
-    _direct_messages_for_pre_compress_memory,
-    _emit_feasibility_notice,
-)
+from agent.compaction._feasibility import _direct_messages_for_pre_compress_memory, _emit_feasibility_notice
 
 
 @given(n_claims=st.integers(min_value=2, max_value=10))

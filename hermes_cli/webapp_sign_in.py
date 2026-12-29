@@ -95,6 +95,19 @@ def check(request: Request) -> bool:
     return True
 
 
+def warn_lost_lan_address(request: Request) -> None:
+    """Log why the Portal is about to refuse this Nous sign-in when this machine's LAN address changed
+    since it was registered (``webapp_access.lost_lan_origin``). The sign-in goes on: only the Portal
+    knows every address it accepts."""
+    from hermes_cli import webapp_access
+    from hermes_cli.dashboard_auth.prefix import resolve_public_url
+
+    state = request.app.state
+    home = getattr(state, "webapp_home", None)
+    if home is not None:
+        webapp_access.warn_lost_lan_address(Path(home), getattr(state, "bound_host", None) or "", resolve_public_url(state))
+
+
 def sign_in_of(request: Request) -> Optional[str]:
     """The browser credential generation *request*'s login was checked against, or None off the
     Webapp's gate (the socket tickets it mints then carry no binding)."""

@@ -265,7 +265,7 @@ export function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOu
     // Rename carries the TEMP file's permissions to the destination, so this
     // must happen before it becomes visible under the real name (Windows DACL;
     // POSIX create-time mode is already owner-only).
-    tightenSecretFileMode(temp)
+    const tightened = tightenSecretFileMode(temp)
     // A slow Windows ACL call can outlast the lock: another writer can evict
     // this lock and save in the meantime. Re-check ownership so the rename
     // below does not overwrite that newer save.
@@ -273,7 +273,14 @@ export function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOu
       throw new Error('gateway connections store is busy')
     }
 
+    // The rename keeps this file's mtime and DACL: reading our own write back needs no second icacls.
+    // Windows only: elsewhere the check is a cheap chmod, and loosening a file does not move its mtime.
+    const writtenMtimeMs = tightened && process.platform === 'win32' ? fs.statSync(temp).mtimeMs : null
     fs.renameSync(temp, file)
+
+    if (writtenMtimeMs !== null) {
+      tightenedSecretMtimes.set(file, writtenMtimeMs)
+    }
   } catch (error) {
     fs.rmSync(temp, { force: true })
 

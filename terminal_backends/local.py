@@ -40,17 +40,20 @@ from terminal_backends.local_env_policy import (
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
-    _bootstrap_token_env_now, _per_call_secret_env,
+    _bootstrap_token_env_now, _is_withheld_credential_name, _per_call_secret_env, _profile_alias_lookups, _profile_suffixed,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
-    DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
+    DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
+    strip_supervised_process_identity)
 from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
     _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
+from terminal_backends.remote_common import COMMAND_ENV_VAR, bash_argv, bash_env_argv
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
+from pm.lookup import one_store_lookup
 
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -341,6 +344,7 @@ def _filter_secret_env(
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
     registered = _per_call_secret_env()
+    lookups = _profile_alias_lookups()
     # Exact names only (no numbered siblings); unlike provider keys, env_passthrough may register them.
     plugin_secrets = plugin_secret_env()
     for key, value in items.items():
@@ -352,6 +356,11 @@ def _filter_secret_env(
                 out[key] = value
             continue
         if _is_hermes_internal_secret(key) or key.upper() in plugin_strip_folded:
+            continue
+        # The bound (and the launch) profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential:
+        # withheld with it, and no passthrough or carve-out names the suffixed spelling.
+        if any((alias := of(key)) and (alias in plugin_strip_folded or _is_withheld_credential_name(alias, registered))
+               for of in lookups):
             continue
         first_party = _is_terminal_first_party_env(key)
         # Tier 1 is stripped here as in hermes_subprocess_env; only the context-gated BUZZ_* carve-out
@@ -395,7 +404,9 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
     # declared secret again (#114209); _scrub_child_env calls it the same way.
     from terminal_backends.env_passthrough import scoped_passthrough_additions
     strip_folded = {k.upper() for k in plugin_strip}  # case-folded like _filter_secret_env
-    out.update((k, v) for k, v in scoped_passthrough_additions(out).items() if k.upper() not in strip_folded)
+    lookups = _profile_alias_lookups()  # and the profile-suffixed spelling of a strip key, as there
+    out.update((k, v) for k, v in scoped_passthrough_additions(out).items()
+               if k.upper() not in strip_folded and not any(of(k) in strip_folded for of in lookups))
     path_key = _path_env_key(out)
     # Keep bare ``hermes`` invocations available to child jobs even when the gateway was launched by a
     # service manager or cron without the console script's directory on PATH. The terminal environment
@@ -408,7 +419,7 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
 def _sanitize_subprocess_env(base_env: dict | None, extra_env: dict | None = None) -> dict:
     """Filter Hermes-managed secrets from a subprocess environment (background/PTY
     spawn path, search workers, computer-use driver, user-script runners)."""
-    return _scrubbed_env([(base_env or {}, False), (extra_env or {}, True)],
+    return _scrubbed_env([(strip_git_repo_location_env(dict(base_env or {})), False), (extra_env or {}, True)],
                          _plugin_terminal_env_strip_keys(), lambda p: p)
 
 
@@ -438,8 +449,9 @@ def hermes_subprocess_env(
     return _finalize_child_env(env)
 
 
-def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
-    """Tier 1 (always) and, unless ``inherit_credentials``, Tier 2 provider/tool credentials, in place."""
+def _scrub_credentials(env: dict, *, inherit_credentials: bool, target_home: str | None = None) -> dict:
+    """Tier 1 (always) and, unless ``inherit_credentials``, Tier 2 provider/tool credentials, in place.
+    *target_home*: the served home the child is for, when it is not the bound one."""
     # Credential names fold to uppercase for membership: on Windows the env block
     # itself is case-insensitive, so a lowercase-stored ``gh_token`` IS GH_TOKEN.
     home_secrets = _home_adapter_secret_env()  # one manifest stamp per scrub
@@ -448,12 +460,19 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     strip_folded = (_ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded()
                     | home_secrets | _bootstrap_token_env_now())
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
+    lookups = _profile_alias_lookups(target_home)
+
+    def withheld(key: str) -> bool:
+        return (key.upper() in strip_folded or _is_op_vault_auth(key)
+                or (not inherit_credentials and _is_provider_env_blocklisted(key, registered))
+                or _is_hermes_internal_secret(key))
+
     drop_bridge_markers(env)
     for key in list(env):
-        if (key.upper() in strip_folded or _is_op_vault_auth(key)
-                or (not inherit_credentials and _is_provider_env_blocklisted(key, registered))
-                or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
-                or _is_hermes_internal_secret(key)):
+        # A judged profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential. A child Hermes runs
+        # for itself keeps it: its own gateway or a ``key_cmd`` may be configured by that very name.
+        if (withheld(key) or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
+                or (not inherit_credentials and any((alias := of(key)) is not None and withheld(alias) for of in lookups))):
             del env[key]
     return env
 
@@ -569,7 +588,7 @@ def _profile_child_env(
         apply_scratch_tmp_env(env)  # TMPDIR follows the served home, like HOME does
         if routed:
             strip_launch_profile_env(env, target, routed=True)
-            _scrub_credentials(env, inherit_credentials=False)
+            _scrub_credentials(env, inherit_credentials=False, target_home=target)
     if inherit_credentials:
         if target:
             secrets = build_profile_secret_scope(Path(target), process_home=own_profile, template_env=template_env)
@@ -800,6 +819,12 @@ def _user_tools_first(existing_path: str) -> str:
     return os.pathsep.join([*bash_dirs, *rest]) if bash_dirs else path
 
 
+def _terminal_path(existing_path: str) -> str:
+    """The PATH of one terminal command, completed and with the user's tools first, from one look at the tool store."""
+    with one_store_lookup():
+        return _user_tools_first(_append_missing_sane_path_entries(existing_path))
+
+
 # POSIX-sh-family shells that understand spawn_local's ``[shell, "-lic", "set +m; …"]``
 # invocation; fish, csh/tcsh, nushell, elvish, xonsh would error, so _find_shell
 # falls back to bash for them.
@@ -991,9 +1016,9 @@ def _make_run_env(env: dict) -> dict:
     from agent.session_client_env import toolchain_environ
     base = routed_terminal_base()
     run_env = _scrubbed_env(
-        [(dict(toolchain_environ(base) | env), True)],
+        [(strip_git_repo_location_env(dict(toolchain_environ(base))) | env, True)],
         _plugin_terminal_env_strip_keys(),
-        lambda p: _user_tools_first(_append_missing_sane_path_entries(p)),
+        _terminal_path,
     )
     # While this profile's Bot Desktop is running, its DISPLAY/XAUTHORITY/DBUS ride along so GUI
     # apps the agent launches from the terminal open on the Bot Screen the user is watching, not
@@ -1162,6 +1187,25 @@ def _snapshot_descendants(pid: int) -> list:
         return []
 
 
+def _signal_group_frozen(pgid, sig) -> None:
+    """``killpg(pgid, sig)``, with the group stopped around it on macOS. macOS signals a
+    group's members one by one, so a killed foreground child can wake its waiting shell
+    before the shell is signalled, and the shell runs the next command of ``a; b`` during
+    cancellation. Stopped, every member holds ``sig`` pending and takes it on SIGCONT before
+    running another instruction. Linux signals the group under one lock and skips this.
+    The stop is best-effort: a failure there must never block the signal itself."""
+    darwin = sys.platform == "darwin"
+    if darwin:
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, signal.SIGSTOP)  # windows-footgun: ok — darwin only
+    try:
+        os.killpg(pgid, sig)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
+    finally:
+        if darwin:
+            with contextlib.suppress(OSError):
+                os.killpg(pgid, signal.SIGCONT)  # windows-footgun: ok — darwin only
+
+
 def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
     """Phase 1 of POSIX group teardown: snapshot descendants and send SIGTERM without waiting.
     Returns a pending token when the group needs a TERM grace wait + SIGKILL escalation, or
@@ -1181,7 +1225,7 @@ def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
         _sweep_escaped_descendants(descendants, pgid)
         return None
     try:
-        os.killpg(pgid, signal.SIGTERM)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
+        _signal_group_frozen(pgid, signal.SIGTERM)
     except ProcessLookupError:
         _sweep_escaped_descendants(descendants, pgid)
         return None
@@ -1519,7 +1563,9 @@ class HostEnvShell(BaseEnvironment):
         """Upper-folded ``(declared, numbered)``: the config-declared key holders, secret-source bootstrap tokens,
         plugin strip keys and plugin secrets, and those of them that a numbered suffix matches too."""
         numbered = _home_declared_key_env() | _bootstrap_token_env_now()
-        return _plugin_terminal_env_strip_folded() | numbered | plugin_secret_env(), numbered
+        withheld = _plugin_terminal_env_strip_folded() | numbered
+        # The profile-suffixed spelling of a withheld name is withheld with it (``_filter_secret_env``).
+        return withheld | _profile_suffixed(withheld) | plugin_secret_env(), numbered
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus
@@ -1692,8 +1738,14 @@ class LocalEnvironment(HostEnvShell):
             if _IS_WINDOWS and len(cmd_string) > 8_000:
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             spawn_cwd = self._spawn_cwd()
-            launch = HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0)
-            args = [*agent_job_prefix(cmd_string), *self._launch_prefix(launch), bash, *(["-l"] if login else []), "-c", cmd_string]
+            sandbox = self._launch_prefix(HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0))
+            shell = [bash, *bash_argv(cmd_string, login)[1:]]
+            # Off argv: a `pkill -f`/`pgrep -f` in the command would match (and kill) this shell. Git Bash ships
+            # neither, and a plugin sandbox may start the shell with a cleared environment: both keep argv.
+            if not _IS_WINDOWS and not sandbox:
+                shell = [bash, *bash_env_argv(login)[1:]]
+                run_env[COMMAND_ENV_VAR] = cmd_string
+            args = [*agent_job_prefix(cmd_string), *sandbox, *shell]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
             # Foreground parity with the background scope: an OOM/limit breach inside the

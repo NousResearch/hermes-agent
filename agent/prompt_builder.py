@@ -4,6 +4,7 @@ All functions are stateless; AIAgent._build_system_prompt() combines the pieces
 with memory and ephemeral prompts.
 """
 
+import codecs
 import contextvars
 import hashlib
 import json
@@ -20,6 +21,7 @@ from typing import Any, Dict, Iterable, Optional
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
 )
+from home_retirement import per_home
 
 from agent.cache_bounds import publish_lru
 from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
@@ -57,6 +59,22 @@ def _get_context_file_read_timeout() -> float:
     return _CONTEXT_FILE_READ_TIMEOUT_SECS
 
 
+def _read_text_any_bom(path: Path, encoding: str) -> str:
+    """``path.read_text(encoding)``, except a UTF-16 BOM file decodes as UTF-16 instead of raising.
+
+    Windows PowerShell 5.1 (``Out-File``, ``>``) writes UTF-16 with a BOM; read as UTF-8 that raised and
+    the context file (AGENTS.md, SOUL.md, ...) was silently skipped.
+    """
+    try:
+        return path.read_text(encoding=encoding)
+    except UnicodeDecodeError:
+        raw = path.read_bytes()
+        # A UTF-32 LE BOM opens with the UTF-16 LE one; read as UTF-16 it is text full of NULs.
+        if not raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or raw.startswith(codecs.BOM_UTF32_LE):
+            raise
+        return raw.decode("utf-16").replace("\r\n", "\n").replace("\r", "\n")  # read_text's newlines
+
+
 def _read_text_with_timeout(
     path: Path, timeout: Optional[float] = None, encoding: str = "utf-8-sig"
 ) -> Optional[str]:
@@ -73,7 +91,7 @@ def _read_text_with_timeout(
 
     def _reader() -> None:
         try:
-            result.put((True, path.read_text(encoding=encoding)))
+            result.put((True, _read_text_any_bom(path, encoding)))
         except Exception as exc:  # re-raised on the caller thread
             result.put((False, exc))
 
@@ -470,7 +488,7 @@ GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
 # (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions). STEER_MARKER_OPEN
 # and STEER_MARKER_CLOSE are imported above from session_rules.turns, so storage can read a steer row's words.
 # Text after the "[" that opens one of Hermes' own control frames (the steer marker above, the compaction
-# handoff and its fallbacks, runtime/system notes, agent.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
+# handoff and its fallbacks, runtime/system notes, agent.compaction.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
 # agent.title_generator._MACHINE_PREFIXES). Consumers that republish model output as role=user text
 # (hosted rooms) relabel these so a reply cannot reproduce the exact trusted shape. Keep the regex literal in
 # apps/desktop/src/plugins/hermes-bots/group-round-prompt.ts byte-equivalent to this list.
@@ -999,8 +1017,8 @@ def drain_truncation_warnings() -> list:
 # (each miss = full os.walk manifest rebuild). ~32 costs low single-digit MB worst case.
 _SKILLS_PROMPT_CACHE_MAX = 32
 # key -> (index, app_gated, ((environment tags, verdict), ...)) over every tier's rows
-_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool, tuple]] = OrderedDict()
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
+_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool, tuple]] = per_home(OrderedDict(), _SKILLS_PROMPT_CACHE_LOCK)
 # One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
 _SkillHeaders = dict[Path, tuple[bytes, dict]]
 _BOOT_HEADERS: dict[Path, _SkillHeaders] = {}
@@ -1036,9 +1054,9 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
 # re-checked every turn, and re-reading every SKILL.md for an unchanged signature cost ~5 ms per turn.
 # LRU over roots (profile homes, project and external dirs), same cap as the prompt cache. A published map is
 # replaced, never modified in place, so a reader may use it outside the lock; the file I/O happens outside it.
-_MANIFEST_DIGESTS: OrderedDict[str, dict[str, tuple[tuple, str]]] = OrderedDict()
 _MANIFEST_DIGESTS_MAX = _SKILLS_PROMPT_CACHE_MAX
 _MANIFEST_DIGESTS_LOCK = threading.Lock()
+_MANIFEST_DIGESTS: OrderedDict[str, dict[str, tuple[tuple, str]]] = per_home(OrderedDict(), _MANIFEST_DIGESTS_LOCK)
 # Reuse needs a signature that changes on EVERY write. POSIX ctime does (userland cannot set it); on
 # Windows st_ctime is the creation time and st_ino may be 0, so an equal-length in-place rewrite that
 # restores the mtime keeps the whole signature: there every file is hashed on every scan, as before.

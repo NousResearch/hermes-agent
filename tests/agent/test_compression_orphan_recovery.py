@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from agent.conversation_compression import recover_rotated_compression_session
+from agent.compaction.conversation_compression import recover_rotated_compression_session
 from persistence import CompressionClosed
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session

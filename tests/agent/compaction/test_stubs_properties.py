@@ -33,8 +33,8 @@ from agent.compaction.stubs import (
     excerpt_running_turn,
     fallback_tool_action,
 )
-from agent.context_compressor import ContextCompressor
-from agent.context_compressor import _summarize_tool_result as _cc_summarize_tool_result
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import _summarize_tool_result as _cc_summarize_tool_result
 
 _SETTINGS = settings(max_examples=120, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 

@@ -49,6 +49,31 @@ describe('markdown prose renders tilde ranges and unknown tags literally', () =>
     expect(container.querySelector('observation')).toBeNull()
   })
 
+  it.each([
+    String.raw`Open C:\build\<output>\bin, then C:\x\<data>\y.`,
+    String.raw`Edit C:\Users\<your user>\.hermes\config.yaml.`,
+    String.raw`(C:\Users\me\.hermes), %USERPROFILE%\.ssh and $env:APPDATA\<app>\logs`,
+    String.raw`Edit C:\Users\Jane Doe\.hermes\config.yaml, then C:\Program Files\<app>\.config.`
+  ])('shows a Windows path as written: %s', text => {
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.textContent).toBe(text)
+  })
+
+  it('leaves the prose after a Windows path alone', () => {
+    const text = String.raw`Copy C:\a b\.x to D:\out, then <b>restart</b> if 1 < 2.`
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.textContent).toBe(String.raw`Copy C:\a b\.x to D:\out, then restart if 1 < 2.`)
+  })
+
+  it('keeps a file link whose label is a Windows path', () => {
+    const text = String.raw`[C:\foo\notes.txt](<C:\foo\my notes.txt>)`
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.textContent).toContain('Open preview')
+  })
+
   it('leaves math comparisons untouched', () => {
     const { container } = render(<MarkdownTextContent isRunning={false} text={'如果 a < b 且 2<3 则原样保留。'} />)
 

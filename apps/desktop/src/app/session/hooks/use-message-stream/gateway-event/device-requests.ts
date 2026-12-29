@@ -60,8 +60,10 @@ const params = <T>(request: ScopedServerRequest) => request.params as unknown as
  * (`params.profile`). Never the request's display profile: on the shared primary socket that is the
  * agent on screen, and a background agent's request would borrow its setting.
  */
-const agentOf = (request: ScopedServerRequest): UserDeviceAgent =>
-  requestUserDeviceAgent(request.connectionId, request.params)
+const agentOf = (request: ScopedServerRequest): UserDeviceAgent => ({
+  ...requestUserDeviceAgent(request.connectionId, request.params),
+  ...(request.deviceTarget ? { target: request.deviceTarget } : {})
+})
 
 const relayed =
   (call: (bridge: Bridge, request: ScopedServerRequest) => Promise<UserDeviceAnswer<object>>): Handler =>
@@ -119,9 +121,23 @@ const deviceAuthorize: Handler = ctx => {
       return
     }
 
-    if (state && agentUserDeviceMode(state, agentOf(request)) === 'unset') {
+    const agent = agentOf(request)
+    let ask = state !== null && agentUserDeviceMode(state, agent) === 'unset'
+
+    // Light: main refuses a chat still on the gateway its connection named before. No card for that one.
+    if (ask && state?.boundToGateway) {
+      const answer = await bridge.authorize(params(request), agent)
+
+      if (gone()) {
+        return
+      }
+
+      ask = answer.ok
+    }
+
+    if (ask) {
       parkDeviceConsent({
-        agent: agentOf(request),
+        agent,
         gone,
         params: params(request),
         requestId: request.id,
@@ -138,7 +154,7 @@ const deviceAuthorize: Handler = ctx => {
       return
     }
 
-    const answer = await bridge.authorize(params(request), agentOf(request))
+    const answer = await bridge.authorize(params(request), agent)
 
     if (gone()) {
       return

@@ -73,8 +73,8 @@ home and app data directory. Test these paths separately:
 Light asks before an agent runs anything on this computer, as full Desktop does:
 the first time an agent reaches for it, a card in the chat asks. **Allow** is
 saved for that agent on that exact gateway; if the saved connection later points
-somewhere else, Light asks again. On a gateway with no saved connection the
-answer covers one chat. Released Light canaries up to `1.1.2` start **off**
+somewhere else, Light asks again; **Don't allow** stays. On a gateway with no
+saved connection nothing is saved: **Allow** covers that chat. Released Light canaries up to `1.1.2` start **off**
 instead and send `on_profiles`, so gateways must keep `device_bridge_allowlist`.
 Installing the optional, checksum-verified ripgrep utility does not grant
 command access. It can be cancelled, retried and removed independently.
@@ -85,7 +85,8 @@ Light uses Git Bash and `cua-driver` from the computer when it finds them. When
 it does not, Safety offers `cua-driver` as a download once access is on, at the
 version and hash PM pins. The Windows build carries PM's Git, still packed, and
 unpacks it (374 MB, under `%LOCALAPPDATA%`) when access is allowed or a plugin
-cannot be read without Git. The first command waits for that. Having them grants
+cannot be read without Git. The first command waits for that, and is refused if
+unpacking fails or is cancelled. Having them grants
 no access. They can be removed with access off, or with it on once nothing is
 missing; until then Safety offers the missing tool instead. On macOS and Linux, private and uncatalogued desktop
 plugins still need the computer's own Git.

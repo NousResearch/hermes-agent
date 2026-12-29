@@ -8,17 +8,21 @@ import path from 'node:path'
 import { app, BrowserWindow, ipcMain } from 'electron'
 
 import {
+  DEVICE_CANNOT_RUN,
+  DEVICE_REFUSED,
   type DeviceAuthorizeRequestParams,
   isUserDeviceMode,
   requestUserDeviceAgent,
   savesUserDeviceAnswer,
   type UserDeviceAgent,
   userDeviceAgentKey,
+  type UserDeviceAuthorizeAnswer,
   type UserDeviceMode,
   type UserDeviceState
 } from '../../../shared/src/user-device'
 import type { CloudAgentRegistry } from '../cloud-agent-auth'
 import { onConnectionEvicted } from '../connection-caches'
+import { normalizeRemoteBaseUrl } from '../connection-config'
 import type { RegistryConnection } from '../connection-registry'
 import { isLightVariant } from '../install-stamp'
 import { registerLightRipgrepIpc } from '../light-ripgrep-ipc'
@@ -27,7 +31,7 @@ import { registerLightToolsIpc } from '../light-tools-ipc'
 import { mountFreeEnv } from '../relaunch-target'
 import { applyWindowsMsysBashEnvDefaults } from '../windows-msys-bash-env'
 
-import { UserDeviceAuthority } from './authority'
+import { GIT_BASH_NEEDED, UserDeviceAuthority } from './authority'
 import { type DescriptorHost, detectDeviceFacts, type DeviceFacts, realDescriptorHost } from './descriptor'
 import { runDeviceExec } from './executor'
 import {
@@ -93,6 +97,53 @@ export interface UserDeviceIpcDeps {
   rememberLog: (line: string) => void
   /** Test seam: host facts (default: this machine's). */
   host?: () => DescriptorHost
+}
+
+/**
+ * Light: name the gateway a dial really reached on the descriptor the window gets, so a request on that socket
+ * is never judged by a gateway its saved connection was pointed at later. Left off when that cannot be told.
+ */
+export function withDialedDeviceTarget<A extends unknown[], C>(
+  readConnections: () => RegistryConnection[],
+  dial: (...args: A) => Promise<C>
+): (...args: A) => Promise<C> {
+  const targetOf = (id: string, dialed?: string): string | undefined => {
+    const row = readConnections().find(entry => entry.id === id)
+
+    if (!row || row.kind === 'local') {
+      return undefined
+    }
+
+    // A kept descriptor can still name the old address. An ssh one names its tunnel, which closes on an edit.
+    const reached = !dialed || row.kind === 'ssh' || normalizeRemoteBaseUrl(row.url) === normalizeRemoteBaseUrl(dialed)
+
+    return reached ? deviceTarget(row) : undefined
+  }
+
+  return async (...args) => {
+    if (!isLightVariant()) {
+      return dial(...args)
+    }
+
+    let before = new Map<string, string | undefined>()
+
+    try {
+      before = new Map(readConnections().map(row => [row.id, targetOf(row.id)]))
+    } catch {
+      // An unreadable list must not stop the dial.
+    }
+
+    const connection = await dial(...args)
+    const { baseUrl, connectionId } = (connection ?? {}) as { baseUrl?: string; connectionId?: string }
+
+    try {
+      const target = connectionId ? targetOf(connectionId, baseUrl) : undefined
+
+      return target && before.get(connectionId!) === target ? { ...connection, deviceTarget: target } : connection
+    } catch {
+      return connection
+    }
+  }
 }
 
 export interface UserDeviceIpcApi {
@@ -280,10 +331,13 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   }
 
   let unpackChecked = false
-  const unpackGit = async () => {
+  let unpacking: null | Promise<boolean> = null
+  // One job for every caller: a second one would start over what the user just cancelled.
+  const unpackGit = () => {
     unpackChecked = true
+    unpacking ??= (tools?.unpackBundled() ?? Promise.resolve(false)).finally(() => (unpacking = null))
 
-    return (await tools?.unpackBundled()) ?? false
+    return unpacking
   }
 
   ipcMain.handle('hermes:user-device:state', () => {
@@ -352,32 +406,60 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
 
   // Only starting something rechecks the saved gateways: a list that can't be read must not block a stop.
   const checkedOwner = (rawAgent: unknown, params: unknown) => {
-    checkTargets()
+    const live = checkTargets()
+    const agent = owner(rawAgent, params)
+    const id = light ? agent.connectionId : null
+    const current = id && live.get(id)
 
-    return owner(rawAgent, params)
-  }
-
-  const authorize = (params: DeviceAuthorizeRequestParams, rawAgent: unknown, consented: boolean) => {
-    const agent = checkedOwner(rawAgent, params)
-
-    // Light: an Allow that is kept is saved first, by `set-mode`, which checks the gateway it was shown for.
-    return authority.authorize(params, agent, consented && !(light && savesUserDeviceAnswer({ boundToGateway: light }, agent)))
-  }
-
-  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) => {
-    const allowed = consented === true
-    const mode = authority.modeFor(checkedOwner(rawAgent, params))
-
-    // The app may still have to unpack Git: here the agent waits, where a command's own timeout would run out.
-    if (tools?.packedShell() && !currentFacts().shellExecutable && (mode === 'on' || (mode === 'unset' && allowed))) {
-      return unpackGit().then(() => authorize(params, rawAgent, allowed))
+    // Light: this request's socket may still be on the gateway its saved connection named before.
+    if (id && (!current || current !== text((rawAgent as Record<string, unknown>).target))) {
+      return { agent, refusal: { code: DEVICE_REFUSED, message: DEVICE_TARGET_CHANGED, ok: false } as const }
     }
 
-    return authorize(params, rawAgent, allowed)
-  })
-  ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) =>
-    authority.exec(params, checkedOwner(rawAgent, params))
+    return { agent, refusal: null }
+  }
+
+  const authorize = (
+    params: DeviceAuthorizeRequestParams,
+    rawAgent: unknown,
+    allowed: boolean,
+    unpacked = false
+  ): Promise<UserDeviceAuthorizeAnswer> | UserDeviceAuthorizeAnswer => {
+    const { agent, refusal } = checkedOwner(rawAgent, params)
+
+    if (refusal) {
+      return refusal
+    }
+
+    // Light: an Allow that is kept is saved first, by `set-mode`, which checks the gateway it was shown for.
+    const consented = allowed && !(light && savesUserDeviceAnswer({ boundToGateway: light }, agent))
+    const mode = authority.modeFor(agent)
+
+    // The app may still have to unpack Git: here the agent waits, where a command's own timeout would run out.
+    if (
+      !unpacked &&
+      (mode === 'on' || (mode === 'unset' && consented)) &&
+      !currentFacts().shellExecutable &&
+      tools?.packedShell()
+    ) {
+      return unpackGit().then(ready =>
+        ready
+          ? authorize(params, rawAgent, allowed, true)
+          : { code: DEVICE_CANNOT_RUN, message: GIT_BASH_NEEDED, ok: false }
+      )
+    }
+
+    return authority.authorize(params, agent, consented)
+  }
+
+  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) =>
+    authorize(params, rawAgent, consented === true)
   )
+  ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) => {
+    const { agent, refusal } = checkedOwner(rawAgent, params)
+
+    return refusal ?? authority.exec(params, agent)
+  })
   ipcMain.handle('hermes:user-device:cancel', (_event, params, rawAgent: unknown) =>
     authority.cancel(params, owner(rawAgent, params))
   )
@@ -385,7 +467,16 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     authority.release(params, owner(rawAgent, params))
   )
 
-  const stopForgetting = onConnectionEvicted(id => forgetMachines(new Set([id])))
+  // Light, pointed at another machine rather than removed: as in `checkTargets`, a no stays a no.
+  const stillSaved = (id: string) => {
+    try {
+      return light && Boolean(deps.readConnections?.().some(row => row.id === id))
+    } catch {
+      return false
+    }
+  }
+
+  const stopForgetting = onConnectionEvicted(id => forgetMachines(new Set([id]), stillSaved(id)))
   const stopWatching =
     light &&
     deps.portal?.onChange(() => {

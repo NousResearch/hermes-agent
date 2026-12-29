@@ -95,7 +95,8 @@ const {
   pruneSecondaryGateways,
   retainGatewayForAgent,
   retainGatewayForSessionTurn,
-  setPrimaryGateway
+  setPrimaryGateway,
+  setPrimaryGatewayConnection
 } = await import('./gateway')
 
 function installDesktop(stub: Record<string, unknown>): void {
@@ -458,6 +459,38 @@ describe('a legacy secondary speaks for one connection', () => {
 
     expect(secondary!.dialTarget!()?.connectionId ?? null).toBe(tagged)
   })
+})
+
+it("tags a request with the gateway its own socket dialled, on a pooled socket and on the window's", async () => {
+  const onServerRequest = vi.fn()
+  const deviceTargets = () => onServerRequest.mock.calls.map(([request]) => request.deviceTarget)
+  let target = 'first'
+
+  configureGatewayRegistry({ onEvent: vi.fn(), onServerRequest } as never)
+  installDesktop({
+    getConnectionFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+      authMode: 'token',
+      baseUrl: 'https://spark.invalid',
+      connectionId,
+      deviceTarget: target,
+      mode: 'remote',
+      profile,
+      token: 'fake-test-token',
+      wsUrl: 'wss://spark.invalid/ws'
+    }))
+  })
+  await openGatewayForAgent('spark', 'work')
+  target = 'second'
+  gatewayMocks.instances[0]!.requestHandler!({ id: 'srq-1', method: 'device.authorize', params: {} })
+  expect(deviceTargets()).toEqual(['first'])
+
+  try {
+    setPrimaryGatewayConnection({ connectionId: 'spark', deviceTarget: 'window', mode: 'remote' })
+    dispatchPrimaryServerRequest({ id: 'srq-2', method: 'device.authorize', params: {} } as never, 'work')
+    expect(deviceTargets()).toEqual(['first', 'window'])
+  } finally {
+    setPrimaryGatewayConnection(null)
+  }
 })
 
 describe('server→client request routing without a registry handler (#112791)', () => {

@@ -375,12 +375,12 @@ def without_loop_text(tool_name: str, content: str) -> str:
 
 def _search_fields(content: str) -> dict:
     # Project instructions are appended after dispatch, outside the result JSON.
-    body = content.partition("\n\n[Subdirectory context discovered: ")[0]
+    body = _unwrapped(content).partition("\n\n[Subdirectory context discovered: ")[0]
     if body.startswith("<persisted-output>\n"):
         preview = re.search(r"\nPreview \(first \d+ chars\):\n", body)
         if not preview:
             return {}
-        body = body[preview.end():]
+        body = _unwrapped(body[preview.end():])
     # Dense search previews keep scalar fields before the untrusted match text.
     if body.startswith("<tool-result-metadata>\n"):
         header, end, _ = body.partition("\n</tool-result-metadata>")

@@ -8,6 +8,7 @@ import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 from tools.results import spill_session_text
+from agent.compaction.stubs import _unwrapped
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
@@ -39,7 +40,7 @@ def _looks_like_error_output(content: Any) -> bool:
     """Conservative error detector for tool-result previews: structured JSON with
     an ``error`` key or an error/failed ``status``, or a first line starting with a
     classic error marker. (Substring "error" alone painted normal output red.)"""
-    content = _stringify_tool_content(content)
+    content = _unwrapped(_stringify_tool_content(content))
     if not content:
         return False
     if content.lstrip().startswith(("{", "[")):

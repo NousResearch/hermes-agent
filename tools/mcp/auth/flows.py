@@ -1126,11 +1126,13 @@ def refresh_metadata(response) -> Any:
         return None
 
 
-async def _discover(client, provider):
+async def _discover(client, provider) -> str | None:
+    """Fill in the resource and server metadata; returns the scope the server's 401 asks for, if any."""
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import (  # health: allow PLC0415 -- keep mcp SDK lazy on startup
         build_protected_resource_metadata_discovery_urls,
         extract_resource_metadata_from_www_auth,
+        extract_scope_from_www_auth,
         handle_protected_resource_response,
     )
     from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- coordinator imports flows
@@ -1177,7 +1179,7 @@ async def _discover(client, provider):
         context.auth_server_url = server
         context.oauth_metadata = metadata
         provider._hermes_metadata_label(url)
-        return
+        return extract_scope_from_www_auth(response) if response.status_code == 401 else None
     if len(failures) == 1:
         raise failures[0][1]
     silent = [exc for _url, exc in failures if isinstance(exc, SignInServerPublishesNothing)]
@@ -1334,6 +1336,9 @@ async def _register(client, provider, cfg):
                 + (f" -- the configured client is bound to {bound}" if bound else "")
             )
         response = await client.post(str(endpoint), json=metadata)
+        # RFC 7591 has no invalid_scope: a server that follows it refuses the scope as invalid metadata.
+        if _drop_added_scope(context, cfg, metadata, response, "invalid_scope", "invalid_client_metadata"):
+            response = await client.post(str(endpoint), json=metadata)
         data = _payload(response, "Client registration")
     data["issuer"] = str(context.auth_server_url or context.oauth_metadata.issuer)
     context.client_info = OAuthClientInformationFull.model_validate(data)
@@ -1351,22 +1356,44 @@ def _positive_seconds(value, label):
     return value
 
 
-def _device_request_scope(context) -> str | None:
+def _device_request_scope(context, challenge_scope: str | None) -> str | None:
     """Scope for the device grant, ``offline_access`` included when the server can refresh with it.
 
     The browser flow gets this from the SDK's 401 path; the device flow never runs that path, and a
     server that gates refresh tokens behind ``offline_access`` then forces a new device visit every
     access-token lifetime. Added only when the authorization server lists the scope and does not
     exclude the refresh_token grant. A configured scope stays the base; without one the base is the
-    SDK's own choice (the resource's scopes, then the authorization server's).
+    SDK's own choice (the 401 challenge, then the resource's scopes, then the authorization server's).
     """
     from mcp.client.auth.utils import get_client_metadata_scopes  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     scope, metadata = context.client_metadata.scope, context.oauth_metadata
     grants = metadata.grant_types_supported
-    if "offline_access" not in (metadata.scopes_supported or []) or (grants is not None and "refresh_token" not in grants):
+    if ("offline_access" not in (metadata.scopes_supported or []) or "offline_access" in (scope or "").split()
+            or (grants is not None and "refresh_token" not in grants)):
         return scope
-    requested = (scope or get_client_metadata_scopes(None, context.protected_resource_metadata, metadata) or "").split()
+    requested = (scope or get_client_metadata_scopes(challenge_scope, context.protected_resource_metadata, metadata)
+                 or "").split()
     return " ".join(requested if "offline_access" in requested else [*requested, "offline_access"])
+
+
+def _drop_added_scope(context, cfg, body: dict, response, *errors: str) -> bool:
+    """Whether to send *body* once more, now with the user's own scope (none if unset).
+
+    Server metadata says what the server knows, not what this client may ask for: a scope Hermes added must not
+    break a sign-in that works without it. The context keeps the scope really sent, which is what gets saved.
+    """
+    if response.status_code != 400 or context.client_metadata.scope == cfg["_user_scope"]:
+        return False
+    try:
+        if response.json().get("error") not in errors:
+            return False
+    except (ValueError, AttributeError):
+        return False
+    context.client_metadata.scope = cfg["_user_scope"]
+    body.pop("scope", None)
+    if cfg["_user_scope"]:
+        body["scope"] = cfg["_user_scope"]
+    return True
 
 
 async def _authorize(client, provider, cfg):
@@ -1381,7 +1408,10 @@ async def _authorize(client, provider, cfg):
         data["scope"] = context.client_metadata.scope
     data.update(google_offline_access_params(context))
     data, headers = context.prepare_token_auth(data, {"Accept": "application/json"})  # GitHub: form-encoded otherwise
-    response = await client.post(str(context.oauth_metadata.device_authorization_endpoint), data=data, headers=headers)
+    endpoint = str(context.oauth_metadata.device_authorization_endpoint)
+    response = await client.post(endpoint, data=data, headers=headers)
+    if _drop_added_scope(context, cfg, data, response, "invalid_scope"):
+        response = await client.post(endpoint, data=data, headers=headers)
     authorization = _payload(response, "Device authorization")
     for key in ("device_code", "user_code", "verification_uri"):
         if not isinstance(authorization.get(key), str) or not authorization[key]:
@@ -1454,10 +1484,11 @@ async def login_device(name, server_url, oauth_config):
     httpx = sdk_httpx()
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
-            await _discover(client, provider)
+            challenge_scope = await _discover(client, provider)
             # Bound before registration, as the SDK does: a token response without ``scope`` was granted
             # what was requested (RFC 6749 5.1), so registration, request and saved token must agree.
-            provider.context.client_metadata.scope = _device_request_scope(provider.context)
+            cfg["_user_scope"] = provider.context.client_metadata.scope
+            provider.context.client_metadata.scope = _device_request_scope(provider.context, challenge_scope)
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)
     except (ValueError, TypeError, KeyError):

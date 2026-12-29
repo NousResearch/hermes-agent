@@ -401,9 +401,10 @@ The registered client must permit device authorization. The browser CIMD documen
 `oauth.scope` is sent on the device authorization request. When the authorization server lists
 `offline_access` in `scopes_supported` and does not exclude the `refresh_token` grant, Hermes adds
 `offline_access`, so the sign-in keeps working after the first access token expires. If no
-`oauth.scope` is set on such a server, the request asks for the scopes the resource advertises
-(then the authorization server's), as the browser flow does. The saved token records the scope
-that was requested. `oauth.user_agent` also applies to token polling. Tokens, registration, and issuer metadata stay in the active agent's
+`oauth.scope` is set on such a server, the request asks for the scope in the server's 401 challenge,
+else the scopes the resource advertises, else the authorization server's, as the browser flow does.
+If the server refuses a scope Hermes added, the request is sent once more with your own `oauth.scope`
+(or none). The saved token records the scope that was requested. `oauth.user_agent` also applies to token polling. Tokens, registration, and issuer metadata stay in the active agent's
 MCP token store and the existing runtime refresh path reuses them after a restart.
 Failed device grants do not replace previously saved credentials.
 

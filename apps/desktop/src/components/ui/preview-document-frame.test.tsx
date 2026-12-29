@@ -34,3 +34,14 @@ it('keeps native Desktop srcdoc and its original script permission', () => {
   expect(frame.getAttribute('sandbox')).toBe('')
   expect(frame.getAttribute('src')).toBeNull()
 })
+
+it.each([
+  [undefined, 'allow-scripts'],
+  ['allow-scripts', 'allow-scripts'],
+  ['allow-scripts ALLOW-SAME-ORIGIN allow-top-navigation', 'allow-scripts'],
+  ['allow-same-origin', '']
+])('never gives a native srcdoc frame the app origin (sandbox %s)', (sandbox, expected) => {
+  const { container } = render(<PreviewDocumentFrame sandbox={sandbox} srcDoc="<h1>native</h1>" />)
+
+  expect(container.querySelector('iframe')!.getAttribute('sandbox')).toBe(expected)
+})

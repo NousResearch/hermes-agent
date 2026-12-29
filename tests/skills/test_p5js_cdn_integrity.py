@@ -50,6 +50,6 @@ def test_p5_cdn_script_carries_integrity(path: Path) -> None:
             "digest no longer matches the official cdnjs digest for 1.11.3"
         )
         assert 'crossorigin="anonymous"' in tag, (
-            f"{path.name}: SRI requires the crossorigin attribute or the "
-            "browser skips the integrity check for cross-origin scripts"
+            f"{path.name}: SRI requires the crossorigin attribute: without it the "
+            "browser cannot verify a cross-origin script and refuses to run it"
         )

@@ -6,9 +6,13 @@ import functools
 import logging
 from typing import Any
 
-from agent.auxiliary_client import _read_main_provider, _resolve_moa_aggregator
+from agent.auxiliary_client import (
+    _EXPLICIT_PROVIDER_BRANCHES,
+    _normalize_aux_provider,
+    _resolve_moa_aggregator,
+)
 from agent.model_metadata import _infer_provider_from_url
-from hermes_cli.auth import PROVIDER_REGISTRY, _plugin_aliases
+from hermes_cli.auth import PROVIDER_REGISTRY
 from hermes_cli.fallback_config import get_fallback_chain, resolve_entry_api_key
 from hermes_cli.models_catalog_static import provider_group_for_slug
 from hermes_cli.runtime_provider import _loopback_hostname
@@ -50,34 +54,42 @@ def _same_vendor(names: set[str], hosts: set[str], owners: set[str], host: str) 
                 or host.split(".")[-2:] in [own.split(".")[-2:] for own in hosts if own])
 
 
-def _provider_name(entry: dict[str, Any]) -> str:
-    """The provider whose key the client resolver uses for the entry: ``main`` is the active main provider (unless a
-    ``providers:`` entry has that name), and a MoA preset is its aggregator."""
-    provider = str(entry.get("provider") or "").strip().lower()
-    if provider.removeprefix("custom:") == "main" and not _get_named_custom_provider(provider, resolve_credentials=False):
-        provider = _read_main_provider()
-    if provider == "moa":
-        provider = (_resolve_moa_aggregator(entry.get("model"))[0] or "").lower()
-    return provider
+def _key_providers(entry: dict[str, Any], stock: set[tuple[str, str]]) -> list[tuple[set[str], set[str]]]:
+    """``(registered names, hosts)`` of every provider whose stored key the entry can run on, none when its name only
+    stands for its URL. ``main`` is the active main provider and a MoA preset is its aggregator. A ``providers:`` entry
+    of the same name wins, but the client resolver passes it over for a MoA preset and for a built-in it has a branch
+    for, while session start still runs on it: then both count."""
+    found, name = [], entry.get("provider")
+    for _ in range(4):  # the longest chain: main, a preset, its aggregator main, the active provider
+        name = str(name or "").strip().lower()
+        routed, bare = _normalize_aux_provider(name), name.removeprefix("custom:")
+        if routed == "custom" and bare != "main":
+            break
+        named = _get_named_custom_provider(name, resolve_credentials=False)
+        if not named and name.startswith("custom:"):  # the client resolver's second lookup; session start has none
+            named = _get_named_custom_provider(routed, resolve_credentials=False)
+        if named:
+            found.append((_serving(named["base_url"], stock), {base_url_hostname(named["base_url"])}))
+            if routed != "moa" and routed not in _EXPLICIT_PROVIDER_BRANCHES:
+                break
+        if bare == "main":
+            name = routed
+        elif routed == "moa":
+            name = _resolve_moa_aggregator(entry.get("model"))[0]
+        else:
+            if hosts := {stock_host for stock_name, stock_host in stock if stock_name == routed}:
+                found.append(({routed}, hosts))
+            break
+    return found
 
 
 def _judge(entry: dict[str, Any]) -> str:
     url = str(entry.get("base_url") or "").strip()
-    stock, aliases = _stock_hosts(), _plugin_aliases()
+    stock, host = _stock_hosts(), base_url_hostname(url)
     owners = _serving(url, stock)
-    provider = _provider_name(entry) if owners else ""
-    bare = provider.removeprefix("custom:")  # as the client resolver reads it when no named entry matches
-    name = aliases.get(bare, bare)
-    if not owners or name == "custom":
+    if not owners or all(_same_vendor(names, hosts, owners, host) for names, hosts in _key_providers(entry, stock)):
         return ""
-    if named := _get_named_custom_provider(provider, resolve_credentials=False):
-        names, hosts = _serving(named["base_url"], stock), {base_url_hostname(named["base_url"])}
-    else:
-        names, hosts = {name}, {stock_host for stock_name, stock_host in stock if stock_name == name}
-        if not hosts:
-            return ""
-    host = base_url_hostname(url)
-    return "" if _same_vendor(names, hosts, owners, host) or resolve_entry_api_key(entry) else host
+    return "" if resolve_entry_api_key(entry) else host
 
 
 def _other_provider_host(entry: dict[str, Any]) -> str:

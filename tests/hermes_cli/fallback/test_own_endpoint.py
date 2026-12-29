@@ -144,13 +144,16 @@ def test_keyless_entry_runs_on_its_providers_own_endpoint(provider, url, key, ow
     assert _auxiliary(_home, entry) == (key, own)
 
 
-def test_a_built_in_named_with_the_custom_prefix_is_judged_as_the_built_in(_home):
-    entry = _entry("custom:deepseek", OPENROUTER)  # session start refuses this spelling, the client resolver takes it
-    assert _mid_turn(entry) == ("tok-TEST-deepseek", DEEPSEEK)
-    assert _auxiliary(_home, entry) == ("tok-TEST-deepseek", DEEPSEEK)
+@pytest.mark.parametrize("name,key,own", [
+    ("custom:deepseek", "tok-TEST-deepseek", DEEPSEEK), ("custom: deepseek", "tok-TEST-deepseek", DEEPSEEK),
+    ("custom: relay", "tok-TEST-relay", RELAY)])
+def test_a_name_with_the_custom_prefix_is_judged_as_the_client_resolver_reads_it(name, key, own, _home):
+    entry = _entry(name, OPENROUTER)  # session start refuses these spellings, the client resolver takes them
+    assert _mid_turn(entry) == (key, own)
+    assert _auxiliary(_home, entry) == (key, own)
 
 
-@pytest.mark.parametrize("name", ["main", "custom:main"])
+@pytest.mark.parametrize("name", ["main", "custom:main", "custom: main"])
 @pytest.mark.parametrize("active,key,own", [
     ("deepseek", "tok-TEST-deepseek", DEEPSEEK), ("custom:relay", "tok-TEST-relay", RELAY)])
 def test_an_entry_named_main_is_judged_as_the_active_main_provider(name, active, key, own, _home):
@@ -167,11 +170,47 @@ def test_a_named_entry_called_main_wins_over_the_active_main_provider(_home):
     assert _session_start(entry) == _mid_turn(entry) == ("tok-TEST-relay", RELAY)
 
 
-def test_a_moa_entry_is_judged_as_its_aggregator(_home):
+@pytest.mark.parametrize("name,active", [("custom: kimi", "deepseek"), ("main", "kimi"), ("custom:glm", "deepseek")])
+def test_an_alias_is_followed_to_the_provider_the_client_resolver_ends_on(name, active, _home):
+    """It looks an entry up by the canonical name there: not ``providers.kimi``, but ``providers.zai`` for ``glm``."""
+    config = {"providers": {"kimi": {"base_url": OPENROUTER, "api_key": "tok-TEST-named"}, "zai": NAMED["zai"]},
+              "model": {"provider": active, "default": "vendor/model-1"}}
+    _home(**config)
+    url = "https://api.z.ai/api/paas/v4" if name == "custom:glm" else OPENROUTER
+    key, bound = _mid_turn(_entry(name, url))
+    assert bound != url and key == ("tok-TEST-zai-relay" if name == "custom:glm" else "tok-TEST-kimi")
+
+
+def test_custom_main_with_a_space_does_not_find_the_entry_called_main(_home):
+    _home(providers={"main": NAMED["work-kimi"]}, model={"provider": "deepseek", "default": "vendor/model-1"})
+    assert _mid_turn(_entry("custom: main", "https://api.moonshot.cn/v1")) == ("tok-TEST-deepseek", DEEPSEEK)
+
+
+@pytest.mark.parametrize("name", ["main", "custom:openrouter"])
+@pytest.mark.parametrize("url", [DEEPSEEK, OPENROUTER])
+def test_a_named_entry_the_client_resolver_passes_over_leaves_both_keys_at_home(name, url, _home):
+    """Session start runs on the ``providers:`` entry, a switch during a turn on the built-in of that name."""
+    own = {"base_url": DEEPSEEK, "api_key": "tok-TEST-named"}
+    config = {"providers": {"main": own, "openrouter": own}, "model": {"provider": "openrouter", "default": "vendor/model-1"}}
+    _home(**config)
+    entry = _entry(name, url)
+    assert _session_start(entry) == ("tok-TEST-named", DEEPSEEK)
+    assert _mid_turn(entry) == ("tok-TEST-openrouter", OPENROUTER)
+    assert _auxiliary(_home, entry, **config) == ("tok-TEST-openrouter", OPENROUTER)
+
+
+def test_a_named_entry_called_main_keeps_its_vendors_endpoints(_home):
+    _home(providers={"main": NAMED["work-kimi"]}, model={"provider": "deepseek", "default": "vendor/model-1"})
+    entry = _entry("main", "https://api.moonshot.cn/v1")
+    assert _session_start(entry) == _mid_turn(entry) == ("tok-TEST-work-kimi", "https://api.moonshot.cn/v1")
+
+
+@pytest.mark.parametrize("name", ["moa", "custom:moa", "custom: moa"])
+def test_a_moa_entry_is_judged_as_its_aggregator(name, _home):
     """An auxiliary call runs a MoA entry on the preset's aggregator, with that provider's key."""
     preset = {"reference_models": [{"provider": "openrouter", "model": "vendor/model-1"}],
               "aggregator": {"provider": "deepseek", "model": "deepseek-chat"}}
-    entry = _entry("moa", OPENROUTER, model="team")
+    entry = _entry(name, OPENROUTER, model="team")
     assert _auxiliary(_home, entry, moa={"presets": {"team": preset}}) == ("tok-TEST-deepseek", DEEPSEEK)
 
 

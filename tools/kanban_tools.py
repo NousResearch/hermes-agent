@@ -684,7 +684,8 @@ def inject_new_comments_from_env(agent: Any) -> bool:
     fresh = [c for c in rows if (c.author or "").strip() != own and (c.body or "").strip()]
     if not fresh:
         return False
-    lines = [f"- {c.author or 'operator'}: {c.body.strip()}" for c in fresh]
+    # Indent continuation lines: a "- name:" line inside a body must not read as another author's note.
+    lines = ["\n  ".join(f"- {c.author or 'operator'}: {c.body.strip()}".splitlines()) for c in fresh]
     note = ("New note" + ("s" if len(fresh) > 1 else "")
             + " on your kanban task (delivered mid-run; each note starts with its author's name, "
             + "which may be another agent rather than the user). "

@@ -75,3 +75,21 @@ def extend_installed_rows(rows, discover=None):
                           managed_state=record.get('managed_state', 'unavailable'),
                           actions=record.get('actions', [])))
     return rows
+
+
+def hidden_skill_notes(catalog: list[dict]) -> list[str]:
+    """One line per scanned copy the table leaves out: a different skill shadowed by a
+    higher-precedence one (project > local > create_dir > external_dirs), or a same-tier
+    duplicate even its exact path cannot load. Symlink views / identical copies stay silent."""
+    from agent.skill_utils import provably_same_skill
+    notes = []
+    for s in catalog:
+        if s["status"] == "ambiguous" and not s["load_name"]:
+            notes.append(f"  {s['name']}: {s['path']} — shares its name and path with another skill in "
+                         "the same tier, so it cannot load; rename one")
+        elif s["status"] == "shadowed":
+            top = min(o["tier"] for o in catalog if o["name"] == s["name"])
+            winners = [o["path"] for o in catalog if o["name"] == s["name"] and o["tier"] == top and o is not s]
+            if winners and not any(provably_same_skill([s["path"], w]) for w in winners):
+                notes.append(f"  {s['name']}: {s['path']} — shadowed by {'; '.join(map(str, winners))}")
+    return notes

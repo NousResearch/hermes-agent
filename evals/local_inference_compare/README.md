@@ -134,6 +134,32 @@ complete answer. Separate reasoning fields do not start the clock; reasoning
 sent as ordinary content does. Compare servers with the same reasoning mode
 and output conventions.
 
+## Offline compute-fit preview
+
+This separate example compares supplied estimates before deciding whether to
+consider remote compute. It does not call the benchmark harness or measure the
+machine. Run it from the repository root:
+
+```bash
+python -m evals.local_inference_compare.fit_preview \
+  --required-gib 16 --local-free-gib 16 --local-queue-s 600 --local-run-s 1200 \
+  --remote-setup-s 60 --remote-run-s 300 --remote-usd-per-hour 2.50 \
+  --budget-usd 0.25 --privacy public
+```
+
+Only explicitly public workloads are eligible for a remote recommendation.
+For private or unknown workloads (the default), the preview chooses local if
+the memory fits and otherwise defers. For public workloads, remote must fit
+within the supplied budget and either beat local time or be the only viable
+option. A tie goes to local. Times are whole seconds. The estimate applies the
+supplied hourly rate to setup plus runtime, rounded up to whole cents. It
+assumes the remote machine is already sized to fit and does not account for
+fees outside the supplied rate.
+
+The preview accepts no task content or endpoints, collects no telemetry, and
+makes no requests, provisions no workers, and spends nothing. A recommendation
+is not approval to run anything.
+
 ## Status
 
 The harness is tested only against synthetic loopback servers. No measurements

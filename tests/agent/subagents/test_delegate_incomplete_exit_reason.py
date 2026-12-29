@@ -12,9 +12,9 @@ from tests.agent.test_turn_finalizer_iteration_limit_exit import _LimitAgent, _f
 RESTART_LIMITS = ("redirect_restart_limit_exceeded", "rebuilt_restart_limit_exceeded")
 
 
-def _entry(result, schema=_SchemaOutcome(None, None, [], 0)):
+def _entry(result, schema=_SchemaOutcome(None, None, [], 0), **child_attrs):
     child = SimpleNamespace(model="m", session_id=None, session_estimated_cost_usd=0.0, session_prompt_tokens=1,
-                            session_completion_tokens=1, _delegate_role="leaf")
+                            session_completion_tokens=1, _delegate_role="leaf", **child_attrs)
     return _build_result_entry(child, result, 0, 1.0, schema)
 
 
@@ -96,3 +96,93 @@ def test_finished_and_failed_children_are_unchanged():
     failed = _entry(_finalized("repeated_outer_errors(boom)", api_calls=3, text="It broke."))
     assert (failed["status"], failed["exit_reason"], failed["truncated"]) == ("failed", "error", False)
     assert failed["failure_reason"] == "loop_error"
+
+
+def _codex_result(*, user_interrupt):
+    """What the real codex app-server runtime returns for a turn its server reports as interrupted."""
+    from agent.codex_runtime import run_codex_app_server_turn
+    from tests.agent.test_codex_app_server_persist import _make_agent, _make_turn
+    agent, turn = _make_agent(session_db=None), _make_turn()
+    turn.interrupted, turn.final_text = True, "partial work"
+    agent._codex_session.run_turn.return_value = turn
+    agent._interrupt_requested, agent._interrupt_message = user_interrupt, None
+    agent.clear_interrupt.side_effect = lambda: setattr(agent, "_interrupt_requested", False)
+    return run_codex_app_server_turn(agent, user_message="go", original_user_message="go",
+                                     messages=[{"role": "user", "content": "go"}], effective_task_id="t")
+
+
+def test_codex_server_interrupt_is_not_reported_as_the_iteration_budget():
+    result = _codex_result(user_interrupt=False)
+    assert (result["completed"], result["interrupted"], result["turn_exit_reason"]) == (
+        False, False, "codex_turn_interrupted")
+
+    entry = _entry(result, max_iterations=50)
+
+    assert (entry["status"], entry["exit_reason"], entry["truncated"]) == ("completed", "incomplete", False)
+    assert "codex_turn_interrupted" in entry["summary"] and "may be incomplete" in entry["summary"]
+    assert classify(entry, None) == ("resumable", ON_FIX, None)
+
+
+def test_codex_user_interrupt_keeps_its_own_status():
+    result = _codex_result(user_interrupt=True)
+    assert result["interrupted"] is True and "turn_exit_reason" not in result
+    assert _entry(result)["exit_reason"] == "interrupted"
+
+
+def test_empty_reply_on_the_last_allowed_call_names_the_spent_budget():
+    """A non-budget stop on the last allowed call keeps its own cause, and the parent still learns no calls are
+    left: the failure text names both."""
+    result = _finalized("empty_response_exhausted", api_calls=60, text="(empty)")
+    entry = _entry(result, max_iterations=60)
+
+    assert (entry["status"], entry["exit_reason"], entry["truncated"]) == ("failed", "incomplete", False)
+    assert "empty_response_exhausted" in entry["error"] and "last allowed call 60/60" in entry["error"]
+
+    reply = _entry(_finalized("guardrail_halt(private detail)", api_calls=60, text="Checked 3."), max_iterations=60)
+    assert "guardrail_halt, on its last allowed call 60/60" in reply["summary"]
+    assert "private detail" not in reply["summary"]
+
+
+def test_late_steer_keeps_the_stop_warning():
+    result = _finalized("guardrail_halt(private detail)", api_calls=60, text="Checked 3 of 7 modules.")
+    result["pending_steer"] = "also check auth"
+
+    entry = _entry(result)
+
+    assert entry["exit_reason"] == "incomplete" and entry["missed_steer"] == "also check auth"
+    text = entry["summary"]
+    assert text.startswith("Checked 3 of 7 modules.")
+    assert text.index("guardrail_halt") < text.index("steer did not land") and "also check auth" in text
+    assert "may be incomplete" in text and "private detail" not in text
+
+
+@pytest.mark.parametrize("reason,exit_reason", [("guardrail_halt", "incomplete"),
+                                                ("text_response(finish_reason=stop)", "completed")])
+def test_late_steer_leaves_a_schema_valid_reply_exact_and_notices_render_it(reason, exit_reason):
+    import json
+
+    from agent.completion_notices.rendering import _format_async_delegation
+    text = '{"city": "Berlin"}'
+    result = _finalized(reason, api_calls=60 if exit_reason == "incomplete" else 3, text=text)
+    result["pending_steer"] = "use metric units"
+
+    entry = _entry(result, _SchemaOutcome({}, True, [], 0))
+
+    assert (entry["exit_reason"], entry["schema_valid"], entry["summary"]) == (exit_reason, True, text)
+    assert json.loads(entry["summary"]) == {"city": "Berlin"} and entry["missed_steer"] == "use metric units"
+    single = {"type": "async_delegation", "delegation_id": "d", "goal": "g", "status": entry["status"],
+              "summary": entry["summary"], "exit_reason": entry["exit_reason"], "schema_valid": True,
+              "missed_steer": entry["missed_steer"], "dispatched_at": 1.0, "completed_at": 2.0}
+    batch = {"type": "async_delegation", "delegation_id": "d", "goals": ["g"], "is_batch": True,
+             "results": [entry], "dispatched_at": 1.0, "completed_at": 2.0}
+    for notice in (_format_async_delegation(single), _format_async_delegation(batch)):
+        assert "steer did not land" in notice and "use metric units" in notice
+        assert text in notice and ("INCOMPLETE" in notice) == (exit_reason == "incomplete")
+
+
+def test_background_single_event_carries_the_late_steer():
+    from agent.subagents.background import completion_event
+    entry = {"summary": '{"a": 1}', "status": "completed", "exit_reason": "completed", "schema_valid": True,
+             "missed_steer": "late"}
+    evt, _result, _silent = completion_event({"delegation_id": "d", "goal": "g"}, entry, "completed")
+    assert evt["missed_steer"] == "late" and evt["summary"] == '{"a": 1}'

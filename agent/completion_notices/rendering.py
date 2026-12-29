@@ -267,6 +267,16 @@ def _schema_lines(entry: dict, status: str) -> list[str]:
     return lines
 
 
+def _missed_steer_lines(entry: dict) -> list[str]:
+    """A steer accepted after the child's last delivery boundary. A schema-valid summary stays the exact validated
+    deliverable, so its ``missed_steer`` is rendered here beside it; any other summary already carries the note."""
+    steer = entry.get("missed_steer")
+    if entry.get("schema_valid") is not True or not isinstance(steer, str) or not steer.strip():
+        return []
+    from agent.subagents.child_run import missed_steer_note
+    return [missed_steer_note(steer)]
+
+
 def _notice_lines(results) -> list[str]:
     """Blank + model_not_found notice block, or [] when the notice does not apply."""
     notice = _delegation_model_not_found_notice(results)
@@ -371,7 +381,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
             elif r_incomplete:
                 lines.append(_INCOMPLETE_SUMMARY_NOTE)
-            lines.append(_frame_subagent_text(r_summary))
+            lines += [_frame_subagent_text(r_summary), *_missed_steer_lines(r)]
         elif r_summary:
             if r_error:
                 lines.append(f"({r_status}: {r_error})")
@@ -437,6 +447,7 @@ def _format_async_delegation(evt: dict) -> str:
             lines.append(_INCOMPLETE_SUMMARY_NOTE)
         # A manual cron run's text is Hermes' own run report (tools/cronjob_tools.py), not a child's summary.
         lines.append(summary if evt.get("role") == "cron_run" else _frame_subagent_text(summary))
+        lines += _missed_steer_lines(evt)
     else:
         if status == "interrupted":
             lines.append("The subagent was interrupted before completing" + (f": {error}" if error else "."))

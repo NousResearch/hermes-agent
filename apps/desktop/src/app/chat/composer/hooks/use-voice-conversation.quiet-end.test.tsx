@@ -234,7 +234,7 @@ describe('useVoiceConversation quiet limit', () => {
     expect(onQuietEnd).toHaveBeenCalledTimes(1)
   })
 
-  it('does not end the call while Hermes works on a typed turn', async () => {
+  it('does not end the call while Hermes works on a typed turn, and counts again when the work is done', async () => {
     const { hook, onQuietEnd } = renderCall(QUIET_LIMIT_MS)
 
     hook.rerender({ busy: false, enabled: true })
@@ -242,8 +242,123 @@ describe('useVoiceConversation quiet limit', () => {
     hook.rerender({ busy: true, enabled: true })
 
     await closeTake(40_000)
+    expect(onQuietEnd).not.toHaveBeenCalled()
+
+    // The take ended in the work: the call listens again after it, or it would never end.
+    mocks.state.now += 60_000
+    hook.rerender({ busy: false, enabled: true })
+    await listening(2)
+    expect(idleMs()).toBe(12_000)
+    await closeTake(12_000)
+    await listening(3)
+    await closeTake(12_000)
+    await listening(4)
+    expect(onQuietEnd).not.toHaveBeenCalled()
+    await closeTake(6_000)
+
+    expect(onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('listens once the work is done when the call began while Hermes worked, and ends from there', async () => {
+    const { hook, onQuietEnd } = renderCall(QUIET_LIMIT_MS)
+
+    hook.rerender({ busy: true, enabled: true })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(takes()).toBe(0)
+
+    mocks.state.now += 100_000
+    hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+    expect(idleMs()).toBe(12_000)
+    await closeTake(12_000)
+    await listening(2)
+    await closeTake(12_000)
+    await listening(3)
+    expect(onQuietEnd).not.toHaveBeenCalled()
+    await closeTake(6_000)
+
+    expect(onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts the count over after work that began and ended inside one listening take', async () => {
+    const { hook, onQuietEnd } = renderCall(QUIET_LIMIT_MS)
+
+    hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+    await closeTake(12_000)
+    await listening(2)
+    await closeTake(12_000)
+    await listening(3)
+    expect(idleMs()).toBe(6_000)
+
+    // Hermes works from second 25 to second 29 (a typed turn); the take closes at 30.
+    mocks.state.now += 1_000
+    hook.rerender({ busy: true, enabled: true })
+    mocks.state.now += 4_000
+    hook.rerender({ busy: false, enabled: true })
+    await closeTake(1_000)
 
     expect(onQuietEnd).not.toHaveBeenCalled()
+    await listening(4)
+    expect(idleMs()).toBe(12_000)
+    await closeTake(12_000)
+    await listening(5)
+    await closeTake(12_000)
+    await listening(6)
+    // 30 seconds after the work ended, not after the call began.
+    expect(idleMs()).toBe(5_000)
+    await closeTake(5_000)
+
+    expect(onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps any call listening after a turn it overlapped', async () => {
+    // A take that ends in a typed turn.
+    const during = renderCall(null)
+
+    during.hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+    during.hook.rerender({ busy: true, enabled: true })
+    await closeTake(12_000)
+    expect(takes()).toBe(1)
+    during.hook.rerender({ busy: false, enabled: true })
+    await listening(2)
+
+    cleanup()
+    mocks.handle.start.mockClear()
+
+    // A call that begins in a running turn.
+    const began = renderCall(null)
+
+    began.hook.rerender({ busy: true, enabled: true })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(takes()).toBe(0)
+    began.hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+  })
+
+  it('does not end the call while Hermes is talking', async () => {
+    const { hook, onQuietEnd } = renderCall(QUIET_LIMIT_MS)
+
+    hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+    await closeTake(12_000)
+    await listening(2)
+    await closeTake(12_000)
+    await listening(3)
+
+    // A card is being asked aloud when the limit would be reached.
+    $voicePlayback.set({ ...$voicePlayback.get(), status: 'speaking' })
+    await closeTake(6_000)
+    expect(onQuietEnd).not.toHaveBeenCalled()
+
+    $voicePlayback.set({ ...$voicePlayback.get(), status: 'idle' })
+    await listening(4)
+    expect(idleMs()).toBe(12_000)
   })
 
   it('uses the limit of the call that starts, not the one the composer was mounted with', async () => {

@@ -398,6 +398,8 @@ export function useVoiceConversation({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     busyRef.current = busy
+    // Hermes' work is not quiet: the count stops with it and starts over when it is done.
+    quietRef.current.since = busy || statusRef.current !== 'listening' ? null : Date.now()
   }, [busy])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -533,8 +535,8 @@ export function useVoiceConversation({
       return
     }
 
-    if (busyRef.current) {
-      // Hermes is working (a typed turn): that is not quiet.
+    if ($voicePlayback.get().status === 'speaking') {
+      // Hermes is talking (a card asked aloud): that is not quiet.
       quietRef.current.since = null
     } else if (quietOver(quietRef.current, Date.now())) {
       // Nobody spoke for the call's limit: it ends, as it does on a spoken "stop".
@@ -621,9 +623,8 @@ export function useVoiceConversation({
 
         if (!isTranscribable(result, forceTranscribe) || !onTranscribeAudio) {
           take?.cancel()
-          resumeAfterEmptyTake(
-            enabledRef.current && !mutedRef.current && !busyRef.current && statusRef.current !== 'speaking'
-          )
+          // Also when the take ended in a typed turn: the listen waits for that work to be done.
+          resumeAfterEmptyTake(enabledRef.current && !mutedRef.current && statusRef.current !== 'speaking')
 
           return
         }
@@ -737,6 +738,9 @@ export function useVoiceConversation({
     const conversation = conversationRef.current
 
     if (!conversation || !enabledRef.current || mutedRef.current || busyRef.current) {
+      // A call that begins while Hermes works listens when the work is done.
+      pendingStartRef.current = Boolean(conversation) && busyRef.current
+
       return
     }
 

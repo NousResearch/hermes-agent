@@ -15,6 +15,7 @@ active config is corrupt. Explicit provider requests and valid-config
 env-sniff flows are untouched, and fixing the file in place clears the block.
 """
 
+import os
 import uuid
 
 import pytest
@@ -133,3 +134,50 @@ class TestResolveProviderCorruptConfig:
         from hermes_cli.auth import resolve_provider
 
         assert resolve_provider("openrouter") == "openrouter"
+
+    @pytest.mark.platforms("posix")
+    def test_a_corrupt_config_that_became_unreachable_still_blocks(self, tmp_path, monkeypatch):
+        """The home became unreadable after the failure: nothing says the file was fixed."""
+        if os.geteuid() == 0:
+            pytest.skip("root reads every directory")
+        home, _cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-...7890")
+        _load_config_fresh()
+        from hermes_cli.auth import AuthError, resolve_provider
+
+        home.chmod(0)
+        try:
+            with pytest.raises(AuthError) as excinfo:
+                resolve_provider("auto")
+        finally:
+            home.chmod(0o700)
+        assert excinfo.value.code == "corrupt_config"
+
+    def test_a_removed_corrupt_config_clears_the_block(self, tmp_path, monkeypatch):
+        _home, cfg = _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-...7890")
+        _load_config_fresh()
+        cfg.unlink()
+
+        from hermes_cli.auth import resolve_provider
+
+        assert resolve_provider("auto") == "openrouter"
+
+    def test_probe_exception_fails_closed_on_auto_openrouter_adoption(self, tmp_path, monkeypatch):
+        """#163375: a failing config-parse probe must refuse adoption, not fall open."""
+        _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-...7890")
+        _load_config_fresh()
+
+        import hermes_cli.config_read_errors as cre
+
+        def _boom():
+            raise RuntimeError("probe unavailable")
+
+        monkeypatch.setattr(cre, "get_active_config_parse_failure", _boom)
+
+        from hermes_cli.auth import AuthError, resolve_provider
+
+        with pytest.raises(AuthError) as excinfo:
+            resolve_provider("auto")
+        assert excinfo.value.code == "corrupt_config"

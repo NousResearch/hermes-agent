@@ -9,7 +9,9 @@ import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { useModelMenuController } from '@/app/shell/use-model-menu-controller'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { getComposerReasoningEffort, setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { resetBinding, setBinding } from '@/store/keybinds'
+import { $notifications } from '@/store/notifications'
 import {
   $activeSessionId,
   $currentReasoningEffort,
@@ -160,116 +162,88 @@ describe('reasoning shortcuts', () => {
 })
 
 describe('overlapping live reasoning shortcuts', () => {
-  it.each(['effort', 'effort-then-keyboard', 'speed'] as const)(
-    'only a newer reasoning menu intent supersedes queued shortcuts (%s)',
-    async menuIntent => {
-      const laterKeyboard = menuIntent === 'effort-then-keyboard'
-      const speedOnly = menuIntent === 'speed'
-      $activeSessionId.set('runtime-a')
-      setCurrentReasoningEffort('high')
-      const first = deferred<never>()
-      const values: string[] = []
-      let backendEffort = 'high'
+  // Steps: a level by shortcut or menu, a speed, leaving for a new chat, and the gateway's next answer.
+  it.each([
+    { steps: ['down', 'leave', 'refused'], sent: ['medium'], pick: 'xhigh', runs: 'high', notices: ['error'] },
+    { steps: ['menu', 'leave', 'refused'], sent: ['low'], pick: 'xhigh', runs: 'high', notices: ['error'] },
+    { steps: ['down', 'menu', 'leave', 'refused', 'refused'], sent: ['medium', 'low'], pick: 'xhigh', runs: 'high', notices: ['error'] },
+    { steps: ['down', 'menu', 'leave', 'ok', 'refused'], sent: ['medium', 'low'], pick: 'medium', runs: 'medium', notices: ['error'] },
+    { steps: ['down', 'down', 'leave', 'ok', 'ok'], sent: ['medium', 'low'], pick: 'low', runs: 'low', notices: [] },
+    // `outdated`: the gateway drops the first press because the second replaced it. Nothing was lost, so no error.
+    { steps: ['down', 'down', 'leave', 'outdated', 'ok'], sent: ['medium', 'low'], pick: 'low', runs: 'low', notices: [] },
+    { steps: ['down', 'leave', 'later'], sent: ['medium'], pick: 'medium', runs: 'medium', notices: ['info'] },
+    { steps: ['down', 'leave', 'adjusted'], sent: ['medium'], pick: 'low', runs: 'low', notices: [] },
+    { steps: ['speed', 'leave', 'refused'], sent: ['fast'], pick: 'xhigh', runs: 'high', notices: ['error'] }
+  ])('the last choice nobody refused stays for the chat and for new chats: $steps', async ({ steps, sent, ...end }) => {
+    composerSpeed.set('ultrafast')
+    setComposerReasoningEffort('xhigh')
+    $notifications.set([])
+    $activeSessionId.set('runtime-a')
+    $sessionStates.set({ 'runtime-a': { ...createClientSessionState(null), reasoningEffort: 'high', serviceTier: 'normal' } })
+    vi.mocked(sessionTileDelegate).mockReturnValue({
+      updateSession: (id, update) => {
+        $sessionStates.set({ ...$sessionStates.get(), [id]: update($sessionStates.get()[id]) })
 
-      const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-        if (method !== 'config.set') {
-          return { providers: [] } as never
-        }
+        return $sessionStates.get()[id]
+      }
+    } as ReturnType<typeof sessionTileDelegate>)
+    const values: unknown[] = []
+    const answers: ReturnType<typeof deferred<never>>[] = []
 
-        const value = String(params?.value)
-
-        if (params?.key !== 'reasoning') {
-          return { value } as never
-        }
-
-        values.push(value)
-        backendEffort = value
-
-        if (values.length === 1) {
-          await first.promise
-        }
-
-        return { value } as never
-      })
-
-      setup(request)
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-
-      const { result } = renderHook(() => useModelMenuController({ requestGateway: request, onSelectModel: vi.fn() }), {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={client}>{children}</QueryClientProvider>
-        )
-      })
-
-      press('down')
-      await waitFor(() => expect(values).toEqual(['medium']))
-      press('down')
-      act(() =>
-        result.current.controller.setOptions(speedOnly ? { fast: true } : { effort: 'none' }, {
-          model: 'example-model',
-          provider: 'example',
-          isActive: true
-        })
-      )
-      await waitFor(() => expect(values).toEqual(speedOnly ? ['medium'] : ['medium', 'none']))
-
-      if (laterKeyboard) {
-        press('up')
-        await waitFor(() => expect(values).toEqual(['medium', 'none', 'minimal']))
+    const request = vi.fn((method: string, params?: Record<string, unknown>) => {
+      if (method !== 'config.set') {
+        return Promise.resolve({ providers: [] } as never)
       }
 
-      await act(async () => {
-        first.resolve({ value: 'medium' } as never)
-        await first.promise
-      })
-      expect(values).toEqual(
-        speedOnly ? ['medium', 'low'] : laterKeyboard ? ['medium', 'none', 'minimal'] : ['medium', 'none']
-      )
-      expect(backendEffort).toBe(speedOnly ? 'low' : laterKeyboard ? 'minimal' : 'none')
-      expect(getComposerReasoningEffort()).toBe(speedOnly ? 'low' : laterKeyboard ? 'minimal' : 'none')
-      client.clear()
-    }
-  )
+      values.push(params?.value)
+      const answer = deferred<never>()
+      answers.push(answer)
 
-  it.each([null, 'low'])('restores confirmed effort after repeated same-value edits (first reply: %s)', async reply => {
-    $activeSessionId.set('runtime-a')
-    setCurrentReasoningEffort('high')
-    const writes = [deferred<never>(), deferred<never>(), deferred<never>()]
+      return answer.promise
+    })
 
-    const request = setup(
-      vi
-        .fn()
-        .mockImplementationOnce(() => writes[0].promise)
-        .mockImplementationOnce(() => writes[1].promise)
-        .mockImplementationOnce(() => writes[2].promise)
+    setup(request)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    const { result } = renderHook(
+      () => useModelMenuController({ requestGateway: request as never, onSelectModel: vi.fn() }),
+      { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
     )
 
-    press('down')
-    press('up')
-    press('down')
-    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
-    await act(async () => {
-      if (reply) {
-        writes[0].resolve({ value: reply } as never)
+    const row = { model: 'example-model', provider: 'example', isActive: true }
+
+    for (const step of steps) {
+      if (step === 'down') {
+        press('down')
       } else {
-        writes[0].reject(new Error('fixture failure'))
+        await act(async () => {
+          if (step === 'menu') {
+            result.current.controller.setOptions({ effort: 'low' }, row)
+          } else if (step === 'speed') {
+            result.current.controller.setOptions({ fast: true }, row)
+          } else if (step === 'leave') {
+            $activeSessionId.set(null)
+          } else if (step === 'ok') {
+            answers.shift()!.resolve({} as never)
+          } else if (step === 'later') {
+            // A reply is running: the level applies from the next message, and the user is told.
+            answers.shift()!.resolve({ status: 'deferred', value: 'medium' } as never)
+          } else if (step === 'adjusted') {
+            answers.shift()!.resolve({ value: 'low' } as never)
+          } else {
+            const reason = step === 'outdated' ? 'revision_conflict' : 'invalid_params'
+            answers.shift()!.reject(Object.assign(new Error(step), { data: { reason } }))
+          }
+        })
       }
-
-      await writes[0].promise.catch(() => {})
-    })
-    expect(screen.getByTestId('reasoning-pill').textContent).toBe('Med')
-
-    for (const index of [1, 2]) {
-      await waitFor(() => expect(request).toHaveBeenCalledTimes(index + 1))
-      await act(async () => {
-        writes[index].reject(new Error('fixture failure'))
-        await writes[index].promise.catch(() => {})
-      })
     }
 
-    expect(getComposerReasoningEffort()).toBe(reply ?? '')
-    expect($currentReasoningEffort.get()).toBe(reply ?? 'high')
-    expect(screen.getByTestId('reasoning-pill').textContent).toBe(reply ? 'Low' : 'High')
+    expect(values).toEqual(sent)
+    expect([getComposerReasoningEffort(), composerSpeed.get()]).toEqual([end.pick, 'ultrafast'])
+    expect($sessionStates.get()['runtime-a']).toMatchObject({ reasoningEffort: end.runs, serviceTier: 'normal' })
+    expect([...new Set($notifications.get().map(note => note.kind))]).toEqual(end.notices)
+    composerSpeed.set('')
+    client.clear()
   })
 
   it.each([false, true])('does not repaint a different profile after an old request settles (%s)', async success => {

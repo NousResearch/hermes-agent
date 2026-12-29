@@ -9,7 +9,7 @@ import {
   setComposerReasoningEffort
 } from './composer-reasoning-effort'
 import { applyModelPreset } from './model-presets'
-import { $activeSessionId, setComposerSelectionOwner, setCurrentReasoningEffort } from './session'
+import { $activeSessionId, setComposerSelectionOwner, setConnection, setCurrentReasoningEffort } from './session'
 import { dropTilesForProfile, migrateTilesForProfile } from './session-states'
 
 beforeEach(() => {
@@ -44,8 +44,10 @@ describe('composer effort ownership', () => {
     const reloaded = await import('./composer-reasoning-effort')
     reloaded.rescopeComposerReasoningEffort('.registry.local.renamed')
     expect(reloaded.$composerReasoningEffort.get()).toBe('none')
+    // No known owner: the pick counts in this window and is saved for nobody.
     rescopeComposerReasoningEffort(null)
     setComposerReasoningEffort('low')
+    expect($composerReasoningEffort.get()).toBe('low')
     setComposerSelectionOwner('local', 'renamed')
     expect($composerReasoningEffort.get()).toBe('none')
     setComposerSelectionOwner('local', 'default')
@@ -54,7 +56,7 @@ describe('composer effort ownership', () => {
     expect($composerReasoningEffort.get()).toBe('')
   })
 
-  it('keeps this window\'s pick when another window saves its own', async () => {
+  it('keeps this window\'s pick when another window saves its own, and when its socket reconnects', async () => {
     setComposerSelectionOwner('local', 'default')
     setComposerReasoningEffort('low')
     const key = 'hermes.desktop.composer.reasoning-override.v1.registry.local.default'
@@ -65,6 +67,11 @@ describe('composer effort ownership', () => {
     expect(localStorage.getItem(key)).toBe('max')
     window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'max' }))
     expect($composerReasoningEffort.get()).toBe('low')
+    // The socket was opened for `renamed`; the window shows `default`.
+    setComposerReasoningEffort('low')
+    setConnection({ connectionId: 'local', mode: 'local', profile: 'renamed' } as never, 'default')
+    expect($composerReasoningEffort.get()).toBe('low')
+    setConnection(null)
   })
 
   it('keeps a choice saved under the new name while profile migration is pending', async () => {

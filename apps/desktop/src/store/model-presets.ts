@@ -1,14 +1,19 @@
+import { isReasoningEffort } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { isFenceRefusal } from '@/api/canonical-protocol'
+import type { ClientSessionState } from '@/app/types'
+import { translateNow } from '@/i18n/runtime'
 import { persistString, storedString } from '@/lib/storage'
+import { UnansweredValues } from '@/lib/unanswered-values'
 
 import {
-  $composerReasoningEffort,
   getComposerReasoningScope,
+  proposeComposerReasoningEffort,
   setComposerReasoningEffort
 } from './composer-reasoning-effort'
 import { composerSpeed } from './composer-speed'
-import { notifyError } from './notifications'
+import { notify, notifyError } from './notifications'
 import {
   $activeSessionId,
   $currentFastMode,
@@ -21,9 +26,6 @@ import {
 import { $sessionStates, sessionTileDelegate } from './session-states'
 
 const STORAGE_KEY = 'hermes.desktop.model-presets'
-const pendingWrites = new Map<string, Promise<unknown>>()
-const confirmedValues = new Map<string, string>()
-const confirmedPicks = new Map<string, string>()
 
 /** Per-model reasoning/fast preset, remembered globally across sessions and
  *  re-applied to the session whenever that model is selected. Unset dimensions
@@ -82,195 +84,165 @@ export function setModelPreset(provider: string, model: string, patch: ModelPres
   persistString(STORAGE_KEY, JSON.stringify(next))
 }
 
-/** The pick an applied value leaves behind: none when it is only the default a model came with. */
-const pickOf = (value: string, inherited?: boolean): string => (inherited ? '' : value)
+const unanswered = new UnansweredValues()
 
-function confirmPresetWrite(key: string, value: string, pick: string): void {
-  confirmedValues.set(key, value)
-  confirmedPicks.set(key, pick)
+const isEffort = (value: unknown): value is string =>
+  typeof value === 'string' && (value === 'none' || isReasoningEffort(value))
+
+/** Names the owner of a live chat in a write's key: the same chat id can exist on two machines. */
+export const optionOwner = (connectionId: null | string | undefined, profile: string): string =>
+  `${connectionId ?? ''}::${profile}`
+
+// Where each option is shown (the open chat's mirror, a chat's own state), kept for new chats, and sent.
+const OPTIONS = {
+  effort: {
+    mirror: () => $currentReasoningEffort.get(),
+    setMirror: (effort: string) => setCurrentReasoningEffort(effort),
+    of: (state?: ClientSessionState) => state?.reasoningEffort ?? '',
+    // The wire level belongs to the previous effort: unknown until the next session.info re-stamps it.
+    patch: (effort: string) => ({ reasoningEffort: effort, reasoningEffortWire: '' }),
+    preset: (effort: string): ModelPreset => ({ effort }),
+    pick: { propose: proposeComposerReasoningEffort, set: setComposerReasoningEffort },
+    key: 'reasoning',
+    word: (effort: string) => effort
+  },
+  speed: {
+    mirror: () => $currentServiceTier.get() || ($currentFastMode.get() ? 'priority' : 'normal'),
+    setMirror: (tier: string) => {
+      setCurrentFastMode(tier !== 'normal')
+      setCurrentServiceTier(tier)
+    },
+    of: (state?: ClientSessionState) => state?.serviceTier || (state?.fast ? 'priority' : 'normal'),
+    patch: (tier: string) => ({ fast: tier !== 'normal', serviceTier: tier }),
+    preset: (tier: string): ModelPreset => ({ fast: tier !== 'normal', serviceTier: tier }),
+    pick: composerSpeed,
+    key: 'fast',
+    word: (tier: string) => (tier === 'priority' ? 'fast' : tier)
+  }
+} as const
+
+interface OptionWrite {
+  failMessage: string
+  /** False for a tile: it writes only its own chat, never the first tab's mirror or the pick for new chats. */
+  primary?: boolean
+  request: RequestGateway
+  sessionId: null | string
+  /** `optionOwner` of the chat. */
+  scope?: string
 }
 
-function rollbackPresetDimension(
-  dimension: 'effort' | 'speed',
-  confirmed: ModelPreset & { pick: string },
-  attempted: { effort?: string; tier?: string },
-  scope: { oldOwner: null | string; pickScope: null | string; primary: boolean; sessionId: null | string }
-): void {
-  if (scope.primary && $activeSessionId.get() === scope.oldOwner && getComposerReasoningScope() === scope.pickScope) {
-    if (dimension === 'effort' && $currentReasoningEffort.get() === attempted.effort) {
-      setComposerReasoningEffort(confirmed.pick)
-      setCurrentReasoningEffort(confirmed.effort ?? '')
-    } else if (dimension === 'speed' && $currentServiceTier.get() === attempted.tier) {
-      composerSpeed.set(confirmed.pick)
-      setCurrentFastMode(confirmed.fast ?? false)
-      setCurrentServiceTier(confirmed.serviceTier ?? '')
+/** Every effort or speed edit goes through here. It is shown and sent at once, and the gateway runs one chat's
+ *  edits in the order they were sent. A refusal always tells the user and takes back only itself, in the chat it
+ *  was made in and in its owner's pick for new chats, whatever is on screen by then. */
+async function writeOption(
+  dimension: keyof typeof OPTIONS,
+  value: string,
+  ctx: OptionWrite & { inherited?: boolean; onRefused?: (left: ModelPreset) => void }
+): Promise<void> {
+  const option = OPTIONS[dimension]
+  const { primary = true, sessionId } = ctx
+  const owner = getComposerReasoningScope()
+  const active = $activeSessionId.get()
+  const slice = $sessionStates.get()[sessionId ?? '']
+  const before = primary && !slice ? option.mirror() : option.of(slice)
+
+  const show = (next: string, replaces?: string): void => {
+    const stillShown = $activeSessionId.get() === active && getComposerReasoningScope() === owner
+
+    if (primary && stillShown && (replaces === undefined || option.mirror() === replaces)) {
+      option.setMirror(next)
+    }
+
+    if (sessionId) {
+      sessionTileDelegate()?.updateSession(sessionId, state => {
+        const now = option.of(state)
+
+        return now === next || (replaces !== undefined && now !== replaces)
+          ? state
+          : { ...state, ...option.patch(next) }
+      })
     }
   }
 
-  if (scope.sessionId && (!scope.primary || $activeSessionId.get() === scope.oldOwner)) {
-    sessionTileDelegate()?.updateSession(scope.sessionId, state => {
-      if (dimension === 'effort' && state.reasoningEffort === attempted.effort) {
-        return { ...state, reasoningEffort: confirmed.effort ?? '', reasoningEffortWire: '' }
-      }
+  // A default that came with a model is no pick: new chats keep following the profile.
+  const picked = ctx.inherited ? '' : value
+  show(value)
 
-      if (dimension === 'speed' && state.serviceTier === attempted.tier) {
-        return { ...state, fast: confirmed.fast ?? false, serviceTier: confirmed.serviceTier ?? '' }
-      }
+  // Never `config.set` without a session: that rewrites the profile's own default.
+  if (!sessionId) {
+    if (primary) {
+      option.pick.set(picked)
+    }
 
-      return state
+    return
+  }
+
+  const pick = primary ? option.pick.propose(picked) : undefined
+  const edit = unanswered.add(`${ctx.scope ?? ''}::${sessionId}::${dimension}`, before, value)
+
+  try {
+    const word = option.word(value)
+
+    const reply = await ctx.request<{ status?: unknown; value?: unknown } | undefined>('config.set', {
+      key: option.key,
+      session_id: sessionId,
+      value: word
     })
+
+    if (reply?.status === 'deferred') {
+      notify({
+        id: `model-pick-deferred-${sessionId}`,
+        kind: 'info',
+        message: translateNow('shell.modelMenu.pickDeferred', word)
+      })
+    }
+
+    const set = dimension === 'effort' && isEffort(reply?.value) ? reply.value : value
+    pick?.accept(ctx.inherited ? undefined : set)
+    const left = edit.accept(set)
+
+    // An earlier edit's session.info can have repainted the chat meanwhile.
+    if (left?.newest) {
+      show(left.value)
+    }
+  } catch (error) {
+    pick?.refuse()
+    const left = edit.refuse()
+
+    if (left) {
+      show(left.value, value)
+      ctx.onRefused?.(option.preset(left.value))
+    }
+
+    // Refused only because another edit landed first, and the user's newest value still stands or is still on
+    // its way: nothing was lost.
+    if (!isFenceRefusal(error) || (left?.newest && left.value !== value)) {
+      notifyError(error, ctx.failMessage)
+    }
   }
 }
 
-/** Apply a model's preset to the composer, then push it to a live session.
- *  `undefined` skips that dimension; values are capability-gated upstream.
- *  Without a session the local draft still needs the preset, but must not call
- *  `config.set`: that falls back to persistent profile config when no session
- *  matches and would rewrite the user's defaults.
- *
- *  `primary: false` scopes the optimistic write to the tile's session slice —
- *  a tile's picker must not clobber the primary composer's effort/fast. */
+/** Apply an effort and/or speed to the composer and push it to its live session.
+ *  `undefined` skips that dimension; values are capability-gated upstream. */
 export async function applyModelPreset(
   preset: ModelPreset,
-  ctx: {
-    failMessage: string
-    primary?: boolean
+  ctx: OptionWrite & {
     /** The effort is the profile default that comes with a model, not the user's pick. */
     inheritEffort?: boolean
     /** Same for the speed. */
     inheritSpeed?: boolean
-    request: RequestGateway
-    sessionId: null | string
-    isCurrent?: (dimension: 'effort' | 'speed') => boolean
-    scope?: string
     onFailure?: (dimension: 'effort' | 'speed', confirmed: ModelPreset) => void
   }
 ): Promise<void> {
-  const { effort } = preset
   const tier = modelPresetServiceTier(preset)
-  const fast = tier === undefined ? undefined : tier !== 'normal'
-  const primary = ctx.primary ?? true
-  const oldOwner = $activeSessionId.get()
-  const slice = $sessionStates.get()[ctx.sessionId ?? '']
-  const previousPicks = { effort: $composerReasoningEffort.get(), speed: composerSpeed.get() }
-  const pickScope = getComposerReasoningScope()
 
-  const previous =
-    primary && !slice
-      ? { effort: $currentReasoningEffort.get(), fast: $currentFastMode.get(), serviceTier: $currentServiceTier.get() }
-      : {
-          effort: $sessionStates.get()[ctx.sessionId ?? '']?.reasoningEffort,
-          fast: $sessionStates.get()[ctx.sessionId ?? '']?.fast,
-          serviceTier: $sessionStates.get()[ctx.sessionId ?? '']?.serviceTier
-        }
+  const write = (dimension: 'effort' | 'speed', value: string | undefined, inherited?: boolean) =>
+    value === undefined
+      ? undefined
+      : writeOption(dimension, value, { ...ctx, inherited, onRefused: left => ctx.onFailure?.(dimension, left) })
 
-  const writeKey = (dimension: string) => `${ctx.scope ?? ''}::${ctx.sessionId}::${dimension}`
-  const applyEffort = effort !== undefined && ctx.isCurrent?.('effort') !== false
-  const applySpeed = fast !== undefined && ctx.isCurrent?.('speed') !== false
-
-  if (primary) {
-    if (applyEffort) {
-      setComposerReasoningEffort(pickOf(effort, ctx.inheritEffort))
-      setCurrentReasoningEffort(effort)
-    }
-
-    if (applySpeed) {
-      composerSpeed.set(pickOf(tier!, ctx.inheritSpeed))
-      setCurrentFastMode(fast)
-      setCurrentServiceTier(tier!)
-    }
-  }
-
-  if (ctx.sessionId && (applyEffort || applySpeed)) {
-    sessionTileDelegate()?.updateSession(ctx.sessionId, state => ({
-      ...state,
-      // Like setCurrentReasoningEffort: the wire level belongs to the previous
-      // effort, so it stays unknown until the next session.info re-stamps it.
-      ...(applyEffort ? { reasoningEffort: effort, reasoningEffortWire: '' } : {}),
-      ...(applySpeed ? { fast, serviceTier: tier! } : {})
-    }))
-  }
-
-  if (!ctx.sessionId) {
-    return
-  }
-
-  // Each dimension has its own write/failure: an effort error must not skip
-  // the speed request. A late failure cannot undo a newer edit or chat.
-  await Promise.all(
-    (
-      [
-        ['effort', applyEffort ? effort : undefined],
-        ['speed', applySpeed ? tier : undefined]
-      ] as const
-    ).map(async ([dimension, value]) => {
-      if (value === undefined) {
-        return
-      }
-
-      const key = writeKey(dimension)
-      const preceding = pendingWrites.get(key)
-
-      if (!preceding) {
-        confirmPresetWrite(
-          key,
-          dimension === 'effort'
-            ? (previous.effort ?? '')
-            : previous.serviceTier || (previous.fast ? 'priority' : 'normal'),
-          previousPicks[dimension]
-        )
-      }
-
-      let write: Promise<void> | undefined
-
-      try {
-        write = Promise.resolve(preceding)
-          .catch(() => {})
-          .then(async () => {
-            if (ctx.isCurrent?.(dimension) === false) {
-              return
-            }
-
-            await ctx.request('config.set', {
-              key: dimension === 'effort' ? 'reasoning' : 'fast',
-              session_id: ctx.sessionId,
-              value: dimension === 'speed' && value === 'priority' ? 'fast' : value
-            })
-            confirmPresetWrite(key, value, pickOf(value, dimension === 'effort' ? ctx.inheritEffort : ctx.inheritSpeed))
-          })
-
-        pendingWrites.set(key, write)
-
-        await write
-      } catch (err) {
-        const confirmedValue = confirmedValues.get(writeKey(dimension)) ?? ''
-
-        const confirmed: ModelPreset =
-          dimension === 'effort'
-            ? { effort: confirmedValue }
-            : { serviceTier: confirmedValue || 'normal', fast: !!confirmedValue && confirmedValue !== 'normal' }
-
-        ctx.onFailure?.(dimension, confirmed)
-
-        if (ctx.isCurrent?.(dimension) ?? true) {
-          rollbackPresetDimension(
-            dimension,
-            { ...confirmed, pick: confirmedPicks.get(key) ?? '' },
-            { effort, tier },
-            { oldOwner, pickScope, primary, sessionId: ctx.sessionId }
-          )
-        }
-
-        notifyError(err, ctx.failMessage)
-      } finally {
-        // Rollback must read the last confirmed value before the final writer
-        // releases the chain. Draft/skipped writes never enter these maps.
-        if (pendingWrites.get(key) === write) {
-          pendingWrites.delete(key)
-          confirmedValues.delete(key)
-          confirmedPicks.delete(key)
-        }
-      }
-    })
-  )
+  await Promise.all([
+    write('effort', preset.effort, ctx.inheritEffort),
+    write('speed', tier, ctx.inheritSpeed)
+  ])
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import stat
 
 import pytest
@@ -152,6 +153,39 @@ def test_a_guard_added_while_the_config_cannot_be_read_arms_on_the_next_call(gua
     with monkeypatch.context() as patched:
         patched.setattr(config_effective, "read_config_doc", failing)
         assert _messages() == []  # served from the last good copy, which has no guard
+    assert len(_messages()) == 1
+
+
+def test_broken_yaml_is_read_once_and_keeps_the_guard(guarded_home, monkeypatch):
+    _messages()
+    _messages()
+    config = guarded_home / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8-sig") + "broken: [\n", encoding="utf-8")
+    assert len(_messages()) == 1
+    synced = []
+    monkeypatch.setattr(registry, "sync_from_config", lambda *_args, **_kwargs: synced.append(1))
+    assert len(_messages()) == 1
+    assert synced == []
+
+
+def test_a_guard_the_administrator_adds_later_arms_without_a_restart(guarded_home, tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    (guarded_home / "config.yaml").replace(managed / "guard.yaml")
+    assert _messages() == []
+    (managed / "guard.yaml").replace(managed / "config.yaml")
+    assert len(_messages()) == 1
+
+
+def test_an_edit_that_keeps_size_and_mtime_is_seen(guarded_home):
+    config = guarded_home / "config.yaml"
+    with_guard = config.read_text(encoding="utf-8-sig")
+    config.write_text(with_guard.replace("hooks:", "hookz:"), encoding="utf-8")
+    os.utime(config, ns=(10**18, 10**18))
+    assert _messages() == []
+    config.write_text(with_guard, encoding="utf-8")
+    os.utime(config, ns=(10**18, 10**18))
     assert len(_messages()) == 1
 
 

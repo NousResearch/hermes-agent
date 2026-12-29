@@ -11,7 +11,9 @@ from typing import Any, Callable, Optional
 from hermes_constants import get_hermes_home, hermes_home_key
 from home_retirement import on_retire
 
+from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profile_env import is_process_home
+from utils import file_signature
 
 from agent.secret_scope import current_secret_scope
 from agent.shell_hooks import consent, rewake
@@ -151,16 +153,17 @@ def arm_routed_home() -> None:
     """Register the active home's hooks before a delivery through its manager, when that home is not the
     process's own. Startup registers only the launch home, and only the gateway re-syncs the homes it
     serves; any other in-process turn under a routed home (the desktop cron ticker, a pooled backend)
-    would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or
-    ``config.yaml`` changes; while either cannot be read, every delivery tries again. Only adds: a
-    process that is not the gateway keeps a removed or revoked hook until it restarts, so no half-saved
-    file can take a guard away here."""
+    would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or a
+    ``config.yaml`` (the home's or the managed one) changes, and on every delivery while a file of the
+    home cannot be read. Only adds: a process that is not the gateway keeps a removed or revoked hook
+    until it restarts, so no half-saved file can take a guard away here."""
     if is_process_home(get_hermes_home()):
         return
     home_key = hermes_home_key()
     # The secret scope: a hook command's ${VAR} may only resolve once the profile's own values are bound.
-    state = (_file_state(allowlist_path()), _file_state(get_hermes_home() / "config.yaml"),
-             current_secret_scope() is not None)
+    managed = get_managed_dir()
+    paths = (allowlist_path(), get_hermes_home() / "config.yaml", managed and managed / "config.yaml")
+    state = (*(_file_state(path) for path in paths), current_secret_scope() is not None)
     if _armed_homes.get(home_key) == state:
         return
     from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -171,8 +174,8 @@ def arm_routed_home() -> None:
         nonlocal complete
         try:
             return load_user_config_effective(fail_closed=True)
-        except Exception:  # health: allow BLE001 -- whatever broke the read, the last good copy still arms its guards
-            complete = False
+        except Exception as exc:  # health: allow BLE001 -- whatever broke the read, the last good copy still arms its guards
+            complete = not isinstance(exc, OSError)  # broken YAML stays broken until the file changes
             return load_user_config_effective()
 
     try:
@@ -192,12 +195,11 @@ def _forget_retired_home(key: str) -> None:
     _armed_homes.pop(key, None)
 
 
-def _file_state(path: Path) -> Optional[tuple[int, int, int]]:
+def _file_state(path: Optional[Path]) -> Optional[tuple[int, int, int, int]]:
     try:
-        stat = path.stat()
+        return file_signature(path.stat()) if path else None
     except OSError:
         return None
-    return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
 
 def record_consent_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = False) -> list[ShellHookSpec]:

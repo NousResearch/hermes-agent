@@ -279,11 +279,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         the routed runtime when a bot serves another profile's chat; every handler reading
         home-relative state (pending writes, memory store, config) binds the runtime here (#119915)."""
         from gateway.run import _async_profile_runtime_scope
-        home = self._profile_scope_key_for_source(source)
-        if home is not None:
-            return _async_profile_runtime_scope(home)
+        from gateway.session_policy import async_local_desktop_turn
         from tui_gateway.launch_profile_policy import async_launch_profile_scope_if_multiplexed
-        return async_launch_profile_scope_if_multiplexed()
+        home = self._profile_scope_key_for_source(source)
+        scope = _async_profile_runtime_scope(home) if home is not None else async_launch_profile_scope_if_multiplexed()
+        return async_local_desktop_turn(self, source, scope)
 
     @staticmethod
     def _standalone_launch_scope():

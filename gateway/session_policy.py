@@ -1363,20 +1363,34 @@ def policy_turn_toolsets(authority, policy, config, session_id):
                                     persistence=store)
 
 
-def local_desktop_turn(runner, source, scope):
-    """*scope* (the profile scope a turn enters), also marked as work for the local Desktop when the
-    turn belongs to a Desktop chat its creator's connection declared local (``stage_local_session``);
-    any other turn gets *scope* untouched. Read from the live policy without raising: a cold policy
+def _is_local_desktop_chat(runner, source) -> bool:
+    """Whether *source* is a Desktop chat its creator's connection declared local
+    (``stage_local_session``). Read from the live policy without raising: a cold policy
     is restored, or refused, by the turn."""
     from gateway.config import Platform
     policy = None
     if getattr(source, 'platform', None) == Platform.LOCAL:
         policy = getattr(runner._adapter_for_source(source), 'policies', {}).get(source.chat_id)
     # The request_json mark: a chat an earlier build created, which stamped it into the creation request.
-    if policy is None or policy.source != 'gui' or not any(
-            json.loads(raw).get(LOCAL_DESKTOP_CHAT) is True for raw in (policy.config_json, policy.request_json)):
+    return policy is not None and policy.source == 'gui' and any(
+        json.loads(raw).get(LOCAL_DESKTOP_CHAT) is True for raw in (policy.config_json, policy.request_json))
+
+
+def local_desktop_turn(runner, source, scope):
+    """*scope* (the profile scope a turn enters), also marked as work for the local Desktop when the
+    turn belongs to a Desktop chat its creator's connection declared local; any other turn gets
+    *scope* untouched."""
+    if not _is_local_desktop_chat(runner, source):
         return scope
     return _serving_local_desktop_within(scope)
+
+
+def async_local_desktop_turn(runner, source, scope):
+    """``async with`` twin of :func:`local_desktop_turn` for an async profile scope, so a caller
+    that prepares the scope off the event loop keeps the local-Desktop mark."""
+    if not _is_local_desktop_chat(runner, source):
+        return scope
+    return _serving_local_desktop_within_async(scope)
 
 
 @contextmanager
@@ -1384,6 +1398,14 @@ def _serving_local_desktop_within(scope):
     from hermes_cli.process_identity import serving_local_desktop
     with scope, serving_local_desktop(True):
         yield
+
+
+@contextlib.asynccontextmanager
+async def _serving_local_desktop_within_async(scope):
+    from hermes_cli.process_identity import serving_local_desktop
+    async with scope:
+        with serving_local_desktop(True):
+            yield
 
 
 def policy_for_source(runner, source):

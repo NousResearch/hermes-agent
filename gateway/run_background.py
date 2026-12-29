@@ -69,7 +69,8 @@ class GatewayBackgroundMixin:
         media_types: Optional[list[str]] = None,
     ) -> None:
         """Profile-scoping wrapper around the background agent task (mirrors ``_run_agent``)."""
-        with self._profile_scope_for_source(source):
+        # Async twin: scope build reads the profile .env; keep it off the loop (#178889).
+        async with self._async_profile_scope_for_source(source):
             return await self._run_background_task_inner(
                 prompt, source, task_id, event_message_id, media_urls, media_types,
             )

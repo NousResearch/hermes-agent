@@ -22,6 +22,9 @@ def log_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    # The folder's mode is left alone on managed installs and in containers: do not inherit the test host's.
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_constants._container_or_chmod_skipped", lambda: False)
     return kb.worker_log_path("t_mode")
 
 

@@ -101,15 +101,19 @@ def _close_log_folder(log_dir: Path) -> None:
     if log_dir.is_symlink():  # the user's own folder
         return
     folder = log_dir.stat()
-    if (folder.st_mode & stat.S_ISGID and os.geteuid() != 0  # windows-footgun: ok -- folders have no setgid there
-            and folder.st_gid not in (os.getegid(), *os.getgroups())):  # windows-footgun: ok -- see above
-        # chmod by an account outside the folder's group silently clears setgid. New logs would then get this
-        # account's own group and the shared group could not read them: close the old logs one by one instead.
-        for log in log_dir.glob("*.log*"):
-            if log.is_file() and not log.is_symlink():
-                drop_other_access(log)
-        return
-    drop_other_access(log_dir)
+    # chmod by an account outside the folder's group silently clears setgid. New logs would then get this
+    # account's own group and the shared group could not read them: close the old logs one by one instead.
+    loses_setgid = (
+        folder.st_mode & stat.S_ISGID and os.geteuid() != 0  # windows-footgun: ok -- folders have no setgid there
+        and folder.st_gid not in (os.getegid(), *os.getgroups()))  # windows-footgun: ok -- see above
+    if not loses_setgid:
+        drop_other_access(log_dir)
+        if not log_dir.stat().st_mode & 0o007:
+            return
+        # Only its owner can close the folder. Another account of a shared home still closes the logs it wrote.
+    for log in log_dir.glob("*.log*"):
+        if log.is_file() and not log.is_symlink():
+            drop_other_access(log)
 
 
 def open_task_worker_log(task, board: Optional[str]):

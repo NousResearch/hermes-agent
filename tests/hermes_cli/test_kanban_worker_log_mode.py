@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -107,6 +108,29 @@ def test_a_folder_of_a_group_the_account_is_not_in_keeps_setgid(log_path, tmp_pa
     assert _mode(log_path.parent) == 0o2775
     assert (_mode(finished), _mode(rotated), _mode(log_path) & 0o007) == (0o640, 0o640, 0)
     assert (_mode(linked), _mode(kept)) == (0o644, 0o755)
+
+
+@pytest.mark.parametrize("mode", [0o2775, 0o775])
+def test_an_account_that_cannot_close_the_folder_closes_its_own_logs(log_path, monkeypatch, mode):
+    """Only its owner can close the folder. Each other account of a shared home can still close what it wrote."""
+    _make_shared_folder(log_path.parent, mode)
+    own, others = log_path.with_name("t_own.log"), log_path.with_name("t_others.log")
+    for old in (own, others):
+        old.write_bytes(b"old output\n")
+        old.chmod(0o644)
+    real_chmod = os.chmod
+
+    def chmod_of_another_account(path, new_mode, **kwargs):
+        if Path(path) in (log_path.parent, others):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        real_chmod(path, new_mode, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod_of_another_account)
+
+    with kbd._open_worker_log(SimpleNamespace(id="t_mode"), None) as f:
+        f.write(b"x")
+
+    assert (_mode(log_path.parent), _mode(own), _mode(others)) == (mode, 0o640, 0o644)
 
 
 @pytest.mark.parametrize("uid, before, after", [

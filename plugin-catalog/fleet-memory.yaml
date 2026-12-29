@@ -1,0 +1,22 @@
+name: fleet-memory
+repo: https://github.com/tylerjharden/hermes-hackathon-ipp
+sha: fb3afea1fb5efdf1f1e59a59e4eba9a900e2fbb8
+subdir: plugins/fleet-memory
+description: Recall local fleet ops notes, with an optional Notion search mirror.
+maintainer: tylerjharden
+tier: community
+category: memory
+requires_hermes: ">=0.22.0"
+version: "1.0.0"
+screenshots:
+  - https://raw.githubusercontent.com/tylerjharden/hermes-hackathon-ipp/fb3afea1fb5efdf1f1e59a59e4eba9a900e2fbb8/plugins/fleet-memory/desktop/screenshots/desktop-after.png
+  - https://raw.githubusercontent.com/tylerjharden/hermes-hackathon-ipp/fb3afea1fb5efdf1f1e59a59e4eba9a900e2fbb8/plugins/fleet-memory/desktop/screenshots/mobile-after.png
+capabilities:
+  provides_tools:
+    - fleet_memory_search
+    - fleet_memory_status
+    - fleet_memory_ingest
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - NOTION_TOKEN

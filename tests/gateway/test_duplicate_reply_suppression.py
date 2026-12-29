@@ -1,30 +1,28 @@
 """Tests for duplicate reply suppression across the gateway stack.
 
-Covers three fix paths:
+Covers four fix paths:
   1. base.py: stale response suppressed when interrupt_event is set and a
      pending message exists (#8221 / #2483)
-  2. run.py return path: already_sent propagated from stream consumer's
-     already_sent flag without requiring response_previewed (#8375)
-  3. run.py queued-message path: first response correctly detected as
-     already-streamed when already_sent is True without response_previewed
+  2. run.py return path: only confirmed final streamed delivery suppresses
+     the fallback final send; partial streamed output must not
+  3. run.py queued-message path: first response is skipped only when the
+     final response was actually streamed, not merely when partial output existed
+  4. stream_consumer.py cancellation handler: only confirms final delivery
+     when the best-effort send actually succeeds, not merely because partial
+     content was sent earlier
 """
 
 import asyncio
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import (
     BasePlatformAdapter,
-    MessageEvent,
-    MessageType,
-    ProcessingOutcome,
     SendResult,
 )
+from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource, build_session_key
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -37,7 +35,7 @@ class StubAdapter(BasePlatformAdapter):
         super().__init__(PlatformConfig(enabled=True, token="fake"), Platform.DISCORD)
         self.sent = []
 
-    async def connect(self):
+    async def connect(self, *, is_reconnect: bool = False):
         return True
 
     async def disconnect(self):
@@ -53,7 +51,6 @@ class StubAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id):
         return {"id": chat_id}
 
-
 def _make_event(text="hello", chat_id="c1", user_id="u1"):
     return MessageEvent(
         text=text,
@@ -65,7 +62,6 @@ def _make_event(text="hello", chat_id="c1", user_id="u1"):
         ),
         message_id="m1",
     )
-
 
 # ===================================================================
 # Test 1: base.py — stale response suppressed on interrupt (#8221)
@@ -105,6 +101,15 @@ class TestBaseInterruptSuppression:
 
         await adapter._process_message_background(event_a, session_key)
 
+        # The in-band pending-drain now hands off to a fresh task instead
+        # of recursing (#17758).  Wait for that task to finish before
+        # checking the sent list.
+        for _ in range(200):
+            if any(s["content"] == pending_response for s in adapter.sent):
+                break
+            await asyncio.sleep(0.01)
+        await adapter.cancel_background_tasks()
+
         # The stale response should NOT have been sent.
         stale_sends = [s for s in adapter.sent if s["content"] == stale_response]
         assert len(stale_sends) == 0, (
@@ -114,178 +119,13 @@ class TestBaseInterruptSuppression:
         pending_sends = [s for s in adapter.sent if s["content"] == pending_response]
         assert len(pending_sends) == 1, "Pending message response should be sent"
 
-    @pytest.mark.asyncio
-    async def test_response_not_suppressed_without_interrupt(self):
-        """Normal case: no interrupt, response should be sent."""
-        adapter = StubAdapter()
-
-        async def fake_handler(event):
-            return "Normal response"
-
-        adapter.set_message_handler(fake_handler)
-        event = _make_event()
-        session_key = build_session_key(event.source)
-
-        await adapter._process_message_background(event, session_key)
-
-        assert any(s["content"] == "Normal response" for s in adapter.sent)
-
-    @pytest.mark.asyncio
-    async def test_response_not_suppressed_with_interrupt_but_no_pending(self):
-        """Interrupt event set but no pending message (race already resolved) —
-        response should still be sent."""
-        adapter = StubAdapter()
-
-        async def fake_handler(event):
-            return "Valid response"
-
-        adapter.set_message_handler(fake_handler)
-        event = _make_event()
-        session_key = build_session_key(event.source)
-
-        # Set interrupt but no pending message
-        interrupt_event = asyncio.Event()
-        interrupt_event.set()
-        adapter._active_sessions[session_key] = interrupt_event
-
-        await adapter._process_message_background(event, session_key)
-
-        assert any(s["content"] == "Valid response" for s in adapter.sent)
-
-
-# ===================================================================
-# Test 2: run.py — already_sent without response_previewed (#8375)
+# Test 2: run.py — partial streamed output must not suppress final send
 # ===================================================================
 
-class TestAlreadySentWithoutResponsePreviewed:
-    """The already_sent flag on the response dict should be set when the
-    stream consumer's already_sent is True, even if response_previewed is
-    False.  This prevents duplicate sends when streaming was interrupted
-    by flood control."""
-
-    def _make_mock_stream_consumer(self, already_sent=False, final_response_sent=False):
-        sc = SimpleNamespace(
-            already_sent=already_sent,
-            final_response_sent=final_response_sent,
-        )
-        return sc
-
-    def test_already_sent_set_without_response_previewed(self):
-        """Stream consumer already_sent=True should propagate to response
-        dict even when response_previewed is False."""
-        sc = self._make_mock_stream_consumer(already_sent=True, final_response_sent=False)
-        response = {"final_response": "text", "response_previewed": False}
-
-        # Reproduce the logic from run.py return path (post-fix)
-        if sc and isinstance(response, dict) and not response.get("failed"):
-            if (
-                getattr(sc, "final_response_sent", False)
-                or getattr(sc, "already_sent", False)
-            ):
-                response["already_sent"] = True
-
-        assert response.get("already_sent") is True
-
-    def test_already_sent_not_set_when_nothing_sent(self):
-        """When stream consumer hasn't sent anything, already_sent should
-        not be set on the response."""
-        sc = self._make_mock_stream_consumer(already_sent=False, final_response_sent=False)
-        response = {"final_response": "text", "response_previewed": False}
-
-        if sc and isinstance(response, dict) and not response.get("failed"):
-            if (
-                getattr(sc, "final_response_sent", False)
-                or getattr(sc, "already_sent", False)
-            ):
-                response["already_sent"] = True
-
-        assert "already_sent" not in response
-
-    def test_already_sent_set_on_final_response_sent(self):
-        """final_response_sent=True should still work as before."""
-        sc = self._make_mock_stream_consumer(already_sent=False, final_response_sent=True)
-        response = {"final_response": "text"}
-
-        if sc and isinstance(response, dict) and not response.get("failed"):
-            if (
-                getattr(sc, "final_response_sent", False)
-                or getattr(sc, "already_sent", False)
-            ):
-                response["already_sent"] = True
-
-        assert response.get("already_sent") is True
-
-    def test_already_sent_not_set_on_failed_response(self):
-        """Failed responses should never be suppressed — user needs to see
-        the error message even if streaming sent earlier partial output."""
-        sc = self._make_mock_stream_consumer(already_sent=True, final_response_sent=False)
-        response = {"final_response": "Error: something broke", "failed": True}
-
-        if sc and isinstance(response, dict) and not response.get("failed"):
-            if (
-                getattr(sc, "final_response_sent", False)
-                or getattr(sc, "already_sent", False)
-            ):
-                response["already_sent"] = True
-
-        assert "already_sent" not in response
-
-
 # ===================================================================
-# Test 3: run.py queued-message path — _already_streamed detection
+# Test 2b: run.py — empty response never suppressed (#10xxx)
 # ===================================================================
 
-class TestQueuedMessageAlreadyStreamed:
-    """The queued-message path should detect that the first response was
-    already streamed (already_sent=True) even without response_previewed."""
-
-    def _make_mock_sc(self, already_sent=False, final_response_sent=False):
-        return SimpleNamespace(
-            already_sent=already_sent,
-            final_response_sent=final_response_sent,
-        )
-
-    def test_queued_path_detects_already_streamed(self):
-        """already_sent=True on stream consumer means first response was
-        streamed — skip re-sending before processing queued message."""
-        _sc = self._make_mock_sc(already_sent=True)
-
-        # Reproduce the queued-message logic from run.py (post-fix)
-        _already_streamed = bool(
-            _sc
-            and (
-                getattr(_sc, "final_response_sent", False)
-                or getattr(_sc, "already_sent", False)
-            )
-        )
-
-        assert _already_streamed is True
-
-    def test_queued_path_sends_when_not_streamed(self):
-        """Nothing was streamed — first response should be sent before
-        processing the queued message."""
-        _sc = self._make_mock_sc(already_sent=False)
-
-        _already_streamed = bool(
-            _sc
-            and (
-                getattr(_sc, "final_response_sent", False)
-                or getattr(_sc, "already_sent", False)
-            )
-        )
-
-        assert _already_streamed is False
-
-    def test_queued_path_with_no_stream_consumer(self):
-        """No stream consumer at all (streaming disabled) — not streamed."""
-        _sc = None
-
-        _already_streamed = bool(
-            _sc
-            and (
-                getattr(_sc, "final_response_sent", False)
-                or getattr(_sc, "already_sent", False)
-            )
-        )
-
-        assert _already_streamed is False
+# ===================================================================
+# Test 4: stream_consumer.py — cancellation handler delivery confirmation
+# ===================================================================

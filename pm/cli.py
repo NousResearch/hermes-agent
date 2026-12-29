@@ -455,11 +455,14 @@ def cmd_doctor(args) -> int:
     lockfile = _lockfile()
     shipped_facts = _facts() if sealed() else None
     target = current_target()
+    # A declined default is policy: its ABSENCE is not a finding. Retained
+    # bytes are still verified below — the driver can select an installed
+    # binary regardless of the opt-out.
+    refused = declined()
     bad = 0
     for name in lockfile.names():
         package = get_package(name)
-        if package.default and not package.internal and name in declined():
-            continue
+        declined_default = package.default and not package.internal and name in refused
         reason = package.missing_reason(target)
         if reason is not None:
             print(f"- {name}: n/a on {target} ({reason})")
@@ -485,6 +488,8 @@ def cmd_doctor(args) -> int:
             bad += 0 if soft else 1
             continue
         if not facts.installed(name, lockfile.version(name), store.root, identity):
+            if declined_default:
+                continue
             state = "not installed" if fact is None else "outdated"
             print(f"{'?' if soft else '✗'} {name}: {state}")
             bad += 0 if soft else 1

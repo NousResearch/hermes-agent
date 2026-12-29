@@ -276,8 +276,10 @@ def test_install_contract_and_paused_routine(market, monkeypatch):
         ],
         "env_requires": [{"required": True, **item} for item in recipe["env_requires"]],
     }
+    # The launch profile's .env and process environment hold two of these. The new agent reads neither.
     assert [w for w in result.warnings if "BRIEF_" in w] == [
-        "Set required environment variable BRIEF_FEED before using this agent."
+        f"Set required environment variable {name} before using this agent."
+        for name in ("BRIEF_FEED", "BRIEF_LOCAL", "BRIEF_HOST")
     ]
     with jobs.use_cron_store(result.path):
         [job] = jobs.list_jobs(include_disabled=True)
@@ -891,6 +893,174 @@ def test_add_preserves_selected_endpoint_and_transport_only(
         assert "platform_toolsets" not in raw and "disabled_toolsets" not in raw.get(
             "agent", {}
         )
+
+
+LAB_URL = "https://lab.example/v1"
+LAB_KEY = "lab-fixture-key-1234"
+
+
+def _chat_route(home):
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    with bind_profile_scope(home, hydrate_secrets=False):
+        return resolve_runtime_provider(
+            requested=load_config_readonly()["model"]["provider"]
+        )
+
+
+def _add_with_model(home, monkeypatch, config, env=""):
+    from hermes_cli.config import atomic_config_replace
+    from hermes_cli.marketplace.install import install_agent
+
+    for name in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "GLM_API_KEY", "LAB_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    atomic_config_replace(home / "config.yaml", config)
+    (home / ".env").write_text(env)
+    return install_agent("x-pulse", "pulse")
+
+
+def _assert_no_key_copied(home):
+    for path in home.rglob("*"):
+        if path.is_file():
+            assert LAB_KEY.encode() not in path.read_bytes(), path
+
+
+@pytest.mark.parametrize("bare", [False, True])
+@pytest.mark.parametrize("section", ["providers", "custom_providers"])
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"key_env": "LAB_API_KEY"},
+        {"api_key_env": "LAB_API_KEY"},
+        {"api_key": "${LAB_API_KEY}"},
+        {"api_key": "${env:LAB_API_KEY}"},
+    ],
+    ids=["key_env", "api_key_env", "ref", "env_ref"],
+)
+def test_add_keeps_the_endpoints_key_reference_and_names_the_missing_key(
+    shipped, monkeypatch, section, reference, bare
+):
+    _, home = shipped
+    entry = {"name": "lab", "base_url": LAB_URL, **reference}
+    model = {"provider": "custom:lab", "default": "example"}
+    if bare:
+        model.update(provider="custom", base_url=LAB_URL + "/")
+    config = {
+        "model": model,
+        section: {"lab": entry} if section == "providers" else [entry],
+    }
+    result = _add_with_model(home, monkeypatch, config, f"LAB_API_KEY={LAB_KEY}\n")
+    assert _chat_route(home)["api_key"] == LAB_KEY
+    assert result.warnings == [
+        "The selected model needs LAB_API_KEY. Set it for this agent before starting a chat."
+    ]
+    _assert_no_key_copied(result.path)
+    # The key arrives after Add: the copied reference is what makes it reach the endpoint.
+    (result.path / ".env").write_text("LAB_API_KEY=agent-own-key-5678\n")
+    route = _chat_route(result.path)
+    assert route["base_url"].rstrip("/") == LAB_URL
+    assert route["api_key"] == "agent-own-key-5678"
+
+
+@pytest.mark.parametrize(
+    "model, variable",
+    [
+        ({"provider": "zai"}, "GLM_API_KEY"),
+        ({"provider": "openrouter"}, "OPENROUTER_API_KEY"),
+        ({"provider": "openai"}, "OPENAI_API_KEY"),
+        (
+            {"provider": "custom", "base_url": LAB_URL, "key_env": "LAB_API_KEY"},
+            "LAB_API_KEY",
+        ),
+    ],
+    ids=["zai", "openrouter", "openai", "model_block"],
+)
+def test_add_names_the_env_key_a_provider_reads(shipped, monkeypatch, model, variable):
+    _, home = shipped
+    key = f"sk-or-{LAB_KEY}"
+    result = _add_with_model(
+        home, monkeypatch, {"model": {**model, "default": "m"}}, f"{variable}={key}\n"
+    )
+    assert result.warnings == [
+        f"The selected model needs {variable}. Set it for this agent before starting a chat."
+    ]
+    _assert_no_key_copied(result.path)
+    (result.path / ".env").write_text(f"{variable}={key}\n")
+    assert _chat_route(result.path)["api_key"] == key
+
+
+def test_add_does_not_ask_for_a_key_the_shared_login_has(shipped, monkeypatch):
+    _, home = shipped
+    row = {
+        "id": "one",
+        "label": "one",
+        "source": "manual",
+        "auth_type": "api_key",
+        "access_token": f"sk-or-{LAB_KEY}",
+    }
+    (home / "auth.json").write_text(
+        json.dumps({"version": 1, "credential_pool": {"openrouter": [row]}})
+    )
+    result = _add_with_model(
+        home, monkeypatch, {"model": {"provider": "openrouter", "default": "m"}}
+    )
+    assert result.warnings == []
+    assert _chat_route(result.path)["api_key"] == f"sk-or-{LAB_KEY}"
+
+
+@pytest.mark.parametrize(
+    "model, entry",
+    [
+        ({"provider": "custom:lab"}, {"api_key": LAB_KEY}),
+        ({"provider": "custom:lab"}, {"api_key": f"{LAB_KEY}${{LAB_TAIL}}"}),
+        ({"provider": "custom:lab"}, {"api_key": f"${{LAB_API_KEY:-{LAB_KEY}}}"}),
+        ({"provider": "custom:lab"}, {"key_cmd": f"echo {LAB_KEY}"}),
+        ({"provider": "custom", "base_url": LAB_URL, "api_key": LAB_KEY}, {}),
+        ({"provider": "custom", "base_url": LAB_URL}, {"api_key": LAB_KEY}),
+    ],
+    ids=["inline", "joined", "default", "command", "model_block", "url_matched"],
+)
+def test_add_says_when_an_inline_key_stays_behind(shipped, monkeypatch, model, entry):
+    _, home = shipped
+    config = {
+        "model": {**model, "default": "m"},
+        "providers": {"lab": {"base_url": LAB_URL, **entry}},
+    }
+    result = _add_with_model(home, monkeypatch, config)
+    [warning] = result.warnings
+    assert "Set up the model for this agent" in warning and LAB_KEY not in warning
+    _assert_no_key_copied(result.path)
+
+
+def test_add_asks_for_nothing_when_the_endpoint_needs_no_key(shipped, monkeypatch):
+    _, home = shipped
+    config = {
+        "model": {
+            "provider": "custom",
+            "default": "m",
+            "base_url": "http://127.0.0.1:1/v1",
+        }
+    }
+    assert _add_with_model(home, monkeypatch, config).warnings == []
+
+
+def test_add_never_takes_another_accounts_entry_on_the_same_url(shipped, monkeypatch):
+    _, home = shipped
+    config = {
+        "model": {
+            "provider": "custom",
+            "default": "m",
+            "base_url": LAB_URL,
+            "key_env": "LAB_API_KEY",
+        },
+        "providers": {"second": {"base_url": LAB_URL, "key_env": "SECOND_KEY"}},
+    }
+    env = f"LAB_API_KEY={LAB_KEY}\nSECOND_KEY=second-account-key\n"
+    result = _add_with_model(home, monkeypatch, config, env)
+    assert "providers" not in read_user_config_raw(result.path / "config.yaml")
+    assert [w for w in result.warnings if "LAB_API_KEY" in w] == result.warnings != []
 
 
 def test_fresh_copies_have_independent_ownership_and_match_update_stage(shipped):

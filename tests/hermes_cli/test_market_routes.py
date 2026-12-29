@@ -219,6 +219,31 @@ def test_browsing_works_on_a_gateway_that_serves_several_agents(daemon, updates)
     assert {"terminal", "file"} <= set(response.json()["toolsets"])
 
 
+def test_browsing_lists_only_tools_the_new_copy_will_have_keys_for(
+    daemon, updates, monkeypatch
+):
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+
+    def tools(**query):
+        response = daemon.client.get(
+            SETUP, params={"id": "study-coach", **query}, headers=daemon.owner
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["toolsets"]
+
+    (daemon.launch / ".env").write_text("XAI_API_KEY=owner-only-key\n")
+    assert "x_search" not in tools()
+    monkeypatch.setenv("XAI_API_KEY", "owner-only-key")
+    assert "x_search" not in tools() and "terminal" in tools()
+    # A sign-in saved at the root is shared with every agent.
+    login = {"tokens": {"access_token": "fixture", "refresh_token": "fixture"}}
+    (daemon.launch / "auth.json").write_text(
+        json.dumps({"version": 1, "providers": {"xai-oauth": login}})
+    )
+    assert "x_search" in tools()
+    assert [p.name for p in (daemon.launch / "profiles").iterdir()] == ["beta"]
+
+
 def test_setup_preflight_and_verify_reinspect_without_installing(agent):
     client = agent.client
     row = client.post(SETUP, json=REVIEW, headers=agent.beta_ticket()).json()["plugin"]

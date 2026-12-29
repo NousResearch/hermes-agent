@@ -225,6 +225,33 @@ def test_studio_requires_new_review_and_real_profile_readiness(catalog):
     assert (home / "config.yaml").read_text() == f"plugins: {{enabled: [{key}]}}\n"
 
 
+def test_update_names_a_newly_required_key_the_copy_does_not_have(catalog, monkeypatch):
+    home = catalog.install()
+    # Neither the launch profile's .env nor its process environment is the copy's own.
+    (get_hermes_home() / ".env").write_text("PULSE_FEED_KEY=owner-only\n")
+    monkeypatch.setenv("PULSE_HOST_KEY", "owner-only")
+    needs = [{"name": "PULSE_FEED_KEY"}, {"name": "PULSE_HOST_KEY"}]
+    optional = {"name": "PULSE_EXTRA_KEY", "required": False}
+    catalog.release(env_requires=[*needs, optional])
+    listed = ["required key: PULSE_FEED_KEY", "required key: PULSE_HOST_KEY"]
+
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["can_apply"] and "owner-only" not in json.dumps(review)
+    assert [c for c in review["changes"] if c.startswith("required key")] == listed
+    (home / ".env").write_text("PULSE_HOST_KEY=own-key\n")
+    fresh = updates.preview_market_update(PULSE, COPY)
+    assert fresh and fresh["token"] == review["token"]
+    assert [c for c in fresh["changes"] if c.startswith("required key")] == listed[:1]
+    result = updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert [w for w in result["warnings"] if "PULSE_" in w] == [
+        "Set required environment variable PULSE_FEED_KEY before using this agent."
+    ]
+    # Still unset, but the next release does not newly ask for it.
+    catalog.release(version="3.0.0")
+    later = updates.preview_market_update(PULSE, COPY)
+    assert later and not any(c.startswith("required key") for c in later["changes"])
+
+
 def test_legacy_adoption_requires_review_and_preserves_missing_skills(catalog):
     package = catalog.package(PULSE)
     listing = catalog.root / f"{PULSE}.yaml"

@@ -36,6 +36,7 @@ class _Candidate:
     preview: lifecycle.UpdatePreview
     tier: str
     plugins: list[Dependency]
+    needs_env: tuple[str, ...]  # keys this release newly requires that the copy does not have
 
     @property
     def can_apply(self) -> bool:
@@ -154,7 +155,18 @@ def _candidate(key: str, name: str) -> Generator[_Candidate | None, None, None]:
             plugins = inspect_dependencies(
                 [p.model_dump() for p in plan.manifest.plugins], profile=name
             )
-            yield _Candidate(home, plan, preview, entry.tier, plugins)
+            needs_env = _new_env(home, plan.manifest)
+            yield _Candidate(home, plan, preview, entry.tier, plugins, needs_env)
+
+
+def _new_env(home: Path, manifest: dist.DistributionManifest) -> tuple[str, ...]:
+    try:
+        current = dist.read_manifest(home, catalog=True)
+    except dist.DistributionError:  # edited locally: every required key is worth naming
+        current = None
+    known = {var.name for var in current.env_requires if var.required} if current else set()
+    missing = install.missing_env(home, manifest.env_requires)
+    return tuple(name for name in missing if name not in known)
 
 
 def preview_market_update(key: str, name: str) -> dict[str, Any] | None:
@@ -164,6 +176,11 @@ def preview_market_update(key: str, name: str) -> dict[str, Any] | None:
             return None
         return {
             **asdict(candidate.preview),
+            # Both reviews already list these, so an older Desktop shows the key too.
+            "changes": (
+                *candidate.preview.changes,
+                *(f"required key: {name}" for name in candidate.needs_env),
+            ),
             "can_apply": candidate.can_apply,
             "plugins": [row.to_dict() for row in candidate.plugins],
         }
@@ -212,8 +229,11 @@ def apply_market_update(
     accept_source: bool = False,
 ) -> dict[str, Any]:
     """Resolve, stage and inspect again. Lifecycle rechecks the review under lock."""
-    _, result = _apply(key, name, expected_token, keep_running, accept_source)
-    warnings = []
+    plan, result = _apply(key, name, expected_token, keep_running, accept_source)
+    warnings = [
+        install.env_warning(var)
+        for var in install.missing_env(plan.target_dir, plan.manifest.env_requires)
+    ]
     paused = [r.name for r in result.routines if r.pauses and r.id not in keep_running]
     if paused:
         warnings.append(

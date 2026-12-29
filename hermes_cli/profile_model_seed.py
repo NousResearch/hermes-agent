@@ -1,16 +1,24 @@
 """Copy the model and its selected custom endpoint into a new profile, and merge that endpoint
-over same-identity entries the new profile already has."""
+over same-identity entries the new profile already has. Also says which key that model still needs."""
+
+import re
+from pathlib import Path
 
 from hermes_cli.config import _expand_env_vars
-from hermes_cli.config_providers import ENDPOINT_ADDRESS_FIELDS
+from hermes_cli.config_env_refs import _ENV_REF_RE, _env_ref_var_name
+from hermes_cli.config_providers import _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS
 from hermes_cli.providers import custom_provider_aliases
 from hermes_cli.runtime_provider_custom import (
     _compatible_entry_path,
     _get_named_custom_provider,
     _normalize_custom_provider_name,
     _shadowed_by_builtin,
+    expand_direct_api_alias,
+    main_endpoint_key_for,
     named_custom_provider_config_path,
 )
+
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _requested_provider(model_cfg) -> str | None:
@@ -193,3 +201,107 @@ def _merge_endpoint_seed(dst_cfg: dict, seed: dict, claimed: frozenset[str]) -> 
             if not (claimed and claimed & _aliases(e))
         ]
     return merged
+
+
+def _ref_name(value) -> str | None:
+    """The variable a value that is only ``${VAR}`` / ``${env:VAR}`` reads, else None: text around a
+    reference, or a default inside it, can be a key."""
+    match = _ENV_REF_RE.fullmatch(value.strip()) if isinstance(value, str) else None
+    name = _env_ref_var_name(match[1]) if match else None
+    return name if name and _ENV_NAME_RE.fullmatch(name) else None
+
+
+_KEY_FIELDS = frozenset({"key_env", "api_key_env", "api_key", "key_cmd"})
+
+
+def credential_refs(block: dict, *, model: bool = False) -> dict[str, str]:
+    """The fields of a model block or endpoint entry that name where its key is kept, as written.
+    Never an inline key. Only a model block's ``api`` is a credential; an entry's is its address."""
+    refs = {}
+    for key, value in block.items():
+        field = _CAMEL_ALIASES.get(key, key)
+        named = field in {"key_env", "api_key_env"} and isinstance(value, str) and _ENV_NAME_RE.fullmatch(value.strip())
+        if named or ((field in _KEY_FIELDS or (model and field == "api")) and _ref_name(value)):
+            refs[key] = value
+    return refs
+
+
+def _holds_uncarried_key(block: dict, *, model: bool = False) -> bool:
+    kept = credential_refs(block, model=model)
+    return any(value and key not in kept and (_CAMEL_ALIASES.get(key, key) in _KEY_FIELDS or (model and key == "api"))
+               for key, value in block.items())
+
+
+def _model_key(provider: str) -> tuple[bool, str | None] | None:
+    """``(has a key, the variable it came from)`` for the bound profile's saved model, asked of the
+    runtime's own lookups. None when the provider signs in some other way than with a key."""
+    from agent.secret_scope import current_secret_scope, get_secret
+    from hermes_cli import auth
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.models_detect import provider_has_credentials
+
+    model = load_config_readonly().get("model")
+    model = model if isinstance(model, dict) else {}
+    auto = provider.lower() == "auto"
+    entry = None if auto else _get_named_custom_provider(provider, resolve_credentials=False)
+    alias_url = None if entry else expand_direct_api_alias(provider, None)[1]
+    url = str((entry or model).get("base_url") or alias_url or "")
+    custom = bool(alias_url) or _runs_as_custom(provider.lower())
+    if entry or custom or (auto and url):
+        route = provider if entry or not custom else "custom"
+        key = main_endpoint_key_for({**model, "provider": route, "base_url": url}, url)
+        if not key or "${" in key:
+            return False, None
+        return True, next((name for name, value in (current_secret_scope() or {}).items() if value == key), None)
+    try:
+        resolved = auth.resolve_provider(provider)
+    except auth.AuthError:
+        return None
+    config = auth.PROVIDER_REGISTRY.get(resolved)
+    if resolved != "openrouter" and (config is None or config.auth_type != "api_key"):
+        return None
+    names = config.api_key_env_vars if config else ("OPENROUTER_API_KEY",)
+    return provider_has_credentials(resolved), next((name for name in names if get_secret(name)), None)
+
+
+def model_key_warnings(source_cfg: dict, home: Path) -> list[str]:
+    """What the new profile at *home* still needs before the launch profile's model answers there.
+    Run in the launch profile's scope. Names variables, never a key."""
+    from agent.runtime_scope import bind_profile_scope
+    from agent.secret_scope import get_secret
+
+    seed, _ = _selected_model_seed(source_cfg)
+    model = seed.get("model")
+    if not isinstance(model, dict):
+        return []
+    entries = [*(seed.get("providers") or {}).values(), *(seed.get("custom_providers") or [])]
+    provider = (_requested_provider(model) or "auto").strip()
+    # A named entry's route reads that entry's key, never the model block's.
+    named = _resolve(provider, _routing_view(seed)) is not None
+    blocks = [(entry, False) for entry in entries] + ([] if named else [(model, True)])
+    names = list(dict.fromkeys(
+        _ref_name(value) or value.strip()
+        for block, is_model in blocks for value in credential_refs(block, model=is_model).values()))
+    uncarried = any(_holds_uncarried_key(block, model=is_model) for block, is_model in blocks)
+    settings = dict.fromkeys(
+        name for block in (model, *entries) for field in ("provider", *_ROUTING_FIELDS)
+        if isinstance(block.get(field), str) and not (block is model and field == "api")
+        for ref in _ENV_REF_RE.findall(block[field]) if (name := _env_ref_var_name(ref)))
+    launch = _model_key(provider)
+    held = [name for name in names if get_secret(name)]
+    with bind_profile_scope(home, hydrate_secrets=False):
+        missing = [name for name in settings if not get_secret(name)]
+        ready = launch is None or (_model_key(provider) or (True, None))[0]
+    if not ready:
+        has_key, variable = launch or (False, None)
+        wanted = held or ([variable] if variable else names)
+        if wanted:
+            missing.append(" or ".join(wanted))
+        elif has_key or uncarried:
+            return [*map(_needs, missing), "The selected model's key does not carry over to a new agent. "
+                    "Set up the model for this agent before starting a chat."]
+    return [_needs(name) for name in dict.fromkeys(missing)]
+
+
+def _needs(name: str) -> str:
+    return f"The selected model needs {name}. Set it for this agent before starting a chat."

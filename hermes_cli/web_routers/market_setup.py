@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -223,7 +224,14 @@ def _browse(key: str) -> dict:
     _show_servers(requirements, data["mcp_servers"], None, starts=starts)
     # Some tools count only with a key set, and a shared gateway reads no key without a profile.
     with bind_profile_scope(get_hermes_home(), hydrate_secrets=False):
-        toolsets = granted_toolsets(_launch_settings())
+        settings = _launch_settings()
+    # The new copy gets the shared root login but none of this profile's keys. Reading a home fills
+    # in its default folders, so look from an empty one that is then dropped.
+    with (
+        TemporaryDirectory(prefix="hermes-new-agent-", ignore_cleanup_errors=True) as home,
+        bind_profile_scope(home, hydrate_secrets=False),
+    ):
+        toolsets = granted_toolsets(settings)
     return {
         "id": key,
         "name": None,

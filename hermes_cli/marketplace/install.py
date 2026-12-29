@@ -409,6 +409,10 @@ def _launch_settings() -> dict:
             and isinstance(entry.get("transport"), str)
         ):
             result["transport"] = entry["transport"]
+        # A certificate bundle's path, not a secret: a private endpoint is unreachable without it.
+        certificate = entry.get("ssl_ca_cert")
+        if isinstance(certificate, str) and certificate.strip():
+            result["ssl_ca_cert"] = certificate
         return result
 
     if isinstance(seed.get("model"), dict):

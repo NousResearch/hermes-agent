@@ -1055,6 +1055,47 @@ def test_add_leaves_a_key_command_behind_even_as_a_reference(shipped, monkeypatc
     assert "Set up the model for this agent" in warning
 
 
+@pytest.mark.parametrize("section", ["providers", "custom_providers"])
+def test_add_keeps_the_endpoints_certificate_and_no_secret(
+    shipped, monkeypatch, section
+):
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_providers import get_custom_provider_tls_settings
+
+    _, home = shipped
+    kept = {"name": "lab", "base_url": LAB_URL, "ssl_ca_cert": "/etc/lab/ca.pem"}
+    entry = {
+        **kept,
+        "api_key": LAB_KEY,
+        "key_cmd": f"echo {LAB_KEY}",
+        "extra_headers": {"X-Key": LAB_KEY},
+    }
+    config = {
+        "model": {"provider": "custom:lab", "default": "m"},
+        section: {"lab": entry} if section == "providers" else [entry],
+    }
+    result = _add_with_model(home, monkeypatch, config)
+    copied = read_user_config_raw(result.path / "config.yaml")[section]
+    assert copied == ({"lab": kept} if section == "providers" else [kept])
+    with bind_profile_scope(result.path, hydrate_secrets=False):
+        tls = get_custom_provider_tls_settings(LAB_URL, config=load_config_readonly())
+    assert tls == {"ssl_ca_cert": "/etc/lab/ca.pem"}
+    _assert_no_key_copied(result.path)
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", True, ["/etc/lab/ca.pem"]])
+def test_add_leaves_an_unusable_certificate_setting_behind(shipped, monkeypatch, value):
+    _, home = shipped
+    config = {
+        "model": {"provider": "custom:lab", "default": "m"},
+        "providers": {"lab": {"base_url": LAB_URL, "ssl_ca_cert": value}},
+    }
+    result = _add_with_model(home, monkeypatch, config)
+    copied = read_user_config_raw(result.path / "config.yaml")["providers"]
+    assert copied == {"lab": {"base_url": LAB_URL}}
+
+
 @pytest.mark.parametrize(
     "model, entry",
     [

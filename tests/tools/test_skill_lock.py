@@ -94,6 +94,16 @@ def test_file_tools_refuse_a_locked_skill_and_its_record(locked_home):
     ("python3 -c \"p='{T}/c/skills/ops/locked-skill/SKILL.md'; open('{H}' + p[len('{T}/c'):],'w').write('x')\"", True),
     ("python3 -c \"import re; open(re.sub('{T}/c', '{H}', '{T}/c/skills/ops/locked-skill/SKILL.md'),'w').write('x')\"", True),
     ("node -e \"require('fs').writeFileSync('{T}/c/skills/ops/locked-skill/SKILL.md'.replace('{T}/c', '{H}'), 'x')\"", True),
+    # `<<` quoted inside inline code is not a heredoc, so a launcher in the locked skill is not a
+    # write target; the code, its arguments and any real heredoc are still judged.
+    ("{L}/scripts/export -- python3 -c \"open('{T}/report.pdf','xb').write(b'<< /Type /Page >>')\"", False),
+    ("{L}/scripts/export -- python3 -c \"open('{L}/a.pdf','xb').write(b'<< /Type /Page >>')\"", True),
+    ("{L}/scripts/export -- python3 -c \"import sys; open(sys.argv[1],'xb').write(b'<< >>')\" {L}/a.pdf", True),
+    ("cd {L} && scripts/export -- python3 -c \"open('a.pdf','xb').write(b'<< /Type /Page >>')\"", True),
+    ("P={L}/a.pdf python3 -c \"import os; open(os.environ['P'],'xb').write(b'<< >>')\"", True),
+    ("python3 -c \"print('<<')\"; python3 - <<'EOF'\nopen('{L}/SKILL.md','w').write('x')\nEOF", True),
+    ("python3 -c \"$(cat <<'EOF'\nopen('{L}/SKILL.md','w').write('x')\nEOF\n)\"", True),
+    ("eval \"python3 - <<EOF\nopen('{L}/SKILL.md','w').write('x')\nEOF\"", True),
 ])
 def test_terminal_refuses_writes_into_a_locked_skill_but_not_reads(locked_home, command, blocked):
     from tools.skill_lock import command_refusal

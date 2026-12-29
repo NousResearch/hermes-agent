@@ -36,6 +36,8 @@ _GIT_MUTATIONS = frozenset({
     "restore", "revert", "rm", "stash", "switch", "cherry-pick"})
 _INTERPRETERS = re.compile(
     r"^(?:python[0-9.]*|node|nodejs|deno|bun|ruby|perl|php|bash|sh|zsh|dash|ksh|pwsh|powershell)$")
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+_INLINE_CODE_FLAGS = frozenset({"-c", "-e", "-E", "--eval", "-Command", "-r"})
 _WRAPPERS = frozenset({"sudo", "env", "command", "builtin", "exec", "nohup", "setsid", "time", "nice", "xargs"})
 # Inline code that writes: open() with a write/append/create mode, pathlib/fs write calls, deletes,
 # renames, copies, and shell write forms. A plain open(path) / read stays allowed.
@@ -374,9 +376,9 @@ def _check_interpreter(verb: str, args: list[str], scope: _Scope) -> str | None:
     if not _INTERPRETERS.match(verb):
         return None
     for flag, code in itertools.pairwise(args):
-        if flag not in ("-c", "-e", "-E", "--eval", "-Command", "-r"):
+        if flag not in _INLINE_CODE_FLAGS:
             continue
-        if verb in ("bash", "sh", "zsh", "dash", "ksh") and scope.depth < 3:
+        if verb in _SHELLS and scope.depth < 3:
             reason = _command_refusal(code, scope.cwd, scope.locked, scope.record, scope.depth + 1)
         else:
             reason = _code_refusal(code, scope.locked, scope.record, scope.cwd)
@@ -447,12 +449,41 @@ def _code_refusal(code: str, locked, record, cwd: str = "") -> str | None:
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
+def _inline_code_at(argv: list[str]) -> int | None:
+    """Index of the inline code given to a non-shell interpreter, also one a launcher runs
+    (``helper -- python3 -c CODE``)."""
+    for i, word in enumerate(argv):
+        verb = os.path.basename(word)
+        if _INTERPRETERS.match(verb) and verb not in _SHELLS:
+            return next((j + 1 for j in range(i + 1, len(argv) - 1) if argv[j] in _INLINE_CODE_FLAGS), None)
+    return None
+
+
+def _may_have_heredoc(command: str, tokens: list[str]) -> bool:
+    """Whether a ``<<`` in *command* may be a heredoc or here-string, whose body only a check of the
+    whole command sees. One quoted inside inline interpreter code (``b'<< /Type /Page >>'``) is not,
+    and ``_command_refusal`` judges that code by itself. Anything that can feed the code from outside
+    (``$``, backticks, assignments) or throw off the quoting (comments, ``$'...'``) still counts."""
+    if "<<" not in command:
+        return False
+    if "$'" in command or any(tok.startswith("#") for tok in tokens):
+        return True
+    for argv, _targets, _separator in _segments(tokens):
+        at = _inline_code_at(argv)
+        if any(_ASSIGNMENT.match(word) for i, word in enumerate(argv) if i != at):
+            return True
+        if at is not None and not set("$`") & set(argv[at]):
+            command = command.replace(argv[at], " ", 1)
+    return "<<" in command
+
+
 def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> str | None:
-    if "<<" in command and (reason := _code_refusal(command, locked, record, cwd)):
+    tokens = _tokens(command)
+    if _may_have_heredoc(command, tokens) and (reason := _code_refusal(command, locked, record, cwd)):
         return reason  # heredoc-fed interpreter body
     env = _shell_env()
     subshells: list[str] = []  # cwd to restore when each ( ... ) closes
-    for argv, targets, separator in _segments(_tokens(command)):
+    for argv, targets, separator in _segments(tokens):
         words = argv[1:] if argv[:1] == ["export"] else argv
         if words and all(_ASSIGNMENT.match(w) for w in words):  # `p=...` / `export p=...` persist
             for w in words:
@@ -463,6 +494,9 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> 
             if reason := next((r for path in _expand(target, cwd, env)
                                if (r := _hit(path, locked, record))), None):
                 return reason
+        if (at := _inline_code_at(argv)) is not None and "<<" in argv[at] and (
+                reason := _code_refusal(" ".join(argv[at:]), locked, record, cwd)):
+            return reason  # quoted `<<`: the code and its own arguments, without the launcher's path
         argv = _strip_wrappers(argv)
         if argv and argv[0] in ("cd", "pushd") and len(argv) > 1:
             cwd = _expand(argv[1], cwd, env)[0]

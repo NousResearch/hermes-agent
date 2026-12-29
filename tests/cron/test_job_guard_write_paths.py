@@ -71,13 +71,24 @@ GREP = 'grep "systemctl --user restart hermes-gateway" steps.txt '
         "| (/bin/sh)", "| { /bin/sh; }", "|(timeout 5 bash)", "|& (/bin/sh)", "| ! /bin/sh",
         "| { echo hi; /bin/sh; }", "| (true && /bin/sh)", "| (cd /tmp; (true; /bin/sh))",
         "| { (true); /bin/sh; }", "| 2>/dev/null /bin/sh", "| 2> /dev/null /bin/sh", "| 1>&2 /bin/sh",
-        "| &>/dev/null /bin/sh", "| env A=1 2>/dev/null /bin/sh", "'>' | /bin/sh")),
+        "| &>/dev/null /bin/sh", "| env A=1 2>/dev/null /bin/sh", "'>' | /bin/sh",
+        "| /bin/sh>/tmp/log", "| /bin/sh</dev/stdin", "| timeout 5 bash>out", "| env sh>>log", "| (/bin/sh>x)",
+        "| /bin/sh>&2", "| /bin/sh 2>&1", "| /bin/sh&>x", "| 2>|x /bin/sh", "| head >|x | /bin/sh",
+        "| timeout 5 >x bash", "| timeout 5&>x bash", "|&>&2 /bin/sh", "| (true &&>&2 /bin/sh)", "| <&0 /bin/sh", "| <<- E /bin/sh",
+        "| env FOO=\"a>\" /bin/sh", "| FOO='a>' /bin/sh", "| env FOO=a\\> /bin/sh",
+        "| sudo -p \"pw>\" /bin/sh", "| timeout -s \"TERM>\" 5 /bin/sh", "'\\' | /bin/sh", "\"\\\"\" | /bin/sh \"x\"",
+        "| (tee >(cat); /bin/sh)")),
     f"({GREP})|/bin/sh",
     "psql -c \"COPY t TO PROGRAM 'systemctl --user restart hermes-gateway'\"",
     "psql -c \"copy t from program 'systemctl --user restart hermes-gateway'\"",
     "psql -c \"COPY t TO /* export */ PROGRAM 'systemctl --user restart hermes-gateway'\"",
     "psql -c \"COPY t TO/* a /* b */ c */PROGRAM 'systemctl --user restart hermes-gateway'\"",
     "psql -c \"COPY t TO -- x\nPROGRAM 'systemctl --user restart hermes-gateway'\"",
+    *(f"psql -c \"{sql} PROGRAM 'systemctl --user restart hermes-gateway'\"" for sql in (
+        "select 1 where a like 'x'; COPY t TO", "COPY (select 1 where a like 'it''s') TO", "COPY t /* like ' */ TO",
+        "COPY (select 1 as \\\"like '\\\") TO", "select E'\\\\' like '; COPY t TO", "select 1 where a like '$Q; COPY t TO")),
+    "psql -c \"DO 'begin copy t to program ''systemctl --user restart hermes-gateway''; end'\"",
+    "psql -c \"update cron.job set command = 'copy t to program ''systemctl --user restart hermes-gateway'''\"",
 ])
 def test_data_that_reaches_a_shell_is_judged(command):
     with pytest.raises(GatewayLifecycleBlocked):
@@ -91,10 +102,16 @@ def test_data_that_reaches_a_shell_is_judged(command):
     GREP + "| (grep -v bash)", GREP + "| (head); /bin/sh other.sh", GREP + "| { head; } && /bin/sh other.sh",
     GREP + "|| (/bin/sh other.sh)", GREP + "2>&1 | head", GREP + "| tee $(/bin/sh name.sh)", GREP + "$(ls | head -1) ./sh",
     f"({GREP}| head); /bin/sh other.sh", GREP + "| head 2>&1; /bin/sh other.sh",
+    GREP + "| grep -F '|' sh", GREP + '| grep -F "|" sh', GREP + "| (grep -F \\; sh)", GREP + "| (grep -F ';' sh)",
+    GREP + "| (grep -F ')' sh)", GREP + "| sudo -p '>' grep -F sh", GREP + "| head >| /tmp/sh", GREP + "| head >|/tmp/sh",
+    GREP + '| grep -F "\\"" "|" ./sh', GREP + "| /bin/sh2>&1",
     "psql -c \"select 'systemctl restart hermes-gateway' as program\"",
     "psql -c \"select * from log where program = 'x' and msg like '%systemctl restart hermes-gateway%'\"",
     "psql -c \"select 1 from /* c */ logs where program_name = 'x' or program = 'systemctl restart hermes-gateway'\"",
     "psql -c \"select 1 /* program */ from log -- systemctl restart hermes-gateway\"",
+    *(f"psql -c \"select * from log where {match} and msg like '%systemctl restart hermes-gateway%'\"" for match in (
+        "msg LIKE '%from program%'", "msg like '%to /* note */ program%'", "msg ilike 'it''s from program'",
+        "msg ~* 'to program'", "msg ~ 'to program'")),
 ])
 def test_data_that_stays_data_is_allowed(command):
     check_gateway_lifecycle(command)

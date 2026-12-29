@@ -282,6 +282,11 @@ _MAX_REFERENCED_SCRIPT_BYTES = 1024 * 1024
 _MAX_REFERENCED_SCRIPT_DEPTH = 8
 _CONTROL_CHARS = frozenset(";&|()")
 _CONTROL_OPERATOR_RE = re.compile(r"\|\||&&|\|&|[;&|()]")  # shlex joins adjacent ones: `)|`, `|(`
+# Quoted or escaped text, and the characters in it that must not be read as operators.
+_QUOTED_TEXT_RE = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""")
+_QUOTED_OPERATORS = str.maketrans(dict.fromkeys(";&|()<>", "_"))
+# An unquoted redirection. Digits are its descriptor only as a whole word: `sh 2>f`, not `sh2>f`.
+_REDIRECTION_RE = re.compile(r"(?<![|&])&>>?|(?:(?<![^\s;&|()<>])\d+)?(?:>\||[<>]&|<<-|[<>]+)")
 
 # FileProvider-backed subtrees (iCloud Drive, ~/Library/CloudStorage); one list shared with the reader.
 _CLOUD_PLACEHOLDER_MARKERS = script_reader.CLOUD_PLACEHOLDER_MARKERS
@@ -308,6 +313,13 @@ _SQL_PROGRAM_ARGUMENT = re.compile(r"(?i)\b(?:to|from)\s+program\b")
 # are matched. A `--` comment ends at a newline, and a line cut inside its quotes is never masked.
 _SQL_COMMENTED_TARGET = re.compile(r"(?i)\b(?:to|from)\s*/\*")
 _SQL_COMMENTED_PROGRAM = re.compile(r"(?i)\*/\s*program\b")
+# SQL string literals, with the pattern match in front when there is one: a pattern is only text, any
+# other literal may be run (`DO '...'`, `EXECUTE '...'`, `SET command = '...'`).
+_SQL_LITERAL = re.compile(r"(?i)((?:\bi?like|~\*?)\s*)?'(?:[^']|'')*'")
+# Escapes, dollar quotes and shell variables: `_SQL_LITERAL` cannot pair the quotes of such an argument.
+_SQL_UNPAIRED_QUOTES = re.compile(r"[\\$]")
+# The same for comments and quoted names, outside a literal (after `--` nothing on the line runs).
+_SQL_UNPAIRED_QUOTES_OUTSIDE = re.compile(r"/\*|\"")
 
 # How long one referenced-script read may take. A read the reader process cannot complete (it times
 # out, crashes or does not start) refuses the command, whether the command runs the file or only
@@ -754,32 +766,29 @@ def contains_launchctl_submit_command(command: str) -> bool:
     return False
 
 
-def _without_redirections(tokens: list[str]) -> list[str]:
-    """*tokens* without redirections and their targets (``2>/dev/null``, ``> f``, ``1>&2``, ``&>f``)."""
+def _pipeline_tokens(line: str) -> list[str]:
+    """Tokens of *line* without redirections and their targets (``2>/dev/null``, ``sh>f``, ``1>&2``,
+    ``>| f``). shlex drops the quotes, so quoted operators are replaced with ``_`` before it runs."""
+    line = _QUOTED_TEXT_RE.sub(lambda match: match[0].translate(_QUOTED_OPERATORS), line)
     kept: list[str] = []
     target_follows = False
-    for token in tokens:
-        if target_follows and token == "&":  # `>&2`: shlex splits the `&` off
+    for token in _shlex_tokens(_REDIRECTION_RE.sub(" > ", line)):
+        if token == ">":
+            target_follows = True
             continue
-        if target_follows and not (token and set(token) <= _CONTROL_CHARS):
-            target_follows = False
-        elif redirect := _REDIRECT_OPERATOR_RE.match(token):
-            target_follows = redirect.end() == len(token)
-            if kept[-1:] == ["&"]:  # `&>f`
-                kept.pop()
-        else:
-            target_follows = False
+        if not target_follows or (token and set(token) <= _CONTROL_CHARS):
             kept.append(token)
+        target_follows = False
     return kept
 
 
-def _pipes_into_interpreter(tokens: list[str]) -> bool:
+def _pipes_into_interpreter(line: str) -> bool:
     """``_PIPE_TO_INTERPRETER`` for a command named by path (``| /bin/sh``), run by another one
     (``| timeout 5 bash``), grouped (``| (cd /tmp; sh)``: every command of a group reads its input) or
     behind a redirection; an interpreter that is only an argument (``| nice grep bash``) is not run."""
     groups: list[bool] = []  # for each open `(` or `{`: whether piped data reaches it
     fed, at_command = False, True
-    for segment in _split_segments(_without_redirections(tokens), keep_controls=True):
+    for segment in _split_segments(_pipeline_tokens(line), keep_controls=True):
         if segment[0] and set(segment[0]) <= _CONTROL_CHARS:
             for operator in _CONTROL_OPERATOR_RE.findall(segment[0]):
                 if operator == "(":
@@ -808,6 +817,9 @@ def _pipes_into_interpreter(tokens: list[str]) -> bool:
 
 
 def _sql_runs_program(argument: str) -> bool:
+    if not _SQL_UNPAIRED_QUOTES.search(argument):
+        if not _SQL_UNPAIRED_QUOTES_OUTSIDE.search(_SQL_LITERAL.sub("''", argument)):
+            argument = _SQL_LITERAL.sub(lambda match: "''" if match[1] else match[0], argument)
     if _SQL_PROGRAM_ARGUMENT.search(argument):
         return True
     commented = _SQL_COMMENTED_TARGET.search(argument)
@@ -834,7 +846,7 @@ def _mask_data_sink_arguments(text: str) -> str:
         except ValueError:
             lines_out.append(line)
             continue
-        if _pipes_into_interpreter(tokens):
+        if _pipes_into_interpreter(line):
             lines_out.append(line)
             continue
 

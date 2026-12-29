@@ -4,7 +4,7 @@ Both route api_mode per model in core; these profiles carry the
 chat_completions reasoning translations (GLM-5.2, Kimi K2, DeepSeek, Ox Alpha).
 """
 
-from typing import Any
+from typing import Any, Callable
 
 from agent import reasoning_effort as re_
 from hermes_cli.version_info import hermes_user_agent
@@ -65,7 +65,25 @@ class OpenCodeGoProfile(ProviderProfile):
         cap = self._MODEL_MAX_TOKENS.get(_flat_model_name(model))
         return self.default_max_tokens if cap is None else cap
 
-    def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | None = None):
+    def supported_reasoning_efforts(self, model: str | None) -> tuple[str, ...] | None:
+        """Responses-wire effort vocabulary announced for the Go-only Responses models.
+
+        Without this declaration the Responses transport clamps onto the legacy
+        Codex ladder (``codex_supported_efforts``), where ``max`` is absent — so a
+        configured ``max`` was silently demoted to ``xhigh`` (and ``minimal`` to
+        ``low``) on the wire. The Go catalog (``GET /zen/go/v1/models``) announces
+        ``[minimal, low, medium, high, xhigh, max]`` for muse-ember and
+        ``[low, high, max]`` for subq; no ``none`` is announced for either, so none
+        is declared. Other Go models keep the default ladder (None).
+        """
+        flat = _flat_model_name(model)
+        if flat.startswith("muse-ember"):
+            return ("minimal", "low", "medium", "high", "xhigh", "max")
+        if flat.startswith("subq-"):
+            return ("low", "high", "max")
+        return None
+
+    def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | Callable[[], str] | None = None):
         """Go subscription windows for /usage via ``/zen/go/v1/usage`` (anomalyco/opencode#16513).
 
         Percent-based payload ``{"usage": {"rolling"|"weekly"|"monthly": {"percent", "resetsAt"}}}``.
@@ -79,8 +97,11 @@ class OpenCodeGoProfile(ProviderProfile):
         from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
         from hermes_cli.runtime_provider import resolve_runtime_provider
 
+        if api_key is not None and not isinstance(api_key, str):
+            return None
         runtime = resolve_runtime_provider(requested=self.name, explicit_base_url=base_url, explicit_api_key=api_key)
-        token = str(runtime.get("api_key", "") or "").strip()
+        resolved = runtime.get("api_key")
+        token = resolved.strip() if isinstance(resolved, str) else ""
         if not token:
             return None
         with httpx.Client(timeout=10.0) as client:

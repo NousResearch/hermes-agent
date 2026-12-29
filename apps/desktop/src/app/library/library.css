@@ -140,7 +140,7 @@
   background: var(--portal-surface-control);
 }
 
-[data-slot='library-thumb'] img {
+[data-slot='library-thumb'] :is(img, video) {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -180,6 +180,22 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-micro-size);
+}
+
+/* A clip keeps its whole frame: a cover crop would cut its controls' picture. */
+[data-slot='library-thumb'] video {
+  object-fit: contain;
+}
+
+.library-video-card:hover {
+  background: var(--portal-surface-card);
+}
+
+.library-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding-inline: 0.25rem;
 }
 
 /* ── Files & links table (HADESK-379: inherits shared borderless PageCard bleed & inset) ── */

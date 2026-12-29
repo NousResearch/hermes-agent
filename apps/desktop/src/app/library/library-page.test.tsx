@@ -140,6 +140,19 @@ it('counts each kind in the horizontal tab bar and pages the images 24 at a time
   expect(screen.getAllByRole('button', { name: /^shot-\d+\.png/ })).toHaveLength(6)
 })
 
+it('plays a rendered clip in its own tab, with the path still one click to copy', async () => {
+  getSessionMessages.mockResolvedValue({
+    session_id: 'art',
+    messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/out/intro.mp4 and MEDIA:/out/brief.md' }]
+  })
+  mount('/?tab=video')
+
+  const card = await screen.findByRole('article', { name: 'intro.mp4' })
+  await waitFor(() => expect(card.querySelector('video')?.getAttribute('src')).toMatch(/^hermes-media:.*intro\.mp4/))
+  expect(within(card).getByRole('button', { name: 'Copy path' })).toBeTruthy()
+  expect(screen.queryByText('brief.md')).toBeNull()
+})
+
 it('opens an item’s chat on the machine and profile that own it', async () => {
   mount('/?tab=file')
 

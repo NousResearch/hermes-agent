@@ -1,13 +1,17 @@
 import { memo, useEffect, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
+import { Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
 import { type MediaReadIntent, resolveMediaDisplaySrc } from '@/lib/media'
 import { fmtDayTime } from '@/lib/time'
 
 import { type ArtifactFilter, type ArtifactRecord, paginationItems } from '../artifacts/artifact-utils'
+import { ArtifactVideo } from '../artifacts/artifact-video'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { PageCard } from '../redesign/page-section'
 
@@ -116,6 +120,83 @@ export function ImageGrid({ chats, items, onOpen }: ImageGridProps) {
     <div className="library-grid">
       {items.map(item => (
         <ImageCard chat={chatOfItem(chats, item)} item={item} key={item.id} onOpen={onOpen} />
+      ))}
+    </div>
+  )
+}
+
+interface VideoGridProps extends ImageGridProps {
+  onOpenChat: (item: ArtifactRecord) => void
+}
+
+/** A clip plays in its card, so the card is no button: opening, copying and its chat sit under the name. */
+const VideoCard = memo(function VideoCard({
+  chat,
+  item,
+  onOpen,
+  onOpenChat
+}: ImageCardProps & Pick<VideoGridProps, 'onOpenChat'>) {
+  const { t } = useI18n()
+  const copy = useLibraryCopy()
+  const [failed, setFailed] = useState(false)
+
+  return (
+    <article aria-label={item.label} className="library-card library-video-card">
+      <span className="library-card-thumb" data-slot="library-thumb">
+        {failed ? (
+          <span className="library-thumb-missing">
+            <PixelIcon name="play" />
+          </span>
+        ) : (
+          <ArtifactVideo
+            className="bg-black"
+            connectionId={itemOwner(chat)?.connectionId}
+            onError={() => setFailed(true)}
+            profile={chat?.profile ?? item.profile}
+            sessionId={item.sessionId}
+            value={item.value}
+          />
+        )}
+      </span>
+      <span className="library-card-meta">
+        <span className="library-card-name">{item.label}</span>
+        <span className="library-card-sub">
+          {chat?.title ?? item.sessionTitle} · {formatItemTime(item.timestamp)}
+        </span>
+      </span>
+      <span className="library-card-actions">
+        <Button onClick={() => onOpen(item)} size="xs" variant="secondary">
+          {t.artifacts.open}
+        </Button>
+        <CopyButton
+          appearance="icon"
+          buttonSize="icon-xs"
+          label={copy.copyPath}
+          text={item.value}
+          title={copy.copyPath}
+        />
+        <ShowItemInFolder chat={chat} item={item} />
+        <Tip label={copy.openChat}>
+          <Button aria-label={copy.openChat} onClick={() => onOpenChat(item)} size="icon-xs" variant="ghost">
+            <PixelIcon name="message" />
+          </Button>
+        </Tip>
+      </span>
+    </article>
+  )
+})
+
+export function VideoGrid({ chats, items, onOpen, onOpenChat }: VideoGridProps) {
+  return (
+    <div className="library-grid">
+      {items.map(item => (
+        <VideoCard
+          chat={chatOfItem(chats, item)}
+          item={item}
+          key={item.id}
+          onOpen={onOpen}
+          onOpenChat={onOpenChat}
+        />
       ))}
     </div>
   )

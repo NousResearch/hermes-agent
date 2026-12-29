@@ -2739,6 +2739,7 @@ export const ruOverrides = {
     indexing: 'Индексация недавних артефактов сеансов',
     tabAll: 'Все',
     tabImages: 'Изображения',
+    tabVideos: 'Видео',
     tabFiles: 'Файлы',
     tabLinks: 'Ссылки',
     noArtifactsTitle: 'Артефакты не найдены',
@@ -2746,6 +2747,8 @@ export const ruOverrides = {
     failedLoad: 'Не удалось загрузить артефакты',
     openFailed: 'Не удалось открыть',
     itemsImage: 'изображения',
+    itemsVideo: 'видео',
+    itemsMedia: 'медиафайлы',
     itemsLink: 'ссылки',
     itemsFile: 'файлы',
     itemsGeneric: 'элементы',
@@ -2760,9 +2763,11 @@ export const ruOverrides = {
     colLocationDefault: 'Место',
     colSession: 'Сеанс',
     kindImage: 'изображение',
+    kindVideo: 'видео',
     kindFile: 'файл',
     kindLink: 'ссылка',
     chat: 'Чат',
+    open: 'Открыть',
     copyUrl: 'Копировать URL',
     copyPath: 'Копировать путь'
   },
@@ -4574,7 +4579,7 @@ export const ruOverrides = {
     }
   },
   pageDescriptions: {
-    library: 'Изображения, файлы и ссылки, созданные или сохранённые вашими агентами, — всё в одном месте.',
+    library: 'Изображения, видео, файлы и ссылки, созданные или сохранённые вашими агентами, — всё в одном месте.',
     agent: 'Что этот агент умеет, что он знает и когда работает самостоятельно.',
     providers: 'Сервисы ИИ, на которых работают ваши агенты. Войдите в аккаунт или добавьте ключ.',
     toolsKeys: 'Ключи, которые позволяют агентам использовать внешние инструменты, например веб-поиск или голос.',

@@ -3384,6 +3384,7 @@ export const zhOverrides = {
     indexing: '正在索引最近会话的产物',
     tabAll: '全部',
     tabImages: '图片',
+    tabVideos: '视频',
     tabFiles: '文件',
     tabLinks: '链接',
     noArtifactsTitle: '未找到产物',
@@ -3391,6 +3392,8 @@ export const zhOverrides = {
     failedLoad: '产物加载失败',
     openFailed: '打开失败',
     itemsImage: '张图片',
+    itemsVideo: '个视频',
+    itemsMedia: '个媒体文件',
     itemsLink: '个链接',
     itemsFile: '个文件',
     itemsGeneric: '项',
@@ -3405,9 +3408,11 @@ export const zhOverrides = {
     colLocationDefault: '位置',
     colSession: '会话',
     kindImage: '图片',
+    kindVideo: '视频',
     kindFile: '文件',
     kindLink: '链接',
     chat: '对话',
+    open: '打开',
     copyUrl: '复制 URL',
     copyPath: '复制路径'
   },
@@ -4310,7 +4315,7 @@ export const zhOverrides = {
   onboarding: zhOnboarding,
 
   pageDescriptions: {
-    library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
+    library: '你的智能体生成或保存的图片、视频、文件和链接，都集中在这里。',
     agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
     providers: '你的智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
     toolsKeys: '让你的智能体使用外部工具（如网页搜索或语音）的密钥。',

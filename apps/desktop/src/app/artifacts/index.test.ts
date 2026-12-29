@@ -381,6 +381,28 @@ ${payload}
     ])
   })
 
+  it('classifies rendered clips as video artifacts, not opaque files', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      {
+        content: [
+          'Rendered. MEDIA: /tmp/generated/demo.mp4',
+          'Recorded. MEDIA: /tmp/generated/screen.webm',
+          'Notes. MEDIA: /tmp/generated/notes.pdf',
+          'Voice memo MEDIA: /tmp/generated/memo.mp3'
+        ].join('\n'),
+        role: 'assistant',
+        timestamp: 1_781_774_001
+      }
+    ])
+
+    expect(Object.fromEntries(artifacts.map(artifact => [artifact.label, artifact.kind]))).toEqual({
+      'demo.mp4': 'video',
+      'screen.webm': 'video',
+      'notes.pdf': 'file',
+      'memo.mp3': 'file'
+    })
+  })
+
   it('indexes explicitly delivered Office documents as files', () => {
     const artifacts = collectArtifactsForSession(makeSession({ id: 'office-session' }), [
       {

@@ -13,7 +13,12 @@ import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
 
-import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
+import {
+  ARTIFACT_FILTERS,
+  type ArtifactFilter,
+  type ArtifactRecord,
+  isMediaArtifactKind
+} from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
@@ -21,15 +26,15 @@ import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyT
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
-import { ImageGrid, ItemTable, Pager } from './library-collections'
+import { ImageGrid, ItemTable, Pager, VideoGrid } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { ImageLightbox, ImagePreview } from './library-image-view'
 import { MarkdownPreviewView } from './library-markdown-view'
 import { useItemIndex } from './use-item-index'
 
-const IMAGE_PAGE = 24
+const MEDIA_PAGE = 24
 const TABLE_PAGE = 100
-/** The All view's strips (1163:17585): one row of images, a short table. */
+/** The All view's strips (1163:17585): one row of images or videos, a short table. */
 const ALL_IMAGES = 4
 const ALL_ROWS = 6
 /** All's table strips, each the head of its own tab. */
@@ -106,6 +111,7 @@ function SectionHead({ count, label, onViewAll }: { count: number; label: string
 interface LibraryBodyProps {
   tab: ArtifactFilter
   images: ArtifactRecord[]
+  videos: ArtifactRecord[]
   rows: ArtifactRecord[]
   chats: Record<string, IndexedChat>
   page: number
@@ -127,12 +133,17 @@ function LibraryBody({
   onTab,
   page,
   rows,
-  tab
+  tab,
+  videos
 }: LibraryBodyProps) {
   const copy = useLibraryCopy()
 
   const table = (items: ArtifactRecord[], filter: ArtifactFilter = tab) => (
     <ItemTable chats={chats} filter={filter} items={items} onOpen={onOpenItem} onOpenChat={onOpenChat} />
+  )
+
+  const videoGrid = (items: ArtifactRecord[]) => (
+    <VideoGrid chats={chats} items={items} onOpen={onOpenItem} onOpenChat={onOpenChat} />
   )
 
   if (tab === 'all') {
@@ -142,6 +153,12 @@ function LibraryBody({
           <PageSection className="library-section">
             <SectionHead count={images.length} label={copy.tabs.image} onViewAll={() => onTab('image')} />
             <ImageGrid chats={chats} items={images.slice(0, ALL_IMAGES)} onOpen={onOpenImage} />
+          </PageSection>
+        )}
+        {videos.length > 0 && (
+          <PageSection className="library-section">
+            <SectionHead count={videos.length} label={copy.tabs.video} onViewAll={() => onTab('video')} />
+            {videoGrid(videos.slice(0, ALL_IMAGES))}
           </PageSection>
         )}
         {TABLE_KINDS.map(kind => {
@@ -160,14 +177,20 @@ function LibraryBody({
     )
   }
 
-  const list = tab === 'image' ? images : rows
-  const size = tab === 'image' ? IMAGE_PAGE : TABLE_PAGE
+  const list = tab === 'image' ? images : tab === 'video' ? videos : rows
+  const size = isMediaArtifactKind(tab) ? MEDIA_PAGE : TABLE_PAGE
   const shown = list.slice((page - 1) * size, page * size)
 
   return (
     <PageSection className="library-section">
       <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={list.length} />
-      {tab === 'image' ? <ImageGrid chats={chats} items={shown} onOpen={onOpenImage} /> : table(shown)}
+      {tab === 'image' ? (
+        <ImageGrid chats={chats} items={shown} onOpen={onOpenImage} />
+      ) : tab === 'video' ? (
+        videoGrid(shown)
+      ) : (
+        table(shown)
+      )}
     </PageSection>
   )
 }
@@ -227,8 +250,20 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const navigate = useNavigate()
   const index = useItemIndex()
   const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
-  const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({ all: '', image: '', file: '', link: '' })
-  const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
+  const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({
+    all: '',
+    image: '',
+    video: '',
+    file: '',
+    link: ''
+  })
+  const [pages, setPages] = useState<Record<ArtifactFilter, number>>({
+    all: 1,
+    image: 1,
+    video: 1,
+    file: 1,
+    link: 1
+  })
   const [preview, setPreview] = useState<null | string>(null)
   const [lightbox, setLightbox] = useState(false)
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
@@ -245,12 +280,16 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const deferredQuery = useDeferredValue(queries[tab])
   const query = normalize(deferredQuery)
 
-  const { images, rows } = useMemo(() => {
+  const { images, rows, videos } = useMemo(() => {
     const kept = items.filter(
       item => (tab === 'all' || item.kind === tab) && matches(item, chatOfItem(chats, item), query)
     )
 
-    return { images: kept.filter(item => item.kind === 'image'), rows: kept.filter(item => item.kind !== 'image') }
+    return {
+      images: kept.filter(item => item.kind === 'image'),
+      videos: kept.filter(item => item.kind === 'video'),
+      rows: kept.filter(item => !isMediaArtifactKind(item.kind))
+    }
   }, [chats, items, query, tab])
 
   const counts = useMemo(() => {
@@ -262,7 +301,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const pageCount = Math.max(
     1,
-    Math.ceil((tab === 'image' ? images : rows).length / (tab === 'image' ? IMAGE_PAGE : TABLE_PAGE))
+    tab === 'image' || tab === 'video'
+      ? Math.ceil((tab === 'image' ? images : videos).length / MEDIA_PAGE)
+      : Math.ceil(rows.length / TABLE_PAGE)
   )
 
   const page = Math.min(pages[tab], pageCount)
@@ -376,6 +417,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       page={page}
       rows={rows}
       tab={tab}
+      videos={videos}
     />
   )
 
@@ -440,7 +482,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               loading={loading}
               noMatches={query ? queries[tab] : ''}
               onRetry={() => void index.refresh()}
-              shown={images.length + rows.length}
+              shown={images.length + videos.length + rows.length}
             />
           </>
         )}

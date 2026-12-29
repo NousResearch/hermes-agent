@@ -111,25 +111,17 @@ describe('AppInstallerStrategy.apply', () => {
     expect(calls[calls.indexOf('step:install') - 1]).toBe(before)
   })
 
-  it('counts joining a background download, and refreshing a staged one, as the download step', async () => {
-    const staging = Promise.withResolvers<void>()
-    const stagePackage = vi.fn(async () => {
-      await staging.promise
-
-      return { stagedFullName: 'Hermes_2_x64__p', version: '2' }
-    })
-    const { deps } = makeDeps({ stagePackage, readDescriptorVersion: async () => '2' })
-    const strategy = new AppInstallerStrategy(deps)
-    const background = strategy.prepare()
-    await vi.waitFor(() => expect(stagePackage).toHaveBeenCalled())
-
+  it('counts everything before the hand-off as the download step, from reading the registered feed on', async () => {
+    const checked = Promise.withResolvers<{ available: boolean; sourceUri: string }>()
+    const { deps, calls } = makeDeps({ feedBaseUrl: '', checkPackage: () => checked.promise })
     const steps: string[] = []
-    const applied = strategy.apply({ onStep: step => steps.push(step) })
+
+    const applied = new AppInstallerStrategy(deps).apply({ onStep: step => steps.push(step) })
     expect(steps).toEqual(['fetch'])
-    staging.resolve()
-    await background
+    expect(calls).not.toContain('prepare')
+    checked.resolve({ available: true, sourceUri: 'https://registered.example/channel.appinstaller' })
     await applied
-    expect(steps.slice(0, 3)).toEqual(['fetch', 'fetch', 'install'])
+    expect(steps).toEqual(['fetch', 'install'])
   })
 
   it('uses the package registered source when no feed override is configured', async () => {

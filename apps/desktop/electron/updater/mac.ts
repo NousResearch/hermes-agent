@@ -230,7 +230,6 @@ export class MacStrategy implements UpdaterStrategy {
         {
           teardown: this.deps.beforeInstall,
           restore: this.deps.onInstallFailure,
-          onStep: opts?.onStep,
           emitProgress: this.deps.emitProgress
         },
         async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
@@ -298,7 +297,7 @@ export class MacStrategy implements UpdaterStrategy {
           }
 
           // Squirrel holds the verified update and can install it on any exit, even during teardown.
-          opts?.onStep?.('install')
+          this.onStep?.('install')
           await stop()
           this.deps.emitProgress({
             stage: 'restart',

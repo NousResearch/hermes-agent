@@ -121,6 +121,16 @@ def settle_wake(session_id: str, state: WakeState, *, fired: bool) -> None:
         _meta().set(_META_PREFIX + session_id, current.to_json())
 
 
+def cancel_wake(session_id: str) -> None:
+    """The user closed this chat or left it with /new. Best effort: the watcher drops a closed chat's wake too."""
+    try:
+        state = load_wake(session_id)
+        if state is not None:
+            settle_wake(session_id, state, fired=False)
+    except Exception:
+        logger.warning("Could not cancel the self-wake of %s", session_id, exc_info=True)
+
+
 def migrate_wake_to_session(old_session_id: str, new_session_id: str) -> None:
     """Carry the wake and its fire count to a compression child."""
     with _ROW_LOCK:

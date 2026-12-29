@@ -15,6 +15,7 @@ from typing import Optional
 from gateway.session_context import async_delivery_supported, get_session_env
 from gateway.session_finite import is_finite_turn
 from hermes_cli.wake import schedule_wake
+from hermes_time import get_timezone
 from tools.registry import no_cache_check_fn, registry, tool_error
 
 MIN_WAKE_DELAY_SECONDS = 60
@@ -30,7 +31,11 @@ def _fires_at(args: dict) -> float:
     if (delay is None) == (not at_iso):
         raise ValueError("pass exactly one of delay_secs or at_iso")
     now = time.time()
-    fires_at = now + float(delay) if delay is not None else datetime.fromisoformat(at_iso).timestamp()
+    if delay is not None:
+        fires_at = now + float(delay)
+    else:
+        at = datetime.fromisoformat(at_iso)  # without an offset: the profile's clock, which the prompt shows
+        fires_at = (at if at.tzinfo else at.replace(tzinfo=get_timezone())).timestamp()
     if not fires_at - now >= MIN_WAKE_DELAY_SECONDS - 1:  # 1 s slack for clock reads; NaN fails too
         raise ValueError(f"the wake must be at least {MIN_WAKE_DELAY_SECONDS}s from now")
     datetime.fromtimestamp(fires_at)  # an unrepresentable time would never come due
@@ -42,13 +47,17 @@ def schedule_wake_tool(args: dict, session_id: Optional[str] = None) -> str:
     session_id = session_id or get_session_env("HERMES_SESSION_ID", "")
     if not prompt or not session_id:
         return tool_error("schedule_wake needs a non-empty prompt, inside a session")
-    if is_finite_turn():  # ``chat -q --resume`` on an interactive chat, whose tool list still has this tool
+    # A resumed chat's pinned tool list can still have this tool in a run that has no later turn.
+    if is_finite_turn():  # ``chat -q --resume`` on an interactive chat
         return tool_error("schedule_wake is unavailable: this is a one-shot run and its chat closes after this reply")
+    if not check_schedule_wake_requirements():
+        return tool_error("schedule_wake is unavailable: this session ends with its reply")
     try:
         state = schedule_wake(session_id, prompt, _fires_at(args), session_key=get_session_env("HERMES_SESSION_KEY", ""))
     except (ValueError, TypeError, OverflowError, OSError, RuntimeError) as exc:
         return tool_error(f"schedule_wake: {exc}")
-    return json.dumps({"success": True, "fires_at": datetime.fromtimestamp(state.fires_at).astimezone().isoformat(timespec="seconds")})
+    fires_at = datetime.fromtimestamp(state.fires_at).astimezone(get_timezone())
+    return json.dumps({"success": True, "fires_at": fires_at.isoformat(timespec="seconds")})
 
 
 SCHEDULE_WAKE_SCHEMA = {

@@ -67,6 +67,7 @@ async def test_a_due_wake_runs_once_in_its_own_chat_and_is_dropped_after_new(mon
     await async_wait_until(lambda: "Confirm /new" in sent[-1], timeout=15, what="the /new confirmation")
     await adapter.handle_message(MessageEvent(text="/approve", source=source, message_id="confirm-new"))
     await async_wait_until(lambda: runner.session_store.peek_session_id(key) != old, timeout=15, what="/new")
+    assert wake.load_wake(old).status == "done"  # cancelled now: /resume before it is due must not revive it
     await runner._wake_fire_one(old, armed)
     await say("after")
     assert wake.load_wake(old).status == "done"

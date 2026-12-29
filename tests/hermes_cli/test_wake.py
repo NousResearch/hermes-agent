@@ -50,3 +50,34 @@ def test_a_one_shot_run_is_never_offered_a_wake(home):
     with finite_turn_scope(True):
         reply = json.loads(schedule_wake_tool({"prompt": "later", "delay_secs": 60}, session_id="s"))
     assert "one-shot" in reply["error"] and wake.load_wake("s") is None
+
+
+def test_a_side_agent_never_shares_its_chats_wake(home):
+    """A ``/bg`` agent has its chat's toolsets but no later turn: neither may get the other's cached list."""
+    import contextvars
+    from gateway.session_context import declare_stateless_channel
+    from model_tools import get_tool_definitions
+    from tools.schedule_wake_tool import schedule_wake_tool
+
+    def offered():
+        return "schedule_wake" in json.dumps(get_tool_definitions(enabled_toolsets=["wake"], quiet_mode=True))
+
+    def side():
+        declare_stateless_channel()
+        return offered(), json.loads(schedule_wake_tool({"prompt": "later", "delay_secs": 60}, session_id="bg_1"))
+    assert offered()
+    shown, reply = contextvars.copy_context().run(side)
+    assert not shown and "error" in reply and wake.load_wake("bg_1") is None
+    assert offered()
+
+
+def test_a_time_without_an_offset_is_in_the_profiles_timezone(home, monkeypatch):
+    from datetime import datetime
+    from tools.schedule_wake_tool import schedule_wake_tool
+
+    monkeypatch.setattr("hermes_time._env_timezone", lambda: "Pacific/Kiritimati")  # UTC+14: no test machine's zone
+    for given, instant in (("2099-01-02T09:00:00", "2099-01-02T09:00:00+14:00"),
+                           ("2099-01-02T09:00:00+00:00", "2099-01-02T23:00:00+14:00")):
+        reply = json.loads(schedule_wake_tool({"prompt": "later", "at_iso": given}, session_id="tz"))
+        assert reply["fires_at"] == instant
+        assert wake.load_wake("tz").fires_at == datetime.fromisoformat(instant).timestamp()

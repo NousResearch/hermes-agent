@@ -457,19 +457,21 @@ def load_catalog(
     return entries, removed
 
 
-def _match_removed(
+def _matching(
     removed: list[RemovedAgentEntry], name: str, repo: str
-) -> RemovedAgentEntry | None:
+) -> list[RemovedAgentEntry]:
     source = _normalize_repo(repo) if repo else ""
-    return next(
-        (
-            r
-            for r in removed
-            if (name and r.name == name)
-            or (source and r.repo and _normalize_repo(r.repo) == source)
-        ),
-        None,
-    )
+    return [
+        r
+        for r in removed
+        if (name and r.name == name)
+        or (source and r.repo and _normalize_repo(r.repo) == source)
+    ]
+
+
+def latest_removal(removed: list[RemovedAgentEntry]) -> RemovedAgentEntry | None:
+    """The newest by date, whatever order the lists were read in. An undated one comes last."""
+    return max(removed, key=lambda r: (r.date, r.reason, r.name, r.repo), default=None)
 
 
 def _root_home() -> Path | None:
@@ -493,14 +495,20 @@ def _cached_removals(*homes: Path | None) -> list[RemovedAgentEntry]:
     return rows
 
 
-def is_removed(
+def known_removals(
     name: str, repo: str = "", *, live: bool = True, home: Path | None = None
-) -> RemovedAgentEntry | None:
+) -> list[RemovedAgentEntry]:
     """Each profile saves its own copy of the feed, so one can know of a removal another missed. Ask
     the bound profile, its root and *home*, the installed copy being judged."""
     fresh = _removed(fetch_live_catalog()) if live else []
     saved = _cached_removals(get_hermes_home(), _root_home(), home)
-    return _match_removed([*_tree_removals(), *fresh, *saved], name, repo)
+    return _matching([*_tree_removals(), *fresh, *saved], name, repo)
+
+
+def is_removed(
+    name: str, repo: str = "", *, live: bool = True, home: Path | None = None
+) -> RemovedAgentEntry | None:
+    return latest_removal(known_removals(name, repo, live=live, home=home))
 
 
 def lookup_entry(name: str, *, live: bool = True) -> AgentCatalogEntry | None:
@@ -898,7 +906,7 @@ def catalog_entries_payload(*, live: bool = True) -> list[dict[str, Any]]:
     featured = _featured()
     cards = []
     for entry in entries.values():
-        if _match_removed(removed, entry.name, entry.repo):
+        if _matching(removed, entry.name, entry.repo):
             continue
         if entry.bundled:
             try:

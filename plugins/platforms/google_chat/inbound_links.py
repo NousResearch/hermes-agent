@@ -7,6 +7,8 @@ from typing import Optional
 
 # ``formattedText`` markup for a hyperlink: ``<https://x|label>``.
 _LINK_RE = re.compile(r"<(https?://[^|<>\s]+)\|([^<>]+)>")
+# A mention's id markup (``<users/123>``) never appears in the plain text, so it is no label occurrence.
+_MENTION_RE = re.compile(r"<users/[^<>\s]+>")
 
 
 def _find_nth(text: str, label: str, n: int) -> int:
@@ -26,10 +28,11 @@ def restore_link_urls(text: str, formatted: Optional[str]) -> str:
     <url|Docs>"), so a link is placed at the same occurrence it has in ``formattedText``. A URL whose
     label the plain text does not carry there is appended, never attached to other words.
     """
+    formatted = formatted or ""
     rendered, end, links, unplaced = "", 0, [], []
-    for match in _LINK_RE.finditer(formatted or ""):
+    for match in _LINK_RE.finditer(formatted):
         url, label = match.groups()
-        rendered += formatted[end:match.start()]
+        rendered += _MENTION_RE.sub("", formatted[end:match.start()])
         end = match.end()
         if label != url:
             at = _find_nth(text, label, rendered.count(label))

@@ -26,6 +26,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.context_engine.contract import ContextEngine
 from run_agent import AIAgent
 
 
@@ -80,7 +81,7 @@ def _quiet_compressor() -> MagicMock:
     branch where the proactive prune arm lives.  ``should_compress_info``
     reports unblocked (no block reason) so the overflow warning stays quiet.
     """
-    compressor = MagicMock()
+    compressor = MagicMock(spec=ContextEngine, last_real_prompt_tokens=0)
     compressor.protect_first_n = 3
     compressor.protect_last_n = 20
     compressor.threshold_tokens = 500_000
@@ -90,7 +91,7 @@ def _quiet_compressor() -> MagicMock:
     compressor.should_compress.return_value = False
     compressor.should_compress_info.return_value = (False, None)
     compressor.should_defer_preflight_to_real_usage.return_value = True
-    compressor.get_active_compression_failure_cooldown.return_value = None
+    compressor.get_active_compression_failure_cooldown = MagicMock(return_value=None)
     return compressor
 
 
@@ -117,6 +118,8 @@ def agent():
     a.save_trajectories = False
     a.compression_enabled = True
     a.context_compressor = _quiet_compressor()
+    a.context_compressor.prune_needs_session_store = True
+    a.context_compressor._session_id = a.session_id
     a.context_compressor._session_db = MagicMock()  # the prune only runs where its store archives originals
     return a
 
@@ -301,16 +304,8 @@ class TestProactivePruneLoopWiring:
     def test_engine_without_method_does_not_raise(self, agent):
         """Plugin engines predating the hook / minimal doubles lack the
         method entirely — the getattr guard treats absence as a no-op."""
-        compressor = SimpleNamespace(
-            protect_first_n=3,
-            protect_last_n=20,
-            threshold_tokens=500_000,
-            context_length=1_000_000,
-            last_prompt_tokens=120_000,
-            should_compress=lambda _t: False,
-            should_defer_preflight_to_real_usage=lambda _t: True,
-            get_active_compression_failure_cooldown=lambda: None,
-        )
+        compressor = _quiet_compressor()
+        del compressor.prune_tool_results_only
         agent.context_compressor = compressor
         result = _run_tool_loop(agent, n_tool_iterations=2)
         assert result["completed"] is True

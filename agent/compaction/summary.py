@@ -71,6 +71,7 @@ from agent.compaction.stubs import (
     unfinished_outcome,
 )
 from agent.compaction._scaffolding import is_user_role_scaffolding
+from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
@@ -463,11 +464,9 @@ def _classify_summary_failure(e: Exception, verdict: ClassifiedError) -> _Summar
     )
 
 
-def _next_timeout_cooldown(compressor: Any, counter: str = "_consecutive_timeout_failures") -> int:
-    """Bump ``compressor.<counter>`` and return the ladder rung for it."""
-    n = getattr(compressor, counter, 0) + 1
-    setattr(compressor, counter, n)
-    return _TIMEOUT_COOLDOWN_LADDER[min(n, len(_TIMEOUT_COOLDOWN_LADDER)) - 1]
+def _timeout_cooldown_rung(strikes: int) -> int:
+    """The ladder rung, in seconds, for the ``strikes``-th consecutive timeout (or truncation); strikes >= 1."""
+    return _TIMEOUT_COOLDOWN_LADDER[min(max(1, strikes), len(_TIMEOUT_COOLDOWN_LADDER)) - 1]
 
 # ---- 3. Deterministic salvage, checkpoint shadowing, watermark and persistence markers -----------
 
@@ -507,11 +506,10 @@ def _archive_watermark_for(
         if start_watermark is None:
             start_watermark = int(persistence.messages.active_watermark(session_id).last_active or 0)
     else:
-        watermark_of = getattr(session_db, "get_active_message_watermark", None)
-        if not callable(watermark_of) or not callable(getattr(session_db, "get_message_role", None)):
+        if not class_provides(session_db, MessageRoleReader) or not class_provides(session_db, MessageWatermarkReader):
             return None
         if start_watermark is None:
-            start_watermark = watermark_of(session_id)
+            start_watermark = session_db.get_active_message_watermark(session_id)
     from agent.compaction.persistence.store import held_archive_watermark
 
     return held_archive_watermark(
@@ -670,10 +668,16 @@ class SummaryDispatchMixin:
         _derive_auto_focus_topic: Any
         _generate_summary: Any
         api_key: Any
+        api_mode: str
         base_url: Any
         model: Any
         provider: Any
         summary_model: Any
+        _summary_model_fallen_back: bool
+        _active_compression_telemetry: Optional[dict[str, Any]]
+        _last_summary_error: Optional[str]
+        _previous_summary: Optional[str]
+        _summary_has_user_turn: Optional[bool]
 
     def adopt_main_credential(self, agent: Any) -> None:
         """Point the compressor's main-route key at the key ``agent`` sends right now (#138469).
@@ -686,6 +690,8 @@ class SummaryDispatchMixin:
         """
         from hermes_cli.route_identity import normalize_route_base_url
 
+        # The agent's route is read tolerantly: every compaction calls this with the host it was handed, and a
+        # host without a route key adopts nothing. No shared role names exactly these four fields yet.
         anthropic = getattr(agent, "api_mode", None) == "anthropic_messages"
         live = getattr(agent, "_anthropic_api_key" if anthropic else "api_key", None) or getattr(agent, "api_key", None)
         if not live or live == self.api_key:
@@ -698,7 +704,7 @@ class SummaryDispatchMixin:
     def _clear_fallback_latch_after_access_error(self) -> None:
         """An auth/quota error on the already-pinned main route: drop the latch so the next attempt
         re-reads ``auxiliary.compression`` instead of re-pinning a dead main route for hours (#138469)."""
-        if getattr(self, "_summary_model_fallen_back", False):
+        if self._summary_model_fallen_back:
             self._summary_model_fallen_back = False
             logger.info("Compression: main-route summary hit an auth/quota error; auxiliary.compression applies again")
 
@@ -722,7 +728,7 @@ class SummaryDispatchMixin:
         if self.summary_model:
             call_kwargs["model"] = self.summary_model
             return
-        if not getattr(self, "_summary_model_fallen_back", False):
+        if not self._summary_model_fallen_back:
             return
         from agent.auxiliary_task_config import authoritative_auxiliary_task
 
@@ -732,7 +738,7 @@ class SummaryDispatchMixin:
             ("model", self.model),
             ("base_url", self.base_url),
             ("api_key", self.api_key),
-            ("api_mode", getattr(self, "api_mode", "")),
+            ("api_mode", self.api_mode),
         ):
             if value:
                 call_kwargs[key] = value
@@ -755,7 +761,7 @@ class SummaryDispatchMixin:
             self._last_summary_error = (
                 "summary model stalled on every route; deterministic fallback summary inserted"
             )
-            telemetry = getattr(self, "_active_compression_telemetry", None)
+            telemetry = self._active_compression_telemetry
             if isinstance(telemetry, dict):
                 telemetry["failure_class"] = "stall_deterministic_fallback"
             return None
@@ -873,6 +879,14 @@ class SummaryGenerationMixin:
         model: Any
         provider: Any
         quiet_mode: Any
+        tail_mode: str
+        _session_id: str
+        _summary_model_fallen_back: bool
+        _summary_has_user_turn: Optional[bool]
+        _last_aux_resolved_model: Optional[str]
+        _active_compression_telemetry: Optional[dict[str, Any]]
+        _consecutive_timeout_failures: int
+        _consecutive_truncation_failures: int
 
     def _fallback_anchors(self, turns_to_summarize: list[dict[str, Any]]) -> dict[str, list[str]]:
         """Locally extractable anchors: user asks, actions, files, blockers, last dropped turns."""
@@ -1050,7 +1064,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _session_search_available(self) -> bool:
         """Whether recovery text may name ``session_search``: the tool is callable, or the toolset is unknown."""
-        names = getattr(self, "available_tool_names", None)
+        names = self.available_tool_names
         return names is None or "session_search" in names
 
     def _regate_recovery_text(self, text: str) -> str:
@@ -1089,7 +1103,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     def _augment_summary_lean(self, summary: str, turns_to_summarize: list[dict[str, Any]]) -> str:
         """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
         searchable = self._session_search_available()
-        if getattr(self, "tail_mode", "lean") != "lean":
+        if self.tail_mode != "lean":
             summary = self._regate_recovery_text(summary)
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
@@ -1111,7 +1125,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _record_summary_input_coverage(self, coverage: dict[str, int]) -> None:
         """Expose lean sampling coverage without including transcript content in telemetry."""
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if not isinstance(telemetry, dict):
             return
         telemetry.update({
@@ -1132,7 +1146,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         without setting ``summary_model``, so without it the user warning would have no model to name
         (#116472)."""
         failed = str(
-            failed_model or self.summary_model or getattr(self, "_last_aux_resolved_model", "") or ""
+            failed_model or self.summary_model or self._last_aux_resolved_model or ""
         ).strip()
         self._summary_model_fallen_back = True
         logger.warning(
@@ -1141,7 +1155,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         )
         self._last_aux_model_failure_error = _short_error_text(e)
         self._last_aux_model_failure_model = failed or None
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if isinstance(telemetry, dict):
             telemetry["fallback_used"] = True
             telemetry["failure_class"] = telemetry.get("failure_class") or "aux_model_fallback"
@@ -1282,7 +1296,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
-        if getattr(self, "tail_mode", "lean") == "lean":
+        if self.tail_mode == "lean":
             records = self._serialize_records_for_summary(turns_to_summarize)
             slices: list = []
             searchable = self._session_search_available()
@@ -1302,7 +1316,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content_to_summarize = self._bound_summary_input(
                 self._serialize_for_summary(turns_to_summarize), self._turns_input_cap())
         content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
-        has_user_turn = getattr(self, "_summary_has_user_turn", None)
+        has_user_turn = self._summary_has_user_turn
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
         messages = self._build_summary_prompt(content_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
@@ -1377,7 +1391,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         )
         # Lean mode folds the session log into this SAME single request (one aux call).
         _session_log_section = ""
-        if getattr(self, "tail_mode", "lean") == "lean":
+        if self.tail_mode == "lean":
             _session_log_section = _LEAN_SESSION_LOG_SECTION.format(log_budget=summary_budget // 3)
         _template_sections = self._summary_template_sections(_section, summary_budget, _session_log_section)
         if self._previous_summary:
@@ -1552,9 +1566,9 @@ Write only the summary body. Do not include any preamble or prefix."""
         # aux lane actually resolved so an auto route that keeps returning empty content (a proxy channel
         # answering 200 with no body) is abandoned for the main model instead of retried forever (#116472).
         _route_model = str(
-            self.summary_model or getattr(self, "_last_aux_resolved_model", "") or ""
+            self.summary_model or self._last_aux_resolved_model or ""
         ).strip()
-        if _route_model and _route_model != self.model and not getattr(self, "_summary_model_fallen_back", False):
+        if _route_model and _route_model != self.model and not self._summary_model_fallen_back:
             self._fallback_to_main_for_compression(e, kind.fallback_reason(), failed_model=_route_model)
             # Retry immediately on the main model.
             return self._generate_summary(turns_to_summarize, focus_topic=focus_topic, memory_context=memory_context)
@@ -1563,9 +1577,11 @@ Write only the summary body. Do not include any preamble or prefix."""
         # 60s→300s→900s (structural repeat offenders) and take precedence over the short rung; truncation
         # escalates on its own counter (see _TIMEOUT_COOLDOWN_LADDER).
         if kind.timeout:
-            _transient_cooldown = _next_timeout_cooldown(self)
+            self._consecutive_timeout_failures += 1
+            _transient_cooldown = _timeout_cooldown_rung(self._consecutive_timeout_failures)
         elif kind.truncated:
-            _transient_cooldown = _next_timeout_cooldown(self, "_consecutive_truncation_failures")
+            self._consecutive_truncation_failures += 1
+            _transient_cooldown = _timeout_cooldown_rung(self._consecutive_truncation_failures)
         else:
             _transient_cooldown = 30 if (kind.json_decode or kind.streaming_closed or kind.empty_content) else 60
         err_text = ("data_policy_denied: " if verdict.reason is FailoverReason.data_policy_denied else "") + _short_error_text(e)

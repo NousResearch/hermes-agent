@@ -8,7 +8,6 @@ from http.server import ThreadingHTTPServer
 import asyncio
 import json
 from pathlib import Path
-import signal
 import sqlite3
 import threading
 
@@ -20,6 +19,7 @@ from tests.gateway.test_cli_plugin_command_in_gateway import _Wire
 from tests.gateway.test_plugin_keyless_inject import _probe_plugin, admissions, keyless_gateway, landed_once, noted
 from tests.gateway.test_plugin_origin_injection_authority import _context, _plugin_rows, _publish
 from tests.gateway.test_pre_command_in_gateway import _ProfileWire
+from tests.gateway.test_unified_gateway_native_live import planned_stop
 from tests.waiting import async_wait_until, wait_until
 
 
@@ -98,7 +98,7 @@ def _follow_up(wire, home, work, log, peer, sid, key):
     assert "RECOVERY_ACK_FOLLOW_UP" in history and "RECOVERY_ACK_QUEUED_FOLLOW_UP" in history
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize("source", ["cli", "tui", "gui"])
 @pytest.mark.parametrize("restart", [False, True])
 def test_plugin_wakes_a_closed_conversation_without_a_viewer(tmp_path, source, restart):
@@ -111,8 +111,7 @@ def test_plugin_wakes_a_closed_conversation_without_a_viewer(tmp_path, source, r
                     _follow_up(wire, home, work, log, peer, sid, key)
             finally:
                 wire.close()
-            proc.send_signal(signal.SIGINT)
-            proc.wait(timeout=20)
+                assert planned_stop(home, proc, desc) == 0
         if restart:
             with daemon(root, home, env, barrier=False) as (proc, desc):
                 wire = _Wire(home, desc)
@@ -120,11 +119,10 @@ def test_plugin_wakes_a_closed_conversation_without_a_viewer(tmp_path, source, r
                     _follow_up(wire, home, work, log, peer, sid, key)
                 finally:
                     wire.close()
-                proc.send_signal(signal.SIGINT)
-                proc.wait(timeout=20)
+                    assert planned_stop(home, proc, desc) == 0
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("any")
 def test_retired_injection_preserves_profile_isolation_across_a_b_a(tmp_path):
     with keyless_gateway(tmp_path, beta=True) as (desc, home, work, log, peer):
         beta_home, beta_log = (home / "profiles" / "beta").resolve(), tmp_path / "beta.jsonl"

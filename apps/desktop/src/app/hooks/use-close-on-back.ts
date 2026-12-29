@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 
 import { hostHas } from '@/lib/host-capabilities'
+import { overlayIsOpen } from '@/lib/keybinds/combo'
 
 interface CloseWatcherGlobal {
   CloseWatcher?: new () => { onclose: (() => void) | null; destroy: () => void }
@@ -18,6 +19,14 @@ export function useCloseOnBack(open: boolean, close: () => void): void {
     let watcher = new CloseWatcher()
     let disposed = false
     const onClose = () => {
+      // Only a menu or dialog above the drawer may take the Escape: with none open, it would reach the
+      // chat behind and deny a waiting approval or stop the turn.
+      if (!overlayIsOpen()) {
+        close()
+
+        return
+      }
+
       const target = document.activeElement ?? document
       const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
       target.dispatchEvent(escape)

@@ -7,6 +7,7 @@ import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-st
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
+import { handleApprovalKey } from '@/lib/keybinds/approval-keys'
 import { setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $connection } from '@/store/session'
@@ -170,6 +171,46 @@ it('dismisses a Radix menu before its drawer and leaves the next Back to history
     window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'sessions', mode: 'close' } }))
   })
   expect(watchers.size).toBe(0)
+})
+
+it('closes the drawer on Back without answering an approval waiting behind it', () => {
+  asBrowserHost()
+  const watcher = { onclose: null as (() => void) | null, destroy: vi.fn() }
+  vi.stubGlobal(
+    'CloseWatcher',
+    class {
+      constructor() {
+        return watcher
+      }
+    }
+  )
+  // The app's shortcut listener sees every key before the drawer does.
+  const onKeyDown = (event: KeyboardEvent) => void handleApprovalKey(event)
+  window.addEventListener('keydown', onKeyDown, true)
+  onTestFinished(() => window.removeEventListener('keydown', onKeyDown, true))
+  const deny = vi.fn()
+
+  const { queryByTestId } = render(
+    <>
+      <div data-approval-stack="">
+        <div data-stack-active="true">
+          <button data-approval-deny="" onClick={deny}>
+            Deny
+          </button>
+        </div>
+      </div>
+      <NarrowOverlays />
+    </>
+  )
+
+  revealPane('sessions')
+  act(() => watcher.onclose?.())
+  expect(deny).not.toHaveBeenCalled()
+  expect(queryByTestId('sessions-body')).toBeNull()
+
+  // The card is live: Escape with nothing open still denies it.
+  fireEvent.keyDown(window.document.body, { key: 'Escape' })
+  expect(deny).toHaveBeenCalledTimes(1)
 })
 
 describe('narrow overlay in native Desktop', () => {

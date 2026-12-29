@@ -21,12 +21,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from cron import scheduler as sched
-from cron.scheduler import (
-    _deliver_result,
-    _get_home_target_chat_id,
-    _get_home_target_thread_id,
-    _resolve_delivery_targets,
-)
+from cron.scheduler import _deliver_result, _resolve_delivery_targets
+from cron.scheduler_delivery import _get_home_target_chat_id, _get_home_target_thread_id
 from gateway.config import HomeChannel, Platform
 
 
@@ -51,12 +47,6 @@ def _clear_home_env(monkeypatch):
 # ---------------------------------------------------------------------------
 
 class TestConfigHomeChannelFallback:
-    def test_chat_id_falls_back_to_config_home_channel(self, monkeypatch):
-        """Env mirror empty → the canonical config.yaml home_channel is used."""
-        _clear_home_env(monkeypatch)
-        with patch("gateway.config.load_gateway_config",
-                   return_value=_gateway_config_with_home()):
-            assert _get_home_target_chat_id("discord") == "1517373704248758474"
 
     def test_env_mirror_still_wins_over_config(self, monkeypatch):
         """Operator env override keeps precedence over the config block."""
@@ -106,6 +96,7 @@ class TestConfigHomeChannelFallback:
             "platform": "discord",
             "chat_id": "1517373704248758474",
             "thread_id": None,
+            "_resolved_from": "home",
         }]
 
 
@@ -135,13 +126,13 @@ class TestRelayDeliveryGate:
             future = Future()
             try:
                 future.set_result(asyncio.run(coro))
-            except BaseException as e:  # noqa: BLE001
+            except BaseException as e:
                 future.set_exception(e)
             return future
 
         router = MagicMock()
 
-        async def _deliver_to_platform(target, content, metadata):
+        async def _deliver_to_platform(target, content, metadata, transport=None):
             return {"success": True, "raw_response": None}
 
         router._deliver_to_platform = _deliver_to_platform

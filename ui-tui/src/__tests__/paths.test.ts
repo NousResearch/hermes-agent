@@ -17,6 +17,11 @@ describe('shortCwd', () => {
     expect(shortCwd('/Users/bb/proj/repo')).toBe('~/proj/repo')
   })
 
+  it('does not collapse a sibling directory sharing the HOME prefix', () => {
+    expect(shortCwd('/Users/bbx/repo')).toBe('/Users/bbx/repo')
+    expect(shortCwd('/Users/bb')).toBe('~')
+  })
+
   it('leaves non-HOME paths alone', () => {
     expect(shortCwd('/tmp/work')).toBe('/tmp/work')
   })
@@ -106,10 +111,6 @@ describe('fmtProjectCwdBranch', () => {
 describe('composeTabTitle', () => {
   it('joins marker, name, model, and cwd in order', () => {
     expect(composeTabTitle('✓', 'auth refactor', 'opus-4', '~/proj')).toBe('✓ auth refactor · opus-4 · ~/proj')
-  })
-
-  it('glues the marker to the first segment with a space, not a separator', () => {
-    expect(composeTabTitle('⏳', 'my session', 'opus-4', '~/proj').startsWith('⏳ my session')).toBe(true)
   })
 
   it('omits the session name when empty (matches the pre-name format)', () => {

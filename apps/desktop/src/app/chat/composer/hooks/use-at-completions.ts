@@ -1,4 +1,5 @@
 import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
+import { useStore } from '@nanostores/react'
 import { useCallback } from 'react'
 
 import { refChipLabel } from '@/components/assistant-ui/directive-text'
@@ -6,10 +7,16 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import type { HermesGateway } from '@/hermes'
 import { cachedPathCompletion, hasCachedPathCompletion } from '@/lib/slash-completion-cache'
 import { normalize } from '@/lib/text'
+import { $focusedAgentOwner } from '@/store/focused-agent'
+import { $projectScope } from '@/store/project-scope'
+import { $currentCwdExplicit, $newChatWorkspaceTarget } from '@/store/session'
 
+import { useSessionView } from '../../session-view'
 import type { ComposerAtCompletionSource } from '../contrib'
 import { COMPOSER_AREAS } from '../contrib'
 
+import { completionOwner, completionOwnerKey, requestCompletion } from './completion-route'
+import { draftPathKey, draftPathTarget, requestDraftPaths } from './draft-path-target'
 import type { CompletionEntry, CompletionPayload } from './use-live-completion-adapter'
 import { useLiveCompletionAdapter } from './use-live-completion-adapter'
 
@@ -39,7 +46,11 @@ function starterEntries(query: string): CompletionEntry[] {
   }))
 }
 
-function mergeCompletionEntries(preferred: CompletionEntry[], fallback: CompletionEntry[]): CompletionEntry[] {
+function mergeCompletionEntries(
+  preferred: CompletionEntry[],
+  fallback: CompletionEntry[],
+  claimedHandles?: Set<string>
+): CompletionEntry[] {
   const seenHandles = new Set<string>()
 
   return [...preferred, ...fallback].filter(entry => {
@@ -47,6 +58,14 @@ function mergeCompletionEntries(preferred: CompletionEntry[], fallback: Completi
 
     if (!/^@[^:\s]+$/.test(key) || SIMPLE_CONTEXT_REFS.has(key)) {
       return true
+    }
+
+    // A contributed row claimed this handle as another label for a target it
+    // already lists (a bot's raw profile name under its title slug). The
+    // gateway's own row for that name is the same routable identity offered
+    // a second time — keep the contributed row, drop this one.
+    if (claimedHandles?.has(key)) {
+      return false
     }
 
     if (seenHandles.has(key)) {
@@ -118,6 +137,19 @@ export function useAtCompletions(options: {
 }): { adapter: Unstable_TriggerAdapter; loading: boolean } {
   const { gateway, sessionId, cwd } = options
   const enabled = Boolean(gateway)
+  const focusedOwner = useStore($focusedAgentOwner)
+  // Only main's composer holds a chat with no session at all; elsewhere a missing id is a chat still loading.
+  const view = useSessionView()
+  const unsent = useStore(view.$storedId) === null && view.kind === 'primary' && !sessionId
+  // What else moves an unsent chat's folder; `draftPathTarget` reads them again when asked.
+  const folderPicked = useStore($currentCwdExplicit)
+  const folderTarget = useStore($newChatWorkspaceTarget)
+  const projectScope = useStore($projectScope)
+  const draftEpoch = unsent ? `|${folderPicked}|${folderTarget}|${projectScope}` : ''
+
+  // The composer outlives the chat it shows, and the same `@` means other agents in the next one.
+  const epoch =
+    `${focusedOwner?.connectionId ?? ''}::${focusedOwner?.profile ?? ''}|${sessionId ?? ''}|${cwd ?? ''}` + draftEpoch
 
   const contributed = useContributions(COMPOSER_AREAS.atCompletions)
 
@@ -125,8 +157,9 @@ export function useAtCompletions(options: {
   // one classify/toItem path renders every row. Provider errors are isolated:
   // a throwing source drops ITS rows, never the popover.
   const contributedEntries = useCallback(
-    (query: string): CompletionEntry[] => {
+    (query: string): { entries: CompletionEntry[]; claimedHandles: Set<string> } => {
       const out: CompletionEntry[] = []
+      const claimedHandles = new Set<string>()
 
       for (const contribution of contributed) {
         const source = contribution.data as ComposerAtCompletionSource | undefined
@@ -141,6 +174,28 @@ export function useAtCompletions(options: {
               continue
             }
 
+            // Handles a source declares as aliases of its own row are the
+            // identity it owns: the gateway lists the same target under one
+            // of them (the raw profile name), and that twin gets dropped in
+            // the merge below.
+            //
+            // A handle that is the row's own text names no alias and claims
+            // nothing. Taken at face value it deleted the row that declared
+            // it, so a bot whose mention tag equals its profile name never
+            // reached the popover — it was listed in the Bots pane and absent
+            // from the one picker that could insert it. The roster emits such
+            // a handle for every local profile, and which rows hit it depends
+            // on the user's naming, so it read as "only the default bot works".
+            const own = normalize(item.insert)
+
+            for (const handle of item.handles || []) {
+              const claimed = normalize(handle)
+
+              if (claimed && claimed !== own) {
+                claimedHandles.add(claimed)
+              }
+            }
+
             out.push({
               text: item.insert,
               display: item.display || item.insert,
@@ -153,23 +208,34 @@ export function useAtCompletions(options: {
         }
       }
 
-      return out
+      return { entries: out, claimedHandles }
     },
     [contributed]
   )
 
   // Cache key: the completion depends on the query AND the directory it's
   // resolved against, so a cwd or session change can't serve another tree's
-  // listing.
-  const cacheKey = useCallback((query: string) => `${cwd ?? ''}|${sessionId ?? ''}|${query}`, [cwd, sessionId])
+  // listing. The owner is part of it too: the listing comes from the session's
+  // owning backend (#141583), and an ambient answer must not stand in for it.
+  // An unsent chat's owner and folder are the ones its Send uses, never the `cwd` chip.
+  const cacheKey = useCallback(
+    (query: string) => {
+      const draft = unsent ? draftPathTarget() : null
+
+      return draft
+        ? `${draftPathKey(draft)}|${query}`
+        : `${completionOwnerKey(completionOwner(sessionId))}|${cwd ?? ''}|${sessionId ?? ''}|${query}`
+    },
+    [cwd, sessionId, unsent]
+  )
 
   const fetcher = useCallback(
     async (query: string): Promise<CompletionPayload> => {
       const starters = starterEntries(query)
-      const extras = contributedEntries(query)
+      const { entries: extras, claimedHandles } = contributedEntries(query)
 
       if (!gateway) {
-        return { items: mergeCompletionEntries(extras, starters), query }
+        return { items: mergeCompletionEntries(extras, starters, claimedHandles), query }
       }
 
       const word = REF_STARTERS.has(query) ? `@${query}:` : `@${query}`
@@ -189,19 +255,28 @@ export function useAtCompletions(options: {
         // segment — and every one of those steps used to be a fresh
         // `git ls-files` + rank on the backend (~40ms of the ~50ms round trip
         // measured on this repo's 8k files).
+        const draft = unsent ? draftPathTarget() : null
+
         const result = await cachedPathCompletion(cacheKey(query), () =>
-          gateway.request<{ items?: CompletionEntry[] }>('complete.path', params)
+          draft
+            ? requestDraftPaths<{ items?: CompletionEntry[] }>(gateway, draft, word)
+            : requestCompletion<{ items?: CompletionEntry[] }>(
+                gateway,
+                completionOwner(sessionId),
+                'complete.path',
+                params
+              )
         )
 
         const items = result.items ?? []
         const base = items.length > 0 ? items : starters
 
-        return { items: mergeCompletionEntries(extras, base), query }
+        return { items: mergeCompletionEntries(extras, base, claimedHandles), query }
       } catch {
-        return { items: mergeCompletionEntries(extras, starters), query }
+        return { items: mergeCompletionEntries(extras, starters, claimedHandles), query }
       }
     },
-    [cacheKey, contributedEntries, gateway, sessionId, cwd]
+    [cacheKey, contributedEntries, gateway, sessionId, cwd, unsent]
   )
 
   const toItem = useCallback((entry: CompletionEntry, index: number): Unstable_TriggerItem => {
@@ -232,7 +307,7 @@ export function useAtCompletions(options: {
   // nothing when the answer is already in hand.
   const isCached = useCallback((query: string) => hasCachedPathCompletion(cacheKey(query)), [cacheKey])
 
-  return useLiveCompletionAdapter({ enabled, fetcher, isCached, toItem })
+  return useLiveCompletionAdapter({ enabled, epoch, fetcher, isCached, toItem })
 }
 
 /** Re-export `classify` for use by the formatter (insertion side). */

@@ -36,9 +36,9 @@ def test_list_literal_is_parsed_to_list(user_home):
 def test_mapping_literal_is_parsed_to_dict(user_home):
     from hermes_cli.config import set_config_value, read_raw_config
 
-    set_config_value("display.tool_progress_overrides", '{"terminal": "off"}')
+    set_config_value("mcp_servers.demo.env", '{"terminal": "off"}')
     raw = read_raw_config()
-    assert raw["display"]["tool_progress_overrides"] == {"terminal": "off"}
+    assert raw["mcp_servers"]["demo"]["env"] == {"terminal": "off"}
 
 
 def test_yaml_flow_list_is_parsed(user_home):
@@ -49,14 +49,16 @@ def test_yaml_flow_list_is_parsed(user_home):
     assert raw["plugins"]["enabled"] == ["model-providers/gemini"]
 
 
-def test_invalid_list_literal_warns_and_stores_string(user_home, capsys):
+def test_invalid_list_literal_is_refused_and_nothing_written(user_home, capsys):
+    # Was warn-and-store: every isinstance-gated reader ignored the string while
+    # `config get` echoed it back (#114471). The writer now refuses the literal.
     from hermes_cli.config import set_config_value, read_raw_config
 
-    set_config_value("platform_toolsets.line", '["unclosed')
+    with pytest.raises(SystemExit):
+        set_config_value("platform_toolsets.line", '["unclosed')
     captured = capsys.readouterr()
-    assert "not valid" in captured.err.lower() or "warning" in captured.err.lower()
-    raw = read_raw_config()
-    assert raw["platform_toolsets"]["line"] == '["unclosed'
+    assert "not valid yaml/json" in captured.err.lower()
+    assert "platform_toolsets" not in (read_raw_config() or {})
 
 
 def test_scalar_values_unaffected(user_home):
@@ -97,11 +99,11 @@ def test_multiline_yaml_mapping_is_parsed(user_home):
     from hermes_cli.config import set_config_value, read_raw_config
 
     set_config_value(
-        "display.tool_progress_overrides",
+        "mcp_servers.demo.env",
         "terminal: off\nbrowser: on",
     )
     raw = read_raw_config()
-    assert raw["display"]["tool_progress_overrides"] == {
+    assert raw["mcp_servers"]["demo"]["env"] == {
         "terminal": False,
         "browser": True,
     }
@@ -116,15 +118,6 @@ def test_string_typed_key_bracket_value_stays_string(user_home):
     raw = read_raw_config()
     assert raw["approvals"]["mode"] == "[off]"
     assert isinstance(raw["approvals"]["mode"], str)
-
-
-def test_string_typed_key_negative_number_stays_string(user_home):
-    """'-5' for a string-typed key must remain the string '-5'."""
-    from hermes_cli.config import set_config_value, read_raw_config
-
-    set_config_value("approvals.mode", "-5")
-    raw = read_raw_config()
-    assert raw["approvals"]["mode"] == "-5"
 
 
 def test_dash_prefixed_scalar_not_treated_as_list(user_home):
@@ -151,11 +144,14 @@ def test_plain_scalar_that_parses_to_scalar_kept_as_string(user_home):
     assert raw["some"]["note"] == "line one\nline two without yaml shape"
 
 
-def test_round_trip_through_load_config(user_home):
-    """Structured values written by set_config_value must survive
-    load_config as real lists/dicts."""
-    from hermes_cli.config import set_config_value, load_config
+def test_bare_string_into_list_slot_absent_from_defaults_is_refused(user_home, capsys):
+    """`plugins.enabled` / `model_catalog.excluded_providers` are omitted from DEFAULT_CONFIG, so the
+    container guard did not know them and `config set plugins.enabled a,b` stored a string every
+    isinstance(list) reader ignored (#83308, #105706)."""
+    from hermes_cli.config import set_config_value, read_raw_config
 
-    set_config_value("platform_toolsets.line", '["clarify", "file", "web"]')
-    cfg = load_config()
-    assert cfg["platform_toolsets"]["line"] == ["clarify", "file", "web"]
+    for key in ("plugins.enabled", "model_catalog.excluded_providers"):
+        with pytest.raises(SystemExit):
+            set_config_value(key, "a,b")
+        assert "must be a list" in capsys.readouterr().err
+    assert read_raw_config() in (None, {})

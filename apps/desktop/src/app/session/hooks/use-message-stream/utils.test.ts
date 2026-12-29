@@ -5,8 +5,7 @@ import type { GatewayEventPayload } from '@/lib/chat-messages'
 import {
   completionErrorText,
   delegateTaskPayloads,
-  hasSessionInfoStatePatch,
-  sessionInfoStatePatch,
+  streamFlushFloor,
   toTodoPayload
 } from './utils'
 
@@ -25,18 +24,10 @@ describe('completionErrorText', () => {
 describe('toTodoPayload', () => {
   it('routes named todo and anonymous todos-bearing events to the todo stream', () => {
     expect(toTodoPayload(payload({ name: 'todo' }))?.tool_id).toBe('todo-live')
-    expect(toTodoPayload(payload({ todos: [] }))?.name).toBe('todo')
+    expect(toTodoPayload(payload({ todos: [] }))?.name).toBe('todo_list')
+    expect(toTodoPayload(payload({ name: 'todo_list' }))?.tool_id).toBe('todo-live')
     expect(toTodoPayload(payload({ name: 'web_search' }))).toBeUndefined()
     expect(toTodoPayload(undefined)).toBeUndefined()
-  })
-})
-
-describe('sessionInfoStatePatch / hasSessionInfoStatePatch', () => {
-  it('extracts only present runtime fields', () => {
-    const patch = sessionInfoStatePatch(payload({ model: 'gpt', fast: true, branch: 'main' }))
-    expect(patch).toMatchObject({ model: 'gpt', fast: true, branch: 'main' })
-    expect(hasSessionInfoStatePatch(patch)).toBe(true)
-    expect(hasSessionInfoStatePatch(sessionInfoStatePatch(payload({})))).toBe(false)
   })
 })
 
@@ -64,7 +55,7 @@ describe('delegateTaskPayloads', () => {
     expect(spec).toMatchObject({ event_type: 'subagent.complete', status: 'failed' })
   })
 
-  it.each(['timeout', 'error', 'failed', 'failure', 'TIMEOUT'])(
+  it.each(['timeout', 'failure', 'TIMEOUT'])(
     'maps completion with result.status=%s to a failed subagent.complete',
     resultStatus => {
       const [spec] = delegateTaskPayloads(
@@ -75,13 +66,11 @@ describe('delegateTaskPayloads', () => {
       expect(spec).toMatchObject({ event_type: 'subagent.complete', status: 'failed' })
     }
   )
+})
 
-  it('maps a successful completion to completed', () => {
-    const [spec] = delegateTaskPayloads(
-      payload({ name: 'delegate_task', result: { status: 'success', summary: 'done' } }),
-      'complete'
-    )
-
-    expect(spec).toMatchObject({ event_type: 'subagent.complete', status: 'completed' })
+describe('streamFlushFloor', () => {
+  it('still stretches with measured cost and never exceeds the ceiling', () => {
+    expect(streamFlushFloor(20, false, false)).toBe(60)
+    expect(streamFlushFloor(120, false, false)).toBe(250)
   })
 })

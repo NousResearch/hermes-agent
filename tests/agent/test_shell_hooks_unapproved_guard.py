@@ -191,6 +191,22 @@ def test_the_gateways_accept_hooks_does_not_replace_an_allowlist_it_cannot_read(
     assert allowlist.read_text(encoding="utf-8") == "{half a file"
 
 
+def test_an_approval_that_cannot_be_saved_does_not_stop_the_gateways_sync(home, caplog):
+    """The allowlist's lock file cannot be opened: the gateway still runs the guard and applies the other changes."""
+    old, new = _guard(home, "old.sh"), _guard(home, "new.sh")
+    _approve(home, old)
+    registry.sync_from_config(lambda: _cfg(old, matcher="web_search"))
+    assert _blocks("web_search") == ["guard ran"]
+    lock = home / "shell-hooks-allowlist.json.lock"
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+    shell_hooks.accept_for_process()
+    registry.sync_from_config(lambda: _cfg(new))
+    assert _blocks() == ["guard ran"]
+    assert _blocks("web_search") == []
+    assert "could not be saved" in caplog.text
+
+
 @pytest.fixture
 def routed(tmp_path):
     """Another profile's home, served by this process, with one unapproved fail-closed guard."""

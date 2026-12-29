@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook, load_workbook
+from openpyxl.chart import BarChart, Reference
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.table import Table
 
@@ -169,6 +170,20 @@ def test_read_sheets_json_formulas(workbook, tmp_path):
         "--out", csv_out)
     text = csv_out.read_text(encoding="utf-8")
     assert "Zürich" in text and "Фамилия" in text
+
+
+def test_notes_and_formulas_skip_chart_sheets(tmp_path):
+    book = tmp_path / "chartsheet.xlsx"
+    wb = Workbook()
+    wb.active["A1"] = "=1+1"
+    chart = BarChart()
+    chart.add_data(Reference(wb.active, min_col=1, min_row=1))
+    wb.create_chartsheet("Chart1").add_chart(chart)
+    wb.save(book)
+
+    listed = json.loads(run("xlsx_read.py", book, "--formulas").stdout)
+    assert [f["cell"] for f in listed["formulas"]] == ["A1"]
+    assert json.loads(run("xlsx_read.py", book, "--notes").stdout) == {"notes": []}
 
 
 def test_csv_roundtrip_nonascii(tmp_path):

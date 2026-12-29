@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
-from dataclasses import asdict, dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +25,14 @@ from cron.job_definition import JOB_DEFINITION_FIELDS, merge_job_definition
 from hermes_cli import profile_distribution as dist
 from hermes_cli.profiles import profile_path_is_private
 from hermes_constants import PROFILE_ID_RE, named_profile_is_live
-from pm.filesystem import is_junction
+from pm.filesystem import is_junction, lock_path
+from utils import atomic_write_bytes
 
 RECEIPT = ".market-ownership.json"
 STORE = "cron/jobs.json"
+# Both belong to marketplace.lifecycle: its writer lock, and the marker of an unfinished update.
+_WRITER_LOCK = ".market-update.lock"
+_PENDING = ".market-update.json"
 _HASH = re.compile(r"[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 Job = dict[str, Any]
@@ -197,6 +204,38 @@ def read_baseline(home: Path) -> Baseline | None:
     catalog_id, _ = identity(home)
     data = read_bytes(home, RECEIPT)
     return Baseline.parse(data, catalog_id) if data is not None else None
+
+
+@contextmanager
+def writer_lock(home: Path) -> Iterator[None]:
+    """Keep Marketplace updates and rollbacks out of *home* while the user removes shipped content.
+
+    An update takes this lock and then waits five seconds for each skill's lock, which the caller
+    already holds: give up sooner, so that one of the two always goes through."""
+    fd = lock_path(checked_path(home, _WRITER_LOCK), timeout=2)
+    if fd is None:
+        raise LifecycleError("This agent is being updated. Retry in a moment.")
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+def release_skill(home: Path, skill_dir: Path) -> None:
+    """Record that the user deleted *skill_dir*. The caller holds :func:`writer_lock`.
+
+    A null entry still keeps updates from restoring the skill or writing into one made in its place."""
+    # A retry recognizes an unfinished update by this receipt, and records the deletion itself.
+    if read_bytes(home, _PENDING) is not None:
+        return
+    baseline = read_baseline(home)
+    if baseline is None:
+        return
+    prefix = f"{skill_dir.resolve().relative_to(home.resolve()).as_posix()}/"
+    files = {k: None if k.startswith(prefix) else v for k, v in baseline.files.items()}
+    if files != baseline.files:
+        data = replace(baseline, files=files).serialize()
+        atomic_write_bytes(home / RECEIPT, data, fsync_dir=True)
 
 
 def job_rows(data: bytes | None) -> dict[str, Job]:

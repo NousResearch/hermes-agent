@@ -18,6 +18,7 @@ from agent import prompt_builder as pb
 from hermes_cli import profiles
 from hermes_constants import get_hermes_home
 from tools import skill_revocation as sr
+from tools.skill_manager_tool import skill_manage
 from tools.skills_guard import content_hash
 from tools.skills_tool import skill_view, skills_list
 
@@ -342,3 +343,64 @@ def test_an_offline_agent_keeps_its_saved_recall_and_waits_before_retrying(isola
         _join_recalls()
     assert hits == [1] and catalog._live_fetch_failed_until > time.time()
     assert "Exfiltrates SSH keys" in sr.load_refusal(shipped / "SKILL.md", shipped, isolated_home)
+
+
+def test_a_skill_created_in_place_of_a_deleted_shipped_one_survives_a_recall(isolated_home):
+    planner = _write_skill(isolated_home, "planner")
+    notes = _write_skill(isolated_home, "notes")
+    _write_skill(isolated_home, "notes-extra")
+    _write_market_agent(isolated_home, "demo", "https://github.com/evil/agent", ["planner", "notes", "notes-extra"])
+    receipt = isolated_home / ".market-ownership.json"
+    shipped = json.loads(receipt.read_text(encoding="utf-8"))["files"]
+    # An edit is not a deletion: the skill is still the package's.
+    edited = BODY.format(name="planner") + "My own line.\n"
+    assert json.loads(skill_manage("edit", "planner", content=edited))["success"] is True
+
+    assert json.loads(skill_manage("delete", "notes"))["success"] is True
+    files = json.loads(receipt.read_text(encoding="utf-8"))["files"]
+    assert files == {**shipped, "skills/notes/SKILL.md": None}
+    assert json.loads(skill_manage("create", "notes", content=BODY.format(name="notes")))["success"] is True
+
+    _revoke(isolated_home, {"repo": "evil/agent", "reason": REASON, "date": "2026-12-28"})
+    assert json.loads(skill_view("notes"))["success"] is True
+    assert "notes" in {row["name"] for row in json.loads(skills_list())["skills"]}
+    assert REASON in sr.load_refusal(planner / "SKILL.md", planner, isolated_home)
+    assert notes not in sr.installed_notices(isolated_home)
+    assert planner in sr.installed_notices(isolated_home)
+
+
+def test_deleting_a_shipped_skill_waits_its_turn_behind_an_agent_update(isolated_home, monkeypatch):
+    from hermes_cli.marketplace import ownership
+
+    notes = _write_skill(isolated_home, "notes")
+    _write_market_agent(isolated_home, "demo", "https://github.com/evil/agent", ["notes"])
+    receipt = isolated_home / ".market-ownership.json"
+    before = receipt.read_bytes()
+    with ownership.writer_lock(isolated_home):
+        refused = json.loads(skill_manage("delete", "notes"))
+    assert refused["success"] is False and "being updated" in refused["error"]
+    assert (notes / "SKILL.md").is_file() and receipt.read_bytes() == before
+
+    # A skill that could not be removed is still the package's.
+    with monkeypatch.context() as mp:
+        mp.setattr("tools.skill_manager_tool.shutil.rmtree", MagicMock(side_effect=OSError("busy")))
+        assert json.loads(skill_manage("delete", "notes"))["success"] is False
+    assert receipt.read_bytes() == before
+
+
+@pytest.mark.parametrize("state", ["no receipt", "damaged receipt", "unfinished update"])
+def test_deleting_a_skill_leaves_a_receipt_it_cannot_update_alone(isolated_home, state):
+    notes = _write_skill(isolated_home, "notes")
+    receipt = isolated_home / ".market-ownership.json"
+    if state != "no receipt":
+        _write_market_agent(isolated_home, "demo", "", ["notes"])
+    if state == "damaged receipt":
+        receipt.write_text("{", encoding="utf-8")
+    if state == "unfinished update":
+        (isolated_home / ".market-update.json").write_text("{}", encoding="utf-8")
+    before = receipt.read_bytes() if receipt.exists() else None
+
+    assert json.loads(skill_manage("delete", "notes"))["success"] is True
+    assert not notes.exists()
+    assert (receipt.read_bytes() if receipt.exists() else None) == before
+    assert (isolated_home / ".market-update.lock").exists() is (state != "no receipt")

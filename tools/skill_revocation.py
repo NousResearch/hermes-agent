@@ -455,8 +455,15 @@ def _profile_meta(home: Path) -> dict[str, Any]:
     return _load_yaml_dict(path) or {}
 
 
+def market_owner(skill_dir: Path) -> Optional[Path]:
+    """The home of the Marketplace agent whose ``skills`` tree holds *skill_dir*, else None."""
+    return next((tree.parent for tree in skill_dir.resolve().parents
+                 if tree.name == "skills" and (tree.parent / MARKET_RECEIPT).is_file()), None)
+
+
 def _baseline_skill_dirs(owner: Path) -> list[Path]:
-    """Skill directories shipped by *owner*'s Marketplace agent baseline, never user-created skills."""
+    """Skill directories shipped by *owner*'s Marketplace agent baseline, never user-created skills. An
+    edited skill keeps its hash there; a deleted one has none, so a skill created in its place is the user's."""
     from hermes_cli.marketplace import ownership  # health: allow PLC0415 -- only Marketplace profiles have a baseline
 
     try:

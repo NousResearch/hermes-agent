@@ -58,3 +58,30 @@ async def test_failed_redispatch_does_not_rehold_an_accepted_event():
 
     assert dispatched == ["accepted"]
     assert held == [("next", "redispatch-failed")]
+
+
+@pytest.mark.asyncio
+async def test_message_held_through_a_failed_replay_goes_out_after_the_next_good_handoff():
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="test-token"))
+    failures, delivered = [1, 1], []  # the flush, then its one immediate replay
+
+    async def handle(ev):
+        if ev.text == "first" and failures:
+            failures.pop()
+            raise RuntimeError("can't start new thread")
+        ev._gateway_accepted = True
+        delivered.append(ev.text)
+
+    async def flush(text):
+        await adapter._flush_buffered({"k": _event(text)}, {}, "k", 0, "text", pause=lambda _: asyncio.sleep(0))
+
+    adapter.handle_message, adapter._should_drop_delayed_delivery = handle, lambda: False
+    with pytest.raises(RuntimeError):
+        await flush("first")
+    await adapter._held_inbound_redispatch_task
+    assert delivered == []
+    await flush("second")
+    await adapter._held_inbound_redispatch_task
+    assert delivered == ["second", "first"]

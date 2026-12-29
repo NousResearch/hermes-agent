@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Block a PR that puts a plugin-catalog entry at a trusted tier until a named maintainer approves.
+"""Block a PR that grants or retires trust in a plugin-catalog entry until a named maintainer approves.
 
 ``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
-may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants that trust: adds
-an entry at a trusted tier, moves an entry onto one, changes the ``name``, ``repo`` or ``subdir`` of an
-entry at a trusted tier (also while moving it off that tier), sets or changes ``default`` (``true`` or a
-version spec like ``">=0.24.0"``), changes ``platforms``, ``requires_hermes`` or ``category`` on an entry
-with ``default`` on (they decide which homes install it, and when), takes a plugin off ``removed.yaml``,
+may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants or retires that trust:
+adds an entry at a trusted tier, moves an entry onto, off or between them, deletes a trusted entry or
+renames its file (installs follow an entry by name, and either frees the name), changes the ``name``,
+``repo`` or ``subdir`` of a trusted entry, sets or changes ``default`` (``true`` or a version spec like
+``">=0.24.0"``), changes ``platforms``, ``requires_hermes`` or ``category`` on an entry with ``default``
+on (they decide which homes install it, and when), takes a plugin off ``removed.yaml``,
 or touches a catalog YAML file whose path is not all lower case (a checkout that ignores letter case writes
 ``Plugin-Catalog/removed.yaml`` over the real list). The same holds
 for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
 that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
 list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
 named approver makes it. Pin bumps and other edits of an
-entry already at its tier, dropping a ``default`` and a move off a trusted tier that keeps the source do
-not, nor does adding a ``removed.yaml`` row or spelling a listed repo another way. A rename counts as a
-new entry. An entry or a ``removed.yaml`` that cannot be read, before or after the change, or a PR file
-list GitHub truncated, is gated (fail closed).
+entry already at its tier, dropping a ``default``, and deleting, renaming or otherwise editing a
+``community`` entry do not, nor does adding a ``removed.yaml`` row or spelling a listed repo another way.
+A rename counts as a deleted entry and a new one, whatever its content. An entry or a ``removed.yaml``
+that cannot be read, before or after the change, or a PR file list GitHub truncated, is gated (fail closed).
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
 into the default branch with that head, and is judged across all of them (``verdict``). It is posted by
@@ -129,17 +130,20 @@ def _changed(before: dict, new: dict, *keys: str) -> bool:
     return any((before.get(key) or missing.get(key)) != (new.get(key) or missing.get(key)) for key in keys)
 
 
-def _grant(old: dict | str | None, new: dict | str) -> str | None:
-    """What trust the change grants: a move onto a trusted tier, a trusted entry pointed at another
-    source, ``default`` (installed in every home) set or changed, or a default entry's reach changed.
-    None when it grants none."""
+def _grant(old: dict | str | None, new: dict | str | None) -> str | None:
+    """What trust the change grants or retires: a move onto, off or between the trusted tiers, a trusted
+    entry gone from its path (``new`` is None) or pointed at another source, ``default`` (installed in
+    every home) set or changed, or a default entry's reach changed. None when it does none of these."""
     if isinstance(old, str) or isinstance(new, str):
         return f"{_UNREADABLE} entry"
     before = old or {}
-    tier, old_tier = str(new.get("tier", "community")), before.get("tier", "community")
-    if tier in TRUSTED_TIERS and (tier != old_tier or not before):
+    old_tier = str(before.get("tier") or "community")
+    # Installs follow an entry by name, so one that had a trusted tier does not give its name up freely.
+    if new is None:
+        return f"{old_tier} entry deleted or renamed away" if old_tier in TRUSTED_TIERS else None
+    tier = str(new.get("tier") or "community")
+    if tier != old_tier and (tier in TRUSTED_TIERS or old_tier in TRUSTED_TIERS):
         return f"{old_tier if before else 'new entry'} -> {tier}"
-    # Judged by the tier it had: installs follow the entry by name, whatever its tier becomes.
     if old_tier in TRUSTED_TIERS and _changed(before, new, "name", "repo", "subdir"):
         return f"{old_tier} entry points at another name, repo or subdir"
     default = new.get("default")
@@ -211,7 +215,8 @@ MAX_ENTRIES_READ = 300
 
 
 def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
-    """``path: grant`` for each entry the PR grants trust to (``_grant``) or takes off the removal list."""
+    """``path: what`` for each entry whose trust the PR grants or retires (``_grant``) or that it takes
+    off the removal list."""
     head = pr["head"]["sha"]
     compare = _get(fetch, f"/repos/{repo}/compare/{pr['base']['sha']}...{head}")
     base = compare["merge_base_commit"]["sha"]
@@ -220,7 +225,7 @@ def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     # read as ungated, so an incomplete list is gated as a whole (fail closed).
     gated = [] if len(files) >= pr["changed_files"] else [
         f"the PR file list stops at {len(files)} of {pr['changed_files']} files"]
-    touched = {path for c in files for path in (c["filename"], c.get("previous_filename")) if path}
+    touched = dict.fromkeys(path for c in files for path in (c["filename"], c.get("previous_filename")) if path)
     # A checkout that ignores letter case writes another spelling over the real file, whatever it says.
     gated += [f"{path}: catalog file paths are lower case" for path in sorted(touched)
               if _is_entry(path) and path != path.lower()]
@@ -230,14 +235,13 @@ def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
             gated.append(f"{_REMOVED_LIST}: {_UNREADABLE} before the change")
         lifted = _blocked(listed) - _blocked(_entry(fetch, repo, _REMOVED_LIST, head))
         gated += [f"{_REMOVED_LIST}: no longer blocks {item}" for item in sorted(lifted)]
-    entries = [c["filename"] for c in files if c["status"] != "removed" and _is_entry(c["filename"])]
+    entries = [path for path in touched if _is_entry(path)]  # a rename is read at both of its paths
     # Each entry costs two API reads from the repository's shared hourly budget; a PR changing
     # more is gated as a whole rather than read (fail closed, bounded cost).
     if len(entries) > MAX_ENTRIES_READ:
         return gated + [f"{len(entries)} catalog entries changed (over {MAX_ENTRIES_READ} are not read)"]
     for path in entries:
-        new = _entry(fetch, repo, path, head)
-        grant = None if new is None else _grant(_entry(fetch, repo, path, base), new)
+        grant = _grant(_entry(fetch, repo, path, base), _entry(fetch, repo, path, head))
         if grant:
             gated.append(f"{path}: {grant}")
     return gated
@@ -273,7 +277,8 @@ def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
         # Paths are PR-controlled; printed plainly, never inside a workflow command.
         print(f"{judged[0]['head']['sha']} trusted tier: {line}")
     if not gated:
-        return "success", "No catalog change here needs a named approval"
+        return "success", ("No catalog change needs a named approval (tier, source, deletion, rename, default, "
+                           "removed.yaml, reviewed findings, path case)")
     approvers = sorted({name for pr in judged for name in
                         approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
                                     pr["head"]["sha"])})

@@ -499,6 +499,7 @@ export interface MessagingCatalogPlatform {
   blocked: string
   blocked_reason: string
   disclosure: string
+  disclosure_more?: string
   /** The one command that installs it into this profile from a terminal. */
   install_command: string
   name: string
@@ -766,11 +767,14 @@ export interface SessionInfo {
    *  survive a refresh (#113273). Undefined against older backends; treat
    *  as visible. */
   hidden?: boolean
-  /** Derived read state (backend watermark: `last_read_at` vs `last_active`,
+  /** Derived read state (backend watermark: `last_read_at` vs the newest message,
    *  see `session_unread` in persistence/sqlite/conversation/_store/sessions.py). True when the conversation was
    *  explicitly marked unread or a response arrived after it was last read.
    *  Undefined against a backend predating the flag; treat as read. */
   unread?: boolean
+  /** The watermark itself, shared by every device: null = never tracked (reads as read), 0 = marked
+   *  unread by hand. Undefined against a backend that does not send it. */
+  last_read_at?: null | number
   preview: null | string
   source: null | string
   started_at: number
@@ -897,6 +901,8 @@ export interface SessionMessage {
   archived_truncated?: boolean
   /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
   active?: boolean | number
+  /** Client-derived (`asSnapshotRow`): a compacted row or one of a rotated ancestor segment: never a rewind target. */
+  archived?: boolean
   compacted?: boolean | number
   session_id?: string
   message_uid?: string | null
@@ -918,6 +924,8 @@ export interface SessionMessagesResponse {
    *  request named none). Absent on backends that predate the field. */
   profile?: string
   messages: SessionMessage[]
+  /** Read contracts the serving backend honours (`session-history-reads-v1`); absent on an older one. */
+  capabilities?: string[]
   pagination?: {
     has_more?: boolean
     limit: number
@@ -1018,6 +1026,8 @@ export interface SessionResumeResult {
 
 export interface SessionRuntimeInfo {
   stored_session_id?: string
+  /** No agent is bound yet: the backend answered from the stored row (see `usage`). */
+  lazy?: boolean
   pending_submissions?: unknown
   /** Canonical snapshot only: a Stop held the queued rows (`session.interrupt` `hold_queue`). */
   queue_held?: boolean

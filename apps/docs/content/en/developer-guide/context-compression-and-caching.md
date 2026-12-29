@@ -3,7 +3,7 @@
 Hermes Agent uses a dual compression system and Anthropic prompt caching to
 manage context window usage efficiently across long conversations.
 
-Source files: `agent/context_engine.py` (ABC), `agent/context_compressor.py` (default engine),
+Source files: `agent/context_engine.py` (ABC), `agent/compaction/context_compressor.py` (default engine),
 `agent/prompt_caching.py`, `gateway/run_turn_hygiene.py` (session hygiene), `agent/compaction/turn/runtime_bridge.py` (search for `_compress_context`)
 
 
@@ -100,7 +100,7 @@ in long gateway sessions.
 
 ### 2. Agent ContextCompressor (50% threshold, configurable)
 
-Located in `agent/context_compressor.py`. This is the **primary compression
+Located in `agent/compaction/context_compressor.py`. This is the **primary compression
 system** that runs inside the agent's tool loop with access to accurate,
 API-reported token counts.
 
@@ -269,6 +269,22 @@ text, the focus topic or error messages.
   `aux_fallback_main` (the summary model failed and the main model wrote it),
   `deterministic_fallback` (static anchors summary; `items_dropped` counts the
   replaced messages), `provider` (Codex) or `none`.
+- `summary_output_chars` measures the augmented body from a successful
+  summary call or the prepared body adopted by the attempt. It uses Python
+  string length (Unicode code points, rather than bytes or tokens). The
+  measurement precedes handoff framing and any commit-time salvage trimming,
+  so the final persisted handoff or the summary the session carries can
+  differ in size.
+  - The field is `null` when the record retains the attempt's compressor
+    telemetry and no successful or adopted body was measured, as with a
+    deterministic fallback that reaches the transcript.
+  - The field is omitted from records that bypass the compressor or lack
+    telemetry owned by this attempt. It is also omitted when the attempt
+    did not commit and did not rewrite history, including refused, blocked,
+    aborted or rolled-back attempts that leave history unchanged. A split
+    failure after the rewrite can still report the measurement.
+  - A numeric `0` denotes a measured empty body. It differs from `null`
+    and from an omitted field.
 - `messages_before` / `messages_after` and `tokens_before` / `tokens_after` /
   `tokens_reclaimed` describe the transcript that crossed the commit boundary,
   including retained `/compress here N` tail rows and boundary anchors.
@@ -334,7 +350,7 @@ auxiliary:
 | `codex_gpt55_autoraise_notice` | `true` | bool | Show the one-time Codex gpt-5.5 autoraise notice. Set `false` to keep the 85% autoraise but suppress the banner |
 | `codex_app_server_auto` | `native` | `native`, `hermes`, `off` | Thread-compaction mode for Codex app-server sessions (see below) |
 | `codex_responses_native` | `auto` | `auto`, `true`, `false` | Request server-side compaction automatically on official Codex OAuth. `true` also enables other eligible Responses routes, `false` disables it. Local compression remains available as a fallback. |
-| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
+| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. With `null` on the ChatGPT Codex subscription, Hermes requests the server checkpoint itself when the local trigger is reached, and the server's own trigger sits halfway between that and the full window as a safety net; on other routes `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction or plain `/compress` when it still covers the same messages (see below) |
 
 Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/compaction/attempt.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/compaction/modes/prepared.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
@@ -422,7 +438,7 @@ Resolution rules:
   (e.g. `0.80`) wins.
 
 Plugin context engines can reuse the same resolution logic via
-`from agent.context_compressor import resolve_model_threshold`; engines that
+`from agent.compaction.context_compressor import resolve_model_threshold`; engines that
 override `update_model()` own their own compaction policy and may ignore the
 map.
 
@@ -708,6 +724,34 @@ new progress is added, and obsolete information is removed.
 The `_previous_summary` field on the compressor instance stores the last summary
 text for this purpose. A deterministic fallback summary is stored there too, since
 it is the handoff the transcript now carries.
+
+In `lean` tail mode the summary's three code-built sections (the anchor index, the
+verbatim user messages and the Context Recovery note) stay with code. The previous
+summary reaches the summarizer without them, a copy the summarizer writes anyway is
+dropped, and every compaction rebuilds all three from the region it compacts plus
+two things carried from the previous summary:
+
+- **Anchors**, as entries (category, exact value, count). The counts seed the
+  ranking, so a frequent identifier is not evicted by one-offs when a category is
+  full. Carried values are never re-scanned as text. Each error has an
+  `error: <value>` line of its own, because an error message may contain the `, `
+  that separates the values of other categories. The 7,000-character budget is
+  spent per entry: first each category's top entry, then the rest. A large category
+  never removes itself or the categories after it.
+- **The oldest quote** (the opening brief). It renders under
+  `[SENT BEFORE AN EARLIER SUMMARY]`, so any later change the narrative records
+  wins over it. Other earlier asks are carried by the narrative, so the quotes stay
+  as large as the region's own.
+
+None of the sections grows with the number of compactions, and the region's own
+user messages are always quoted. The oldest quoted message with something to
+quote (an image-only message does not count) has its room reserved first, and may
+use up to half of the 24,000-character quote budget instead of the 4,000-character
+per-message cap. Since the budget can drop a correction that sits between the
+brief and the newest asks, the section's note says the quotes are selective and
+that later changes recorded above take precedence. The update prompt asks the
+summarizer to condense older detail toward the same target a fresh summary has;
+the model-written body is still hard-capped at twice that target.
 
 ### Rapid-refill pause
 

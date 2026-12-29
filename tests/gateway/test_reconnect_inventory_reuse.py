@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.compaction.context_compressor import ContextCompressor
+
 from tests.module_clock import install_module_clock
 
 
@@ -318,7 +320,7 @@ async def test_inventory_cache_invalidates_on_config_registry_check_fn_or_agent_
             tools=[{"function": {"name": "terminal"}}],
             enabled_toolsets=["terminal"],
             _cached_system_prompt="sys",
-            context_compressor=SimpleNamespace(context_length=64000),
+            context_compressor=ContextCompressor(model="gpt-5.4", config_context_length=64000, quiet_mode=True),
         )
         runner._cached_agent_for = lambda route: agent
         warm_info = await _rpc(conn, "session.info", session_id=sid)

@@ -8,7 +8,7 @@
  *   names the file must have run on this computer (`device: "user"`), and the file must be here.
  */
 
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, withoutLineReference } from '@hermes/shared'
 
 import { sessionFileOwnerScope } from '@/api/client'
 import { ranOnUserDevice } from '@/components/assistant-ui/tool/user-device-badge'
@@ -161,7 +161,8 @@ export function calledOnUserDevice(calls: readonly ToolCallLike[], path: string)
     return false
   }
 
-  const target = spellings(nativePath(path))
+  // The agent links `main.py:42`; its calls name `main.py`.
+  const target = spellings(nativePath(withoutLineReference(path) ?? path))
   const name = target.needles[0]?.split('/').pop() ?? ''
   let namedHere = false
 

@@ -14,6 +14,7 @@ from typing import Any, Dict, Mapping, Tuple
 from urllib.parse import urlsplit
 
 from agent.skill_utils import yaml_load
+from utils.files import read_regular_text
 from hermes_platform.declaration import Declaration, parse_declaration
 
 _HERMES_EXTENSION = "com.nousresearch.hermes"
@@ -220,7 +221,7 @@ def _str_map(value: object) -> bool:
 
 def _read_json_object(path: Path, *, label: str) -> dict:
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = json.loads(read_regular_text(path))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise AgentPluginError(f"{label} is not valid readable JSON: {exc}") from exc
     if not isinstance(value, dict):
@@ -278,14 +279,21 @@ def _valid_skill_frontmatter(frontmatter: Mapping[str, Any], directory_name: str
             return "compatibility must be a string of 1 to 500 characters"
     if "metadata" in frontmatter and not _str_map(frontmatter["metadata"]):
         return "metadata must map string keys to string values"
-    if "allowed-tools" in frontmatter and not isinstance(frontmatter["allowed-tools"], str):
-        return "allowed-tools must be a string"
+    if "allowed-tools" in frontmatter:
+        # The Agent Skills spec text says "space-separated string", but Claude Code, Copilot and
+        # most other hosts also accept a YAML list (agentskills/agentskills#515 / PR #573), and
+        # skills-ref itself does not type-check the field. Hermes never enforces allowed-tools,
+        # so accept both shapes rather than silently dropping list-form skills.
+        allowed_tools = frontmatter["allowed-tools"]
+        if not isinstance(allowed_tools, str) and not (
+                isinstance(allowed_tools, list) and _all_str(allowed_tools)):
+            return "allowed-tools must be a string or a YAML list of strings"
     return None
 
 
 def _parse_skill_frontmatter(skill_md: Path) -> dict:
     """Read SKILL.md and return its YAML frontmatter object; raises ValueError/OSError/UnicodeError."""
-    content = skill_md.read_text(encoding="utf-8-sig").lstrip("\ufeff")
+    content = read_regular_text(skill_md).lstrip("\ufeff")
     if not content.startswith("---"):
         raise ValueError("missing YAML frontmatter")
     end_match = re.search(r"\n---\s*\n", content[3:])

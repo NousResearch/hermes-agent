@@ -8,6 +8,7 @@ import { runAppInstallerChecker } from '../appinstaller-checker'
 
 import { AppInstallerStrategy, type AppInstallerStrategyDeps, createChannelAppInstallerStrategy } from './app-installer'
 import type { ChannelTarget } from './channel'
+import { resolveChannelReleaseTag } from './channel-release-tag'
 import { verifyPreparedChannelInstaller } from './channel-windows-host'
 import { checkLightPackage } from './light-app-installer'
 import { readAppInstallerMainEntry, stageMsixPackage, stageMsixScript } from './msix-stage'
@@ -25,9 +26,11 @@ export interface AppInstallerClientDeps {
   resourcesPath: string
   appVersion: string
   log: (message: string) => void
+  activeWork?: AppInstallerStrategyDeps['activeWork']
   teardownBundledBackend: () => void | Promise<void>
   restoreBundledBackend: () => Promise<void>
   emitUpdateProgress: AppInstallerStrategyDeps['emitUpdateProgress']
+  resolveReleaseTag?: AppInstallerStrategyDeps['resolveReleaseTag']
 }
 
 /** Full Desktop asks winrt through its bundled Python. */
@@ -74,6 +77,15 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
 
           return entry.version || null
         },
+    resolveReleaseTag: target
+      ? undefined
+      : (deps.resolveReleaseTag ??
+        (windowsVersion =>
+          resolveChannelReleaseTag({
+            channel: deps.channel,
+            windowsVersion,
+            publicBase: deps.feedBaseUrl || undefined
+          }))),
     stagePackage: target
       ? undefined
       : (descriptorFile, descriptorUrl, onProgress) =>
@@ -85,6 +97,7 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
             onProgress,
             log: deps.log
           }),
+    activeWork: deps.activeWork,
     teardownBundledBackend: deps.teardownBundledBackend,
     restoreBundledBackend: deps.restoreBundledBackend,
     emitUpdateProgress: deps.emitUpdateProgress,

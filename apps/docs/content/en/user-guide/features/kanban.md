@@ -59,8 +59,15 @@ CLI `show --json` and `kanban_show` expose the persisted contract.
 The shared `complete_task` boundary covers worker tools, CLI, review approval and
 dashboard completion. It reads classic branch protection and active ruleset
 required contexts, paginates exact-head check runs and legacy statuses, then
-re-reads the PR head/base. Optional failed/skipped telemetry does not veto accepted
-required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
+re-reads the PR head/base. When a required check ran more than once on that head
+(a rerun, or a workflow re-triggered under `cancel-in-progress`), only the newest
+run of the same workflow and trigger counts, so a cancelled earlier attempt never
+vetoes its green rerun and a queued rerun keeps the card pending. Checks with the
+same name from different workflows must all pass, and when `gh` cannot read which
+workflow a run belongs to (Actions read access), every run counts. A required gate job that failed only
+because its run was cancelled (its check suite concluded `cancelled`) also reads
+as pending until the replacement run reports. Optional failed/skipped telemetry does not
+veto accepted required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
 neutral **required** evidence cannot complete the card. Neither can zero-run
 acceptance, unreadable policy or GitHub API failures. A repository without required
 checks needs a local-only contract. `gh` must be authenticated with read access to
@@ -1130,7 +1137,7 @@ The resulting graph is committed atomically: dispatchers and dashboard readers s
 
 ## `/kanban` slash command [#kanban-slash-command]
 
-Every `hermes kanban <action>` verb is also reachable as `/kanban <action>` — from inside an interactive `hermes chat` session **and** from any gateway platform (Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Mattermost, email, SMS). Both surfaces call the exact same `hermes_cli.kanban.run_slash()` entry point that reuses the `hermes kanban` argparse tree, so the argument surface, flags, and output format are identical across CLI, `/kanban`, and `hermes kanban`. You don't have to leave the chat to drive the board.
+Every `hermes kanban <action>` verb is also reachable as `/kanban <action>` — from inside an interactive `hermes chat` session **and** from any gateway platform (Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Mattermost, email, SMS). Both surfaces call the exact same `hermes_cli.kanban.run_slash()` entry point that reuses the `hermes kanban` argparse tree, so the argument surface, flags, and output format are identical across CLI, `/kanban`, and `hermes kanban`. The one exception: on a platform with an admin list, a non-admin who holds `kanban` does not get the forms that use files or processes on the machine running Hermes, `dispatch` among them, and cannot have files attached (see [Admins vs Regular Users](../messaging/index.md#admins-vs-regular-users)). You don't have to leave the chat to drive the board.
 
 ```
 /kanban list

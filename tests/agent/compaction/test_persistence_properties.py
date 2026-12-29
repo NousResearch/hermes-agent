@@ -218,7 +218,7 @@ class _Records(logging.Handler):
 @given(st.lists(st.sampled_from(["prune", "micro", "native", "summary"]), max_size=12))
 def test_checkpoint_gate_counts_every_suppression_and_warns_once_per_authority(calls: list[str]) -> None:
     authorities = [f"property-authority-{name}" for name in calls]
-    agent = SimpleNamespace()
+    agent = SimpleNamespace(_checkpoint_gate_suppression_count=0)
     handler = _Records()
     logger = logging.getLogger("agent.compaction.conversation_compression")
     logger.addHandler(handler)

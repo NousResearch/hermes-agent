@@ -1,14 +1,16 @@
 import json
 import logging
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.conversation_compression import _emit_aborted_attempt_telemetry, compress_context
-from agent.context_compressor import ContextCompressor
-from tests.fakes.fake_llm_provider import Text
+from agent.compaction.context_compressor import ContextCompressor
+from tests.fakes.fake_llm_provider import Error, Text
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
 
@@ -18,7 +20,7 @@ class _TodoStore:
         return ""
 
 
-class _Agent:
+class _Agent(CompactionHostDefaults):
     def __init__(self, compressor):
         self.context_compressor = compressor
         self.session_id = "session-telemetry-test"
@@ -27,11 +29,18 @@ class _Agent:
         self.provider = "test-provider"
         self.tools = []
         self._compression_feasibility_checked = True
+        self._compression_feasibility_route = None
         self.compression_in_place = False
         self._memory_manager = None
         self._session_db = None
         self._todo_store = _TodoStore()
         self._cached_system_prompt = None
+        # Always set on a real AIAgent (agent_init); the rest come from CompactionHostDefaults like AIAgent's.
+        self._hard_interrupt_requested = threading.Event()
+        self.api_mode = "chat_completions"
+        self.compression_checkpoint_required = False
+        self._persist_disabled = False
+        self._persist_user_message_idx = None
 
     def _emit_status(self, _message):
         pass
@@ -45,7 +54,7 @@ class _Agent:
     def _build_system_prompt(self, system_message):
         return system_message
 
-    def commit_memory_session(self, _messages):
+    def flush_memory_session(self, _messages):
         pass
 
 
@@ -147,6 +156,7 @@ def test_aux_call_telemetry_records_durations_without_content(caplog, fake_llm):
 
     payload = _extract_telemetry(caplog)
     assert payload["aux_prompt_tokens"] is not None
+    assert payload["summary_output_chars"] == len(compressor._previous_summary)
     # Current main intentionally omits max_tokens from the aux summary call
     # (the summary budget is prompt-level guidance only), so no output
     # reservation is recorded.
@@ -158,6 +168,65 @@ def test_aux_call_telemetry_records_durations_without_content(caplog, fake_llm):
     raw_log = json.dumps(payload)
     assert "TOPSECRET_TRANSCRIPT_TEXT" not in raw_log
     assert "SANITIZED SUMMARY" not in raw_log
+
+
+def test_summary_output_chars_tracks_each_augmented_body_then_resets(fake_llm):
+    compressor = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+    compressor.tail_token_budget = 10
+    compressor._session_id = "telemetry"
+    messages = _messages("inspect agent/example.py")
+    attempts = []
+    for raw in ("First 摘要🙂é", "Second summary with more detail"):
+        fake_llm.push_aux(Text(raw))
+        messages = compressor.compress(messages, force=True)
+        body = compressor._previous_summary
+        assert raw in body and "agent/example.py" in body and "session_search(" in body
+        assert any(compressor._with_summary_prefix(body) in m["content"] for m in messages)
+        if raw.startswith("First"):
+            assert len(body.encode("utf-8")) > len(body)
+        attempts.append((compressor._last_compression_telemetry, len(body)))
+        messages.extend(_messages()[1:])
+
+    fake_llm.set_aux_responder(lambda _req: Error(404, "model not found"))
+    compressor.compress(messages, force=True)
+    assert compressor._last_summary_fallback_used
+    assert compressor._last_compression_telemetry["summary_output_chars"] is None
+    for telemetry, size in attempts:
+        assert telemetry["summary_output_chars"] == size
+        assert "摘要" not in json.dumps(telemetry, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    "status,rewritten,body,newer_attempt,expected",
+    [
+        ("aborted", False, "prepared", False, "omitted"),
+        ("aborted", True, "prepared", False, 8),
+        ("committed", True, "", False, 0),
+        ("committed", True, None, False, None),
+        ("committed", True, "prepared", True, "omitted"),
+    ],
+    ids=["rollback", "split-failure", "zero", "null", "owner-changed"],
+)
+def test_summary_output_size_follows_attempt_publication(caplog, status, rewritten, body, newer_attempt, expected):
+    from agent.compaction.ui.telemetry import _emit_compression_attempt_telemetry
+
+    compressor = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+    attempt = compressor._begin_compression_telemetry(current_tokens=75_000)
+    seed = {"attempt_id": attempt["attempt_id"], "session_id": attempt["session_id"]}
+    if body is not None:
+        compressor._record_summary_success(body)
+    if newer_attempt:
+        compressor._begin_compression_telemetry(current_tokens=75_000)
+        compressor._record_summary_success("newer body")
+    with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
+        _emit_compression_attempt_telemetry(
+            _Agent(compressor), started_at=time.monotonic(), commit_status=status,
+            split_status="failed_not_indexed" if status == "aborted" and rewritten else "not_applicable",
+            attempt_seed=seed, history_rewritten=rewritten,
+        )
+    payload = _extract_telemetry(caplog)
+    assert payload["attempt_id"] == seed["attempt_id"]
+    assert payload.get("summary_output_chars", "omitted") == expected
 
 
 def test_aux_call_telemetry_records_content_free_phase_timings():
@@ -278,9 +347,8 @@ def test_generic_caller_verdicts_defer_to_the_recorded_failure_class(caplog, mon
 
     recorded, attempt_id = recorded if isinstance(recorded, tuple) else (recorded, "this-attempt")
     monkeypatch.setattr(shared_metrics_events, "finish_compression_attempt", lambda *_args, **_kwargs: None)
-    compressor = SimpleNamespace(
-        _last_compression_telemetry={"failure_class": recorded, "attempt_id": attempt_id}, context_length=100_000,
-    )
+    compressor = ContextCompressor(model="gpt-test", config_context_length=100_000, quiet_mode=True)
+    compressor._last_compression_telemetry = {"failure_class": recorded, "attempt_id": attempt_id}
     agent = SimpleNamespace(
         context_compressor=compressor, session_id="session-telemetry-test", _compression_attempt_id="this-attempt",
     )

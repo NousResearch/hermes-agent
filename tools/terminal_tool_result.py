@@ -180,6 +180,21 @@ def _truncate_head_tail(output: str, hide=None, at_least: int = 0) -> str:
     return truncate_middle(output, max(get_max_bytes(), at_least), hide or redact_terminal_output)
 
 
+def _error_json(error: str, *, exit_code: int = -1, status: Optional[str] = None, **extra) -> str:
+    """The terminal error envelope: ``output``/``exit_code``/``error`` (+ ``status``, extras)."""
+    body: dict[str, Any] = {"output": "", "exit_code": exit_code, "error": error}
+    if status is not None:
+        body["status"] = status
+    body.update(extra)
+    return json.dumps(body, ensure_ascii=False)
+
+
+def _stopped_before_start() -> str:
+    """Result for an approved command that an explicit stop reached before it started."""
+    return _error_json("The command did not run: a stop was requested before it started.",
+                       exit_code=130, status="interrupted", executed=False)
+
+
 def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Optional[str]:
     """Recovery hints for well-known failure shapes (tools/terminal_hints.py);
     on rc=0, warn when a pipeline tail / `|| echo` may mask an upstream
@@ -193,7 +208,7 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[str, Any]], bool]:
+def _redact_spill_file(path, total_chars, hide, after="", capped: bool = False) -> tuple[list[tuple[str, Any]], bool]:
     """``(result fields, whether the whole output holds no secret)``. The spill handle
     lets the model read the omitted middle instead of
     re-running. The collector wrote it raw; redact it with the same pass so no
@@ -218,6 +233,15 @@ def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[st
     if not to_agent_visible_cache_path(path, host_spill=True):
         return [("output_total_chars", total_chars), ("truncation_note",
                 "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")], clean
+    if capped:
+        # The spill file hit its hard cap (or an I/O failure truncated it):
+        # it holds only a prefix of the stream, not the full output (#109757).
+        note = ("Output exceeded the capture window and the saved spill file hit its "
+                f"hard cap, so it holds only a capped prefix of the {total_chars:,}-char "
+                f"stream: {path} — treat it as partial output when searching it with "
+                "search_files or paging it with read_file.")
+        return [("output_total_chars", total_chars), ("full_output_path", path),
+                ("full_output_capped", True), ("truncation_note", note)], clean
     note = ("Output exceeded the capture window (head+tail shown). "
             f"Full output ({total_chars:,} chars) saved to {path} — search it with "
             "search_files or page it with read_file instead of re-running the command.")
@@ -298,7 +322,8 @@ def finalize_foreground_result(
     returncode = result.get("returncode", 0)
     # The capture window cut the raw output; what is left of a secret at a cut no longer looks like one.
     spill_fields, no_secret = _redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), hide,
-                                                 result["cut"].after_spill if result.get("cut") else "")
+                                                 result["cut"].after_spill if result.get("cut") else "",
+                                                 capped=bool(result.get("full_output_capped")))
     cut_length = 0
     if (cut := result.get("cut")) and not no_secret:
         output = cut.sealed(output, hide)

@@ -268,6 +268,8 @@ class HostRuntime:
         self.release_callbacks: dict[str, list[Callable[[], Any]]] = {}
         # Unloaded loads Hermes still holds an object of, with what ends them once it lets go of the last one.
         self.retired: dict[tuple[str, Optional[int]], list[Callable[[], Any]]] = {}
+        # Callables of unloaded loads that a forced reload still delivers, until it ends (``op_drop_stopped``).
+        self.kept: set[int] = set()
         self.modules: dict[str, str] = {}
         self.loads: dict[str, Optional[int]] = {}  # plugin_key -> its current load, as Hermes numbered it
         self.abandoned_loads: set[tuple[str, Optional[int]]] = set()  # loads Hermes stopped waiting for
@@ -727,12 +729,18 @@ class HostRuntime:
                     self.owners[ref] = (owner[0], None)
         return self._end_released_loads()
 
-    def op_drop_stopped(self, _params: dict[str, Any]) -> list[tuple[str, Optional[int]]]:
+    def op_drop_stopped(self, params: dict[str, Any]) -> list[tuple[str, Optional[int]]]:
         """A plugin that did not come back after its unload is disabled or removed: only a sandbox, whose command
-        may still run, and a chat transport, which is about to be disconnected, stay usable."""
+        may still run, and a chat transport, which is about to be disconnected, stay usable. ``kept``: the reload
+        has ended, so the callables it kept go too."""
         with self._lock:
+            if params.get("kept"):
+                for ref in self.kept:
+                    self.refs.pop(ref, None)
+                    self.owners.pop(ref, None)
+                self.kept.clear()
             for ref, owner in list(self.owners.items()):
-                if owner in self.retired and owner[0] not in self.loads and (
+                if ref not in self.kept and owner in self.retired and owner[0] not in self.loads and (
                         (base := _provider_base(self.refs[ref])) is None
                         or base.__name__ not in {"HostSandbox", "PlatformAdapter"}):
                     del self.refs[ref], self.owners[ref]
@@ -742,7 +750,7 @@ class HostRuntime:
         """End each unloaded load Hermes holds no object of any more: from here its services refuse."""
         with self._lock:
             held = {owner for ref, owner in self.owners.items()
-                    if owner in self.retired and _outlives_unload(self.refs[ref])}
+                    if owner in self.retired and (ref in self.kept or _outlives_unload(self.refs[ref]))}
             ended = {owner: self.retired.pop(owner) for owner in list(self.retired) if owner not in held}
         for callbacks in ended.values():
             for callback in callbacks:
@@ -776,9 +784,13 @@ class HostRuntime:
                 errors.append(f"{type(exc).__name__}: {exc}")
         with self._lock:
             # An object, and the services it was handed, stay until Hermes drops its proxy (``op_release``): a
-            # command finishes through its sandbox, a chat stays connected. Nothing holds a callable.
+            # command finishes through its sandbox, a chat stays connected. Nothing holds a callable, except
+            # while a forced reload still delivers it (``keep``).
             for ref in [r for r, owner in self.owners.items()
                         if owner[0] == plugin_key and (owner[1] is None or not _outlives_unload(self.refs[r]))]:
+                if params.get("keep") and _provider_base(self.refs[ref]) is None:
+                    self.kept.add(ref)
+                    continue
                 self.refs.pop(ref, None)
                 self.owners.pop(ref, None)
             # A load without a current entry counts as abandoned anyway.

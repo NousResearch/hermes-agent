@@ -229,15 +229,17 @@ def test_model_seed_carries_bare_custom_tuning_beside_the_matched_entry():
     assert seed == source and claimed and "custom" not in claimed
 
 
+@pytest.mark.parametrize("provider", ["custom", "vllm", "ollama"])
 @pytest.mark.parametrize("own, carried", [(None, None), ("OWN_TOKEN", "own")])
-def test_model_seed_never_carries_another_accounts_entry(own, carried):
+def test_model_seed_never_carries_another_accounts_entry(own, carried, provider):
     providers = {"second": {"base_url": URL, "key_env": "SECOND_TOKEN"}}
     if own:
         providers["own"] = {"base_url": URL, "key_env": own}
-    model = {"provider": "custom", "default": "synthetic-model", "base_url": URL, "key_env": "OWN_TOKEN"}
+    model = {"provider": provider, "default": "synthetic-model", "base_url": URL, "key_env": "OWN_TOKEN"}
 
     seed = launch_model_seed({"model": model, "providers": providers})
 
+    assert seed["model"] == model and model["provider"] == provider
     assert list(seed.get("providers", {})) == ([carried] if carried else [])
 
 

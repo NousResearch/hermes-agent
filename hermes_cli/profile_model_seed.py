@@ -88,6 +88,8 @@ def _url_owner_path(source_cfg: dict) -> tuple | None:
     with nullcontext() if scoped else bind_profile_scope(get_hermes_home(), hydrate_secrets=False):
         cfg = _expand_env_vars({k: source_cfg[k] for k in ("model", "providers", "custom_providers")
                                 if k in source_cfg})
+        # The owner check reads the model block's key only for ``custom``, which an alias runs as.
+        cfg["model"] = {**cfg["model"], "provider": "custom"}
         owner = bare_custom_owner(cfg["model"]["base_url"], cfg)
         return _compatible_entry_path(cfg, owner[1]) if owner else None
 
@@ -216,12 +218,13 @@ _KEY_FIELDS = frozenset({"key_env", "api_key_env", "api_key", "key_cmd"})
 
 def credential_refs(block: dict, *, model: bool = False) -> dict[str, str]:
     """The fields of a model block or endpoint entry that name where its key is kept, as written.
-    Never an inline key. Only a model block's ``api`` is a credential; an entry's is its address."""
+    Never an inline key, nor a ``key_cmd``: even as ``${VAR}`` it names a command, not a key. Only a
+    model block's ``api`` is a credential; an entry's is its address."""
     refs = {}
     for key, value in block.items():
         field = _CAMEL_ALIASES.get(key, key)
         named = field in {"key_env", "api_key_env"} and isinstance(value, str) and _ENV_NAME_RE.fullmatch(value.strip())
-        if named or ((field in _KEY_FIELDS or (model and field == "api")) and _ref_name(value)):
+        if named or ((field in _KEY_FIELDS - {"key_cmd"} or (model and field == "api")) and _ref_name(value)):
             refs[key] = value
     return refs
 
@@ -232,9 +235,22 @@ def _holds_uncarried_key(block: dict, *, model: bool = False) -> bool:
                for key, value in block.items())
 
 
-def _model_key(provider: str) -> tuple[bool, str | None] | None:
+def _auto_choice(provider: str) -> str | None:
+    """The provider ``auto`` picks in the bound profile; None when it picks none or *provider* is named."""
+    from hermes_cli import auth
+
+    if provider.lower() != "auto":
+        return None
+    try:
+        return auth.resolve_provider(provider)
+    except auth.AuthError:
+        return None
+
+
+def _model_key(provider: str, chosen: str | None = None) -> tuple[bool, str | None] | None:
     """``(has a key, the variable it came from)`` for the bound profile's saved model, asked of the
-    runtime's own lookups. None when the provider signs in some other way than with a key."""
+    runtime's own lookups. None when the provider signs in some other way than with a key. *chosen*:
+    what ``auto`` picked in another profile, checked here instead of picking again."""
     from agent.secret_scope import current_secret_scope, get_secret
     from hermes_cli import auth
     from hermes_cli.config import load_config_readonly
@@ -254,7 +270,7 @@ def _model_key(provider: str) -> tuple[bool, str | None] | None:
             return False, None
         return True, next((name for name, value in (current_secret_scope() or {}).items() if value == key), None)
     try:
-        resolved = auth.resolve_provider(provider)
+        resolved = chosen or auth.resolve_provider(provider)
     except auth.AuthError:
         return None
     config = auth.PROVIDER_REGISTRY.get(resolved)
@@ -287,11 +303,12 @@ def model_key_warnings(source_cfg: dict, home: Path) -> list[str]:
         name for block in (model, *entries) for field in ("provider", *_ROUTING_FIELDS)
         if isinstance(block.get(field), str) and not (block is model and field == "api")
         for ref in _ENV_REF_RE.findall(block[field]) if (name := _env_ref_var_name(ref)))
-    launch = _model_key(provider)
+    chosen = None if model.get("base_url") else _auto_choice(provider)  # a saved URL is the route
+    launch = _model_key(provider, chosen)
     held = [name for name in names if get_secret(name)]
     with bind_profile_scope(home, hydrate_secrets=False):
         missing = [name for name in settings if not get_secret(name)]
-        ready = launch is None or (_model_key(provider) or (True, None))[0]
+        ready = launch is None or (_model_key(provider, chosen) or (True, None))[0]
     if not ready:
         has_key, variable = launch or (False, None)
         wanted = held or ([variable] if variable else names)

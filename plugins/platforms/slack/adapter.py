@@ -4826,9 +4826,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 routing_text, bot_uid, channel_id=channel_id, opens_own_session=thread_ts == ts,
                 channel_thread_followup=is_thread_reply and not is_dm,
                 addressed=is_one_to_one_dm or is_mentioned or is_command_text or force_process))
-        # React only when directly addressed; MPIMs are shared, so they need a
-        # mention like any channel.
-        if (is_one_to_one_dm or is_mentioned) and self._reactions_enabled():
+        # React when directly addressed, or with ``unmentioned_reactions`` to every message that got
+        # this far. MPIMs are shared, so they always need a mention; a reaction trigger is no message.
+        if not force_process and self._reactions_enabled() and (
+                is_one_to_one_dm or is_mentioned
+                or (channel_type != "mpim" and self._slack_unmentioned_reactions())):
             self._track_reacting_message(team_id, ts)
         # App-context is per-turn UI state: in the user message, not SessionSource (would rebuild
         # the agent per view switch and leak stale context). Inert label, never a channel body.
@@ -6554,9 +6556,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     # message needs an explicit @-mention (no auto-triggers); ignore_other_user_mentions: silent
     # when the *leading* token @-mentions someone else; thread_require_mention: thread replies
     # need an @-mention even in free-response channels; disable_dms: incoming DMs are ignored;
-    # thread_followup_silence: a bare silence marker may stand on unaddressed channel-thread replies.
+    # thread_followup_silence: a bare silence marker may stand on unaddressed channel-thread replies;
+    # unmentioned_reactions: 👀 → ✅ on every message the bot processes, not only addressed ones.
     _slack_thread_followup_silence = _extra_or_env_flag_getter(
         "thread_followup_silence", "SLACK_THREAD_FOLLOWUP_SILENCE")
+    _slack_unmentioned_reactions = _extra_or_env_flag_getter(
+        "unmentioned_reactions", "SLACK_UNMENTIONED_REACTIONS")
     _slack_strict_mention = _extra_or_env_flag_getter("strict_mention", "SLACK_STRICT_MENTION")
     _slack_ignore_other_user_mentions = _extra_or_env_flag_getter(
         "ignore_other_user_mentions", "SLACK_IGNORE_OTHER_USER_MENTIONS")
@@ -7076,6 +7081,7 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
     ("thread_require_mention", "SLACK_THREAD_REQUIRE_MENTION", "lower"), ("allow_bots", "SLACK_ALLOW_BOTS", "lower"),
     ("thread_followup_silence", "SLACK_THREAD_FOLLOWUP_SILENCE", "lower"),
     ("reactions", "SLACK_REACTIONS", "lower"), ("disable_dms", "SLACK_DISABLE_DMS", "lower"),
+    ("unmentioned_reactions", "SLACK_UNMENTIONED_REACTIONS", "lower"),
     ("free_response_channels", "SLACK_FREE_RESPONSE_CHANNELS", "csv"),
     ("require_mention_channels", "SLACK_REQUIRE_MENTION_CHANNELS", "csv"),
     ("reaction_triggers", "SLACK_REACTION_TRIGGERS", "csv"), ("reaction_trigger_target", "SLACK_REACTION_TRIGGER_TARGET", "str"),

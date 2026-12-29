@@ -693,6 +693,15 @@ slack:
   # Opt-in; default off. Env: SLACK_THREAD_FOLLOWUP_SILENCE.
   thread_followup_silence: false
 
+  # The :eyes: → :white_check_mark: reactions normally mark only @mentions
+  # and 1:1 DMs. With this on, every message the bot processes gets them:
+  # follow-ups in a thread it is part of, and messages in a
+  # free_response_channels channel. It does not change which messages the
+  # bot answers, and a message it ignores gets no reaction. Group DMs
+  # still need an @mention for a reaction.
+  # Opt-in; default off. Env: SLACK_UNMENTIONED_REACTIONS.
+  unmentioned_reactions: false
+
   # Per-channel force-mention override — the opposite direction of
   # free_response_channels. Channels listed here ALWAYS require an
   # explicit @mention, even when require_mention is false globally.
@@ -720,6 +729,7 @@ Each of these keys also has an environment variable for the agent's `.env`, and 
 | `disable_dms` | `SLACK_DISABLE_DMS` | `true` ignores 1:1 direct messages to the bot |
 | `ignored_channels` | `SLACK_IGNORED_CHANNELS` | Comma-separated channel IDs the bot never responds in |
 | `reactions` | `SLACK_REACTIONS` | `false` turns off the `:eyes:` / outcome reactions (default `true`) |
+| `unmentioned_reactions` | `SLACK_UNMENTIONED_REACTIONS` | See above; has no effect with `reactions: false` |
 
 :::tip[When to use `strict_mention`]
 Set this to `true` in busy workspaces where Slack's default "the bot remembers this thread" behavior surprises users — for example, a long tech-support thread where the bot helped at the start and you'd rather it stay silent unless explicitly pinged again. DMs and active interactive sessions are unaffected.
@@ -738,7 +748,7 @@ Slack supports both patterns: `@mention` required to start a conversation by def
 :::
 
 :::caution[Group DMs (MPIMs) are shared surfaces, not 1:1 DMs]
-A **1:1 direct message** is a private conversation with one person, so it is mention-exempt. A **group DM (MPIM / multi-person DM)** is a *shared surface* — multiple people can see and trigger the bot — so it obeys the same operator controls as a channel: `require_mention`, `strict_mention`, `free_response_channels`, and `allowed_channels` all apply, and the bot only adds `:eyes:`/`:white_check_mark:` reactions when it is actually `@mentioned`. To let the bot respond freely in a specific group DM, add its channel ID (starts with `G`) to `free_response_channels`.
+A **1:1 direct message** is a private conversation with one person, so it is mention-exempt. A **group DM (MPIM / multi-person DM)** is a *shared surface* — multiple people can see and trigger the bot — so it obeys the same operator controls as a channel: `require_mention`, `strict_mention`, `free_response_channels`, and `allowed_channels` all apply, and the bot only adds `:eyes:`/`:white_check_mark:` reactions when it is actually `@mentioned`, also with `unmentioned_reactions: true`. To let the bot respond freely in a specific group DM, add its channel ID (starts with `G`) to `free_response_channels`.
 :::
 
 #### Which mention option do I want?

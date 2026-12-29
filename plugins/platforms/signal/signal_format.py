@@ -174,3 +174,63 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
             u16_start, u16_len = _utf16_len(text[:cp_start]), _utf16_len(text[cp_start : cp_start + cp_len])
             style_strings.append(f"{u16_start}:{u16_len}:{style_type}")
     return text, style_strings
+
+
+_STYLE_MARKERS = {"BOLD": "**", "ITALIC": "*", "STRIKETHROUGH": "~~", "SPOILER": "||", "MONOSPACE": "`"}
+_MENTION = "\uFFFC"  # Signal's placeholder character for an @mention
+
+
+def signal_to_markdown(text: str, mentions: list[dict] | None, styles: list[dict] | None) -> str:
+    """Incoming body with @mentions named and text styles written as the markdown ``markdown_to_signal``
+    reads. Both kinds of range count UTF-16 code units of the original *text*, so they are applied
+    together. A slash command keeps its plain text: markers would stop it from being recognized. So does
+    a one-line message that is bold, italic or code from end to end: emphasis on everything says nothing,
+    and a "yes" or "2" must still answer a prompt. Struck or hidden text always keeps its markers."""
+    raw = text.encode("utf-16-le", "surrogatepass")
+
+    def cut(start: int, end: int) -> str:
+        return raw[2 * start : 2 * end].decode("utf-16-le", "replace")
+
+    names = {m.get("start", 0): (m.get("start", 0) + m.get("length", 1),
+                                 f"@{m.get('number') or m.get('uuid') or 'user'}")
+             for m in (mentions or []) if _MENTION in text}
+    spans: list[tuple[int, int, str]] = []
+    plain = text.replace(_MENTION, "").strip()
+    if not plain.startswith("/"):
+        for style in styles or []:
+            marker, start = _STYLE_MARKERS.get(style.get("style", "")), style.get("start", 0)
+            body = cut(start, start + style.get("length", 0))
+            words = body.replace(_MENTION, "").strip()
+            if marker is None or not words or (words == plain and "\n" not in plain and marker not in ("~~", "||")):
+                continue
+            start += len(body) - len(body.lstrip())  # "** x **" is not markdown; whitespace is one unit each
+            if marker == "`" and ("\n" in body or "`" in body):
+                marker = "```"
+            spans.append((start, start + _utf16_len(body.strip()), marker))
+    if not names and not spans:
+        return text
+    # Between two cuts the set of open styles is constant. Crossing styles are closed and reopened so
+    # the markers always nest, and code stays innermost: markers inside it would read as its text.
+    cuts = sorted({0, len(raw) // 2, *(edge for start, end, _ in spans for edge in (start, end)),
+                   *(edge for start, (end, _name) in names.items() for edge in (start, end))})
+    out: list[str] = []
+    open_spans: list[tuple[int, int, str]] = []
+    for at, following in zip(cuts, [*cuts[1:], cuts[-1]], strict=True):
+        active = [span for span in spans if span[0] <= at < span[1]]
+        keep = 0
+        while keep < len(open_spans) and open_spans[keep] in active and (
+                "`" not in open_spans[keep][2] or len(active) == keep + 1):
+            keep += 1
+        out += [_marker(span, closing=True) for span in reversed(open_spans[keep:])]
+        opening = sorted((span for span in active if span not in open_spans[:keep]),
+                         key=lambda span: ("`" in span[2], -span[1]))
+        out += [_marker(span) for span in opening]
+        open_spans[keep:] = opening
+        out.append(names[at][1] if at in names else cut(at, following))
+    return "".join(out)
+
+
+def _marker(span: tuple[int, int, str], *, closing: bool = False) -> str:
+    if span[2] != "```":
+        return span[2]
+    return "\n```" if closing else "```\n"

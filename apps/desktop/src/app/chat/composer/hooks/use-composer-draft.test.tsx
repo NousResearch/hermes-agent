@@ -276,7 +276,11 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     clearSessionDraft(null)
   })
 
-  it('carries the unsent draft of a GONE session into the fresh chat once, with an undoable notice (#111868)', () => {
+  // The app names a new chat by its own draft key (composerQueueScopeKey); null is a harness without one.
+  it.each([
+    ['its draft key', () => $freshDraftKey.get()],
+    ['no key', () => null]
+  ])('carries the unsent draft of a GONE session into the fresh chat (%s) once, with an undoable notice (#111868)', (_label, freshKey) => {
     stashSessionDraft('session-gone', 'typed into a session that no longer exists', [])
 
     const { rerender } = render(
@@ -287,7 +291,7 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     // to a fresh draft (route → /new, scope → the pre-session bucket).
     announceGoneSessionDraft('session-gone')
     act(() => {
-      rerender(<ProbeHarness activeQueueSessionKey={null} onLayoutSnapshot={() => undefined} sessionId="" />)
+      rerender(<ProbeHarness activeQueueSessionKey={freshKey()} onLayoutSnapshot={() => undefined} sessionId="" />)
     })
 
     expect(takeSessionDraft(null).text).toBe('typed into a session that no longer exists')
@@ -306,7 +310,7 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
       )
     })
     act(() => {
-      rerender(<ProbeHarness activeQueueSessionKey={null} onLayoutSnapshot={() => undefined} sessionId="" />)
+      rerender(<ProbeHarness activeQueueSessionKey={freshKey()} onLayoutSnapshot={() => undefined} sessionId="" />)
     })
 
     expect($restoredDraftNotice.get()).toBeNull()

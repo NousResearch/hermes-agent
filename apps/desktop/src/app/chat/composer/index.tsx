@@ -29,7 +29,7 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { sessionCompacting } from '@/store/compaction'
-import { newSessionDraftAnnouncedFor } from '@/store/composer'
+import { isFreshDraftScope, newSessionDraftAnnouncedFor } from '@/store/composer'
 import { $composerAutopredict } from '@/store/composer-autopredict'
 import { draftRetry } from '@/store/composer-draft-retry'
 import {
@@ -280,7 +280,7 @@ function ComposerSurfaceBanners({
     <>
       <ComposerTopSlot sessionId={sessionId} />
       <RestoredDraftNotice
-        freshDraft={activeQueueSessionKey === null}
+        freshDraft={!activeQueueSessionKey || isFreshDraftScope(activeQueueSessionKey)}
         onUndone={clearDraft}
         readLiveText={syncDraftFromEditor}
       />

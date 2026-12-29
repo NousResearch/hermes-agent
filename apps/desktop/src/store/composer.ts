@@ -305,6 +305,8 @@ export const rotateFreshDraftKey = (): string => {
   const key = createFreshDraftKey()
   $freshDraftKey.set(key)
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
+  // The restored text stays with the new chat that got it; the next one starts without the notice.
+  $restoredDraftNotice.set(null)
 
   return key
 }

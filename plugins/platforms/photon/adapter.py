@@ -964,19 +964,21 @@ class PhotonAdapter(BasePlatformAdapter):
             size = len(line) if line.isascii() else len(line.encode("utf-8"))
             sizes = self._ordered_sizes if ordered else self._held_sizes
 
-            def full() -> bool:
-                return len(sizes) >= _MAX_ORDERED_EVENTS or sum(sizes.values()) + size > _MAX_ORDERED_BYTES
-            if ordered and full():
+            def over(extra: int) -> bool:
+                return len(sizes) + bool(extra) > _MAX_ORDERED_EVENTS or sum(sizes.values()) + extra > _MAX_ORDERED_BYTES
+            if ordered and over(size):
                 await self._report_backlog_drop(chat, event, content, transcribes)
                 return
-            while sizes and full():  # held work is never dropped: the reader waits here for room
-                await asyncio.wait(sizes, return_when=asyncio.FIRST_COMPLETED)
             if transcribes:
                 self._gate_chats.add(chat)
             task = work.submit(chat, lambda: self._dispatch_inbound(event), transcribes=transcribes)
             sizes[task] = size
             # A task cancelled before its first step never runs a coroutine's finally block.
             task.add_done_callback(sizes.pop)
+            # Held work is never dropped: the reader waits for room instead. It waits AFTER queueing, so a
+            # reconnect during the wait cannot lose the message it has just read.
+            while held and len(sizes) > 1 and over(0):
+                await asyncio.wait(sizes, return_when=asyncio.FIRST_COMPLETED)
             return
         try:
             await self._dispatch_inbound(event)

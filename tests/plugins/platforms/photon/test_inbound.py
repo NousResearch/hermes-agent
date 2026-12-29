@@ -435,8 +435,9 @@ async def test_a_reconnect_during_the_sender_check_loses_no_message(
 async def test_nothing_is_dropped_when_the_backlog_of_file_checks_is_full(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, limit: str, chat: str, file: bytes,
 ) -> None:
-    """With no room left the reader waits for room, so the backlog stays bounded and the next file, or the
-    next message of a waiting file's chat, is kept and arrives in order."""
+    """With no room left the reader waits for room, so the backlog stays bounded (its limits plus the one
+    message the reader has just queued) and the next file, or the next message of a waiting file's chat,
+    is kept and arrives in order."""
     from plugins.platforms.photon import adapter as photon
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
@@ -454,14 +455,79 @@ async def test_nothing_is_dropped_when_the_backlog_of_file_checks_is_full(
     reader = asyncio.create_task(adapter._on_inbound_line(second))
     for _ in range(5):
         await asyncio.sleep(0)
-    assert not reader.done() and len(adapter._held_sizes) == 1
+    assert not reader.done() and len(adapter._held_sizes) == 2
 
     release.set()
     await reader
     await asyncio.gather(*adapter._background_tasks)
-    assert [e.message_id for e in captured] == ["m-one", "m-two"]
-    assert [Path(u).read_bytes() for e in captured for u in e.media_urls] == [b"file one"] + [file] * bool(file)
+    arrived = [e.message_id for e in captured]  # order is kept within a chat; two chats do not wait for each other
+    assert arrived == ["m-one", "m-two"] if chat == "+155****1111" else sorted(arrived) == ["m-one", "m-two"]
+    assert sorted(Path(u).read_bytes() for e in captured for u in e.media_urls) == [b"file one"] + [file] * bool(file)
     assert "backlog" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["events", "bytes"])
+async def test_a_reconnect_while_the_backlog_of_file_checks_is_full_loses_no_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, limit: str,
+) -> None:
+    """The message the reader holds while it waits for room is already queued behind the others, so
+    ``disconnect()`` (the gateway's reconnect), which stops the reader, does not lose it."""
+    from plugins.platforms.photon import adapter as photon
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    adapter = _make_adapter(monkeypatch)
+    captured = _capture(adapter, monkeypatch)
+    waiting, release = _hold_sender_checks(adapter)
+    first, second = _line("m-one", "+155****1111", file=b"file one"), _line("m-two", "+155****2222", file=b"file two")
+    if limit == "bytes":
+        monkeypatch.setattr(photon, "_MAX_ORDERED_BYTES", len(first) + len(second) - 1)
+    else:
+        monkeypatch.setattr(photon, "_MAX_ORDERED_EVENTS", 1)
+
+    async def _noop_stop_sidecar() -> None:
+        pass
+
+    monkeypatch.setattr(adapter, "_stop_sidecar", _noop_stop_sidecar)
+    await _read(adapter, first)
+    await async_wait_until(lambda: waiting)
+    adapter._inbound_task = reader = asyncio.create_task(adapter._on_inbound_line(second))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not reader.done()
+    await adapter.disconnect()
+    assert reader.cancelled()
+    release.set()
+    await asyncio.gather(*adapter._background_tasks)
+
+    assert sorted(e.message_id for e in captured) == ["m-one", "m-two"]
+    assert sorted(Path(u).read_bytes() for e in captured for u in e.media_urls) == [b"file one", b"file two"]
+
+
+@pytest.mark.asyncio
+async def test_a_file_larger_than_the_whole_backlog_does_not_hold_the_reader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Alone in the backlog, a file over the byte limit is queued like any other: the reader has nothing
+    to wait for, so the next chat's message is read while the file's check is still waiting."""
+    from plugins.platforms.photon import adapter as photon
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    monkeypatch.setattr(photon, "_MAX_ORDERED_BYTES", 1)
+    adapter = _make_adapter(monkeypatch)
+    captured = _capture(adapter, monkeypatch)
+    waiting, release = _hold_sender_checks(adapter)
+
+    reader = asyncio.create_task(_read(
+        adapter, _line("m-file", "+155****1111", file=b"big file"), _line("m-other", "+155****2222", text="hello")))
+    await async_wait_until(lambda: waiting)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert reader.done() and [e.message_id for e in captured] == ["m-other"]
+
+    release.set()
+    await asyncio.gather(reader, *adapter._background_tasks)
+    assert [e.message_id for e in captured] == ["m-other", "m-file"]
 
 
 def _voice_gated_adapter(monkeypatch: pytest.MonkeyPatch) -> tuple[PhotonAdapter, list[str], asyncio.Event]:

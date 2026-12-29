@@ -14,10 +14,15 @@ from .method_ctx import HandlerRegistry, bind_module
 if TYPE_CHECKING:
     # Installed by bind_module against the owning server namespace, not imported at runtime.
     from collections.abc import Callable
+    import logging
 
     _ok: Callable[[Any, dict], dict]
     _err: Callable[..., dict]
     _sess: Callable[[dict, Any], tuple[Any, Any]]
+    _sessions: dict[str, dict]
+    _methods: dict[str, Callable[..., Any]]
+    _create_session: Callable[..., dict]
+    logger: logging.Logger
 
 _registry = HandlerRegistry()
 method = _registry.method

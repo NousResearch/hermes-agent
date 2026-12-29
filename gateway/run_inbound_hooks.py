@@ -214,7 +214,7 @@ class GatewayInboundHooksMixin:
                         _updates["text"] = _new_text
                     routed = dataclasses.replace(event, **_updates)
                     carry_callback(event, routed)
-                    routed._rewritten_from = event
+                    routed._rewritten_from = event  # ty: ignore[missing-attribute] -- matches rewrite branch dynamic back-pointer
                     if _has_text:
                         _carry_replied_voice_answer(event, routed, _new_text)
                     event = routed

@@ -92,6 +92,26 @@ afterEach(() => {
 })
 
 describe('DesktopInstallOverlay first-run setup', () => {
+  it('says so on the button when the install command could not be copied', async () => {
+    const desktop = installDesktopMock(
+      bootstrapState({
+        unsupportedPlatform: {
+          platform: 'linux',
+          activeRoot: '/lab/unused',
+          installCommand: 'curl example | bash',
+          docsUrl: 'https://example.com'
+        }
+      })
+    )
+
+    Object.assign(desktop, { writeClipboard: vi.fn().mockRejectedValue(new Error('Write permission denied')) })
+    render(<DesktopInstallOverlay />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy command' }))
+
+    expect(await screen.findByRole('button', { name: 'Copy failed' })).toBeTruthy()
+  })
+
   it('offers the gateway flow on Light and links to a separate full download instead of bootstrapping', async () => {
     const desktop = installDesktopMock(bootstrapState({
       setupChoice: { platform: 'linux', activeRoot: '/lab/unused', local: 'none', bundled: false }

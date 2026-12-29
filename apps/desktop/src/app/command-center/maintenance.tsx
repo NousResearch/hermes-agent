@@ -26,6 +26,7 @@ import { AlertCircle } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
 import { confirm } from '@/store/confirm'
+import { copyTextWithFeedback } from '@/store/copy-feedback'
 import { notify, notifyError } from '@/store/notifications'
 import type { ActionStatusResponse } from '@/types/hermes'
 
@@ -430,10 +431,7 @@ function CopyRow({
         {label}: {value}
       </span>
       <Button
-        onClick={() => {
-          void window.hermesDesktop.writeClipboard(value)
-          notify({ durationMs: 1500, kind: 'success', message: copiedLabel })
-        }}
+        onClick={() => void copyTextWithFeedback(value, { durationMs: 1500, kind: 'success', message: copiedLabel })}
         size="xs"
         variant="text"
       >

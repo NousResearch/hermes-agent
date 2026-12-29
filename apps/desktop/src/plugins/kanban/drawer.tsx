@@ -230,6 +230,16 @@ function WorkspaceValue({ kind, path }: { kind: null | string | undefined; path:
   )
 }
 
+/** Confirm a copy only once the clipboard took it. */
+async function copyWithToast(text: string, copied: string, failed: string) {
+  try {
+    await writeClipboardText(text)
+    host.notify({ kind: 'info', message: copied })
+  } catch {
+    host.notify({ kind: 'error', message: failed })
+  }
+}
+
 /** The dashboard's diagnostics panel: severity-toned, plain-English, with the
  *  backend's structured recovery actions as buttons. `reassign` is skipped —
  *  the Assignee control in the meta table IS that action, inline. */
@@ -250,8 +260,7 @@ function Diagnostics({
     } else if (action.kind === 'unblock') {
       onUnblock()
     } else if (action.kind === 'cli_hint') {
-      void writeClipboardText(String(action.payload?.command ?? action.label))
-      host.notify({ kind: 'info', message: k.commandCopied })
+      void copyWithToast(String(action.payload?.command ?? action.label), k.commandCopied, k.copyFailed)
     }
   }
 
@@ -996,19 +1005,13 @@ export function TaskDrawer({
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem
-                      onSelect={() => {
-                        void writeClipboardText(task.id)
-                        host.notify({ kind: 'info', message: k.copiedId(task.id) })
-                      }}
+                      onSelect={() => void copyWithToast(task.id, k.copiedId(task.id), k.copyFailed)}
                     >
                       <Codicon name="copy" size="0.85rem" />
                       {k.copyTaskId}
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      onSelect={() => {
-                        void writeClipboardText(task.title || task.id)
-                        host.notify({ kind: 'info', message: k.copiedTitle })
-                      }}
+                      onSelect={() => void copyWithToast(task.title || task.id, k.copiedTitle, k.copyFailed)}
                     >
                       <Codicon name="copy" size="0.85rem" />
                       {k.copyTitle}

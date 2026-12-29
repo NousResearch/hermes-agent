@@ -20,7 +20,7 @@ export function PreviewDocumentFrame({ frameRef, srcDoc, sandbox, ...props }: Pr
   const browser = isBrowserHostedDesktop()
   const src = browser ? endpointUrl('/assets/webapp-preview.html', browserBootstrap()?.basePath || '').href : undefined
   const posture = sandbox === undefined ? SANDBOXED_FRAME_DEFAULT_SANDBOX : allowedSandboxTokens(sandbox)
-  const scripts = posture === SANDBOXED_FRAME_DEFAULT_SANDBOX
+  const scripts = posture.split(' ').includes('allow-scripts')
 
   const send = useCallback(() => {
     if (browser) {

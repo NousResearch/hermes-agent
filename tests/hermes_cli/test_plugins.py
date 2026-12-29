@@ -2667,6 +2667,54 @@ class TestResolveDependenciesRecursive:
         }
         assert _resolve_dependencies(manifests, manifests["user"]) == []
 
+    def test_diamond_conflicting_version_range_reported(self):
+        """A -> B, C; B -> D (any); C -> D >=2.0; D=1.0. D is already visited via B
+        when C's edge is checked, but C's stricter constraint must still be validated."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}, {"id": "c"}]),
+            "b": self._manifest("b", requires=[{"id": "d"}]),
+            "c": self._manifest("c", requires=[{"id": "d", "version_range": ">=2.0"}]),
+            "d": self._manifest("d", version="1.0.0"),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("d" in m and ">=2.0" in m and "1.0.0" in m for m in missing), missing
+
+    def test_diamond_conflicting_version_range_reported_either_order(self):
+        """The conflicting constraint is caught regardless of which branch visits D first."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "c"}, {"id": "b"}]),
+            "b": self._manifest("b", requires=[{"id": "d"}]),
+            "c": self._manifest("c", requires=[{"id": "d", "version_range": ">=2.0"}]),
+            "d": self._manifest("d", version="1.0.0"),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("d" in m and ">=2.0" in m for m in missing), missing
+
+    def test_diamond_both_ranges_satisfied(self):
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}, {"id": "c"}]),
+            "b": self._manifest("b", requires=[{"id": "d", "version_range": ">=1.0"}]),
+            "c": self._manifest("c", requires=[{"id": "d", "version_range": ">=2.0"}]),
+            "d": self._manifest("d", version="2.1.0"),
+        }
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_unversioned_dependency_with_version_range_reported(self):
+        """An installed dep with no version cannot satisfy a declared range; report explicitly."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b", "version_range": ">=2.0"}]),
+            "b": self._manifest("b", version=""),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("b" in m and "unversioned" in m and ">=2.0" in m for m in missing), missing
+
+    def test_unversioned_dependency_without_range_ok(self):
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}]),
+            "b": self._manifest("b", version=""),
+        }
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
 
 class TestSatisfiesVersionConstraint:
     """``_satisfies_version``: comparators plus npm-style ``^`` / ``~`` ranges."""
@@ -2697,6 +2745,18 @@ class TestSatisfiesVersionConstraint:
 
     def test_empty_constraint_is_permissive(self):
         assert _satisfies_version("1.0.0", "") is True
+
+    def test_unversioned_installed_does_not_satisfy_range(self):
+        """An empty/unparseable installed version is NOT silently accepted for a range."""
+        assert _satisfies_version("", ">=2.0") is False
+        assert _satisfies_version("", "^1") is False
+        assert _satisfies_version("", "") is True
+
+    def test_caret_zero_x_pins_major(self):
+        """^0.2 follows this tool's rule: >=0.2.0, <1.0.0 (caret always pins the major)."""
+        assert _satisfies_version("0.3.0", "^0.2") is True
+        assert _satisfies_version("0.1.9", "^0.2") is False
+        assert _satisfies_version("1.0.0", "^0.2") is False
 
 
 class TestResolveOrderVersionRange:

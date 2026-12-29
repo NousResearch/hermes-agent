@@ -301,11 +301,12 @@ def resolve_plugin_load_order(manifests: Mapping[str, PluginManifest]) -> list[s
             else:
                 edges[k].add(resolved)
                 version_range = dep.get("version_range") if isinstance(dep, Mapping) else None
-                if version_range and not _satisfies_version(manifests[resolved].version, str(version_range)):
+                failure = _constraint_failure(dep_id, manifests[resolved].version, str(version_range or ""))
+                if failure:
                     logger.warning(
-                        "Plugin %s requires plugin '%s' %s but %s is installed; loading anyway "
+                        "Plugin %s requires plugin %s; loading anyway "
                         "(version ranges are advisory).",
-                        k, dep_id, version_range, manifests[resolved].version or "an unversioned build",
+                        k, failure,
                     )
     sorter = graphlib.TopologicalSorter(edges)
     try:
@@ -583,16 +584,22 @@ def _satisfies_version(installed: str, constraint: str) -> bool:
 
     Comparator clauses (``>=``/``>``/``<=``/``<``/``==``/``!=``, comma = AND, bare version = ``>=``)
     follow :func:`version_satisfies`. Also understands npm-style ranges: ``^1.2.3`` is
-    ``>=1.2.3, <2.0.0`` (``^1`` -> ``>=1.0.0, <2.0.0``), ``~1.2.3`` is ``>=1.2.3, <1.3.0`` and
-    ``~1`` (one component) behaves like ``^1`` and never matches the next major. Unparseable
-    installed versions or ranges are permissive, matching :func:`version_satisfies`.
+    ``>=1.2.3, <2.0.0`` (``^1`` -> ``>=1.0.0, <2.0.0``), ``^0.2`` is ``>=0.2.0, <1.0.0`` (caret
+    always pins the major, so the npm 0.x minor-pinning special case is intentionally NOT applied),
+    ``~1.2.3`` is ``>=1.2.3, <1.3.0`` and ``~1`` (one component) behaves like ``^1`` and never
+    matches the next major.
+
+    Unlike :func:`version_satisfies` (a Hermes self-gate), a missing or unparseable *installed*
+    version is NOT treated as satisfying a non-empty constraint: a plugin that declares no
+    version cannot prove it matches ``>=2.0``, so that edge is reported instead of passing silently.
+    Unparseable constraint clauses remain permissive.
     """
     constraint = (constraint or "").strip()
     if not constraint:
         return True
     installed_t = _version_tuple(installed)
     if installed_t is None:
-        return True
+        return False
     for clause in filter(None, (c.strip() for c in constraint.split(","))):
         if clause[0] in "^~":
             raw = clause[1:].strip().lstrip("v")
@@ -610,6 +617,19 @@ def _satisfies_version(installed: str, constraint: str) -> bool:
     return True
 
 
+def _constraint_failure(dep_id: str, installed_version: str, constraint: str) -> Optional[str]:
+    """Description of an unsatisfied dependency *constraint*, or ``None`` when it is satisfied.
+
+    Validates each incoming edge independently so a shared dependency (diamond) is checked
+    against every dependent's range, not only the first one that reached it. A declared range
+    with an empty/unparseable installed version is reported explicitly.
+    """
+    if not constraint or _satisfies_version(installed_version, constraint):
+        return None
+    installed = installed_version or "unknown/unversioned"
+    return f"{dep_id} (installed {installed}, need {constraint})"
+
+
 def _resolve_dependencies(
     plugins: Mapping[str, PluginManifest],
     manifest: PluginManifest,
@@ -620,10 +640,13 @@ def _resolve_dependencies(
 
     Dependencies are matched by registry key or manifest name, as in
     :func:`resolve_plugin_load_order`. *chain* is the current DFS path and *_visited* holds
-    already-checked plugins, so cycles (A -> B -> A) are logged instead of followed forever and
-    diamonds (A -> B -> D, A -> C -> D) are walked once. Each returned string is a bare
-    dependency id, ``"id (constraint)"`` for a missing dependency, or
-    ``"id (installed X, need Y)"`` for a version mismatch. Advisory, like loading: never raises.
+    plugins whose transitive dependencies were already walked, so cycles (A -> B -> A) are
+    logged instead of followed forever and diamonds (A -> B -> D, A -> C -> D) recurse into D
+    once. Every incoming edge's ``version_range`` is validated BEFORE the visited check, so a
+    diamond where B accepts D 1.0 and C requires D >= 2.0 still reports C's conflict. Each
+    returned string is a bare dependency id, ``"id (constraint)"`` for a missing dependency, or
+    ``"id (installed X, need Y)"`` for a version mismatch (``unknown/unversioned`` when the
+    installed manifest declares no parseable version). Advisory, like loading: never raises.
     """
     chain = {manifest.key or manifest.name} if chain is None else chain
     _visited = set() if _visited is None else _visited
@@ -644,18 +667,22 @@ def _resolve_dependencies(
         if names & chain:
             logger.warning("Circular dependency detected: %s -> %s", " -> ".join(sorted(chain)), dep_id)
             continue
-        if resolved in _visited:
-            continue
         if dep_manifest is None:
             entry = f"{dep_id} ({constraint})" if constraint else dep_id
             if entry not in missing:
                 missing.append(entry)
             continue
         assert resolved is not None
-        _visited.add(resolved)
-        if constraint and not _satisfies_version(dep_manifest.version, constraint):
-            missing.append(f"{dep_id} (installed {dep_manifest.version}, need {constraint})")
+        # Validate this edge's constraint even when the dependency was already walked for
+        # another dependent (diamond): a cached walk must never mask a conflicting range.
+        failure = _constraint_failure(dep_id, dep_manifest.version, constraint)
+        if failure:
+            if failure not in missing:
+                missing.append(failure)
             continue
+        if resolved in _visited:
+            continue
+        _visited.add(resolved)
         chain.add(resolved)
         for entry in _resolve_dependencies(plugins, dep_manifest, chain, _visited):
             if entry not in missing:

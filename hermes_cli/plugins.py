@@ -797,9 +797,10 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def check_dependencies(self, manifest: PluginManifest) -> list[str]:
         """Return missing/unsatisfied ``requires_plugins`` entries for *manifest*, transitively.
 
-        Walks installed/loaded plugins depth-first with cycle detection and ``version_range``
-        checks (see :func:`hermes_cli.plugins_manifest._resolve_dependencies`). An empty list
-        means every direct and transitive dependency is present and version-compatible.
+        Walks installed/loaded plugins depth-first with cycle detection; every incoming edge's
+        ``version_range`` is validated (see :func:`hermes_cli.plugins_manifest._resolve_dependencies`).
+        An empty list means every direct and transitive dependency is present and version-compatible.
+        Diagnostic API for doctor/inspection callers: advisory like loading, it never blocks a load.
         """
         manifests = {k: v.manifest for k, v in self._plugins.items()}
         manifests[manifest.key or manifest.name] = manifest

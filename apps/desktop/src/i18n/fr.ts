@@ -1880,6 +1880,7 @@ export const frOverrides = {
       updateAllConfirmDesc:
         'Hermes est mis à jour et redémarré sur chacun d’eux. Les tours en cours s’arrêtent jusqu’à son retour.',
       updateSkippedCloud: 'Gérée par Hermes Cloud',
+      updateSkippedRunningWork: 'Pas encore mis à jour : un travail est toujours en cours ici',
       updateSkippedTargetChanged: 'Non mise à jour : elle pointe désormais vers une autre adresse que celle confirmée',
       updateUpToDate: 'À jour',
       updateAvailableShort: 'Mise à jour disponible',
@@ -3122,7 +3123,7 @@ export const frOverrides = {
       },
       usage: {
         title: "Panneau d'utilisation",
-        detail: 'Activité des jetons, coûts et skills'
+        detail: 'Activité des jetons et skills'
       }
     },
     providerNavigate: 'Naviguer',
@@ -3159,8 +3160,6 @@ export const frOverrides = {
     statSessions: 'Sessions',
     statApiCalls: 'Appels API',
     statTokens: 'Jetons entrants/sortants',
-    statCost: 'Coût estim.',
-    actualCost: cost => `réel ${cost}`,
     loadingUsage: "Chargement de l'utilisation...",
     noUsage: period => `Aucune utilisation au cours des ${period} derniers jours.`,
     retry: 'Réessayer',
@@ -3997,7 +3996,6 @@ export const frOverrides = {
       updated: 'Mise à jour',
       created: 'Création',
       tokens: 'Jetons',
-      cost: 'Coût',
       manual: 'Manuel',
       preview: 'Aperçu',
       pr: 'PR',
@@ -4452,6 +4450,7 @@ export const frOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Mises à jour des sous-agents retardées · ${seconds} s`,
     hideStack: 'Masquer la pile d’état',
     showStack: 'Afficher la pile d’état',
     agents: 'Agents',
@@ -5462,7 +5461,6 @@ export const frOverrides = {
       processingPrompt: "Traitement de l'invite",
       waitingForModel: model => `En attente de ${model}`,
       waitingForResponse: 'En attente de réponse',
-      waitingFirstToken: model => `En attente de ${model} · premier jeton`,
       waitingSlowModel: model => `En attente de ${model} · plus long que d’habitude`,
       waitingSlowResponse: 'Plus long que d’habitude',
       stillThinking: 'Toujours en réflexion',
@@ -5868,7 +5866,8 @@ export const frOverrides = {
         ran: 'Exécuté',
         running: 'Exécution en cours',
         ranCode: 'Code exécuté',
-        runningCode: 'Script en cours'
+        runningCode: 'Script en cours',
+        blocked: 'Bloqué'
       },
       prefixes: {
         browser: 'Navigateur',

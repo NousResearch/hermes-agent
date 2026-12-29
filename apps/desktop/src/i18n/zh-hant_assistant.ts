@@ -49,7 +49,6 @@ export const zhHantAssistant = {
       loadingResponse: 'Hermes 正在載入回覆',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回覆',
-      waitingFirstToken: model => `正在等待 ${model} · 第一個權杖`,
       waitingSlowModel: model => `正在等待 ${model} · 耗時較平時更長`,
       waitingSlowResponse: '耗時較平時更長',
       stillThinking: '仍在思考',
@@ -525,7 +524,8 @@ export const zhHantAssistant = {
         ran: '已執行',
         running: '正在執行',
         ranCode: '已執行程式碼',
-        runningCode: '正在撰寫腳本'
+        runningCode: '正在撰寫腳本',
+        blocked: '已阻擋'
       },
       prefixes: {
         browser: '瀏覽器',

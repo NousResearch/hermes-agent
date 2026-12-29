@@ -42,7 +42,7 @@ import gateway.profile_scope_prefetch as _prefetch
 from session_rules.turns import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
-from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
+from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replayed_display_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
@@ -300,7 +300,7 @@ def _record_hygiene_cooldown(
     ``error`` must be forwarded: the recorder writes compression_failure_error UNCONDITIONALLY (NULL clobber).
 
     Records the same compression-failure cooldown the in-conversation compression path
-    (``agent/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
+    (``agent/compaction/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
     """
     store = getattr(gateway, "persistence", None)
     if store is None:
@@ -1141,7 +1141,7 @@ def _build_replay_entry(
             entry[_rkey] = _rval
     if preserve_timestamp and msg.get("timestamp"):
         entry["timestamp"] = msg["timestamp"]
-    entry.update(replay_metadata_fields(msg))  # a proactive prune re-persists this view: keep flags and stamp
+    entry.update(replayed_display_fields(msg))  # a prune or compaction re-persists this view: keep flags and stamp
     # Replay rebuilds the SAME conversation: every role keeps its uid and merge witness, so a context engine sees the
     # uids the store holds. Tool-call uid maps stay on rows that still carry their calls (those pass through whole).
     copy_identity_fields({key: msg[key] for key in (MESSAGE_UID, ABSORBED_MESSAGE_UIDS) if key in msg}, entry)
@@ -2300,7 +2300,7 @@ def _build_document_context_note(
         f"[The user sent a document: '{display_name}'. It is saved at: {agent_path}. "
         f"Its text is not inlined here (it's a binary format such as PDF or DOCX). "
         f"To read it, extract the document's text yourself — for example with the "
-        f"terminal tool or the ocr-and-documents skill — before answering, instead "
+        f"terminal tool or the pdf skill's OCR support — before answering, instead "
         f"of asking the user to paste the contents.]")
 
 

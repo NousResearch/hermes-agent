@@ -115,6 +115,9 @@ Hermes validates `plugin.json`, Agent Skills frontmatter, fixed component
 locations, `mcp.json`, resolved paths, and symlink containment locally. It does
 not fetch JSON schemas while loading a package. A bad skill or MCP entry is
 skipped at its own boundary when valid sibling components can still load.
+A skill's `allowed-tools` frontmatter may be either the spec's space-separated
+string or a YAML list of strings; Hermes stores it as written and does not
+enforce it.
 `PLUGIN_ROOT` points to the resolved package root. `PLUGIN_DATA` points to a
 agent-scoped writable directory managed by Hermes.
 Values declared in portable MCP `env` are visible package data, not a secret
@@ -412,6 +415,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | Old module | Module now |
 |---|---|
 | `agent.compaction_display` | `agent.compaction.ui.display` |
+| `agent.context_compressor` | `agent.compaction.context_compressor` |
 | `agent.context_pin` | `agent.compaction.context_accounting` |
 | `agent.conversation_compression` | `agent.compaction.conversation_compression` |
 | `agent.conversation_compression_manual` | `agent.compaction.modes.manual` |
@@ -1354,8 +1358,8 @@ config_schema:
 name and whether a value is set; the Desktop stores the value through the same
 credential route as provider API keys (`PUT /api/env`), and your plugin reads it
 with `get_secret("MY_PLUGIN_API_KEY")` from `agent.secret_scope` — exactly like a `requires_env` entry.
-Local terminal commands do not see the value; a skill that needs it in a shell lists the name in
-`required_environment_variables`, or the user adds it to `terminal.env_passthrough`.
+Local terminal commands and `execute_code` scripts do not see the value; a skill that needs it there
+lists the name in `required_environment_variables`, or the user adds it to `terminal.env_passthrough`.
 Never read `.env`, `auth.json` or another tool's credential files yourself (catalog rule 11).
 The `plugins.manage settings` action refuses secret keys and any value whose type
 or `choices` disagree with the schema.

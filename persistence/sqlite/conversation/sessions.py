@@ -36,6 +36,7 @@ from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
 from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
 from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_lineage_owner, local_policy_target_expr
+from ._store.local_lineage import earlier_chat_segments
 from ._store.local_migration import LEGACY_PREFIX
 from ._store.model_config import recent_model_config_key_ids, session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (
@@ -320,6 +321,7 @@ def _read_bot_sessions(holder, subject, operator, rule):
             root = conn.execute('SELECT * FROM sessions WHERE id=?', (head.owner,)).fetchone() or canonical
             chat = summary(root, head.tip)
             chat['title'] = head.display_title(root['title'], root['end_reason'], chat['title'])
+            chat['earlier_ids'] = earlier_chat_segments(conn, chat['id'], head.tip)
             fields['canonical_session'] = chat
         # The newest conversation a picker shows: a hidden row (a Bot Chat, group member plumbing)
         # never wins.
@@ -360,6 +362,7 @@ def _roster_session(fields: Optional[Mapping[str, Any]]) -> Optional[RosterSessi
         started_at=fields["started_at"],
         last_active=fields["last_active"],
         message_count=fields["message_count"],
+        earlier_ids=tuple(SessionId(sid) for sid in fields.get("earlier_ids", ())),
     )
 
 
@@ -892,7 +895,8 @@ class SQLiteSessionRepository:
         return PickerFacts(
             roots={SessionId(sid): PickerRoot(cwd=row["cwd"], git_repo_root=row["git_repo_root"]) for sid, row in roots.items()},
             segments={SessionId(sid): PickerSegment(preview=_shape_preview(row["_preview_raw"]), git_branch=row["git_branch"],
-                                                    pinned=bool(row["pinned"]), last_active=row["last_active"])
+                                                    pinned=bool(row["pinned"]), last_active=row["last_active"],
+                                                    unread=session_unread(row), last_read_at=row["last_read_at"])
                       for sid, row in segments.items()},
             last_replies={SessionId(sid): reply for sid, reply in replies.items()})
 

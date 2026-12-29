@@ -8,11 +8,12 @@ conservative: originals are kept whenever a repair is not unambiguous.
 
 import json
 import logging
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_sanitizer import resolve_local_schema_ref
+from tools.schema_sanitizer import lift_root_union_properties, resolve_local_schema_ref
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
@@ -25,7 +26,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         return args
 
     schema = registry.get_schema(tool_name)
-    parameters = (schema or {}).get("parameters") or {}
+    registered = (schema or {}).get("parameters") or {}
+    # Same shape the model saw: arguments of a root union sit in ``properties``.
+    parameters = lift_root_union_properties(registered)[0]
     properties = parameters.get("properties")
     if not properties:
         return args
@@ -43,9 +46,14 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
-        if not prop_schema:
+        if not isinstance(prop_schema, dict):  # unknown name, or a ``true`` schema
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
+        # A union argument is repaired only where no alternative takes the string as sent ("00123").
+        lifted = key not in (registered.get("properties") or {})
+        if lifted and isinstance(value, str) and _schema_accepts_kind(prop_schema, "string", parameters):
+            continue
+        keep_strings = strict or lifted
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
         if strict and isinstance(expected, list) and "null" in expected:
             non_null = [kind for kind in expected if kind != "null"]
@@ -67,7 +75,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 coerced = _coerce_value(value, expected, schema=prop_schema)
                 if coerced is not value:
                     args[key] = _normalize_json_strings_for_schema(
-                        coerced, prop_schema, parameters, keep_strings=strict
+                        coerced, prop_schema, parameters, keep_strings=keep_strings
                     )
                     continue
                 if value.strip().startswith("["):
@@ -86,7 +94,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             # Native container: still normalize JSON-encoded elements/sub-fields.
             if (expected == "array" and is_container) or (expected == "object" and isinstance(value, dict)):
                 args[key] = _normalize_json_strings_for_schema(
-                    value, prop_schema, root_schema=parameters
+                    value, prop_schema, root_schema=parameters, keep_strings=keep_strings
                 )
             continue
         if not expected and not _schema_allows_null(prop_schema):
@@ -96,7 +104,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             args[key] = coerced
             if isinstance(coerced, (list, tuple, dict)):
                 args[key] = _normalize_json_strings_for_schema(
-                    coerced, prop_schema, root_schema=parameters
+                    coerced, prop_schema, root_schema=parameters, keep_strings=keep_strings
                 )
 
     return args
@@ -222,12 +230,41 @@ def _coerce_value(value: str, expected_type, schema: dict | None = None):
         return None
 
     if isinstance(expected_type, list):
+        # A string the fragment already accepts needs no repair — else the next member always won
+        # ("00123" -> 123, "1.10" -> 1.1, "false" -> False). One its enum/const/pattern/length
+        # rejects still tries the other members ("1" -> 1 for enum [1, 2]), and a JSON-encoded list or
+        # object is still unpacked when the union allows that container.
+        if "string" in expected_type and _string_meets_constraints(value, schema):
+            container = {"[": "array", "{": "object"}.get(value.strip()[:1])
+            expected_type = [container] if container in expected_type else []
         return next((r for t in expected_type if (r := _coerce_value(value, t, schema=schema)) is not value), value)
 
     coercer = _SCALAR_COERCERS.get(expected_type)
     if coercer is not None:
         return coercer(value)
     return None if expected_type == "null" and value.strip().lower() == "null" else value
+
+
+def _string_meets_constraints(value: str, schema: dict | None) -> bool:
+    """True when string *value* passes the fragment's string-applicable keywords (enum, const,
+    pattern, minLength, maxLength). A pattern Python cannot compile cannot justify a repair: it passes."""
+    if not isinstance(schema, dict):
+        return True
+    if isinstance(schema.get("enum"), list) and value not in schema["enum"]:
+        return False
+    if "const" in schema and schema["const"] != value:
+        return False
+    if isinstance(schema.get("minLength"), int) and len(value) < schema["minLength"]:
+        return False
+    if isinstance(schema.get("maxLength"), int) and len(value) > schema["maxLength"]:
+        return False
+    pattern = schema.get("pattern")
+    if isinstance(pattern, str):
+        try:
+            return re.search(pattern, value) is not None
+        except re.error:
+            return True
+    return True
 
 
 def _schema_allows_null(schema: dict | None) -> bool:

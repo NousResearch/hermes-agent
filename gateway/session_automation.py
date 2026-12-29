@@ -1057,13 +1057,17 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
     that names its own ``request_id`` (a plugin card's id) gets the admission's replay dedupe and
     reads created-versus-existing from the ``AdmissionReplay`` it passes as ``replay``."""
     from gateway.session_authorities import active_authority
-    from gateway.session_local_recovery import restore_completion_route
+    from gateway.session_local_recovery import local_owner_source, restore_completion_route
     from gateway.session_detached import detached_live, detached_route_of, route_entry
     authority = active_authority(runner)
+    source = local_owner_source(authority, source)
     key = runner._session_key_for_source(source)
-    restore_completion_route(runner, key)  # a closed local session boot left unrestored has no store entry yet
+    # A closed local session boot left unrestored has no store entry yet; its refused receipt says why it won't.
+    refused = restore_completion_route(runner, key)
     entry = route_entry(authority, key) if authority is not None else None
     if authority is None or entry is None:
+        if refused is not None:
+            raise refused
         return False
     identity = route_wake_identity(runner, source, producer, request_id)
     if source.platform == Platform.LOCAL or detached_route_of(source):
@@ -1072,6 +1076,8 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
         # source object (``snapshot_local_automation`` checks identity).
         found = detached_live(authority, key)
         live = found[1] if found is not None else authority.sessions.get(source.chat_id)
+        if live is None and refused is not None:
+            raise refused
         if live is None or live.route != key:
             return False
         event = MessageEvent(text=text, message_type=MessageType.TEXT, source=live.source, internal=True,

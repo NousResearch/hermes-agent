@@ -1875,6 +1875,7 @@ export const deOverrides = {
       updateAllConfirmDesc:
         'Hermes wird auf jedem dieser Systeme aktualisiert und neu gestartet. Laufende Turns stoppen, bis es wieder da ist.',
       updateSkippedCloud: 'Wird von Hermes Cloud verwaltet',
+      updateSkippedRunningWork: 'Noch nicht aktualisiert: Hier läuft noch Arbeit',
       updateSkippedTargetChanged: 'Nicht aktualisiert: Die Verbindung zeigt jetzt auf eine andere Adresse als die bestätigte',
       updateUpToDate: 'Aktuell',
       updateAvailableShort: 'Update verfügbar',
@@ -3113,7 +3114,7 @@ export const deOverrides = {
       },
       usage: {
         title: 'Nutzungs-Bereich',
-        detail: 'Token-, Kosten- und Skill-Aktivität'
+        detail: 'Token- und Skill-Aktivität'
       }
     },
     providerNavigate: 'Navigieren',
@@ -3150,8 +3151,6 @@ export const deOverrides = {
     statSessions: 'Sessions',
     statApiCalls: 'API-Aufrufe',
     statTokens: 'Token ein/aus',
-    statCost: 'Gesch. Kosten',
-    actualCost: cost => `tatsächlich ${cost}`,
     loadingUsage: 'Nutzung wird geladen...',
     noUsage: period => `In den letzten ${period} Tagen keine Nutzung.`,
     retry: 'Erneut versuchen',
@@ -3990,7 +3989,6 @@ export const deOverrides = {
       updated: 'Aktualisiert',
       created: 'Erstellt',
       tokens: 'Tokens',
-      cost: 'Kosten',
       manual: 'Manuell',
       preview: 'Vorschau',
       pr: 'PR',
@@ -4444,6 +4442,7 @@ export const deOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Subagenten-Updates verzögert · ${seconds} s`,
     hideStack: 'Statusstapel ausblenden',
     showStack: 'Statusstapel anzeigen',
     agents: 'Agents',
@@ -5451,7 +5450,6 @@ export const deOverrides = {
       processingPrompt: 'Verarbeite Prompt',
       waitingForModel: model => `Warte auf ${model}`,
       waitingForResponse: 'Warte auf Antwort',
-      waitingFirstToken: model => `Warte auf ${model} · erstes Token`,
       waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
       waitingSlowResponse: 'Dauert länger als üblich',
       stillThinking: 'Denkt weiter nach',
@@ -5861,7 +5859,8 @@ export const deOverrides = {
         ran: 'Ausgeführt',
         running: 'Läuft',
         ranCode: 'Code ausgeführt',
-        runningCode: 'Skriptet'
+        runningCode: 'Skriptet',
+        blocked: 'Blockiert'
       },
       prefixes: {
         browser: 'Browser',

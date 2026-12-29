@@ -899,10 +899,14 @@ class PluginHost:
         Hermes assigns go to the plugin's object when they can cross; live handles stay local."""
         host = self
         slot = _ObjectSlot(self, ref, reload)
-        live: set[str] = set(ref.get("live") or ())
+        # Members the contract keeps on the Hermes side (``ContextEngine._host_owned_members``) resolve on the
+        # proxy through ``base``: what they hold cannot cross back from the plugin host.
+        host_owned: frozenset[str] = frozenset(getattr(base, "_host_owned_members", ()))
+        live: set[str] = {str(name) for name in ref.get("live") or () if name not in host_owned}
         namespace: dict[str, Any] = {}
         for name, meta in (ref.get("methods") or {}).items():
-            namespace[name] = _method_proxy(host, slot, name, meta, declared_return(base, name))
+            if name not in host_owned:
+                namespace[name] = _method_proxy(host, slot, name, meta, declared_return(base, name))
 
         def __getattribute__(self_: Any, name: str) -> Any:
             if name in live:

@@ -1609,6 +1609,24 @@
       }
     },
     {
+      "name": "groups.workspace.set",
+      "summary": "Forward a working directory change to the gateway that owns the group chat.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalRoomWorkspaceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalRoomWorkspaceResult"
+        }
+      }
+    },
+    {
       "name": "handoff.fail",
       "summary": "Fail a not-yet-claimed handoff (client poll timeout); CAS against the watcher.",
       "params": [
@@ -11820,6 +11838,56 @@
         "title": "CanonicalRoomCreateParams",
         "type": "object"
       },
+      "CanonicalRoomWorkspaceParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "event_id",
+          "cwd"
+        ],
+        "title": "CanonicalRoomWorkspaceParams",
+        "type": "object"
+      },
+      "CanonicalRoomWorkspaceResult": {
+        "additionalProperties": false,
+        "properties": {
+          "workspace": {
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "title": "CanonicalRoomWorkspaceResult",
+        "type": "object"
+      },
       "CanonicalSessionHandle": {
         "additionalProperties": false,
         "properties": {
@@ -12548,6 +12616,30 @@
             ],
             "default": null,
             "title": "Pinned"
+          },
+          "unread": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unread"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           }
         },
         "required": [
@@ -14925,7 +15017,7 @@
       },
       "CompletePathParams": {
         "additionalProperties": false,
-        "description": "``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /\n``session_id`` pick the directory the listing resolves against.",
+        "description": "``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /\n``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its\n``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -14974,6 +15066,30 @@
             ],
             "default": null,
             "title": "Session Id"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Draft"
+          },
+          "cwd_explicit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd Explicit"
           }
         },
         "title": "CompletePathParams",
@@ -21109,6 +21225,12 @@
         "title": "DisplayThumbnailResult",
         "type": "object"
       },
+      "EmptyPayload": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyPayload",
+        "type": "object"
+      },
       "EmptyRequestParams": {
         "additionalProperties": false,
         "properties": {
@@ -24302,6 +24424,18 @@
               }
             ],
             "default": null
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace"
           },
           "change_events": {
             "anyOf": [
@@ -28207,6 +28341,18 @@
             ],
             "default": null,
             "title": "Unsaved"
+          },
+          "silent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silent"
           },
           "runtime_footer": {
             "anyOf": [
@@ -35067,7 +35213,7 @@
       },
       "ProfileCanonicalSession": {
         "additionalProperties": false,
-        "description": "The profile's \"Bot Chat\" registry row; ``resolved_id`` is the live compression tip.",
+        "description": "The profile's \"Bot Chat\" registry row; ``resolved_id`` is the live compression tip and\n``earlier_ids`` every other id the chat was stored under (absent on older gateways).",
         "properties": {
           "id": {
             "title": "Id",
@@ -35132,6 +35278,14 @@
             ],
             "default": null,
             "title": "Live Message Count"
+          },
+          "earlier_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Earlier Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -37448,6 +37602,18 @@
             ],
             "default": null,
             "title": "Unread"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           },
           "archived": {
             "anyOf": [
@@ -45629,7 +45795,7 @@
       },
       "SessionListRow": {
         "additionalProperties": false,
-        "description": "``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a\ncompression lineage to its tip.",
+        "description": "``methods_profiles._session_row_summary``; ``resolved_id`` only on a title lookup that followed a\ncompression lineage to its tip.",
         "properties": {
           "id": {
             "title": "Id",
@@ -45683,6 +45849,23 @@
             "default": "",
             "title": "Source",
             "type": "string"
+          },
+          "unread": {
+            "default": false,
+            "title": "Unread",
+            "type": "boolean"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           },
           "_lineage_root_id": {
             "anyOf": [
@@ -58298,6 +58481,24 @@
       }
     },
     {
+      "name": "groups.workspace.set",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalRoomWorkspaceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalRoomWorkspaceResult"
+        }
+      }
+    },
+    {
       "name": "image.attach_bytes",
       "summary": "",
       "params": [
@@ -60051,6 +60252,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/StreamDeltaPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "reasoning.started",
+      "summary": "The model opened a thinking block; its text may come much later, in one piece, or never.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/EmptyPayload"
           }
         }
       ]

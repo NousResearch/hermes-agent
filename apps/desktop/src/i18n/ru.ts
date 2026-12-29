@@ -1260,6 +1260,7 @@ export const ruOverrides = {
       updateAllConfirmDesc:
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedRunningWork: 'Пока не обновлено: здесь ещё выполняется работа',
       updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       updateUpToDate: 'Актуально',
       updateAvailableShort: 'Доступно обновление',
@@ -2025,7 +2026,7 @@ export const ruOverrides = {
     sectionEntries: {
       sessions: { title: 'Панель сеансов', detail: 'Поиск, закрепление и управление сеансами' },
       system: { title: 'Системная панель', detail: 'Статус шлюза, журналы и диагностика' },
-      usage: { title: 'Панель использования', detail: 'Токены, стоимость и активность навыков' }
+      usage: { title: 'Панель использования', detail: 'Токены и активность навыков' }
     },
     providerNavigate: 'Перейти',
     providerSessions: 'Сеансы',
@@ -2061,8 +2062,6 @@ export const ruOverrides = {
     statSessions: 'Сеансы',
     statApiCalls: 'Вызовы API',
     statTokens: 'Токены вход/выход',
-    statCost: 'Оценка стоимости',
-    actualCost: cost => `фактически ${cost}`,
     loadingUsage: 'Загрузка использования...',
     noUsage: period => `Нет использования за последние ${period} ${RU_NOUN(period, 'день', 'дня', 'дней')}.`,
     retry: 'Повторить',
@@ -2802,7 +2801,6 @@ export const ruOverrides = {
       updated: 'Обновление',
       created: 'Создано',
       tokens: 'Токены',
-      cost: 'Стоимость',
       manual: 'Вручную',
       preview: 'Превью',
       pr: 'PR',
@@ -3245,6 +3243,7 @@ export const ruOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Обновления субагентов задерживаются · ${seconds} с`,
     hideStack: 'Скрыть панель состояния',
     showStack: 'Показать панель состояния',
     agents: 'Агенты',
@@ -4143,7 +4142,6 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
-      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',
@@ -4330,7 +4328,8 @@ export const ruOverrides = {
         ran: 'Выполнено',
         running: 'Выполняется',
         ranCode: 'Код выполнен',
-        runningCode: 'Скриптинг'
+        runningCode: 'Скриптинг',
+        blocked: 'Заблокировано'
       },
       prefixes: {
         browser: 'Браузер',

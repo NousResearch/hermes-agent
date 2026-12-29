@@ -423,6 +423,57 @@ class TestUnicodeSpaceAndMinusNormalized:
         assert "標題\u3000第二章" in new, f"Got {new!r}"
 
 
+@pytest.mark.parametrize("file_form,old_form", [("NFD", "NFC"), ("NFC", "NFD")])
+def test_canonically_equivalent_text_matches_and_keeps_file_form(file_form, old_form):
+    """Port of anomalyco/opencode#70876: a decomposed (macOS-saved) file must match the
+    model's composed text exactly — Hangul/Vietnamese otherwise never match at all — and
+    the edit keeps the file's own normalization form."""
+    import unicodedata
+
+    def f(s, form):
+        return unicodedata.normalize(form, s)
+
+    content = f("title = 'Xin chào thế giới'\nmsg = '안녕하세요'\nlabel = 'Résumé'\n", file_form)
+    new, count, strategy, err = fuzzy_find_and_replace(
+        content, f("msg = '안녕하세요'", old_form), f("msg = '감사합니다'", old_form))
+    assert (count, strategy, err) == (1, "exact", None)
+    assert new == f("title = 'Xin chào thế giới'\nmsg = '감사합니다'\nlabel = 'Résumé'\n", file_form)
+
+
+@pytest.mark.parametrize("sent", ["300 \u212a", "\ufa19", "e\u0301 or \u00e9"])
+def test_canonical_retry_writes_text_it_cannot_convert_back_as_sent(sent):
+    """Normalizing rewrites these for good (Kelvin sign, a CJK compatibility ideograph, a mix of forms)."""
+    import unicodedata
+
+    line = "title = 'Xin chào thế giới'"
+    new, count, strategy, err = fuzzy_find_and_replace(
+        unicodedata.normalize("NFD", line + "\n"), line, line + "  # " + sent)
+    assert (count, strategy, err) == (1, "exact", None)
+    assert new == line + "  # " + sent + "\n"
+
+
+@pytest.mark.parametrize("short,longer,new", [("하", "한", "허"), ("â", "ấ", "e"), ("가", "각", "나")])
+def test_canonical_retry_never_edits_part_of_a_longer_character(short, longer, new):
+    """In decomposed text ``하`` is a prefix of ``한`` and ``â`` of ``ấ``; Hangul jamo have combining class 0."""
+    import unicodedata
+
+    def nfd(s):
+        return unicodedata.normalize("NFD", s)
+
+    both = nfd(f"a = '{short}'\nb = '{longer}'\n")
+    for replace_all in (False, True):
+        assert fuzzy_find_and_replace(both, short, new, replace_all) == (
+            nfd(f"a = '{new}'\nb = '{longer}'\n"), 1, "exact", None)
+        only_longer = nfd(f"b = '{longer}'\n")
+        out, count, _strategy, err = fuzzy_find_and_replace(only_longer, f"b = '{short}", f"b = '{new}", replace_all)
+        assert (out, count) == (only_longer, 0) and err.startswith("Could not find")
+
+
+def test_canonical_retry_does_not_start_inside_a_character():
+    content = "x = 'e\u0301\u0323a\u0302'\n"
+    assert fuzzy_find_and_replace(content, "\u0323\u00e2", "o")[:2] == (content, 0)
+
+
 class TestBlockAnchorThreshold:
     """Tests for the raised block_anchor threshold (Bug 4)."""
 

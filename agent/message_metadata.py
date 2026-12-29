@@ -241,6 +241,13 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     return fields
 
 
+def replayed_display_fields(msg: Mapping[str, Any]) -> dict:
+    """``replay_metadata_fields`` plus the row's own display marks. A compaction writes the replayed view back,
+    so a hidden reply or a background notice must still say so there; no request ever carries these fields."""
+    marks = {key: msg[key] for key in ("display_kind", "display_metadata") if msg.get(key)}
+    return {**replay_metadata_fields(msg), **marks}
+
+
 def is_compaction_scaffolding(msg: Mapping[str, Any]) -> bool:
     """Compaction sent its summary and restatement rows unstamped; a replay stamp would break the cached prefix."""
     return bool(scaffolding_replay_fields(msg))

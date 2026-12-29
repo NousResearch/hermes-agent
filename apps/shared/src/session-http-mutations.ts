@@ -34,9 +34,15 @@ export function createSessionMutationClient() {
     if (!prepared) {
       prepared = read().then(snapshot => {
         if (typeof snapshot?.exists !== 'boolean' || !Number.isSafeInteger(snapshot.runtime_revision)
-          || snapshot.runtime_revision < 0 || (!importing && !snapshot.exists)
+          || snapshot.runtime_revision < 0
           || (snapshot.exists && (!Number.isSafeInteger(snapshot.runtime_generation) || snapshot.runtime_generation! < 0))) {
           throw new Error('Session mutation snapshot unavailable; refresh before trying again')
+        }
+        if (!importing && !snapshot.exists) {
+          // The owner says the session is not there: the verdict a refusal frame carries, so a
+          // background writer can stop instead of re-reading the snapshot forever (#155582).
+          throw Object.assign(new Error('Session mutation snapshot unavailable; refresh before trying again'),
+            { data: { reason: 'not_found' } })
         }
         return { request_id: randomUuid(), expected_revision: snapshot.runtime_revision,
           ...(snapshot.exists ? { expected_generation: snapshot.runtime_generation! } : {}) }

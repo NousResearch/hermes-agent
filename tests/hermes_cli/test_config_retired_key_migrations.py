@@ -94,7 +94,7 @@ _TRIGGER_EVERYTHING = {
     "stt": {"model": "base"},
     "display": {"tool_progress_overrides": {"telegram": "off"}, "personality": "pirate",
                 "background_process_notifications": "all"},
-    "compression": {"summary_model": "m", "threshold_tokens": 256000},
+    "compression": {"summary_model": "m", "threshold_tokens": 256000, "hygiene_hard_message_limit": 400},
     "plugins": {"enabled": ["observability/nemo_relay"]},
     "memory": {"write_mode": "approve"}, "skills": {"write_mode": "off"}, "model_catalog": {"ttl_hours": 24},
     "agent": {"verify_on_stop": True, "clarify_timeout": 3600},

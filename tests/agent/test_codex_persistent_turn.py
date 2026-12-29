@@ -1,4 +1,5 @@
 """Direct Codex OAuth Persistent turn setup (codex rust-v0.177.3 world-state parity)."""
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -135,6 +136,41 @@ def test_resumed_persistent_turn_keeps_its_deadline(agent, tmp_path):
         history += [{"role": "assistant", "content": None}, {"type": "function_call_output", "output": "r"}]
         cont = cpt.apply_codex_persistent_turn(req(history), _rebuilt_agent(agent, db), now=T0 + 600)
         assert cont["input"][:len(first)] == first and len(dev_texts(cont)) == 2  # no reset deadline
+
+
+def test_projection_is_what_the_next_request_sends_and_changes_nothing(agent):
+    rows: dict[str, str] = {}
+    agent._session_db = SimpleNamespace(state_meta=SimpleNamespace(get=rows.get, set=rows.__setitem__))
+    agent.session_id = "sess-3"
+
+    def step(items, now, effort="disabled", turn="turn-1", known=True):
+        """Project, then send, one request. Returns the developer texts sent."""
+        agent._current_turn_id = turn
+        kept = {k: v for k, v in vars(agent).items() if k != "_session_db"}  # its store is ``rows``
+        before = copy.deepcopy((kept, rows))
+        projected = cpt.project_codex_persistent_turn(req(items, effort=effort), agent, now=now)
+        assert ({k: v for k, v in vars(agent).items() if k != "_session_db"}, rows) == before
+        sent = cpt.apply_codex_persistent_turn(req(items, effort=effort), agent, now=now)
+        assert projected == (sent if known else None)
+        return dev_texts(sent)
+
+    history = [user("hi")]
+    assert step(history, T0, effort="max") == []
+    assert len(step(history, T0, known=False)) == 2  # the account catalog has not been read yet
+    history += [{"type": "function_call", "call_id": "c", "name": "x", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c", "output": "ok"}]
+    assert len(step(history, T0 + 60)) == 2
+    assert len(step(history, T0 + 43200)) == 3  # the deadline is renewed
+    history += [{"role": "assistant", "content": "done"}, user("next")]
+    agent = _rebuilt_agent(agent, agent._session_db)
+    assert len(step(history, T0 + 43300, turn="turn-2")) == 4
+    history += [{"role": "assistant", "content": "done"}, user("back to max")]
+    assert step(history, T0 + 43400, effort="max", turn="turn-3")[-2:] == [
+        cpt.REMOVAL_NOTICE, cpt.BUDGET_REMOVAL_NOTICE]
+
+    compacted = req([user("summary"), user("on")])  # which updates survive is for dispatch to decide: price them all
+    priced = cpt.project_codex_persistent_turn(compacted, agent, now=T0 + 43500)
+    assert len(dev_texts(priced)) > len(dev_texts(cpt.apply_codex_persistent_turn(compacted, agent, now=T0 + 43500)))
 
 
 def test_saved_ledger_only_replays_generated_developer_text(agent):

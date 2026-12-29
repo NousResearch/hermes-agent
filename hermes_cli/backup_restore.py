@@ -33,7 +33,7 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.home_data_layout import external_lands_on_proxy_token
+from hermes_cli.home_data_layout import external_lands_on_proxy_token, profile_root_entry
 from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
@@ -713,6 +713,29 @@ class ResultRestore:
         return db not in self.restored and db.exists()
 
 
+def restore_refusal(root: Path, parts: tuple[str, ...]) -> Optional[str]:
+    """Why the member at *parts* may not be written below *root*, or None.
+
+    Every destination has to resolve inside the home. The host folders of a terminal sandbox
+    (``sandboxes/<backend>/<task>/workspace`` and ``home``) are also its container's ``/workspace``
+    and ``/root``: the container can replace any entry there with a link into the home, which still
+    resolves inside it, and a restore through that link would put the sandbox's files among Hermes'
+    own. So nothing below a task folder is restored through a link. The container cannot reach the
+    task folder or anything above it: a link there is the user's own layout and is followed, like
+    every other link that stays inside the home.
+    The folder is matched case-folded: on a case-insensitive volume ``Sandboxes/`` IS that folder.
+    """
+    home, resolved = root.resolve(), root.joinpath(*parts).resolve()
+    if not resolved.is_relative_to(home):
+        return "path traversal blocked"
+    folded = tuple(part.casefold() for part in parts)
+    if profile_root_entry(folded) == "sandboxes":
+        below_task = 5 if folded[0] == "profiles" else 3  # [profiles/<name>/]sandboxes/<backend>/<task>/
+        if resolved != home.joinpath(*parts[:below_task]).resolve().joinpath(*parts[below_task:]):
+            return "not restored, a link has replaced part of this sandbox path"
+    return None
+
+
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
@@ -924,6 +947,16 @@ def _print_replaced_data_warnings(
         for rel, before, after in rows:
             print(f"    {rel}: {before[0]} {units[0]} / {before[1]} {units[1]} -> {after[0]} / {after[1]}")
         print(f"    Anything recorded after the backup was taken is not in it. {recovery_hint()}")
+
+
+def _secure_restored_file(target: Path) -> None:
+    """Tighten a restored secret file to 0600. The sent-message index gets the mode and owner the gateway's own
+    writes give it; a file of that name outside a ``state`` folder is not the index."""
+    from gateway.rich_sent_store import INDEX_FILENAME, claim_index_mode
+    if target.name != INDEX_FILENAME:
+        os.chmod(target, 0o600)
+    elif target.parent.name == "state":
+        os.chmod(target, claim_index_mode(str(target)))
 
 
 def _import_db_member(

@@ -559,6 +559,10 @@ def _prune_stale_seeded_entries(
         # requested (an `hermes auth` command that confirmed the source is gone).
         if entry.source.startswith("env:"):
             return prune_env_sources
+        # The MiniMax row mirrors ``providers.minimax-oauth`` (this store's or the root's): once
+        # that login is gone, a profile's saved copy must not stay selectable.
+        if (entry.provider, entry.source) == ("minimax-oauth", "oauth"):
+            return True
         # File-backed singletons and Hermes PKCE disappear when their backing file is gone.
         return is_borrowed_credential_source(entry.source, entry.provider) or entry.source == "hermes_pkce"
 

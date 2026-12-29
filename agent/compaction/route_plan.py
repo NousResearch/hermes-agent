@@ -21,7 +21,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 if TYPE_CHECKING:
     from agent.compaction.policy import CompactionPolicy
@@ -156,6 +156,24 @@ def _count(value: Any, default: int = 0) -> int:
     return int(value)
 
 
+def _finite(value: Any) -> TypeGuard[float]:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def summary_floor_tokens(engine: Any) -> int:
+    """``threshold_tokens x summary_target_ratio``: the post-compaction size below which a chat is not
+    summarised again (the idle gate, the cache-edge growth guard). The single reader of that ratio.
+
+    ``summary_target_ratio`` is a knob of the built-in compressor, not part of the ``ContextEngine``
+    contract, so an engine that does not publish a finite numeric ratio (a plugin engine, a hosted proxy
+    whose plugin lacks it) has no theoretical floor: 0, never an error that aborts the turn (#161578)."""
+    ratio = getattr(engine, "summary_target_ratio", None)
+    threshold = getattr(engine, "threshold_tokens", 0)
+    if not (_finite(ratio) and _finite(threshold)):
+        return 0
+    return max(0, int(threshold * ratio))
+
+
 def engine_policy(engine: Any) -> CompactionPolicy:
     """The ``CompactionPolicy`` an engine compacts by: the built-in compressor's live snapshot (its
     window and trigger after every correction and summariser ceiling), else one built from the
@@ -194,8 +212,13 @@ def adopt_plan_trigger(engine: Any, plan: RouteCompactionPlan) -> None:
         return
     try:
         engine.threshold_tokens = plan.threshold_tokens
-    except (AttributeError, TypeError):  # a read-only trigger: the engine keeps deciding by its own
-        logger.debug("context engine trigger above its window is read-only; left at its own value")
+    except Exception:  # best effort: a read-only or hosted trigger keeps deciding by its own value
+        # A hosted plugin proxy reports a refused write as its own host error (a RuntimeError),
+        # not AttributeError; no refusal may fail the turn that resolves the plan.
+        logger.debug(
+            "context engine trigger above its window could not be lowered; left at its own value",
+            exc_info=True,
+        )
 
 
 def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompactionPlan:

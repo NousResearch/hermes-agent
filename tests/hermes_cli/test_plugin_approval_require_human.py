@@ -33,20 +33,21 @@ _SCHEMA = {"name": "wire_probe", "description": "Probe", "parameters": {"type": 
 
 @pytest.fixture
 def wire(tmp_path, monkeypatch):
-    """``wire(*plugins, approvals, env)``: load the plugins, then call the tool once; whether it ran, and its result."""
+    """``wire(*plugins, ...)``: load the plugins, then call the tool once; whether it ran, and its result."""
     ran = []
     registry.register("wire_probe", "probe", _SCHEMA, lambda args, **kw: ran.append(1) or "{}")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_SESSION_KEY", str(tmp_path))  # session answers outlive a test
 
-    def run(*plugins, approvals, env):
+    def run(*plugins, approvals, env, isolation="in_process"):
         names = [f"guard_{index}" for index in range(len(plugins))]
         for name, source in zip(names, plugins):
             plugin = tmp_path / "plugins" / name
             plugin.mkdir(parents=True)
             (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: 0.0.1\ndescription: Guard\n")
             (plugin / "__init__.py").write_text(source)
-        (tmp_path / "config.yaml").write_text(json.dumps({"plugins": {"enabled": names}, "approvals": approvals}))
+        (tmp_path / "config.yaml").write_text(json.dumps({
+            "plugins": {"enabled": names, "isolation": isolation}, "approvals": approvals}))
         for name, value in env.items():
             monkeypatch.setenv(name, value)
         plugins_mod._reset_plugin_managers_for_tests()
@@ -55,6 +56,7 @@ def wire(tmp_path, monkeypatch):
         return bool(ran), result
 
     yield run
+    plugins_mod.get_plugin_manager().finalize()  # ends a plugin host
     registry.deregister("wire_probe")
     plugins_mod._reset_plugin_managers_for_tests()
 
@@ -79,22 +81,32 @@ def answer():
     set_approval_callback(None)
 
 
+def _refused(result):
+    return "no person can answer it here" in result and "ask the user" in result
+
+
 @pytest.mark.parametrize("approvals, env", [
     ({"mode": "off"}, {}),
     ({"cron_mode": "approve"}, {"HERMES_CRON_SESSION": "1"}),
     ({"single_query_mode": "approve"}, {"HERMES_SINGLE_QUERY_SESSION": "1", "HERMES_INTERACTIVE": "1"}),
     ({"unattended_mode": "approve"}, {"HERMES_SESSION_PLATFORM": "webhook", "HERMES_EXEC_ASK": "1"}),
 ], ids=["mode_off", "cron", "single_query", "webhook"])
-@pytest.mark.parametrize("plain, human", [
-    ([_NATIVE % _ASK], [_NATIVE % _HUMAN]),
-    ([_SDK % False], [_SDK % True]),
-    ([_NATIVE % _ASK] * 2, [_NATIVE % _ASK, _NATIVE % _HUMAN]),  # the first answer wins, the field still counts
+@pytest.mark.parametrize("require_human", [False, True])
+def test_no_approval_setting_answers_for_a_person(wire, approvals, env, require_human):
+    ran, result = wire(_NATIVE % (_HUMAN if require_human else _ASK), approvals=approvals, env=env)
+    assert (ran, _refused(result)) == (not require_human, require_human)
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+@pytest.mark.parametrize("plugins", [
+    lambda human: [_NATIVE % (_HUMAN if human else _ASK)],
+    lambda human: [_SDK % human],
+    lambda human: [_NATIVE % _ASK, _NATIVE % (_HUMAN if human else _ASK)],  # the first answer wins, the field counts
 ], ids=["native", "sdk", "second_plugin"])
 @pytest.mark.parametrize("require_human", [False, True])
-def test_nobody_to_ask_refuses_the_call(wire, approvals, env, plain, human, require_human):
-    ran, result = wire(*(human if require_human else plain), approvals=approvals, env=env)
-    assert ran is not require_human
-    assert ("nobody is present to approve it" in result and "ask the user" in result) is require_human
+def test_every_kind_of_plugin_can_set_the_field(wire, plugins, isolation, require_human):
+    ran, result = wire(*plugins(require_human), approvals={"mode": "off"}, env={}, isolation=isolation)
+    assert (ran, _refused(result)) == (not require_human, require_human)
 
 
 @pytest.mark.parametrize("require_human", [False, True])

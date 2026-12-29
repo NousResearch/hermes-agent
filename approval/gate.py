@@ -1745,10 +1745,10 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
     it asks the SAME human gate as Tier-2 dangerous shell patterns (session/permanent
     allowlist, CLI prompt, gateway pending, once/session/always/deny, timeout fail-closed), so
-    the LLM cannot skip it. Cron honors ``approvals.cron_mode``; any OTHER non-interactive
-    context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
-    allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
-    on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
+    the LLM cannot skip it. Cron honors ``approvals.cron_mode``, unless ``require_human`` (see
+    :func:`_run_approval_gate`); any OTHER non-interactive context without an approval bridge fails CLOSED.
+    ``rule_key`` controls the ``[a]lways`` allowlist grain; when empty it is ``tool_name`` + a hash of
+    ``reason`` so DISTINCT reasons on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
 
     ``effect`` (``tools/connectors/effects.py::Effect``) is what a connector call will do, read from
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
@@ -1785,7 +1785,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
-        no_human_block_message=(plugin_deny("nobody is present to approve it") if require_human else
+        no_human_block_message=(plugin_deny("no person can answer it here") if require_human else
                                 f"BLOCKED: {subject} but no interactive user or gateway is present "
                                 "to approve it. A plugin flagged this action for human confirmation."),
         effect=effect, once_only=effect is not None and not effect.reusable, fail_closed_when_no_human=True,

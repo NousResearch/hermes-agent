@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from gateway.response_filters import may_be_question
 from gateway.platforms._shared import (
     decode_json_list_literal as _decode_json_list_literal, extra_or_secret as _extra_or_wsecret,
     get_scoped_secret as _get_wsecret
@@ -275,7 +276,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         if self._is_captionless_spoken_media(data):
             return None
         # A bare question may be aimed at the bot even in a free-response group.
-        return None if "?" in body else False
+        return None if may_be_question(body) else False
 
     @staticmethod
     def _is_captionless_spoken_media(data: dict[str, Any]) -> bool:

@@ -446,6 +446,7 @@ from hermes_cli.observability.shared_metrics_gateway import records_delivery, st
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
 from terminal_backends.environment import get_sandbox_dir
+from gateway.response_filters import may_be_question
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
@@ -1739,6 +1740,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     # ``format_message`` renders ``` fences as real code blocks (tool-progress then sends a bare
     # fenced terminal command; plain-text platforms get the preview).
     supports_code_blocks: bool = False
+    may_be_question = staticmethod(may_be_question)  # the one question check behind ``reply_expected``
     # Typing indicator renders TEXT (status line); the gateway then feeds set_status_text().
     supports_status_text: bool = False
 
@@ -1768,10 +1770,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     # auto-resume finishes the work instead of asking nobody.
     # The startup auto-resume turn (``_schedule_resume_pending_sessions`` → the ``_is_resume_pending``
     # branch in ``_handle_message_with_agent``) reads this to pick its guidance: interactive platforms
-    # (Telegram, Slack, Discord DMs, …) get "report the restore and ask what the user wants next";
-    # non-interactive event platforms (webhook) get "finish the interrupted work" because nobody is there to
-    # answer, and an acknowledgement would silently abandon the task (#57056). Read generically via
-    # ``getattr(adapter, "interactive_resume", True)`` — no per-platform branching at the call site.
+    # (Telegram, Slack, Discord DMs, …) get "report the restore and ask what the user wants next"; webhooks get
+    # "finish the interrupted work", as an acknowledgement would silently abandon the task (#57056).
     interactive_resume: bool = True
     # Port-binding adapter that answers ``/p/<profile>/...`` for every served profile on the default
     # listener under ``gateway.multiplex_profiles``. Declared per adapter (not in a central list) so

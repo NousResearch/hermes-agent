@@ -580,9 +580,9 @@ class MattermostAdapter(BasePlatformAdapter):
 
     def _mattermost_reply_expected(self, *, is_dm: bool, is_command: bool, raw_text: str, root_id: str) -> Optional[bool]:
         """``MessageEvent.reply_expected`` for an admitted post. An unaddressed channel post got here only
-        because the channel needs no mention: a new top-level post may end in silence, as in a Slack free
-        channel (thread mode) or a Telegram group (flat mode, where a question may be for the bot). A thread
-        follow-up stays None: it is usually meant for the bot, so the visible fallback is kept (#110952)."""
+        because the channel needs no mention: a new statement may end in silence, a question may be for the bot,
+        as in a Telegram group. A thread follow-up stays None: it is usually meant for the bot, so the visible
+        fallback is kept (#110952)."""
         text = raw_text or ""
         self_names = {str(v).lower() for v in (self._bot_username, self._bot_user_id) if v}
         if is_dm or is_command or any(f"@{name}" in text.lower() for name in self_names):
@@ -593,7 +593,7 @@ class MattermostAdapter(BasePlatformAdapter):
             return False
         if root_id:
             return None
-        return False if self._reply_mode == "thread" or (text.strip() and "?" not in text) else None
+        return False if text.strip() and not self.may_be_question(text) else None
 
     async def _download_attachments(self, file_ids: list[str]) -> tuple[list[str], list[str]]:
         """Download attachments now (URLs need auth headers downstream tools lack) → (paths, mime types)."""

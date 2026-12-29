@@ -269,8 +269,8 @@ A bot that reads every group message can answer exactly `[SILENT]` (or another [
 |---|---|
 | @mentions the bot, replies to it, matches `mention_patterns`, or is a `/command` | Replaced by a short notice, so a question to the bot never vanishes |
 | Replies to another member, or opens by @mentioning someone else | Stays silent |
-| Any other message without a `?` | Stays silent |
-| Any other message with a `?` (it may be a question for the bot) | Replaced by the notice |
+| Any other message without a question mark | Stays silent |
+| Any other message with a question mark in any script (it may be a question for the bot) | Replaced by the notice |
 
 This matters most for the groups listed in `free_response_chats`, which admit every message without a mention: their ordinary chatter ends in real silence instead of a notice. `free_response_chats` is not part of the verdict itself — it decides which messages the bot answers at all, and the addressing test above then decides whether a bare token stands.
 

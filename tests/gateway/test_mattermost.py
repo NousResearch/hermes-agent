@@ -412,7 +412,9 @@ class TestMattermostMentionBehavior:
     ("the meeting moved to friday", {}, "off", False),
     ("anyone around?", {}, "off", None),
     ("@channel anyone around?", {}, "off", None),
-    ("anyone around?", {}, "thread", False),
+    ("anyone around?", {}, "thread", None),
+    ("明天几点开会？", {}, "off", None),
+    ("the meeting moved to friday", {}, "thread", False),
     ("thanks!", {"root_id": "root_1"}, "thread", None),
 ])
 async def test_reply_expected_follows_who_the_post_addresses(monkeypatch, text, post, reply_mode, expected):

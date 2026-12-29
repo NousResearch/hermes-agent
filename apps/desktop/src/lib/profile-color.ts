@@ -32,17 +32,14 @@ export function profileColor(name: null | string | undefined): null | string {
 
 // A profile's effective color: a user-picked override wins, else the
 // deterministic hue. Default/empty stays neutral (null) regardless.
-export function resolveProfileColor(
-  name: null | string | undefined,
-  overrides: Record<string, string>
-): null | string {
+export function resolveProfileColor(name: null | string | undefined, overrides: Record<string, string>): null | string {
   const key = (name ?? '').trim()
 
   if (!key || key === 'default') {
     return null
   }
 
-  return overrides[key] ?? profileColor(key)
+  return (Object.hasOwn(overrides, key) ? overrides[key] : undefined) ?? profileColor(key)
 }
 
 // Curated swatches for the rail color picker — evenly spaced hues at the same

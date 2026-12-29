@@ -1,0 +1,23 @@
+name: design-review
+title: Design Review
+repo: https://github.com/MigueMercedes/hermes-design-review
+sha: 24892bc42d8dbcac17e628e3a69db8fade8c7c9f
+description: "Review clickable HTML mockups before coding in a local Figma-like viewer: every screen on one canvas with flow arrows, desktop and mobile views, pin comments, a decisions panel written back to Markdown, saved versions and per-project templates frozen from real product pages; `hermes design` / `hermes artifacts` CLI, five agent tools, /design and /artifacts slash commands, a bundled skill and a Design page in the Webapp. Disclosure — starts a background HTTP viewer on 127.0.0.1:8797 (tailnet only with --tailnet, LAN only with allow_lan) that exits after 120 idle minutes; mockup screens run in sandboxed, opaque-origin frames (CSP sandbox); runs headless Chrome/Chromium for screenshots, PDFs and template capture, retrying without Chrome's sandbox when the host has none (template capture --url fetches that page and its assets); runs `hermes kanban comment` on a linked card (and `hermes kanban create` only with notify=kanban), `git rev-parse`, an optional user-set notify_command and board_command, `tailscale status` (with --tailnet only) and `hermes send` (CLI share only), each with Hermes' environment inherited; never removes Hermes' kanban fence; writes under its plugin-data folder, registered mockup folders and cache/screenshots; no telemetry, no credentials, no self-update."
+maintainer: MigueMercedes
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/MigueMercedes/hermes-design-review#readme
+version: "0.1.0"
+platforms: [linux, macos]
+image: https://raw.githubusercontent.com/MigueMercedes/hermes-design-review/24892bc42d8dbcac17e628e3a69db8fade8c7c9f/docs/img/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/MigueMercedes/hermes-design-review/24892bc42d8dbcac17e628e3a69db8fade8c7c9f/docs/img/canvas.png
+  - https://raw.githubusercontent.com/MigueMercedes/hermes-design-review/24892bc42d8dbcac17e628e3a69db8fade8c7c9f/docs/img/decisions.png
+  - https://raw.githubusercontent.com/MigueMercedes/hermes-design-review/24892bc42d8dbcac17e628e3a69db8fade8c7c9f/docs/img/pins.png
+  - https://raw.githubusercontent.com/MigueMercedes/hermes-design-review/24892bc42d8dbcac17e628e3a69db8fade8c7c9f/docs/img/design-page.png
+capabilities:
+  provides_tools: [artifacts_list, artifacts_register, artifacts_feedback, artifacts_update, artifacts_share]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

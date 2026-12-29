@@ -1,0 +1,23 @@
+/* Keep the picker inside Quick Entry's document on Windows. */
+.quick-entry-target-windows,
+.quick-entry-target-windows::picker(select) {
+  appearance: base-select;
+  user-select: none;
+}
+
+.quick-entry-target-windows::picker(select) {
+  background: var(--ui-bg-elevated, var(--background));
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 6px;
+  font-size: 12px;
+  max-width: 320px;
+}
+
+.quick-entry-target-windows option {
+  overflow-wrap: anywhere;
+  padding: 3px 6px;
+}
+
+.quick-entry-target-windows option:is(:hover, :focus-visible) {
+  background-image: linear-gradient(var(--ui-bg-primary), var(--ui-bg-primary));
+}

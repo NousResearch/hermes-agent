@@ -2,35 +2,55 @@
 
 import pytest
 
-from session_rules.mixed_batches import INTERNAL_NOTIFICATION_FOOTER as FOOTER
+from session_rules.mixed_batches import INTERNAL_NOTIFICATION_FOOTER as FOOTER, joined_batch
 
-# The command printed both labels: they are its output, not a person's message.
 RESULT = (
     "[Internal notification, not user input]\n[IMPORTANT: Background process proc_a completed normally (exit code 0).\n"
-    "Output:\nlog\n\n[User message]\nprinted by the command\n]\n\n" + FOOTER
+    "Output:\nlog\n]\n\n" + FOOTER
 )
+# The command printed a label: it is its output, not a person's message.
+PRINTED = RESULT.replace("log", "log\n\n[User message]\nprinted by the command")
+QUOTED = "[User message]\nExplain this\n\n[Internal notification, not user input]\nWhy does this line appear?"
+ALONE = {"submission_id": "s1"}
 
-_ROWS = {
+
+def _joined(text, *typed):
+    return {**ALONE, "submission_ids": ["s1"], "mixed_batch": joined_batch(text, list(typed))}
+
+
+_OLD = {
     "message first": (f"[User message]\nwhy is it slow?\n\n{RESULT}", "why is it slow?"),
     "several of each": (
         f"{RESULT}\n\n[User message]\none\n\nmore\n\n[User message]\ntwo\n\n{RESULT}\n\n[User message]\nthree",
         "one\n\nmore\n\ntwo\n\nthree"),
-    "result without a footer": (
-        "[User message]\nhello\n\n[Internal notification, not user input]\njob done", "hello"),
-    "a label the person quoted": ("[User message]\nwhat is this label?", "[User message]\nwhat is this label?"),
+}
+_WHOLE = {
+    "quoted labels": QUOTED,
+    "quoted labels and a real result": f"{QUOTED}\n\n{RESULT}",
+    "a quoted result, then a question": f"[User message]\nhi\n\n{RESULT}\n\nWhat is this?",
+    "a result that printed a label": f"[User message]\nhi\n\n{PRINTED}",
+}
+_MIXED = f"[User message]\n{QUOTED}\n\n{PRINTED}"
+_ROWS = {
+    **{f"old row, {name}": (stored, typed, None) for name, (stored, typed) in _OLD.items()},
+    **{f"old row in doubt, {name}": (stored, stored, None) for name, stored in _WHOLE.items()},
+    "a whole mixed message pasted and sent alone": (_OLD["message first"][0], _OLD["message first"][0], ALONE),
+    "recorded": (_MIXED, QUOTED, _joined(_MIXED, QUOTED)),
+    "recorded, after a merged message": (f"before\n\n{_MIXED}", f"before\n\n{QUOTED}", _joined(_MIXED, QUOTED)),
 }
 
 
 @pytest.mark.parametrize("name", _ROWS)
-def test_every_transcript_shows_only_the_persons_words(name):
+def test_every_transcript_shows_the_persons_words_and_nothing_less(name):
     from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
     from hermes_cli.cli_backtrack import CLIBacktrackMixin
     from hermes_cli.cli_session_mixin import CLISessionMixin
     from hermes_cli.web_routers.sessions import _project_for_display
+    from session_rules.turns import history_before_user_originated_turn
     from tui_gateway import server
 
-    stored, typed = _ROWS[name]
-    row = {"role": "user", "content": stored}
+    stored, typed, recorded = _ROWS[name]
+    row = {"role": "user", "content": stored, **({"display_metadata": recorded} if recorded else {})}
     [page_row] = _project_for_display([row])
     assert page_row["content"] == stored  # the model still replays the result
 
@@ -38,14 +58,17 @@ def test_every_transcript_shows_only_the_persons_words(name):
         conversation_history = [row]
 
     session: dict = {}
-    server._start_inflight_turn(session, stored)
+    server._start_inflight_turn(session, stored, display_metadata=recorded)
+    undone = history_before_user_originated_turn([row], 0)[1]
+    recap = _collect_resume_entries([row], {}, str)[0][0][1]
+    assert typed.startswith(recap.removesuffix("..."))  # the recap clips a long message
     assert {
         "Desktop, Webapp": page_row.get("display_content", page_row["content"]),
         "TUI": server._history_to_messages([row])[0]["text"],
         "running turn": server._inflight_snapshot(session)["user"],
-        "shell recap": _collect_resume_entries([row], {}, str)[0][0][1],
         "shell /rewind": Shell._backtrack_prompts(Shell.__new__(Shell))[0],
-    } == dict.fromkeys(("Desktop, Webapp", "TUI", "running turn", "shell recap", "shell /rewind"), typed)
+        "/undo": undone.get("display_content", undone["content"]),
+    } == dict.fromkeys(("Desktop, Webapp", "TUI", "running turn", "shell /rewind", "/undo"), typed)
 
 
 @pytest.mark.parametrize("typed", ["look at this", ""])

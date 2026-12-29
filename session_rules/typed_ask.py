@@ -28,7 +28,7 @@ def typed_ask_view(message: Any) -> dict[str, Any] | None:
         return None
 
     # The stamp holds what the turn ran, so a background result that shared it is in both.
-    ask, content = without_background_results(ask), without_background_results(message.get("content"))
+    ask, content = (without_background_results(text, message) for text in (ask, message.get("content")))
     if isinstance(content, str):
         shown = _lines_through_ask(content, ask)
     elif isinstance(content, list):

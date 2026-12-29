@@ -15,7 +15,7 @@ from gateway.session_private_reply import asked_privately, result_asker
 from gateway.session_viewer_close import watched
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor
-from session_rules.mixed_batches import NOTIFICATION_LABEL, USER_LABEL
+from session_rules.mixed_batches import MIXED_BATCH, NOTIFICATION_LABEL, USER_LABEL, joined_batch
 
 
 def _viewer_key(row):
@@ -191,7 +191,9 @@ def compile_claim(claim, batch):
         # An independently resumable success must not inherit a failed sibling's wake limit.
         if any(d.get('resumes_parent') and not d.get('wakes_parent') for d in descriptors):
             merged.pop('wakes_parent', None)
-    return dict(claim, payload=payload, batch_ids=tuple(r['admission_id'] for r in batch[1:]),
+    mixed = {MIXED_BATCH: joined_batch(payload['text'], [r['payload']['text'] for r in prompts])} if (
+        0 < len(prompts) < len(batch)) else {}
+    return dict(claim, **mixed, payload=payload, batch_ids=tuple(r['admission_id'] for r in batch[1:]),
                 goal_reply=tuple((r['seq'], r['payload']['text']) for r in prompts),
                 submission_ids=[r['request_id'] for r in prompts if is_viewer_input(r)])
 
@@ -271,7 +273,8 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
         if row and batch:
             row.update(payload=prepared['payload'], batch_ids=followers, goal_reply=prepared['goal_reply'],
                        batch_rows=[admission_row(member) for member in claimed.batch],
-                       submission_ids=prepared['submission_ids'])
+                       submission_ids=prepared['submission_ids'],
+                       **{key: prepared[key] for key in (MIXED_BATCH,) if key in prepared})
         return authority._stamp_claim(ref, live, row)
     followers = (prepared or {}).get('batch_ids', ())
     return await tracked_write(authority, lambda: store.admissions.claim(

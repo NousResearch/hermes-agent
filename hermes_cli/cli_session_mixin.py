@@ -906,7 +906,7 @@ class CLISessionMixin:
         cut_idx = _user_turn_indices(warm_history)[target_ordinal]
         removed_count = len(warm_history) - cut_idx
         truncated, live_view = history_before_user_originated_turn(warm_history, cut_idx)
-        removed_text = self._undo_content_to_text(live_view.get("content"))
+        removed_text = self._undo_content_to_text(live_view.get("display_content", live_view.get("content")))
 
         if self._session_db is not None and self.session_id:
             try:
@@ -918,7 +918,8 @@ class CLISessionMixin:
                 return None
             truncated = outcome.prefix
             # Canonical editable prefill: the raw carrier holds the reference-summary wrapper.
-            removed_text = self._undo_content_to_text(outcome.live_text) or removed_text
+            removed_text = (self._undo_content_to_text(outcome.live_view.get("display_content"))
+                            or outcome.live_text or removed_text)
             removed_count = outcome.rewound_count or removed_count
 
         # Publish only after the durable rewind succeeds (or no store exists).
@@ -932,9 +933,7 @@ class CLISessionMixin:
 
     @staticmethod
     def _undo_content_to_text(content) -> str:
-        """What the person wrote in a message's content (str or content-part list), as plain text."""
-        from session_rules.mixed_batches import without_background_results
-        content = without_background_results(content)
+        """Flatten message content (str or content-part list) to plain text."""
         if isinstance(content, str):
             return content
         if isinstance(content, list):

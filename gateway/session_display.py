@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from persistence.core.errors import AuthorityRefusal
+from session_rules.mixed_batches import MIXED_BATCH
 from session_rules.turns import describe_skill_invocation
 
 HIDDEN = 'hidden'
@@ -70,13 +71,16 @@ def display_turn_scope(admission_id, committed):
 
 
 @contextmanager
-def submission_turn_scope(admission_id, submission_id, submission_ids=None):
+def submission_turn_scope(admission_id, submission_id, submission_ids=None, mixed_batch=None):
     """Bind the client's ``submission_id`` (the admission's ``request_id``) to the admission's own event.
 
     The user row this turn persists carries it, so a client whose window closed before the submit ack
-    came back can read the stored transcript and tell a send that landed from one that never did."""
+    came back can read the stored transcript and tell a send that landed from one that never did.
+    ``mixed_batch`` records which part of a claim joined with background results the person sent."""
     metadata = ({'submission_id': submission_ids[0], 'submission_ids': submission_ids}
                 if submission_ids else {'submission_id': submission_id})
+    if mixed_batch:
+        metadata[MIXED_BATCH] = mixed_batch
     token = _submission_turn.set((admission_id, metadata) if submission_id else None)
     try:
         yield

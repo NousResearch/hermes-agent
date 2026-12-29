@@ -15,7 +15,7 @@ from persistence.authority.runtime import (
 )
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import bindings_agree
-from session_rules.mixed_batches import without_background_results
+from session_rules.mixed_batches import rewound_content
 from session_rules.turns import typed_prompt_content
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER, next_title_in_lineage
@@ -219,9 +219,8 @@ def _rewind(holder, conn, session_id, payload):
     target = _row_to_message_dict(holder, target, warn_context='rewind receipt', summary_flag=True)
     if live is not None:
         target['content'] = live.get('content')
-    target['content'] = typed_prompt_content(target.get('content'), target)  # /retry, /undo: the typed ask, not the placeholder
-    if (shown := without_background_results(target['content'])) != target['content']:
-        target['display_content'] = shown  # /undo hands back the person's words; /retry resends the result too
+    # /retry, /undo: the typed ask, not the placeholder
+    target.update(rewound_content(typed_prompt_content(target.get('content'), target), target))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
     return {session_id, physical}, {'rewound_count': len(ids), 'target_message': target,
         'new_head_id': head, 'replacement_message_id': replacement}

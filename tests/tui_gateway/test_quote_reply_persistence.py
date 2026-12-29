@@ -373,7 +373,7 @@ def test_a_note_riding_a_single_quote_keeps_the_target_on_the_rewritten_row(monk
     try:
         assert _drain(monkeypatch, sid, session, dispatched) is True
         assert "background done" in dispatched[0]["text"]
-        assert dispatched[0]["display_metadata"] == {"reply_to": REPLY}
+        assert dispatched[0]["display_metadata"]["reply_to"] == REPLY
         quoted = [row for row in transcript_rows(db, key, TranscriptRead())
                   if (row.get("display_metadata") or {}).get("reply_to") == REPLY]
         assert len(quoted) == 1, quoted

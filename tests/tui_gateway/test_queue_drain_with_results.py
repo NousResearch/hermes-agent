@@ -8,6 +8,7 @@ import queue
 import threading
 import types
 
+from session_rules.mixed_batches import without_background_results
 from tui_gateway import server
 
 PROC = {"type": "completion", "session_id": "proc_a", "command": "make test", "exit_code": 0, "output": "ok"}
@@ -51,11 +52,15 @@ def _queued(events):
 
 def test_queued_prompt_runs_with_every_ready_result_as_one_labelled_turn(monkeypatch):
     events, ledger, status, calls = _rig(monkeypatch)
+    metadata, run = [], server._run_prompt_submit
+    monkeypatch.setattr(server, "_run_prompt_submit",
+                        lambda *a, **kw: metadata.append(kw.get("display_metadata")) or run(*a, **kw))
     session = _session({"text": "hello", "transport": None})
 
     assert server._drain_queued_prompt("r", "sid", session) is True
 
     ((text, _author),) = calls
+    assert without_background_results(text, {"display_metadata": metadata[0]}) == "hello"
     assert text.startswith("[User message]\nhello\n\n[Internal notification, not user input]\n")
     assert "Background process proc_a" in text and "SUBAGENT DONE" in text
     assert "proc_h" not in text and "proc_x" not in text

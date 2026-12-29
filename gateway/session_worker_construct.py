@@ -196,7 +196,8 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
 
 
 def worker_route(policy, construct):
-    """Child side: the ``api_key`` / ``base_url`` / ``api_mode`` overrides for the worker's agent, resolved
+    """Child side: the ``api_key`` / ``base_url`` / ``api_mode`` / ``credential_pool`` overrides
+    for the worker's agent, resolved
     as the in-process turn resolves its route (``route_runtime`` with the launch key, if one was bound),
     from this process's profile home (its HERMES_HOME and ``.env``). The frozen ``model.base_url`` alone
     is not the route: a per-model api_mode (opencode-go Responses models) and a resolved endpoint
@@ -221,8 +222,11 @@ def worker_route(policy, construct):
     if (api_mode == 'chat_completions' and runtime.get('provider') != 'custom'
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
+    # The pool is resolved in this process, so it rides along for mid-run 429 rotation like the
+    # in-process turn; a bound launch key is the operator's credential and never rotates.
     return {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
-            'api_mode': api_mode}
+            'api_mode': api_mode,
+            'credential_pool': None if construct['api_key'] else runtime.get('credential_pool')}
 
 
 def checkpoint_agent_kwargs(config):

@@ -313,3 +313,17 @@ def test_keyless_worker_on_a_fallback_never_sends_its_key_to_the_primary_endpoin
     assert primary and fallback_key not in primary
     assert all(fallback_key != key for key, _ in clients)
     assert built['api_key'] is None
+
+@pytest.mark.parametrize('api_key, pooled', [(None, True), ('fake-launch-key', False)])
+def test_worker_agent_carries_the_resolved_credential_pool(tmp_path, monkeypatch, api_key, pooled):
+    """#165334: a key-less Kanban worker's agent gets the pool route_runtime resolved, so a 429
+    rotates to the next credential mid-run like an in-process turn. A bound launch key is the
+    operator's credential for the route and never rotates, even if the runtime carries a pool."""
+    pool = object()
+    monkeypatch.setattr('hermes_cli.runtime_provider_custom._resolve_named_custom_runtime', lambda **kw: None)
+    monkeypatch.setattr('hermes_cli.runtime_provider.resolve_runtime_with_fallback', lambda config, **kw: (
+        {'provider': 'openai-codex', 'api_key': 'fake-pool-key', 'base_url': 'https://example.test/v1',
+         'api_mode': 'codex_responses', 'credential_pool': pool}, None))
+    built = _execute(_minimax_frame(tmp_path, monkeypatch, api_key=api_key), monkeypatch)
+    assert built['credential_pool'] is (pool if pooled else None)
+    assert built['api_key'] == (api_key or 'fake-pool-key')

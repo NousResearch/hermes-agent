@@ -92,6 +92,7 @@ import {
   type ToolTitleAction,
   type ToolView
 } from './fallback-model'
+import { ToolInspectionButton } from './tool-inspection'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 import {
   ToolOutputPreviewBar,
@@ -779,7 +780,12 @@ function ToolEntry({ part }: ToolEntryProps) {
     >
       <div className={cn(open && 'border-b border-(--ui-stroke-tertiary) px-2 py-1.5')}>
         <DisclosureRow
-          action={rowActions([isFileEdit, open, !isPending], stablePart, dismissAction)}
+          action={rowActions([isFileEdit, open, !isPending], stablePart, (
+            <>
+              <ToolInspectionButton inlineDiff={inlineDiff} part={stablePart} resolvePart={preview.resolveInspectionPart} />
+              {dismissAction}
+            </>
+          ))}
           caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
           caretEase={TOOL_DRAWER_HEIGHT_EASE}
           instantMotion={instantMotion}

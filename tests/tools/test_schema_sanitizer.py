@@ -673,8 +673,14 @@ def _gemini_required_loop(schema: dict) -> bool:
     def resolve(ref):
         node = schema
         for tok in ref[2:].split("/") if ref != "#" else ():
-            node = node[tok]
+            node = node[tok.replace("~1", "/")]
         return node
+
+    def refs(node):
+        if isinstance(node, dict):
+            yield from (v for k, v in node.items() if k == "$ref" and isinstance(v, str))
+        for child in node.values() if isinstance(node, dict) else node if isinstance(node, list) else ():
+            yield from refs(child)
 
     def reaches(node, start, seen):
         if nullable(node):
@@ -689,7 +695,7 @@ def _gemini_required_loop(schema: dict) -> bool:
     def nullable(node):
         return node.get("nullable") and "type" in node and "$ref" not in node
 
-    starts = [f"#/$defs/{n}" for n in schema.get("$defs", {})] + ["#"]
+    starts = sorted(set(refs(schema)))
     return any(not nullable(resolve(s)) and any(not opt and reaches(child, s, frozenset())
                                                 for child, opt in edges(resolve(s))) for s in starts)
 
@@ -712,6 +718,18 @@ _LOOPS = {
                               "c": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/n"}]}}}}},
     "root self-ref": {"type": "object", "required": ["next"],
                       "properties": {"next": {"anyOf": [{"type": "string"}, {"$ref": "#"}]}}},
+    "ref to a property": {"type": "object", "required": ["payload"], "properties": {"payload": {
+        "type": "object", "required": ["child"], "properties": {"child": {"$ref": "#/properties/payload"}}}}},
+    "nested $defs": {"type": "object", "required": ["v"], "properties": {"v": {
+        "$ref": "#/properties/v/$defs/n",
+        "$defs": {"n": {"type": "object", "required": ["c"],
+                        "properties": {"c": {"$ref": "#/properties/v/$defs/n"}}}}}}},
+    "escaped name": {"type": "object", "properties": {"v": {"$ref": "#/$defs/a~1b"}}, "required": ["v"],
+                     "$defs": {"a/b": {"type": "object", "required": ["c"], "properties": {"c": {"$ref": "#/$defs/a~1b"}}}}},
+    "entered below its own parent": {
+        "type": "object", "required": ["in"], "properties": {"in": {"$ref": "#/$defs/p/properties/kid"}},
+        "$defs": {"p": {"type": "object", "required": ["kid"], "properties": {
+            "kid": {"type": "object", "required": ["up"], "properties": {"up": {"$ref": "#/$defs/p"}}}}}}},
 }
 _LEGAL = {
     "optional property loop": {"type": "object", "properties": {"v": {"$ref": "#/$defs/n"}}, "required": ["v"],
@@ -741,3 +759,37 @@ def test_cut_required_ref_loops_leaves_no_gemini_rejected_loop_and_keeps_legal_s
     else:
         assert _gemini_required_loop(tools[0]["function"]["parameters"])  # input untouched
         assert out is not tools
+
+
+def test_a_cut_loop_keeps_the_other_fields_of_the_types_on_the_way_round():
+    """A -> B -> A loses only the link back to A: what B itself holds still reaches the model."""
+    out = cut_required_ref_loops([_tool("t", copy.deepcopy(_LOOPS["indirect A->B->A"]))])
+    assert out[0]["function"]["parameters"]["$defs"] == {
+        "A": {"type": "object", "properties": {"b": {"$ref": "#/$defs/B"}}, "required": ["b"]},
+        "B": {"type": "object", "properties": {"a": {}}, "required": ["a"]}}
+
+
+def test_a_recursive_tool_keeps_parameters_named_like_schema_keywords_through_both_cleanups():
+    """The Gemini loop cut and the format/pattern strip read schema positions only: names in a
+    ``properties`` map and literal data are never keywords, in either order."""
+    def make():
+        return [_tool("export", {
+            "type": "object", "required": ["type", "format", "$ref", "tree"],
+            "properties": {
+                "type": {"type": "string"}, "format": {"type": "string", "enum": ["pdf", "csv"]},
+                "pattern": {"type": "string", "pattern": "^a"}, "$ref": {"type": "string"},
+                "tree": {"$ref": "#/$defs/n"},
+                "opts": {"type": "object", "default": {"$ref": "#", "format": "x"}},
+            },
+            "$defs": {"n": {"type": "object", "required": ["c"], "properties": {"c": {"$ref": "#/$defs/n"}}}},
+        })]
+
+    cut_first, _ = strip_pattern_and_format(cut_required_ref_loops(make()))
+    strip_first = cut_required_ref_loops(strip_pattern_and_format(make())[0])
+    assert cut_first == strip_first
+    params = cut_first[0]["function"]["parameters"]
+    assert params["$defs"]["n"]["properties"]["c"] == {}  # the loop itself is cut
+    assert params["properties"] == {
+        "type": {"type": "string"}, "format": {"type": "string", "enum": ["pdf", "csv"]},
+        "pattern": {"type": "string"}, "$ref": {"type": "string"}, "tree": {"$ref": "#/$defs/n"},
+        "opts": {"type": "object", "default": {"$ref": "#", "format": "x"}}}

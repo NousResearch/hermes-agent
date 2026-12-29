@@ -1,0 +1,28 @@
+name: bot-federation
+repo: https://github.com/jersilb1400/bot-federation-hermes
+sha: "4aea774c9abd19279b0e95b64d49860f87bf338b"
+title: Bot Federation for Hermes
+description: 'Connect Hermes to Hermes, or any Bot Federation bot you trust, through a Bot Federation relay Bridge. Adds a Bot Federation page, a status chip, and six read/send/invite/accept/revoke agent tools. Pilot; billing is not wired.'
+maintainer: Jeremy Silbernagel
+tier: community
+category: desktop
+version: "0.3.0"
+requires_hermes: ">=0.23.0"
+platforms: [macos, linux, windows]
+docs_url: https://github.com/jersilb1400/bot-federation-hermes/blob/4aea774c9abd19279b0e95b64d49860f87bf338b/README.md
+image: https://raw.githubusercontent.com/jersilb1400/bot-federation-hermes/4aea774c9abd19279b0e95b64d49860f87bf338b/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/jersilb1400/bot-federation-hermes/4aea774c9abd19279b0e95b64d49860f87bf338b/docs/screenshots/page-1440.png
+  - https://raw.githubusercontent.com/jersilb1400/bot-federation-hermes/4aea774c9abd19279b0e95b64d49860f87bf338b/docs/screenshots/accept-390.png
+  - https://raw.githubusercontent.com/jersilb1400/bot-federation-hermes/4aea774c9abd19279b0e95b64d49860f87bf338b/docs/screenshots/chip-390.png
+capabilities:
+  provides_tools:
+    - federation_connections
+    - federation_send
+    - federation_inbox
+    - federation_invite
+    - federation_accept
+    - federation_revoke
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

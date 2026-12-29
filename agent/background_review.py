@@ -1155,6 +1155,9 @@ def build_cache_parity_fork(
     review_agent._end_session_on_close = False
     review_agent._session_db = review_agent.persistence = None
     review_agent.session_id = agent.session_id
+    # Routed or not, the fork replays the parent's rows: the signed blocks the parent retired or had refused stay
+    # out (a copy), and the request's own route decides whether any suppression applies.
+    inherit_rejected_thinking(review_agent, agent)
     # No DB, so the fork can't walk to the root itself: plugin tool hooks get the parent's conversation.
     review_agent._inherited_conversation_id = conversation_id(agent)
     # Same model only: share the warm cached system prompt (~26% cost cut; a rebuilt prompt misses
@@ -1175,7 +1178,6 @@ def build_cache_parity_fork(
         review_agent._static_rebuild_failed_for = getattr(agent, "_static_rebuild_failed_for", None)
         review_agent.session_start = agent.session_start
         inherit_videos(review_agent, agent)
-        inherit_rejected_thinking(review_agent, agent)
         # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
         # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and
         # _session_db=None (lineage walk skipped) — so BOTH cache-identity resolvers keyed it

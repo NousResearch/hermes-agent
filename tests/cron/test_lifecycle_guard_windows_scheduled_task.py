@@ -7,16 +7,18 @@ the guard already hard-blocks on the other two platforms:
 
     macOS    launchctl bootout gui/501/ai.hermes.gateway   (Branch B)
     Linux    systemctl stop hermes-gateway                 (Branch C)
-    Windows  schtasks /end /tn Hermes_Gateway_alice         (Branch E, here)
+    Windows  schtasks /end /tn Hermes_Gateway_alice         (Branch F, here)
 
-Before Branch E the Windows forms returned False, so the identical intent was
+Before Branch F the Windows forms returned False, so the identical intent was
 hard-blocked on macOS/Linux and silently allowed on Windows, leaving only the
-bypassable approval layer (``tools/approval.py``, skipped on ``force=True``) —
+bypassable approval layer (``approval/gate.py``, skipped on ``force=True``) —
 the same asymmetry #80260 closed for ``bootout``/``remove``/``disable``.
 
 These are pure string-predicate tests: no Scheduled Task is created or touched,
 so they run identically on every host.
 """
+
+import time
 
 import pytest
 
@@ -62,6 +64,8 @@ def test_windows_scheduled_task_gateway_ops_are_blocked(command):
     "schtasks /create /tn Hermes_Gateway /tr hermes.exe /sc onlogon",
     # `/change` alone (e.g. re-pointing the run-as user) is not a stop.
     "schtasks /change /tn Hermes_Gateway /ru SYSTEM",
+    # A stop of another task later on the line is not about the gateway task.
+    "schtasks /query /tn Hermes_Gateway; schtasks /end /tn BackupJob",
 ])
 def test_benign_and_unrelated_scheduled_task_commands_are_not_blocked(command):
     assert not contains_gateway_lifecycle_command(command), f"should allow: {command!r}"
@@ -72,3 +76,14 @@ def test_windows_branch_matches_the_other_platforms_for_the_same_intent():
     assert contains_gateway_lifecycle_command("launchctl bootout gui/501/ai.hermes.gateway")
     assert contains_gateway_lifecycle_command("systemctl stop hermes-gateway")
     assert contains_gateway_lifecycle_command("schtasks /end /tn Hermes_Gateway")
+
+
+@pytest.mark.parametrize("line", [
+    "schtasks /change /disable " * 2400,
+    "systemctl disable --now " * 2600,
+])
+def test_long_line_without_the_label_is_scanned_quickly(line):
+    """The scan holds the GIL, so it must not go cubic on a line within the 64 KiB budget."""
+    started = time.monotonic()
+    assert not contains_gateway_lifecycle_command(line)
+    assert time.monotonic() - started < 10

@@ -29,6 +29,9 @@ class GatewayLifecycleBlocked(ValueError):
     """Raised when a cron job spec contains a gateway-lifecycle command."""
 
 
+# The CLI run as a module (`python -m hermes_cli.main gateway stop`), shared by Branch A and A2.
+_MODULE_SPELLING = r"(?<!\S)-m\s*hermes_cli(?:\.main)?"
+
 # Shell-level command shapes that target the gateway lifecycle; each branch is anchored on a
 # concrete command identifier so it fires only on command-shaped strings, never prose.
 _GATEWAY_LIFECYCLE_PATTERN = re.compile(
@@ -41,13 +44,10 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # See #77173.
     # Windows spells the CLI with a launcher suffix (`hermes.exe`, npm-style `hermes.cmd`/`.ps1`);
     # same command, so the suffix is optional here.
-    # A supervised gateway is commonly launched as `python -m hermes_cli.main gateway run` (or
-    # `python3 -m hermes_cli gateway run`, the package form) rather than through the `hermes`
-    # console-script entry point, so `python -m hermes_cli[.main] gateway stop/restart/uninstall`
-    # is the SAME command as the `hermes gateway ...` spelling above — omitting it left both this
-    # hard block and the bypassable approval layer (tools/approval_detection.detect_dangerous_command)
-    # blind to it.
-    r"(?:(?:(?<![/\w.\-])hermes(?:\.(?:exe|cmd|bat|com|ps1))?|\bpython\S*\s+(?:-\S+\s+)*-m\s+hermes_cli(?:\.main)?)"
+    # `-m hermes_cli[.main]` is how a supervised gateway itself is launched. The interpreter is not
+    # matched: `[sys.executable, "-m", "hermes_cli.main", ...]`, `"$PY" -m ...` and `python -X utf8 -m ...`
+    # are the same command.
+    r"(?:(?:(?<![/\w.\-])hermes(?:\.(?:exe|cmd|bat|com|ps1))?|" + _MODULE_SPELLING + r")"
     r"\s+gateway\s+(?:restart|stop|uninstall)\b)"
     # Branch B: launchctl ops anchored on a hermes-gateway label so unrelated hermes services stay
     # unblocked. `submit`/`bootstrap` register a NEW keepalive job wrapping an arbitrary helper (a
@@ -66,17 +66,12 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # (approval/gate.py, skipped on force=True) as the only cover, while this hard block — documented as
     # "force=True cannot help here" — let them through (#80260).
     r"|(?:launchctl\s+(?:kickstart|unload|load|stop|restart|submit|bootstrap|bootout|remove|disable)\b[^\n]*\bhermes[.\-]?gateway)"
-    # Branch C: systemctl ops on a hermes-gateway unit. `try-restart`/`reload-or-restart`/
-    # `try-reload-or-restart` are conditional-restart spellings systemd treats as the plain verb
-    # they contain when the unit is active (which a running gateway's unit always is) — same
-    # foot-gun as `restart`, different name. `disable --now`/`mask --now` stop the unit
-    # immediately (the `--now` is what makes it act, not merely disable future starts); without
-    # `--now`, `disable`/`mask` alone only change the boot-time state and stay uncovered. Same
-    # asymmetry #80260 closed for launchctl `bootout`/`remove`/`disable`, this platform's turn.
+    # Branch C: systemctl ops on a hermes-gateway unit. On an active unit (a running gateway's always is)
+    # the `try-`/`reload-or-` spellings restart it. `disable`/`mask` stop it only with `--now`; without it
+    # they change the boot-time state alone and stay uncovered.
     r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start|try-restart|reload-or-restart|try-reload-or-restart)\b"
     r"[^\n]*\bhermes[.\-]?gateway)"
-    r"|(?:systemctl\s+(?:-\S+\s+)*(?:disable|mask)\b[^\n]*--now\b[^\n]*\bhermes[.\-]?gateway)"
-    r"|(?:systemctl\s+(?:-\S+\s+)*(?:disable|mask)\b[^\n]*\bhermes[.\-]?gateway[^\n]*--now\b)"
+    r"|(?:systemctl\b(?=[^\n;|&]*\s--now\b)\s+(?:-\S+\s+)*(?:disable|mask)\b[^\n]*\bhermes[.\-]?gateway)"
     # Branch D: pkill/kill of the gateway process, both token orders. Leading \b keeps "skill" from
     # matching as "kill".
     # `taskkill` / `Stop-Process` are the Windows spellings of the same operation; `\bp?kill\b`
@@ -84,27 +79,13 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # `sc stop`) presuppose a service install this guard has no evidence of and stay uncovered.
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
-    # Branch F: Windows Scheduled Task ops on a Hermes gateway task — the Windows analog of
-    # Branch B/C. `hermes_cli/gateway_windows.py` installs and supervises the gateway as a
-    # Scheduled Task named `Hermes_Gateway` / `Hermes_Gateway_<profile>` (`_TASK_NAME_DEFAULT`),
-    # so `schtasks /end /tn Hermes_Gateway_alice` and `Stop-ScheduledTask -TaskName
-    # Hermes_Gateway*` ARE the operation this pattern already blocks as `launchctl bootout
-    # ...ai.hermes.gateway` on macOS and `systemctl stop hermes-gateway` on Linux. Without this
-    # branch the identical intent is hard-blocked on macOS/Linux and silently allowed on Windows,
-    # leaving only the bypassable approval layer (tools/approval.py, skipped on force=True) —
-    # the same asymmetry #80260 closed for `bootout`/`remove`/`disable`.
-    # Both token orders are matched because the task name may precede or follow the op flag
-    # (`schtasks /tn Hermes_Gateway /end`), and the cmdlets accept the label from a pipeline
-    # (`Get-ScheduledTask -TaskName Hermes_Gateway* | Stop-ScheduledTask`).
-    # `/change` counts only with `/disable`, which is what makes a stop durable across boots —
-    # the schtasks analog of launchctl `disable`.
-    # `/run`, `/create` and `Get-ScheduledTask` are deliberately absent: starting is benign per
-    # Branch A and querying is read-only. The `hermes[_.\-]?gateway` anchor (underscore included
-    # for the Windows task-name spelling) keeps `schtasks /end /tn BackupJob` unblocked.
-    r"|(?:\bschtasks\b[^\n]*/(?:end|delete)\b[^\n]*\bhermes[_.\-]?gateway)"
-    r"|(?:\bschtasks\b[^\n]*\bhermes[_.\-]?gateway[^\n]*/(?:end|delete)\b)"
-    r"|(?:\bschtasks\b[^\n]*/change\b[^\n]*/disable\b[^\n]*\bhermes[_.\-]?gateway)"
-    r"|(?:\bschtasks\b[^\n]*\bhermes[_.\-]?gateway[^\n]*/change\b[^\n]*/disable\b)"
+    # Branch F: Windows Scheduled Task ops, the analog of B/C: `hermes_cli/gateway_windows.py` runs the
+    # gateway as the task `Hermes_Gateway[_<profile>]`. The task name may precede or follow the op flag, and
+    # the cmdlets accept it from a pipeline. `/change` counts only with `/disable` (a stop that survives a
+    # boot, like launchctl `disable`); `/run`, `/create` and queries stay allowed, as `start` does.
+    # Lookaheads keep the words order-free without nesting a wildcard three deep (cubic on a long line).
+    r"|(?:\bschtasks\b(?=[^\n;|&]*\bhermes[_.\-]?gateway)"
+    r"(?:[^\n;|&]*/(?:end|delete)\b|(?=[^\n;|&]*/change\b)[^\n;|&]*/disable\b))"
     r"|(?:\b(?:stop|unregister|disable)-scheduledtask\b[^\n]*\bhermes[_.\-]?gateway)"
     r"|(?:\bhermes[_.\-]?gateway[^\n]*\b(?:stop|unregister|disable)-scheduledtask\b)"
 )
@@ -289,7 +270,7 @@ _ARGV_LIST_PUNCTUATION = re.compile(r"[\[\],]+")
 # the self-targeting shape (named profile == the profile running the guard). See #78028.
 _PROFILE_FLAG_LIFECYCLE_PATTERN = re.compile(
     r"(?i)"
-    r"hermes\s+"
+    r"(?:hermes|" + _MODULE_SPELLING + r")\s+"
     # Each flag has one parse: '-' plus its remainder, never two ways to split
     # '--'. A following flag cannot also be an optional value (#129281).
     # Possessive token/space runs avoid repartitioning whitespace on failure;

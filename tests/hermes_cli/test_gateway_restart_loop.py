@@ -266,6 +266,11 @@ class TestGatewayLifecyclePattern:
         "systemctl --user disable --now hermes-gateway",
         "systemctl --user mask --now hermes-gateway",
         "systemctl --user disable hermes-gateway --now",
+        "systemctl --user --now disable hermes-gateway",
+        # No interpreter name next to the module: Python argv lists, a variable, an option value.
+        'subprocess.run([sys.executable, "-m", "hermes_cli.main", "gateway", "restart"])',
+        '"$PY" -m hermes_cli.main gateway stop',
+        "python -X utf8 -m hermes_cli.main gateway stop",
     ])
     def test_module_spelling_and_systemctl_stop_verbs_are_blocked(self, text):
         assert _contains_gateway_lifecycle_command(text), f"Should match: {text!r}"
@@ -280,6 +285,7 @@ class TestGatewayLifecyclePattern:
         # a currently running gateway, so they stay outside this hard block.
         "systemctl --user disable hermes-gateway",
         "systemctl --user mask hermes-gateway",
+        "systemctl --user disable hermes-gateway; systemctl --user enable --now backup.timer",
         # An unrelated module invocation must not match on the `gateway stop` tail alone.
         "python -m unrelated_module gateway stop",
         "python -m hermes_cli.other gateway stop",
@@ -362,6 +368,8 @@ class TestProfileFlagGatewayLifecycle:
     @pytest.mark.parametrize("text", [
         "hermes -p zeus gateway stop",
         "hermes -p zeus gateway restart",
+        "python -m hermes_cli.main -p zeus gateway restart",
+        "python3 -m hermes_cli --profile=zeus gateway stop",
         "hermes --profile zeus gateway restart",
         "hermes --profile zeus gateway stop",
         "hermes --profile=zeus gateway restart",

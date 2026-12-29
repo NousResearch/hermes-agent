@@ -139,8 +139,7 @@ import {
 } from '../routes'
 import { runNewSessionCommand } from '../session/new-session-command'
 
-import { stepTileReasoning } from './step-tile-reasoning'
-import { useReasoningKeybind } from './use-reasoning-keybind'
+import { stepComposerReasoning, stepTileReasoning } from './step-reasoning'
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
@@ -342,10 +341,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     togglePaneReveal(OVERVIEW_PANE_ID, 'open')
   }
 
-  const stepChatReasoning = useReasoningKeybind(deps.requestGateway)
-
   const stepSessionReasoning = (direction: 1 | -1) =>
-    $focusedSessionIsTile.get() ? stepTileReasoning(direction, deps.requestGateway) : stepChatReasoning(direction)
+    ($focusedSessionIsTile.get() ? stepTileReasoning : stepComposerReasoning)(direction, deps.requestGateway)
 
   handlersRef.current = {
     'keybinds.openPanel': () => navigate(`${SETTINGS_ROUTE}?tab=keybinds`),

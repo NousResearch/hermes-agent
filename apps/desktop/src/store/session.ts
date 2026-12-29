@@ -1468,7 +1468,7 @@ function rescopeComposerSelection(nextScope: string | null, settled = false): vo
 
   // The bare scope is this device's own profile; an effort or speed pick always names its owner.
   const ownerScope =
-    nextScope === '' ? composerScopeForOwner(LOCAL_CONNECTION_ID, $connection.get()?.profile || 'default') : nextScope
+    nextScope === '' ? composerScopeForOwner(LOCAL_CONNECTION_ID, shownConnection()?.profile || 'default') : nextScope
 
   rescopeComposerReasoningEffort(ownerScope)
   composerSpeed.rescope(ownerScope)

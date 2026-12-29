@@ -49,7 +49,7 @@ from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, per
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
-from agent.turn_failure_copy import failed_turn_notice, site_copy
+from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
@@ -1828,11 +1828,10 @@ def run_conversation(
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
-    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
-    tool-limit, preflight timeout, codex runtime — passes through here, so the
-    ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
-    addresses, after every history rewrite.
-    """
+    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted, tool-limit,
+    preflight timeout, codex runtime — passes through here, so the ``{turn_id, current_turn_user_idx}``
+    pair is stamped beside the exact ``messages`` it addresses, after every history rewrite, and the
+    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``."""
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
@@ -1888,6 +1887,7 @@ def run_conversation(
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+    stamp_turn_outcome(result)
     turn_tool_tally.export(agent, result)
     turn_retry_receipt.export(agent, result)
     _close_durable_failed_turn(agent, result)

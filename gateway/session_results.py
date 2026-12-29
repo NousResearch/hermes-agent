@@ -3,6 +3,7 @@ import re
 from contextvars import ContextVar
 from typing import Any, Literal
 
+from agent.turn_failure_copy import TURN_OUTCOME_KEY, TurnOutcome, classify_turn_outcome, stamp_turn_outcome
 from persistence.authority.admissions import SteerTransfers
 
 execution_result: ContextVar[dict | None] = ContextVar("execution_result", default=None)
@@ -64,15 +65,18 @@ def retain_result(store, *, epoch, row, result):
 
 SettledOutcome = Literal["completed", "failed", "interrupted"]
 
+# ``classify_turn_outcome`` as settlement commits it: a budget handoff is a resumable boundary, not
+# a failure, and an unfinished turn (failed, cut off, a loop that gave up) is failed.
+_SETTLED: dict[TurnOutcome, SettledOutcome] = {
+    "interrupted": "interrupted", "unfinished": "failed", "budget_handoff": "completed", "complete": "completed"}
+
 
 def settled_outcome(value: Any, *, default: SettledOutcome = "completed") -> SettledOutcome:
-    """How the turn that returned *value* ended, as settlement commits it; *default* when its flags
-    say neither. Every surface that names a turn's ending projects this."""
-    if value.get("interrupted"):
-        return "interrupted"
-    if value.get("failed") or value.get("error"):
-        return "failed"
-    return default
+    """How the turn that returned *value* ended, as settlement commits it: a straight projection of
+    ``classify_turn_outcome``. *default* is the caller's own verdict (a worker that already knows
+    the turn failed) and replaces only ``completed``, never an outcome the result itself names."""
+    settled = _SETTLED[classify_turn_outcome(value)]
+    return default if settled == "completed" else settled
 
 
 def prepare_result(row, response, outcome, result=None):
@@ -85,6 +89,8 @@ def prepare_result(row, response, outcome, result=None):
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
+    if TURN_OUTCOME_KEY in value:
+        stamp_turn_outcome(value)  # the flags just changed; keep the boundary's record in step
     if value.get('silenced') is True and outcome == 'completed':
         # Preserve the structured receipt and model-facing rows, but never replay the
         # suppressed marker or the prose that a transform replaced.

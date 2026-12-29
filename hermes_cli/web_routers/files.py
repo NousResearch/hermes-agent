@@ -336,13 +336,13 @@ def _fs_regular_file(path: Path, profile_home: Optional[Path] = None) -> tuple[P
 
 
 @contextlib.contextmanager
-def _serve_offline(target: Path):
-    """Hold ``offline_file_access`` for serving ``target``; 409 while a SQLite connection to it is live.
+def _serve_offline(target: Path, what: str = "serve"):
+    """Hold ``offline_file_access`` for serving (or replacing) ``target``; 409 while a SQLite connection to it is live.
 
     Callers keep the block open through the file's close: a raw close cancels this process's
     SQLite POSIX locks on it."""
     try:
-        with offline_file_access(target, what="serve"):
+        with offline_file_access(target, what=what):
             yield
     except LiveConnectionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1153,7 +1153,7 @@ def _managed_write_result(policy, target: Path, display_path: str) -> dict:
 def upload_managed_file(payload: ManagedFileUpload, request: Request):
     policy, target, display_path = _managed_write_target(payload.path, request, payload.overwrite)
     data, _mime_type = _decode_data_url(payload.data_url)
-    with _io_errors("File is not writable", "Could not write file"):
+    with _serve_offline(target, "overwrite"), _io_errors("File is not writable", "Could not write file"):
         target.parent.mkdir(parents=True, exist_ok=True)
         owner = target.stat() if os.name == "posix" and target.exists() else None
         atomic_write_bytes(target, data)
@@ -1161,6 +1161,11 @@ def upload_managed_file(payload: ManagedFileUpload, request: Request):
             with contextlib.suppress(OSError):
                 os.chown(target, owner.st_uid, owner.st_gid, follow_symlinks=False)  # a swapped-in link: never chown its target
     return _managed_write_result(policy, target, display_path)
+
+
+def _publish_upload(staged: Path, target: Path) -> None:
+    with _serve_offline(target, "overwrite"):  # a live connection would go on writing to the unlinked file
+        os.replace(staged, target)
 
 
 async def stream_upload_to_path(
@@ -1195,7 +1200,7 @@ async def stream_upload_to_path(
                     raise HTTPException(status_code=413, detail=too_large)
                 # Only the read stays on the event loop, so an abort still reaches the cleanup below.
                 await asyncio.to_thread(out.write, chunk)
-        await asyncio.to_thread(os.replace, tmp_path, target)
+        await asyncio.to_thread(_publish_upload, tmp_path, target)
         renamed = True
     except PermissionError:
         raise HTTPException(status_code=403, detail=not_writable)

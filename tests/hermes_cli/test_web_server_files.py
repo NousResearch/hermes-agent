@@ -1372,6 +1372,85 @@ def test_recursive_delete_refuses_a_folder_that_holds_a_home_or_credential_store
         assert not folder.exists()
 
 
+def test_managed_writes_refuse_a_database_this_process_has_open(forced_files_client):
+    """Replacing or deleting a live database loses every later write of the open connection:
+    409 as for reads, on the file, its WAL or journal and a folder above it, until the connection closes."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    client, root = forced_files_client
+    db = root / "app" / "data" / "live.db"
+    db.parent.mkdir(parents=True)
+    conn = connect_tracked(str(db))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE t (a)")
+        conn.commit()
+        inode = db.stat().st_ino
+        for path in (db, db.with_name("live.db-wal")):
+            assert _refused_writes(client, path) == (409, 409), path
+            assert _delete_tree(client, path) == 409, path
+        assert _delete_tree(client, root / "app") == 409
+        assert not list(db.parent.glob(".*.upload"))
+        assert db.stat().st_ino == inode
+        _seed_file(client, root, "app-2/plain.txt")
+        assert _delete_tree(client, root / "app-2") == 200
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("INSERT INTO t VALUES (1)")  # an open write transaction keeps its journal on disk
+        journal = db.with_name("live.db-journal")
+        assert journal.is_file()
+        assert _refused_writes(client, journal) == (409, 409)
+        assert _delete_tree(client, journal) == 409
+        conn.rollback()
+    finally:
+        conn.close()
+    assert _refused_writes(client, db) == (200, 200)
+    assert _delete_tree(client, root / "app") == 200
+
+
+def _assert_open_database_kept_under_another_case(client, root):
+    """One spelling of the folder is open, the requests use the other; both ways round."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    for opened, typed in (("App", "app"), ("app", "App")):
+        (root / opened).mkdir(parents=True, exist_ok=True)
+        target = root / typed / "live.db"
+        with contextlib.closing(connect_tracked(str(root / opened / "live.db"))) as conn:
+            conn.execute("CREATE TABLE t (a)")
+            conn.commit()
+            target.parent.mkdir(exist_ok=True)
+            target.touch()
+            assert _refused_writes(client, target) == (409, 409)
+            assert _delete_tree(client, target) == 409
+            assert _delete_tree(client, target.parent) == 409
+            assert target.is_file()
+        (root / "app-2").mkdir(exist_ok=True)
+        with contextlib.closing(connect_tracked(str(root / "app-2" / "live.db"))):  # not inside app
+            assert _delete_tree(client, target.parent) == 200
+        shutil.rmtree(root / opened, ignore_errors=True)  # still there where the two spellings are two folders
+
+
+@pytest.mark.platforms("macos")
+def test_managed_writes_find_an_open_database_under_another_letter_case(forced_files_client):
+    """The default macOS volume opens the same file for either spelling."""
+    _assert_open_database_kept_under_another_case(*forced_files_client)
+
+
+@pytest.mark.platforms("linux")
+def test_open_database_checks_fold_case_only_where_the_filesystem_does(forced_files_client, monkeypatch):
+    """On Linux ``app`` and ``App`` are two folders, so an open database in one leaves the other alone."""
+    from hermes_cli import sqlite_safe_read
+
+    client, root = forced_files_client
+    (root / "App").mkdir(parents=True)
+    with contextlib.closing(sqlite_safe_read.connect_tracked(str(root / "App" / "live.db"))):
+        other = _seed_file(client, root, "app/live.db")
+        assert _refused_writes(client, other) == (200, 200)
+        assert _delete_tree(client, other) == 200
+        assert _delete_tree(client, root / "app") == 200
+    monkeypatch.setattr(sqlite_safe_read, "_fold", str.casefold)
+    _assert_open_database_kept_under_another_case(client, root)
+
+
 @pytest.mark.require_symlinks
 @pytest.mark.parametrize("link, real, folder", [
     ("users/me/.config/gh", "dotfiles/gh", "users/me/.config"),

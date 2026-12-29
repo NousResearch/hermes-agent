@@ -261,6 +261,11 @@ pkill -f "gitnexus serve"
 pkill -f "proxy.mjs"
 pkill -f cloudflared
 
+# Windows (Git Bash has no pkill): close the tunnel, then the two listeners by PID
+taskkill //F //IM cloudflared.exe
+netstat -ano | grep -E '^ *TCP +[^ ]+:(4747|8888) '    # the last column is the PID
+taskkill //F //PID 1234                                # once per PID printed above
+
 # Remove index from the target repo
 cd /path/to/target-repo
 npx gitnexus clean

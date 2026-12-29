@@ -257,6 +257,34 @@ def ea_fenced_t(key: str, body: str, **fields: Any) -> str:
     return text
 
 
+# What a shortened preview keeps of a heredoc body: its first lines, each cut to this many characters.
+_HEREDOC_KEEP_LINES, _HEREDOC_KEEP_CHARS = 2, 80
+
+
+def elide_heredoc_bodies(command: str) -> str:
+    """``command`` for a shortened preview: the start of each long heredoc body and ``…`` in place of the
+    rest, so a prefix cut keeps the commands after it. Only bodies ``cat`` or ``tee`` copy as they are (quoted
+    delimiter, not piped on): a body a shell runs or expands is part of what is being approved. Display only:
+    the caller still treats any difference from ``command`` as a cut preview."""
+    from approval.detection.parser_budget import _scan_shell
+    from approval.detection.wrappers import _blank_literal_heredoc_bodies, literal_heredoc_bodies
+    spans = literal_heredoc_bodies(command)
+    openers = {command.rfind("<<", 0, start) for start, _end in spans}
+    # An opener inside a quoted string is text, and so are the "body" lines after it: leave them all in view.
+    # One inside a substitution (``--body "$(cat <<'EOF'``) is read as part of that and never reported here.
+    if any(quote and i in openers and kind != "subst"
+           for kind, i, _j, quote in _scan_shell(_blank_literal_heredoc_bodies(command), subst="uq", comments=True)):
+        return command
+    for start, end in reversed(spans):
+        if end == len(command):
+            continue  # no end line: everything after the opener is body
+        body = command[start:end]
+        kept = "".join(line[:_HEREDOC_KEEP_CHARS] + "\n" for line in body.split("\n")[:_HEREDOC_KEEP_LINES]) + "…\n"
+        if len(kept) < len(body):
+            command = command[:start] + kept + command[end:]
+    return command
+
+
 def fit_fenced(command: str, fit) -> tuple[str, str]:
     """``(shown, fence)``: the fence is sized from the text actually shown, not the whole ``command``, so
     a long backtick run the cut drops cannot inflate the card past the platform cap. ``fit(fence)``
@@ -322,6 +350,7 @@ def _render_card(adapter: Any, command: str, description: str, smart_denied: boo
     # A ``` inside the shown preview would close a markdown fence early; a longer fence holds it, and its
     # extra backticks come out of the preview budget.
     base = adapter._exec_approval_cmd_budget(description, smart_denied) - who_len
+    elided = elide_heredoc_bodies(command)
 
     def fit(fence: str) -> str:
         budget = base - 2 * (len(fence) - 3)
@@ -330,7 +359,7 @@ def _render_card(adapter: Any, command: str, description: str, smart_denied: boo
             return preview
         # The notice shares the cap the budget was sized for; a tiny fixed budget keeps half its preview.
         left = budget - adapter.message_len_fn(cut_notice)
-        return adapter._ea_fit(command, max(left, 0) if capped else max(left, budget // 2))
+        return adapter._ea_fit(elided, max(left, 0) if capped else max(left, budget // 2))
 
     preview, fence = fit_fenced(command, fit)
     truncated = preview != command

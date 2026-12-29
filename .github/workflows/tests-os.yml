@@ -33,6 +33,14 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      ramdisk:
+        description: Trial only. Put the tests' temp files on a RAM disk.
+        type: boolean
+        default: false
+      trial:
+        description: Trial only. Names this copy so several can run at once, and turns the probe on.
+        type: string
+        default: ''
       desktop_updater:
         description: >-
           Run the Windows desktop-update hand-off integration tests
@@ -78,7 +86,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-os-${{ (github.ref_type == 'tag' || inputs.commit != '') && github.run_id || github.ref }}
+  group: tests-os-${{ (github.ref_type == 'tag' || inputs.commit != '') && github.run_id || github.ref }}${{ inputs.trial }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.commit == '' }}
 
 jobs:
@@ -243,6 +251,12 @@ jobs:
           restore-keys: |
             os-test-durations-${{ matrix.marker }}-${{ runner.arch }}-
 
+      - name: Put test temp files on a RAM disk
+        if: inputs.ramdisk
+        uses: ./.github/actions/test-ramdisk
+        with:
+          size-gb: '12'
+
       - name: Run ${{ matrix.marker }} tests
         # scripts/run_tests.sh — the canonical runner, same as every other
         # lane: per-file subprocess isolation (run_tests_parallel.py). It
@@ -321,6 +335,11 @@ jobs:
           # ``-m`` — "must never pass without running its OS's tests").
           SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
           FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          if [ -n "${HERMES_TEMP_PROBE:-}" ]; then
+            stop="$RUNNER_TEMP/temp-probe.stop"
+            "$HERMES_PYTHON" .github/actions/test-ramdisk/probe.py "$stop" > "$RUNNER_TEMP/temp-probe.txt" 2>&1 &
+            trap 'touch "$stop"; wait; cat "$RUNNER_TEMP/temp-probe.txt"' EXIT
+          fi
           scripts/run_tests.sh --files "$FILES" -- \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
             -m "platforms and not integration" \
@@ -328,6 +347,7 @@ jobs:
         env:
           # Per row: see the matrix comments.
           HERMES_TEST_WORKERS: ${{ matrix.workers }}
+          HERMES_TEMP_PROBE: ${{ inputs.trial }}
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
           # test may reach a real provider API.
           OPENROUTER_API_KEY: ''
@@ -397,6 +417,12 @@ jobs:
           restore-keys: |
             os-test-durations-windows-${{ runner.arch }}-
 
+      - name: Put test temp files on a RAM disk
+        if: inputs.ramdisk
+        uses: ./.github/actions/test-ramdisk
+        with:
+          size-gb: '12'
+
       - name: Run windows tests
         shell: bash
         run: |
@@ -424,12 +450,18 @@ jobs:
           fi
           SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
           FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          if [ -n "${HERMES_TEMP_PROBE:-}" ]; then
+            stop="$RUNNER_TEMP/temp-probe.stop"
+            "$HERMES_PYTHON" .github/actions/test-ramdisk/probe.py "$stop" > "$RUNNER_TEMP/temp-probe.txt" 2>&1 &
+            trap 'touch "$stop"; wait; cat "$RUNNER_TEMP/temp-probe.txt"' EXIT
+          fi
           scripts/run_tests.sh --files "$FILES" -- \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
             -m "platforms and not integration" \
             -v --tb=short
         env:
           HERMES_TEST_WORKERS: '16'
+          HERMES_TEMP_PROBE: ${{ inputs.trial }}
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''

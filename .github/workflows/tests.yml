@@ -7,6 +7,14 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      ramdisk:
+        description: Trial only. Put the tests' temp files on a RAM disk.
+        type: boolean
+        default: false
+      trial:
+        description: Trial only. Names this copy so several can run at once, and turns the probe on.
+        type: string
+        default: ''
       # The E2E jobs below are slow lanes (scripts/ci/classify_changes.py).
       # ci.yaml passes the classifier's answer; a caller that passes nothing
       # gets every job.
@@ -32,7 +40,7 @@ permissions:
 
 # Cancel in-progress runs for the same ref
 concurrency:
-  group: tests-${{ (github.ref_type == 'tag' || inputs.commit != '') && github.run_id || github.ref }}
+  group: tests-${{ (github.ref_type == 'tag' || inputs.commit != '') && github.run_id || github.ref }}${{ inputs.trial }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.commit == '' }}
 
 jobs:
@@ -110,6 +118,12 @@ jobs:
           restore-keys: |
             test-durations-
 
+      - name: Put test temp files on a RAM disk
+        if: inputs.ramdisk
+        uses: ./.github/actions/test-ramdisk
+        with:
+          size-gb: '24'
+
       - name: Run tests
         # Per-file isolation via scripts/run_tests.sh: each test file runs
         # in its own freshly-spawned `python -m pytest <file>` subprocess
@@ -118,8 +132,15 @@ jobs:
         #
         # No --files: the runner discovers the suite itself. The discovered
         # set is identical to the list the removed matrix job used to pass in.
-        run: just test-all
+        run: |
+          if [ -n "${HERMES_TEMP_PROBE:-}" ]; then
+            stop="$RUNNER_TEMP/temp-probe.stop"
+            "$HERMES_PYTHON" .github/actions/test-ramdisk/probe.py "$stop" > "$RUNNER_TEMP/temp-probe.txt" 2>&1 &
+            trap 'touch "$stop"; wait; cat "$RUNNER_TEMP/temp-probe.txt"' EXIT
+          fi
+          just test-all
         env:
+          HERMES_TEMP_PROBE: ${{ inputs.trial }}
           HERMES_TEST_SLICE: ${{ matrix.slice }}/6
           HERMES_TEST_FORKSERVER: "1"
           HERMES_TEST_POOLED: "1"

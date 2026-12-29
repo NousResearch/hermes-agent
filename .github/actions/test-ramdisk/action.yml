@@ -1,0 +1,16 @@
+name: Put test temp files on a RAM disk
+description: >-
+  Mounts a RAM disk where scripts/run_tests_parallel.py keeps every test's temp files, so each
+  tmp_path, sandbox home and tempfile lives in memory. Fails if the result is not RAM.
+inputs:
+  size-gb:
+    description: Size of the RAM disk. Linux uses memory only for what is written.
+    default: '12'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        _SIZE_GB: ${{ inputs.size-gb }}
+        _ACTION: ${{ github.action_path }}
+      run: bash "$_ACTION/setup.sh"

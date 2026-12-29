@@ -1,0 +1,24 @@
+name: TRIAL test RAM disk (do not merge)
+on:
+  push:
+    branches: [ci-trial/ramdisk]
+permissions:
+  contents: read
+jobs:
+  mount:
+    name: mount (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - blacksmith-16vcpu-ubuntu-2404
+          - blacksmith-12vcpu-macos-latest
+          - blacksmith-16vcpu-windows-2025
+          - windows-latest-16-core-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          sparse-checkout: .github/actions
+      - uses: ./.github/actions/test-ramdisk

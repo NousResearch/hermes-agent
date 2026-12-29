@@ -1593,7 +1593,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             # Event-less interrupt/steer follow-ups continue the effective prompt of the turn they follow.
             next_channel_prompt = turn_ctx.channel_prompt
             with self._follow_up_turn_event(next_source, session_key, source, None, pending) as (_hook_adapter, _turn_event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                pass  # no text to prepare: the claim is for the turn's processing hooks
+                _turn_event.reply_expected = next_reply_expected  # what a steer into this turn adds to
 
         # Clear the prior turn's streaming-TTS completion marker so the recursive turn isn't suppressed (#60671).
         _clear_adapter = self._delivery_adapter_for(source)
@@ -1663,7 +1663,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 **merged,
                 "queued_terminal_inbound_id": next_inbound_id,
                 "queued_terminal_display_kind": next_display_kind,
-                "queued_terminal_reply_expected": pending_event.reply_expected if pending_event is not None else next_reply_expected,
+                "queued_terminal_reply_expected": _turn_event.reply_expected,
                 "queued_terminal_source": next_source, "queued_terminal_reply_private": _private,
                 "queued_terminal_notification_category": (
                     (pending_event.metadata or {}).get("notification_category", "result")

@@ -56,7 +56,8 @@ def _configure(runner, tmp_path, *, setting=True, other_profile=False):
     ("parent", False, True, False, True),
     (True, True, True, False, False),
     (False, False, False, False, True),
-    (False, False, True, True, True),
+    (False, False, None, True, True),
+    (False, False, True, True, False),  # a person's message joined the wake (#149679)
 ])
 async def test_room_config_controls_delivery(monkeypatch, tmp_path, lane, setting,
                                             other_profile, reply_expected, internal, silent):

@@ -35,9 +35,13 @@ def test_a_wake_a_person_joined_may_not_end_in_silence(wake, steer, silent):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("flags", "expected"), [((False,), False), ((None,), None), ((False, True), None)])
-async def test_a_leftover_steer_keeps_whether_it_was_addressed(monkeypatch, tmp_path, flags, expected):
-    """The steer outlives the turn as plain text and runs as the next turn (#147041)."""
+@pytest.mark.parametrize(("flags", "joins", "expected"), [
+    ((False,), None, False), ((None,), None, None), ((False, True), None, None),
+    ((False,), _event("@bot and you?", reply_expected=True), True),
+    ((False,), _event("more chatter", reply_expected=False), False),
+], ids=["chatter", "unknown", "one-addressed", "addressed-joins-it", "chatter-joins-it"])
+async def test_a_leftover_steer_keeps_whether_it_was_addressed(monkeypatch, tmp_path, flags, joins, expected):
+    """The steer outlives the turn as plain text and runs as the next turn (#147041), which *joins* may join."""
     adapter = HookRecordingAdapter()
     runner = _make_runner(adapter)
 
@@ -47,6 +51,8 @@ async def test_a_leftover_steer_keeps_whether_it_was_addressed(monkeypatch, tmp_
 
         def run_conversation(self, message, conversation_history=None, task_id=None, **_kw):
             if message.endswith("late words"):
+                if joins is not None:
+                    runner._fold_into_running_turn(runner._session_state(KEY).turn.agent, KEY, joins)
                 return {"final_response": "[SILENT]", "messages": [], "api_calls": 1}
             turn = runner._session_state(KEY).turn
             for flag in flags:

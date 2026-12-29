@@ -77,6 +77,7 @@ def with_photo_context(event: MessageEvent, text: str) -> str:
 async def steer_photos(runner: Any, event: MessageEvent, session_key: str, caption: Optional[str] = None) -> bool:
     """Steer *event*'s photos and caption into the running turn. False when that turn did not take
     them (none running, it ended meanwhile, it refused, it cannot look at images): queue *event*."""
+    from agent.interrupt_control import turn_steering_over
     from gateway.run import _AGENT_PENDING_SENTINEL
 
     def running() -> Any:
@@ -95,7 +96,7 @@ async def steer_photos(runner: Any, event: MessageEvent, session_key: str, capti
         logger.warning("Photo for session %s could not be kept for the running turn, queueing it: %s", session_key, exc)
         return False
     # The turn can end while the files are copied: a steer into a finished agent reaches nobody.
-    if note is None or running() is not agent or not runner._try_agent_verb(
+    if note is None or running() is not agent or turn_steering_over(agent) or not runner._try_agent_verb(
             agent, "steer", note, session_key, event=event):
         return False
     runner._fold_into_running_turn(agent, session_key, event)

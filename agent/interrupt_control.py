@@ -200,8 +200,14 @@ def begin_turn_steering(agent) -> None:
     words joined this turn (a steer or redirect only); one buffered before the loop began (the gateway's
     latched steers) joins it too, so it already counts."""
     agent._turn_user_intervened = False
+    vars(agent).pop("_turn_steering_over", None)
     with _ic_lock(agent, "_pending_steer_lock"):
         agent._turn_user_steered = bool(getattr(agent, "_pending_steer", None))
+
+
+def turn_steering_over(agent) -> bool:
+    """The turn already handed back its leftover steers: one buffered now waits for whatever turn comes next."""
+    return getattr(agent, "_turn_steering_over", False) is True
 
 
 def _redirect_text(parts: list[SteerPart]) -> Optional[str]:
@@ -681,6 +687,7 @@ class InterruptControlMixin:
         ticketed transfers buffered for their owner's ``withdraw_steer``."""
         with _ic_lock(self, "_pending_redirect_lock"):
             user_stop = is_user_stop(self)
+            vars(self)["_turn_steering_over"] = True  # before the drain: a steer after it is nobody's
             leftover = None if user_stop else self._drain_leftover_steer()
             _reset_interrupt_flags(self, preserve_redirect=False)
             # Inside the lock: a later Stop re-signals the tool threads only after this clear.

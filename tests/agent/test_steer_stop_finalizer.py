@@ -200,3 +200,29 @@ def test_stop_arriving_during_turn_end_settlement_is_not_cleared(tmp_path, end_t
         assert agent.withdraw_steer("transfer-1") is True  # never read: its owner still withdraws it
     finally:
         db.close()
+
+
+def test_a_photo_after_the_turn_handed_back_its_steers_goes_to_the_queue(tmp_path, monkeypatch):
+    """The slot still names the agent, but nothing in this turn will read a steer any more."""
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    from gateway import run_busy_photos
+    from gateway.platforms.event import MessageEvent, MessageType
+
+    db, steered = SessionDB(tmp_path / "state.db"), []
+    try:
+        agent = _agent(db)
+        agent._interruptible_api_call = lambda _kw: _mock_response(content="finished")
+        agent.run_conversation("first")
+        monkeypatch.setattr(run_busy_photos, "_steer_text", lambda _agent, _paths, text: text)
+        runner = SimpleNamespace(
+            _peek_session_state=lambda _key: SimpleNamespace(turn=SimpleNamespace(agent=agent)),
+            _async_profile_scope_for_source=lambda _source: contextlib.nullcontext(),
+            _try_agent_verb=lambda *a, **kw: steered.append(a) or True, _fold_into_running_turn=lambda *a: None)
+        photo = MessageEvent(text="look", message_type=MessageType.PHOTO, source=None,
+                             media_urls=["/p.png"], media_types=["image/png"])
+        assert asyncio.run(run_busy_photos.steer_photos(runner, photo, "k")) is False and not steered
+    finally:
+        db.close()

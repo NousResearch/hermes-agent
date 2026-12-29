@@ -215,3 +215,34 @@ def test_steer_attachments_holds_its_capture_after_the_lease(home, monkeypatch):
     assert mimes == ['image/png'] and not media_module._leases
     assert media_module._held_unadmitted(paths[0])
     assert os.path.dirname(os.path.dirname(paths[0])) == str(_media_root())
+
+
+def test_a_hosted_document_survives_a_sweep_its_turn_ends_during(home, monkeypatch):
+    """The turn writes its document line and settles right after the sweep read the transcript."""
+    from gateway.session_hosted_attachments import HOSTED_DOCUMENT_LINE
+    db = storage_handle(home)
+    try:
+        seed_session(db, 's', 'telegram')
+        hosted = capture_native_media([_staged(b'%PDF-1.4 room')])[0]['path']
+        text = f'read it{HOSTED_DOCUMENT_LINE}{hosted}\n'
+        epoch = db.runtime.begin_epoch(instance_id='owner')
+        row, _ = db.admissions.admit(epoch=epoch, principal_id='p', session_id='s', request_id='hosted:r:1',
+                                     payload={'text': text})
+        admissions, ended = type(db.admissions), []
+        read = admissions.history_mentions
+
+        def read_then_end(self, references, **kwargs):
+            found = read(self, references, **kwargs)
+            if not ended:
+                ended.append(True)
+                claim = db.admissions.claim(epoch=epoch, session_id='s')
+                seed_messages(db, 's', {'role': 'user', 'content': text})
+                db.admissions.settle(epoch=epoch, admission_id=row.admission_id, generation=claim.generation,
+                                     outcome='completed')
+            return found
+
+        monkeypatch.setattr(admissions, 'history_mentions', read_then_end)
+        media_module._sweep_unadmitted_media(db, time.time() + 60, settled=set())
+        assert ended and os.path.exists(hosted)
+    finally:
+        db.close()

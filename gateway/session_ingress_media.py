@@ -758,8 +758,12 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
         return 0
     if not orphans:
         return 0
-    _, hosted = store.admissions.history_mentions(orphans, hosted_only=True)
-    return release_unheld_media(store, [orphan for orphan in orphans if orphan['path'] not in hosted],
+    # Live admissions first: a hosted turn that ends after this read stays out of this sweep, and one that
+    # ended before it has already written the row the history read finds.
+    settled_orphans = store.admissions.unheld_media(
+        orphans, after_id=0, retain_history=False, media_root=str(root)).candidates
+    _, hosted = store.admissions.history_mentions(settled_orphans, hosted_only=True)
+    return release_unheld_media(store, [orphan for orphan in settled_orphans if orphan['path'] not in hosted],
                                 retain_history=False)
 
 

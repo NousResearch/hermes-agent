@@ -1461,8 +1461,9 @@ def _read_referenced_script_isolated(
 def _sanitize_remote_script_text(
     text: Optional[str], *, max_bytes: Optional[int] = None
 ) -> tuple[Optional[str], bool]:
-    """Apply the local-read contract to text from an untrusted ``read_remote_script`` callback: NUL
-    means binary (nothing to scan, checked first); oversized fails closed. Size compares re-encoded
+    """Apply the local-read contract to text from an untrusted ``read_remote_script`` callback: a
+    compiled binary is nothing to scan (checked first); NULs in other text are dropped, since bash runs
+    a script straight past them (#77927); oversized fails closed. Size compares re-encoded
     *bytes* (matching the ``head -c`` wire bound): a >1 MiB multibyte file truncated at the byte cap
     decodes to fewer chars, and a char count would scan instead of failing.
 
@@ -1471,14 +1472,18 @@ def _sanitize_remote_script_text(
     inside each callback so the guarantee holds for every callback, not just the ones we hardened. See
     #76762, #77703.
     """
-    if not text or "\x00" in text:
+    if not text:
+        return None, False
+    # Magic bytes above 0x7f arrive as U+FFFD: the callback's output is decoded text.
+    if "\x00" in text and (text.startswith(("\ufffd", "\x1f\ufffd"))
+                           or script_reader.has_binary_magic(text[:16].encode("utf-8", errors="replace"))):
         return None, False
     byte_limit = _capped_read_limit(max_bytes)
     if len(text) > byte_limit:
         return None, True  # chars <= bytes: over the cap without encoding
     if len(text.encode("utf-8", errors="replace")) > byte_limit:
         return None, True
-    return text, False
+    return text.replace("\x00", ""), False
 
 
 def _read_script_for_scanning(script_path: str) -> tuple[str, Optional[str]]:

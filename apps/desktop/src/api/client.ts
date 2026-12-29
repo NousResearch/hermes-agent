@@ -33,6 +33,7 @@ import {
   openGatewaySocket,
   ownPluginRequest,
   recordCanonicalOwner,
+  REWIND_RECEIPT,
   splitRewindSubmit
 } from './canonical-protocol'
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
@@ -1140,7 +1141,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // restore) is the owner's rewind, then the submit; a clarify lock is the prompt owner's respond.
   private canonicalRedirect<T>(
     method: string,
-    params: Record<string, unknown>,
+    params: Record<string, unknown> & { [REWIND_RECEIPT]?: { committed: boolean } },
     timeoutMs: number | undefined,
     deadline: number,
     signal?: AbortSignal
@@ -1149,8 +1150,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (rewind) {
       return (async () => {
-        if (rewind.rewind) {
+        const receipt = params[REWIND_RECEIPT]
+
+        if (rewind.rewind && !receipt?.committed) {
           await this.request('session.rewind', rewind.rewind, remainingRequestBudget(deadline, signal), signal)
+          if (receipt) { receipt.committed = true }
         }
 
         return this.request<T>('prompt.submit', rewind.submit, remainingRequestBudget(deadline, signal), signal)

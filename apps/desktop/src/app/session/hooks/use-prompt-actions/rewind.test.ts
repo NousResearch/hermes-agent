@@ -1,7 +1,7 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
-import { hermesApi } from '@/api/client'
+import { hermesApi, HermesGateway } from '@/api/client'
 import { responseTurnWorkFoldSignature } from '@/components/assistant-ui/thread/response-group'
 import { type ChatMessage, finalizeInterruptedMessages, textPart, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState, toRuntimeMessage } from '@/lib/chat-runtime'
@@ -641,6 +641,30 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
     await runRewindSubmit(gateway, 'sid', 'again', undefined, undefined, interruptFirst)
 
     expect(methods).toEqual(['prompt.submit', ...(interrupts ? ['session.interrupt'] : []), 'prompt.submit'])
+  })
+
+  it('retries only the prompt when the session gets busy after a confirmed rewind', async () => {
+    const gateway = new HermesGateway()
+    const calls: string[] = []
+
+    gateway.request = async <T>(method: string) => {
+      calls.push(method)
+
+      if (method === 'prompt.submit' && calls.length === 2) {
+        throw new Error('session_busy')
+      }
+
+      return {} as T
+    }
+
+    const request = async <T>(method: string, params: Record<string, unknown> = {}) =>
+      gateway['canonicalRedirect']<T>(method, params, undefined, Date.now() + 5000) ?? gateway.request<T>(method, params)
+    const edit = () => runRewindSubmit(request, 'sid', 'fixed', 1, undefined, false, undefined, 13)
+
+    await edit()
+    expect(calls).toEqual(['session.rewind', 'prompt.submit', 'session.interrupt', 'prompt.submit'])
+    await edit()
+    expect(calls.slice(4)).toEqual(['session.rewind', 'prompt.submit'])
   })
 
   it('resolves a missing rowId by content before submitting, and drops the client ordinal', async () => {

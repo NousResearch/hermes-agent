@@ -12,6 +12,7 @@
 import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
+import { REWIND_RECEIPT } from '@/api/canonical-protocol'
 import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
 import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
@@ -570,6 +571,7 @@ export async function runRewindSubmit(
   // resolved again, as the composer did on the first send.
   const agentNote = await agentOnlyNoteFor(text)
 
+  const receipt = { committed: false }
   const submitTo = async (targetId: string) => {
     for (;;) {
       // Staging precedes admission, so a stale runtime id fails here first and
@@ -578,6 +580,7 @@ export async function runRewindSubmit(
 
       const textRefs = legacyWire ? allRefs : fileRefs
       const params = {
+        [REWIND_RECEIPT]: receipt,
         session_id: targetId,
         ...(submissionId && !submissionIdUnsupported ? { submission_id: submissionId } : {}),
         text: retryWireText(text, textRefs, hasImages),

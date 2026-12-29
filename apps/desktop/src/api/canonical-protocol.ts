@@ -187,6 +187,10 @@ function canonicalBotDelivery(params: Record<string, unknown>): Record<string, u
   return { ...rest, message, author }
 }
 
+// One receipt per edit. Spreading the params keeps it across admission retries,
+// while Object.entries and JSON leave the symbol off the wire.
+export const REWIND_RECEIPT: unique symbol = Symbol('hermes.rewindReceipt')
+
 // The legacy `prompt.submit` truncation keys (edit / regenerate / restore). The owner has no such
 // keys: the cut is a revision-fenced `rewind` mutation on the user row, then a plain submit. The
 // deep-cut confirm (#133716) guards the legacy sidecar's implicit cut; the owner's rewind names its

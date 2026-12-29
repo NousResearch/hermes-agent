@@ -73,6 +73,15 @@ export function matchesAllowedSender(senderId, senderAltId, allowedUsers, sessio
     || matchesAllowedUser(senderAltId, allowedUsers, sessionDir);
 }
 
+// Unlike the generic bot-mode matcher, this mode must never accept the '*'
+// wildcard or an empty list. Only explicitly named contacts may reach Hermes.
+export function matchesExplicitAllowedSender(senderId, senderAltId, allowedUsers, sessionDir) {
+  if (!allowedUsers || allowedUsers.size === 0 || allowedUsers.has('*')) {
+    return false;
+  }
+  return matchesAllowedSender(senderId, senderAltId, allowedUsers, sessionDir);
+}
+
 export function matchesInboundWhatsAppGroup({
   chatId,
   groupPolicy,

@@ -140,3 +140,57 @@ def test_whatsapp_pairing_watcher_keeps_streamed_error(monkeypatch, lines, retur
     _rt_messaging._watch_whatsapp_pairing("watch", proc)
     assert record.status == "error"
     assert expected in record.error
+
+
+@pytest.mark.parametrize(
+    "choice,expected",
+    [("1", "bot"), ("2", "self-chat"), ("3", "self-chat-allowlist")],
+)
+def test_cli_whatsapp_mode_selection_supports_three_modes(monkeypatch, choice, expected):
+    from hermes_cli import main_platform_setup as setup
+
+    saved = {}
+    monkeypatch.setattr("builtins.input", lambda _prompt="": choice)
+    result = setup._whatsapp_choose_mode(lambda _key: None, lambda key, value: saved.setdefault(key, value))
+    assert result == expected
+    assert saved["WHATSAPP_MODE"] == expected
+
+
+def test_cli_hybrid_mode_rejects_empty_and_wildcard_allowlists(monkeypatch):
+    from hermes_cli import main_platform_setup as setup
+
+    prompts = iter(["", "*", "15551234567, 15557654321"])
+    saved = {}
+    monkeypatch.setattr(setup, "line_input", lambda _prompt="": next(prompts))
+    setup._whatsapp_allowed_users(
+        "self-chat-allowlist", lambda _key: "", lambda key, value: saved.setdefault(key, value)
+    )
+    assert saved["WHATSAPP_ALLOWED_USERS"] == "15551234567,15557654321"
+
+
+def test_cli_hybrid_mode_does_not_accept_existing_wildcard(monkeypatch):
+    from hermes_cli import main_platform_setup as setup
+
+    prompts = iter(["15551234567"])
+    saved = {}
+    monkeypatch.setattr(setup, "line_input", lambda _prompt="": next(prompts))
+    setup._whatsapp_allowed_users(
+        "self-chat-allowlist", lambda _key: "*", lambda key, value: saved.setdefault(key, value)
+    )
+    assert saved["WHATSAPP_ALLOWED_USERS"] == "15551234567"
+
+
+@pytest.mark.parametrize("allowed_users", ["", "   ", "*", "15551234567,*"])
+def test_dashboard_hybrid_mode_rejects_empty_or_wildcard_allowlist(allowed_users):
+    with pytest.raises(_rt_messaging.HTTPException) as exc:
+        _rt_messaging._validate_whatsapp_mode_allowlist("self-chat-allowlist", allowed_users)
+    assert exc.value.status_code == 400
+
+
+def test_dashboard_hybrid_mode_accepts_explicit_contacts():
+    _rt_messaging._validate_whatsapp_mode_allowlist("self-chat-allowlist", "15551234567,15557654321")
+
+
+def test_dashboard_accepts_all_three_whatsapp_modes():
+    for mode in ("bot", "self-chat", "self-chat-allowlist"):
+        assert _rt_messaging._normalize_whatsapp_onboarding_mode(mode) == mode

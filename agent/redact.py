@@ -33,7 +33,7 @@ from agent.redaction.gates import (
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
-from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
+from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_configured_environment, prints_process_environment, redact_json_assignments
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1723,6 +1723,11 @@ def is_env_dump_command(command: str | None) -> bool:
         prints_process_environment(seg, tokens) for seg, tokens in _segment_tokens(command, lines=True))
 
 
+def _prints_configured_environment(command: str | None) -> bool:
+    return isinstance(command, str) and ("show" in command or "inspect" in command) and any(
+        prints_configured_environment(tokens) for _, tokens in _segment_tokens(command, lines=True))
+
+
 REDACTION_UNAVAILABLE = "[redaction-unavailable]"
 # The opaque branch needs a 20-char floor (the floor the gateway/A2A sweeps always had): without it the
 # English word "bearer" turns "the bearer of bad news" into "Bearer [redacted] bad news" on every chat
@@ -1770,6 +1775,13 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     if not output:
         return output
     secret_file = _command_reads_secret_file(command)
+    if (force or _redact_enabled()) and _prints_configured_environment(command):
+        whole_lines = not prints_a_file(command)
+
+        def _redact_part(part: str) -> str:
+            part = redact_sensitive_text(part, force=force, secret_file=secret_file)
+            return _redact_env_dump_lines(part) if whole_lines and "=" in part else part
+        return redact_json_assignments(output, _redact_part)
     code_file = not (secret_file or is_env_dump_command(command))
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence

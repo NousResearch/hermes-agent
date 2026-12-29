@@ -61,10 +61,14 @@ def in_credential_folder(path: str) -> bool:
 
 def assignment_runs(text, secret_file, redact):
     """Keep URL query parameters intact without exempting unrelated lines."""
+    masked = redact(text)
     if not secret_file or "://" not in text or "\n" not in text:
-        return redact(text)
-    runs = groupby(text.splitlines(keepends=True), key=lambda line: "://" in line)
-    return "".join(redact("".join(run)) for _, run in runs)
+        return masked
+    # Whole-text JSON matches can collapse lines. Retry only untouched lines:
+    # masking a terminal head/tail a second time reduces it to ***.
+    untouched = set(text.splitlines(keepends=True))
+    runs = groupby(masked.splitlines(keepends=True), lambda line: line in untouched and "://" not in line)
+    return "".join(redact("".join(run)) if retry else "".join(run) for retry, run in runs)
 
 
 _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|auth)"

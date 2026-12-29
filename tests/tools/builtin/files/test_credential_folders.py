@@ -165,3 +165,29 @@ def test_hosted_store():
 def test_redact_import_leaves_backends_unloaded():
     code = "import sys, agent.redact; assert 'terminal_backends' not in sys.modules"
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+@pytest.mark.parametrize("text", [
+    f'{{"u": "https://a.test", "password":\n   "{VALUE}",\n "x": 1}}',
+    f'{{"password":\n   "https://a.test/{VALUE}"}}',
+])
+def test_split_json(text):
+    assert VALUE not in redact_terminal_output(text, "cat .env")
+
+
+@pytest.mark.parametrize("line", [
+    f"API_TOKEN={VALUE}", f"password={VALUE}", f"password: {VALUE}",
+    f'{{"password": "{VALUE}"}}', f"password = {VALUE}",
+])
+def test_assignment_masks_with_url(home, line):
+    path = _store(home, ".hermes/config.yaml", line)
+    plain = _output(path)
+    terminal = redact_terminal_output(line, "cat .env")
+    assert MASK in plain and VALUE not in terminal
+    if line.startswith(("password=", "password:", "{")):
+        assert "Zq8vK2...J0aS" in terminal
+    mixed = URL + "\n" + line
+    assert _output(_store(home, ".hermes/config.yaml", mixed)) == URL + "\n" + plain
+    # With a URL the uppercase pass runs without the overlapping config pass.
+    expected = "API_TOKEN=Zq8vK2...J0aS" if line.startswith("API_TOKEN=") else terminal
+    assert redact_terminal_output(mixed, "cat .env") == URL + "\n" + expected

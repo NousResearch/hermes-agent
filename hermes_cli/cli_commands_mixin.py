@@ -642,7 +642,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     # ---- /resume, /branch ------------------------------------------------------
     def _handle_resume_command(self, cmd_original: str) -> None:
-        """Handle /resume <session_id_or_title> — switch to a previous session mid-conversation."""
+        """Handle /resume [all|full|search <terms>|<session_id_or_title>] — switch to a previous
+        session mid-conversation; ``/sessions`` is one of its aliases.
+
+        Bare ``/resume`` lists this CLI's own sessions; ``all``/``--all`` widens the listing to
+        every interface in this profile, matching the gateway's ``/sessions all``.
+        """
         if getattr(self, "_agent_running", False):
             return _cp(f"  {_t('shared.agent_busy', command='/resume')}")
         from cli import _sync_process_session_id
@@ -650,18 +655,27 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # Users copy the help text's placeholder brackets/quotes verbatim (``/resume <abc123>``).
         if len(target) >= 2 and target[0] + target[-1] in {"<>", "[]", '""', "''"}:
             target = target[1:-1].strip()
+        from hermes_cli.session_listing import parse_session_listing_parts
+        include_all, _include_unnamed, target, search_query = parse_session_listing_parts(
+            target.split())
         if not target:
             _cp(f"  {_t('resume.usage')}")
-            if self._show_recent_sessions(reason="resume"):
-                # Arm a one-shot bare-number selection; must be the same list the table showed
-                # and the numbered branch resolves (all use _list_recent_sessions(limit=10)).
-                # Arm a one-shot pending-resume selection so the user can type just the number (`3`) on the
-                # next line instead of having to retype `/resume 3`. The list here must match the one shown
-                # by _show_recent_sessions and used for index resolution below — all three go through
-                # _list_recent_sessions(limit=10). See #34584.
-                self._pending_resume_sessions = self._list_recent_sessions(limit=10)
+            if self._show_recent_sessions(
+                reason="resume", include_all_sources=include_all, search_query=search_query,
+            ):
+                # Arm a one-shot bare-number selection against the exact table just rendered:
+                # `_show_recent_sessions` stores it, so a widened list resolves consistently,
+                # and a number typed on the next line means the same row. See #34584.
+                self._pending_resume_sessions = (
+                    getattr(self, "_last_session_listing", None)
+                    or self._list_recent_sessions(limit=10))
                 return
             return _cp(f"  {_t('resume.tip_find_sessions')}")
+        if target.isdigit() and (include_all or search_query):
+            # `/sessions all 3` numbers the widened table, so render it first; the numbered
+            # branch below resolves against that table via `_last_session_listing`.
+            self._show_recent_sessions(
+                reason="resume", include_all_sources=include_all, search_query=search_query)
         # Any explicit /resume <target> supersedes a previously-armed bare numbered prompt.
         self._pending_resume_sessions = None
         if not self._session_db:
@@ -722,7 +736,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         """``(session_id, meta)`` for a numbered selection, title, or id (an empty compression-chain head
         redirects to the descendant holding the transcript); None after printing why it was not resolved."""
         if target.isdigit():
-            sessions = self._list_recent_sessions(limit=10)
+            # Prefer the table rendered last: after `/sessions all` the numbers point into the
+            # widened list, and re-listing CLI-only rows here would resume a different session.
+            sessions = getattr(self, "_last_session_listing", None)
+            if sessions is None:
+                sessions = self._list_recent_sessions(limit=10)
             index = int(target)
             if index < 1 or index > len(sessions):
                 return _cp(*_lines(_gt("resume.out_of_range", index=index)))

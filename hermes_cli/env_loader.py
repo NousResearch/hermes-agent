@@ -98,9 +98,11 @@ _ATTEMPTED_HOMES: set[str] = set()
 # In-flight ownership, kept apart from the completed-report exemption above: a pass clears the
 # attempted marker before its I/O, so without this a loop-side scope read made during the fetch would
 # see (ready=False, retry_pending=False) and pull a synchronous hydrate back onto the event loop.
-# In-flight is NOT ready and counts as retry_pending (#170910 P1); ``finally`` removes it on every
-# return path, and a reset does not clear it (ownership follows the running call, not the cache).
-_HYDRATING_HOMES: set[str] = set()
+# In-flight is NOT ready and counts as retry_pending (#170910 P1); a reset does not clear it
+# (ownership follows the running call, not the cache). Counted per home: independent owners (a
+# profile hydrate's lock-held retry loop and a process-global apply) can overlap, and a completed
+# owner must release only its own share, so the last one out removes the key.
+_HYDRATING_HOMES: dict[str, int] = {}
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # One hydration lock per canonical home: concurrent callers for one home still fetch once, while a slow
 # pull for one home never blocks another home's hydration (#152902).
@@ -304,12 +306,19 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     with _SECRET_SOURCE_RECORD_LOCK:
         home_lock = _HYDRATE_HOME_LOCKS.setdefault(home_key, threading.RLock())
     with home_lock:
-        result: object = _STALE
-        for _attempt in range(_STALE_RETRIES):
-            result = _hydrate_profile_secret_sources(home, home_key)
-            if result is not _STALE:
-                break
-        return {} if result is _STALE else result  # type: ignore[return-value]
+        # Ownership spans the complete lock-held retry lifetime, not one attempt: a stale attempt's
+        # retry gap is still this operation, and a loop-side scope read in that gap must see it
+        # in flight (#170910 F1).
+        _begin_hydration_ownership(home_key)
+        try:
+            result: object = _STALE
+            for _attempt in range(_STALE_RETRIES):
+                result = _hydrate_profile_secret_sources(home, home_key)
+                if result is not _STALE:
+                    break
+            return {} if result is _STALE else result  # type: ignore[return-value]
+        finally:
+            _end_hydration_ownership(home_key)
 
 
 def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
@@ -388,6 +397,22 @@ def _generation(home_key: str) -> tuple[int, int]:
     return _GLOBAL_GENERATION[0], _HOME_GENERATIONS.get(home_key, 0)
 
 
+def _begin_hydration_ownership(home_key: str) -> None:
+    """Register one running secret-source operation for *home_key* under the record lock (#170910 F1)."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        _HYDRATING_HOMES[home_key] = _HYDRATING_HOMES.get(home_key, 0) + 1
+
+
+def _end_hydration_ownership(home_key: str) -> None:
+    """Release one operation's share; the key leaves only when no other owner still runs (#170910 F1)."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        remaining = _HYDRATING_HOMES.get(home_key, 0) - 1
+        if remaining > 0:
+            _HYDRATING_HOMES[home_key] = remaining
+        else:
+            _HYDRATING_HOMES.pop(home_key, None)
+
+
 def _hydrate_profile_secret_sources(home: Path, home_key: str):
     """Implementation for :func:`hydrate_profile_secret_sources`, under *home*'s hydration lock. The
     source fetch runs outside ``_SECRET_SOURCE_CACHE_LOCK``; only the process-wide bookkeeping takes it.
@@ -405,13 +430,8 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
         # THIS report was all ok and only the command helper's empty map blocked latching, so early
         # returns and failing reports cannot leave secret_sources_ready() true from a stale marker.
         _ATTEMPTED_HOMES.discard(home_key)
-        _HYDRATING_HOMES.add(home_key)
         generation = _generation(home_key)
-    try:
-        return _hydrate_profile_secret_sources_attempt(home, home_key, generation)
-    finally:
-        with _SECRET_SOURCE_RECORD_LOCK:
-            _HYDRATING_HOMES.discard(home_key)
+    return _hydrate_profile_secret_sources_attempt(home, home_key, generation)
 
 
 def _hydrate_profile_secret_sources_attempt(home: Path, home_key: str, generation: tuple[int, int]):
@@ -1482,12 +1502,11 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # returns and failing reports cannot leave secret_sources_ready() true from a stale marker.
     with _SECRET_SOURCE_RECORD_LOCK:
         _ATTEMPTED_HOMES.discard(home_key)
-        _HYDRATING_HOMES.add(home_key)
+    _begin_hydration_ownership(home_key)
     try:
         _apply_external_secret_sources_attempt(home_path, home_key)
     finally:
-        with _SECRET_SOURCE_RECORD_LOCK:
-            _HYDRATING_HOMES.discard(home_key)
+        _end_hydration_ownership(home_key)
 
 
 def _apply_external_secret_sources_attempt(home_path: Path, home_key: str) -> None:

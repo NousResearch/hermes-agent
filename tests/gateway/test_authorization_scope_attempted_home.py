@@ -319,3 +319,193 @@ async def test_mixed_report_after_prepared_deny_does_not_hydrate_on_loop(
     finally:
         env_loader.reset_secret_source_cache()
         registry._reset_registry_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_overlapping_hydration_owners_keep_inflight_marker(tmp_path, monkeypatch):
+    """#170910 F1: a shorter overlapping process-global apply that completes while a profile
+    hydration is still at its barrier must not clear the home's in-flight ownership. Scope reads
+    keep reporting pending and the loop-side deny path never hydrates inline (both flags)."""
+    import asyncio
+    import time
+
+    from agent.secret_sources import registry
+    from gateway import profile_scope_prefetch as psp
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+    from tests.waiting import async_wait_until
+
+    root = tmp_path / "hermes_home"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    payload1 = root / "out1.txt"
+    payload1.write_text("NOT a KEY=VALUE map yet\n", encoding="utf-8")
+    payload2 = root / "out2.txt"
+    payload2.write_text("AFTER_BARRIER_TOKEN=applied\n", encoding="utf-8")
+    block = root / "block"
+    blocked_once = root / "blocked_once"
+    release = root / "release"
+    helper = root / "helper.sh"
+    helper.write_text(
+        "#!/bin/sh\n"
+        f"if [ -f {block} ] && [ ! -f {blocked_once} ]; then touch {blocked_once}; "
+        f"while [ ! -f {release} ]; do sleep 0.01; done; cat {payload2}; exit 0; fi\n"
+        f"cat {payload1}\n",
+        encoding="utf-8",
+    )
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n"
+        "  bitwarden:\n    enabled: true\n    project_id: proj\n",
+        encoding="utf-8",
+    )
+    (home / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.delenv("BWS_ACCESS_TOKEN", raising=False)
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        env_loader.hydrate_profile_secret_sources(home)  # priming call: mixed report
+        key = hermes_home_key(home)
+        assert key not in env_loader._APPLIED_HOMES
+        block.write_text("1", encoding="utf-8")  # the worker's helper run blocks until release
+
+        calls: list[int] = []
+        real = env_loader.hydrate_profile_secret_sources
+
+        def spy(h):
+            calls.append(threading.get_ident())
+            return real(h)
+
+        monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", spy)
+        worker = threading.Thread(target=spy, args=(home,), daemon=True)
+        worker.start()
+        await async_wait_until(lambda: key in env_loader._HYDRATING_HOMES, timeout=5,
+                               what="profile hydration to enter its in-flight window")
+        await async_wait_until(lambda: blocked_once.exists(), timeout=5,
+                               what="worker helper to enter its barrier")
+
+        # A second independent owner (process-global apply) runs and completes while the worker
+        # is still held at its barrier: its release must leave this home owned.
+        other = threading.Thread(target=env_loader._apply_external_secret_sources, args=(home,), daemon=True)
+        other.start()
+        other.join(timeout=10)
+        assert not other.is_alive()
+        assert worker.is_alive(), "barrier released before the overlap was observed"
+        assert env_loader._HYDRATING_HOMES.get(key) == 1, env_loader._HYDRATING_HOMES
+        assert env_loader.secret_sources_scope_state(home) == (False, True)
+        assert env_loader.secret_sources_retry_pending(home) is True
+
+        safety = threading.Timer(5.0, lambda: release.write_text("go", encoding="utf-8"))
+        safety.start()
+        calls.clear()
+        loop_thread = threading.get_ident()
+        ticks = 0
+        stop = False
+
+        async def heartbeat():
+            nonlocal ticks
+            while not stop:
+                ticks += 1
+                await asyncio.sleep(0)
+
+        beat = asyncio.create_task(heartbeat())
+        t0 = time.monotonic()
+        verdicts = [psp.authorize_under(home, lambda: False, hydrate_secrets=False),
+                    psp.authorize_under(home, lambda: False, hydrate_secrets=True)]
+        elapsed = time.monotonic() - t0
+        for _ in range(50):
+            await asyncio.sleep(0)
+        stop = True
+        await beat
+        assert verdicts == [False, False]
+        assert worker.is_alive(), "barrier released before the assertions ran"
+        assert ticks > 0, "event loop did not heartbeat while the hydration was in flight"
+        assert elapsed < 0.5, f"deny path blocked the loop for {elapsed:.3f}s"
+        assert [tid for tid in calls if tid == loop_thread] == [], calls
+
+        release.write_text("go", encoding="utf-8")
+        worker.join(timeout=10)
+        assert not worker.is_alive()
+        await async_wait_until(lambda: not psp._REFRESHING, timeout=5, what="off-loop refresh to settle")
+        assert key not in env_loader._HYDRATING_HOMES
+    finally:
+        release.write_text("go", encoding="utf-8")
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_inflight_ownership_spans_stale_retry_gap(tmp_path, monkeypatch):
+    """#170910 F1: a generation-stale attempt returns to the retry loop; ownership belongs to the
+    whole lock-held retry lifetime, so the gap before the next attempt still reads as in flight."""
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+    from hermes_constants import hermes_home_key
+
+    root = tmp_path / "hermes_home"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    payload1 = root / "out1.txt"
+    payload1.write_text("NOT a KEY=VALUE map yet\n", encoding="utf-8")
+    payload2 = root / "out2.txt"
+    payload2.write_text("AFTER_BARRIER_TOKEN=applied\n", encoding="utf-8")
+    release = root / "release"
+    helper = root / "helper.sh"
+    helper.write_text(
+        f"#!/bin/sh\nwhile [ ! -f {release} ]; do sleep 0.01; done\ncat {payload2}\n", encoding="utf-8")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
+    (home / ".env").write_text("B_ONLY_TOKEN=b-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    registry._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    try:
+        (home / "config.yaml").write_text(
+            "secrets:\n  command:\n    enabled: true\n    command: " + str(root / "absent.sh") + "\n",
+            encoding="utf-8")
+        env_loader.hydrate_profile_secret_sources(home)
+        (home / "config.yaml").write_text(
+            "secrets:\n  command:\n    enabled: true\n    command: " + str(helper) + "\n", encoding="utf-8")
+        key = hermes_home_key(home)
+        gap_entered = threading.Event()
+        resume = threading.Event()
+        real_attempt = env_loader._hydrate_profile_secret_sources
+        seen: list[bool] = []
+
+        def wrapped(home_arg, home_key_arg):
+            result = real_attempt(home_arg, home_key_arg)
+            seen.append(result is env_loader._STALE)
+            if len(seen) == 1:
+                gap_entered.set()
+                resume.wait(5)
+            return result
+
+        monkeypatch.setattr(env_loader, "_hydrate_profile_secret_sources", wrapped)
+        worker = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(home,), daemon=True)
+        worker.start()
+        deadline = threading.Event()
+        deadline.wait(0)  # yield to the worker; the helper blocks until the reset is issued
+        from tests.waiting import async_wait_until
+        await async_wait_until(lambda: key in env_loader._HYDRATING_HOMES, timeout=5,
+                               what="hydration to enter its in-flight window")
+        env_loader.reset_secret_source_cache(home)  # generation moves mid-attempt -> stale result
+        release.write_text("go", encoding="utf-8")
+        gap_entered.wait(timeout=10)
+        assert gap_entered.is_set()
+        assert seen == [True], seen
+        # Still the outer operation between attempts: owned, pending, never settled.
+        assert key in env_loader._HYDRATING_HOMES
+        assert env_loader.secret_sources_scope_state(home) == (False, True)
+        resume.set()
+        worker.join(timeout=10)
+        assert not worker.is_alive()
+        assert key in env_loader._APPLIED_HOMES
+        assert key not in env_loader._HYDRATING_HOMES
+        assert env_loader.secret_sources_scope_state(home) == (True, False)
+    finally:
+        resume.set() if "resume" in locals() else None
+        release.write_text("go", encoding="utf-8")
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()

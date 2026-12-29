@@ -471,7 +471,11 @@ class ProviderProfile:
             return self.hostname
         if self.base_url:
             from urllib.parse import urlparse
-            return urlparse(self.base_url).hostname or ""
+            try:
+                return urlparse(self.base_url).hostname or ""
+            except ValueError:
+                # A malformed plugin URL contributes no host, but other profiles still apply.
+                return ""
         return ""
 
     def prepare_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -54,3 +54,15 @@ def test_custom_endpoint_pricing_identity(url, expected):
     from hermes_cli.models_pricing import resolve_pricing_provider
 
     assert resolve_pricing_provider("custom:x", base_url=url) == expected
+
+
+def test_malformed_provider_does_not_interrupt_url_fallback(monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    broken = ProviderProfile(name="broken", base_url="https://[invalid")
+    valid = ProviderProfile(name="valid", base_url="https://valid.example/v1")
+    monkeypatch.setattr(providers, "list_providers", lambda: [broken, valid])
+
+    assert _infer_provider_from_url("https://valid.example/v1") == "valid"
+    assert _infer_provider_from_url("https://europe-aiplatform.googleapis.com") == "vertex"

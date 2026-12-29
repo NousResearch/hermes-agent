@@ -580,6 +580,19 @@ def test_custom_provider_alias_uses_proven_canonical_upstream(monkeypatch):
     )
 
 
+def test_malformed_provider_base_url_preserves_exact_host_claims(monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="broken", base_url="https://[invalid", hostnames=("claimed.example",))
+    monkeypatch.setattr(providers, "list_providers", lambda: [profile])
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: profile if name == profile.name else None)
+
+    resolve = models_pricing.resolve_pricing_provider
+    assert resolve("custom:alias", base_url="https://claimed.example/v1") == "broken"
+    assert resolve("custom:alias", base_url="https://proxy.claimed.example/v1") == ""
+
+
 def test_custom_alias_requires_exact_profile_base_hostname():
     for host in ("proxy.ai-gateway.vercel.sh", "ai-gateway.vercel.sh.example.org"):
         assert models_pricing.resolve_pricing_provider("custom:vercel", base_url=f"https://{host}/v1") == ""

@@ -1800,9 +1800,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         logger.info("Shutdown phase: final-cleanup tool kill done at +%.2fs", ctx.elapsed())
         # Unload plugins (fires ctx.on_unload) and stop plugin hosts before os._exit skips atexit.
         from hermes_cli.plugins import ashutdown_all_plugins
-        unloaded_plugins = await ashutdown_all_plugins()
-        if unloaded_plugins:
-            logger.info("Shutdown phase: unloaded plugins for %d profile(s) at +%.2fs", unloaded_plugins, ctx.elapsed())
+        await ashutdown_all_plugins()
         # Reap the process-global auxiliary-client cache (cron/worker httpx transports; #14210).
         def _reap_aux_clients() -> None:
             from agent.auxiliary_client import shutdown_cached_clients

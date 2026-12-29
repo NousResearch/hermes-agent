@@ -1016,54 +1016,26 @@ def shutdown_plugin_host_for_home(home: Path) -> int:
     return stopped
 
 
-def shutdown_all_plugins() -> int:
-    """Unload every cached plugin manager and stop its plugin host on process shutdown.
-
-    Runs each plugin's registered ``ctx.on_unload`` callbacks in reverse acquisition order under
-    the owning profile's home scope, then shuts down any live ``PluginHost`` child processes.
-    Errors on one manager are logged and never prevent remaining managers from unloading.
-    Returns the number of managers that had plugins unloaded or a host stopped.
-    """
-    unloaded = 0
-    for manager in _known_plugin_managers():
-        touched = False
-        try:
-            touched = bool(manager.unload())
-        except Exception:
-            logger.warning(
-                "Plugin manager unload failed for %s during shutdown",
-                getattr(manager, "scope_key", "<unknown>"),
-                exc_info=True,
-            )
-        host = getattr(manager, "_plugin_host_instance", None)
-        if host is not None and host.pid is not None:
+async def ashutdown_all_plugins(timeout: float = 10.0) -> None:
+    """Finalize every cached plugin manager (``on_unload`` + ``PluginHost.shutdown``) off-loop."""
+    def _shutdown() -> None:
+        for manager in _known_plugin_managers():
             try:
-                host.shutdown()
-                touched = True
+                manager.finalize()
             except Exception:
                 logger.warning(
-                    "Plugin host shutdown failed for %s during shutdown",
+                    "Plugin manager finalize failed for %s during shutdown",
                     getattr(manager, "scope_key", "<unknown>"),
                     exc_info=True,
                 )
-        if touched:
-            unloaded += 1
-    return unloaded
 
-
-async def ashutdown_all_plugins(timeout: float = 10.0) -> int:
-    """Run :func:`shutdown_all_plugins` off the event loop, bounded by ``timeout`` seconds."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(shutdown_all_plugins), timeout=timeout)
+        await asyncio.wait_for(asyncio.to_thread(_shutdown), timeout=timeout)
     except TimeoutError:
         logger.warning(
             "Plugin shutdown exceeded %.1fs; proceeding without blocking the event loop",
             timeout,
         )
-        return 0
-    except Exception:
-        logger.warning("Plugin shutdown failed", exc_info=True)
-        return 0
 
 
 @on_retire

@@ -26,6 +26,17 @@ DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 def oauth_fixture(mode="success"):
     wire = []
 
+    refused = {"offline_refused_register": ("/register", "offline_access"),
+               "offline_refused_device": ("/device", "offline_access"),
+               "offline_refused_configured": ("/device", "offline_access"),
+               "offline_refused_unscoped": ("/device", "mcp:write")}.get(mode)
+
+    def challenge():
+        return f'Bearer resource_metadata="{base}/prm"' + (', scope="tools:call"' if mode == "offline_challenge" else "")
+
+    def device_scope():
+        return next((row["data"].get("scope", "") for row in reversed(wire) if row["path"] == "/device"), "")
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -45,12 +56,14 @@ def oauth_fixture(mode="success"):
             if self.path == "/mcp":
                 if self.headers.get("Authorization") == "Bearer fixture-access":
                     return self.reply(200, {"authenticated": True})
-                return self.reply(401, {}, {"WWW-Authenticate": f'Bearer resource_metadata="{base}/prm"'})
+                return self.reply(401, {}, {"WWW-Authenticate": challenge()})
             if self.path == "/prm" or "oauth-protected-resource" in self.path:
                 prm = {"resource": base + ("/wrong" if mode == "resource" else "/mcp"),
                        "authorization_servers": ([base + "/wrong", base] if mode == "multi_issuer" else [base])}
-                if mode == "offline_unscoped":
+                if mode in {"offline_unscoped", "offline_challenge"}:
                     prm["scopes_supported"] = ["mcp:read"]
+                if mode == "offline_refused_unscoped":
+                    prm["scopes_supported"] = ["mcp:read", "mcp:write"]
                 return self.reply(200, prm)
             if "oauth-authorization-server" in self.path:
                 metadata = {"issuer": base + ("/wrong" if mode == "issuer" else ""),
@@ -75,6 +88,8 @@ def oauth_fixture(mode="success"):
             data = json.loads(raw) if "json" in self.headers.get("Content-Type", "") else {
                 key: value[0] for key, value in parse_qs(raw.decode()).items()}
             wire.append({"path": self.path, "method": "POST", "data": data, "at": time.monotonic()})
+            if refused and self.path == refused[0] and refused[1] in (data.get("scope") or "").split():
+                return self.reply(400, {"error": "invalid_scope"})
             if self.path == "/register":
                 if DEVICE_GRANT not in data.get("grant_types", []):
                     return self.reply(400, {"error": "invalid_client_metadata"})
@@ -96,14 +111,16 @@ def oauth_fixture(mode="success"):
                     return self.reply(400, {"error": "authorization_pending" if polls == 1 else "slow_down"})
                 tokens = {"access_token": "fixture-access", "refresh_token": "fixture-refresh",
                           "token_type": "Bearer", "expires_in": 3600}
-                asked = next((row["data"].get("scope", "") for row in wire if row["path"] == "/device"), "")
-                if mode.startswith("offline") and "offline_access" not in asked.split():
+                if mode.startswith("offline") and not refused and "offline_access" not in device_scope().split():
                     del tokens["refresh_token"]  # the gate these servers apply
                 return self.reply(200, tokens)
             if self.path == "/mcp":
                 if self.headers.get("Authorization") != "Bearer fixture-access":
-                    return self.reply(401, {}, {"WWW-Authenticate": f'Bearer resource_metadata="{base}/prm"'})
+                    return self.reply(401, {}, {"WWW-Authenticate": challenge()})
                 method = data.get("method")
+                granted = device_scope()  # none asked for: the server's default grant, which covers its tools
+                if mode == "offline_challenge" and method == "tools/list" and granted and "tools:call" not in granted.split():
+                    return self.reply(403, {"error": "insufficient_scope"})
                 if "id" not in data:
                     return self.reply(202, {})
                 result = {"initialize": {"protocolVersion": data.get("params", {}).get("protocolVersion"),
@@ -130,7 +147,9 @@ def run_cli(repo, mode):
     with tempfile.TemporaryDirectory(prefix="hermes-device-wire-") as directory, oauth_fixture(mode) as (base, wire):
         home = Path(directory)
         oauth = {"flow": "device", "cimd": False, "scope": "fixture.read", "timeout": 15}
-        if mode == "offline_unscoped":
+        if mode == "offline_refused_configured":
+            oauth["scope"] = "fixture.read offline_access"
+        if mode in {"offline_unscoped", "offline_challenge", "offline_refused_unscoped"}:
             # No user-configured scope: the request scope must still cover what
             # the authorization server advertises.
             oauth.pop("scope")
@@ -168,10 +187,14 @@ main()
         result = subprocess.run(argv,
                                 cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40, check=False)
         token_path = home / "mcp-tokens" / "fixture.json"
-        refresh_output = persisted_scope = None
+        refresh_output = persisted_scope = tools_output = None
         if token_path.exists() and not previous:
             tokens = json.loads(token_path.read_text())
             persisted_scope = tokens.get("scope")
+            listed = subprocess.run([sys.executable, "-m", "hermes_cli.main", "mcp", "test", "fixture"],
+                                    cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False)
+            tools_output = listed.stdout + listed.stderr
+            tokens = json.loads(token_path.read_text())
             tokens["expires_at"] = time.time() - 60
             token_path.write_text(json.dumps(tokens))
             refreshed = subprocess.run([sys.executable, "-m", "hermes_cli.main", "mcp", "test", "fixture"],
@@ -179,7 +202,7 @@ main()
             refresh_output = refreshed.stdout + refreshed.stderr
         return {"mode": mode, "returncode": result.returncode, "output": result.stdout + result.stderr,
                 "token_persisted": token_path.exists(), "refresh_output": refresh_output, "wire": wire,
-                "persisted_scope": persisted_scope,
+                "persisted_scope": persisted_scope, "tools_output": tools_output,
                 "state_preserved": all((home / "mcp-tokens" / k).read_text() == v for k, v in previous.items())}
 
 

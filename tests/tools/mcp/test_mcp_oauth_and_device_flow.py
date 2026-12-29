@@ -395,23 +395,45 @@ def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
             asyncio.run(login_device("denied_srv", mcp_srv.url, {}))
 
 
-@pytest.mark.parametrize(("configured", "refresh_grant", "expected"), [
-    ("files:read", True, "files:read offline_access"),
-    (None, True, "mcp:read mcp:write offline_access"),  # the resource's own scopes stay the base
-    ("files:read", False, "files:read"),
-])
-def test_device_login_asks_for_offline_access_when_the_server_can_refresh(
-        hermes_home, configured, refresh_grant, expected) -> None:
-    cfg = OAuthServerConfig(scopes_supported=["offline_access"], refresh_grant=refresh_grant)
+def _device_login_scopes(hermes_home, cfg: OAuthServerConfig, configured=None, challenge=None) -> list:
+    """Scopes of one device sign-in: each /register and /device/code request in order, then the saved token's."""
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(cfg) as oauth_srv:
         cfg.resource_url = mcp_srv.url
         mcp_srv.faults.require_bearer = cfg.access_token
         mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+        mcp_srv.faults.challenge_scope = challenge
         asyncio.run(login_device("offline_srv", mcp_srv.url, {"scope": configured} if configured else {}))
-    sent = [r["body"].get("scope") for r in cfg.requests if r["path"] in ("/register", "/device/code")]
     # The token response names no scope, so what is saved must be what was sent.
     saved = asyncio.run(HermesTokenStorage("offline_srv", hermes_home=hermes_home.path).get_tokens())
-    assert [*sent, saved.scope] == [expected] * 3
+    return [r["body"].get("scope") for r in cfg.requests if r["path"] in ("/register", "/device/code")] + [saved.scope]
+
+
+@pytest.mark.parametrize(("configured", "challenge", "refresh_grant", "expected"), [
+    ("files:read", "tools:call", True, "files:read offline_access"),  # the user's scope beats the challenge
+    (None, "tools:call", True, "tools:call offline_access"),  # which beats the resource's own list
+    (None, None, True, "mcp:read mcp:write offline_access"),
+    ("files:read", None, False, "files:read"),
+])
+def test_device_login_asks_for_offline_access_when_the_server_can_refresh(
+        hermes_home, configured, challenge, refresh_grant, expected) -> None:
+    cfg = OAuthServerConfig(scopes_supported=["offline_access"], refresh_grant=refresh_grant)
+    assert _device_login_scopes(hermes_home, cfg, configured, challenge) == [expected] * 3
+
+
+@pytest.mark.parametrize(("configured", "path", "refused"), [
+    ("files:read", "/register", "offline_access"),
+    ("files:read", "/device/code", "offline_access"),
+    (None, "/device/code", "mcp:write"),
+])
+def test_device_login_drops_a_scope_it_added_when_the_server_refuses_it(hermes_home, configured, path, refused) -> None:
+    cfg = OAuthServerConfig(scopes_supported=["offline_access"], refused_scopes=((path, refused),))
+    scopes = _device_login_scopes(hermes_home, cfg, configured)
+    assert scopes[-2:] == [configured] * 2 and len(scopes) == 4  # one retry, then the scope really sent is saved
+
+    asked = OAuthServerConfig(scopes_supported=["offline_access"], refused_scopes=((path, "offline_access"),))
+    with pytest.raises(RuntimeError, match="HTTP 400"):  # the user's own request: refused once, not rewritten
+        _device_login_scopes(hermes_home, asked, "files:read offline_access")
+    assert sum(r["path"] == path for r in asked.requests) == 1
 
 
 def test_oauth_forged_redirect_iss_rejected(hermes_home) -> None:

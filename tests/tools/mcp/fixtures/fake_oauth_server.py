@@ -28,6 +28,7 @@ class OAuthServerConfig:
     override_redirect_iss: str | None = None
     advertise_device_endpoint: bool = True
     scopes_supported: list[str] | None = None  # the authorization server's own list, not the resource's
+    refused_scopes: tuple[tuple[str, str], ...] = ()  # (path, scope) answered with invalid_scope
     refresh_grant: bool = True  # list the refresh_token grant in the server metadata
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
     serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
@@ -148,6 +149,10 @@ class RunningFakeOAuthServer:
                 else:
                     parsed = {}
                 self._record("POST", path, parsed)
+                if any(p == path and scope in (parsed.get("scope") or "").split()
+                       for p, scope in parent.config.refused_scopes):
+                    self._send(400, {"error": "invalid_scope"})
+                    return
 
                 if path == "/register":
                     if parent.config.dcr_error_page:

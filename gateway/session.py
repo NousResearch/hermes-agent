@@ -71,7 +71,7 @@ def _model_sender_name(source: "SessionSource", redact_pii: bool) -> Optional[st
     standing in for a missing one."""
     name = source.user_name
     if redact_pii and _is_raw_id(source.platform, name, source.user_id, source.user_id_alt):
-        return _hash_sender_id(source.user_id or name)
+        return _hash_sender_id(source.user_id or str(name))
     return name
 
 

@@ -1,12 +1,12 @@
 name: hmp
 title: Hermes Master Performance
 repo: https://github.com/vonSpok/hermes-master-performance
-sha: bf985c9a78b1748719bab06fa0910e415e82c8a3
-description: Hermes Master Performance — local dependency-aware context and batch validation
+sha: 19d21e9e11a1acbeda18e160ad7459c2beea6ba1
+description: Hermes Master Performance — adaptive local context and batch drafts requiring independent QA
 maintainer: vonSpok
 tier: community
 category: tools
-version: "10.2.0"
+version: "10.3.0"
 requires_hermes: ">=1.1.0"
 readme: true
 capabilities:

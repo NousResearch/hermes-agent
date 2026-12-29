@@ -79,18 +79,19 @@ _LOCAL_PATH_RE = re.compile(r"(?<![\w:/])(?:/(?:Users|home|private|tmp|var|etc|w
 
 
 def _redact_for_delivery(value: Any) -> str:
-    """Redact a payload value before it reaches the origin chat — a safety boundary, not
-    logging, so ``force=True`` regardless of the user's ``security.redact_secrets`` setting.
-    Every notifier formatter routes payload text through this (or ``_safe_review_reason``,
-    which adds its own local-path scrub and ellipsis-limit on top)."""
-    from agent.redact import redact_sensitive_text
+    """The chat scrub every other gateway message gets: on whatever ``security.redact_secrets`` says, and a
+    link the worker hands over keeps working. Board text typed in the CLI or dashboard is stored as typed,
+    and so is a crash's error text. Redact before cutting: a cut token no longer looks like one."""
+    from agent.redact_phone_policy import redact_for_chat_egress
 
-    return redact_sensitive_text("" if value is None else str(value), force=True, redact_url_credentials=True)
+    return redact_for_chat_egress("" if value is None else str(value))
 
 
 def _safe_review_reason(value: Any, limit: int = 160) -> str:
     """Return a mobile-friendly review reason safe for external delivery."""
-    reason = _redact_for_delivery(value)
+    from agent.redact import redact_sensitive_text
+
+    reason = redact_sensitive_text("" if value is None else str(value), force=True, redact_url_credentials=True)
     reason = " ".join(_LOCAL_PATH_RE.sub("[local path]", reason).split())
     if len(reason) > limit:
         reason = reason[: limit - 1].rstrip() + "…"
@@ -473,7 +474,7 @@ def _first_line(text: str, limit: int) -> str:
 def _missing_files(ev: Any) -> str:
     """One line naming declared files that were not found, or ``""``."""
     missing = _payload(ev, "missing_artifacts")
-    return "\n" + t("gateway.kanban.ping.missing_files", files=", ".join(missing)[:300]) if missing else ""
+    return "\n" + t("gateway.kanban.ping.missing_files", files=_redact_for_delivery(", ".join(missing))[:300]) if missing else ""
 
 
 def _fmt_completed(ev, n) -> tuple:
@@ -596,7 +597,6 @@ class _KanbanNotification:
         self.platform_str = (sub["platform"] or "").lower()
         self.task_id = sub["task_id"]
         self.sub_profile = sub.get("notifier_profile") or ""
-        self.title = (task.title if task else sub["task_id"])[:120]
         self.board_tag = t("gateway.kanban.ping.board_tag", board=self.board_slug) if self.board_slug else ""
         # Attribute the ping to the worker that did the work.
         tag = t("gateway.kanban.ping.assignee_tag", assignee=task.assignee) if task and task.assignee else ""
@@ -613,6 +613,11 @@ class _KanbanNotification:
         self.adapter: Any = None
         self.is_push_adapter = True
         self.wake_kinds: set = set()
+
+    @property
+    def title(self) -> str:
+        """Read at render time: the scrub follows the subscriber profile, whose scope is not bound at init."""
+        return _redact_for_delivery(self.task.title if self.task else self.task_id)[:120]
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 

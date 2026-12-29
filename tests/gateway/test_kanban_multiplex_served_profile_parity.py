@@ -85,14 +85,16 @@ class RecordingAdapter:
 
 def test_notifier_pings_run_under_the_subscribers_profile(served, monkeypatch):
     """A subscription owned by served alpha is pinged with alpha's home active, so its media policy
-    and display language apply — alpha's own adapter was already selected before this fix."""
-    (served.alpha / "config.yaml").write_text("display:\n  language: zh\ngateway:\n  strict: true\n")
+    and display language apply — alpha's own adapter was already selected before this fix. So does its
+    choice to keep phone numbers readable, for the card title as for the summary."""
+    (served.alpha / "config.yaml").write_text(
+        "display:\n  language: zh\ngateway:\n  strict: true\nsecurity:\n  redact_phone_numbers: false\n")
     kb.init_db()
     conn = kbc.connect()
     try:
-        tid = kb.create_task(conn, title="notify parity", assignee="alpha")
+        tid = kb.create_task(conn, title="call +14155550123", assignee="alpha")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="1001", notifier_profile="alpha")
-        kb.complete_task(conn, tid, summary="done")
+        kb.complete_task(conn, tid, summary="then +14155550199")
     finally:
         conn.close()
 
@@ -121,3 +123,5 @@ def test_notifier_pings_run_under_the_subscribers_profile(served, monkeypatch):
     assert len(alpha_adapter.sent) == 1
     assert alpha_adapter.sent[0]["home"] == str(served.alpha)
     assert alpha_adapter.sent[0]["strict"] is True
+    assert "+14155550123" in alpha_adapter.sent[0]["text"]
+    assert "+14155550199" in alpha_adapter.sent[0]["text"]

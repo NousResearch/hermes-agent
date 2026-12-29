@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 
 import plugins.dashboard_auth.self_hosted as oidc_plugin
 from hermes_cli import web_server
+from hermes_cli.config import load_config
 from hermes_cli.dashboard_auth import (
     InvalidCodeError,
     ProviderError,
@@ -778,6 +779,12 @@ class TestSigninAllowlist:
         session = self._login(provider, rsa_keypair, email="ALICE@example.org")
         assert isinstance(session, Session)
 
+    def test_case_folding_is_ascii_only(self, rsa_keypair):
+        # str.lower() turns the Kelvin sign into a plain "k": another mailbox, not another spelling.
+        provider = _make_provider(rsa_keypair, allowed_emails=["mike@example.org"])
+        token = _mint_id_token(rsa_keypair, email="mi\u212ae@example.org")
+        assert provider.verify_session(access_token=token) is None
+
     def test_missing_email_claim_fails_closed(self, rsa_keypair):
         provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
         with pytest.raises(InvalidCodeError, match="sign-in rejected"):
@@ -973,7 +980,8 @@ class TestPluginRegister:
         registered = ctx.register_dashboard_auth_provider.call_args.args[0]
         assert registered._allowed_emails == {"alice@example.org"}
 
-    @pytest.mark.parametrize("value", [[], "", " , ", [""], ["me"], None, False, True, 7, {"a@b.c": 1}])
+    @pytest.mark.parametrize("value", [
+        [], "", " , ", [""], ["me"], ["@"], ["@example.org"], ["me@"], None, False, True, 7, {"a@b.c": 1}])
     def test_list_that_names_nobody_keeps_the_provider_off(self, patch_config, value):
         patch_config({"self_hosted": {"issuer": _ISSUER, "client_id": _CLIENT_ID, "allowed_emails": value}})
         ctx = MagicMock()
@@ -981,19 +989,47 @@ class TestPluginRegister:
         ctx.register_dashboard_auth_provider.assert_not_called()
         assert "allowed_emails" in oidc_plugin.LAST_SKIP_REASON
 
-    @pytest.mark.parametrize("text, registers", [
-        (b"dashboard:\n  oauth:\n    self_hosted:\n      allowed_emails: [me@example.org]\n bad: [\n", False),
-        ("a: [\n# allowed_emails".encode("utf-16"), False),
-        (b"model: [\n", True)])
-    def test_unreadable_config_does_not_drop_the_list(self, tmp_path, monkeypatch, text, registers):
-        # Real loader: issuer and client id come from the environment, the list from the file.
+    @pytest.fixture
+    def register_from_file(self, tmp_path, monkeypatch):
+        """Register through the real loader: issuer and client id from the environment, the rest
+        from config.yaml. ``good`` is a config that loaded before the file became *text*."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ISSUER", _ISSUER)
         monkeypatch.setenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", _CLIENT_ID)
-        (tmp_path / "config.yaml").write_bytes(text)
-        ctx = MagicMock()
-        oidc_plugin.register(ctx)
-        assert ctx.register_dashboard_auth_provider.called is registers
+
+        def _register(text, good=None):
+            path = tmp_path / "config.yaml"
+            if good is not None:
+                path.write_text(good, encoding="utf-8")
+                load_config()
+            path.write_bytes(text) if text is not None else (path.unlink(missing_ok=True), path.mkdir())
+            ctx = MagicMock()
+            oidc_plugin.register(ctx)
+            call = ctx.register_dashboard_auth_provider.call_args
+            return call.args[0]._allowed_emails if call else oidc_plugin.LAST_SKIP_REASON
+
+        return _register
+
+    _LIST = "dashboard:\n  oauth:\n    self_hosted:\n      allowed_emails: [me@example.org]\n"
+
+    @pytest.mark.parametrize("text, good", [
+        (_LIST.encode() + b" bad: [\n", None),
+        ("a: [\n# allowed_emails".encode("utf-16"), None),
+        (None, None),  # cannot be opened as a file
+        (_LIST.encode() + b" bad: [\n", "model: {default: x}\n")])  # the good copy predates the list
+    def test_unreadable_config_does_not_drop_the_list(self, register_from_file, text, good):
+        assert "config.yaml could not be read" in register_from_file(text, good)
+
+    @pytest.mark.parametrize("text, good, emails", [
+        (b"model: [\n", None, set()),
+        (None, "model: {default: x}\n", set()),  # the good copy says there is no list
+        (b"allowed_emails: [\n", _LIST, {"me@example.org"})])
+    def test_unreadable_config_keeps_a_known_answer(self, register_from_file, text, good, emails):
+        assert register_from_file(text, good) == emails
+
+    def test_config_loader_error_does_not_drop_the_list(self, register_from_file, monkeypatch):
+        monkeypatch.setattr("hermes_cli.config.load_config", MagicMock(side_effect=RuntimeError("boom")))
+        assert "config.yaml could not be read" in register_from_file(self._LIST.encode())
 
     def test_absent_allowed_emails_keeps_allow_all(self, patch_config, monkeypatch):
         patch_config(

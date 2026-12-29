@@ -71,11 +71,15 @@ def _require_https_or_loopback(url: str, *, field: str) -> str:
 
 
 def _normalize_email(email: str) -> str:
-    """Canonical form for allowlist compares: case-insensitive, and for ``@gmail.com`` without
-    dots in the local part (Google treats ``a.lice@gmail.com`` and ``alice@gmail.com`` as one
-    account)."""
-    local, _, domain = email.strip().lower().rpartition("@")
-    return f"{local.replace('.', '') if domain == 'gmail.com' else local}@{domain}"
+    """Canonical form for allowlist compares: ASCII case-insensitive (``lower()`` maps some other
+    letters onto ASCII ones), and for ``@gmail.com`` without dots in the local part (Google treats
+    ``a.lice@gmail.com`` and ``alice@gmail.com`` as one account). ``""`` when *email* is not a
+    name and a domain."""
+    address = email.strip()
+    local, _, domain = (address.lower() if address.isascii() else address).rpartition("@")
+    if domain == "gmail.com":
+        local = local.replace(".", "")
+    return f"{local}@{domain}" if local and domain else ""
 
 
 def _parse_allowed_emails(raw: Any) -> frozenset[str]:
@@ -84,7 +88,7 @@ def _parse_allowed_emails(raw: Any) -> frozenset[str]:
     if raw is None:
         return frozenset()
     items = raw.split(",") if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else ()
-    emails = frozenset(_normalize_email(item) for item in items if isinstance(item, str) and "@" in item)
+    emails = frozenset(_normalize_email(item) for item in items if isinstance(item, str)) - {""}
     if not emails:
         raise ValueError(
             "dashboard.oauth.self_hosted.allowed_emails is set but names no email address. List at "
@@ -93,15 +97,15 @@ def _parse_allowed_emails(raw: Any) -> frozenset[str]:
 
 
 def _allowlist_may_be_lost(section: dict) -> bool:
-    """Whether *section* stands in for a config.yaml that could not be read and may have set
-    ``allowed_emails`` (comments count: only the raw text is left). Issuer and client id can come
-    from the environment, so the provider would otherwise start without the list."""
-    if not isinstance(section, FailedConfigRead):
+    """Whether *section* stands in for a config.yaml that could not be read and may set
+    ``allowed_emails`` (comments count: only the raw text is left). The issuer and client id can come
+    from the environment or from an earlier good copy, so the provider would start without the list."""
+    if not isinstance(section, FailedConfigRead) or "allowed_emails" in section:
         return False
     try:
         text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
     except OSError:
-        return True
+        return section.fallback == "defaults"  # an earlier good copy says there was no list
     return "\x00" in text or "allowed_emails" in text  # NUL: UTF-16, which hides the key
 
 

@@ -345,8 +345,8 @@ The access token is treated as opaque. Endpoint URLs must be HTTPS (loopback `ht
 `dashboard.oauth.self_hosted.allowed_emails` (`config.yaml` only) limits sign-in to the addresses you list. Hermes checks it at sign-in, at refresh and on every request; restart the gateway after changing it, and sessions of accounts that are no longer listed end.
 
 - Upper and lower case do not matter, and dots before `@gmail.com` are ignored, as Google does.
-- The ID token must carry `email`, so keep the `email` scope. An account whose `email_verified` claim is present but not `true` is refused. Some IdPs send `false` until you map or verify the address there.
-- A list that is set but names no address turns the provider off instead of letting everyone in. So does a `config.yaml` that cannot be read, has no earlier good copy to fall back on, and mentions `allowed_emails`. Leave the key out to let in every account your IdP admits.
+- The ID token must carry `email`, at refresh too, so keep the `email` scope. An account whose `email_verified` claim is present but not `true` is refused. Some IdPs send `false` until you map or verify the address there.
+- A list that is set but names no address turns the provider off instead of letting everyone in. So does a `config.yaml` that cannot be read, when Hermes cannot rule out that it sets a list. Leave the key out to let in every account your IdP admits.
 
 ### Worked example: Keycloak
 

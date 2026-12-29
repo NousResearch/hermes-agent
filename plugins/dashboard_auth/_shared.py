@@ -45,19 +45,19 @@ DEFAULT_TOKEN_LEEWAY_SECONDS = 60.0
 def load_config_section(logger: logging.Logger, tag: str, *path: str) -> dict:
     """The ``config.yaml`` block at ``path`` as a dict, or ``{}`` — robust to load_config()
     raising (fresh install, malformed YAML), absent keys, or a non-dict value. A
-    ``FailedConfigRead`` (same contents) when nothing of the user's file survived the read, so a
-    provider can tell a lost setting from one that was never set."""
+    ``FailedConfigRead`` (same contents) when the file could not be read, so a provider can tell
+    a lost setting from one that was never set."""
     from hermes_cli.config import FailedConfigRead, cfg_get, load_config
 
     try:
         cfg = load_config()
     except Exception as exc:
         logger.debug("%s: load_config() raised %s; falling back to env-only configuration", tag, exc)
-        return FailedConfigRead(error=exc)
+        return FailedConfigRead(error=exc, fallback="defaults")
     section = cfg_get(cfg, *path, default=None)
     section = section if isinstance(section, dict) else {}
-    if isinstance(cfg, FailedConfigRead) and cfg.fallback == "defaults":
-        return FailedConfigRead(section, error=cfg.read_error)
+    if isinstance(cfg, FailedConfigRead):
+        return FailedConfigRead(section, error=cfg.read_error, fallback=cfg.fallback)
     return section
 
 

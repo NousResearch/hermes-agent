@@ -148,7 +148,8 @@ Author the JSON spec with `write_file`, inspect script JSON output with
   `"12,5"` to stay strings.
 - **Dates are datetimes**: Excel stores dates as serial numbers;
   openpyxl returns `datetime`/`date` objects. Dumps here emit ISO
-  strings.
+  strings. CSV import, `--set` and `"type": "datetime"` keep ISO timestamps
+  with `Z` or a UTC offset as text because Excel cannot store the offset.
 - Sheet names are capped at 31 chars and reject `[ ] : * ? / \`.
 
 ## Verification

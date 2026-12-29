@@ -21,11 +21,13 @@ import argparse
 import csv
 import json
 import sys
-from datetime import date, datetime
+from datetime import date
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+from xlsx_common import excel_datetime
 
 MAX_COL_WIDTH = 60
 COL_PADDING = 2
@@ -43,7 +45,7 @@ def infer(text):
             return caster(text)
         except ValueError:
             pass
-    for parser in (date.fromisoformat, datetime.fromisoformat):
+    for parser in (date.fromisoformat, excel_datetime):
         try:
             return parser(text)
         except ValueError:

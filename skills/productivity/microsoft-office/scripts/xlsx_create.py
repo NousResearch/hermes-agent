@@ -64,7 +64,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, datetime
+from datetime import date
 
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, LineChart, PieChart, Reference
@@ -77,12 +77,14 @@ from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
+from xlsx_common import excel_datetime
+
 
 def parse_typed(value, type_hint=None):
     if type_hint == "date" and isinstance(value, str):
         return date.fromisoformat(value)
     if type_hint == "datetime" and isinstance(value, str):
-        return datetime.fromisoformat(value)
+        return excel_datetime(value)
     return value
 
 

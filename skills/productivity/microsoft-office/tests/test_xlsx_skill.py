@@ -11,7 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -169,6 +169,33 @@ def test_read_sheets_json_formulas(workbook, tmp_path):
         "--out", csv_out)
     text = csv_out.read_text(encoding="utf-8")
     assert "Zürich" in text and "Фамилия" in text
+
+
+@pytest.mark.parametrize("writer", ["csv", "create", "edit"])
+def test_offset_timestamps_stay_text_and_local_datetimes_stay_native(tmp_path, writer):
+    book = tmp_path / "events.xlsx"
+    local = "2026-12-28T14:30:00"
+    values = [local + "Z", local + "+05:30", local]
+    if writer == "csv":
+        src = tmp_path / "events.csv"
+        src.write_text("utc,offset,local\n" + ",".join(values), encoding="utf-8")
+        run("csv_to_xlsx.py", src, book)
+    elif writer == "create":
+        src = tmp_path / "spec.json"
+        row = [{"value": value, "type": "datetime"} for value in values]
+        spec = {"sheets": [{"name": "Data", "rows": [["utc", "offset", "local"], row]}]}
+        src.write_text(json.dumps(spec), encoding="utf-8")
+        run("xlsx_create.py", src, book)
+    else:
+        wb = Workbook()
+        wb.active.append(["utc", "offset", "local"])
+        wb.save(book)
+        args = [arg for col, value in zip("ABC", values) for arg in ("--set", f"{col}2={value}")]
+        run("xlsx_edit.py", book, *args)
+
+    header, data = load_workbook(book).active.values
+    assert header == ("utc", "offset", "local")
+    assert data == (values[0], values[1], datetime.fromisoformat(local))
 
 
 def test_csv_roundtrip_nonascii(tmp_path):

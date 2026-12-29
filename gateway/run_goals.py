@@ -476,7 +476,10 @@ class GatewayGoalsMixin:
                 return
             pending = getattr(adapter, "_pending_messages", {}).get(_quick_key)
             # Check and enqueue in one loop step: nothing can admit a second one in between.
-            if any(runner._is_goal_continuation_event(e) and getattr(e, "_goal_round", None) in (None, round_key)
+            # Round-exact: an entry carrying no round is not this round's wake and must not block it,
+            # or a legacy event would suppress the new goal's continuation indefinitely. A duplicate
+            # of the same round still coalesces.
+            if any(getattr(e, "_goal_round", None) == round_key
                    for e in (pending, *(runner._overflow_queue(_quick_key) or ()))):
                 return
             followup = self._synthetic_prompt_event(source, prompt)

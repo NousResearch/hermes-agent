@@ -124,14 +124,14 @@ def test_a_goal_verdict_survives_a_compression_between_lookup_and_write(store, m
     write retries on the unchanged continuation and lands once."""
     goals.GoalManager(CHAIN[0]).set('ship the notes')
     monkeypatch.setattr(goals, 'judge_goal', lambda *_a, **_k: CONTINUE)
-    real, pending = goals._write_goal, iter(pairwise(CHAIN))
+    real, pending = goals.write_goal, iter(pairwise(CHAIN))
 
     def write(*a, **k):
         step = next(pending, None)  # each attempt loses to one more compress, until the chain is done
         if step:
             _rotate(*step)
         return real(*a, **k)
-    monkeypatch.setattr(goals, '_write_goal', write)
+    monkeypatch.setattr(goals, 'write_goal', write)
     out = _goal('evaluate_after_turn', 'wrote the draft', user_initiated=True)
     assert out['value']['verdict'] == 'continue' and out['value']['should_continue'], out
     _archived_parents_goal()

@@ -12,6 +12,7 @@ import re
 from typing import Callable
 
 from hermes_cli import goals
+from persistence.core.errors import PersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -338,6 +339,13 @@ def dispatch_goal_command(
         # commit must not authorize either. The cause stays in the message so the user
         # learns it was the store, not a stale edit.
         return GoalCommandResult(f"/goal: {exc}", error=True)
+    except (goals.GoalOutcomeUnknown, PersistenceError) as exc:
+        # Uncertain: the store raised without proving the write stored nothing, so it may have
+        # committed. Say exactly that — not "not saved", which would deny a write that landed —
+        # and request no effect, because a result whose outcome is unknown authorizes nothing.
+        return GoalCommandResult(
+            f"/goal: the goal store could not confirm this change ({exc}); check /goal status "
+            "before repeating it.", error=True)
     except (RuntimeError, ValueError, IndexError) as exc:
         output = (render("gateway.goal.invalid", "Invalid goal: {error}", error=str(exc))
                   if prefix == "Invalid goal" else f"{prefix}: {exc}")

@@ -222,3 +222,60 @@ __all__ = [
     "gate_workspace",
     "run_gate",
 ]
+
+
+def run_gates_in_order(gates, *, cwd, pause_decision, save, decision, goal, turns_used, max_turns):
+    """Run one goal's gates in order; return a decision dict on the first failure, else None.
+
+    Every eligible boundary re-executes a failed gate. A git HEAD+porcelain fingerprint used to
+    replay the recorded failure when "nothing changed", but porcelain sees neither the contents
+    of an untracked or already-modified file nor inputs outside the repo, so a repaired input
+    was replayed as still-failing until retry exhaustion paused the goal (#110649). The retry cap
+    below still bounds a genuinely stuck red suite.
+
+    The caller supplies the three effects this needs — a pause decision, a save and a decision
+    builder — so the gate runner stays independent of the manager that owns the goal row.
+    """
+    for gate in gates:
+        changed = gate.changed_frozen_paths(cwd)
+        if changed:
+            passed, exit_code, tail = False, -1, (
+                f"[gate not run: frozen path(s) changed since the gate was added: {', '.join(changed)}. "
+                "Restore them exactly (for example `git checkout -- <path>`); this gate cannot pass "
+                "while a file it freezes differs. Fix the code under test, not the check.]")
+        else:
+            passed, exit_code, tail = run_gate(gate, cwd=cwd)
+            changed = gate.changed_frozen_paths(cwd) if passed else []
+            if changed:
+                passed, exit_code, tail = False, -1, (
+                    f"[gate result discarded: frozen path(s) changed while it ran: {', '.join(changed)}. "
+                    "Restore them exactly and stop anything that rewrites them.]")
+        gate.last_exit_code = exit_code
+        gate.last_output_tail = tail
+        if passed:
+            gate.attempts = 0
+            continue
+
+        gate.attempts += 1
+        failure = f"frozen path(s) changed: {', '.join(changed)}" if changed else f"exit {exit_code}"
+        if gate.attempts > gate.max_retries:
+            return pause_decision(
+                f"quality gate exhausted {gate.attempts - 1} retries: $ {gate.command}",
+                "gate_failed", f"gate exhausted retries: $ {gate.command}",
+                f"\u23f8 Goal paused \u2014 quality gate still failing after "
+                f"{gate.max_retries} retries: $ {gate.command} "
+                f"({failure}). Fix it manually or /goal gate remove it, "
+                f"then /goal resume.",
+            )
+
+        save()
+        prompt = gate.failure_prompt(goal)
+        return decision(
+            "active", True, prompt, "gate_failed",
+            f"gate failed ({failure}): $ {gate.command}",
+            f"\u2717 Quality gate failed ({failure}; {turns_used}/{max_turns} turns, "
+            f"attempt {gate.attempts}/{gate.max_retries}): $ {gate.command}",
+        )
+
+    save()
+    return None

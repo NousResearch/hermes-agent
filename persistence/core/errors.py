@@ -70,6 +70,13 @@ class PersistenceError(Exception):
     """Catchable root for every error the persistence boundary is allowed to raise; never raised directly."""
 
     cause = "unknown"
+    # True only where the backend can prove the operation stored nothing: the write's transaction
+    # was still open when it failed and rolled back (``StoreHolder._execute_write``'s
+    # ``on_rolled_back``). Left None elsewhere because the default is the honest answer — a write
+    # that raised may have committed, and a caller that needs certainty must not infer it from the
+    # exception class. The store's own errors do not know; the goal layer attaches this when the
+    # write path can prove it.
+    certain_noncommit: Optional[bool] = None
 
 
 class NotFound(PersistenceError):

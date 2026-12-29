@@ -35,6 +35,12 @@ from persistence.sqlite._state.common import (
     escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
 )
 from persistence.sqlite._state.holders import read_only_db_uri
+from persistence.sqlite._state.permissions import (
+    _STATE_DB_GUARD_BYPASS,
+    _STATE_DB_GUARD_EXTRA_DENY_ROOTS,
+    _ensure_test_isolation,
+    _secure_state_db_files,
+)
 from persistence.sqlite._state.health import (
     STORAGE_CORRUPT, mark_storage_corrupt, note_storage_error, storage_corrupt_reason, storage_state,
 )
@@ -58,7 +64,7 @@ from persistence.sqlite._state.lockowners import log_write_lock_holders
 from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
-    _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
+    _connect_tracked_db, _fd_is_truly_unlinked, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
     _watched_sqlite_sidecar_paths, has_invalid_sqlite_header_preopen, quarantine_cross_process_lock,
     quarantine_invalid_state_db,
@@ -104,114 +110,6 @@ _READ_BUSY_TIMEOUT_S = 5.0
 # read raises StoreContention (transient) rather than pinning a request thread.
 _CHECKPOINT_LOCK_TIMEOUT_S = 1.0
 _READ_WRITER_LOCK_TIMEOUT_S = 5.0
-
-
-# Live-DB guard knobs live HERE (not in ``_state.guard``): the hermetic conftest monkeypatches
-# ``_STATE_DB_GUARD_BYPASS`` (``@pytest.mark.live_system_guard_bypass`` escape hatch)
-# and ``_EXTRA_DENY_ROOTS`` (the pre-sandbox root, so custom-HERMES_HOME deployments are covered).
-_STATE_DB_GUARD_BYPASS = False
-_STATE_DB_GUARD_EXTRA_DENY_ROOTS: tuple[Path, ...] = ()
-
-
-def _ensure_test_isolation(db_path: Path) -> None:
-    """Raise before any connection/mkdir/pragma/byte probe when a pytest-context process
-    (env OR ancestry) resolves a production DB.
-
-    Env alone is not enough: a child spawned with a rebuilt environment loses ``PYTEST_*`` and
-    ``HERMES_HOME`` together, which is precisely the state in which it writes to production (#82770).
-    """
-    if _STATE_DB_GUARD_BYPASS or os.environ.get(_STATE_DB_GUARD_BYPASS_ENV) or not _in_test_context():
-        return
-    try:
-        resolved = Path(db_path).expanduser().resolve()
-    except Exception:  # health: allow BLE001 -- the guard checks only a path that resolves
-        return
-    roots = [r for r in (_real_platform_state_root(),) if r is not None]
-    for extra in _STATE_DB_GUARD_EXTRA_DENY_ROOTS:
-        try:
-            roots.append(Path(extra).expanduser().resolve())
-        except Exception:  # health: allow BLE001 -- a deny root that does not resolve is skipped
-            continue
-    for root in roots:
-        if _is_production_state_db(resolved, root):
-            raise RuntimeError(
-                "live-system guard: test attempted to open production "
-                f"state.db at {resolved} (under real Hermes root {root}). "
-                "Tests must run against a temporary HERMES_HOME — pass an "
-                "explicit tmp db_path or let the hermetic conftest redirect "
-                "HERMES_HOME. If this test genuinely needs the live database, mark it with "
-                "@pytest.mark.live_system_guard_bypass — or, for a spawned "
-                f"child process, export {_STATE_DB_GUARD_BYPASS_ENV}=1 in "
-                "its environment."
-            )
-
-
-def _secure_state_db_files(db_path: Path, *, create_main: bool = False) -> None:
-    """Create/tighten a writable state database and its sidecars to 0600.
-
-    SQLite otherwise creates ``state.db``, ``-wal``, and ``-shm`` according to
-    the process umask (commonly 0644 under 0022). Read-only holders
-    never call this helper and remain observational.
-
-    Existing files are tightened without ever (re)opening them: opening the
-    file and closing that descriptor would drop every POSIX ``fcntl`` lock the
-    process holds on its inode — including the locks of an already-open SQLite
-    connection to the same database. A lock-losing close in one process lets a
-    sibling's connection take the shared-memory DMS exclusively at its own
-    close, checkpoint, and unlink the sidecars while long-lived holders
-    (gateway, desktop ``hermes serve``) keep using the deleted inodes.
-    Symlinked state paths fail closed with ``ELOOP`` before the caller's
-    ``sqlite3.connect()`` can follow them (#109857), except a ``state.db``
-    link the operator made to a store of their own (#145075).
-    """
-    if os.name == "nt":
-        return
-
-    main_path = db_path
-    if create_main:
-        # O_EXCL: only a brand-new inode gets a descriptor. Opening an existing
-        # file here and closing it would drop this process's POSIX locks on it.
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        if hasattr(os, "O_CLOEXEC"):
-            flags |= os.O_CLOEXEC
-        try:
-            fd = os.open(main_path, flags, 0o600)
-        except FileExistsError:
-            pass
-        except IsADirectoryError:
-            # Not a database file at all; sqlite3.connect() raises the
-            # canonical error for this, and a directory leaks no row data.
-            return
-        else:
-            os.close(fd)
-
-    for path in (
-        main_path,
-        db_path.with_name(db_path.name + "-wal"),
-        db_path.with_name(db_path.name + "-shm"),
-    ):
-        # fchmod on an ordinary fd of a pre-existing file cannot be used here:
-        # close(fd) would release this process's POSIX locks on that inode,
-        # stripping the locks of any live SQLite connection to the same database.
-        # _chmod_pinned_inode never takes a lock-bearing descriptor.
-        try:
-            st = os.lstat(path)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(st.st_mode):
-            if path == main_path and _is_operator_store_link(path, st):
-                # A store moved to other storage and linked back (#145075): SQLite follows the link as
-                # before, and the target keeps the mode its owner gave it.
-                continue
-            # Fail closed exactly like the O_NOFOLLOW create above: silently
-            # skipping the link lets the caller's sqlite3.connect() follow it
-            # and operate on whatever it points at (#109857).
-            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        _chmod_pinned_inode(path, 0o600)
 
 
 def _close_time_checkpoint_configurable() -> bool:
@@ -1070,6 +968,7 @@ class StoreHolder:
             # later writes (#105567). Inside the lock the probe only ever sees the
             # stable post-close state (identity cleared → adopt / reopen path).
             fn_started = False
+            settled_nothing = False
             try:
                 with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
                     self._raise_if_db_replaced()
@@ -1082,13 +981,18 @@ class StoreHolder:
                     except BaseException:
                         # A COMMIT that ended the transaction itself may have landed; one that left it open did not.
                         still_open = on_rolled_back is not None and conn.in_transaction
+                        settled_nothing = bool(conn.in_transaction)
                         try:
                             conn.rollback()
                         except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
                             still_open = False
+                            settled_nothing = False
                         if on_rolled_back is not None and still_open:
                             on_rolled_back()
                         raise
+                # Success: this attempt stored its work, so any earlier failed attempt's
+                # "stored nothing" report no longer describes the outcome the caller sees.
+                settled_nothing = False
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
                 if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
@@ -1098,6 +1002,8 @@ class StoreHolder:
                 return result
             except WriterMutexTimeout:
                 # No transaction began; preserve local contention attribution and never replay it.
+                if on_rolled_back is not None:
+                    on_rolled_back()  # the callback never ran: nothing was stored
                 raise
             except (SessionCompressionInProgressError, CompressionInProgress):
                 # Transient (see _COMPRESSION_BUSY_WAIT_S): a steer landing mid-compression must not abort.
@@ -1116,6 +1022,13 @@ class StoreHolder:
                     continue
                 raise
             except sqlite3.Error as exc:
+                # Report what this attempt settled BEFORE retrying: a callback that never ran, or
+                # one whose transaction was still open, stored nothing. Set before the retry
+                # decision so a later attempt that then fails cannot inherit a stale assumption,
+                # and an error that finally propagates carries the truth about the attempt that
+                # raised it.
+                if on_rolled_back is not None and (not fn_started or settled_nothing):
+                    on_rolled_back()
                 # 'no more rows' is a transient engine error on contended WAL appends (some builds
                 # raise it as InterfaceError, a sibling of DatabaseError): retry like locked/busy.
                 if _is_no_more_rows(exc) and self._sleep_before_write_retry(deadline, patience_s):
@@ -1699,9 +1612,14 @@ class StoreHolder:
         return tuple(found.get(key) for key in keys)
 
     def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None,
-                 patience_s: Optional[float] = None) -> None:
+                 patience_s: Optional[float] = None,
+                 on_rolled_back: Optional[Callable[[], None]] = None) -> None:
         """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
-        transaction — nesting BEGIN IMMEDIATE would deadlock)."""
+        transaction — nesting BEGIN IMMEDIATE would deadlock).
+
+        ``on_rolled_back`` runs only for an attempt that certainly stored nothing (see
+        ``_execute_write``); it is ignored with ``cursor``, where the caller owns the transaction
+        and its settlement."""
         sql = (
             "INSERT INTO state_meta (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
@@ -1709,12 +1627,23 @@ class StoreHolder:
         if cursor is not None:
             cursor.execute(sql, (key, value))
         else:
-            self._write_sql(sql, (key, value), patience_s=patience_s)
+            self._execute_write(lambda conn: conn.execute(sql, (key, value)),
+                                patience_s=patience_s, on_rolled_back=on_rolled_back)
 
-    def replace_meta(self, key: str, expected: str, value: str) -> bool:
-        """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""
-        return self._write_rowcount(
-            "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
+    def replace_meta(self, key: str, expected: str, value: str, *,
+                     on_rolled_back: Optional[Callable[[], None]] = None) -> bool:
+        """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``.
+
+        ``on_rolled_back`` runs only for an attempt that certainly stored nothing; a ``False``
+        return is itself a certain noncommit (the comparison wrote nothing)."""
+        def do(conn) -> int:
+            rowcount = conn.execute(
+                "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?",
+                (value, key, expected)).rowcount
+            if rowcount is None or rowcount < 0:
+                rowcount = conn.execute("SELECT changes()").fetchone()[0]
+            return rowcount
+        return self._execute_write(do, on_rolled_back=on_rolled_back) == 1
 
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """Literal prefix matches, ASCII case folded, in stored (rowid) order.

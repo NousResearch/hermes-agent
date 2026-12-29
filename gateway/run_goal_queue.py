@@ -27,13 +27,21 @@ def is_goal_continuation_event(event_or_text: Any) -> bool:
 
 
 def is_authorized_goal_round(event: Any, round_key: str) -> bool:
-    """True when the event belongs to the exact goal round the command committed against.
+    """True only when the event carries EXACTLY the round the command committed against.
 
-    A pre-round (legacy) wake carries no round: it is treated as belonging to the current goal,
-    which is the round being cleaned up, so legacy queues still drain.
+    Recognition and authority are separate questions and this is the second one. A missing or
+    malformed round grants nothing: ``None`` is not a wildcard, because a queue entry that does
+    not say whose continuation it is may be a user's own message that merely reads like one. Such
+    an entry survives cleanup and is settled at execution, where the goal is re-read and a
+    continuation for a replaced goal is refused anyway (``_goal_continuation_is_current``).
+
+    Legacy (pre-round) events therefore survive a scoped purge rather than being deleted on a
+    guess. That trades a stale event for an unauthorized deletion, which is the correct side.
     """
+    if not isinstance(round_key, str) or not round_key:
+        return False
     event_round = getattr(event, "_goal_round", None)
-    return event_round is None or event_round == round_key
+    return isinstance(event_round, str) and bool(event_round) and event_round == round_key
 
 
 def clear_pending_continuations(session_key: str, adapter: Any, overflow_queue: Any,
@@ -54,15 +62,16 @@ def clear_pending_continuations(session_key: str, adapter: Any, overflow_queue: 
     removed = 0
     pending_slot = getattr(adapter, "_pending_messages", None) if adapter is not None else None
     if isinstance(pending_slot, dict):
+        # Authority alone decides deletion: the round tag is provenance the enqueue path set, so a
+        # user message that merely reads like a continuation is never removed by text matching.
         pending_event = pending_slot.get(session_key)
-        if is_goal_continuation_event(pending_event) and is_authorized_goal_round(pending_event, round_key):
+        if is_authorized_goal_round(pending_event, round_key):
             pending_slot.pop(session_key, None)
             removed += 1
 
     overflow = overflow_queue(session_key)
     if overflow:
-        kept = [e for e in overflow
-                if not (is_goal_continuation_event(e) and is_authorized_goal_round(e, round_key))]
+        kept = [e for e in overflow if not is_authorized_goal_round(e, round_key)]
         removed += len(overflow) - len(kept)
         peek_session_state(session_key).conversation.queued_events = kept
     return removed

@@ -2,7 +2,13 @@ import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
-import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
+import {
+  isLocalFilesystemImageTarget,
+  isSessionRelativeImageTarget,
+  mediaImageMarkdownHref,
+  mediaKind,
+  mediaMarkdownHref
+} from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
 import { REASONING_TAGS } from '@/lib/reasoning-blocks'
@@ -234,7 +240,9 @@ const FILE_LINK_RE =
 // `file:`/`C:` and block `~/` into `[Image blocked: ...]` before MarkdownImage
 // runs, and percent-encode spaces inside `<...>`. Routing local targets through
 // `#media-image:` preserves alt text, literal spaces, and balanced parentheses.
-const LOCAL_FILESYSTEM_IMAGE_PREFIX_RE = /^(?:file:\/\/\/(?![/\\])|\/(?![/\\])|~\/|[a-z]:[\\/])/i
+// A path relative to the chat's folder (`shots/a.png`) goes the same way: the
+// hardening blocks it too, or turns `./a.png` into the unrelated `/a.png`.
+const LOCAL_FILESYSTEM_IMAGE_PREFIX_RE = /^(?:file:\/\/\/(?![/\\])|\/(?![/\\])|~\/|[a-z]:[\\/]|(?![a-z][a-z\d+.-]*:|[/\\~#]))/i
 
 interface LineImageIndex {
   closeBracket: Map<number, number>
@@ -401,7 +409,7 @@ function parseFilesystemImageAt(
 
   const parsed = parseImageDestination(line, destStart, lineIndex)
 
-  if (!parsed || !isLocalFilesystemImageTarget(parsed.target)) {
+  if (!parsed || !(isLocalFilesystemImageTarget(parsed.target) || isSessionRelativeImageTarget(parsed.target))) {
     return null
   }
 
@@ -455,9 +463,9 @@ function rewriteFilesystemImagesInLine(line: string): string {
 }
 
 function rewriteFilesystemImages(text: string): string {
-  // Remote images need no bracket index. Match a superset of the local prefixes
-  // here, including padded and angle-bracket destinations. The parser validates them.
-  if (!text.includes('![') || !/\]\([ \t]*<?(?:[/~]|file:|[a-z]:)/i.test(text)) {
+  // Remote images need no bracket index. Match a superset of the local and
+  // relative prefixes here, including padded and angle-bracket destinations. The parser validates them.
+  if (!text.includes('![') || !/\]\([ \t]*<?(?:file:|[a-z]:|(?![a-z][a-z\d+.-]*:|[ \t<#]))/i.test(text)) {
     return text
   }
 

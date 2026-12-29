@@ -122,7 +122,7 @@ describe('media in a session sandbox', () => {
     const view = { ...PRIMARY_SESSION_VIEW, $runtimeId: atom<null | string>('runtime-1'), $storedId: atom<null | string>('stored-1') }
 
     const { container } = render(
-      <SessionViewProvider value={view as never}>
+      <SessionViewProvider value={view}>
         <MarkdownImage alt="clip" src={CLIP} />
       </SessionViewProvider>
     )
@@ -135,7 +135,7 @@ describe('media in a session sandbox', () => {
     const view = { ...PRIMARY_SESSION_VIEW, $runtimeId: atom<null | string>('runtime-1'), $storedId: atom<null | string>('stored-1') }
 
     const { container } = render(
-      <SessionViewProvider value={view as never}>
+      <SessionViewProvider value={view}>
         <MarkdownImage alt="shot" src={SHOT} />
       </SessionViewProvider>
     )

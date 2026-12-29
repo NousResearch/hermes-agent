@@ -2225,8 +2225,8 @@ async function openExternalFile(rawUrl: string) {
 
   try {
     localPath = resolveRequestedPathForIpc(rawUrl, { purpose: 'Open external file' })
-  } catch {
-    return
+  } catch (error) {
+    return broadcastOpenFailed(rawUrl, String(error), 'missing-file')
   }
 
   // A missing file must never reach the reveal fallback: on macOS revealing a

@@ -313,6 +313,8 @@ def test_docs_get_renders_tables_in_document_order(api_module, monkeypatch, caps
     ("notes/2026.txt", "2026.txt"),
     ("..", "F1"),
     ("report.pdf", "report.pdf"),
+    (" Résumé 2026.pdf", " Résumé 2026.pdf"),  # outer space kept (leading only: Windows drops trailing ones)
+    ("a/ .. ", "F1"),
 ])
 def test_drive_download_keeps_the_default_destination_in_the_working_directory(
         api_module, monkeypatch, tmp_path, capsys, drive_name, saved_as):

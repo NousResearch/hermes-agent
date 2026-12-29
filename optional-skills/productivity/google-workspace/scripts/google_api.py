@@ -741,8 +741,8 @@ def drive_download(args):
 
     # The Drive name comes from whoever owns the file: keep its last component only, so the
     # default destination stays in the working directory.
-    safe_name = Path(str(name).replace("\\", "/")).name.strip()
-    if safe_name in ("", ".", ".."):
+    safe_name = Path(str(name).replace("\\", "/")).name
+    if safe_name.strip() in ("", ".", ".."):
         safe_name = args.file_id
     out_path = Path(args.output).expanduser() if args.output else Path.cwd() / safe_name
 

@@ -604,8 +604,10 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
                             kernel=kernel_result.get("kernel", {"remote": True}), env=env)
     if kernel_result.get("stdout_clipped"):  # the remote runner sent back only the head, so any saved file is partial
         result["stdout_truncated"] = True
-        result["warning"] = ("Only the start of the cell's stdout came back from the remote backend. The kernel keeps "
-                             "its state, so print a narrower slice in the next call.")
+        result["warning"] = ("Only the start of the cell's stdout came back from the remote backend. "
+                             "If you need the rest, print a narrower slice.")
+        for unknown in ("stdout_bytes_total", "stdout_bytes_omitted"):  # they count only what came back
+            result.pop(unknown, None)
         if path := result.get("stdout_spill_path"):
             result["stdout_spill_capped"] = True
             result["warning"] += f" The file at {path} is INCOMPLETE too."

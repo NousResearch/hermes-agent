@@ -96,7 +96,7 @@ def _sanitize_messages(messages: list, fix: Callable[[str], str], *, deep: bool)
     """Apply ``fix`` to the string fields of every message dict in-place (content / part text,
     name, tool_call arguments, non-core top-level str fields). ``deep=True`` adds tool_call ids,
     function names, and NESTED non-core fields (``reasoning_details`` from byte-level models)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     found = False
     for msg in messages:
@@ -417,7 +417,7 @@ def _strip_images_from_messages(messages: list, *, only: Callable[[dict], bool] 
     a caller rewriting a persisted row must not leave bytes that replay them next turn. The
     current callers pass per-call clones, where this is a no-op.
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from session_rules.turns import drop_stale_api_content
 
     found = False
@@ -749,6 +749,10 @@ _REASONING_ECHO_RULES: tuple = (
     ("mimo", frozenset(), frozenset({"xiaomi"}), ("mimo",), ("api.xiaomimimo.com", "xiaomimimo.com")),
     # Portal stealth model that 400s on a tool-call turn without reasoning_content (f86276d2ebc).
     ("missingno", frozenset(), frozenset(), ("stealth/missingno",), ()),
+    # Reflection Beam 400s on ANY assistant turn without reasoning_content ("" too), on every host
+    # serving it; history loses reasoning on a /model switch or compaction (cline/cline#15530).
+    ("beam", frozenset(), frozenset({"reflection"}),
+     ("reflection/beam", "reflection-ai/beam", "reflection-beam", "beam-1.0", "beam-free"), ("api.reflection.ai",)),
 )
 _REASONING_ECHO_RULE_BY_FAMILY = {rule[0]: rule for rule in _REASONING_ECHO_RULES}
 

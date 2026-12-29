@@ -16,8 +16,10 @@ from agent.reasoning_effort import (
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
 from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason
+from session_rules.replay_blocks import without_closed_summary_reasoning
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
+from tools.schema_sanitizer import cut_required_ref_loops
 from agent.request_compat import resolve_request_compat
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
@@ -342,6 +344,8 @@ def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile:
     if tools:
         # Moonshot/Kimi uses a stricter JSON Schema flavor; rewriting here also covers aggregator routes.
         api_kwargs["tools"] = sanitize_moonshot_tools(tools) if is_moonshot_model(model) else tools
+        if "gemini" in str(model or "").lower():  # direct and aggregator routes alike
+            api_kwargs["tools"] = cut_required_ref_loops(api_kwargs["tools"])
     return api_kwargs
 
 
@@ -571,10 +575,13 @@ class ChatCompletionsTransport(ProviderTransport):
             carriers = carriers | {"reasoning_details"}
         strip_reasoning = frozenset({"reasoning_content", "reasoning", "reasoning_details"}) - carriers
         mistral_ids = _route_requires_mistral_tool_ids(provider, kwargs.get("model"), kwargs.get("base_url"))
-        sanitized_pairs = [(m, _sanitize_message(m, strip_extra_content, strip_reasoning, native_type,
-                                                 mistral_tool_ids=mistral_ids))
-                           for m in messages]
-        if "claude" in str(kwargs.get("model") or "").lower():
+        claude = "claude" in str(kwargs.get("model") or "").lower()
+        # Claude reads a closed summary carrier's replayed thinking as reasoning extraction (#152513).
+        wire = without_closed_summary_reasoning(messages) if claude else messages
+        sanitized_pairs = [(m, _sanitize_message(w, strip_extra_content, strip_reasoning, native_type,
+                                                 mistral_tool_ids=mistral_ids) or (w if w is not m else None))
+                           for m, w in zip(messages, wire)]
+        if claude:
             sanitized_pairs = [(m, _relabel_message_images(m, s)) for m, s in sanitized_pairs]
         sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
         if all(s is None for _, s in sanitized_pairs):

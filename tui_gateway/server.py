@@ -1190,7 +1190,7 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
         with (contextlib.nullcontext(db) if db is not None else _session_db(session)) as db, \
                 _persistence_for(db) as persistence:
             if persistence is not None:
-                from agent.context_compressor import _DB_PERSISTED_MARKER
+                from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
                 from persistence.conversation.messages import NewMessage
                 # Same stale-key hazard as the submit row: this durable pivot must land in the session the
                 # live agent writes to, or a model switch between turns on a rotated session files the notice
@@ -1274,11 +1274,10 @@ def _get_usage(agent) -> dict:
         "completion": g("session_completion_tokens"), "total": g("session_total_tokens"),
         "calls": g("session_api_calls"),
     }
-    comp = getattr(agent, "context_compressor", None)
-    if comp:
-        from agent.compaction.ui.display import context_usage_fields
-        usage.update(context_usage_fields(comp))
-        usage["compressions"] = getattr(comp, "compression_count", 0) or 0
+    from agent.compaction.ui.display import context_snapshot
+    if (snapshot := context_snapshot(agent)) is not None:
+        usage.update(snapshot.usage_fields())
+        usage["compressions"] = snapshot.compression_count
     # Cache-hit ratio + rolling latency/tps (CLI status-bar parity). Omitted, not fabricated, when there is no
     # data (Codex reports no latency; zero cache reads shows no hit% rather than an alarming 0).
     with contextlib.suppress(Exception):
@@ -1486,10 +1485,9 @@ def _session_info(agent, session: dict | None = None) -> dict:
         "profile_name": profile_name_for_home(sess.get("profile_home")) or _current_profile_name(),
     }
     with contextlib.suppress(Exception):
-        from hermes_cli import __release_date__
-        from hermes_cli.version_info import get_version_info
+        from hermes_cli.version_info import get_version_info, release_date_text
 
-        info.update(version=get_version_info().base_version, release_date=__release_date__)
+        info.update(version=get_version_info().base_version, release_date=release_date_text())
     live_agent = agent is not None and not sess.get("_compute_host_active")
     if live_agent:
         with contextlib.suppress(Exception):

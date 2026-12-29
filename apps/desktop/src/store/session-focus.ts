@@ -1,17 +1,20 @@
 import { atom, computed } from 'nanostores'
 
-import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { findGroup, findGroupOfPane, type LayoutNode } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
   $collapsedTreeSides,
   $dismissedPanes,
   $hiddenTreePanes,
   $layoutTree,
+  $narrowViewport,
+  displayedPaneInGroup,
   isPaneVisible,
   noteActiveTreeGroup,
   revealTreePane
 } from '@/components/pane-shell/tree/store'
-import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 
 import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
 import { $portalShell } from './shell-variant'
@@ -147,6 +150,84 @@ export const $focusedSessionIsTile = computed($focusedTreePaneId, active =>
 
 export const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
   active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
+)
+
+/** Every chat surface on screen at once (HADESK-1349). The layout can show
+ *  several zones side by side, so more than one session's chat is visible: each
+ *  keeps its own preview tabs mounted. `primaryVisible` says the route's
+ *  primary chat is on screen; `null` in `sessionIds` is that primary when its
+ *  stored id is not known yet (a fresh draft's ownerless tabs). */
+export interface VisibleChatSessions {
+  primaryVisible: boolean
+  sessionIds: ReadonlyArray<null | string>
+}
+
+interface VisibleChatScan {
+  ids: (null | string)[]
+  primary: boolean
+}
+
+const collectVisibleChats = (node: LayoutNode, selected: null | string, found: VisibleChatScan): void => {
+  if (node.type === 'group') {
+    // A minimized zone is a strip: its tabs show nothing.
+    if (node.minimized) {
+      return
+    }
+
+    // What the zone actually PAINTS: a hidden active tool (Files) stands aside
+    // for the chat underneath instead of hiding that chat's preview.
+    const active = displayedPaneInGroup(node)
+
+    if (!active || !isChatPane(active)) {
+      return
+    }
+
+    if (active.startsWith(TILE_PANE_PREFIX)) {
+      found.ids.push(active.slice(TILE_PANE_PREFIX.length))
+    } else {
+      found.primary = true
+      found.ids.push(selected)
+    }
+
+    return
+  }
+
+  for (const child of node.children) {
+    collectVisibleChats(child, selected, found)
+  }
+}
+
+/** Chats whose previews must stay mounted: the focused chat always counts (a
+ *  preview stacked over it, and every caller before the layout exists — unit
+ *  stores, boot — must keep its old drawer), then every chat the layout shows
+ *  at once. A lone chat keeps exactly the previous drawer. */
+export const $visibleChatSessions = computed(
+  [
+    $layoutTree,
+    $hiddenTreePanes,
+    $routeCollapsedPanes,
+    $narrowViewport,
+    $workspaceMode,
+    $workspaceOwnerKey,
+    $selectedStoredSessionId,
+    $focusedStoredSessionId,
+    $focusedTreePaneId
+  ],
+  (tree, _hidden, _hiddenByRoute, _narrow, _mode, _owner, selected, focused, focusedPane): VisibleChatSessions => {
+    const found: VisibleChatScan = { ids: [], primary: false }
+
+    if (tree) {
+      collectVisibleChats(tree, selected, found)
+    }
+
+    return {
+      primaryVisible:
+        found.primary ||
+        focusedPane === 'workspace' ||
+        (found.ids.length === 0 && !focusedPane?.startsWith(TILE_PANE_PREFIX)),
+      sessionIds: [...new Set([...found.ids, focused])]
+    }
+  }
 )
 
 /** Front the workspace pane when `storedSessionId` names the chat MAIN already

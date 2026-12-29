@@ -1125,6 +1125,16 @@
   display: none;
 }
 
+/* An empty Auto composer has no strong character to resolve a direction from,
+   so `dir="auto"` would leave it LTR (caret and placeholder on the wrong edge
+   in an RTL reading context). Inherit the surrounding direction while the
+   editor is empty; a forced LTR/RTL choice, which also stamps a concrete dir,
+   never matches this rule and keeps winning. Covers the main composer and the
+   inline message editor (both share this slot). */
+[data-slot='composer-rich-input'][dir='auto']:is(:empty, [data-empty]) {
+  direction: inherit;
+}
+
 /* Primitive-level pointer cursor for every interactive control (buttons,
    selects, menu items, switches, tabs, summaries). Keeps individual
    components from having to hardcode `cursor-pointer`; explicit cursor
@@ -1235,6 +1245,10 @@
   --scroll-fade-size: 1.25rem;
   --scroll-fade-pad: 0px;
 
+  /* Chromium 124-136 (fixed by 139) paints the mask itself, a black box over the list, once a child
+     gets its own compositor layer (`will-change`, a running animation) and the scroller does not
+     contain its layout (#175915). */
+  contain: layout;
   mask-image: linear-gradient(
     to bottom,
     transparent calc(var(--scroll-fade-pad) * var(--scroll-fade-top)),
@@ -1942,12 +1956,17 @@ body.guest-pointer-lock :is(webview, iframe) {
    content's --message-text-indent). No extra prose indent — a single gutter
    reads cleaner than a ragged tool-vs-reply column. */
 
-/* RTL/bidi chat text (#44150): each block resolves its own base direction from
-   its first strong char (UAX#9 plaintext). text-align:start makes that resolved
-   direction drive alignment too — load-bearing, since the user bubble pins
-   text-left. direction is never set, so chrome/layout/list-indent stay LTR (the
-   issue asks not to flip the whole UI). Covers assistant prose, user lines, and
-   both composers (main + edit share composer-rich-input). */
+/* RTL/bidi chat text (#44150, HADESK-1365): under Auto every prose block,
+   list/quote box and table cell carries the concrete `dir="ltr"`/`"rtl"` its
+   own first strong character resolves to, so alignment, list markers and list
+   indent follow the text. `unicode-bidi: plaintext` keeps per-line reordering
+   for mixed-language blocks — a line that opens with a Latin name still aligns
+   to the edge its own text asks for. Blocks with no strong character carry no
+   dir and inherit their container. `direction` itself is never set by Auto, so
+   chrome/layout stay LTR (the issue asks not to flip the whole UI). Covers
+   assistant prose, user lines, and both composers (main + edit share
+   composer-rich-input); `pre` and `code` opt out with their own `dir="ltr"`
+   below. */
 [data-slot='aui_assistant-message-content']
   .aui-md
   :where(p, [data-tool-media-paragraph], h1, h2, h3, h4, h5, h6, li, blockquote),
@@ -1955,6 +1974,16 @@ body.guest-pointer-lock :is(webview, iframe) {
 [data-slot='composer-rich-input'] {
   unicode-bidi: plaintext;
   text-align: start;
+}
+
+/* Tailwind Typography indents lists with a physical `padding-left`, which
+   leaves an RTL list's markers hanging off the wrong edge while its text starts
+   on the right. The logical start padding follows the box's resolved direction
+   (Auto's computed `dir` and a forced choice alike); the physical reset clears
+   the Typography value that would otherwise remain on LTR boxes only. */
+[data-slot='aui_assistant-message-content'] .aui-md :where(ul, ol) {
+  padding-left: 0;
+  padding-inline-start: 1.625em;
 }
 
 /* Keyed on the UI language, not installed fonts: PingFang/YaHei ship on every
@@ -1973,22 +2002,26 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 /* Appearance → Text direction. An explicit RTL/LTR choice stamps dir on the
-   markdown root, each user line block and both composers; the first-strong
-   plaintext vote is exactly what the reader overrode, so it steps aside and
-   every block takes the chosen direction (every line of a multi-line draft
-   included). Auto stamps no dir, so nothing here matches. Code and KaTeX keep
-   their isolated-LTR rules below. */
+   markdown root (Auto leaves the root attribute-free), each block, each user
+   line block and both composers; the first-strong plaintext vote is exactly
+   what the reader overrode, so it steps aside and every block takes the chosen
+   direction (every line of a multi-line draft included). Keying the markdown
+   half on the ROOT's dir — not each block's — is what separates a forced choice
+   from Auto's computed concrete per-block dir. Code and KaTeX keep their
+   isolated-LTR rules below. */
 [data-slot='aui_assistant-message-content']
   .aui-md[dir]
   :where(p, [data-tool-media-paragraph], h1, h2, h3, h4, h5, h6, li, blockquote),
-[data-slot='aui_user-inline-text'][dir],
-[data-slot='composer-rich-input'][dir] {
+[data-slot='aui_user-inline-text']:where([dir='ltr'], [dir='rtl']),
+[data-slot='composer-rich-input']:where([dir='ltr'], [dir='rtl']) {
   unicode-bidi: normal;
 }
 
-/* Header cells pin text-left for the Auto (LTR-box) table; a chosen direction
-   aligns headers and cells to its own start edge instead. */
-[data-slot='aui_assistant-message-content'] .aui-md[dir] :where(th, td) {
+/* Header and body cells align to the start of their own resolved direction;
+   each text cell carries the concrete dir its text resolved to, so an RTL
+   table aligns right without anyone choosing a side. Numeric/neutral cells
+   carry no dir and inherit the table's direction. */
+[data-slot='aui_assistant-message-content'] .aui-md :where(th, td) {
   text-align: start;
 }
 
@@ -2003,11 +2036,15 @@ body.guest-pointer-lock :is(webview, iframe) {
   unicode-bidi: isolate;
 }
 
-/* Fenced code stays LTR even inside an RTL list item/blockquote — never mirrors. */
+/* Fenced code stays LTR even inside an RTL list item/blockquote — never mirrors.
+   The card carries dir="ltr" at the attribute level too, and isolate keeps the
+   whole block one LTR run so surrounding Hebrew/Arabic punctuation cannot
+   reorder its line starts. */
 [data-slot='aui_assistant-message-content'] .aui-md [data-slot='code-card'],
 [data-slot='aui_user-fence'] {
   direction: ltr;
   text-align: left;
+  unicode-bidi: isolate;
 }
 
 [data-slot='aui_user-message-root'] {

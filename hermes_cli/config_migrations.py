@@ -525,8 +525,7 @@ def _installed_user_plugins(disabled: set) -> list[str]:
                 if not manifest_file.exists():
                     continue
                 try:
-                    with open(manifest_file, encoding="utf-8-sig") as _mf:
-                        manifest = _c.fast_safe_load(_mf) or {}
+                    manifest = _c.fast_safe_load(_c.read_regular_text(manifest_file)) or {}
                 except Exception:
                     manifest = {}
                 name = manifest.get("name") or child.name
@@ -1321,6 +1320,18 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (62, _migrate_to_62),
     # 62 → 63: saved old paste-collapse limits follow the larger defaults (see _migrate_to_63).
     (63, _migrate_to_63),
+    # 63 → 64: compression.hygiene_hard_message_limit defaulted to 400 until June 2026 and full-config saves
+    # wrote it out. 400 messages is a few busy turns: it compacted large-window chats far below their token
+    # threshold. Drop only that exact value; any other limit is the user's.
+    (64, _rewrite_stale_default(
+        section="compression", key="hygiene_hard_message_limit", old=400, new=None,
+        # With compression off this number is the only cap on what a turn sends: keep it.
+        extra_guard=lambda raw: str(raw.get("enabled", True)).lower() in {"true", "1", "yes"},
+        added="removed compression.hygiene_hard_message_limit: 400 (the old default)",
+        message=(
+            "  ✓ Long chats are no longer compacted at 400 messages (the old default of "
+            "compression.hygiene_hard_message_limit). They compact when the context fills up. "
+            "Set the key to a number to keep a message limit."))),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

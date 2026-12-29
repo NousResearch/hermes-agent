@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from run_agent import AIAgent
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture(autouse=True)
@@ -55,12 +55,18 @@ def _make_agent(
     agent.tools = []
 
     compressor = MagicMock(spec=ContextCompressor)
+    # Instance attributes every ContextCompressor sets in __init__ (a spec mock only knows the class's).
+    compressor.max_tokens = None
+    compressor.tail_mode = "legacy"
     compressor.context_length = main_context
     compressor.threshold_tokens = int(main_context * threshold_percent)
     compressor.summary_target_ratio = 0.20
     compressor.tail_token_budget = int(
         compressor.threshold_tokens * compressor.summary_target_ratio
     )
+    # Fields ContextCompressor declares on its class are attributes of the spec, so pin them: these tests drive the
+    # ratio-sized (legacy) tail resize the spec double always took, with no output reservation or aux ceiling.
+    compressor.tail_mode, compressor.max_tokens, compressor._aux_context_ceiling = "legacy", None, None
     agent.context_compressor = compressor
 
     return agent
@@ -737,8 +743,22 @@ def test_a_moved_compression_route_clears_the_previous_summarisers_cooldown():
     )
     agent._emit_warning = lambda message: None
     agent._compression_feasibility_checked = False
-    session_db = MagicMock()
-    session_db.get_compression_failure_cooldown.return_value = None
+    class _CooldownStore:
+        """A legacy store: cooldown verbs declared on its class, as store capabilities are judged."""
+
+        def __init__(self):
+            self.cleared = []
+
+        def get_compression_failure_cooldown(self, session_id):
+            return None
+
+        def record_compression_failure_cooldown(self, session_id, cooldown_until, error):
+            pass
+
+        def clear_compression_failure_cooldown(self, session_id):
+            self.cleared.append(session_id)
+
+    session_db = _CooldownStore()
     compressor.bind_session_state(session_db, "s1")
     client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
     old = {"compression": {"provider": "custom", "model": "retired", "base_url": "http://localhost/v1"}}
@@ -752,4 +772,4 @@ def test_a_moved_compression_route_clears_the_previous_summarisers_cooldown():
         with session_auxiliary_scope(new):
             ensure_compression_feasibility_checked(agent, 200_000)
     assert compressor.get_active_compression_failure_cooldown() is None
-    session_db.clear_compression_failure_cooldown.assert_called_with("s1")
+    assert session_db.cleared and session_db.cleared[-1] == "s1"

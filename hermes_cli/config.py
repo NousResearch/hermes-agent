@@ -43,11 +43,12 @@ from hermes_constants import (
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
-from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
+from utils.files import read_regular_text
+from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
-    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, one_override_scope_per_read,
-    process_env_key,
+    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, expand_config_refs,
+    one_override_scope_per_read, process_env_key, typed_ref_unchanged,
 )
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
@@ -929,7 +930,6 @@ _EXTRA_KNOWN_ROOT_KEYS = {
     "image_gen",         # agent/image_gen_registry.py
     "video_gen",         # agent/video_gen_registry.py
     "plugins",           # plugin enable/disable lists (hermes_cli/plugins_cmd.py)
-    "smart_model_routing",   # written by the setup wizard
     "platform_toolsets",     # written by the setup wizard
     "known_plugin_toolsets", # hermes_cli/tools_config.py toolset-save flow
     "known_builtin_toolsets",  # ditto — builtin toolsets a platform's checklist has offered
@@ -1375,6 +1375,8 @@ def _items_by_unique_name(items):
 def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
     """Restore raw ``${VAR}`` templates where the value is otherwise unchanged, so persisting a
     loaded (expanded) config never writes the plaintext secret back to ``config.yaml``."""
+    if typed_ref_unchanged(current, raw, loaded_expanded):  # ``enabled: ${X}`` loaded as a bool/int/list
+        return raw
     if isinstance(current, str) and isinstance(raw, str) and _ENV_REF_RE.search(raw):
         if current in (raw, loaded_expanded) or _expand_env_vars(raw) == current:
             return raw
@@ -1837,7 +1839,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
-            expanded_good: dict[str, Any] = _expand_env_vars(normalized)  # type: ignore[assignment]
+            expanded_good: dict[str, Any] = expand_config_refs(normalized)
             lkg, _ = _merge_managed_overlay(expanded_good)
             fallback = "last-known-good-backup"
     _warn_config_parse_failure(
@@ -1846,7 +1848,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         return None
     # save_config() stores the pre-expansion dict (templates preserved); the load path stores the
     # expanded one. Expand defensively — idempotent when already expanded.
-    lkg_copy = FailedConfigRead(_expand_env_vars(copy.deepcopy(lkg)), error=exc)
+    lkg_copy = FailedConfigRead(expand_config_refs(copy.deepcopy(lkg)), error=exc)
     if cache_sig is not None:
         # Cache under the failed file's signature (empty env snapshot: always valid) so repeated
         # loads don't re-parse the fallback; fixing the file changes the signature and reloads
@@ -1867,7 +1869,7 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
     # The same bare-model rule as managed_scope.apply_managed_overlay.
     expanded, managed_normalized = managed_scope.promote_bare_models(
         expanded, _normalize_root_model_keys(managed_config))
-    return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
+    return _deep_merge(expanded, expand_config_refs(managed_normalized)), managed_config
 
 
 def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
@@ -1938,12 +1940,12 @@ def _load_config_impl(
                 if lkg is not None:
                     return copy.deepcopy(lkg) if want_deepcopy else lkg
                 fb = FailedConfigRead(
-                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
+                    _merge_managed_overlay(expand_config_refs(_canonicalize_config(config)))[0], error=e, fallback="defaults")
                 if cache_sig is not None and backup:
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
-        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
+        expanded, managed_config = _merge_managed_overlay(expand_config_refs(normalized))
         has_user = bool(user_sig is not None and user_config)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
@@ -2557,7 +2559,7 @@ def _known_top_level_keys() -> set[str]:
     """Return the union of known top-level config keys for validation.
 
     ``_EXTRA_KNOWN_ROOT_KEYS`` are roots the runtime reads but DEFAULT_CONFIG deliberately
-    omits (``platform_toolsets``, ``smart_model_routing``, ...); without them every path under
+    omits (``platform_toolsets``, ``plugins``, ...); without them every path under
     such a root was flagged "not a recognized config key" with a difflib near-miss suggestion.
     """
     return set(DEFAULT_CONFIG) | _EXTRA_KNOWN_ROOT_KEYS | _OPEN_SUBKEY_TOP_LEVEL_KEYS
@@ -2655,27 +2657,6 @@ def _is_wrong_prefix_suggestion(key: str, suggestion: Optional[str]) -> bool:
     )
 
 
-def _looks_structured_value(value: str) -> bool:
-    """True when *value* plausibly encodes a YAML/JSON list or mapping. Deliberately conservative:
-    a bare leading ``-`` is not a trigger (``-5``, ``--flag`` must stay strings)."""
-    stripped = value.lstrip()
-    if stripped[:1] in ('[', '{'):
-        return True
-    if '\n' not in value:
-        return False
-    for line in value.splitlines():
-        item = line.strip()
-        if item == '-' or item.startswith('- '):
-            return True
-        # ``key: value`` / ``key:`` mapping-entry shape (no whitespace in the key).
-        head, sep, _rest = item.partition(': ')
-        if sep and head and ' ' not in head and not head.startswith('#'):
-            return True
-        if item.endswith(':') and ' ' not in item[:-1] and item[:-1]:
-            return True
-    return False
-
-
 def _coerce_config_set_value(key: str, value: str) -> Any:
     """Auto-coerce a ``hermes config set`` string to bool/None/int/float/list/dict.
     String-typed settings (per ``DEFAULT_CONFIG``) are preserved verbatim so enum members such as
@@ -2683,25 +2664,13 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     isinstance-gated readers see real structures; the trigger is conservative.
     Bare ``model`` is the exception: its string default is the model-id shorthand, so a structured
     literal there is parsed for the section guard to gate instead of riding into model.default
-    as a bogus id (#131435)."""
-    if isinstance(_default_value_for_key(key), str) and _legacy_boolean_word(key, value) is None and not (
+    as a bogus id (#131435). ``${VAR}`` references share the parsing (:func:`parse_setting_text`)."""
+    default = _default_value_for_key(key)
+    if isinstance(default, str) and _legacy_boolean_word(key, value) is None and not (
             key == "model" and _looks_structured_value(value)):
         return value
-    stripped = value.strip()
-    lower = stripped.lower()
-    if lower in _SCALAR_WORDS:
-        return _SCALAR_WORDS[lower]
-    quoted = _quoted_bool(stripped) if isinstance(_default_value_for_key(key), bool) else None
-    if quoted is not None:
-        return quoted
-    for coerce in (_coerce_int, _coerce_float):
-        coerced = coerce(stripped)
-        if coerced is not None:
-            return coerced
-    if not _looks_structured_value(value):
-        return value
     try:
-        parsed = yaml.safe_load(value)
+        return parse_setting_text(value, default)
     except yaml.YAMLError as exc:
         # Storing the text as a string here used to be a warning; every isinstance-gated reader
         # then ignored the value while `config get` echoed it back (#114471). Refuse instead.
@@ -2710,10 +2679,6 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
             f"✗ Value for '{key}' looks like a list/mapping but is not valid YAML/JSON "
             f"({detail}) — nothing was written.\n"
             "  Fix the literal, or quote it (e.g. \"'[text'\") to store a plain string.")
-    if isinstance(parsed, (list, dict)):
-        return parsed
-    # A quoted literal ("'[text'") parses to a scalar: that is the deliberate way to store one.
-    return value
 
 
 # Container roots absent from DEFAULT_CONFIG whose shape is nonetheless fixed by their readers,
@@ -3402,8 +3367,7 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
                 skipped.append(dir_name)
             continue
         try:
-            with open(manifest_path, "r", encoding="utf-8-sig") as f:
-                manifest = parsed_manifest(f.read()) or {}
+            manifest = parsed_manifest(read_regular_text(manifest_path)) or {}
         except OSError as exc:
             if strict and not require_kind:
                 raise

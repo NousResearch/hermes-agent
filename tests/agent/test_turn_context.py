@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.agent_init import _USAGE_STATE, _set_defaults
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -40,7 +41,7 @@ class _FakeGuardrails:
         self.reset_called = True
 
 
-class _FakeAgent:
+class _FakeAgent(CompactionHostDefaults):
     """Minimal stand-in covering only what the prologue touches."""
 
     # Installed from agent_init._USAGE_STATE in __init__; declared for the type checker.
@@ -359,7 +360,7 @@ _PRIOR_TURN = [{"role": "user", "content": _PREVIOUS}, {"role": "assistant", "co
 
 def _carrier(ask: str = "Round-trip the ShapeIndex.") -> str:
     """A compaction summary flipped into the user role, with the live ask merged after its end marker."""
-    from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
 
     return f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n{_SUMMARY_END_MARKER}" + (f"\n\n{ask}" if ask else "")
 
@@ -439,7 +440,7 @@ def test_providers_get_what_the_person_last_asked(history, compaction, expected,
 def test_compaction_around_a_multimodal_turn_keeps_the_typed_ask(force_user_leading):
     """Compaction can wrap the turn before its context is appended (turn-start) or after (a later
     pass); either way the stamp names the person's ask, never the summary or the injected notes."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.turn_context import (
         _previous_user_message_text, _stamp_typed_ask_once, append_notes_to_multimodal_content,
     )

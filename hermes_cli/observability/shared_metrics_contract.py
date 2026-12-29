@@ -248,7 +248,7 @@ TTFT_BUCKETS = frozenset({
 COMPRESSION_TRIGGERS = frozenset({"auto", "manual", "other", "overflow"})
 COMPRESSION_OUTCOMES = frozenset({"failed", "skipped", "success"})
 # Why an attempt was skipped or failed: the attempt log's own ``failure_class`` names
-# (agent/compaction/conversation_compression.py, agent/compaction/, agent/context_compressor.py). Skips are attempts that ended
+# (agent/compaction/conversation_compression.py, agent/compaction/, agent/compaction/context_compressor.py). Skips are attempts that ended
 # before anything could fail (another path held the lock, nothing summarizable so no model call, the
 # user stopped it, a newer attempt replaced it). ``exception:<Type>`` / ``rollback:<Type>`` keep only
 # their prefix; any other value reads ``other``, a failure with no class ``unknown``.
@@ -362,7 +362,7 @@ STARTUP_SURFACES = frozenset({"cli", "desktop_attach", "gateway_boot", "serve_bo
 STARTUP_LATENCY_BUCKETS = frozenset({
     "lt_500ms", "500ms_to_1s", "1s_to_2s", "2s_to_5s", "5s_to_10s", "gte_10s",
 })
-RELEASE_CHANNELS = frozenset({"dev", "main", "stable", "unknown"})
+RELEASE_CHANNELS = frozenset({"canary", "dev", "main", "stable", "unknown"})
 VERSION_AGE_BUCKETS = frozenset({"lt_7d", "7d_to_30d", "30d_to_90d", "gte_90d", "unknown"})
 BEHIND_BUCKETS = COUNT_BUCKETS | {"unknown"}
 RAM_BUCKETS = frozenset({
@@ -523,7 +523,9 @@ UPDATE_FAILURE_CLASSES = frozenset({
     "os_error",              # the run ended on an OSError (disk full, permission, file in use)
     "restart_failed",        # the gateway restart failed, or a skipped restart left the fleet owing one
     "subprocess_failed",     # a subprocess error (CalledProcessError, TimeoutExpired) reached the boundary
-    "unknown",               # the reporter sent no reason (Desktop packaged updaters)
+    "unknown",               # the reporter sent no reason (Desktop packaged updaters without a class)
+    # Desktop packaged updaters only (apps/desktop/electron/updater/update-failure.ts):
+    "background_work_running", "canceled", "closed_before_install", "install_not_applied", "read_only_location", "store_refused",
     "disk_full",             # out of disk space (ENOSPC, or no room to stage the ZIP)
     "local_changes_parked",  # committed, but the user's stashed changes could not be re-applied (partial)
     "permission_denied",     # the run ended on a PermissionError
@@ -548,8 +550,7 @@ UPDATE_STOP_CLASSES = frozenset({
     "head_moved",             # a ref moved during the update; HEAD is not the selected commit
     "incompatible_saved_state",  # a profile's state.db declares features the target cannot read
     "local_changes_blocked",  # local changes git could not stash, or a dirty tree the ZIP will not overwrite
-    "lock_held",              # (see above)
-    "managed_install",        # (see above): HERMES_MANAGED installs refuse before any receipt
+    "lock_held", "managed_install",  # (see above): HERMES_MANAGED installs refuse before any receipt
     "merge_conflict",         # local commits on a custom branch conflict with upstream
     "not_git_checkout",       # the install is not a git checkout (non-Windows)
     "old_version_handoff",    # an older updater's hand-off to this version could not finish

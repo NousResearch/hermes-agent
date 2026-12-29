@@ -2,7 +2,7 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 vi.mock('@hermes/plugin-sdk', async () => ({
-  ...await (await import('./group-test-utils')).pluginSdkMock({}),
+  ...(await (await import('./group-test-utils')).pluginSdkMock({})),
   Button: () => null,
   useI18n: () => ({ locale: 'en', t: {} })
 }))

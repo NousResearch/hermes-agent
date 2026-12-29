@@ -152,9 +152,7 @@ const REFUSABLE_COMMAND_TOOLS: ReadonlySet<string> = new Set(['execute_code', 't
 function refusedCommandResult(result: unknown): Record<string, unknown> {
   const whole = parseMaybeObject(result)
 
-  return typeof result === 'string' && !Object.keys(whole).length
-    ? parseMaybeObject(result.split('\n', 1)[0])
-    : whole
+  return typeof result === 'string' && !Object.keys(whole).length ? parseMaybeObject(result.split('\n', 1)[0]) : whole
 }
 
 /** A command an approval gate or command guard refused, so it never ran: a

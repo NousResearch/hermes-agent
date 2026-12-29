@@ -239,11 +239,23 @@ def _routine_change(
     )
 
 
+def _delivery_prints(job: Job) -> set[str | None]:
+    """The prints of this job's delivery. The default has several: left out, null or ``local``."""
+    same = [job]
+    if _routine_text(job)["delivery"] == "local":
+        rest = {k: v for k, v in job.items() if k != "deliver"}
+        same += [rest, {**rest, "deliver": None}, {**rest, "deliver": "local"}]
+    return {job_prints(row)["delivery"] for row in same}
+
+
 def _update_routine(
     local: Job, old: Prints, incoming: Job, merge: _Merge
 ) -> tuple[Job, Prints]:
     current = job_prints(local)
     result = job_prints(incoming)
+    # Another spelling of the default is no change. The receipt keeps the one it has.
+    if {old["delivery"], result["delivery"]} <= _delivery_prints(local):
+        current["delivery"] = result["delivery"] = old["delivery"]
     selected = dict(local)
     changed = set()
     for group, keys in GROUPS.items():
@@ -262,7 +274,7 @@ def _update_routine(
     active = jobs.is_job_runnable(local)
     if active:
         merge.active.append(local["id"])
-    # A package may leave out the default delivery: writing it down moves nothing.
+    # The group also holds settings that do not move the delivery.
     moved = _routine_text(local)["delivery"] != _routine_text(selected)["delivery"]
     if changed & {"prompt", "schedule"} or ("delivery" in changed and moved):
         merge.routines.append(

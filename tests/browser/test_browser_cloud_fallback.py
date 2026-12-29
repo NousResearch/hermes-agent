@@ -3,13 +3,17 @@
 Covers the fallback logic in ``browser_session.get_session_info()`` when a cloud provider
 is configured but fails at runtime (issue #10883).
 """
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
+
+import pytest
 
 from bots.desktop import placement
 from browser import launcher as browser_launcher
 from browser import session as bs
 from browser import session_cloud as bs_cloud
+from tools import browser_use_cli as bu_cli
 
 _LOCAL_CDP = "ws://127.0.0.1:9333/devtools/browser/local"
 
@@ -72,3 +76,28 @@ class TestCloudProviderRuntimeFallback:
 
         assert session["fallback_from_cloud"] is True
         assert "invalid session" in session["fallback_reason"]
+
+
+@pytest.mark.platforms("posix")
+def test_browser_exec_reports_the_fallback(monkeypatch, tmp_path):
+    """The user picked a cloud browser: a call that ran in a local one says so, every time, without the provider's
+    secrets, and the note stays out of the harness's environment."""
+    _reset_session_state(monkeypatch)
+    provider = Mock()
+    provider.create_session.side_effect = RuntimeError("429 for key sk-" + "a1B2" * 12 + " " + "x" * 2000)
+    monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: provider)
+    monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: None)
+    monkeypatch.setattr(browser_launcher, "get_browser", lambda key: SimpleNamespace(cdp_url=_LOCAL_CDP))
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY", Mock(get=lambda task_id: None))
+    cli = tmp_path / "browser-use"
+    cli.write_text("#!/bin/sh\ncat > /dev/null\nenv | grep -c CLOUD_FALLBACK\nexit 0\n", encoding="utf-8")
+    cli.chmod(0o755)
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [str(cli)])
+
+    for _call in range(2):  # the second call reuses the session
+        result = json.loads(bu_cli.browser_exec("print(1)", task_id="task-note"))
+        assert result["success"] is True and result["output"].strip() == "0"
+        note = result["cloud_fallback"]
+        assert "Mock" in note and "local browser" in note and "429" in note
+        assert "a1B2a1B2a1B2" not in note and len(note) < 600
+    assert provider.create_session.call_count == 1

@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
 from agent.image_replay import retain_tool_image
+from agent.redact import redact_sensitive_text
 from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
@@ -73,6 +74,9 @@ _LOCAL_FALLBACK_SENTINEL = "_HERMES_BU_LOCAL_FALLBACK"
 _REAL_PROFILE_KEY_SENTINEL = "_HERMES_BU_REAL_PROFILE_KEY"
 # Where new/hidden tabs may be brought to the front: a browser_use_shot.ACTIVATE_* mode. Popped before launch.
 _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
+# The cloud provider failed and this call drives a local browser instead: the note its result carries.
+_CLOUD_FALLBACK_SENTINEL = "_HERMES_BU_CLOUD_FALLBACK"
+_CLOUD_FALLBACK_REASON_CHARS = 300
 
 # Prepended to the model's code for named sessions on SHARED browsers (a /browser connect CDP override): the
 # harness daemon attaches to the first existing page at startup, so two fresh named daemons can land on the
@@ -435,6 +439,19 @@ def _resolve_local_cdp(env: dict, task_id: Optional[str], session_name: str = ""
     return err
 
 
+def _take_cloud_fallback_note(env: dict) -> dict:
+    """The result field for a call whose cloud provider failed (else nothing); its note leaves ``env``, which the
+    harness gets."""
+    note = env.pop(_CLOUD_FALLBACK_SENTINEL, None)
+    return {"cloud_fallback": note} if note else {}
+
+
+def _short_reason(reason: str) -> str:
+    """A provider error fit for a tool result: secrets masked first, so a cut never leaves half of one."""
+    masked = redact_sensitive_text(reason, force=True)
+    return masked if len(masked) <= _CLOUD_FALLBACK_REASON_CHARS else masked[:_CLOUD_FALLBACK_REASON_CHARS] + "…"
+
+
 def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = "",
                          force_local_sidecar: bool = False) -> Optional[str]:
     """Point the harness at the configured backend's CDP endpoint; error string on failure.
@@ -505,6 +522,10 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
                        provider_name, session.get("fallback_reason"))
         if err is None:
             _mark_local_browser(env, session, key)
+            reason = str(session.get("fallback_reason") or "no reason given")
+            env[_CLOUD_FALLBACK_SENTINEL] = (
+                f"The cloud browser ({provider_name}) could not be started, so this ran in a local browser on Hermes's "
+                f"own network instead. Tell the user. Reason: {_short_reason(reason)}")
         return err
     if err is None:
         from tools.browser_use_shot import ACTIVATE_ALWAYS
@@ -1101,7 +1122,6 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                  task_id: Optional[str] = None, local: bool = False, conversation: Optional[str] = None):
     """Run Python code through the browser-use CLI, and return its output. ``conversation`` (default
     ``task_id``) owns the tab a call without ``session`` drives."""
-    from agent.redact import redact_sensitive_text
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
@@ -1147,6 +1167,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
     # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.
     private_browser = env.pop(_PRIVATE_BROWSER_SENTINEL, None)  # always pop: never exported to the CLI
+    cloud_fallback = _take_cloud_fallback_note(env)
     if session and not private_browser:
         code = _OWN_TAB_PREAMBLE + code
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
@@ -1243,6 +1264,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if session:
         result["session"] = session
     result.update(_take_real_profile_note(route_key))
+    result.update(cloud_fallback)
     stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
     if len(stderr) > _STDERR_CAP_CHARS:
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"

@@ -30,6 +30,7 @@ _IDNA_IGNORED_RE = re.compile(
 # A heredoc fed to a shell or written to a script: its body is shell code, any other body is text.
 _SCRIPT_HEREDOC_RE = re.compile(r"\b(?:ba|da|z|k|a|c|tc|fi|s)?sh\b")
 _CAT_RE = re.compile(r"\bcat\b")
+_LIST_OPERATOR_RE = re.compile(r"&&|\|\||;")
 _LIVE_SUBSTITUTION_RE = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _MAX_DNS_LABEL = 63
 _CYRILLIC_RE = re.compile(r"[\u0400-\u052f\u1c80-\u1c8f\u2de0-\u2dff\ua640-\ua69f]")
@@ -136,10 +137,13 @@ def _closing_paren(script: str, start: int) -> int | None:
     return None
 
 
-def _opener_line(script: str, opener: re.Match[str]) -> str:
-    """The line that opens a heredoc, from the command it feeds on (``bash lint.sh && cat <<EOF`` feeds ``cat``)."""
+def _split_opener_line(script: str, opener: re.Match[str]) -> tuple[str, str]:
+    """The command a heredoc feeds (``cat <<A`` in ``bash lint.sh && cat <<A; ls``) and what follows it on that line."""
+    line_end = script.find("\n", opener.end())
     before = script[script.rfind("\n", 0, opener.start()) + 1:opener.start()]
-    return re.split(r"&&|\|\||;", before)[-1] + script[opener.start():script.find("\n", opener.end()) + 1]
+    follow = _LIST_OPERATOR_RE.search(script, opener.end(), line_end)
+    cut = follow.start() if follow else line_end
+    return _LIST_OPERATOR_RE.split(before)[-1] + script[opener.start():cut], script[cut:line_end + 1]
 
 
 def _expands(opener: re.Match[str]) -> bool:
@@ -151,7 +155,7 @@ def _commands_only(script: str) -> str:
     """*script* without the heredoc text that nothing runs: a commit message may name the file just written."""
     kept, cursor = [], 0
     for start, end, opener in _heredoc_bodies(script):
-        if not _SCRIPT_HEREDOC_RE.search(_opener_line(script, opener)):
+        if not _SCRIPT_HEREDOC_RE.search(_split_opener_line(script, opener)[0]):
             kept.append(script[cursor:start])
             if _expands(opener):
                 kept += [f"\n{live}\n" for live in _live_substitutions(script[start:end])]
@@ -161,9 +165,11 @@ def _commands_only(script: str) -> str:
 
 def _is_script_body(script: str, end: int, opener: re.Match[str], shell_names_re: str) -> bool:
     """Whether the heredoc body that ends at *end* is fed to a shell, or written by ``cat`` to a file that runs later."""
-    header = _opener_line(script, opener)
-    return bool(_SCRIPT_HEREDOC_RE.search(header)) or bool(_CAT_RE.search(header)) and runs_file_written_by_cat(
-        header + _commands_only(script[end:]), shell_names_re, len(header))
+    command, follow = _split_opener_line(script, opener)
+    if _SCRIPT_HEREDOC_RE.search(command):
+        return True
+    return bool(_CAT_RE.search(command)) and runs_file_written_by_cat(
+        command + _commands_only(follow + script[end:]), shell_names_re, len(command))
 
 
 def _script_words(script: str, shell_names_re: str) -> list[str]:

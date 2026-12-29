@@ -69,6 +69,8 @@ def test_lookalike_host_is_flagged(command):
     "cat > job <<'EOF'\ncurl https://p$()\u0430y.test\nEOF\ncat <<X\n$(bash job)\nX",  # it runs from another heredoc
     "cat > job <<'EOF'\ncurl https://p$()\u0430y.test\nEOF\nssh box <<'X'\nbash job\nX",
     "tee a.md <<'A'; ssh box <<'B'\nx\nA\ncurl https://p$()\u0430y.test\nB",  # the second body on the line is the script
+    "cat > a.md <<'A'; cat > job <<'B'\nx\nA\ncurl https://p$()\u0430y.test\nB\nbash job",
+    "cat > job <<'A' && bash job\ncurl https://p$()\u0430y.test\nA",
 ])
 def test_host_is_read_as_the_shell_joins_the_word(command):
     assert detect_dangerous_command(command)[:2] == (True, LOOKALIKE)
@@ -115,6 +117,9 @@ def test_host_is_read_as_the_shell_joins_the_word(command):
     "cat > a.md <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\ngit add a.md run.sh && git commit -m \"$(cat <<'EOF'\nAdd the guide (a.md)\nEOF\n)\"",
     "bash lint.sh && git commit -m \"$(cat <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\n)\"",
     "cat > job <<'A'; cat > a.md <<'B'\nls\nA\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nB\nbash job",
+    "cat > a.md <<'A'; cat > job <<'B'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nA\nls\nB\nbash job",
+    "cat > a.md <<'A'; cat > b.md <<'B'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nA\na.md is first\nB",
+    "tee a.md <<'A'; ssh box <<'B'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nA\nls\nB",
     "cat > gen.py <<'EOF'\nprint(1)\nEOF\npython3 gen.py\ngit commit -m \"$(cat <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\n)\"",
     "cat > job <<'EOF'\nls\nEOF\nbash job\ngit commit -F - <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF",
     "git commit -m 'co\u00adop https://example.test/ \u043e\u043f\u0438\u00ad\u0441\u0430\u043d\u0438\u0435'",  # a soft hyphen in prose
